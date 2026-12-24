@@ -6,9 +6,12 @@
 #include <c10/core/impl/DeviceGuardImplInterface.h>
 #include <torch/csrc/utils/pybind.h>
 
+#include "bridge/card/device.hpp"
+#include "bridge/host/host.hpp"
 #include "face/op.hpp"
 #include "face/packed.hpp"
 #include "face/random.hpp"
+#include "queue/places.hpp"
 
 namespace knn::face {
 
@@ -265,7 +268,32 @@ namespace knn::face {
         at::RegisterPrivateUse1HooksInterface(&hooks);
         const auto free = py::call_guard<py::gil_scoped_release>();
 
-        m.def("open", &open_bridge, free);
+        // the host reference as the device: `cards` pretended ones of `memory` bytes
+        m.def(
+            "open_host",
+            [](int cards, int64_t split_from, int64_t memory) {
+                open_bridge(host_device(cards, memory), split_from);
+            },
+            free
+        );
+        // the cards: what komorebi_nn.session.Cards.queue holds, the program field of
+        // the exchange, and the handlers of nn::plan::Kernel
+        m.def(
+            "open_cards",
+            [](int64_t split_from,
+               const std::vector<std::array<uint64_t, kPlaces>>& places,
+               uint32_t banks,
+               double limit,
+               uint32_t exchange,
+               std::vector<uint32_t> kernels) {
+                auto queue = std::make_shared<Queue>(queue_spec(places, banks, limit));
+                open_bridge(
+                    std::make_unique<CardDevice>(queue, exchange, std::move(kernels)),
+                    split_from
+                );
+            },
+            free
+        );
         m.def("close", &close_bridge, free);
         m.def("cards", [] {
             const auto b = bridge_if_open();

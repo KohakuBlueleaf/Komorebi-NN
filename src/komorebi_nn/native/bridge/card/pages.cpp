@@ -1,5 +1,6 @@
 #include "bridge/card/pages.hpp"
 
+#include <cmath>
 #include <array>
 #include <bit>
 #include <cstring>

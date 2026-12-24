@@ -36,6 +36,7 @@ namespace knn {
             const Tensor& in, const Dims& shape, Placement placement
         ) override;
 
+        void close() override;
         void wait() override;
         uint64_t event() override;
         bool done(uint64_t event) override;

@@ -17,6 +17,10 @@ extern "C" {
 #include "../kernels/calls/calls.h"
 #include "../../../src/komorebi_nn/kernels/exchange/exchange.h"
 
+// The moves' own reader on the host (tests/kernels/api.cpp).
+extern "C" void nn_banks(uint8_t* bytes, uint32_t count, uint64_t each);
+extern "C" int nn_host_move(uint32_t kernel, uint32_t cores, const uint8_t* block);
+
 namespace {
     struct Job {
         km_command_t command;
@@ -56,7 +60,10 @@ namespace {
     void look(Job& job) {
         const km_command_t& c = job.command;
         const uint32_t handler = c.hdr & 0xFF;
-        if (c.hdr >> 24 == 1) {  // the exchange
+        if (c.hdr >> 24 == 2) {  // a move, whole
+            nn_banks(sim->dram[sim->card], sim->banks, sim->bank_bytes);
+            job.late = nn_host_move(handler - 1, c.group >> 16, blocks + c.a7) != 0;
+        } else if (c.hdr >> 24 == 1) {  // the exchange
             job.out.resize(uint64_t(c.a1) * c.a4);
             for (uint32_t at = 0; at < c.a1; ++at) {
                 const uint32_t from = exchange_run(at, 1, c.a6, c.a7, c.a9).page;
@@ -102,6 +109,9 @@ namespace {
     void write(Job& job, bool second) {
         const km_command_t& c = job.command;
         const uint32_t handler = c.hdr & 0xFF;
+        if (job.out.empty()) {
+            return;
+        }
         if (handler == KM_HANDLER_PUSH) {
             const uint64_t half = job.out.size() / 2;
             std::memcpy(

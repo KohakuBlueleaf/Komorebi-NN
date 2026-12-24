@@ -1,21 +1,62 @@
 """Opening the cards, and facts about what runs on them."""
 
+import atexit
+import os
+import threading
+
 import torch
 
-from komorebi_nn import _C
+from komorebi_nn import _C, session
 
 #: Tensors of at least this many bytes are split over the cards when they are made.
 SPLIT_FROM = 1 << 20
 #: Bytes of each pretended card of the host implementation.
 HOST_MEMORY = 32 << 30
 
+_lock = threading.RLock()
+_open = None  # the session.Cards under the open device
 
-def mesh(chips, shape=None, *, split_from=SPLIT_FROM, memory=HOST_MEMORY):
+
+def _setting(name, none):
+    return int(os.environ.get(name, none))
+
+
+def mesh(chips, shape=None, *, split_from=None, memory=None):
     """Opens the cards `chips` (a list of numbers) as one device and returns it. The
     same number of cards again returns the open one. `shape` is accepted and unused:
-    the cards form one row."""
-    _C.open("host", len(chips), split_from, memory)
+    the cards form one row. `memory`: bytes to use of each card (default: all).
+
+    KOMOREBI_NN_DEVICE=cards opens Tenstorrent cards; else the calls run on the host, as
+    many pretended cards with `memory` each."""
+    global _open
+    chips = list(chips)
+    if not chips:
+        raise ValueError("komorebi_nn: no cards asked for")
+    if split_from is None:
+        split_from = _setting("KOMOREBI_NN_SPLIT_FROM", SPLIT_FROM)
+    if memory is None:
+        memory = _setting("KOMOREBI_NN_MEMORY", 0)
+    with _lock:
+        if _C.cards() == len(chips):
+            return torch.device("tt", 0)
+        if _C.cards() or os.environ.get("KOMOREBI_NN_DEVICE", "host") != "cards":
+            _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
+        else:
+            opened = session.Cards(session.families, chips, memory)
+            try:
+                field, kernels = opened.field("exchange"), opened.kernels()
+                _C.open_cards(split_from, *opened.queue, field, kernels)
+            except BaseException:
+                opened.close()
+                raise
+            _open = opened
+            atexit.register(close)
     return torch.device("tt", 0)
+
+
+def open_default():
+    """What the first use of the device opens: KOMOREBI_NN_CARDS cards, from 0 on."""
+    mesh(range(_setting("KOMOREBI_NN_CARDS", 1)))
 
 
 def device(chip=0):
@@ -30,7 +71,15 @@ def open(device_ids=0, mesh_shape=None):
 
 def close(device=None):
     """Closes the cards. Tensors still on them can no longer be used."""
-    _C.close()
+    global _open
+    with _lock:
+        try:
+            _C.close()
+        finally:
+            opened, _open = _open, None
+            if opened is not None:
+                atexit.unregister(close)
+                opened.close()
 
 
 def cards():

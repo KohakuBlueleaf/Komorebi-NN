@@ -13,7 +13,7 @@ from replay import Replay
 def made(tmp_path_factory):
     """(probe, the simulated card's library, a folder)."""
     folder = tmp_path_factory.mktemp("queue")
-    return builds.module(folder, False), builds.simulated_card(folder), folder
+    return builds.module(folder), builds.simulated_card(folder), folder
 
 
 @pytest.mark.parametrize(
@@ -113,5 +113,16 @@ def test_exchanges_equal_the_host_reference(made, cards, seed):
     """Random exchanges between every pair of placements (through_host.hpp)."""
     probe, library, folder = made
     queue = builds.simulated(probe, library, folder, cards, 30 + seed, bank=8 << 20)
-    assert probe.exchanges(queue, seed, 300) == ""
+    assert probe.exchanges(queue, seed, 300) == ""  # its moves by the kernels
+    queue.kernels = []
+    assert probe.exchanges(queue, seed, 300) == ""  # and by the host, with maps
+    assert queue.lost() == "" and queue.allocated() == 0
+
+
+@pytest.mark.parametrize("cards, seed", [(1, 1), (2, 2), (3, 3)])
+def test_moves_equal_the_host_reference(made, cards, seed):
+    """Random moves, writes, concats and gathers over views (random_calls.hpp)."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, cards, 40 + seed, bank=8 << 20)
+    assert probe.moves(queue, seed, 400) == ""
     assert queue.lost() == "" and queue.allocated() == 0

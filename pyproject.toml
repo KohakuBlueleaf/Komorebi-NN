@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77", "torch>=2.6"]
+requires = ["setuptools>=77", "torch>=2.6", "komorebi-tt"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["torch>=2.6"]
+dependencies = ["torch>=2.6", "komorebi-tt"]
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist"]

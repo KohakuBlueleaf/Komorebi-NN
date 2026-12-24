@@ -211,6 +211,7 @@ def main():
     )
     parser.add_argument("--die", type=float, default=0, help="killed after so long")
     parser.add_argument("--exchanges", type=int, default=0, help="random ones")
+    parser.add_argument("--moves", type=int, default=0, help="random ones over views")
     parser.add_argument("--hangs", action="store_true")
     parser.add_argument("--bulk", action="store_true")
     parser.add_argument("--deadline", type=float, default=20.0)
@@ -219,21 +220,26 @@ def main():
     if "KQ_CARDS" not in os.environ and not mock.active():
         sys.exit("on_cards.py opens a card: run it through the card queue")
     cards = [int(card) for card in options.cards.split(",")]
-    probe = None if mock.active() else builds.module(options.build, True)
-    program = calls_program()
+    probe = None if mock.active() else builds.module(options.build)
     began = time.perf_counter()
-    with session.Cards(
-        probe,
-        [program],
-        cards,
-        arena_bytes=options.arena << 10 or None,
-        in_flight=options.in_flight,
-        deadline=options.deadline,
-        log=lambda line: print(f"[{time.perf_counter() - began:6.2f}] {line}"[:300]),
-    ) as opened:
+    with (
+        session.Cards(
+            session.families if options.moves else lambda _: [calls_program()],
+            cards,
+            memory=options.arena << 13,
+            in_flight=options.in_flight,
+            deadline=options.deadline,
+            log=lambda line: print(
+                f"[{time.perf_counter() - began:6.2f}] {line}"[:300]
+            ),
+        ) as opened,
+        contextlib.ExitStack() as stack,
+    ):
         if probe is None:
             return
-        calls = probe.on_cards(opened.queue)
+        kernels = opened.kernels() if options.moves else []
+        calls = probe.on_cards(*opened.queue, opened.field("exchange"), kernels)
+        stack.callback(calls.close)
         calls.cores = [1, 2, 7, 32, 118]
         print(f"open after {time.perf_counter() - began:.1f} s", flush=True)
         if options.die:
@@ -242,11 +248,16 @@ def main():
             for _ in range(options.rounds if options.calls else 0):
                 replay(probe, calls, options)
                 options.seed += 1
-        if options.exchanges:
-            began = time.perf_counter()
-            wrong = probe.exchanges(calls, options.seed, options.exchanges)
-            took = time.perf_counter() - began
-            print(f"{options.exchanges} exchanges in {took:.1f} s: wrong {wrong!r}")
+        for name in ("exchanges", "moves"):
+            if count := getattr(options, name):
+                began = time.perf_counter()
+                run = getattr(probe, name)
+                for seed in range(options.seed, options.seed + options.rounds):
+                    if wrong := run(calls, seed, count):
+                        break
+                took = time.perf_counter() - began
+                did = f"{options.rounds} x {count} {name} in {took:.1f} s"
+                print(f"{did}: wrong {wrong!r}", flush=True)
         if options.bulk:
             bulk(calls)
         if options.hangs:

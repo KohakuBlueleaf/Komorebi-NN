@@ -19,7 +19,9 @@
 #include "../../src/komorebi_nn/kernels/exchange/exchange.h"
 #include "komorebi/abi/km_abi.h"
 #include "queue/arena.cpp"
+#include "queue/places.cpp"
 #include "queue/queue.cpp"
+#include "random_calls.hpp"
 #include "through_host.hpp"
 #include "whole.cpp"
 #include "sim/card.hpp"
@@ -87,6 +89,7 @@ namespace {
         std::shared_ptr<Queue> queue;
         uint32_t program = 0, exchange = 1;  // their fields
         std::vector<uint32_t> cores;         // a call's cores, one of these in turn
+        std::vector<uint32_t> kernels;       // the moves', as CardDevice takes them
         size_t turn = 0;
 
         uint32_t share() {
@@ -278,9 +281,9 @@ namespace {
             made.arena_bytes = bank_bytes;
             made.channel = card.channel;
             made.channel_bytes = channel_bytes;
-            card.records = card.channel + 4096;
-            made.records = 4096;
-            made.staging = 64 << 10;
+            card.records = card.channel + KNQ_RECORDS_AT;
+            made.records = KNQ_RECORDS_AT;
+            made.staging = KNQ_STAGING_AT;
             made.buffer = 1 << 20;
             made.chunk = 16384;
             spec.cards.push_back(std::move(made));
@@ -298,89 +301,17 @@ namespace {
             );
             sim->threads.emplace_back(run, &sim->cards[c]);
         }
-        return {sim, std::make_shared<Queue>(std::move(spec)), 0, 1, {1}};
+        return {
+            sim,
+            std::make_shared<Queue>(std::move(spec)),
+            0,
+            1,
+            {1},
+            {1 | 2 << 8, 2 | 2 << 8}
+        };
     }
 
 }  // namespace
-
-#ifdef KNN_CARD
-#include "queue/metal_port.cpp"
-
-namespace {
-    void bind_cards(nb::module_& m) {
-        nb::class_<CardPlace>(m, "CardPlace")
-            .def(
-                "__init__",
-                [](
-                    CardPlace * to,
-                    uint32_t bus,
-                    uint32_t x,
-                    uint32_t y,
-                    uint64_t arguments,
-                    uint64_t list,
-                    uint64_t channel,
-                    uint64_t channel_bytes,
-                    uint32_t first_core,
-                    uint32_t cores,
-                    uint64_t arena,
-                    uint64_t arena_bytes,
-                    uint32_t buffer,
-                    uint32_t chunk
-                ) {
-                    new (to) CardPlace{
-                        bus,
-                        x,
-                        y,
-                        arguments,
-                        list,
-                        reinterpret_cast<uint8_t*>(channel),
-                        channel_bytes,
-                        first_core,
-                        cores,
-                        arena,
-                        arena_bytes,
-                        buffer,
-                        chunk
-                    };
-                },
-                nb::kw_only(),
-                "bus"_a,
-                "x"_a,
-                "y"_a,
-                "arguments"_a,
-                "list"_a,
-                "channel"_a,
-                "channel_bytes"_a,
-                "first_core"_a,
-                "cores"_a,
-                "arena"_a,
-                "arena_bytes"_a,
-                "buffer"_a,
-                "chunk"_a
-            ).def_ro("bus", &CardPlace::bus).def_ro("x", &CardPlace::x)
-            .def_ro("y", &CardPlace::y)
-            .def_ro("arguments", &CardPlace::arguments);
-        nb::class_<Queue>(m, "Queue").def("close", [](Queue& q) {
-            nb::gil_scoped_release release;
-            q.close();
-        });
-        nb::class_<CardsOpen>(m, "CardsOpen")
-            .def_ro("queue", &CardsOpen::queue)
-            .def_ro("serve", &CardsOpen::serve);
-        m.def("open_cards", &open_cards);
-        m.def("serving", &serving);
-        nb::class_<EndWrite>(m, "EndWrite")
-            .def_ro("x", &EndWrite::x)
-            .def_ro("y", &EndWrite::y)
-            .def_ro("address", &EndWrite::address)
-            .def_ro("word", &EndWrite::word);
-        m.def("router_ends", &router_ends);
-        m.def("on_cards", [](std::shared_ptr<Queue> queue) {
-            return Calls{nullptr, std::move(queue), 0, 1, {1}};
-        });
-    }
-}  // namespace
-#endif
 
 NB_MODULE(probe, m) {
     nb::exception<Error>(m, "Error");
@@ -396,6 +327,7 @@ NB_MODULE(probe, m) {
     nb::class_<Calls>(m, "Calls")
         .def_rw("cores", &Calls::cores)
         .def_rw("program", &Calls::program)
+        .def_rw("kernels", &Calls::kernels)
         .def_prop_ro(
             "cards",
             [](Calls& c) {
@@ -444,12 +376,32 @@ NB_MODULE(probe, m) {
             c.queue->close();
         });
     m.def("simulated", &simulated);
-    m.def("exchanges", [](Calls& c, uint64_t seed, int count) {
+    // what komorebi_nn.session.Cards.queue holds, and the programs' numbers
+    m.def(
+        "on_cards",
+        [](
+            std::vector<std::array<uint64_t, kPlaces>> places,
+            uint32_t banks,
+            double limit,
+            uint32_t exchange,
+            std::vector<uint32_t> kernels
+        ) {
+            auto queue = std::make_shared<Queue>(queue_spec(places, banks, limit));
+            return Calls{nullptr, queue, 0, exchange, {1}, kernels};
+        }
+    );
+    m.def("moves", [](Calls& c, uint64_t seed, int count) {
         nb::gil_scoped_release release;
-        ThroughHost device(c.queue, c.exchange);
-        return exchanges(device, seed, count);
+        CardDevice device(c.queue, c.exchange, c.kernels);
+        return Moves(device, seed).run(count);
     });
-#ifdef KNN_CARD
-    bind_cards(m);
-#endif
+    m.def("exchanges", [](Calls& c, uint64_t seed, int count) {
+        nb::gil_scoped_release release;  // no kernels: the moves run on the host
+        if (c.kernels.empty()) {
+            ThroughHost device(c.queue, c.exchange);
+            return exchanges(device, seed, count, true);
+        }
+        CardDevice device(c.queue, c.exchange, c.kernels);
+        return exchanges(device, seed, count, false);
+    });
 }

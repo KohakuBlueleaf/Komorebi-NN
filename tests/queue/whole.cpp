@@ -1,5 +1,6 @@
 // The shared layer and the host reference, in the one file the test module is.
 #include "bridge/bridge.cpp"
+#include "bridge/card/device.cpp"
 #include "bridge/card/memory.cpp"
 #include "bridge/card/pages.cpp"
 #include "bridge/expr.cpp"

@@ -19,6 +19,8 @@ namespace knn::face {
     // so an ordinary contiguous [N, C, H, W] in torch. Null until the first write: a
     // new tensor costs nothing and gets its place from its first value.
     struct TtStorage {
+        // First, so the device outlives base: a tensor may be freed after close().
+        std::shared_ptr<Bridge> owner;
         Input base;
         // Held together with the storages that share base's memory, each a copy of the
         // others with nothing written since; the first write gives a base of its own.
@@ -28,7 +30,6 @@ namespace knn::face {
         at::ScalarType dtype = at::kByte;
         // Raw bytes written into the storage (torch.load), until its first typed use.
         at::Tensor pending;
-        std::shared_ptr<Bridge> owner;
         // Its values are kept whole on every card (parameters).
         bool everywhere = everywhere_scope();
 
@@ -36,13 +37,12 @@ namespace knn::face {
         static bool& everywhere_scope();
     };
 
-    // The open device, opened with the defaults on first use.
+    // The open device; opened on first use by komorebi_nn.device.
     Bridge& bridge();
     std::shared_ptr<Bridge> bridge_if_open();
-    // Opens `kind` ("host") with `cards` cards; raises when one is open already.
-    void open_bridge(
-        const std::string& kind, int cards, int64_t split_from, int64_t memory
-    );
+    // Makes `device` the open one; raises when one is open already.
+    void open_bridge(std::unique_ptr<Device> device, int64_t split_from);
+    // Waits for every call, then closes the device.
     void close_bridge();
 
     // Raises NotImplementedError for `what`.

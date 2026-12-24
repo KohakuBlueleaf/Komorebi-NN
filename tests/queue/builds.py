@@ -18,7 +18,8 @@ NATIVE = Path(komorebi.__file__).parents[1] / "komorebi_native"
 def _newest():
     """When the last of the sources changed."""
     kinds = ("*.c", "*.h", "*.cpp", "*.hpp")
-    found = [f for at in (HERE, SOURCES) for kind in kinds for f in at.rglob(kind)]
+    places = (HERE, HERE.parent / "kernels", SOURCES)
+    found = [f for at in places for kind in kinds for f in at.rglob(kind)]
     return max(file.stat().st_mtime for file in found)
 
 
@@ -26,15 +27,13 @@ def _old(out):
     return not out.exists() or out.stat().st_mtime < _newest()
 
 
-def module(folder, cards):
-    """The native module (probe.cpp) built into `folder`; `cards`: with the way to real
-    ones."""
-    out = Path(folder) / ("cards" if cards else "simulated") / "probe.abi3.so"
+def module(folder):
+    """The native module (probe.cpp) built into `folder`."""
+    out = Path(folder) / "probe.abi3.so"
     if _old(out):
         includes = [SOURCES / "native", SOURCES, HERE, NATIVE / "include"]
-        defines = ["KNN_CARD"] if cards else []
         source = HERE / "probe.cpp"
-        flags.build_cxx("pymodule", native.metal_tree(), out, source, includes, defines)
+        flags.build_cxx("pymodule", native.metal_tree(), out, source, includes)
     spec = importlib.util.spec_from_file_location("probe", out)
     made = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(made)
@@ -53,9 +52,12 @@ def simulated_card(folder):
         thread = SOURCES / "native" / "queue" / "thread" / "queue.c"
         built = folder / "thread.o"
         c = ["clang-20", "-std=gnu11", *given, "-c", thread, "-o", built]
+        moves, api = folder / "moves.o", HERE.parent / "kernels" / "api.cpp"
+        gxx = ["g++", "-std=c++20", "-O2", "-fPIC", "-fpermissive", "-w", "-c", api]
         cxx = ["clang++-20", "-std=c++20", *given, "-shared", HERE / "sim" / "card.cpp"]
         subprocess.run(c, check=True)
-        subprocess.run([*cxx, built, "-o", out], check=True)
+        subprocess.run([*gxx, "-o", moves], check=True)
+        subprocess.run([*cxx, built, moves, "-o", out], check=True)
     return out
 
 

@@ -443,6 +443,10 @@ namespace knn {
 
     // ---- the calls' ends, memory, counts ----
 
+    void CardMemory::close() {
+        queue_->close();
+    }
+
     void CardMemory::wait() {
         queue_->wait(queue_->last());
     }

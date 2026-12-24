@@ -44,8 +44,11 @@
 #define KNQ_S_STATE(c) (512u + 16u * (c)) /* KNQ_STATE_*, then a detail and a word */
 #define KNQ_STATUS_BYTES 4096u
 
-/* A card's error records, in its own host channel: call n's is n, what | detail << 8, a
- * word, n again. */
+/* In a card's host channel: its error records, and the queue's staging to the end. */
+#define KNQ_RECORDS_AT 4096u
+#define KNQ_STAGING_AT 65536u
+
+/* A card's error records: call n's is n, what | detail << 8, a word, n again. */
 #define KNQ_RECORD(n) ((n) % KNQ_LINES * 16u)
 #define KNQ_RECORDS_BYTES (KNQ_LINES * 16u)
 #define KNQ_REFUSED 1u  /* the dispatcher refused the command: detail its reason */
@@ -70,3 +73,9 @@
  * a7 a8 the error records' NoC address (inside 2 MiB) */
 #define KNQ_REGION_BLOCKS 0 /* the thread's region: KNQ_WINDOW blocks */
 #define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_BLOCK_WORDS * 4u)
+
+/* How the host stores `count` lines of 16 words, the first number `first`: `window` is
+ * whatever the function's maker gave with it. All are on their way when it returns. */
+typedef void (*KnqStore)(
+    void* window, uint32_t first, const uint32_t* words, uint32_t count
+);
