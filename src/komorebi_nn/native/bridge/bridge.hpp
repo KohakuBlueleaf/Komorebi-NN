@@ -1,0 +1,319 @@
+// The interface the torch side calls: tensors on one or several cards, and the families
+// of calls on them. Written once over a Device (device.hpp): this layer checks the
+// arguments, reads views, chooses where each result lives and makes it; the device runs
+// the dense work. docs/internals/bridge.md maps torch's operators onto these calls.
+//
+// Calls return at once; a result is ready when it is read. A wrong argument raises
+// Error at the call. A call that fails later marks its results, and the next use of
+// them raises; everything else goes on.
+//
+// Results are new tensors, except where a call says it writes one in place: those
+// return the tensor that now holds the values, which replaces the caller's.
+//
+// Precision, against float64, u = 2^-24 for fp32. Subnormals may be taken as 0; NaN and
+// infinities follow IEEE 754. A bf16 result is the fp32 one below rounded once, to
+// nearest even: at most 0.502 of a unit in its last place more than the fp32 bound.
+//   upload, download, move, write, concat, gather, scatter put, sort, max, min, integer
+//   arithmetic (modulo 2^32), casts to a wider dtype: exact. Casts to bf16: nearest
+//   even. map, each step in fp32: add sub mul 2 u; div sqrt rsqrt recip 4 u; exp exp2
+//   expm1 log log2 log10 log1p 16 u; pow, trigonometric, hyperbolic, erf, erfc, erfinv
+//   32 u; lgamma digamma 64 u (near a zero: that times 1, absolute). sum, mean, prod,
+//   scan, scatter add: accumulated in fp32, error of a sum at most (log2(n) + 8) u
+//   times the sum of the magnitudes (scan: n u). softmax, normalize, their gradients:
+//   statistics in fp32, 2^-18 relative. matmul, conv, attention and their gradients:
+//   accumulated in fp32; the error at most 2^-18 (fp32 operands) or 2^-16 (bf16
+//   operands, taken as exact) times the sum of the products' magnitudes.
+//   Precision::fast allows 2^-9 for a cheaper product. block floats: the nearest value
+//   the shared exponent allows.
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "bridge/device.hpp"
+#include "bridge/expr.hpp"
+#include "bridge/tensor.hpp"
+
+namespace knn {
+
+    enum class Precision : uint8_t { full, fast };
+
+    // The operator the calling thread is running, for messages (a name that outlives
+    // the calls made under it; null: none). A device keeps it with a call it queues.
+    const char*& current_op();
+
+    using Inputs = std::span<const Input>;
+
+    // How attention() is asked: Attention, its mask as an Input.
+    struct AttentionCall {
+        Input mask;
+        bool causal = false;
+        double scale = 1;
+        std::vector<int64_t> offsets_q, offsets_k;
+    };
+
+    class Bridge {
+    public:
+        // New tensors of at least `split_from` bytes are split over the cards.
+        Bridge(std::unique_ptr<Device> device, int64_t split_from);
+
+        Device& device() {
+            return *device_;
+        }
+
+        int cards() const {
+            return cards_;
+        }
+
+        // ---- tensors ----
+
+        // The placement a new tensor gets: split on its first dim that has at least one
+        // element a card when it is large, else the same on every card.
+        Placement placement_for(DType dtype, const Dims& shape) const;
+        Tensor empty(DType dtype, const Dims& shape, Placement placement);
+        Tensor upload(
+            const void* data, DType dtype, const Dims& shape, Placement placement
+        );
+        // Row-major host elements of `in`; waits for the calls that write it.
+        void download(const Input& in, void* data);
+        // The same values placed elsewhere; `in` itself when it is there already.
+        Tensor place(const Tensor& in, Placement placement);
+
+        // ---- map ----
+
+        // One call of `expr` over inputs that broadcast to one shape (`shape`: it, when
+        // the inputs do not give it). `dtypes`: one per output. An output's kind must
+        // suit its dtype: f for floats, i for i32 and u8 (its low 8 bits). `into[k]`
+        // (may be null): a tensor of the result's shape and dtype that output k writes
+        // in place; it keeps its placement. An input may be one of them.
+        std::vector<Tensor> map(
+            const Expr& expr,
+            Inputs inputs,
+            std::span<const DType> dtypes,
+            const Dims* shape = nullptr,
+            std::span<const Tensor> into = {}
+        );
+        // `in` in another dtype: floats to integers drop the fraction.
+        Tensor cast(const Input& in, DType dtype);
+
+        // ---- reduce ----
+
+        // `dims`: bit d set, dim d is reduced. keep: reduced dims stay with size 1.
+        // argmax and argmin give i32, the others `dtype` (integers wrap).
+        Tensor reduce(
+            ReduceOp op,
+            const Input& in,
+            uint32_t dims,
+            bool keep,
+            DType dtype,
+            double correction = 1
+        );
+        Tensor softmax(const Input& in, int dim, bool log, DType dtype);
+
+        // x normalised over the dims in `dims`, then times weight plus bias (null:
+        // none; x's rank, broadcast). center false: by the mean square alone. Layer,
+        // group (on a view with the groups a dim of their own), batch and RMS
+        // normalisation. mean (null without center) and var: fp32, reduced dims of
+        // size 1.
+        struct Normalized {
+            Tensor y, mean, var;
+        };
+
+        Normalized normalize(
+            const Input& x,
+            uint32_t dims,
+            const Input& weight,
+            const Input& bias,
+            double eps,
+            bool center = true
+        );
+
+        // `affine`: the shape weight and bias had. dweight and dbias in its shape.
+        struct NormalizeGrads {
+            Tensor x, weight, bias;
+        };
+
+        NormalizeGrads normalize_backward(
+            const Input& grad,
+            const Input& x,
+            const Tensor& mean,
+            const Tensor& var,
+            uint32_t dims,
+            const Input& weight,
+            const Dims& affine,
+            double eps,
+            std::array<bool, 3> wanted
+        );
+
+        // ---- contract ----
+
+        // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up.
+        // bias (null: none): [n]. b may be a block float.
+        Tensor matmul(
+            const Input& a,
+            const Input& b,
+            bool transpose_a,
+            bool transpose_b,
+            const Input& bias,
+            DType dtype
+        );
+        // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
+        // transposed convolution.
+        Tensor conv(
+            const Input& x,
+            const Input& w,
+            const Input& bias,
+            const Window& window,
+            int64_t groups,
+            DType dtype
+        );
+        Tensor conv_input_grad(
+            const Input& grad,
+            const Input& w,
+            const Dims& x_shape,
+            const Window& window,
+            int64_t groups,
+            DType dtype
+        );
+        Tensor conv_weight_grad(
+            const Input& grad,
+            const Input& x,
+            const Dims& w_shape,
+            const Window& window,
+            int64_t groups,
+            DType dtype
+        );
+
+        // Shapes as in Device::attention(). lse only when asked.
+        struct Attended {
+            Tensor out, lse;
+        };
+
+        Attended attention(
+            const Input& q,
+            const Input& k,
+            const Input& v,
+            const AttentionCall& how,
+            bool with_lse
+        );
+        // The gradients of q, k and v.
+        std::array<Tensor, 3> attention_backward(
+            const Input& grad,
+            const Input& q,
+            const Input& k,
+            const Input& v,
+            const Input& out,
+            const Input& lse,
+            const AttentionCall& how
+        );
+        // (values, i32 positions in x's spatial dims) of x [N, C, ..]; `spatial`: the
+        // output's spatial sizes.
+        std::pair<Tensor, Tensor> max_pool(
+            const Input& x,
+            const Dims& kernel,
+            const Window& window,
+            const Dims& spatial
+        );
+
+        // ---- move ----
+
+        // The elements of `in` as a tensor of its own.
+        Tensor move(const Input& in);
+        // The same, but it may share in.base's storage: for reading before the base is
+        // written again.
+        Tensor dense(const Input& in);
+        // Writes `value` (the view's sizes, target's dtype) through `view` of `target`,
+        // in place; returns what now holds target's values. add: overlaps are summed.
+        Tensor write(
+            WriteOp op, const Tensor& target, const View& view, const Input& value
+        );
+        Tensor concat(Inputs inputs, int dim);
+        // As Device::gather(). An index out of range raises at the result's next use.
+        Tensor gather(const Input& in, int dim, const Input& index);
+
+        // ---- scatter, scan, order ----
+
+        // Into `target`, in place; returns what now holds its values. source broadcasts
+        // to the index's shape (its size-1 dims standing for target's).
+        Tensor scatter(
+            ScatterOp op,
+            const Tensor& target,
+            int dim,
+            const Input& index,
+            const Input& source
+        );
+        // (values, positions); positions only for max and min.
+        std::pair<Tensor, Tensor> scan(
+            ScanOp op, const Input& in, int dim, DType dtype
+        );
+        // (values, i32 positions) of the first `count` elements along `dim`, sorted;
+        // stable, NaN the largest. All of them: count = in's size there.
+        std::pair<Tensor, Tensor> sort(
+            const Input& in, int dim, bool descending, int64_t count
+        );
+        // Positions of the elements that are not 0: [n, rank], i32. Waits.
+        Tensor nonzero(const Input& in);
+
+        // ---- random ----
+
+        // The same numbers for one card or several (Device::random()).
+        Tensor random(
+            RandomKind kind,
+            DType dtype,
+            const Dims& shape,
+            uint64_t seed,
+            uint64_t offset,
+            Placement placement
+        );
+        // How far `offset` goes on past a draw of `shape`.
+        static uint64_t random_count(const Dims& shape);
+
+        // ---- running ----
+
+        void wait() {
+            device_->wait();
+        }
+
+        // Applies to the calls made while it is set, from any thread.
+        void set_precision(Precision p) {
+            precision_ = p;
+        }
+
+        Precision precision() const {
+            return precision_;
+        }
+
+        // Counts since the bridge was made.
+        struct Counters {
+            std::atomic<int64_t> calls = 0, uploads = 0, downloads = 0;
+            // Conversions between placements that moved data between cards, and the
+            // bytes that arrived.
+            std::atomic<int64_t> exchanges = 0, exchanged_bytes = 0;
+        };
+
+        const Counters& counters() const {
+            return counters_;
+        }
+
+    private:
+        struct Plan;
+
+        Tensor result(DType dtype, const Dims& shape, Placement placement);
+        const Tensor& usable(const Tensor& t) const;
+        Input settled(const Input& in, Placement placement);
+        Tensor dense_at(const Input& in, Placement placement, bool fresh = false);
+        Tensor finish(const Tensor& partial, DType dtype);
+        Attention settled(const AttentionCall& how, Placement placement, const Dims& s);
+
+        std::unique_ptr<Device> device_;
+        int cards_;
+        int64_t split_from_;
+        std::atomic<Precision> precision_{Precision::full};
+        Counters counters_;
+    };
+
+}  // namespace knn

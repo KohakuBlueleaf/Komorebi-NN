@@ -1,0 +1,286 @@
+// The operation of a map: a small expression over the elements of its inputs, built
+// with ordinary operators and handed to a device as steps on registers.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "bridge/tensor.hpp"
+
+namespace knn {
+
+    // f: an fp32 value. i: a 32-bit integer, two's complement, wrapping. An input is an
+    // f or an i by its dtype; only to_f, to_i, bits_f and bits_i go between them.
+    enum class Kind : uint8_t { f, i };
+
+    enum class Op : uint8_t {
+        // Leaves: element of input a; the coordinate of the element along dim a of the
+        // whole output (an i, the same whichever card holds the element).
+        input,
+        index,
+        // f or i. rem has the divisor's sign, fmod the dividend's. min and max give NaN
+        // when an operand is NaN. sign(NaN) is NaN.
+        add,
+        sub,
+        mul,
+        min,
+        max,
+        rem,
+        fmod,
+        neg,
+        abs,
+        sign,
+        // f or i operands, an i result of 0 or 1. NaN is unequal to everything.
+        eq,
+        ne,
+        lt,
+        le,
+        // a (an i) not 0: b, else c.
+        where,
+        // f.
+        div,
+        pow,
+        atan2,
+        sqrt,
+        rsqrt,
+        recip,
+        exp,
+        exp2,
+        expm1,
+        log,
+        log2,
+        log10,
+        log1p,
+        sin,
+        cos,
+        tan,
+        asin,
+        acos,
+        atan,
+        sinh,
+        cosh,
+        tanh,
+        asinh,
+        acosh,
+        atanh,
+        erf,
+        erfc,
+        erfinv,
+        lgamma,
+        digamma,
+        floor,
+        ceil,
+        trunc,
+        round,  // half to even
+        // i. idiv drops the fraction; shr keeps the sign; gcd is not negative.
+        idiv,
+        bit_and,
+        bit_or,
+        bit_xor,
+        shl,
+        shr,
+        gcd,
+        // Between the kinds. to_i drops the fraction, saturates, and takes NaN to 0;
+        // bits_f and bits_i keep the 32 bits.
+        to_f,
+        to_i,
+        bits_f,
+        bits_i,
+        count_
+    };
+
+    const char* name(Op op);
+    // How many operands `op` reads (a leaf: 0).
+    int arity(Op op);
+
+    // One step on registers. An operand below kScalar is a register; from kScalar on it
+    // is scalar number (operand - kScalar). input and index: `a` is the number itself.
+    constexpr uint8_t kScalar = 0x80;
+
+    struct Step {
+        Op op;
+        Kind kind;  // of the result
+        uint8_t dst = 0, a = 0, b = 0, c = 0;
+
+        bool operator==(const Step&) const = default;
+    };
+
+    constexpr int kMapInputs = 8;
+    constexpr int kMapOutputs = 4;
+    constexpr int kMapRegisters = 8;
+    constexpr int kMapSteps = 96;
+    constexpr int kMapScalars = 48;
+
+    // An expression as a device runs it. Two calls that differ in their scalars only
+    // have equal steps and outputs, so what a device prepares for one serves the other.
+    struct Program {
+        std::vector<Step> steps;
+        std::vector<uint8_t> outputs;  // operands, one per output
+        std::vector<Kind> output_kinds;
+        std::vector<double> scalars;  // each read as the kind of the step using it
+        int inputs = 0, registers = 0;
+    };
+
+    class Expr;
+
+    // A value of an expression; combine values with operators and the functions below.
+    struct Value {
+        Expr* expr = nullptr;
+        int id = 0;
+        Kind kind = Kind::f;
+    };
+
+    class Expr {
+    public:
+        // The next input (its dtype gives its kind).
+        Value input(DType dtype);
+        // The coordinate along dim `dim` of the output, an i.
+        Value index(int dim);
+        // A constant for every element; an i outside the int32 range raises, naming it.
+        Value scalar(double v, Kind kind = Kind::f);
+
+        // The value `op` gives; raises when the operands' kinds do not suit it.
+        Value apply(Op op, Value a, Value b = {}, Value c = {});
+
+        // Makes `v` the next output.
+        void output(Value v);
+
+        int inputs() const {
+            return inputs_;
+        }
+
+        // The steps with registers given: each input is read at its first use, and a
+        // register is free after the last use of its value. Raises past the limits.
+        Program lower() const;
+
+    private:
+        struct Node {
+            Op op;
+            Kind kind;
+            bool is_scalar = false;
+            int a = -1, b = -1, c = -1;
+            double value = 0;
+        };
+
+        Value add(Node n);
+
+        std::vector<Node> nodes_;
+        std::vector<int> outputs_;
+        int inputs_ = 0;
+    };
+
+#define KNN_BINARY(NAME, OP)                                        \
+    inline Value NAME(Value a, Value b) {                           \
+        return a.expr->apply(Op::OP, a, b);                         \
+    }                                                               \
+    inline Value NAME(Value a, double b) {                          \
+        return a.expr->apply(Op::OP, a, a.expr->scalar(b, a.kind)); \
+    }                                                               \
+    inline Value NAME(double a, Value b) {                          \
+        return b.expr->apply(Op::OP, b.expr->scalar(a, b.kind), b); \
+    }
+    KNN_BINARY(operator+, add)
+    KNN_BINARY(operator-, sub)
+    KNN_BINARY(operator*, mul)
+    KNN_BINARY(operator/, div)
+    KNN_BINARY(min, min)
+    KNN_BINARY(max, max)
+    KNN_BINARY(rem, rem)
+    KNN_BINARY(fmod, fmod)
+    KNN_BINARY(pow, pow)
+    KNN_BINARY(atan2, atan2)
+    KNN_BINARY(idiv, idiv)
+    KNN_BINARY(operator==, eq)
+    KNN_BINARY(operator!=, ne)
+    KNN_BINARY(operator<, lt)
+    KNN_BINARY(operator<=, le)
+    KNN_BINARY(operator&, bit_and)
+    KNN_BINARY(operator|, bit_or)
+    KNN_BINARY(operator^, bit_xor)
+    KNN_BINARY(operator<<, shl)
+    KNN_BINARY(operator>>, shr)
+    KNN_BINARY(gcd, gcd)
+#undef KNN_BINARY
+
+    inline Value operator>(Value a, Value b) {
+        return b < a;
+    }
+
+    inline Value operator>(Value a, double b) {
+        return b < a;
+    }
+
+    inline Value operator>=(Value a, Value b) {
+        return b <= a;
+    }
+
+    inline Value operator>=(Value a, double b) {
+        return b <= a;
+    }
+
+#define KNN_UNARY(NAME, OP)              \
+    inline Value NAME(Value a) {         \
+        return a.expr->apply(Op::OP, a); \
+    }
+    KNN_UNARY(operator-, neg)
+    KNN_UNARY(abs, abs)
+    KNN_UNARY(sign, sign)
+    KNN_UNARY(sqrt, sqrt)
+    KNN_UNARY(rsqrt, rsqrt)
+    KNN_UNARY(recip, recip)
+    KNN_UNARY(exp, exp)
+    KNN_UNARY(exp2, exp2)
+    KNN_UNARY(expm1, expm1)
+    KNN_UNARY(log, log)
+    KNN_UNARY(log2, log2)
+    KNN_UNARY(log10, log10)
+    KNN_UNARY(log1p, log1p)
+    KNN_UNARY(sin, sin)
+    KNN_UNARY(cos, cos)
+    KNN_UNARY(tan, tan)
+    KNN_UNARY(asin, asin)
+    KNN_UNARY(acos, acos)
+    KNN_UNARY(atan, atan)
+    KNN_UNARY(sinh, sinh)
+    KNN_UNARY(cosh, cosh)
+    KNN_UNARY(tanh, tanh)
+    KNN_UNARY(asinh, asinh)
+    KNN_UNARY(acosh, acosh)
+    KNN_UNARY(atanh, atanh)
+    KNN_UNARY(erf, erf)
+    KNN_UNARY(erfc, erfc)
+    KNN_UNARY(erfinv, erfinv)
+    KNN_UNARY(lgamma, lgamma)
+    KNN_UNARY(digamma, digamma)
+    KNN_UNARY(floor, floor)
+    KNN_UNARY(ceil, ceil)
+    KNN_UNARY(trunc, trunc)
+    KNN_UNARY(round, round)
+    KNN_UNARY(bits_f, bits_f)
+    KNN_UNARY(bits_i, bits_i)
+#undef KNN_UNARY
+
+    // The value as an f or an i; itself when it is one.
+    inline Value to_f(Value a) {
+        return a.kind == Kind::f ? a : a.expr->apply(Op::to_f, a);
+    }
+
+    inline Value to_i(Value a) {
+        return a.kind == Kind::i ? a : a.expr->apply(Op::to_i, a);
+    }
+
+    inline Value where(Value cond, Value a, Value b) {
+        return cond.expr->apply(Op::where, cond, a, b);
+    }
+
+    inline Value where(Value cond, Value a, double b) {
+        return where(cond, a, cond.expr->scalar(b, a.kind));
+    }
+
+    inline Value where(Value cond, double a, Value b) {
+        return where(cond, cond.expr->scalar(a, b.kind), b);
+    }
+
+}  // namespace knn
