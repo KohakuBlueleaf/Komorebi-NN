@@ -14,7 +14,9 @@ the card's X280 runs the list; the host only appends to it.
 | `thread/queue.c` | the thread |
 | `queue.hpp` `queue.cpp` | `Queue`: order, append, completions, errors, upload and download |
 | `uses.hpp` `arena.hpp` | which calls used a piece of memory; the allocator |
-| `metal_port.hpp` | the only file with tt-metal's types: the window onto the list, the status page |
+| `places.hpp` | the queue made from the numbers a loaded session gives |
+| `../cards/cards.cpp` | the only file with tt-metal's types: the window onto the list, the status page. A module of its own (`_cards`), built when cards are first opened |
+| `../bridge/card/` | the Device on the cards: `memory.*` storage, transfers, exchanges; `device.*` the calls |
 | `../../session.py` `../../driver.py` | the Komorebi session under it; what is asked of the card's driver |
 
 ## The order of calls
@@ -55,6 +57,24 @@ For rule 2 the entry names the other cards, and the thread reads their word of t
 `tests/queue/test_queue.py` runs the thread's own code on simulated cards that end commands in
 any order, each reading its inputs at one moment and writing its output in two later ones.
 Leaving out any one of the four parts of the rule makes it fail.
+
+## From a call to the queue
+
+`CardDevice::run` (`bridge/card/device.cpp`) is the way every call takes: for each card it has
+the family's planner (`kernels/plan/`) give its commands, finds the tensors each command names
+by their bank addresses, and gives the i-th commands of all cards to the queue as one call.
+Scratch a planner asks for is a storage, freed with the call and used again only after it.
+
+A new family is three places:
+
+1. its kernels in `KERNELS` (`session.py`), in the order of `nn::plan::Kernel`: its class is
+   loaded with the rest;
+2. the Device's method, with the planner's call inside `run`;
+3. its views in `CardDevice::takes`.
+
+A call that has no kernel raises an error that names it. `random` is made by the host reference and
+uploaded. `KOMOREBI_NN_DEVICE=cards` makes `mesh()`, `device()` and the first use of `"tt"` open
+Tenstorrent cards; without it the calls run on the host reference.
 
 ## The list
 
@@ -104,3 +124,50 @@ driver's own hugepage, not in the process's memory.
 The next process that opens the card finds the X280's two clusters in a program that is
 over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
 needed. A process that is stopped and continued (Ctrl-Z) keeps its card.
+
+## Tests and costs
+
+Without a card (a tt-metal tree is needed): `pytest tests/queue`. The simulated cards run the
+thread's own code, the test's calls, the exchange, and the moves by their own reader.
+
+On cards, through whatever shares them on the machine, with `PYTHONPATH=src:tests/queue`:
+
+| Command | What |
+|---|---|
+| `python tests/queue/on_cards.py --cards 0,1 --build DIR --calls 100000` | random calls against numpy, bad ones among them |
+| `.. --calls 0 --moves 2000 --exchanges 500 --rounds 8` | the Device against the host reference, bit for bit |
+| `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
+| `KOMOREBI_NN_DEVICE=cards python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
+
+A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
+in microseconds (`--account`):
+
+| Part | one card | two cards |
+|---|---|---|
+| the thread, from an event to the next submit, taking a new entry on the way | 3.70 | 6.49 |
+| the same with no entry left to take | 1.62 | 2.68 |
+| the submit itself | 0.52 | 0.86 |
+| from there to the core's first instruction (dispatcher and launch) | 1.46 | 2.76 |
+| the kernel | 0.02 | 0.02 |
+| from its last instruction to the event in the thread's hand (completion) | 1.39 | 2.85 |
+| a whole call | 7.06 | 12.68 |
+
+A call whose descriptor is a block costs 0.13 us more for each of its words on one card and 0.23
+on two, most of it the thread copying them (`--costs`, one core, one page, in a chain):
+
+| Words of the block | one card | two cards |
+|---|---|---|
+| 1 | 14.4 | 21.8 |
+| 32 | 18.8 | 30.2 |
+| 128 | 31.2 | 52.2 |
+| 256 | 47.1 | 79.3 |
+
+A torch operator, microseconds: waited for, in a chain, and what Python and the host take
+to give it (`moves_in_torch.py`, bf16):
+
+| Operator | one card | two cards |
+|---|---|---|
+| `cat` that copies whole pages, 32 x 32 | 39.2 / 27.6 / 17.3 | 60.6 / 46.3 / 23.6 |
+| `flip(0)`, 32 x 32 | 37.3 / 32.8 / 8.6 | 62.1 / 50.6 / 15.9 |
+| `cat` that copies whole pages, 1024 x 1024 | 73.0 / 66.8 / 22.1 | 109.5 / 98.0 / 38.6 |
+| `flip(0)`, 1024 x 1024 | 94.9 / 89.9 / 8.3 | 100.7 / 81.2 / 16.6 |

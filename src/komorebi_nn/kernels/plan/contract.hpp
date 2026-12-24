@@ -522,7 +522,7 @@ namespace nn::plan {
         const View& view,
         const std::vector<int64_t>& strides,
         int64_t columns,
-        Source& source,
+        RowSource& source,
         Pages& pages
     ) {
         const Store& store = view.store;
@@ -538,7 +538,7 @@ namespace nn::plan {
         }
         int64_t last = row;
         for (size_t d = 0; d < source.axes.size(); ++d) {
-            Axis& axis = source.axes[d];
+            RowAxis& axis = source.axes[d];
             if (axis.extent == 1) {
                 axis.step = 0;
                 continue;
@@ -565,8 +565,8 @@ namespace nn::plan {
 
     // Whether each tile of the output reads one whole tile of the storage; `pages` then
     // steps over them, `matrix` tile rows of the output at a time.
-    inline bool whole_rows(const Source& source, Pages& pages, uint32_t& matrix) {
-        const Axis& inner = source.axes.back();
+    inline bool whole_rows(const RowSource& source, Pages& pages, uint32_t& matrix) {
+        const RowAxis& inner = source.axes.back();
         const size_t outer = source.axes.size() - 1;
         if (
             source.taps() != 1 || !inner.plain() || source.first % 32 ||
@@ -579,7 +579,7 @@ namespace nn::plan {
         all.first += source.first / 32 * pages.row;
         all.loops = outer;
         for (size_t d = 0; d < outer; ++d) {
-            const Axis& axis = source.axes[d];
+            const RowAxis& axis = source.axes[d];
             const int64_t step = axis.stride * axis.step;
             if (
                 axis.before != 0 || step % 32 ||
@@ -620,7 +620,7 @@ namespace nn::plan {
         }
 
         // The plan of `p`, whose addresses are 0, for `source` where it is not null.
-        const Made& of(Product p, const Source* source, const Card& card) {
+        const Made& of(Product p, const RowSource* source, const Card& card) {
             std::vector<uint8_t> key = bytes_of(p);
             if (source) {
                 const auto add = [&](int64_t value) {
@@ -628,7 +628,7 @@ namespace nn::plan {
                     key.insert(key.end(), from, from + sizeof(value));
                 };
                 add(source->first);
-                for (const Axis& x : source->axes) {
+                for (const RowAxis& x : source->axes) {
                     for (
                         const int64_t value :
                         {
@@ -659,7 +659,7 @@ namespace nn::plan {
                 throw std::runtime_error(
                     "product: no block of it fits the arena of " +
                     std::to_string(kArenaBytes) +
-                    " bytes; make kArenaBytes (contract/product.h) larger"
+                    " bytes; make kArenaBytes (common/nn_abi.h) larger"
                 );
             }
             if (source) {
@@ -677,7 +677,7 @@ namespace nn::plan {
     // those of `source`, or whole pages already where it is null.
     inline Estimate plan_product(
         Product& p,
-        Source* source,
+        RowSource* source,
         Fidelity fidelity,
         const Card& card,
         Products& products,
@@ -810,14 +810,14 @@ namespace nn::plan {
         }
         // a as whole pages; else as rows to gather, where b has no batches; else a
         // copy.
-        Source source;
+        RowSource source;
         bool rows = false;
         if (!whole_pages(spread(a), p.a)) {
             const View all = spread(a);
             if (p.runs == 1 && (k == 1 || all.strides[rank - 1] == 1)) {
                 for (size_t i = 0; i + 1 < rank; ++i) {
                     const int64_t size = all.strides[i] == 0 ? 1 : all.sizes[i];
-                    Axis axis;
+                    RowAxis axis;
                     axis.size = axis.room = axis.extent = all.sizes[i];
                     axis.stride = size == 1 && all.sizes[i] > 1 ? 0 : 1;
                     axis.extent = size;
@@ -917,14 +917,14 @@ namespace nn::plan {
 
         // Each batch and spatial dimension is an axis of the rows.
         const bool pitched = out.shape.size() > 2;
-        const auto rows_of = [&](const View& view, int64_t held, Source& source) {
+        const auto rows_of = [&](const View& view, int64_t held, RowSource& source) {
             source.axes.clear();
             std::vector<int64_t> strides;
             for (size_t d = 0; d < rank; ++d) {
                 if (d == 1) {
                     continue;
                 }
-                Axis axis;
+                RowAxis axis;
                 axis.size = axis.room = sizes[d];
                 axis.extent = view.sizes[d];
                 if (d > 1) {
@@ -941,7 +941,7 @@ namespace nn::plan {
             }
             return source_rows(view, strides, held, source, p.a);
         };
-        Source source;
+        RowSource source;
         const bool even = groups == 1 || each % 32 == 0;
         if (
             !even || (x.sizes[1] > 1 && x.strides[1] != 1) ||

@@ -114,7 +114,7 @@ namespace nn {
 
     private:
         void start() {
-            block_ = Block(p_, here_, number_);
+            block_ = ProductBlock(p_, here_, number_);
             own_ = band(block_.tiles(), here_.shares, here_.share);
             state_ = p_.biased ? kBias : here_.shares > 1 ? kSummed : kMade;
         }
@@ -218,7 +218,7 @@ namespace nn {
         const Tokens tokens_;
         const uint32_t total_;
         uint32_t number_ = 0;
-        Block block_{p_, here_, 0};
+        ProductBlock block_{p_, here_, 0};
         Band own_{};
         State state_ = kMade;
     };

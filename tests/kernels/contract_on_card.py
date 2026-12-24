@@ -12,10 +12,10 @@ import komorebi as km
 import numpy as np
 
 from komorebi_nn.kernels.contract.contract import Contract
-from komorebi_nn.kernels.move.move import Move
+from komorebi_nn.kernels.local import Local
 
-PRODUCT = 2  # plan.hpp's Kernel
-HANDLERS = [Move.copy, Move.pages, Contract.product]
+PRODUCT = 3  # plan.hpp's Kernel
+HANDLERS = [Local.copy, Local.pages, Local.map, Contract.product]
 
 
 def submit(run, sizes, block, call, repeat, failed):
@@ -62,9 +62,9 @@ def main():
             [any(product[:i] & (calls[:i] == call)) for i, call in enumerate(calls)]
         )
         for made, chosen in (
-            (Move, ~product & ~later),
+            (Local, ~product & ~later),
             (Contract, product),
-            (Move, ~product & later),
+            (Local, ~product & later),
         ):
             if not chosen.any():
                 continue
@@ -72,6 +72,8 @@ def main():
             run = session.load(made(session=session, form="runtime"))
             marks.append(("run", time.time()))
             try:
+                if made is Contract:
+                    run.wait(run.submit(Contract.clear))
                 for i in np.flatnonzero(chosen):
                     us[i] = submit(
                         run, sizes[i], blocks[i], int(calls[i]), repeat, failed

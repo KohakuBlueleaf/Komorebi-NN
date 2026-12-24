@@ -34,6 +34,7 @@ namespace knn {
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;
+        void map(const Program& program, Operands inputs, Operands outputs) override;
         void matmul(
             const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
         ) override;
@@ -50,7 +51,6 @@ namespace knn {
 
         // ---- no kernels yet: an error that names the call ----
 
-        void map(const Program&, Operands, Operands) override;
         void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void softmax(const Operand&, int, bool, const Tensor&) override;
         void normalize(

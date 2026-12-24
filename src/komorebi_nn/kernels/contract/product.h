@@ -1,6 +1,6 @@
-// The words of a product, out[i, j] = sum over k = (t, c), taps and channels, of a[i,
-// k] b[k, j] + bias[j]; a[i, (t, c)] is row source(i, t), column c of a's storage, or
-// 0.
+// The words of a product, out[i, j] = sum over k = (tap t, channel c) of a[i, k] b[k,
+// j]
+// + bias[j]; a[i, (t, c)] is row source(i, t), column c of a's storage, or 0.
 #pragma once
 
 #include <stdint.h>
@@ -11,9 +11,8 @@ namespace nn {
 
     constexpr uint32_t kBatchLoops = 6;
     constexpr uint32_t kPanels = 4;
-    constexpr uint32_t kMostSlots = 4;         // chunks of an operand in L1
-    constexpr uint32_t kArenaBytes = 1085440;  // of contract.py's arena
-    constexpr uint32_t kTablePage = 2048;      // bytes of a page of the table of copies
+    constexpr uint32_t kMostSlots = 4;     // chunks of an operand in L1
+    constexpr uint32_t kTablePage = 2048;  // bytes of a page of the table of copies
     constexpr uint32_t kMostTiles = 240;   // of a chunk: a transaction id counts 255
     constexpr uint32_t kSumBytes = 4096;   // a tile of sums, fp32
     constexpr uint32_t kZeroBytes = 1024;  // sixteen rows of a face, fp32
@@ -47,15 +46,13 @@ namespace nn {
         uint32_t matrix;  // tile rows of one matrix of a and out
         uint32_t rest;    // elements of the last channel tile; 0: all 32
 
-        // Cells of cell_x x cell_y cores, each with some of the runs or of one run's
-        // rows, cut in bands down it; split_x x split_y neighbours share the channels
-        // of a sum.
+        // Cells of cell_x x cell_y cores, each with some runs or some rows of one run,
+        // cut in bands; split_x x split_y neighbours share the channels of a sum.
         uint8_t grid_x, cells_x, cells, cell_x, cell_y, split_x, split_y;
         uint8_t panels[kPanels];  // first columns of the runs one multicast covers
 
-        // A core's work: down x across blocks of block_m x block_n tiles, each the sum
-        // of chunks of block_t taps of block_c channel tiles; sub_m x sub_n tiles in
-        // Dst.
+        // A core's work: down x across blocks of block_m x block_n tiles, sums of
+        // chunks of block_t taps x block_c channel tiles; sub_m x sub_n tiles in Dst.
         uint8_t block_m, block_n, block_c, sub_m, sub_n;
         uint16_t block_t, pieces, groups;  // chunks a group of channels, groups a block
         uint16_t down, across, turns;      // turns: the most runs of a cell
@@ -173,12 +170,12 @@ namespace nn {
         }
     };
 
-    // Block number `at` of a core: which run, and which tiles of the whole.
-    struct Block {
+    // ProductBlock number `at` of a core: which run, and which tiles of the whole.
+    struct ProductBlock {
         uint32_t run, row_block, column_block;
         Band rows, columns;  // count 0: past the core's band
 
-        Block(const Product& p, const Seat& here, uint32_t at) {
+        ProductBlock(const Product& p, const Seat& here, uint32_t at) {
             const uint32_t each = uint32_t(p.down) * p.across;
             const uint32_t turn = at / each;
             const uint32_t block = at - turn * each;
@@ -202,7 +199,7 @@ namespace nn {
 
     // Chunk number `at` of a core: its block, and which taps of which channels.
     struct Chunk {
-        Block block;
+        ProductBlock block;
         uint32_t piece;  // of the chunks of its group of channels
         Band channels, taps;
 
@@ -230,8 +227,10 @@ namespace nn {
             piece = p.keeps_rows ? in : outer;
             uint32_t group = (p.keeps_rows ? outer : in) + here.first_group;
             group -= group >= p.groups ? p.groups : 0;
-            channels = Block::cut(here.channels, false, group * p.block_c, p.block_c);
-            taps = Block::cut({0, p.taps}, false, piece * p.block_t, p.block_t);
+            channels = (
+                ProductBlock::cut(here.channels, false, group * p.block_c, p.block_c)
+            );
+            taps = ProductBlock::cut({0, p.taps}, false, piece * p.block_t, p.block_t);
         }
     };
 

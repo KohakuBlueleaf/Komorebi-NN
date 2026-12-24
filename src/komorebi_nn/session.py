@@ -1,6 +1,7 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import functools
 import hashlib
 import importlib.util
 import os
@@ -16,16 +17,25 @@ from komorebi.device import native as metal
 from komorebi.program import thread
 
 from komorebi_nn.driver import DriverFile, take_back
+from komorebi_nn.kernels.arena import apart
 from komorebi_nn.kernels.contract.contract import Contract
-from komorebi_nn.kernels.move.move import Move
+from komorebi_nn.kernels.local import Local
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
+THREAD = HERE / "native" / "queue" / "thread" / "queue.c"
 FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
-KERNELS = [(Move, "copy"), (Move, "pages"), (Contract, "product")]
+KERNELS = [
+    (Local, "copy"),
+    (Local, "pages"),
+    (Local, "map"),
+    (Contract, "product"),
+]
+MESH_KERNEL_BYTES = 100 << 10  # of a core's L1, for the kernels of KERNELS
+SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
@@ -58,10 +68,15 @@ def exchange(compute):
 
 def families(opened):
     """The programs behind the device's calls, for the Komorebi session `opened`."""
-    classes = dict.fromkeys(family for family, _ in KERNELS)
-    return [family(session=opened, form="runtime") for family in classes]
+    made = []
+    for family in dict.fromkeys(family for family, _ in KERNELS):
+        made.append(family(session=opened, form="runtime", beside=apart(made)))
+    for program in made:  # one set for the load: the last class has them all
+        program.compute = made[-1].compute
+    return made
 
 
+@functools.cache
 def ports():
     """The module _cards (native/cards), built at the first use on a tt-metal tree."""
     source = HERE / "native" / "cards" / "cards.cpp"
@@ -98,11 +113,14 @@ class Cards:
     ):
         self.queue, self.files, self.lanes = None, [], []
         if not mock.active():
+            words = ports().hart_words()
             for card in cards:
-                take_back(card)
+                take_back(card, words)
             # a dying process closes its files in this order: the threads' stop words go
             # before the session's own files, which unmap the host's memory
             self.files = [DriverFile(card) for card in cards]
+        if len(cards) > 1:  # several cards are not opened again to follow the kernels
+            session.setdefault("kernel_bytes", MESH_KERNEL_BYTES)
         self.session = km.Session(cards=list(cards), log=log, **session)
         self.session.open()
         try:
@@ -132,9 +150,10 @@ class Cards:
             for program in programs:
                 program.defines["KM_ISLAND_NEAR"] = 1
         self.programs = [*programs, exchange(programs[0].compute)]
+        self.programs[0].slots(count=min(len(self.programs), SLOTS))
         self.programs[0].thread(
             cluster=CLUSTER,
-            sources=[HERE / "native" / "queue" / "thread" / "queue.c"],
+            sources=[THREAD],
             regions={"blocks": WORDS["KNQ_REGION_BYTES"]},
             handlers={"serve": WORDS["KNQ_HANDLER_SERVE"]},
         )
@@ -144,6 +163,9 @@ class Cards:
         self.run = session.load(self.programs, deadline=deadline, wait=deadline + 5.0)
         if mock.active():  # built, and nothing to run it on
             return
+        for program in programs:
+            if "clear" in program.handlers:  # words its commands leave zero
+                self.run.wait(self.run.submit(program.handler("clear")))
         native, channels = ports(), [self._channel(i) for i in range(count)]
         status = channels[0][: WORDS["KNQ_STATUS_BYTES"]]
         status[:] = 0

@@ -25,7 +25,8 @@ class Block(nn.Module):
 
     def forward(self, x):
         """[N, 3, H, W] to [N, channels, classes]."""
-        x = self.wide(self.down(self.stem(x)))
+        x = self.down(self.stem(x).relu())
+        x = (x + self.wide(x.relu())).relu()
         x = self.line(x.flatten(2))  # [N, channels, pixels]
         alike = x @ x.transpose(1, 2) / x.shape[2]
         return self.head(alike)

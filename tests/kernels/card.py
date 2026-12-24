@@ -133,7 +133,7 @@ class Memory:
     def run_on_host(self, commands):
         self.use()
         for kernel, cores, block in commands:
-            failed = self.lib.nn_host_move(kernel, cores, block)
+            failed = self.lib.nn_host_run(kernel, cores, block, len(block))
             if failed:
                 raise RuntimeError(f"core {failed - 1} did not end")
 

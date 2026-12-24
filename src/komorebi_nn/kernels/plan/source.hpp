@@ -13,7 +13,7 @@ namespace nn::plan {
 
     // A dimension of the output's rows and of the taps: position i * stride + t *
     // dilation - before of the storage, `step` rows each, inside 0 .. extent - 1.
-    struct Axis {
+    struct RowAxis {
         int64_t size = 1;  // output rows; those from size to room - 1 are padding
         int64_t room = 1;
         int64_t taps = 1, stride = 1, dilation = 1, before = 0;
@@ -25,14 +25,14 @@ namespace nn::plan {
         }
     };
 
-    class Source {
+    class RowSource {
     public:
-        std::vector<Axis> axes;  // the outer first
-        int64_t first = 0;       // the storage's row at position 0 of every axis
+        std::vector<RowAxis> axes;  // the outer first
+        int64_t first = 0;          // the storage's row at position 0 of every axis
 
         int64_t rows() const {
             int64_t n = 1;
-            for (const Axis& axis : axes) {
+            for (const RowAxis& axis : axes) {
                 n *= axis.room;
             }
             return n;
@@ -40,7 +40,7 @@ namespace nn::plan {
 
         int64_t taps() const {
             int64_t n = 1;
-            for (const Axis& axis : axes) {
+            for (const RowAxis& axis : axes) {
                 n *= axis.taps;
             }
             return n;
@@ -48,15 +48,15 @@ namespace nn::plan {
 
         // Joins axes that together are one: the outer steps over the whole inner.
         void join() {
-            std::vector<Axis> kept;
-            for (const Axis& axis : axes) {
+            std::vector<RowAxis> kept;
+            for (const RowAxis& axis : axes) {
                 if (
                     axis.size == 1 && axis.room == 1 && axis.plain() && axes.size() > 1
                 ) {
                     continue;
                 }
                 if (!kept.empty()) {
-                    Axis& outer = kept.back();
+                    RowAxis& outer = kept.back();
                     if (
                         axis.plain() && axis.room == axis.size && outer.taps == 1 &&
                         outer.stride == 1 && outer.before == 0 &&
@@ -81,7 +81,7 @@ namespace nn::plan {
         // from `begin`; from -1: zeros. Rows of padding are left out.
         template <typename Emit>
         void runs(int64_t begin, int64_t end, int64_t tap, Emit emit) const {
-            const Axis& inner = axes.back();
+            const RowAxis& inner = axes.back();
             const int64_t inner_tap = tap % inner.taps, outer_tap = tap / inner.taps;
             int64_t to = -1, from = -1, n = 0;  // the run being joined
             const auto add = [&](int64_t at, int64_t row, int64_t count) {
@@ -106,7 +106,7 @@ namespace nn::plan {
                 int64_t row = first, outer = line, taps = outer_tap;
                 bool inside = true, padding = count <= 0;
                 for (size_t d = axes.size() - 1; d-- > 0;) {
-                    const Axis& axis = axes[d];
+                    const RowAxis& axis = axes[d];
                     const int64_t place = outer % axis.room;
                     const int64_t at = (
                         place * axis.stride + taps % axis.taps * axis.dilation -
@@ -160,7 +160,7 @@ namespace nn::plan {
     // The table of copies of a source, and what its chunks take.
     class Copies {
     public:
-        explicit Copies(const Source& source) :
+        explicit Copies(const RowSource& source) :
             source_(source), tiles_((source.rows() + 31) / 32), taps_(source.taps()) {
             starts_.reserve(tiles_ * taps_ + 1);
             runs_.reserve(tiles_ * taps_);
@@ -267,7 +267,7 @@ namespace nn::plan {
                 const Band rows = band(p.rows, bands, b);
                 for (uint32_t d = 0; d < p.down; ++d) {
                     const Band block = (
-                        Block::cut(rows, false, d * p.block_m, p.block_m)
+                        ProductBlock::cut(rows, false, d * p.block_m, p.block_m)
                     );
                     uint32_t* const begin = &words[(b * p.down + d) * each];
                     uint32_t* end = begin + p.pieces;
@@ -276,7 +276,7 @@ namespace nn::plan {
                     std::vector<bool> read;
                     for (uint32_t piece = 0; piece < p.pieces; ++piece) {
                         begin[piece] = end - begin;
-                        const Band taps = Block::cut(
+                        const Band taps = ProductBlock::cut(
                             {0, p.taps}, false, piece * p.block_t, p.block_t
                         );
                         if (piece == 0 || !p.keeps_rows) {
@@ -366,7 +366,7 @@ namespace nn::plan {
             return words;
         }
 
-        const Source source_;
+        const RowSource source_;
         const int64_t tiles_, taps_;
         std::vector<uint32_t> starts_, runs_;  // by tile row and tap; of reads_, copies
         std::vector<uint32_t> reads_;          // source tile rows

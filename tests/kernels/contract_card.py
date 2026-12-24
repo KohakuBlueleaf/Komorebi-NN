@@ -14,7 +14,7 @@ import numpy as np
 
 BASE = card.BASE
 HERE = Path(__file__).resolve().parent
-PRODUCT = 2  # plan.hpp's Kernel
+PRODUCT = 3  # plan.hpp's Kernel
 
 
 def library():
@@ -74,11 +74,10 @@ class Memory(card.Memory):
     def run_on_host(self, commands):
         self.use()
         for kernel, cores, block, _ in commands:
-            run = self.lib.nn_host_product if kernel == PRODUCT else None
             failed = (
-                run(cores, block)
-                if run
-                else self.lib.nn_host_move(kernel, cores, block)
+                self.lib.nn_host_product(cores, block)
+                if kernel == PRODUCT
+                else self.lib.nn_host_run(kernel, cores, block, len(block))
             )
             if failed:
                 raise RuntimeError(f"kernel {kernel}, core {failed - 1} went wrong")

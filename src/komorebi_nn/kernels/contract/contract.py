@@ -2,23 +2,15 @@
 command. The planner (plan/contract.hpp) picks its cores and blocks by time."""
 
 import komorebi as km
-
-ARENA_WORDS = 271360  # product.h's kArenaBytes, laid out by the planner
-
-CLEAR = """
-    #include "../../cells.hpp"
-    for (uint32_t i = 0; i < nn::kCells; ++i) {
-        nn::set_cell(get_write_ptr(cells), i, 0);
-    }
-"""
+from komorebi_nn.kernels.arena import ARENA_WORDS
 
 
 class Contract(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
-    startup=km.Startup("a_bf16", "b_bf16", "sums", order="reverse"),
 ):
-    """out = a b + bias, a's tiles whole pages or made of rows of its storage."""
+    """`product`: out = a b + bias, a's tiles whole pages or made of rows of its storage.
+    `clear`: runs once on every core after the load, before any product."""
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)
     cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
@@ -41,8 +33,21 @@ class Contract(
     factor_b: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
 
     @km.handler
+    def clear(self):
+        km.cxx(
+            """
+            #include "../../cells.hpp"
+            for (uint32_t i = 0; i < nn::kCells; ++i) {
+                nn::set_cell(get_write_ptr(cells), i, 0);
+            }
+            """,
+            takes=[self.cells],
+            on="mover_a",
+        )
+
+    @km.handler
     def product(self):
-        km.cxx(CLEAR, takes=[self.cells], on="mover_a", at="start")
+        rank = self.rank
         km.cxx(
             """
             #include "../../movers.hpp"
@@ -72,6 +77,7 @@ class Contract(
             #include "../../multiply.hpp"
             nn::make_product(
                 compute,
+                rank,
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums, result},
                 {words, ready_a, ready_b, packed, summed, came, made}
@@ -94,6 +100,7 @@ class Contract(
                 self.factor_b,
                 self.sums,
                 self.result,
+                rank,
             ],
         )
         km.cxx(

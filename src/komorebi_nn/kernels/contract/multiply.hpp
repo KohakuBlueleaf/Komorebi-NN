@@ -83,7 +83,7 @@ namespace nn {
             const uint32_t chunks = p_.groups * p_.pieces, blocks = blocks_of(p_);
             uint32_t at = 0;
             for (uint32_t number = 0; number < blocks; ++number) {
-                const Block block(p_, here_, number);
+                const ProductBlock block(p_, here_, number);
                 if (p_.in_place || straight_) {  // the last result is written
                     if (!compute_.reserve_back(ready_.made, 1)) {
                         return false;
@@ -369,7 +369,7 @@ namespace nn {
             return packed();
         }
 
-        bool finish(const Block& block) {
+        bool finish(const ProductBlock& block) {
             const bool shared = here_.shares > 1, biased = p_.biased;
             if (straight_) {
                 cb_push_back(ready_.made, 1);
@@ -411,7 +411,7 @@ namespace nn {
         }
 
         // The result of two tiles at a time, their bias tiles behind them in Dst.
-        void add_bias(const Block& block, const Band& own) {
+        void add_bias(const ProductBlock& block, const Band& own) {
             const uint32_t bias = p_.bias.type == kFp32 ? formats_.sums : formats_.a[0];
             const uint32_t sums = arena_ + p_.at_sum + own.first * kSumBytes;
             const uint32_t wide = block.columns.count;
@@ -498,14 +498,19 @@ namespace nn {
         return true;
     }
 
+    // `core`: this core's number on its card.
     inline bool make_product(
-        km::Compute& compute, uint32_t arena, const Formats& formats, const Ready& ready
+        km::Compute& compute,
+        uint32_t core,
+        uint32_t arena,
+        const Formats& formats,
+        const Ready& ready
     ) {
         Product p;
         if (!copy_words(compute, ready.words, p)) {
             return false;
         }
-        const Seat here(p, compute.me());
+        const Seat here(p, core);
         return !here.in || Multiplier(compute, p, here, arena, formats, ready).run();
     }
 
