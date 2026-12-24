@@ -293,6 +293,10 @@ namespace {
             card.bank_bytes = bank_bytes;
             card.channel = sim->room(channel_bytes);
             card.status = status;
+            // a zero would be a call after the first where the numbers begin below 2^32
+            *reinterpret_cast<uint64_t*>(
+                status + KNQ_S_DONE(c)
+            ) = static_cast<uint32_t>(first_call - 1);
             card.list = sim->room(KNQ_LIST_BYTES);
             card.most = most;
             card.first_call = static_cast<uint32_t>(first_call);
