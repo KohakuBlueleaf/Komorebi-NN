@@ -188,6 +188,41 @@ namespace knn::face {
             return out;
         }
 
+        // 1 or -1 for an integer above or below all that 32 bits hold, else 0.
+        int beyond(const S& s, at::ScalarType common) {
+            if (!c10::isIntegralType(common, true)) {
+                return 0;
+            }
+            const int64_t v = s.toLong();
+            return (
+                (v > std::numeric_limits<int32_t>::max()) -
+                (v < std::numeric_limits<int32_t>::min())
+            );
+        }
+
+        int beyond(const T& t, at::ScalarType common) {
+            return t.is_cpu() && t.dim() == 0 ? beyond(t.item(), common) : 0;
+        }
+
+        Value bound(Map& m, const S& s, at::ScalarType common) {
+            return m.number(s, common);
+        }
+
+        Value bound(Map& m, const T& t, at::ScalarType common) {
+            return m.as(t, common);
+        }
+
+        // max(x, b), min(x, b): a bound beyond 32 bits that cuts nothing is dropped.
+        template <class B>
+        Value at_least(Map& m, Value x, const B& b, at::ScalarType common) {
+            return beyond(b, common) < 0 ? x : max(x, bound(m, b, common));
+        }
+
+        template <class B>
+        Value at_most(Map& m, Value x, const B& b, at::ScalarType common) {
+            return beyond(b, common) > 0 ? x : min(x, bound(m, b, common));
+        }
+
         void pairwise(torch::Library& m, const char* name, Fn2 fn) {
             op(m, name, [fn](const T& self, const T& other, T& out) -> T& {
                 return binary(self, other, out, fn, false);
@@ -200,7 +235,8 @@ namespace knn::face {
             });
         }
 
-        // A comparison: `name`.Tensor_out and .Scalar_out.
+        // A comparison: `name`.Tensor_out and .Scalar_out. With an integer beyond 32
+        // bits it is that of 0 with 1 or -1 for every element.
         void compare(
             torch::Library& m, const char* tensor, const char* scalar, Fn2 fn
         ) {
@@ -215,13 +251,28 @@ namespace knn::face {
                     map.run();
                     return out;
                 }
+                const auto common = at::result_type(self, other);
+                const int a = beyond(self, common), b = beyond(other, common);
+                if (a || b) {
+                    fit(out, at::infer_size(self.sizes(), other.sizes()));
+                    Map map(out);
+                    map.to(out, fn(map.i(a), map.i(b)));
+                    map.run();
+                    return out;
+                }
                 return binary(self, other, out, fn, false);
             });
             op(m, scalar, [fn](const T& self, const S& other, T& out) -> T& {
                 fit(out, self.sizes());
                 const auto common = at::result_type(self, other);
                 Map map(out);
-                map.to(out, fn(map.as(self, common), map.number(other, common)));
+                const int b = beyond(other, common);
+                map.to(
+                    out,
+                    b
+                        ? fn(map.i(0), map.i(b))
+                        : fn(map.as(self, common), map.number(other, common))
+                );
                 map.run();
                 return out;
             });
@@ -584,8 +635,8 @@ namespace knn::face {
             Map m(out);
             Value x = m.as(self, common);
             // A NaN bound makes everything NaN, as torch.
-            x = lo ? max(x, m.number(*lo, common)) : x;
-            x = hi ? min(x, m.number(*hi, common)) : x;
+            x = lo ? at_least(m, x, *lo, common) : x;
+            x = hi ? at_most(m, x, *hi, common) : x;
             m.to(out, x);
             m.run();
             return out;
@@ -604,8 +655,8 @@ namespace knn::face {
             const auto common = out.scalar_type();
             Map m(out);
             Value x = m.as(self, common);
-            x = given(lo) ? max(x, m.as(*lo, common)) : x;
-            x = given(hi) ? min(x, m.as(*hi, common)) : x;
+            x = given(lo) ? at_least(m, x, *lo, common) : x;
+            x = given(hi) ? at_most(m, x, *hi, common) : x;
             m.to(out, x);
             m.run();
             return out;
@@ -625,6 +676,31 @@ namespace knn::face {
 
         T& clamp_max_tensor_out(const T& self, const T& hi, T& out) {
             return clamp_tensor_out(self, std::nullopt, hi, out);
+        }
+
+        // The larger or smaller of two, of the promoted dtype of both.
+        T& larger_out(const T& self, const T& other, T& out) {
+            const auto common = at::result_type(self, other);
+            if (beyond(self, common)) {
+                return larger_out(other, self, out);
+            }
+            fit(out, at::infer_size(self.sizes(), other.sizes()));
+            Map m(out);
+            m.to(out, at_least(m, m.as(self, common), other, common));
+            m.run();
+            return out;
+        }
+
+        T& smaller_out(const T& self, const T& other, T& out) {
+            const auto common = at::result_type(self, other);
+            if (beyond(self, common)) {
+                return smaller_out(other, self, out);
+            }
+            fit(out, at::infer_size(self.sizes(), other.sizes()));
+            Map m(out);
+            m.to(out, at_most(m, m.as(self, common), other, common));
+            m.run();
+            return out;
         }
 
         T& masked_fill_scalar_(T& self, const T& mask, const S& value) {
@@ -851,8 +927,8 @@ namespace knn::face {
         op(m, "pow.Tensor_Tensor_out", &pow_out);
         op(m, "pow.Scalar_out", &pow_base_out);
         pairwise(m, "fmod.Tensor_out", fmod);
-        pairwise(m, "maximum.out", max);
-        pairwise(m, "minimum.out", min);
+        op(m, "maximum.out", &larger_out);
+        op(m, "minimum.out", &smaller_out);
         pairwise(m, "fmax.out", [](Value a, Value b) {
             return (
                 a.kind == Kind::i

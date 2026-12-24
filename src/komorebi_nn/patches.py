@@ -1,5 +1,5 @@
 """What torch does in Python for its built-in devices only, for tt too: printing,
-saving, torch.compile, and parameters kept on every card.
+saving, torch.compile, and parameters kept on every card. And safetensors' files.
 """
 
 import os
@@ -8,6 +8,12 @@ import torch
 from torch.nn.modules.module import register_module_parameter_registration_hook
 
 from komorebi_nn import _C, placing
+
+try:
+    import safetensors
+    import safetensors.torch
+except ImportError:
+    safetensors = None
 
 _format_data = torch._tensor_str._tensor_str
 _reduce_ex_internal = torch.Tensor._reduce_ex_internal
@@ -62,8 +68,47 @@ def _keep_everywhere(module, name, param):
         _C.keep_everywhere(param, True)
 
 
+class _OpenedOnTt:
+    """A safetensors file whose tensors are given on tt."""
+
+    def __init__(self, file):
+        self.file = file
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+    def __enter__(self):
+        self.file.__enter__()
+        return self
+
+    def __exit__(self, *error):
+        return self.file.__exit__(*error)
+
+    def get_tensor(self, name):
+        """The tensor `name`, on tt."""
+        return self.file.get_tensor(name).to("tt")
+
+    def get_tensors(self):
+        """Every tensor by its name, on tt."""
+        return {name: x.to("tt") for name, x in self.file.get_tensors().items()}
+
+
+def _open_on_tt(open_file):
+    """safetensors.safe_open that knows tt; a slice read from it is on the CPU."""
+
+    def safe_open(filename, framework, device="cpu", **options):
+        if str(device).partition(":")[0] != "tt":
+            return open_file(filename, framework, device, **options)
+        return _OpenedOnTt(open_file(filename, framework, "cpu", **options))
+
+    return safe_open
+
+
 def install():
     """Installs them all."""
+    if safetensors is not None:
+        opened = _open_on_tt(safetensors.safe_open)
+        safetensors.safe_open = safetensors.torch.safe_open = opened
     torch._tensor_str._tensor_str = _tensor_str
     torch.Tensor._reduce_ex_internal = _reduce_tensor
     torch.nn.Module._apply = _apply

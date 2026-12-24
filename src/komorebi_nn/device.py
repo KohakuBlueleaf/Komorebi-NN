@@ -6,7 +6,7 @@ import threading
 
 import torch
 
-from komorebi_nn import _C, session
+from komorebi_nn import _C
 
 #: Tensors of at least this many bytes are split over the cards when they are made.
 SPLIT_FROM = 1 << 20
@@ -42,6 +42,9 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
         if _C.cards() or os.environ.get("KOMOREBI_NN_DEVICE", "host") != "cards":
             _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
         else:
+            # Here, so that the host device needs no Komorebi to be loaded.
+            from komorebi_nn import session  # noqa: PLC0415
+
             opened = session.Cards(session.families, chips, memory)
             try:
                 field, kernels = opened.field("exchange"), opened.kernels()
