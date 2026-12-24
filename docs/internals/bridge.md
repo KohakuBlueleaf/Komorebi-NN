@@ -21,17 +21,18 @@ summary: The interface between the torch side and the cards - its files, how a c
 `Bridge` is written once, for every implementation. For a call it
 
 1. checks the arguments, and raises for an input whose own call failed;
-2. chooses the placement of the inputs and the result (below) and moves the inputs that
-   live elsewhere (`Device::exchange`);
-3. makes contiguous (`Device::move`) each input that is a view, unless `Device::relabel`
-   can read it as it lies;
-4. makes the outputs (`Device::empty`) and gives the device dense tensors.
+2. chooses the placement of the inputs and the result (below), and exchanges the inputs
+   that live elsewhere;
+3. asks the device (`Device::takes`) for each input that is a view whether the call can read
+   it as it lies, and makes contiguous (`Device::move`) only the others;
+4. makes the outputs (`Device::empty`) and gives the device operands: a base tensor and one
+   view of it a card.
 
-So a `Device` checks nothing, knows no broadcasting of ranks, no dtype promotion and no
-placement rule: it does the same work on each card, on that card's part. An input reaches
-`Bridge` as a tensor and a view of it, and stays so until step 3; a device that can read a
-view in place (heads of a projection, a transposed operand) gets it there, with no change
-above.
+So a `Device` checks nothing and knows no broadcasting of ranks, no dtype promotion and no
+placement rule: it does the same work on each card, on that card's part. `x[:, 1:3] += y`, heads
+split from a projection and a transposed operand are one pass over the data. A map writes
+its outputs in place through a view too. The reference implementation takes every view,
+so the way without copies is the one the tests run.
 
 A map's expression is steps on at most 8 registers, with constants outside the
 steps: `x + 2 * y` and `x + 3 * y` have the same steps. A device can interpret the steps, or
@@ -41,28 +42,38 @@ keep something prepared by them.
 
 A tensor is on every card (`same`), on one (`one`), or split over them along a dim
 (`split`): card c holds `ceil(n / cards)` elements from `c * ceil(n / cards)`, the last cards
-fewer or none. Any size can be split.
+fewer or none. Any size can be split. A new tensor of at least 1 MiB is split along its first
+dim that has an element for each card; a smaller one is `same`.
 
-A new tensor of at least 1 MiB is split along its first dim that has an element for
-each card; a smaller one is `same`. Every call takes inputs placed in any way. It picks,
-among the ways to run it below, the one that moves the fewest bytes between cards; of
-equals the first. `same` to `split` moves nothing.
+Every call takes inputs placed in any way, and picks among the ways to run it below the one
+that takes the least time by the device's `Rates`:
 
-| Call | Can run with | Else |
-|---|---|---|
-| map | everything split along one dim; everything `same` | |
-| map with `into` | the placement of `into[0]` | |
-| move, dense | split, when the view keeps each card's elements on it | base made `same` |
-| write | the same rule on the target | target made `same` |
-| reduce | split along a kept dim; split along a reduced dim (sum, mean, prod, max, min: a term a card, combined) | `same` |
-| softmax, scan, sort | split along another dim | `same` |
-| normalize | split along a dim not normalised; along a normalised one its statistics are combined | `same` |
-| matmul | a batch dim, a's rows, or b's columns split; the inner dim split (a term a card, combined) | `same` |
-| conv and its gradients | the batch split (the weight's gradient: a term a card, combined) | `same` |
-| attention | batch or heads split | `same` |
-| max_pool | batch or channels split | `same` |
-| concat, gather, scatter | split along another dim; gather with `same` input and a split index | `same` |
-| nonzero | `same` | |
+- the busiest card's work over the rate of one card;
+- for each exchange its start and its bytes over the link's rate. Reading a part of a `same`
+  tensor is no exchange;
+- one start more when the result is split, for the exchange it may need later.
+
+So a small call stays `same`, work worth sharing is split and its result stays split.
+
+A tensor gathered for a call is kept beside the split one and serves later calls, until the
+tensor is written, or a card has no room: then the copies go first, the one used longest ago
+before the others. A weight is gathered once a training step.
+
+| Call | Ways, besides everything `same` |
+|---|---|
+| map | everything split along one dim |
+| map in place | where the tensor it writes is |
+| reduce | split along a kept dim; along a reduced dim (sum, mean, max, min: a term a card) |
+| softmax, scan, sort | split along another dim |
+| normalize and its gradients | split along a dim not normalised; along a normalised one, the statistics from a term a card |
+| matmul | a batch dim, a's rows, or b's columns split; the inner dim split (a term a card) |
+| conv | the batch; the output channels (w split along O, x `same`); whole groups |
+| conv_input_grad | the batch; the input channels (w split along C); whole groups |
+| conv_weight_grad | the batch (a term a card); the output or the input channels; whole groups |
+| attention and its gradients | batch or heads |
+| max_pool | batch or channels |
+| concat, gather, scatter | split along another dim; gather also with the index split along `dim` |
+| move, write, a view as an operand | where the base is, when the view keeps each card's elements on it |
 
 A term is held in fp32 whatever the result's dtype, and the combined sum is rounded
 once, so two cards give a bf16 result as good as one card's. `partial` never leaves
@@ -121,7 +132,7 @@ What the torch side of Kohaku-TT calls, and what it becomes.
 | `softmax` | `softmax` |
 | `layer_norm` `rms_norm` `rms_norm_train` `group_norm_moments` `group_norm_stats` `group_norm_rows` `group_norm_rows_sums` `group_norm_rows_supported` `group_norm_twin_supported` `own_norm_kernels` | `normalize` |
 | `layer_norm_backward` `rms_norm_backward` `group_norm_rows_backward` | `normalize_backward` |
-| `mm` `linear` `is_block` | `matmul` |
+| `mm` `linear` `is_block` | `matmul` (a transposed operand is a view) |
 | `conv2d` `conv2d_nhwc` `nhwc_conv` `own_grouped_conv` `ttnn_grouped_conv` | `conv` |
 | `conv2d_input_grad` `conv2d_nhwc_input_grad` `own_grouped_input_grad` | `conv_input_grad` |
 | `conv2d_weight_grad` `conv2d_nhwc_weight_grad` `own_grouped_weight_grad` | `conv_weight_grad` |
@@ -136,7 +147,7 @@ What the torch side of Kohaku-TT calls, and what it becomes.
 | `sort` `topk` | `sort` |
 | `uniform` `normal` `bernoulli` `philox_uniform` `philox_enabled` | `random`, with `map` |
 | `upload` `upload_auto` `upload_placed` `download` `empty` `empty_auto` | `upload`, `download`, `empty` with `placement_for` |
-| `distribute` `replicated` `converted` `conversions_of` `reduce_add` `reduce_linear` `mesh_rs` | `place`, and the rules above |
+| `distribute`, and `replicated` `converted` `conversions_of` `reduce_add` `reduce_linear` `mesh_rs` | `place`; copies kept inside `Bridge` |
 | `placement` `dtype` `device_sizes` | fields of `Tensor` |
 | `local_view` `adopt_placed` `local_sizes` `download_local` | inside `Bridge`; `Tensor::local()` |
 | `stale` `never_computed` | `Error` at the use |
@@ -147,3 +158,18 @@ What the torch side of Kohaku-TT calls, and what it becomes.
 | traces: `trace_begin` `trace_end` `trace_abort` `trace_execute` `trace_release` `trace_placement` `trace_footprint` `trace_l1_state` `traces_alive` `tracing` `set_tracing` `capturing` `keep_in_dram` `try_fence` `unsafe_buffers` `write_epoch` `buffer_range` | none: nothing is captured |
 | TT-NN and its kernels: `cb_budget` `clear_program_cache` `compute_grid` `read_device_profiler` `launch_phases` `reset_launch_phases` `conv_weight_preps` `nhwc_conv_runs` `nhwc_conv_fallbacks` `nhwc_conv_input_moves` `nhwc_conv_last_plan` `nhwc_conv_debug_plan` `nhwc_wgrad_runs` `nhwc_wgrad_last_plan` `nhwc_wgrad_debug_plan` `nhwc_xt_rotates` | none |
 | `run_program` `run_registered` `user_program` | later: a user's Komorebi class as an operator |
+
+## Dtypes
+
+The cards hold six: bf16, fp32, i32, u8, bfp8, bfp4. The torch side holds the others so:
+
+| torch | held as | |
+|---|---|---|
+| `int64` | i32 | a value outside -2147483648 .. 2147483647, uploaded or as a scalar, raises, naming it; arithmetic wraps at 32 bits |
+| `int16` `int8` | i32 | wrapped at their own width after each operation |
+| `uint8` `bool` | u8 | |
+| `float16` | bf16 | 8 significant bits for 11; one warning a process |
+| `float64` | fp32 | 24 significant bits for 53; one warning a process |
+| `complex64` | fp32 pairs | |
+
+`dtype` and `itemsize` stay what the user asked for.

@@ -20,6 +20,11 @@ namespace knn {
         using std::runtime_error::runtime_error;
     };
 
+    // A card has no room for a tensor.
+    struct OutOfMemory : Error {
+        using Error::Error;
+    };
+
     constexpr int kMaxRank = 8;
 
     // A shape, a stride list or a list of dims: at most kMaxRank values, no allocation.
@@ -132,10 +137,10 @@ namespace knn {
         int n_ = 0;
     };
 
-    // How an element is stored. bf16 and fp32 are floats, i32 and u8 integers (torch's
-    // int64 is held as i32; bool as u8, 0 or 1). bfp8 and bfp4 are weights only: 16
-    // elements in a row share an exponent and keep 7 or 3 bits and a sign each. An
-    // int64 outside the int32 range is refused before it gets here, by value.
+    // How an element is stored. bf16 and fp32 are floats, i32 and u8 integers. bfp8 and
+    // bfp4 are weights only: 16 elements in a row share an exponent and keep 7 or 3
+    // bits and a sign each. The torch side holds int64, int16 and int8 as i32, bool as
+    // u8 (0 or 1), float16 as bf16 and float64 as fp32.
     enum class DType : uint8_t { bf16, fp32, i32, u8, bfp8, bfp4 };
 
     inline bool is_float(DType t) {
@@ -226,6 +231,11 @@ namespace knn {
         Storage(const Storage&) = delete;
         Storage& operator=(const Storage&) = delete;
 
+        // The Bridge's: copies of this storage's tensors at other placements, kept
+        // until it is written or a card has no room. A device does not look at them.
+        struct Copies;
+        std::shared_ptr<Copies> copies;
+
     private:
         std::atomic<const std::string*> failure_{nullptr};
     };
@@ -305,6 +315,59 @@ namespace knn {
 
         DType dtype() const {
             return base.dtype;
+        }
+    };
+
+    // What a device reads or writes: a view of `base` as a tensor of `shape` placed at
+    // `placement`. views[c] is card c's, over the part of `base` that card holds, of
+    // the sizes of the operand's part there (one of them 0 where it has none).
+    struct Operand {
+        Tensor base;
+        Dims shape;
+        Placement placement;
+        std::vector<View> views;
+
+        Operand() = default;
+
+        // All of `t`, on `cards` cards.
+        Operand(const Tensor& t, int cards) :
+            base(t), shape(t.shape), placement(t.placement) {
+            for (int c = 0; t && c < cards; ++c) {
+                views.push_back(View::whole(t.local(cards, c)));
+            }
+        }
+
+        explicit operator bool() const {
+            return static_cast<bool>(base);
+        }
+
+        DType dtype() const {
+            return base.dtype;
+        }
+
+        // Card `card`'s part, and its first element's position in the whole operand.
+        const Dims& local(int card) const {
+            return views[card].sizes;
+        }
+
+        Dims start(int card) const {
+            Dims s = Dims::filled(shape.size(), 0);
+            if (placement.kind == Placement::kSplit) {
+                const int cards = static_cast<int>(views.size());
+                s[placement.at] = extent(shape[placement.at], cards, card).begin;
+            }
+            return s;
+        }
+
+        // It is `base` itself on every card, not a view of it.
+        bool whole() const {
+            const int cards = static_cast<int>(views.size());
+            for (int c = 0; c < cards; ++c) {
+                if (!(views[c] == View::whole(base.local(cards, c)))) {
+                    return false;
+                }
+            }
+            return shape == base.shape;
         }
     };
 

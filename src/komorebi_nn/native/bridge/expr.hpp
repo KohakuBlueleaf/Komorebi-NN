@@ -101,7 +101,7 @@ namespace knn {
 
     struct Step {
         Op op;
-        Kind kind;  // of the result
+        Kind kind;  // of the operands (where: of b and c); a leaf: of its value
         uint8_t dst = 0, a = 0, b = 0, c = 0;
 
         bool operator==(const Step&) const = default;
@@ -119,7 +119,7 @@ namespace knn {
         std::vector<Step> steps;
         std::vector<uint8_t> outputs;  // operands, one per output
         std::vector<Kind> output_kinds;
-        std::vector<double> scalars;  // each read as the kind of the step using it
+        std::vector<double> scalars;  // each of the kind of the step that uses it
         int inputs = 0, registers = 0;
     };
 

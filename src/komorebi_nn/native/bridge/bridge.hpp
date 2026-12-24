@@ -3,6 +3,10 @@
 // arguments, reads views, chooses where each result lives and makes it; the device runs
 // the dense work. docs/internals/bridge.md maps torch's operators onto these calls.
 //
+// Where a call runs on several cards is chosen by an estimate of time (Rates): work
+// worth sharing is split, and its result stays split. A tensor gathered for a call is
+// kept beside the split one until that is written or a card has no room.
+//
 // Calls return at once; a result is ready when it is read. A wrong argument raises
 // Error at the call. A call that fails later marks its results, and the next use of
 // them raises; everything else goes on.
@@ -31,6 +35,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -39,6 +44,8 @@
 #include "bridge/tensor.hpp"
 
 namespace knn {
+
+    struct Way;
 
     enum class Precision : uint8_t { full, fast };
 
@@ -80,8 +87,8 @@ namespace knn {
         );
         // Row-major host elements of `in`; waits for the calls that write it.
         void download(const Input& in, void* data);
-        // The same values placed elsewhere; `in` itself when it is there already.
-        Tensor place(const Tensor& in, Placement placement);
+        // A tensor of its own with the same values, placed elsewhere.
+        Tensor place(const Input& in, Placement placement);
 
         // ---- map ----
 
@@ -151,16 +158,9 @@ namespace knn {
 
         // ---- contract ----
 
-        // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up.
-        // bias (null: none): [n]. b may be a block float.
-        Tensor matmul(
-            const Input& a,
-            const Input& b,
-            bool transpose_a,
-            bool transpose_b,
-            const Input& bias,
-            DType dtype
-        );
+        // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
+        // transposed operand is a view. bias (null: none): [n]. b may be a block float.
+        Tensor matmul(const Input& a, const Input& b, const Input& bias, DType dtype);
         // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
         // transposed convolution.
         Tensor conv(
@@ -290,9 +290,9 @@ namespace knn {
         // Counts since the bridge was made.
         struct Counters {
             std::atomic<int64_t> calls = 0, uploads = 0, downloads = 0;
-            // Conversions between placements that moved data between cards, and the
-            // bytes that arrived.
-            std::atomic<int64_t> exchanges = 0, exchanged_bytes = 0;
+            // Exchanges between cards and the bytes they moved; reads that a kept copy
+            // served instead.
+            std::atomic<int64_t> exchanges = 0, exchanged_bytes = 0, copies_used = 0;
         };
 
         const Counters& counters() const {
@@ -300,20 +300,50 @@ namespace knn {
         }
 
     private:
-        struct Plan;
+        const Input& usable(const Input& in) const;
+        Placement normal(Placement p) const;
+        // The way that takes the least time; `seconds`: the call on one card.
+        const Way& choose(const std::vector<Way>& ways, Inputs inputs, double seconds);
+        // Seconds to have `in` at `at`.
+        double moving(const Input& in, Placement at);
 
-        Tensor result(DType dtype, const Dims& shape, Placement placement);
-        const Tensor& usable(const Tensor& t) const;
-        Input settled(const Input& in, Placement placement);
-        Tensor dense_at(const Input& in, Placement placement, bool fresh = false);
-        Tensor finish(const Tensor& partial, DType dtype);
-        Attention settled(const AttentionCall& how, Placement placement, const Dims& s);
+        // `in` at a placement, as argument `position` of `call`: a view as it lies
+        // where the device takes it, else contiguous. apart: from a storage of its own.
+        Operand operand(
+            const Input& in, Placement at, Call call, int position, bool apart = false
+        );
+        Tensor contiguous(const Operand& in);
+        // `base` at another placement: a copy kept beside its storage.
+        Tensor kept(const Tensor& base, Placement at);
+        Tensor exchanged(const Tensor& in, Placement at, DType dtype);
+        // Drops the copies of a storage that is about to be written.
+        void written(const Tensor& t);
+        // Drops the copy used longest ago; false when there is none.
+        bool drop_a_copy();
+        // The view of a tensor that a call writes, and the tensor that holds it:
+        // `into`'s base, or the whole of it on every card when the view needs that.
+        Operand target(const Input& into);
+
+        // Device::empty(), with copies dropped until there is room.
+        Tensor fresh(DType dtype, const Dims& shape, Placement placement);
+        // Where a call that works along `dim` alone runs.
+        Placement along(const Input& in, int dim, double steps);
+        Tensor filled(DType dtype, const Dims& shape, double value);
+        // A partial result combined and rounded to `dtype`.
+        Tensor combined(const Tensor& partial, DType dtype);
+        // One card's ceil(n / cards) of n, as a part of the work.
+        double share(int64_t n) const;
 
         std::unique_ptr<Device> device_;
-        int cards_;
-        int64_t split_from_;
+        const int cards_;
+        const int64_t split_from_;
+        const Rates rates_;
         std::atomic<Precision> precision_{Precision::full};
         Counters counters_;
+
+        std::mutex copies_lock_;
+        std::vector<std::weak_ptr<Storage>> with_copies_;
+        uint64_t clock_ = 0;
     };
 
 }  // namespace knn
