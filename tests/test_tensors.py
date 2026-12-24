@@ -1,0 +1,228 @@
+"""Tensors as torch users handle them: making, viewing, writing, printing, saving."""
+
+import copy
+import io
+import subprocess
+import sys
+
+import pytest
+import torch
+
+DTYPES = [
+    torch.float32,
+    torch.bfloat16,
+    torch.int64,
+    torch.int32,
+    torch.int16,
+    torch.int8,
+    torch.uint8,
+    torch.bool,
+    torch.complex64,
+]
+
+
+@pytest.mark.parametrize("dtype", DTYPES, ids=str)
+@pytest.mark.parametrize("shape", [(), (0,), (3, 0, 2), (1,), (5, 7), (2, 3, 4, 5)])
+def test_round_trip(dtype, shape):
+    x = torch.randint(0, 2, shape).to(dtype)
+    y = x.to("tt")
+    assert (y.dtype, y.shape, y.device.type) == (dtype, x.shape, "tt")
+    assert torch.equal(y.cpu(), x)
+    assert torch.equal(y.clone().cpu(), x)
+
+
+def test_making():
+    assert torch.randn(3, 4, device="tt").shape == (3, 4)
+    assert torch.equal(torch.ones(2, 3, device="tt").cpu(), torch.ones(2, 3))
+    assert torch.equal(torch.arange(5, device="tt").cpu(), torch.arange(5))
+    assert torch.equal(torch.full((2,), 7, device="tt").cpu(), torch.full((2,), 7))
+    assert torch.equal(torch.eye(3, device="tt").cpu(), torch.eye(3))
+    x = torch.tensor([[1.5, 2], [3, 4]], device="tt")
+    assert x.tolist() == [[1.5, 2], [3, 4]] and x[1, 0].item() == 3
+    with torch.device("tt"):
+        assert torch.nn.Linear(2, 3).weight.device.type == "tt"
+
+
+VIEWS = {
+    "slice": lambda x: x[1:3, :, ::2],
+    "select": lambda x: x[:, 2],
+    "transpose": lambda x: x.transpose(0, 2),
+    "permute": lambda x: x.permute(2, 0, 1),
+    "diagonal": lambda x: x.diagonal(0, 0, 1),
+    "unfold": lambda x: x.unfold(2, 2, 2),
+    "reshape": lambda x: x.view(4, 30),
+    "narrow": lambda x: x.narrow(1, 1, 3).transpose(0, 1),
+    "unsqueeze": lambda x: x[:, None, 1],
+    "unflatten": lambda x: x.unflatten(2, (2, 3)).transpose(1, 3),
+}
+
+
+@pytest.mark.parametrize("name", VIEWS)
+def test_views_alias(name, close):
+    view = VIEWS[name]
+    x = torch.randn(4, 5, 6)
+    y = x.to("tt")
+    a, b = view(x), view(y)
+    assert (b.shape, b.stride(), b.storage_offset()) == (
+        a.shape,
+        a.stride(),
+        a.storage_offset(),
+    )
+    close(b, a)
+    a.mul_(2).add_(1)
+    b.mul_(2).add_(1)
+    close(y, x)
+    x[0] = 3
+    y[0] = 3
+    close(b, a)
+
+
+def test_writes(close):
+    x = torch.arange(24.0).view(4, 6)
+    y = x.to("tt")
+    for t in (x, y):
+        t[:, 1:3] += 1
+        t[2] = torch.arange(6.0, device=t.device)
+        t[t > 20] = 0
+        t[torch.tensor([0, 3], device=t.device), 1] = 9
+        t[1:3, ::2].copy_(t[:2, 1::2].clone())
+        t.t()[0].zero_()
+        t.scatter_(1, torch.tensor([[1], [0]], device=t.device), -1.0)
+    close(y, x)
+
+
+def test_overlapping_copy(close):
+    x = torch.arange(20.0)
+    y = x.to("tt")
+    y[1:].copy_(y[:-1].clone())
+    close(y[1:], x[:-1])
+    y = x.to("tt")
+    y.add_(y.flip(0))
+    close(y, x + x.flip(0))
+
+
+def test_copies_are_apart(close):
+    x = torch.randn(4, 8)
+    y = x.to("tt")
+    a, b = y.clone(), copy.deepcopy(y)
+    y.zero_()
+    a[0] += 1
+    close(b, x)
+    close(a[1:], x[1:])
+    close(a[0], x[0] + 1)
+
+
+def test_broadcasting(close):
+    a, b = torch.randn(3, 1, 5), torch.randn(4, 1)
+    close(a.to("tt") * b.to("tt") + 2, a * b + 2)
+    close(torch.where(a.to("tt") > 0, b.to("tt"), 0.0), torch.where(a > 0, b, 0.0))
+    with pytest.raises(RuntimeError, match="size of tensor a"):
+        a.to("tt") + torch.ones(2, 3, device="tt")
+
+
+def test_promotion(close):
+    i, f = torch.arange(1, 7), torch.randn(6)
+    h = f.bfloat16()
+    for op in (torch.add, torch.mul, torch.true_divide, torch.sub, torch.eq):
+        for a, b in ((i, f), (f, h), (i, i), (i, 2), (i, 2.5), (h, 2.5)):
+            on = b.to("tt") if isinstance(b, torch.Tensor) else b
+            close(op(a.to("tt"), on), op(a, b), 1e-2, 1e-2)
+
+
+def test_empty_and_scalar(close):
+    e = torch.empty(0, 4)
+    t = e.to("tt")
+    assert t.sum().item() == 0 and (t @ torch.ones(4, 2, device="tt")).shape == (0, 2)
+    assert torch.cat([t, torch.ones(1, 4, device="tt")]).shape == (1, 4)
+    assert t.mean().isnan().item() and t.sum(0).tolist() == [0, 0, 0, 0]
+    with pytest.raises((RuntimeError, IndexError)):
+        t.max()
+    s = torch.tensor(3.0, device="tt")
+    assert (s * 2).item() == 6 and s.sum().shape == () and float(s) == 3
+    close(s + torch.ones(2, 2, device="tt"), torch.full((2, 2), 4.0))
+
+
+def test_integers_wrap_and_are_exact():
+    big = torch.tensor([2**31 - 1, -(2**31), 123456789], device="tt")
+    assert (big - 1 + 1).tolist() == [2**31 - 1, -(2**31), 123456789]
+    x = torch.tensor([100, 127], dtype=torch.int8)
+    assert torch.equal((x.to("tt") + x.to("tt")).cpu(), x + x)
+    x = torch.tensor([3, 250], dtype=torch.uint8)
+    assert torch.equal((x.to("tt") - 10).cpu(), x - 10)
+
+
+def test_integer_out_of_range():
+    with pytest.raises(RuntimeError, match="1099511627776 does not fit"):
+        torch.tensor([1, 2**40]).to("tt")
+    low = torch.iinfo(torch.int64).min
+    x = torch.tensor([3, 1], device="tt")
+    x = x.masked_fill(torch.tensor([True, False], device="tt"), low)
+    assert x.argmax().item() == 1
+
+
+def test_wider_dtypes_warn_once():
+    code = """
+import torch, warnings, komorebi_nn
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    for _ in range(2):
+        x = torch.ones(3, dtype=torch.float64).to("tt")
+        y = torch.ones(3, dtype=torch.float16).to("tt")
+assert x.dtype == torch.float64 and y.dtype == torch.float16
+assert x.cpu().dtype == torch.float64
+text = [str(w.message) for w in seen]
+assert sum("float64 is held as float32" in t for t in text) == 1, text
+assert sum("float16 is held as bfloat16" in t for t in text) == 1, text
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_printing():
+    x = torch.arange(6.0).view(2, 3)
+    text = repr(x.to("tt"))
+    assert text.replace(", device='tt:0'", "") == repr(x)
+    assert "requires_grad=True" in repr(x.to("tt").requires_grad_())
+    assert "tt" in repr(torch.empty(0, device="tt"))
+
+
+def test_save_and_load(close):
+    layer = torch.nn.Linear(3, 4).to("tt")
+    file = io.BytesIO()
+    torch.save({"model": layer.state_dict(), "x": layer.weight[1:]}, file)
+    for where in (None, "cpu", "tt"):
+        file.seek(0)
+        got = torch.load(file, map_location=where)
+        assert got["model"]["weight"].device.type == (where or "tt")
+        close(got["model"]["weight"], layer.weight.cpu())
+        close(got["x"], layer.weight[1:].cpu())
+    layer.load_state_dict(got["model"])
+
+
+def test_errors_name_what_to_change():
+    x = torch.randn(3, 4, device="tt")
+    with pytest.raises(RuntimeError, match=r"mat1 and mat2 .*3x4 and 3x4"):
+        x @ x
+    with pytest.raises(RuntimeError, match="at least two devices, tt:0 and cpu"):
+        x + torch.randn(3, 4)
+    with pytest.raises(NotImplementedError, match="svd.*KOMOREBI_NN_CPU_FALLBACK"):
+        torch.linalg.svd(x)
+    with pytest.raises(RuntimeError, match="index 9 is outside a dim of size 4"):
+        x.gather(1, torch.tensor([[9]], device="tt")).cpu()
+    assert (x + 1).shape == (3, 4)  # and the device goes on
+
+
+def test_view_raises_where_torch_does():
+    x = torch.randn(4, 6, device="tt").t()
+    with pytest.raises(RuntimeError, match="view size is not compatible"):
+        x.view(24)
+    assert x.reshape(24).shape == (24,)
+
+
+def test_bits_and_complex(close):
+    f = torch.randn(4)
+    close(f.to("tt").view(torch.int32), f.view(torch.int32))
+    z = torch.randn(3, 4, dtype=torch.complex64)
+    t = z.to("tt")
+    close(t.real, z.real)
+    close(torch.view_as_real(t * t.conj()), torch.view_as_real(z * z.conj()))
+    close(torch.fft.ifft(torch.fft.fft(t)), z)

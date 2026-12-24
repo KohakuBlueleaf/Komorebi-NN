@@ -59,7 +59,7 @@ def main():
         for kernel, _, block in commands:
             ways[("copy", "pages")[kernel]] += 1
             ways["divided"] += block[15]
-            ways["keep"] += block[75]
+            ways["keep"] += block[83]
         same = case.out.load().tobytes() == np.ascontiguousarray(case.want).tobytes()
         if i in failed or not same:
             wrong[kind] += 1

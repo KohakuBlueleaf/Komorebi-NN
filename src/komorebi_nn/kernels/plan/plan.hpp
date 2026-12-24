@@ -13,12 +13,11 @@
 
 namespace nn::plan {
 
-    // Which kernel handler a command runs: the classes' handlers, by family.
+    // The classes' handlers.
     enum class Kernel : uint8_t { move_copy, move_pages };
 
-    // A command on cores 0 .. cores - 1, and the bank addresses of the storages it
-    // reads and writes: it runs after the earlier commands that write one of either, or
-    // read one it writes. A storage it writes in part is among its writes only.
+    // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
+    // after the earlier commands that write one of them, or read one it writes.
     struct Command {
         Kernel kernel;
         uint32_t cores = 1;
@@ -84,9 +83,8 @@ namespace nn::plan {
         );
     }
 
-    // Where a plan runs: a card's cores and DRAM banks, and what gives it a storage of
-    // `pages` pages for values between two of its commands: its bank address (the
-    // caller frees it after the last command that names it).
+    // A card. `scratch` gives a storage's bank address, for values between two commands
+    // of a plan; the caller frees it after the last command that names it.
     struct Card {
         uint32_t cores, banks;
         std::function<uint32_t(int64_t pages, uint32_t page_bytes)> scratch;
@@ -115,6 +113,7 @@ namespace nn::plan {
         side.height = store.height();
         side.wide = (store.width() + 31) / 32;
         side.matrix = side.wide * ((store.height() + 31) / 32);
+        side.pages = pages_of(store);
         return side;
     }
 

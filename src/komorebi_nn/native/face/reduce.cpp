@@ -302,6 +302,16 @@ namespace knn::face {
             return at::aminmax(self, dim, keep);
         }
 
+        void check_spread(const T& self) {
+            if (self.is_complex()) {
+                unsupported("std or var of complex64");
+            }
+            TORCH_CHECK(
+                self.is_floating_point(),
+                "std and var only support floating point and complex dtypes"
+            );
+        }
+
         // ---- spread ----
 
         T var(
@@ -310,10 +320,7 @@ namespace knn::face {
             const std::optional<at::Scalar>& correction,
             bool keep
         ) {
-            TORCH_CHECK(
-                self.is_floating_point(),
-                "std and var only support floating point dtypes on tt"
-            );
+            check_spread(self);
             return (
                 reduced(
                     ReduceOp::var,
@@ -330,10 +337,7 @@ namespace knn::face {
         T std(
             const T& self, OptInts dim, const std::optional<at::Scalar>& c, bool keep
         ) {
-            TORCH_CHECK(
-                self.is_floating_point(),
-                "std and var only support floating point dtypes on tt"
-            );
+            check_spread(self);
             const uint32_t dims = dim_bits(dim, self.dim());
             const Tensor v = (
                 bridge().reduce(

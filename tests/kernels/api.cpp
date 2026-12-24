@@ -92,10 +92,12 @@ namespace nn {
                 for (int32_t t = 0; t < piece->t; ++t) {
                     for (int32_t n = 0; n < piece->n; ++n) {
                         const uint32_t from = (
-                            piece->from + t * piece->from_across + n * piece->from_along
+                            piece->from +
+                            (t * piece->from_across + n * piece->from_along) * size
                         );
                         const uint32_t to = (
-                            piece->to + t * piece->to_across + n * piece->to_along
+                            piece->to +
+                            (t * piece->to_across + n * piece->to_along) * size
                         );
                         std::memcpy(
                             reinterpret_cast<void*>(uintptr_t(to)),
@@ -112,11 +114,15 @@ namespace nn {
         }
         if (written != 0) {
             const Slot& slot = *reinterpret_cast<const Slot*>(uintptr_t(written));
-            std::memcpy(
-                image + page_noc(slot.address, slot.page, slot.bytes, 0),
-                reinterpret_cast<const void*>(uintptr_t(slot.data)),
-                slot.bytes
-            );
+            for (uint32_t i = 0; i < slot.count; ++i) {
+                std::memcpy(
+                    image + page_noc(slot.address, slot.page + i, slot.bytes, 0),
+                    reinterpret_cast<const void*>(
+                        uintptr_t(slot.data + i * slot.bytes)
+                    ),
+                    slot.bytes
+                );
+            }
             tokens[kFreed].push_back(1);
         }
         return true;

@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = ["torch>=2.6", "komorebi-tt"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist"]
+test = ["pytest", "pytest-xdist", "expecttest", "hypothesis"]
 
 # Kohaku-TT's names for torch.compile(backend=..), found by torch when it needs them.
 [project.entry-points."torch_dynamo_backends"]
@@ -37,6 +37,11 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "D1", "PLC0415"]
+ignore = ["D105", "D107"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["komorebi_nn"]
+known-third-party = ["komorebi"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D1"]

@@ -1,15 +1,16 @@
 """The part of a kernel test that holds a card: sends an image of its memory, runs the
 commands of commands.npz in order and saves the image after them (card.py)."""
 
+import itertools
 import json
 import sys
 import time
 from pathlib import Path
 
-import numpy as np
-from komorebi_nn.kernels.move.move import Move
-
 import komorebi as km
+import numpy as np
+
+from komorebi_nn.kernels.move.move import Move
 
 HANDLERS = [Move.copy, Move.pages]
 
@@ -58,8 +59,7 @@ def main():
     marks.append(("", time.time()))
     np.save(folder / "after.npy", after.view(np.uint32).reshape(image.shape))
     times = ", ".join(
-        f"{name} {then - at:.1f}"
-        for (name, at), (_, then) in zip(marks, marks[1:], strict=False)
+        f"{name} {then - at:.1f}" for (name, at), (_, then) in itertools.pairwise(marks)
     )
     said = {"us": us, "failed": failed, "times": f"card job, seconds: {times}"}
     (folder / "said.json").write_text(json.dumps(said))

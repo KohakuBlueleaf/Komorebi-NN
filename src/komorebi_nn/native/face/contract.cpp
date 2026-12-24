@@ -216,13 +216,14 @@ namespace knn::face {
         ) {
             const T one = w.dim() == 1 ? w.unsqueeze(0) : w;
             const T g = w.dim() == 1 ? grad.unsqueeze(-1) : grad;
+            const int64_t n = one.size(0) ? g.numel() / one.size(0) : 0;
             T dx, dw, db;
             if (wanted[0]) {
                 dx = at::matmul(g, one);
             }
-            const T rows = g.reshape({-1, one.size(0)});
+            const T rows = g.reshape({n, one.size(0)});
             if (wanted[1]) {
-                dw = at::mm(rows.t(), x.reshape({-1, one.size(1)})).reshape(w.sizes());
+                dw = at::mm(rows.t(), x.reshape({n, one.size(1)})).reshape(w.sizes());
             }
             if (wanted[2]) {
                 db = w.dim() == 1 ? rows.sum() : rows.sum(0);
@@ -346,6 +347,10 @@ namespace knn::face {
                         ),
                     x.scalar_type()
                 );
+                // An output_padding of a stride or more reaches past x.
+                for (int64_t i = 2; i < x.dim(); ++i) {
+                    dx = dx.narrow(i, 0, x.size(i));
+                }
             }
             if (wanted[1]) {
                 const T &of = transposed ? x : grad, &with = transposed ? grad : x;
