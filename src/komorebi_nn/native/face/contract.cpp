@@ -1,4 +1,5 @@
 // Matrix products, convolutions, normalisation, softmax and attention.
+#include <ATen/Context.h>
 #include <ATen/native/DispatchStub.h>
 #include <ATen/native/transformers/attention.h>
 #include <ATen/native/transformers/sdp_utils_cpp.h>
@@ -865,7 +866,12 @@ namespace knn::face {
             std::optional<double>,
             bool
         ) {
+            const at::Context& on = at::globalContext();
             const bool fits = (
+                (
+                    on.userEnabledFlashSDP() || on.userEnabledMemEfficientSDP() ||
+                    on.userEnabledOverrideableSDP()
+                ) &&
                 q.dim() == 4 && k.dim() == 4 && v.dim() == 4 && dropout == 0 &&
                 q.size(0) == k.size(0) && k.size(0) == v.size(0) &&
                 k.size(1) == v.size(1) && k.size(1) && q.size(1) % k.size(1) == 0 &&
