@@ -83,7 +83,8 @@ write-combined window, 0.25 us a line. A line carries its number in each of its 
 parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
 words of a kernel's descriptor (at most 256 words, which the cores read as the command's
 block). A place is used again once its call is done; a host that is 2048 lines ahead waits.
-Numbers wrap at 2^32.
+Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
+then its done word is 0, which reads as "done" for numbers just below 2^32.
 
 Done calls are told in one 64-bit word a card on a page of host memory that every card maps: the
 last call before which all are done, and a bit for each of the 32 after it.
@@ -126,6 +127,8 @@ the session's 1350, but for a file opened as one that asks for power itself (`he
 for the link routers are opened after the session and are held. The first file, which stops
 the thread, is an ordinary one opened before the session: the kernel closes a dying process's
 last file first, and when only held files are left the driver cuts the power at once.
+So a card that another process holds is refused before any file is opened (`refuse_held`): an
+opening beside a running process would leave that one's X280 at 800 MHz until it ends.
 
 The next process that opens the card finds the X280's two clusters in a program that is
 over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
