@@ -127,6 +127,8 @@ the session's 1350, but for a file opened as one that asks for power itself (`he
 for the link routers are opened after the session and are held. The first file, which stops
 the thread, is an ordinary one opened before the session: the kernel closes a dying process's
 last file first, and when only held files are left the driver cuts the power at once.
+So a card that another process holds is refused before any file is opened (`refuse_held`): an
+opening beside a running process would leave that one's X280 at 800 MHz until it ends.
 
 The next process that opens the card finds the X280's two clusters in a program that is
 over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
