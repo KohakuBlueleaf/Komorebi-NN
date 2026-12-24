@@ -95,14 +95,15 @@ namespace knn {
         // One call of `expr` over inputs that broadcast to one shape (`shape`: it, when
         // the inputs do not give it). `dtypes`: one per output. An output's kind must
         // suit its dtype: f for floats, i for i32 and u8 (its low 8 bits). `into[k]`
-        // (may be null): a tensor of the result's shape and dtype that output k writes
-        // in place; it keeps its placement. An input may be one of them.
+        // (may be null): a view of the result's shape and dtype that output k is
+        // written through, in place; the result is then the tensor that now holds the
+        // view's base. An input may be, or overlap, one of them.
         std::vector<Tensor> map(
             const Expr& expr,
             Inputs inputs,
             std::span<const DType> dtypes,
             const Dims* shape = nullptr,
-            std::span<const Tensor> into = {}
+            Inputs into = {}
         );
         // `in` in another dtype: floats to integers drop the fraction.
         Tensor cast(const Input& in, DType dtype);
@@ -313,7 +314,9 @@ namespace knn {
             const Input& in, Placement at, Call call, int position, bool apart = false
         );
         Tensor contiguous(const Operand& in);
-        // `base` at another placement: a copy kept beside its storage.
+        // The copy kept beside `base` at a placement; null when there is none.
+        Tensor copy_of(const Tensor& base, Placement at);
+        // `base` at another placement: that copy, made now when there is none.
         Tensor kept(const Tensor& base, Placement at);
         Tensor exchanged(const Tensor& in, Placement at, DType dtype);
         // Drops the copies of a storage that is about to be written.

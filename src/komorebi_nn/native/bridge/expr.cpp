@@ -1,0 +1,227 @@
+#include "bridge/expr.hpp"
+
+#include <cstdio>
+#include <limits>
+
+namespace knn {
+    namespace {
+
+        // What an operator takes and gives.
+        enum class Takes : uint8_t { any, f, i };
+
+        struct Shape {
+            const char* name;
+            uint8_t arity;
+            Takes takes;
+        };
+
+        // In the order of Op.
+        constexpr Shape kOps[] = {
+            {"input", 0, Takes::any}, {"index", 0, Takes::any}, {"add", 2, Takes::any},
+            {"sub", 2, Takes::any},   {"mul", 2, Takes::any},   {"min", 2, Takes::any},
+            {"max", 2, Takes::any},   {"rem", 2, Takes::any},   {"fmod", 2, Takes::any},
+            {"neg", 1, Takes::any},   {"abs", 1, Takes::any},   {"sign", 1, Takes::any},
+            {"eq", 2, Takes::any},    {"ne", 2, Takes::any},    {"lt", 2, Takes::any},
+            {"le", 2, Takes::any},    {"where", 3, Takes::any}, {"div", 2, Takes::f},
+            {"pow", 2, Takes::f},     {"atan2", 2, Takes::f},   {"sqrt", 1, Takes::f},
+            {"rsqrt", 1, Takes::f},   {"recip", 1, Takes::f},   {"exp", 1, Takes::f},
+            {"exp2", 1, Takes::f},    {"expm1", 1, Takes::f},   {"log", 1, Takes::f},
+            {"log2", 1, Takes::f},    {"log10", 1, Takes::f},   {"log1p", 1, Takes::f},
+            {"sin", 1, Takes::f},     {"cos", 1, Takes::f},     {"tan", 1, Takes::f},
+            {"asin", 1, Takes::f},    {"acos", 1, Takes::f},    {"atan", 1, Takes::f},
+            {"sinh", 1, Takes::f},    {"cosh", 1, Takes::f},    {"tanh", 1, Takes::f},
+            {"asinh", 1, Takes::f},   {"acosh", 1, Takes::f},   {"atanh", 1, Takes::f},
+            {"erf", 1, Takes::f},     {"erfc", 1, Takes::f},    {"erfinv", 1, Takes::f},
+            {"lgamma", 1, Takes::f},  {"digamma", 1, Takes::f}, {"floor", 1, Takes::f},
+            {"ceil", 1, Takes::f},    {"trunc", 1, Takes::f},   {"round", 1, Takes::f},
+            {"idiv", 2, Takes::i},    {"bit_and", 2, Takes::i}, {"bit_or", 2, Takes::i},
+            {"bit_xor", 2, Takes::i}, {"shl", 2, Takes::i},     {"shr", 2, Takes::i},
+            {"gcd", 2, Takes::i},     {"to_f", 1, Takes::i},    {"to_i", 1, Takes::f},
+            {"bits_f", 1, Takes::i},  {"bits_i", 1, Takes::f},
+        };
+        static_assert(std::size(kOps) == static_cast<size_t>(Op::count_));
+
+        const Shape& shape(Op op) {
+            return kOps[static_cast<int>(op)];
+        }
+
+        Kind result_kind(Op op, Kind operand) {
+            switch (op) {
+                case Op::eq:
+                case Op::ne:
+                case Op::lt:
+                case Op::le:
+                case Op::to_i:
+                case Op::bits_i:
+                    return Kind::i;
+                case Op::to_f:
+                case Op::bits_f:
+                    return Kind::f;
+                default:
+                    return operand;
+            }
+        }
+
+    }  // namespace
+
+    const char* name(Op op) {
+        return shape(op).name;
+    }
+
+    int arity(Op op) {
+        return shape(op).arity;
+    }
+
+    Value Expr::add(Node n) {
+        nodes_.push_back(n);
+        return {this, static_cast<int>(nodes_.size()) - 1, n.kind};
+    }
+
+    Value Expr::input(DType dtype) {
+        Node n{Op::input, is_float(dtype) ? Kind::f : Kind::i};
+        n.a = inputs_++;
+        return add(n);
+    }
+
+    Value Expr::index(int dim) {
+        Node n{Op::index, Kind::i};
+        n.a = dim;
+        return add(n);
+    }
+
+    Value Expr::scalar(double v, Kind kind) {
+        if (
+            kind == Kind::i &&
+            !(
+                v >= std::numeric_limits<int32_t>::min() &&
+                v <= std::numeric_limits<int32_t>::max()
+            )
+        ) {
+            char text[32];
+            std::snprintf(text, sizeof text, "%.0f", v);
+            throw Error(
+                std::string("the integer ") + text +
+                " does not fit: tt holds int64 as 32 bits (-2147483648 to 2147483647)"
+            );
+        }
+        Node n{Op::input, kind, true};
+        n.value = v;
+        return add(n);
+    }
+
+    Value Expr::apply(Op op, Value a, Value b, Value c) {
+        const Shape& s = shape(op);
+        const Kind operand = op == Op::where ? b.kind : a.kind;
+        const bool fits = (
+            op == Op::where
+                ? a.kind == Kind::i && b.kind == c.kind
+                : (s.arity < 2 || a.kind == b.kind) &&
+                    (s.takes == Takes::any ||
+                     (s.takes == Takes::f) == (operand == Kind::f))
+        );
+        if (!fits) {
+            throw Error(std::string("map: ") + s.name + " of the wrong kinds");
+        }
+        Node n{op, result_kind(op, operand)};
+        n.a = a.id;
+        n.b = s.arity > 1 ? b.id : -1;
+        n.c = s.arity > 2 ? c.id : -1;
+        return add(n);
+    }
+
+    void Expr::output(Value v) {
+        outputs_.push_back(v.id);
+    }
+
+    Program Expr::lower() const {
+        const int n = static_cast<int>(nodes_.size());
+        auto check = [](bool ok, const char* what) {
+            if (!ok) {
+                throw Error(std::string("map: more than the limit of ") + what);
+            }
+        };
+        check(inputs_ <= kMapInputs, "inputs");
+        check(static_cast<int>(outputs_.size()) <= kMapOutputs, "outputs");
+
+        // The step that reads each value last; -1: not needed.
+        std::vector<int> last(n, -1);
+        for (int id : outputs_) {
+            last[id] = n;
+        }
+        auto leaf = [&](int id) {
+            return arity(nodes_[id].op) == 0;
+        };
+        for (int id = n - 1; id >= 0; --id) {
+            if (last[id] >= 0 && !leaf(id)) {
+                for (int used : {nodes_[id].a, nodes_[id].b, nodes_[id].c}) {
+                    if (used >= 0) {
+                        last[used] = std::max(last[used], id);
+                    }
+                }
+            }
+        }
+
+        Program p;
+        p.inputs = inputs_;
+        std::vector<int> where(n, -1);  // operand code of each value made so far
+        std::array<bool, kMapRegisters> taken{};
+        auto take = [&] {
+            for (int r = 0; r < kMapRegisters; ++r) {
+                if (!taken[r]) {
+                    taken[r] = true;
+                    p.registers = std::max(p.registers, r + 1);
+                    return static_cast<uint8_t>(r);
+                }
+            }
+            throw Error("map: more than 8 values are alive at once");
+        };
+        auto operand = [&](int id) -> uint8_t {
+            if (id < 0) {
+                return 0;
+            }
+            if (where[id] < 0) {
+                const Node& leaf_node = nodes_[id];
+                if (leaf_node.is_scalar) {
+                    check(p.scalars.size() < kMapScalars, "scalars");
+                    where[id] = kScalar + static_cast<int>(p.scalars.size());
+                    p.scalars.push_back(leaf_node.value);
+                } else {
+                    const uint8_t r = take();
+                    p.steps.push_back({
+                        leaf_node.op,
+                        leaf_node.kind,
+                        r,
+                        static_cast<uint8_t>(leaf_node.a)
+                    });
+                    where[id] = r;
+                }
+            }
+            return static_cast<uint8_t>(where[id]);
+        };
+        for (int id = 0; id < n; ++id) {
+            if (last[id] < 0 || leaf(id)) {
+                continue;
+            }
+            const Node& node = nodes_[id];
+            Step step{node.op, nodes_[node.op == Op::where ? node.b : node.a].kind};
+            step.a = operand(node.a);
+            step.b = operand(node.b);
+            step.c = operand(node.c);
+            for (int used : {node.a, node.b, node.c}) {
+                if (used >= 0 && last[used] == id && where[used] < kScalar) {
+                    taken[where[used]] = false;
+                }
+            }
+            step.dst = take();
+            where[id] = step.dst;
+            p.steps.push_back(step);
+        }
+        for (int id : outputs_) {
+            p.outputs.push_back(operand(id));
+            p.output_kinds.push_back(nodes_[id].kind);
+        }
+        check(p.steps.size() <= kMapSteps, "steps");
+        return p;
+    }
+
+}  // namespace knn
