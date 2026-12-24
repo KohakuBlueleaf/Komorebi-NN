@@ -1,6 +1,6 @@
 """Torch's elementwise operators on tt against float64 on the CPU, inside the bounds of
-docs/internals/kernels.md, integers exactly; then what an addition costs. On cards:
-Without a card: KOMOREBI_NN_DEVICE=host."""
+docs/internals/kernels.md, integers exactly; then what an addition costs. Without a card:
+KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import time
