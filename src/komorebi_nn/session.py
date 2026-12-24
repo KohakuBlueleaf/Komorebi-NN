@@ -17,6 +17,8 @@ from komorebi.device import native as metal
 from komorebi.program import thread
 
 from komorebi_nn.driver import DriverFile, take_back
+from komorebi_nn.kernels.arena import apart
+from komorebi_nn.kernels.contract.contract import Contract
 from komorebi_nn.kernels.local import Local
 
 HERE = Path(__file__).resolve().parent
@@ -26,7 +28,13 @@ FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
-KERNELS = [(Local, "copy"), (Local, "pages"), (Local, "map")]
+KERNELS = [
+    (Local, "copy"),
+    (Local, "pages"),
+    (Local, "map"),
+    (Contract, "product"),
+]
+MESH_KERNEL_BYTES = 100 << 10  # of a core's L1, for the kernels of KERNELS
 SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
@@ -60,8 +68,12 @@ def exchange(compute):
 
 def families(opened):
     """The programs behind the device's calls, for the Komorebi session `opened`."""
-    classes = dict.fromkeys(family for family, _ in KERNELS)
-    return [family(session=opened, form="runtime") for family in classes]
+    made = []
+    for family in dict.fromkeys(family for family, _ in KERNELS):
+        made.append(family(session=opened, form="runtime", beside=apart(made)))
+    for program in made:  # one set for the load: the last class has them all
+        program.compute = made[-1].compute
+    return made
 
 
 @functools.cache
@@ -107,6 +119,8 @@ class Cards:
             # ordinary files: a dying process closes its last file first, and once those
             # that ask for power are gone the driver takes it from a running X280
             self.files = [DriverFile(card) for card in cards]
+        if len(cards) > 1:  # several cards are not opened again to follow the kernels
+            session.setdefault("kernel_bytes", MESH_KERNEL_BYTES)
         self.session = km.Session(cards=list(cards), log=log, **session)
         self.session.open()
         try:
@@ -149,6 +163,9 @@ class Cards:
         self.run = session.load(self.programs, deadline=deadline, wait=deadline + 5.0)
         if mock.active():  # built, and nothing to run it on
             return
+        for program in programs:
+            if "clear" in program.handlers:  # words its commands leave zero
+                self.run.wait(self.run.submit(program.handler("clear")))
         native, channels = ports(), [self._channel(i) for i in range(count)]
         status = channels[0][: WORDS["KNQ_STATUS_BYTES"]]
         status[:] = 0
@@ -214,6 +231,7 @@ class Cards:
     def _place(self, i, channel, bank):
         """Island i's numbers, in the order of places.hpp's Place."""
         transfer = self.run.island(i).backend.transfer
+        nocs = self.session.island(i).nocs()
         graph = self.session.graph
         return [
             *self.lanes[i].port(),
@@ -225,6 +243,8 @@ class Cards:
             channel.size,
             transfer.address,
             transfer.chunk,
+            nocs.grid[0],
+            sum(1 << first for first, _ in nocs.panels),
         ]
 
     def _serving(self, status, count):

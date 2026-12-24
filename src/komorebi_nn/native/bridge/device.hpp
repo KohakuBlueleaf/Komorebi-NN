@@ -17,6 +17,7 @@
 // - Calls come from more than one thread (torch runs a backward pass on its own).
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -92,6 +93,9 @@ namespace knn {
     };
 
     // Bytes on the fullest card.
+    // Of matmul, conv, attention and their gradients: bridge.hpp's bounds.
+    enum class Precision : uint8_t { full, fast };
+
     struct Memory {
         int64_t allocated = 0, peak = 0, total = 0;
     };
@@ -99,6 +103,9 @@ namespace knn {
     class Device {
     public:
         virtual ~Device() = default;
+
+        // Of the calls given from now on, by any thread.
+        std::atomic<Precision> precision{Precision::full};
 
         virtual int cards() const = 0;
         // A short name of what runs the calls, e.g. "host" or "blackhole".
@@ -141,8 +148,8 @@ namespace knn {
         virtual bool done(uint64_t event) = 0;
         virtual void wait(uint64_t event) = 0;
 
-        // Ends the device once every call is done: it takes no more. Tensors may still be
-        // freed after it.
+        // Ends the device once every call is done: it takes no more. Tensors may still
+        // be freed after it.
         virtual void close() {
         }
 

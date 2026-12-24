@@ -54,8 +54,6 @@ namespace knn {
 
     struct Way;
 
-    enum class Precision : uint8_t { full, fast };
-
     // The operator the calling thread is running, for messages (a name that outlives
     // the calls made under it; null: none). A device keeps it with a call it queues.
     const char*& current_op();
@@ -290,11 +288,11 @@ namespace knn {
 
         // Applies to the calls made while it is set, from any thread.
         void set_precision(Precision p) {
-            precision_ = p;
+            device_->precision = p;
         }
 
         Precision precision() const {
-            return precision_;
+            return device_->precision;
         }
 
         // Counts since the bridge was made.
@@ -382,7 +380,6 @@ namespace knn {
         const int cards_;
         const int64_t split_from_;
         const Rates rates_;
-        std::atomic<Precision> precision_{Precision::full};
         Counters counters_;
 
         std::mutex copies_lock_;

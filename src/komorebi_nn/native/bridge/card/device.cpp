@@ -1,13 +1,16 @@
 #include "bridge/card/device.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 #include <utility>
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
+#include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
+#include "komorebi/abi/km_abi.h"
 
 namespace knn {
 
@@ -23,10 +26,16 @@ namespace knn {
             return {dims.begin(), dims.end()};
         }
 
+        bool block_float(const Operand& operand) {
+            return (
+                operand.base.dtype == DType::bfp8 || operand.base.dtype == DType::bfp4
+            );
+        }
+
         // Card `card`'s part of an operand, as the planners take it.
-        plan::View view_of(const Operand& operand, int card) {
+        plan::View view_of(const Operand& operand, int card, bool factor = false) {
             const Tensor& base = operand.base;
-            if (base.dtype == DType::bfp8 || base.dtype == DType::bfp4) {
+            if (block_float(operand) && !factor) {
                 throw Error(
                     std::string("a view of a ") + name(base.dtype) +
                     " tensor: a block float is moved whole"
@@ -69,7 +78,32 @@ namespace knn {
     CardDevice::CardDevice(
         std::shared_ptr<Queue> queue, uint32_t exchange, std::vector<uint32_t> kernels
     ) :
-        CardMemory(std::move(queue), exchange), kernels_(std::move(kernels)) {
+        CardMemory(std::move(queue), exchange),
+        kernels_(std::move(kernels)),
+        tables_(cards()) {
+        for (int c = 0; c < cards(); ++c) {
+            products_.emplace_back([this, c](const std::vector<uint32_t>& words) {
+                return keep(words, c);
+            });
+        }
+    }
+
+    // A table of a plan, whole pages of bf16's size, in card `card`'s memory.
+    uint32_t CardDevice::keep(const std::vector<uint32_t>& words, int card) {
+        constexpr uint64_t kPage = nn::kTablePage;
+        const uint64_t pages = words.size() * 4 / kPage, banks = queue_->banks();
+        std::vector<uint64_t> bytes(cards(), 0);
+        bytes[card] = (pages + banks - 1) / banks * kPage;
+        Tensor table;
+        table.dtype = DType::bf16;
+        table.shape = {static_cast<int64_t>(pages) * kPageElements};
+        table.storage = queue_->allocate(bytes);
+        queue_->pull(table, card, pages, [&](uint8_t* to, uint64_t first, uint64_t n) {
+            std::memcpy(to, words.data() + first * kPage / 4, n * kPage);
+        });
+        const uint32_t at = address(table, card);
+        tables_[card].emplace(at, table);
+        return at;
     }
 
     void CardDevice::run(
@@ -89,7 +123,11 @@ namespace knn {
                 operands.push_back(between);
                 return address(between, c);
             };
-            plan(c, {queue_->cores(c), queue_->banks(), scratch}, planned[c]);
+            const CardSpec& spec = queue_->spec(c);
+            const plan::Card at{
+                spec.cores, queue_->banks(), scratch, spec.columns, spec.panels
+            };
+            plan(c, at, planned[c]);
             for (plan::Command& command : planned[c]) {  // a block is sent as words
                 command.block.resize((command.block.size() + 3) / 4 * 4);
             }
@@ -104,11 +142,15 @@ namespace knn {
                     const auto& held = static_cast<const CardStorage&>(*t.storage);
                     return held.parts[card].bytes != 0 && address(t, card) == bank;
                 };
-                const auto tensor = (
-                    std::find_if(operands.begin(), operands.end(), holds)
-                );
+                auto tensor = std::find_if(operands.begin(), operands.end(), holds);
                 if (tensor == operands.end()) {
-                    throw Error(std::string(name) + ": a plan names no storage of it");
+                    const auto table = tables_[card].find(bank);
+                    if (table == tables_[card].end()) {
+                        throw Error(
+                            std::string(name) + ": a plan names no storage of it"
+                        );
+                    }
+                    tensor = operands.insert(operands.end(), table->second);
                 }
                 const auto same = [&](const Tensor& t) {
                     return t.storage == tensor->storage;
@@ -134,6 +176,7 @@ namespace knn {
                 command.handler = kernel & 0xFF;
                 command.program = kernel >> 8;
                 command.cores = from.cores;
+                command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
                 command.block = {
                     reinterpret_cast<const uint32_t*>(from.block.data()),
                     from.block.size() / 4
@@ -148,7 +191,7 @@ namespace knn {
 
     // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
     Rates CardDevice::rates() const {
-        return {2.7e10, 2e12, 8.6e9, 3e-5};
+        return {2.7e10, 5e13, 8.6e9, 3e-5};
     }
 
     bool CardDevice::takes(Call call, int, const Operand& operand) const {
@@ -165,6 +208,10 @@ namespace knn {
             case Call::map_output:
                 use = plan::Use::map_output;
                 break;
+            case Call::matmul:
+            case Call::conv:
+                return true;  // the planner copies what its movers cannot read as it
+                              // lies
             case Call::reduce:
                 use = plan::Use::reduce;
                 break;
@@ -261,6 +308,83 @@ namespace knn {
             });
     }
 
+    // ---- products ----
+
+    void CardDevice::product(
+        const char* name,
+        std::initializer_list<const Operand*> inputs,
+        const Tensor& out,
+        const ProductPlanner& plan
+    ) {
+        constexpr size_t kMostPlans = 1024;
+        const std::lock_guard lock(products_lock_);  // until the calls hold the tables
+        for (int c = 0; c < cards(); ++c) {
+            if (products_[c].count() >= kMostPlans) {
+                products_[c].clear();
+                tables_[c].clear();
+            }
+        }
+        const nn::Fidelity fidelity = (
+            precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3
+        );
+        const Operand whole(out, cards());
+        std::vector<Tensor> operands{out};
+        for (const Operand* in : inputs) {
+            if (in->base) {
+                operands.push_back(in->base);
+            }
+        }
+        run(name,
+            std::move(operands),
+            [&](int c, const plan::Card& at, Commands& commands) {
+                std::vector<plan::View> views;
+                for (const Operand* in : inputs) {
+                    views.push_back(in->base ? view_of(*in, c, true) : plan::View{});
+                }
+                const plan::View to = view_of(whole, c);
+                plan(c, views, to.store, fidelity, at, products_[c], commands);
+            });
+    }
+
+    void CardDevice::matmul(
+        const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+    ) {
+        product(
+            "matmul",
+            {&a, &b, &bias},
+            out,
+            [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
+                const plan::View* plus = bias.base ? &in[2] : nullptr;
+                plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
+            }
+        );
+    }
+
+    void CardDevice::conv(
+        const Operand& x,
+        const Operand& w,
+        const Operand& bias,
+        const Window& window,
+        const Operand& out
+    ) {
+        plan::Window how;
+        for (int d = 0; d + 2 < x.views[0].sizes.size(); ++d) {
+            how.stride.push_back(window.stride[d]);
+            how.before.push_back(window.pad_low[d]);
+            how.dilation.push_back(window.dilation[d]);
+        }
+        product(
+            "conv",
+            {&x, &w, &bias},
+            out.base,
+            [&](int c, const auto& in, const auto& to, auto fidelity, auto&... at) {
+                const plan::View* plus = bias.base ? &in[2] : nullptr;
+                const std::vector<int64_t> sizes = list(out.views[c].sizes);
+                plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...);
+            }
+        );
+    }
+
     // Made by the host reference and uploaded: no kernel draws yet.
     void CardDevice::random(
         RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
@@ -310,18 +434,6 @@ namespace knn {
         const Tensor&
     ) {
         missing("normalize_backward");
-    }
-
-    void CardDevice::matmul(
-        const Operand&, const Operand&, const Operand&, const Tensor&
-    ) {
-        missing("matmul");
-    }
-
-    void CardDevice::conv(
-        const Operand&, const Operand&, const Operand&, const Window&, const Operand&
-    ) {
-        missing("conv");
     }
 
     void CardDevice::conv_input_grad(
