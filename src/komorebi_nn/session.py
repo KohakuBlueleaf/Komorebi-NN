@@ -26,7 +26,7 @@ FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
-KERNELS = [(Local, "copy"), (Local, "pages"), (Local, "map")]
+KERNELS = [(Local, "copy"), (Local, "pages"), (Local, "map"), (Local, "reduce")]
 SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)

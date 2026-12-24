@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string>
 
 #include "../common/walk.hpp"
 #include "plan.hpp"
@@ -90,6 +91,34 @@ namespace nn::plan {
             static_cast<int32_t>(row % store.height()),
             static_cast<int32_t>(element % store.width())
         };
+    }
+
+    // Dense places are 32-bit element numbers: refuses a view that goes past them, by
+    // the farthest element of `sizes` and of a gather's `limit` steps of `stride`.
+    inline void refuse_far(
+        const View& view,
+        const std::vector<int64_t>& sizes,
+        const char* what,
+        int64_t limit = 1,
+        int64_t stride = 0
+    ) {
+        int64_t far = view.offset + std::max<int64_t>((limit - 1) * stride, 0);
+        std::string text;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            far += std::max<int64_t>((sizes[i] - 1) * view.strides[i], 0);
+            text += (i ? ", " : "") + std::to_string(sizes[i]);
+        }
+        if (far > INT32_MAX) {
+            std::string whole;
+            for (const int64_t size : view.store.shape) {
+                whole += (whole.empty() ? "" : ", ") + std::to_string(size);
+            }
+            throw std::invalid_argument(
+                "a move of [" + text + "] elements reaches element " +
+                std::to_string(far) + " of its " + what + ", a tensor of [" + whole +
+                "] in rows: the kernels count 2^31 of them. Split the tensor"
+            );
+        }
     }
 
     // Whether every place the steps reach from `at` is inside a row and a matrix.
@@ -277,6 +306,15 @@ namespace nn::plan {
         if (!turns_of(sizes, from, to, pick, turns)) {
             return Shape::empty;
         }
+        if (!from.store.tiles) {
+            refuse_far(from, sizes, "source", pick.limit, pick.stride);
+        }
+        if (!to.store.tiles) {
+            refuse_far(to, sizes, "target");
+        }
+        if (pick.limit) {
+            refuse_far(pick.view, sizes, "index");
+        }
         cut_turns(turns, to, true);
         cut_turns(turns, from, false);
         move = {};
@@ -347,6 +385,7 @@ namespace nn::plan {
                 from_c.inside(move.from.at.c, from.store.width())
             )
         ) {
+            refuse_far(from, sizes, "source", pick.limit, pick.stride);
             move.from.divided = 1;
             move.from.at = {0, 0, static_cast<int32_t>(from.offset)};
             move.pick_step = {0, 0, static_cast<int32_t>(pick.stride)};

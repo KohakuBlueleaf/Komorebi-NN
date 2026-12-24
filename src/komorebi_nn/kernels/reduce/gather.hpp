@@ -1,6 +1,5 @@
-// Pack's part of a reduction, with its vector instructions: what math gathered of a
-// chunk of pages, element by element, is folded along the page and joined to the
-// group's totals, and the totals become the result.
+// Pack's part of a reduction, in vector instructions: folds what math gathered of a
+// chunk of pages along the page, joins it to the group's totals, makes the result.
 #pragma once
 
 #include <stdint.h>

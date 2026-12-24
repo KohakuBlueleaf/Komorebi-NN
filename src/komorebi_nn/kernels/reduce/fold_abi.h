@@ -8,9 +8,8 @@
 
 namespace nn {
 
-    // How values gather. kFoldMost: 32-bit integers that order as the values do;
-    // kFoldPlace: the same with the place of the first; kFoldSpread: mean and sum of
-    // the squared differences from it.
+    // How values gather. kFoldMost: integers that order as the values do; kFoldPlace:
+    // with the first one's place; kFoldSpread: mean, and squared differences from it.
     enum FoldOp : uint8_t {
         kFoldAdd,
         kFoldMul,
@@ -21,9 +20,8 @@ namespace nn {
         kFoldSpread,
     };
 
-    // How a page folds: each element is a value of the result; a tile down its rows, to
-    // a value a column; across its columns, to a value a row; all of a tile to one
-    // value; a dense page, taken in runs of 16, to one.
+    // How a page folds: each element apart; a tile down its rows, across its columns,
+    // or all of it to one value; a dense page to one, in runs of 16.
     enum FoldShape : uint8_t { kEach, kDown, kAcross, kAll, kRuns };
 
     // From pages to the result; to a core's part of it; from the parts to the result.
@@ -48,9 +46,8 @@ namespace nn {
         uint32_t size, stride, place;
     };
 
-    // Pages of a group of which the same elements count: `lines` lines from `top` on
-    // and `lanes` of each. Lines run along the reduced axis: rows for kDown and
-    // kAll, columns for kAcross.
+    // Pages of a group of which `lanes` of the `lines` lines from `top` on count. Lines
+    // are rows for kDown and kAll, columns for kAcross.
     struct FoldZone {
         uint32_t pages, first, place;
         uint32_t rows, columns;  // tiles; the reduced loops go round them

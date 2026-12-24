@@ -298,10 +298,8 @@ namespace nn::plan {
         return *best;
     }
 
-    // The outputs of the reduction of program(inputs), whose values have `sizes`:
-    // outputs[0] the result, a place (i32) for argmax and argmin; outputs[1], if given,
-    // max's and min's places, or the mean of a var. An output has the kept dimensions,
-    // the reduced ones left out or of size 1.
+    // Reduces program(inputs), of `sizes`, to outputs[0]; outputs[1], if given, takes
+    // max's and min's places (i32), or a var's mean. Reduced sizes are 1 or left out.
     inline void plan_reduce(
         const Reduction& how,
         const Program& program,

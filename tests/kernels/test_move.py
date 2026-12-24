@@ -7,7 +7,7 @@ import time
 from collections import Counter
 
 import numpy as np
-from card import BASE, CORES, Memory
+from card import BASE, CORES, Memory, Tensor
 from move_cases import case_of
 
 
@@ -25,6 +25,27 @@ def draw(args, memory):
                 pass
         memory.next = start
     return cases
+
+
+def taken_too_far():
+    """The moves past 2^31 elements of rows that the planner does not refuse."""
+    memory, lies = Memory(8), []
+    small = Tensor(memory, "bf16", (4, 1024), False)
+    huge = Tensor(memory, "bf16", (1,), False)
+    huge.shape = (3, 1 << 30)  # its elements are never touched
+    step = [1 << 30, 1]
+    for offset in (0, 1 << 30):
+        view = huge.words([2, 1024], step, offset)
+        part = small.words([2, 1024], [1024, 1], 0)
+        for what, words in (("source", view + part), ("target", part + view)):
+            try:
+                memory.plan("nn_plan_move", words)
+                refused = False
+            except ValueError as error:
+                refused = f"of its {what}" in str(error)
+            if refused != (offset != 0):
+                lies.append((what, offset))
+    return lies
 
 
 def main():
@@ -72,7 +93,9 @@ def main():
         f" compared {ended - done:.1f}"
     )
     print(f"ran {dict(ran)}, commands {dict(ways)}, wrong {dict(wrong)}")
-    return bool(wrong)
+    far = taken_too_far()
+    print(f"past 2^31 elements, wrong {far}")
+    return bool(wrong or far)
 
 
 if __name__ == "__main__":

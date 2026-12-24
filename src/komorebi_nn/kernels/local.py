@@ -114,6 +114,7 @@ class Local(
 
     @km.handler
     def map(self):
+        """A program of steps on each element of its inputs."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -162,6 +163,7 @@ class Local(
 
     @km.handler
     def reduce(self):
+        """A program's values gathered over some of their dimensions."""
         rank = self.rank
         size = self.size
         km.cxx(
