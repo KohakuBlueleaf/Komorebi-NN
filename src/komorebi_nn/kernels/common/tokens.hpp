@@ -1,0 +1,125 @@
+// The tokens the five CPUs of a core hand each other, and the L1 the handlers share:
+// one arena each handler lays out for itself, and small buffers of 64-byte tokens.
+#pragma once
+
+#include <stdint.h>
+
+#include "nn_abi.h"
+
+namespace nn {
+
+    constexpr uint32_t kEnd = 0;  // a token's word where no more follow
+
+    inline volatile tt_l1_ptr uint32_t* l1_words(uint32_t address) {
+        return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(address);
+    }
+
+}  // namespace nn
+
+#if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
+
+namespace nn {
+
+    // The NoC address of byte `offset` of a storage's page: page p is in bank p % the
+    // chip's banks.
+    inline uint64_t page_noc(
+        uint32_t address, uint32_t page, uint32_t bytes, uint32_t offset
+    ) {
+        return (
+            get_noc_addr_from_bank_id<true>(
+                page % NUM_DRAM_BANKS,
+                address + (page / NUM_DRAM_BANKS) * bytes + offset
+            )
+        );
+    }
+
+    // Tokens this CPU pushed into a buffer that its reader has not popped yet.
+    inline uint32_t unread(uint32_t buffer) {
+        return (
+            static_cast<uint16_t>(
+                *get_cb_tiles_received_ptr(buffer) - *get_cb_tiles_acked_ptr(buffer)
+            )
+        );
+    }
+
+    // This CPU pushes a token, one word; false: gave up.
+    template <typename Core>
+    inline bool give(Core& core, uint32_t buffer, uint32_t word) {
+        core.produce(buffer);
+        const uint32_t pages = get_local_cb_interface(buffer).fifo_num_pages;
+        if (!core.wait([&] {
+            return unread(buffer) < pages;
+        })) {
+            return false;
+        }
+        *l1_words(get_write_ptr(buffer)) = word;
+        invalidate_l1_cache();
+        cb_push_back(buffer, 1);
+        return true;
+    }
+
+    // Waits for `count` tokens in a buffer this CPU drains; false: gave up.
+    template <typename Core>
+    inline bool await(Core& core, uint32_t buffer, uint32_t count) {
+        core.consume(buffer);
+        return core.wait([&] {
+            return unread(buffer) >= count;
+        });
+    }
+
+    // The next token's word, taken out of the buffer; false: gave up.
+    template <typename Core>
+    inline bool take(Core& core, uint32_t buffer, uint32_t& word) {
+        if (!await(core, buffer, 1)) {
+            return false;
+        }
+        invalidate_l1_cache();
+        word = *l1_words(get_read_ptr(buffer));
+        cb_pop_front(buffer, 1);
+        return true;
+    }
+
+}  // namespace nn
+
+#endif
+
+#if defined(COMPILE_FOR_TRISC)
+
+namespace nn {
+
+    // Unpack's next token, told to math and pack: its word on all three; false: gave
+    // up.
+    inline bool take(km::Compute& compute, uint32_t buffer, uint32_t& word) {
+        if (!compute.wait_front<false>(buffer, 1)) {
+            return false;
+        }
+        UNPACK(({
+            invalidate_l1_cache();
+            word = (
+                *l1_words(get_local_cb_interface(buffer).fifo_rd_ptr << cb_addr_shift)
+            );
+            compute.hand(ckernel::ThreadId::MathThreadId, word);
+            compute.hand(ckernel::ThreadId::PackThreadId, word);
+        }));
+        MATH((word = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+        PACK((word = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+        cb_pop_front(buffer, 1);
+        return true;
+    }
+
+#if defined(TRISC_PACK)
+    // Pack pushes a token, one word; false: gave up.
+    inline bool give(km::Compute& compute, uint32_t buffer, uint32_t word) {
+        if (!compute.reserve_back(buffer, 1)) {
+            return false;
+        }
+        *l1_words(get_local_cb_interface(buffer).fifo_wr_ptr << cb_addr_shift) = word;
+        invalidate_l1_cache();
+        cb_push_back(buffer, 1);
+        return true;
+    }
+#endif
+
+}  // namespace nn
+
+#endif
