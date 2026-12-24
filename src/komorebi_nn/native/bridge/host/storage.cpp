@@ -203,6 +203,13 @@ namespace knn::host {
         }
     }
 
+    void store(const Operand& o, int card, const std::vector<double>& v) {
+        const Part part(o, card);
+        each<1>(part.shape, {part.strides}, [&](int64_t e, auto at) {
+            part.put(part.first + at[0], v[e]);
+        });
+    }
+
     void HostDevice::move(const Operand& in, const Tensor& out) {
         count("move");
         const int64_t w = width(in.dtype());

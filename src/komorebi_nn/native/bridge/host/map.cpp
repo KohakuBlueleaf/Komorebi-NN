@@ -33,11 +33,11 @@ namespace knn::host {
             }
             for (int k = 0; k < 4; ++k) {
                 const double miss = (
-                    std::abs(y) > 0.5
-                        ? std::copysign(
-                            1.0 - std::abs(double(y)) - std::erfc(std::abs(x)), y
-                        )
-                        : std::erf(x) - y
+                    std::abs(y) <= 0.5
+                        ? std::erf(x) - y
+                        : y > 0
+                            ? 1.0 - y - std::erfc(x)
+                            : std::erfc(-x) - 1.0 - y
                 );
                 x -= miss / (2 / std::sqrt(std::numbers::pi) * std::exp(-x * x));
             }

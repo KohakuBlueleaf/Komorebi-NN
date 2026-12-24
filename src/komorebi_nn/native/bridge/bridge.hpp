@@ -11,6 +11,13 @@
 // Error at the call. A call that fails later marks its results, and the next use of
 // them raises; everything else goes on.
 //
+// A result keeps the memory order of its operands, as torch's strides do: map, cast,
+// normalize and concat run in the order of their first operand that is not broadcast
+// (concat: the largest) and return the result in it; images made by conv,
+// conv_input_grad and max_pool are channels last; attention's output lies as q does.
+// These return an Input: a new dense tensor and the view of it that has the asked
+// shape. Everything else returns a Tensor, in row-major order.
+//
 // Results are new tensors, except where a call says it writes one in place: those
 // return the tensor that now holds the values, which replaces the caller's.
 //
@@ -98,15 +105,16 @@ namespace knn {
         // (may be null): a view of the result's shape and dtype that output k is
         // written through, in place; the result is then the tensor that now holds the
         // view's base. An input may be, or overlap, one of them.
-        std::vector<Tensor> map(
+        std::vector<Input> map(
             const Expr& expr,
             Inputs inputs,
             std::span<const DType> dtypes,
             const Dims* shape = nullptr,
             Inputs into = {}
         );
-        // `in` in another dtype: floats to integers drop the fraction.
-        Tensor cast(const Input& in, DType dtype);
+        // `in` in another dtype, itself when it has it: floats to integers drop the
+        // fraction.
+        Input cast(const Input& in, DType dtype);
 
         // ---- reduce ----
 
@@ -128,7 +136,7 @@ namespace knn {
         // normalisation. mean (null without center) and var: fp32, reduced dims of
         // size 1.
         struct Normalized {
-            Tensor y, mean, var;
+            Input y, mean, var;
         };
 
         Normalized normalize(
@@ -142,14 +150,14 @@ namespace knn {
 
         // `affine`: the shape weight and bias had. dweight and dbias in its shape.
         struct NormalizeGrads {
-            Tensor x, weight, bias;
+            Input x, weight, bias;
         };
 
         NormalizeGrads normalize_backward(
             const Input& grad,
             const Input& x,
-            const Tensor& mean,
-            const Tensor& var,
+            const Input& mean,
+            const Input& var,
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
@@ -164,7 +172,7 @@ namespace knn {
         Tensor matmul(const Input& a, const Input& b, const Input& bias, DType dtype);
         // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
         // transposed convolution.
-        Tensor conv(
+        Input conv(
             const Input& x,
             const Input& w,
             const Input& bias,
@@ -172,7 +180,7 @@ namespace knn {
             int64_t groups,
             DType dtype
         );
-        Tensor conv_input_grad(
+        Input conv_input_grad(
             const Input& grad,
             const Input& w,
             const Dims& x_shape,
@@ -189,9 +197,10 @@ namespace knn {
             DType dtype
         );
 
-        // Shapes as in Device::attention(). lse only when asked.
+        // Shapes as in Device::attention(). lse only when asked. out lies as q does.
         struct Attended {
-            Tensor out, lse;
+            Input out;
+            Tensor lse;
         };
 
         Attended attention(
@@ -202,7 +211,7 @@ namespace knn {
             bool with_lse
         );
         // The gradients of q, k and v.
-        std::array<Tensor, 3> attention_backward(
+        std::array<Input, 3> attention_backward(
             const Input& grad,
             const Input& q,
             const Input& k,
@@ -213,7 +222,7 @@ namespace knn {
         );
         // (values, i32 positions in x's spatial dims) of x [N, C, ..]; `spatial`: the
         // output's spatial sizes.
-        std::pair<Tensor, Tensor> max_pool(
+        std::pair<Input, Input> max_pool(
             const Input& x,
             const Dims& kernel,
             const Window& window,
@@ -232,7 +241,7 @@ namespace knn {
         Tensor write(
             WriteOp op, const Tensor& target, const View& view, const Input& value
         );
-        Tensor concat(Inputs inputs, int dim);
+        Input concat(Inputs inputs, int dim);
         // As Device::gather(). An index out of range raises at the result's next use.
         Tensor gather(const Input& in, int dim, const Input& index);
 
@@ -304,7 +313,7 @@ namespace knn {
         const Input& usable(const Input& in) const;
         Placement normal(Placement p) const;
         // The way that takes the least time; `seconds`: the call on one card.
-        const Way& choose(const std::vector<Way>& ways, Inputs inputs, double seconds);
+        Way choose(const std::vector<Way>& ways, Inputs inputs, double seconds);
         // Seconds to have `in` at `at`.
         double moving(const Input& in, Placement at);
 
@@ -314,6 +323,18 @@ namespace knn {
             const Input& in, Placement at, Call call, int position, bool apart = false
         );
         Tensor contiguous(const Operand& in);
+        // operand() before the device is asked whether it takes the view.
+        Operand located(const Input& in, Placement at);
+        Operand relabeled(const Operand& in);
+        // An image operand: as it lies where the device takes it, else channels last;
+        // and a new one, [N, C, ..] seen of a channels last tensor.
+        Operand image(const Input& in, Placement at, Call call, int position);
+        Operand new_image(DType dtype, const Dims& shape, Placement at);
+        // A new tensor for output `position` of `call`, in memory as `like` lies where
+        // the device writes that order.
+        Operand new_like(
+            const Input& like, const Dims& shape, Placement at, Call call, int position
+        );
         // The copy kept beside `base` at a placement; null when there is none.
         Tensor copy_of(const Tensor& base, Placement at);
         // `base` at another placement: that copy, made now when there is none.
@@ -332,6 +353,26 @@ namespace knn {
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double steps);
         Tensor filled(DType dtype, const Dims& shape, double value);
+        // normalize() and its backward on operands turned to x's order.
+        Normalized normalize_in_order(
+            const Input& x,
+            uint32_t dims,
+            const Input& weight,
+            const Input& bias,
+            double eps,
+            bool center
+        );
+        NormalizeGrads normalize_backward_in_order(
+            const Input& grad,
+            const Input& x,
+            const Input& mean,
+            const Input& var,
+            uint32_t dims,
+            const Input& weight,
+            const Dims& affine,
+            double eps,
+            std::array<bool, 3> wanted
+        );
         // A partial result combined and rounded to `dtype`.
         Tensor combined(const Tensor& partial, DType dtype);
         // One card's ceil(n / cards) of n, as a part of the work.

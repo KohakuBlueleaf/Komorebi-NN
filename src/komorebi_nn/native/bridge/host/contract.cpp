@@ -122,11 +122,11 @@ namespace knn::host {
         const Operand& w_in,
         const Operand& bias,
         const Window& window,
-        const Tensor& out
+        const Operand& out
     ) {
         count("conv");
         for (int c = 0; c < cards_; ++c) {
-            const Dims shape = out.local(cards_, c);
+            const Dims& shape = out.local(c);
             const Sizes s(x_in.local(c), w_in.local(c), shape, window);
             const std::vector<double> x = read(x_in, c);
             const std::vector<double> w = read(w_in, c);
@@ -143,16 +143,19 @@ namespace knn::host {
                     y[e] += b[at[0]];
                 });
             }
-            store(out, cards_, c, y);
+            store(out, c, y);
         }
     }
 
     void HostDevice::conv_input_grad(
-        const Operand& grad, const Operand& w_in, const Window& window, const Tensor& dx
+        const Operand& grad,
+        const Operand& w_in,
+        const Window& window,
+        const Operand& dx
     ) {
         count("conv_input_grad");
         for (int c = 0; c < cards_; ++c) {
-            const Dims shape = dx.local(cards_, c);
+            const Dims& shape = dx.local(c);
             const Sizes s(shape, w_in.local(c), grad.local(c), window);
             const std::vector<double> g = read(grad, c), w = read(w_in, c);
             std::vector<double> x(shape.count(), 0);
@@ -160,7 +163,7 @@ namespace knn::host {
             s.products([&](int64_t yp, int64_t xp, int64_t wp) {
                 x[xp] += g[yp] * w[wp];
             });
-            store(dx, cards_, c, x);
+            store(dx, c, x);
         }
     }
 
@@ -274,7 +277,7 @@ namespace knn::host {
         const Operand& k_in,
         const Operand& v_in,
         const Attention& how,
-        const Tensor& out,
+        const Operand& out,
         const Tensor& lse
     ) {
         count("attention");
@@ -282,7 +285,7 @@ namespace knn::host {
             const Scores s(q_in, k_in, how, c);
             const std::vector<double> v = read(v_in, c);
             const int64_t dv = v_in.shape[3], sk = s.ks[2];
-            std::vector<double> y(out.local(cards_, c).count(), 0), p(sk);
+            std::vector<double> y(out.local(c).count(), 0), p(sk);
             std::vector<double> rows(s.qs[0] * s.qs[1] * s.qs[2]);
             multiplied(c, static_cast<int64_t>(rows.size()) * sk * (s.d + dv));
             each<1>(
@@ -300,7 +303,7 @@ namespace knn::host {
                     }
                 }
             );
-            store(out, cards_, c, y);
+            store(out, c, y);
             if (lse) {
                 store(lse, cards_, c, rows);
             }
@@ -315,9 +318,9 @@ namespace knn::host {
         const Operand&,
         const Operand&,
         const Attention& how,
-        const Tensor& dq,
-        const Tensor& dk,
-        const Tensor& dv
+        const Operand& dq,
+        const Operand& dk,
+        const Operand& dv
     ) {
         count("attention_backward");
         for (int c = 0; c < cards_; ++c) {
@@ -353,9 +356,9 @@ namespace knn::host {
                     }
                 }
             );
-            store(dq, cards_, c, gq);
-            store(dk, cards_, c, gk);
-            store(dv, cards_, c, gv);
+            store(dq, c, gq);
+            store(dk, c, gk);
+            store(dv, c, gv);
         }
     }
 
@@ -363,13 +366,13 @@ namespace knn::host {
         const Operand& x_in,
         const Dims& kernel,
         const Window& window,
-        const Tensor& out,
-        const Tensor& indices
+        const Operand& out,
+        const Operand& indices
     ) {
         count("max_pool");
         for (int c = 0; c < cards_; ++c) {
             const Dims& xs = x_in.local(c);
-            const Dims shape = out.local(cards_, c);
+            const Dims& shape = out.local(c);
             const std::vector<double> x = read(x_in, c);
             Dims flat{xs[0] * xs[1], 1}, w{1, 1}, ys{xs[0] * xs[1], 1};
             for (int i = 0; i < kernel.size(); ++i) {
@@ -390,8 +393,8 @@ namespace knn::host {
                     places[yp] = static_cast<double>(xp % plane);
                 }
             });
-            store(out, cards_, c, y);
-            store(indices, cards_, c, places);
+            store(out, c, y);
+            store(indices, c, places);
         }
     }
 

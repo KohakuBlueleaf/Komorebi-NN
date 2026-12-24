@@ -1,0 +1,368 @@
+// The device as torch knows it (hooks, guard, autocast, what is not implemented), and
+// komorebi_nn._C, what the Python package calls.
+#include <ATen/autocast_mode.h>
+#include <ATen/detail/PrivateUse1HooksInterface.h>
+#include <ATen/native/CPUFallback.h>
+#include <c10/core/impl/DeviceGuardImplInterface.h>
+#include <torch/csrc/utils/pybind.h>
+
+#include "face/op.hpp"
+#include "face/packed.hpp"
+#include "face/random.hpp"
+
+namespace knn::face {
+
+    void naming::raise(
+        const char* op, const std::string& tensors, const Error& error, bool memory
+    ) {
+        const std::string text = (
+            c10::str("aten::", op, "(", tensors, "): ", error.what())
+        );
+        if (memory) {
+            TORCH_CHECK_WITH(OutOfMemoryError, false, text);
+        }
+        TORCH_CHECK(false, text);
+    }
+
+    namespace {
+
+        namespace py = pybind11;
+        using T = at::Tensor;
+
+        // ---- hooks and guard ----
+
+        struct Hooks final : at::PrivateUse1HooksInterface {
+            bool isBuilt() const override {
+                return true;
+            }
+
+            bool isAvailable() const override {
+                return true;
+            }
+
+            const at::Generator& getDefaultGenerator(c10::DeviceIndex) const override {
+                return default_generator();
+            }
+
+            at::Generator getNewGenerator(c10::DeviceIndex) const override {
+                return at::make_generator<Generator>();
+            }
+
+            at::Device getDeviceFromPtr(void*) const override {
+                return {c10::DeviceType::PrivateUse1, 0};
+            }
+
+            bool hasPrimaryContext(c10::DeviceIndex) const override {
+                return bridge_if_open() != nullptr;
+            }
+
+            c10::DeviceIndex deviceCount() const override {
+                return 1;
+            }
+
+            c10::DeviceIndex getCurrentDevice() const override {
+                return 0;
+            }
+
+            void setCurrentDevice(c10::DeviceIndex) const override {
+            }
+
+            c10::DeviceIndex exchangeDevice(c10::DeviceIndex) const override {
+                return 0;
+            }
+
+            c10::DeviceIndex maybeExchangeDevice(c10::DeviceIndex) const override {
+                return 0;
+            }
+
+            void resizePrivateUse1Bytes(
+                const c10::Storage& storage, size_t bytes
+            ) const override {
+                resize_storage(storage.unsafeGetStorageImpl(), bytes);
+            }
+        };
+
+        // One device with one queue: calls run in the order they are made.
+        struct Guard final : c10::impl::DeviceGuardImplInterface {
+            static constexpr auto kind = c10::DeviceType::PrivateUse1;
+
+            c10::DeviceType type() const override {
+                return kind;
+            }
+
+            c10::Device exchangeDevice(c10::Device) const override {
+                return {kind, 0};
+            }
+
+            c10::Device getDevice() const override {
+                return {kind, 0};
+            }
+
+            void setDevice(c10::Device d) const override {
+                TORCH_CHECK(
+                    d.index() <= 0,
+                    "tt has one device, tt:0 (its cards work as one); got ",
+                    d
+                );
+            }
+
+            void uncheckedSetDevice(c10::Device) const noexcept override {
+            }
+
+            c10::Stream getStream(c10::Device d) const noexcept override {
+                return c10::Stream(c10::Stream::DEFAULT, d);
+            }
+
+            c10::Stream getNewStream(c10::Device d, int) const override {
+                return c10::Stream(c10::Stream::DEFAULT, d);
+            }
+
+            c10::Stream exchangeStream(c10::Stream s) const noexcept override {
+                return s;
+            }
+
+            c10::DeviceIndex deviceCount() const noexcept override {
+                return 1;
+            }
+
+            bool queryStream(const c10::Stream&) const override {
+                return true;
+            }
+
+            void synchronizeStream(const c10::Stream&) const override {
+                synchronizeDevice(0);
+            }
+
+            void synchronizeDevice(const c10::DeviceIndex) const override {
+                if (const auto b = bridge_if_open()) {
+                    b->wait();
+                }
+            }
+
+            // An event is a point in the one queue: nothing to record.
+            void record(
+                void**, const c10::Stream&, const c10::DeviceIndex, const c10::EventFlag
+            ) const override {
+            }
+
+            void block(void*, const c10::Stream&) const override {
+            }
+
+            bool queryEvent(void*) const override {
+                return true;
+            }
+
+            void synchronizeEvent(void*) const override {
+                synchronizeDevice(0);
+            }
+
+            void destroyEvent(void*, const c10::DeviceIndex) const noexcept override {
+            }
+        };
+
+        C10_REGISTER_GUARD_IMPL(PrivateUse1, Guard)
+
+        // ---- what is not implemented ----
+
+        bool g_cpu_fallback = false;
+        std::map<std::string, int64_t> g_fallbacks;
+        std::mutex g_fallbacks_lock;
+
+        void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
+            const std::string name = c10::toString(op.operator_name());
+            TORCH_CHECK_NOT_IMPLEMENTED(
+                g_cpu_fallback,
+                "KomorebiNNUnsupportedOperator: ",
+                name,
+                " has no kernel on tt. "
+                "Compute it on the CPU yourself (x.cpu()), or let every missing "
+                "operator run "
+                "there with KOMOREBI_NN_CPU_FALLBACK=1."
+            );
+            {
+                std::lock_guard<std::mutex> hold(g_fallbacks_lock);
+                if (g_fallbacks[name]++ == 0) {
+                    TORCH_WARN(
+                        name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)"
+                    );
+                }
+            }
+            at::native::cpu_fallback(op, stack);
+        }
+
+        // ---- placement ----
+
+        // "same", or the dim of `t` it is split on.
+        std::string placement(const T& t) {
+            const Input in = elements(t);
+            const Placement p = in.base.placement;
+            if (bridge().cards() == 1 || p == Placement::same()) {
+                return "same";
+            }
+            // The base's dim as the dim of the view that steps along it.
+            const Dims steps = in.base.shape.strides();
+            for (int i = 0; i < in.view.sizes.size(); ++i) {
+                if (p == Placement::split(i) && in.view.sizes == in.base.shape) {
+                    return c10::str("split(", i, ")");
+                }
+                for (int d = 0; d < steps.size(); ++d) {
+                    if (
+                        p == Placement::split(d) && in.view.strides[i] == steps[d] &&
+                        in.view.sizes[i] == in.base.shape[d]
+                    ) {
+                        return c10::str("split(", i, ")");
+                    }
+                }
+            }
+            return p.str() + " of its storage " + in.base.shape.str();
+        }
+
+        T placed(const T& t, std::optional<int64_t> dim) {
+            const Placement p = (
+                dim
+                    ? Placement::split(
+                        static_cast<int>(at::maybe_wrap_dim(*dim, t.dim()))
+                    )
+                    : Placement::same()
+            );
+            return make(bridge().place(elements(t), p), t.sizes(), t.scalar_type());
+        }
+
+        // Puts `t`'s own storage at a placement, for good.
+        void place_(const T& t, std::optional<int64_t> dim) {
+            TORCH_CHECK(
+                covers(t), "only a whole tensor can be placed, not a view of one"
+            );
+            const T moved = placed(t, dim);
+            TtStorage& st = storage_of(t);
+            st.base = storage_of(moved).base;
+            st.everywhere = !dim;
+        }
+
+        // ---- block floats ----
+
+        void block_float_(const T& t, const std::string& format) {
+            TORCH_CHECK(
+                t.is_floating_point() && covers(t),
+                "block_float_ takes a whole floating point tensor, not a view of one"
+            );
+            const DType to = format == "bfp8" ? DType::bfp8 : DType::bfp4;
+            storage_of(t).base = Input(bridge().dense(cast(t, to)));
+        }
+
+        std::string format_of(const T& t) {
+            return name(input(t).dtype());
+        }
+
+    }  // namespace
+
+    TORCH_LIBRARY_IMPL(_, PrivateUse1, m) {
+        m.fallback(torch::CppFunction::makeFromBoxedFunction<&missing>());
+    }
+
+    PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+        static Hooks hooks;
+        at::RegisterPrivateUse1HooksInterface(&hooks);
+        const auto free = py::call_guard<py::gil_scoped_release>();
+
+        m.def("open", &open_bridge, free);
+        m.def("close", &close_bridge, free);
+        m.def("cards", [] {
+            const auto b = bridge_if_open();
+            return b ? b->cards() : 0;
+        });
+        m.def("kind", [] {
+            return std::string(bridge().device().kind());
+        });
+        m.def(
+            "synchronize",
+            [] {
+                if (const auto b = bridge_if_open()) {
+                    b->wait();
+                }
+            },
+            free
+        );
+        m.def("memory", [] {
+            const Memory x = bridge().device().memory();
+            return std::make_tuple(x.allocated, x.peak, x.total);
+        });
+        m.def("reset_peak", [] {
+            bridge().device().reset_peak();
+        });
+        m.def("counters", [] {
+            const auto& c = bridge().counters();
+            std::map<std::string, int64_t> all{
+                {"calls", c.calls},
+                {"uploads", c.uploads},
+                {"downloads", c.downloads},
+                {"exchanges", c.exchanges},
+                {"exchanged_bytes", c.exchanged_bytes},
+                {"copies_used", c.copies_used}
+            };
+            return all;
+        });
+        m.def("device_counts", [] {
+            std::map<std::string, int64_t> all;
+            for (const auto& [what, n] : bridge().device().counts()) {
+                all[what] = n;
+            }
+            return all;
+        });
+        m.def("set_fast", [](bool fast) {
+            bridge().set_precision(fast ? Precision::fast : Precision::full);
+        });
+        m.def("fast", [] {
+            return bridge().precision() == Precision::fast;
+        });
+        m.def("default_generator", [] {
+            return default_generator();
+        });
+        m.def("set_cpu_fallback", [](bool on) {
+            g_cpu_fallback = on;
+        });
+        m.def("fallback_counts", [] {
+            std::lock_guard<std::mutex> hold(g_fallbacks_lock);
+            return g_fallbacks;
+        });
+        m.def("reset_fallback_counts", [] {
+            std::lock_guard<std::mutex> hold(g_fallbacks_lock);
+            g_fallbacks.clear();
+        });
+        m.def("everywhere_scope", [](bool on) {
+            return std::exchange(TtStorage::everywhere_scope(), on);
+        });
+        m.def("keep_everywhere", &keep_everywhere, free);
+        m.def("placement", &placement, free);
+        m.def("placed", &placed, free);
+        m.def("place_", &place_, free);
+        m.def("block_float_", &block_float_, free);
+        m.def("format_of", &format_of, free);
+        m.def("packed_attention", &packed_attention, free);
+        m.def("packed_attention_backward", &packed_attention_backward, free);
+    }
+
+}  // namespace knn::face
+
+// torch.autocast("tt"): torch's own lists of what runs narrow and what in fp32.
+namespace at::autocast {
+
+    TORCH_LIBRARY_IMPL(_, AutocastPrivateUse1, m) {
+        m.fallback(torch::CppFunction::makeFallthrough());
+    }
+
+    TORCH_LIBRARY_IMPL(aten, AutocastPrivateUse1, m) {
+#define NARROW(...) KERNEL_PRIVATEUSEONE(__VA_ARGS__, lower_precision_fp)
+#define WIDE(...) KERNEL_PRIVATEUSEONE(__VA_ARGS__, fp32)
+#define WIDE_DTYPE(...) KERNEL_PRIVATEUSEONE(__VA_ARGS__, fp32_set_opt_dtype)
+#define WIDEST(...) KERNEL_PRIVATEUSEONE(__VA_ARGS__, promote)
+        AT_FORALL_LOWER_PRECISION_FP(NARROW)
+        AT_FORALL_FP32(WIDE)
+        AT_FORALL_FP32_SET_OPT_DTYPE(WIDE_DTYPE)
+        AT_FORALL_DIFFERENT_REDISPATCH_SIGNATURE(
+            KERNEL_DIFFERENT_REDISPATCH_SIGNATURE_PRIVATEUSEONE
+        )
+        AT_FORALL_PROMOTE(WIDEST)
+    }
+
+}  // namespace at::autocast

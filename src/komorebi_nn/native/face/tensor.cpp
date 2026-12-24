@@ -1,0 +1,751 @@
+#include "face/tensor.hpp"
+
+#include <ATen/native/Resize.h>
+#include <c10/core/CPUAllocator.h>
+#include <c10/util/accumulate.h>
+
+#include "bridge/placing.hpp"
+
+namespace knn::face {
+    namespace {
+
+        std::shared_ptr<Bridge> g_bridge;
+        std::mutex g_lock;
+
+        c10::Device tt() {
+            return {c10::DeviceType::PrivateUse1, 0};
+        }
+
+        void drop(void* ctx) {
+            delete static_cast<TtStorage*>(ctx);
+        }
+
+        // Storages by size alone: what they hold is decided at their first use.
+        struct Allocator final : c10::Allocator {
+            c10::DataPtr allocate(size_t) override {
+                auto* ctx = new TtStorage;
+                return {ctx, ctx, &drop, tt()};
+            }
+
+            c10::DeleterFnPtr raw_deleter() const override {
+                return nullptr;
+            }
+
+            void copy_data(void*, const void*, size_t) const override {
+                TORCH_CHECK(false, "tt: a storage on tt has no host address");
+            }
+        };
+
+        Allocator g_allocator;
+
+        // The dtype a storage is typed with for tensors of `dtype`.
+        at::ScalarType element_type(at::ScalarType dtype) {
+            return dtype == at::kComplexFloat ? at::kFloat : dtype;
+        }
+
+        View view_of(const at::Tensor& t) {
+            View v{dims(t.sizes()), dims(t.strides()), t.storage_offset()};
+            if (t.is_complex()) {
+                for (int i = 0; i < v.strides.size(); ++i) {
+                    v.strides[i] *= 2;
+                }
+                v.sizes.push_back(2);
+                v.strides.push_back(1);
+                v.offset *= 2;
+            }
+            return v;
+        }
+
+        // Every element of its base once, in some order of its dims.
+        bool is_dense(const Input& in) {
+            const View v = permuted(in, order_of(in.view)).view;
+            return in_order(v, in.base.shape);
+        }
+
+        // The view `v` of a storage's elements as a view of what they lie in; nothing
+        // when a dim of it does not step evenly there.
+        std::optional<Input> composed(const Input& base, const View& v) {
+            const View& lie = base.view;
+            if (lie == View::whole(base.base.shape)) {
+                return Input(base.base, v);
+            }
+            // The storage's dims, neighbours that also lie side by side as one.
+            Dims sizes, steps;
+            for (int i = 0; i < lie.sizes.size(); ++i) {
+                if (lie.sizes[i] == 1) {
+                    continue;
+                }
+                const int last = sizes.size() - 1;
+                if (last >= 0 && steps[last] == lie.strides[i] * lie.sizes[i]) {
+                    sizes[last] *= lie.sizes[i];
+                    steps[last] = lie.strides[i];
+                } else {
+                    sizes.push_back(lie.sizes[i]);
+                    steps.push_back(lie.strides[i]);
+                }
+            }
+            // A place as a coordinate along each of them, and where that is.
+            const Dims plain = sizes.strides();
+            Dims reach = Dims::filled(sizes.size(), 0);
+            const auto there = [&](int64_t place, int64_t times) {
+                int64_t at = 0;
+                for (int i = 0; i < sizes.size(); ++i) {
+                    const int64_t x = place / plain[i];
+                    place -= x * plain[i];
+                    reach[i] += x * times;
+                    at += x * steps[i];
+                }
+                return at;
+            };
+            Input out(base.base, v);
+            out.view.offset = lie.offset + there(v.offset, 1);
+            for (int i = 0; i < v.sizes.size(); ++i) {
+                out.view.strides
+                    [i] = (v.sizes[i] > 1 ? there(v.strides[i], v.sizes[i] - 1) : 0);
+            }
+            for (int i = 0; i < sizes.size(); ++i) {
+                if (reach[i] >= sizes[i]) {
+                    return std::nullopt;
+                }
+            }
+            return out;
+        }
+
+        // The view of `t` in what its storage's elements lie in; they are laid in
+        // row-major order when it has none.
+        Input lying(const at::Tensor& t, Input& base) {
+            const View v = view_of(t);
+            if (const auto in = composed(base, v)) {
+                return *in;
+            }
+            base = bridge().move(base);
+            return {base.base, v};
+        }
+
+        // Gives the storage of `t` a base: its pending bytes, or undefined values, in
+        // the shape `t` lies in when it covers the storage.
+        void ensure_base(const at::Tensor& t) {
+            TtStorage& st = storage_of(t);
+            if (st.base) {
+                return;
+            }
+            const at::ScalarType logical = t.scalar_type();
+            const at::ScalarType element = element_type(logical);
+            Bridge& b = bridge();
+            st.owner = bridge_if_open();
+            const View v = view_of(t);
+            Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(element))};
+            if (fills(t)) {
+                shape = permuted(v.sizes, order_of(v));
+            }
+            const DType held = held_as(logical);
+            const Placement place = place_for(t, held, shape);
+            if (st.pending.defined()) {
+                at::Tensor host = st.pending.view(logical);
+                host = logical == at::kComplexFloat ? at::view_as_real(host) : host;
+                host = host.to(host_type(held)).contiguous();
+                st.base = b.upload(host.data_ptr(), held, shape, place);
+                st.pending = at::Tensor();
+            } else {
+                st.base = b.empty(held, shape, place);
+            }
+            st.dtype = element;
+        }
+
+        // The base of a storage read as another dtype of the same width.
+        Input reinterpreted(const TtStorage& st, at::ScalarType dtype) {
+            const DType to = held_as(dtype), from = st.base.dtype();
+            const bool bits = (
+                c10::elementSize(dtype) == 4 && c10::elementSize(st.dtype) == 4 &&
+                !(is_float(to) && is_float(from))
+            );
+            const bool bytes = to == DType::u8 && from == DType::u8;
+            if (bytes || (bits && to == from)) {
+                return st.base;
+            }
+            if (!bits) {
+                unsupported(
+                    c10::str(
+                        "reading a ",
+                        st.dtype,
+                        " tensor's memory as ",
+                        dtype,
+                        ": only float32 and int32 can be read as one another"
+                    )
+                );
+            }
+            Expr e;
+            const Value v = e.input(from);
+            e.output(is_float(to) ? bits_f(v) : bits_i(v));
+            return bridge().map(e, {&st.base, 1}, {&to, 1})[0];
+        }
+
+    }  // namespace
+
+    REGISTER_ALLOCATOR(c10::DeviceType::PrivateUse1, &g_allocator);
+
+    c10::Allocator* allocator() {
+        return &g_allocator;
+    }
+
+    // ---- the open device ----
+
+    std::shared_ptr<Bridge> bridge_if_open() {
+        std::lock_guard<std::mutex> hold(g_lock);
+        return g_bridge;
+    }
+
+    void open_bridge(
+        const std::string& kind, int cards, int64_t split_from, int64_t memory
+    ) {
+        TORCH_CHECK_VALUE(
+            kind == "host",
+            "komorebi_nn: no device kind '",
+            kind,
+            "' is built; there is 'host'"
+        );
+        TORCH_CHECK_VALUE(cards >= 1, "komorebi_nn: ", cards, " cards asked for");
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (g_bridge && g_bridge->cards() == cards) {
+            return;
+        }
+        TORCH_CHECK(
+            !g_bridge,
+            "komorebi_nn: tt is open with ",
+            g_bridge ? g_bridge->cards() : 0,
+            " cards; call komorebi_nn.close() before opening it with ",
+            cards
+        );
+        g_bridge = std::make_shared<Bridge>(host_device(cards, memory), split_from);
+    }
+
+    void close_bridge() {
+        std::shared_ptr<Bridge> last;
+        std::lock_guard<std::mutex> hold(g_lock);
+        last.swap(g_bridge);
+        if (last) {
+            last->wait();
+        }
+    }
+
+    // A setting from the environment, for the device opened by itself.
+    int64_t setting(const char* name, int64_t none) {
+        const char* text = std::getenv(name);
+        return text ? std::stoll(text) : none;
+    }
+
+    Bridge& bridge() {
+        auto open = bridge_if_open();
+        if (!open) {
+            open_bridge(
+                "host",
+                static_cast<int>(setting("KOMOREBI_NN_CARDS", 1)),
+                setting("KOMOREBI_NN_SPLIT_FROM", 1 << 20),
+                setting("KOMOREBI_NN_MEMORY", int64_t{32} << 30)
+            );
+            open = bridge_if_open();
+        }
+        return *open;
+    }
+
+    // ---- dtypes and sizes ----
+
+    void unsupported(const std::string& what) {
+        TORCH_CHECK_NOT_IMPLEMENTED(false, "KomorebiNNUnsupportedOperator: ", what);
+    }
+
+    DType held_as(at::ScalarType dtype) {
+        switch (dtype) {
+            case at::kHalf:
+                TORCH_WARN_ONCE(
+                    "float16 is held as bfloat16 on tt: 8 significant bits where "
+                    "float16 "
+                    "has 11, over float32's range. The dtype torch shows stays float16."
+                );
+                return DType::bf16;
+            case at::kBFloat16:
+                return DType::bf16;
+            case at::kDouble:
+                TORCH_WARN_ONCE(
+                    "float64 is held as float32 on tt: 24 significant bits where "
+                    "float64 "
+                    "has 53, and float32's range. The dtype torch shows stays float64."
+                );
+                return DType::fp32;
+            case at::kFloat:
+            case at::kComplexFloat:
+                return DType::fp32;
+            case at::kInt:
+            case at::kLong:
+            case at::kShort:
+            case at::kChar:
+                return DType::i32;
+            case at::kByte:
+            case at::kBool:
+                return DType::u8;
+            default:
+                unsupported(
+                    c10::str(
+                        "dtype ",
+                        dtype,
+                        " is not held on tt. There are bfloat16, float32, int32, uint8 "
+                        "and "
+                        "bool; float16, float64, int64, int16 and int8 in those; "
+                        "complex64."
+                    )
+                );
+        }
+    }
+
+    at::ScalarType host_type(DType dtype) {
+        switch (dtype) {
+            case DType::bf16:
+                return at::kBFloat16;
+            case DType::i32:
+                return at::kInt;
+            case DType::u8:
+                return at::kByte;
+            default:
+                return at::kFloat;
+        }
+    }
+
+    Dims dims(at::IntArrayRef sizes) {
+        return Dims(sizes.begin(), sizes.end());
+    }
+
+    std::vector<int64_t> sizes_of(const Dims& d) {
+        return {d.begin(), d.end()};
+    }
+
+    uint32_t dim_bits(at::OptionalIntArrayRef dim, int64_t rank) {
+        uint32_t bits = 0;
+        if (!dim || dim->empty()) {
+            return (1u << rank) - 1;
+        }
+        for (int64_t d : *dim) {
+            d = at::maybe_wrap_dim(d, rank);
+            bits |= rank ? 1u << d : 0;
+        }
+        return bits;
+    }
+
+    std::optional<at::Scalar> number(const at::Tensor& t) {
+        if (t.dim() == 0 && t.is_cpu()) {
+            return t.item();
+        }
+        return std::nullopt;
+    }
+
+    // ---- tensors ----
+
+    TtStorage& storage_of(const at::Tensor& t) {
+        TORCH_CHECK(
+            t.is_privateuseone(),
+            "Expected all tensors to be on the same device, but found one on ",
+            t.device(),
+            " beside tensors on tt; move it with .to(\"tt\")"
+        );
+        auto& st = *static_cast<TtStorage*>(t.storage().data_ptr().get_context());
+        if (st.base) {
+            TORCH_CHECK(
+                st.owner == bridge_if_open(),
+                "komorebi_nn: this tensor was on a device that has been closed; make "
+                "it "
+                "again on the open one"
+            );
+        }
+        return st;
+    }
+
+    bool& TtStorage::everywhere_scope() {
+        thread_local bool on = false;
+        return on;
+    }
+
+    Placement place_for(const at::Tensor& t, DType dtype, const Dims& shape) {
+        return (
+            storage_of(t).everywhere
+                ? Placement::same()
+                : bridge().placement_for(dtype, shape)
+        );
+    }
+
+    void keep_everywhere(const at::Tensor& t, bool on) {
+        TtStorage& st = storage_of(t);
+        st.everywhere = on;
+        if (on && st.base && !(st.base.base.placement == Placement::same())) {
+            st.base.base = bridge().place(st.base.base, Placement::same());
+        }
+    }
+
+    void resize_storage(c10::StorageImpl* storage, size_t bytes) {
+        auto& st = *static_cast<TtStorage*>(storage->data_ptr().get_context());
+        const size_t held = storage->nbytes();
+        if (bytes == 0) {
+            st.base = Input{};
+            st.pending = at::Tensor();
+        } else if (bytes > held && st.pending.defined()) {
+            st.pending = at::cat({
+                st.pending,
+                at::zeros({static_cast<int64_t>(bytes - held)}, at::kByte)
+            });
+        } else if (bytes > held && st.base) {
+            const auto count = static_cast<int64_t>(bytes / c10::elementSize(st.dtype));
+            const Tensor old = bridge().dense(st.base);
+            const Dims shape{count};
+            const Tensor next = bridge().empty(old.dtype, shape, Placement::same());
+            const View front{{old.count()}, {1}, 0};
+            const Input value(old, View::whole({old.count()}));
+            st.base = bridge().write(WriteOp::put, next, front, value);
+        }
+        storage->set_nbytes(bytes);
+    }
+
+    at::Tensor blank(at::IntArrayRef sizes, at::ScalarType dtype) {
+        auto* ctx = new TtStorage;
+        ctx->dtype = element_type(dtype);
+        c10::Storage storage(
+            c10::Storage::use_byte_size_t(),
+            c10::multiply_integers(sizes) * c10::elementSize(dtype),
+            c10::DataPtr(ctx, ctx, &drop, tt()),
+            &g_allocator,
+            true
+        );
+        auto t = (
+            at::detail::make_tensor<c10::TensorImpl>(
+                std::move(storage),
+                c10::DispatchKeySet(c10::DispatchKey::PrivateUse1),
+                caffe2::TypeMeta::fromScalarType(dtype)
+            )
+        );
+        t.unsafeGetTensorImpl()->set_sizes_contiguous(sizes);
+        return t;
+    }
+
+    at::Tensor make(const Input& t, at::IntArrayRef sizes, at::ScalarType dtype) {
+        const at::Tensor out = blank(sizes, dtype);
+        settle(out, t);
+        return out;
+    }
+
+    at::Tensor make(const Input& t, at::ScalarType dtype) {
+        return make(t, sizes_of(t.shape()), dtype);
+    }
+
+    bool is_blank(const at::Tensor& t) {
+        const TtStorage& st = storage_of(t);
+        return !st.base && !st.pending.defined();
+    }
+
+    bool covers(const at::Tensor& t) {
+        return (
+            t.storage_offset() == 0 && t.is_contiguous() &&
+            static_cast<size_t>(t.numel()) * t.element_size() == t.storage().nbytes()
+        );
+    }
+
+    bool fills(const at::Tensor& t) {
+        return (
+            t.storage_offset() == 0 && t.is_non_overlapping_and_dense() &&
+            static_cast<size_t>(t.numel()) * t.element_size() == t.storage().nbytes()
+        );
+    }
+
+    Input input(const at::Tensor& t) {
+        if (t.is_complex()) {
+            unsupported("this operator on complex64");
+        }
+        return elements(t);
+    }
+
+    Input elements(const at::Tensor& t) {
+        TtStorage& st = storage_of(t);
+        if (t.numel() == 0) {
+            const View v = view_of(t);
+            const DType held = held_as(t.scalar_type());
+            return {bridge().empty(held, v.sizes, {}), View::whole(v.sizes)};
+        }
+        ensure_base(t);
+        if (st.dtype == element_type(t.scalar_type())) {
+            return lying(t, st.base);
+        }
+        Input other = reinterpreted(st, element_type(t.scalar_type()));
+        return lying(t, other);
+    }
+
+    Input place_of(const at::Tensor& t) {
+        TtStorage& st = storage_of(t);
+        ensure_base(t);
+        if (st.shared.use_count() > 1) {
+            const Dims order = order_of(st.base.view);
+            st.base = seen(bridge().move(permuted(st.base, order)), order);
+        }
+        st.shared.reset();
+        if (
+            st.dtype != element_type(t.scalar_type()) &&
+            held_as(t.scalar_type()) != st.base.dtype()
+        ) {
+            // Everything in the storage is written by bits from now on.
+            st.base = reinterpreted(st, t.scalar_type());
+            st.dtype = t.scalar_type();
+        }
+        return lying(t, st.base);
+    }
+
+    void write_into(const at::Tensor& t, WriteOp op, const Input& value) {
+        const Input to = place_of(t);
+        storage_of(t).base.base = bridge().write(op, to.base, to.view, value);
+    }
+
+    void copy_whole(const at::Tensor& dst, const at::Tensor& src) {
+        Input from = elements(src);
+        if (is_dense(from) && from.base.storage == storage_of(src).base.base.storage) {
+            auto& shared = storage_of(src).shared;
+            shared = shared ? shared : std::make_shared<bool>(true);
+            storage_of(dst).shared = shared;
+        } else {
+            // It lies in memory as the source does.
+            const Dims order = order_of(from.view);
+            from = seen(bridge().move(permuted(from, order)), order);
+        }
+        settle(dst, from);
+    }
+
+    void settle(const at::Tensor& dst, const Input& value) {
+        if (dst.numel() == 0) {
+            return;
+        }
+        Bridge& b = bridge();
+        const DType held = held_as(dst.scalar_type());
+        Input from = value;
+        if (value.dtype() != held) {
+            Expr e;
+            e.output(stored(e.input(value.dtype()), dst.scalar_type()));
+            from = b.map(e, {&from, 1}, {&held, 1})[0];
+        }
+        TtStorage& st = storage_of(dst);
+        const View wanted = view_of(dst);
+        if (!(from.shape() == wanted.sizes)) {
+            const auto other = composed(from, View::whole(wanted.sizes));
+            from = other ? *other : Input(b.move(from), View::whole(wanted.sizes));
+        }
+        if (!is_blank(dst) || !fills(dst)) {
+            write_into(dst, WriteOp::put, from);
+            return;
+        }
+        from = is_dense(from) ? from : Input(b.move(from));
+        st.base = permuted(from, order_of(wanted));
+        st.owner = bridge_if_open();
+        st.dtype = element_type(dst.scalar_type());
+        keep_everywhere(dst, st.everywhere);
+    }
+
+    void fit(const at::Tensor& out, at::IntArrayRef sizes) {
+        at::native::resize_output(out, sizes);
+    }
+
+    Input cast(const at::Tensor& t, DType dtype) {
+        return bridge().cast(input(t), dtype);
+    }
+
+    // ---- Map ----
+
+    Value stored(Value v, at::ScalarType dtype) {
+        switch (dtype) {
+            case at::kBool:
+                return v.truth ? v : v != 0;
+            case at::kChar:
+                return (to_i(v) << 24) >> 24;
+            case at::kShort:
+                return (to_i(v) << 16) >> 16;
+            default:
+                return is_float(held_as(dtype)) ? to_f(v) : to_i(v);
+        }
+    }
+
+    Map::Map(at::IntArrayRef sizes, bool complex) :
+        sizes_(sizes.vec()), complex_(complex), shape_(dims(sizes)) {
+        if (complex) {
+            shape_.push_back(2);
+        }
+    }
+
+    Map::Map(const at::Tensor& out) : Map(out.sizes(), out.is_complex()) {
+    }
+
+    // An input of the map's sizes or fewer; expanded dims are given as size 1, for the
+    // device to broadcast.
+    Value Map::read(const Input& in) {
+        const int rank = static_cast<int>(sizes_.size());
+        const int lead = rank - in.shape().size();
+        TORCH_CHECK(lead >= 0, "an operand has more dimensions than the result");
+        Input turned = in;
+        turned.view.sizes = Dims::filled(shape_.size(), 1);
+        turned.view.strides = Dims::filled(shape_.size(), 0);
+        for (int i = 0; i < in.shape().size(); ++i) {
+            if (in.view.strides[i] != 0) {
+                turned.view.sizes[lead + i] = in.view.sizes[i];
+                turned.view.strides[lead + i] = in.view.strides[i];
+            }
+        }
+        inputs_.push_back(turned);
+        return expr_.input(in.dtype());
+    }
+
+    Value Map::operator()(const at::Tensor& t) {
+        if (const auto n = face::number(t)) {
+            return number(*n, t.scalar_type());
+        }
+        for (const auto& [known, v] : seen_) {
+            if (known.is_same(t)) {
+                return v;
+            }
+        }
+        Value v = read(input(t));
+        v.truth = t.scalar_type() == at::kBool;
+        seen_.emplace_back(t, v);
+        return v;
+    }
+
+    Value Map::operator()(const Input& t) {
+        return read(t);
+    }
+
+    Value Map::f(const at::Tensor& t) {
+        if (const auto n = face::number(t)) {
+            return f(n->toDouble());
+        }
+        return to_f((*this)(t));
+    }
+
+    Value Map::as(const at::Tensor& t, at::ScalarType common) {
+        if (const auto n = face::number(t)) {
+            return number(*n, common);
+        }
+        return c10::isIntegralType(common, true) ? (*this)(t) : f(t);
+    }
+
+    std::pair<Value, Value> Map::pair(const at::Tensor& t) {
+        if (const auto n = face::number(t)) {
+            const auto z = n->toComplexDouble();
+            return {f(z.real()), f(z.imag())};
+        }
+        if (!t.is_complex()) {
+            return {f(t), f(0.0)};
+        }
+        Input part = elements(t);
+        const int last = part.view.sizes.size() - 1;
+        part.view.sizes.erase(last);
+        part.view.strides.erase(last);
+        const Value re = read(part);
+        part.view.offset += 1;
+        return {re, read(part)};
+    }
+
+    Value Map::number(const at::Scalar& s, at::ScalarType common) {
+        if (c10::isIntegralType(common, true)) {
+            // int64's own limits, as in a mask's fill, are int32's here.
+            const int64_t v = s.toLong();
+            using Long = std::numeric_limits<int64_t>;
+            using Int = std::numeric_limits<int32_t>;
+            return (
+                i(
+                    v == Long::min()
+                        ? Int::min()
+                        : v == Long::max()
+                            ? Int::max()
+                            : static_cast<double>(v)
+                )
+            );
+        }
+        return f(s.toDouble());
+    }
+
+    Value Map::f(double v) {
+        return expr_.scalar(v, Kind::f);
+    }
+
+    Value Map::i(double v) {
+        return expr_.scalar(v, Kind::i);
+    }
+
+    Value Map::index(int64_t dim) {
+        if (sizes_.empty()) {
+            return i(0);
+        }
+        dim = at::maybe_wrap_dim(dim, static_cast<int64_t>(sizes_.size()));
+        return expr_.index(static_cast<int>(dim));
+    }
+
+    void Map::whole(const at::Tensor& dst, Value v) {
+        TORCH_CHECK(
+            dst.sizes() == at::IntArrayRef(sizes_),
+            "a result of sizes ",
+            at::IntArrayRef(sizes_),
+            " into a tensor of sizes ",
+            dst.sizes()
+        );
+        const bool fresh = dst.numel() == 0 || (is_blank(dst) && fills(dst));
+        expr_.output(stored(v, dst.scalar_type()));
+        targets_.push_back({
+            dst,
+            fresh ? Input{} : place_of(dst),
+            held_as(dst.scalar_type())
+        });
+    }
+
+    void Map::to(const at::Tensor& dst, Value v) {
+        dst.is_complex() ? to(dst, v, f(0.0)) : whole(dst, v);
+    }
+
+    void Map::to(const at::Tensor& dst, Value re, Value im) {
+        if (!dst.is_complex()) {
+            whole(dst, re);
+            return;
+        }
+        TORCH_CHECK(complex_, "a complex result of a map over real ones");
+        // One element of the pair each along the last dim.
+        const Value first = expr_.index(shape_.size() - 1) == 0;
+        whole(dst, where(first, re, im));
+    }
+
+    at::Tensor Map::make(at::ScalarType dtype, Value v) {
+        const at::Tensor out = blank(sizes_, dtype);
+        to(out, v);
+        return out;
+    }
+
+    void Map::run() {
+        std::vector<DType> dtypes;
+        std::vector<Input> into;
+        for (const Target& t : targets_) {
+            dtypes.push_back(t.dtype);
+            into.push_back(t.into);
+        }
+        const auto results = (bridge().map(expr_, inputs_, dtypes, &shape_, into));
+        for (size_t k = 0; k < results.size(); ++k) {
+            const at::Tensor& dst = targets_[k].dst;
+            if (dst.numel() == 0) {
+                continue;
+            }
+            if (into[k]) {
+                storage_of(dst).base.base = results[k].base;
+            } else {
+                settle(dst, results[k]);
+            }
+        }
+    }
+
+    at::Tensor Map::result(at::ScalarType dtype, Value v) {
+        const at::Tensor out = make(dtype, v);
+        run();
+        return out;
+    }
+
+    Input Map::held(DType dtype, Value v) {
+        expr_.output(is_float(dtype) ? to_f(v) : to_i(v));
+        return bridge().map(expr_, inputs_, {&dtype, 1}, &shape_)[0];
+    }
+
+}  // namespace knn::face

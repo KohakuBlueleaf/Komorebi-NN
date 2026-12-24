@@ -1,6 +1,7 @@
 // Where a view of a placed tensor lies, and the ways a call can be placed.
 #pragma once
 
+#include <span>
 #include <vector>
 
 #include "bridge/tensor.hpp"
@@ -39,6 +40,26 @@ namespace knn {
     // The view reads its whole base in order: as the base itself, or in another shape.
     bool is_whole(const Input& in);
     bool in_order(const View& view, const Dims& base);
+
+    // The order a tensor's dims lie in memory, from the slowest: order[k] is a dim.
+    // Dims of size 1 keep their place; an expanded or flipped view has the plain order.
+    Dims order_of(const View& view);
+    // The order a call over `shape` runs in and gives its result in: that of the first
+    // input that is not broadcast.
+    Dims common_order(std::span<const Input> inputs, const Dims& shape);
+    Dims plain_order(int rank);
+    // Channels last: 0, 2, .., 1.
+    Dims image_order(int rank);
+    Dims inverse(const Dims& order);
+
+    // What the dims order[0], order[1], .. are of these.
+    Dims permuted(const Dims& d, const Dims& order);
+    uint32_t permuted(uint32_t dims, const Dims& order);
+    Placement permuted(Placement at, const Dims& order);
+    Input permuted(const Input& in, const Dims& order);
+    Operand permuted(const Operand& o, const Dims& order);
+    // `t`, made in `order`, seen in the plain one.
+    Input seen(const Tensor& t, const Dims& order);
 
     // Whether two views of one tensor may share an element; read the same ones in
     // order.

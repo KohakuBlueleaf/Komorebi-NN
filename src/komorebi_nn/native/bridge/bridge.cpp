@@ -1,5 +1,6 @@
 #include "bridge/bridge.hpp"
 
+#include <algorithm>
 #include <limits>
 
 #include "bridge/placing.hpp"
@@ -147,9 +148,7 @@ namespace knn {
         return in;
     }
 
-    const Way& Bridge::choose(
-        const std::vector<Way>& ways, Inputs inputs, double seconds
-    ) {
+    Way Bridge::choose(const std::vector<Way>& ways, Inputs inputs, double seconds) {
         for (const Input& in : inputs) {
             usable(in);
         }
@@ -302,12 +301,7 @@ namespace knn {
         return out;
     }
 
-    Operand Bridge::operand(
-        const Input& in, Placement at, Call call, int position, bool apart
-    ) {
-        if (!in) {
-            return {};
-        }
+    Operand Bridge::located(const Input& in, Placement at) {
         usable(in);
         at = normal(at);
         const Dims& shape = in.shape();
@@ -336,30 +330,90 @@ namespace knn {
             out.base = kept(in.base, kSame);
             out.views = parts_of(in.view, at, cards_);
         }
+        return out;
+    }
+
+    Operand Bridge::relabeled(const Operand& in) {
+        for (int c = 0; c < cards_; ++c) {
+            const Dims part = in.base.local(cards_, c);
+            const bool plain = (
+                in.views[c].sizes.count() == 0
+                    ? part.count() == 0
+                    : in_order(in.views[c], part)
+            );
+            if (!plain) {
+                return in;
+            }
+        }
+        const Tensor t = device_->relabel(in.base, in.shape, in.placement);
+        return t ? Operand(t, cards_) : in;
+    }
+
+    Operand Bridge::operand(
+        const Input& in, Placement at, Call call, int position, bool apart
+    ) {
+        if (!in) {
+            return {};
+        }
+        Operand out = located(in, at);
         if (apart && out.base.storage == in.base.storage) {
             return {contiguous(out), cards_};
         }
-        if (out.whole()) {
-            return out;
-        }
-        bool plain = true;
-        for (int c = 0; c < cards_ && plain; ++c) {
-            const Dims part = out.base.local(cards_, c);
-            plain = (
-                out.views[c].sizes.count() == 0
-                    ? part.count() == 0
-                    : in_order(out.views[c], part)
-            );
-        }
-        if (plain) {
-            if (const Tensor t = device_->relabel(out.base, shape, at)) {
-                return {t, cards_};
-            }
-        }
+        out = out.whole() ? out : relabeled(out);
         return (
-            device_->takes(call, position, out) ? out : Operand(contiguous(out), cards_)
+            out.whole() || device_->takes(call, position, out)
+                ? out
+                : Operand(contiguous(out), cards_)
         );
     }
+
+    Operand Bridge::image(const Input& in, Placement at, Call call, int position) {
+        const Operand here = located(in, at);
+        const Dims last = image_order(here.shape.size()), back = inverse(last);
+        const Operand turned = relabeled(permuted(here, last));
+        if (turned.whole()) {
+            return permuted(turned, back);
+        }
+        return (
+            device_->takes(call, position, here)
+                ? here
+                : permuted(Operand(contiguous(turned), cards_), back)
+        );
+    }
+
+    Operand Bridge::new_image(DType dtype, const Dims& shape, Placement at) {
+        const Dims last = image_order(shape.size());
+        const Tensor t = fresh(dtype, permuted(shape, last), permuted(at, last));
+        return permuted(Operand(t, cards_), inverse(last));
+    }
+
+    Operand Bridge::new_like(
+        const Input& like, const Dims& shape, Placement at, Call call, int position
+    ) {
+        const Dims order = order_of(like.view);
+        const Tensor t = (
+            fresh(like.dtype(), permuted(shape, order), permuted(at, order))
+        );
+        const Operand out = permuted(Operand(t, cards_), inverse(order));
+        return (
+            out.whole() || device_->takes(call, position, out)
+                ? out
+                : Operand(fresh(like.dtype(), shape, at), cards_)
+        );
+    }
+
+    namespace {
+
+        // A new operand as the caller gets it.
+        Input result(const Operand& o, const Input& like) {
+            return (
+                o.shape == o.base.shape && o.whole()
+                    ? Input(o.base)
+                    : seen(o.base, order_of(like.view))
+            );
+        }
+
+    }  // namespace
 
     Operand Bridge::target(const Input& into) {
         usable(into);
@@ -439,12 +493,12 @@ namespace knn {
 
     // ---- map ----
 
-    std::vector<Tensor> Bridge::map(
+    std::vector<Input> Bridge::map(
         const Expr& expr,
         Inputs inputs,
         std::span<const DType> dtypes,
         const Dims* shape,
-        Inputs into
+        Inputs into_asked
     ) {
         Dims out_shape = shape ? *shape : Dims{};
         for (const Input& in : inputs) {
@@ -456,7 +510,8 @@ namespace knn {
         require(
             expr.inputs() == static_cast<int>(inputs.size()), "map: wrong input count"
         );
-        const Program program = expr.lower();
+        Program program = expr.lower();
+        std::vector<Input> into(into_asked.begin(), into_asked.end());
         const size_t results = dtypes.size();
         require(program.outputs.size() == results, "map: wrong output count");
         auto given = [&](size_t k) {
@@ -474,10 +529,10 @@ namespace knn {
             );
         }
         if (out_shape.count() == 0) {
-            std::vector<Tensor> none;
+            std::vector<Input> none;
             for (size_t k = 0; k < results; ++k) {
                 none.push_back(
-                    given(k) ? into[k].base : fresh(dtypes[k], out_shape, kSame)
+                    given(k) ? into[k] : Input(fresh(dtypes[k], out_shape, kSame))
                 );
             }
             return none;
@@ -486,6 +541,23 @@ namespace knn {
         std::vector<Input> aligned;
         for (const Input& in : inputs) {
             aligned.push_back(with_rank(usable(in), out_shape.size()));
+        }
+
+        // Everything below is in the order the result lies in.
+        const bool placed = given(0);
+        const Dims order = common_order(placed ? into : aligned, out_shape);
+        const Dims back = inverse(order);
+        out_shape = permuted(out_shape, order);
+        for (Input& in : aligned) {
+            in = permuted(in, order);
+        }
+        for (Input& to : into) {
+            to = permuted(to, order);
+        }
+        for (Step& s : program.steps) {
+            if (s.op == Op::index) {
+                s.a = static_cast<uint8_t>(back[s.a]);
+            }
         }
 
         // Where it runs: where the first tensor it writes in place is, else the way of
@@ -566,17 +638,23 @@ namespace knn {
             ));
         }
         device_->map(program, operands, outputs);
+        std::vector<Input> out;
         for (size_t k = 0; k < results; ++k) {
             if (after[k]) {
                 made[k] = write(WriteOp::put, into[k].base, into[k].view, made[k]);
             }
+            out.push_back(
+                given(k)
+                    ? Input(made[k], permuted(into[k], back).view)
+                    : seen(made[k], order)
+            );
         }
-        return made;
+        return out;
     }
 
-    Tensor Bridge::cast(const Input& in, DType dtype) {
+    Input Bridge::cast(const Input& in, DType dtype) {
         if (in.dtype() == dtype) {
-            return dense(in);
+            return in;
         }
         Expr e;
         Value v = e.input(in.dtype());
@@ -587,7 +665,7 @@ namespace knn {
     Tensor Bridge::filled(DType dtype, const Dims& shape, double value) {
         Expr e;
         e.output(e.scalar(value, is_float(dtype) ? Kind::f : Kind::i));
-        return map(e, {}, {&dtype, 1}, &shape)[0];
+        return map(e, {}, {&dtype, 1}, &shape)[0].base;
     }
 
     // ---- reduce ----
@@ -654,7 +732,7 @@ namespace knn {
             ways.push_back({{now.at}, now.at});
         }
         ways.push_back({{kSame}, kSame});
-        const Way& way = choose(ways, {&in, 1}, shape.count() / rates_.elements);
+        const Way way = choose(ways, {&in, 1}, shape.count() / rates_.elements);
         const Operand from = operand(in, way.inputs[0], Call::reduce, 0);
         const bool partial = way.out.kind == Placement::kPartial;
         const Tensor out = (
@@ -722,13 +800,71 @@ namespace knn {
         double eps,
         bool center
     ) {
+        const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
+        Normalized out = (
+            normalize_in_order(
+                permuted(x, order),
+                permuted(dims, order),
+                permuted(weight, order),
+                permuted(bias, order),
+                eps,
+                center
+            )
+        );
+        return {
+            permuted(out.y, back), permuted(out.mean, back), permuted(out.var, back)
+        };
+    }
+
+    Bridge::NormalizeGrads Bridge::normalize_backward(
+        const Input& grad,
+        const Input& x,
+        const Input& mean,
+        const Input& var,
+        uint32_t dims,
+        const Input& weight,
+        const Dims& affine,
+        double eps,
+        std::array<bool, 3> wanted
+    ) {
+        const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
+        Dims of = affine;
+        while (of.size() < order.size()) {
+            of.insert(0, 1);
+        }
+        NormalizeGrads out = (
+            normalize_backward_in_order(
+                permuted(grad, order),
+                permuted(x, order),
+                permuted(mean, order),
+                permuted(var, order),
+                permuted(dims, order),
+                permuted(weight, order),
+                permuted(of, order),
+                eps,
+                wanted
+            )
+        );
+        return {
+            permuted(out.x, back), permuted(out.weight, back), permuted(out.bias, back)
+        };
+    }
+
+    Bridge::Normalized Bridge::normalize_in_order(
+        const Input& x,
+        uint32_t dims,
+        const Input& weight,
+        const Input& bias,
+        double eps,
+        bool center
+    ) {
         usable(x);
         const Dims& shape = x.shape();
         const Dims stats = reduced(shape, dims, true);
         const DType f = DType::fp32, like = x.dtype();
         if (shape.count() == 0) {
             const Tensor none = filled(f, stats, kNaN);
-            return {fresh(like, shape, kSame), center ? none : Tensor{}, none};
+            return {fresh(like, shape, kSame), center ? Input(none) : Input{}, none};
         }
         const auto ways = (
             normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count())
@@ -745,7 +881,7 @@ namespace knn {
             Value v = square.input(like);
             v = center ? v - square.input(f) : v;
             square.output(v * v);
-            const Tensor squares = map(square, read, {&f, 1})[0];
+            const Input squares = map(square, read, {&f, 1})[0];
             out.var = reduce(ReduceOp::mean, squares, dims, true, f);
             Expr scale;
             v = scale.input(like);
@@ -770,18 +906,18 @@ namespace knn {
                                   : Operand{};
         const Operand plus = bias ? operand(bias, beside(bias.shape(), at), call, 2)
                                   : Operand{};
-        out.y = fresh(like, shape, at);
-        out.mean = center ? fresh(f, stats, at) : Tensor{};
-        out.var = fresh(f, stats, at);
-        device_->normalize(from, by, plus, dims, eps, out.y, out.mean, out.var);
-        return out;
+        const Tensor y = fresh(like, shape, at);
+        const Tensor mean = center ? fresh(f, stats, at) : Tensor{};
+        const Tensor var = fresh(f, stats, at);
+        device_->normalize(from, by, plus, dims, eps, y, mean, var);
+        return {y, mean, var};
     }
 
-    Bridge::NormalizeGrads Bridge::normalize_backward(
+    Bridge::NormalizeGrads Bridge::normalize_backward_in_order(
         const Input& grad,
         const Input& x,
-        const Tensor& mean,
-        const Tensor& var,
+        const Input& mean,
+        const Input& var,
         uint32_t dims,
         const Input& weight,
         const Dims& affine,
@@ -803,7 +939,7 @@ namespace knn {
             summed |= (affine[i] == 1 && shape[i] != 1) ? 1u << i : 0;
         }
         const auto ways = (
-            normalize_ways(shape, dims, lies(x, cards_), cards_, var.count())
+            normalize_ways(shape, dims, lies(x, cards_), cards_, var.shape().count())
         );
         const Placement at = choose(ways, {&x, 1}, 12.0 * shape.count() / rates_.elements).out;
         const bool split = at.kind == Placement::kSplit;
@@ -868,26 +1004,16 @@ namespace knn {
         const Operand from[] = {
             read(grad, 0), read(x, 1), read(mean, 2), read(var, 3), read(weight, 4)
         };
-        out.x = wanted[0] ? fresh(like, shape, at) : Tensor{};
-        out.weight = grad_out(wanted[1]);
-        out.bias = grad_out(wanted[2]);
+        const Tensor dx = wanted[0] ? fresh(like, shape, at) : Tensor{};
+        Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
-            from[0],
-            from[1],
-            from[2],
-            from[3],
-            from[4],
-            dims,
-            eps,
-            out.x,
-            out.weight,
-            out.bias
+            from[0], from[1], from[2], from[3], from[4], dims, eps, dx, dw, db
         );
         if (terms) {
-            out.weight = out.weight ? combined(out.weight, like) : Tensor{};
-            out.bias = out.bias ? combined(out.bias, like) : Tensor{};
+            dw = dw ? combined(dw, like) : Tensor{};
+            db = db ? combined(db, like) : Tensor{};
         }
-        return out;
+        return {dx, dw, db};
     }
 
     // ---- contract ----
@@ -922,7 +1048,11 @@ namespace knn {
             return fresh(dtype, shape, kSame);
         }
         if (as[col] == 0) {
-            return bias ? cast(expanded(bias, shape), dtype) : filled(dtype, shape, 0);
+            return (
+                bias
+                    ? move(cast(expanded(bias, shape), dtype))
+                    : filled(dtype, shape, 0)
+            );
         }
 
         std::vector<Way> ways;
@@ -951,7 +1081,7 @@ namespace knn {
         });
         ways.push_back({{kSame, kSame, kSame}, kSame});
         const Input inputs[] = {a, b, bias};
-        const Way& way = (
+        const Way way = (
             choose(
                 ways,
                 inputs,
@@ -969,7 +1099,7 @@ namespace knn {
             Expr e;
             e.output(e.input(DType::fp32) + e.input(bias.dtype()));
             const Input sum[] = {combined(part, DType::fp32), bias};
-            return map(e, sum, {&dtype, 1})[0];
+            return map(e, sum, {&dtype, 1})[0].base;
         }
         const Operand plus = operand(bias, way.inputs[2], Call::matmul, 2);
         const Tensor out = fresh(dtype, shape, way.out);
@@ -977,7 +1107,7 @@ namespace knn {
         return out;
     }
 
-    Tensor Bridge::conv(
+    Input Bridge::conv(
         const Input& x,
         const Input& w,
         const Input& bias,
@@ -1021,16 +1151,16 @@ namespace knn {
         ways.push_back({{kSame, kSame, kSame}, kSame});
         const Input inputs[] = {x, w, bias};
         const double work = static_cast<double>(shape.count()) * count_from(ws, 1);
-        const Way& way = choose(ways, inputs, work / rates_.multiplies);
-        const Operand from = operand(x, way.inputs[0], Call::conv, 0);
+        const Way way = choose(ways, inputs, work / rates_.multiplies);
+        const Operand from = image(x, way.inputs[0], Call::conv, 0);
         const Operand by = operand(w, way.inputs[1], Call::conv, 1);
         const Operand plus = operand(bias, way.inputs[2], Call::conv, 2);
-        const Tensor out = fresh(dtype, shape, way.out);
+        const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, plus, window, out);
-        return out;
+        return seen(out.base, image_order(shape.size()));
     }
 
-    Tensor Bridge::conv_input_grad(
+    Input Bridge::conv_input_grad(
         const Input& grad,
         const Input& w,
         const Dims& x_shape,
@@ -1053,12 +1183,12 @@ namespace knn {
         const double work = (
             static_cast<double>(grad.shape().count()) * count_from(w.shape(), 1)
         );
-        const Way& way = choose(ways, inputs, work / rates_.multiplies);
-        const Operand from = operand(grad, way.inputs[0], Call::conv_input_grad, 0);
+        const Way way = choose(ways, inputs, work / rates_.multiplies);
+        const Operand from = image(grad, way.inputs[0], Call::conv_input_grad, 0);
         const Operand by = operand(w, way.inputs[1], Call::conv_input_grad, 1);
-        const Tensor out = fresh(dtype, x_shape, way.out);
+        const Operand out = new_image(dtype, x_shape, way.out);
         device_->conv_input_grad(from, by, window, out);
-        return out;
+        return seen(out.base, image_order(x_shape.size()));
     }
 
     Tensor Bridge::conv_weight_grad(
@@ -1088,9 +1218,9 @@ namespace knn {
         const double work = (
             static_cast<double>(grad.shape().count()) * count_from(w_shape, 1)
         );
-        const Way& way = choose(ways, inputs, work / rates_.multiplies);
-        const Operand from = operand(grad, way.inputs[0], Call::conv_weight_grad, 0);
-        const Operand by = operand(x, way.inputs[1], Call::conv_weight_grad, 1);
+        const Way way = choose(ways, inputs, work / rates_.multiplies);
+        const Operand from = image(grad, way.inputs[0], Call::conv_weight_grad, 0);
+        const Operand by = image(x, way.inputs[1], Call::conv_weight_grad, 1);
         const bool partial = way.out.kind == Placement::kPartial;
         const Tensor out = fresh(partial ? DType::fp32 : dtype, w_shape, way.out);
         device_->conv_weight_grad(from, by, window, out);
@@ -1179,7 +1309,7 @@ namespace knn {
             };
         }
         const Input inputs[] = {q, k, v, how.mask};
-        const Way& way = (
+        const Way way = (
             choose(
                 attention_ways(q, k, how, 3, cards_),
                 inputs,
@@ -1191,14 +1321,13 @@ namespace knn {
             from[n] = operand(inputs[n], way.inputs[n], Call::attention, n);
         }
         const Attention a{from[3], how.causal, how.scale, how.offsets_q, how.offsets_k};
-        Attended out;
-        out.out = fresh(q.dtype(), shape, way.out);
-        out.lse = with_lse ? fresh(f, rows, way.out) : Tensor{};
-        device_->attention(from[0], from[1], from[2], a, out.out, out.lse);
-        return out;
+        const Operand out = new_like(q, shape, way.out, Call::attention, 4);
+        const Tensor lse = with_lse ? fresh(f, rows, way.out) : Tensor{};
+        device_->attention(from[0], from[1], from[2], a, out, lse);
+        return {result(out, q), lse};
     }
 
-    std::array<Tensor, 3> Bridge::attention_backward(
+    std::array<Input, 3> Bridge::attention_backward(
         const Input& grad,
         const Input& q,
         const Input& k,
@@ -1220,7 +1349,7 @@ namespace knn {
             };
         }
         const Input inputs[] = {grad, q, k, v, out, lse, how.mask};
-        const Way& way = (
+        const Way way = (
             choose(
                 attention_ways(q, k, how, 6, cards_),
                 inputs,
@@ -1232,10 +1361,11 @@ namespace knn {
             from[n] = operand(inputs[n], way.inputs[n], Call::attention_backward, n);
         }
         const Attention a{from[6], how.causal, how.scale, how.offsets_q, how.offsets_k};
-        std::array<Tensor, 3> grads{
-            fresh(q.dtype(), q.shape(), way.out),
-            fresh(k.dtype(), k.shape(), way.out),
-            fresh(v.dtype(), v.shape(), way.out)
+        const Call call = Call::attention_backward;
+        const Operand grads[] = {
+            new_like(q, q.shape(), way.out, call, 7),
+            new_like(k, k.shape(), way.out, call, 8),
+            new_like(v, v.shape(), way.out, call, 9)
         };
         device_->attention_backward(
             from[0],
@@ -1249,10 +1379,10 @@ namespace knn {
             grads[1],
             grads[2]
         );
-        return grads;
+        return {result(grads[0], q), result(grads[1], k), result(grads[2], v)};
     }
 
-    std::pair<Tensor, Tensor> Bridge::max_pool(
+    std::pair<Input, Input> Bridge::max_pool(
         const Input& x, const Dims& kernel, const Window& window, const Dims& spatial
     ) {
         Dims shape{x.shape()[0], x.shape()[1]};
@@ -1273,11 +1403,12 @@ namespace knn {
             {&x, 1},
             steps / rates_.elements
         ).out;
-        const Operand from = operand(x, at, Call::max_pool, 0);
-        const Tensor out = fresh(x.dtype(), shape, at);
-        const Tensor indices = fresh(DType::i32, shape, at);
+        const Operand from = image(x, at, Call::max_pool, 0);
+        const Operand out = new_image(x.dtype(), shape, at);
+        const Operand indices = new_image(DType::i32, shape, at);
         device_->max_pool(from, kernel, window, out, indices);
-        return {out, indices};
+        const Dims last = image_order(shape.size());
+        return {seen(out.base, last), seen(indices.base, last)};
     }
 
     // ---- move ----
@@ -1301,7 +1432,7 @@ namespace knn {
         return to.base;
     }
 
-    Tensor Bridge::concat(Inputs inputs, int dim) {
+    Input Bridge::concat(Inputs inputs, int dim) {
         require(!inputs.empty(), "concat of no tensors");
         Dims shape = inputs[0].shape();
         shape[dim] = 0;
@@ -1328,8 +1459,19 @@ namespace knn {
         if (shape.count() == 0) {
             return fresh(dtype, shape, kSame);
         }
+        const Input& most = *std::max_element(
+            parts.begin(), parts.end(), [](const Input& a, const Input& b) {
+                return a.shape().count() < b.shape().count();
+            }
+        );
+        const Dims order = common_order({&most, 1}, most.shape());
+        for (Input& in : parts) {
+            in = permuted(in, order);
+        }
+        shape = permuted(shape, order);
+        dim = static_cast<int>(inverse(order)[dim]);
         if (parts.size() == 1) {
-            return move(parts[0]);
+            return seen(move(parts[0]), order);
         }
         std::vector<Way> ways;
         for (int i = 0; i < shape.size(); ++i) {
@@ -1352,7 +1494,7 @@ namespace knn {
         }
         const Tensor out = fresh(dtype, shape, at);
         device_->concat(from, dim, out);
-        return out;
+        return seen(out, order);
     }
 
     Tensor Bridge::gather(const Input& in, int dim, const Input& index) {
@@ -1384,7 +1526,7 @@ namespace knn {
         ways.push_back({{kSame, on_dim}, on_dim, share(xs[dim])});
         ways.push_back({{kSame, kSame}, kSame});
         const Input inputs[] = {in, index};
-        const Way& way = choose(ways, inputs, 2.0 * shape.count() / rates_.elements);
+        const Way way = choose(ways, inputs, 2.0 * shape.count() / rates_.elements);
         const Operand from = operand(in, way.inputs[0], Call::gather, 0);
         const Operand by = operand(index, way.inputs[1], Call::gather, 1);
         const Tensor out = fresh(in.dtype(), shape, way.out);
