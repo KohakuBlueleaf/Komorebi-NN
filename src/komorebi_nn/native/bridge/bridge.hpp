@@ -200,9 +200,15 @@ namespace knn {
             Tensor lse;
         };
 
-        // Device::attends.
+        // Device::attends, Device::attends_backward.
         bool attends(DType dtype, const Dims& q, const Dims& v, bool plain) const {
             return device_->attends(dtype, q, v, plain);
+        }
+
+        bool attends_backward(
+            DType dtype, const Dims& q, const Dims& v, bool plain
+        ) const {
+            return device_->attends_backward(dtype, q, v, plain);
         }
 
         Attended attention(
