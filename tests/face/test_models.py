@@ -151,6 +151,8 @@ def test_unet_block_moves_nothing(attention, close, counted):
         F.mse_loss(out, target).backward()
         return out
 
+    step()  # which lays the convolutions' weights out, once
+    tt.zero_grad(), setattr(b, "grad", None)
     out, counts = counted(step)
     assert counts.get("move", 0) == 0
     close(out, cpu(x), 1e-4, 1e-5)

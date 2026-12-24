@@ -330,7 +330,7 @@ namespace {
             sim,
             std::make_shared<Queue>(std::move(spec)),
             0,
-            1,
+            1 | 1 << 8,  // a fetch: handler 1 of program 1
             {1},
             {1 | 2 << 8, 2 | 2 << 8}
         };

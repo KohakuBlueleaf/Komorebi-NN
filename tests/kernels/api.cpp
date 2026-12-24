@@ -12,6 +12,11 @@
 
 namespace km {
     constexpr uint32_t kFlushReads = 0, kStReader = 0, kGaveBadItem = 0, kWhereData = 0;
+
+    struct Block {
+        const uint32_t* words;
+        uint32_t bytes;
+    };
 }
 
 namespace {
