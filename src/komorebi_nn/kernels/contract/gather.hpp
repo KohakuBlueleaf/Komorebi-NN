@@ -86,6 +86,10 @@ namespace nn {
             }
         }
 
+        uint32_t lines(const Chunk& chunk) const {
+            return chunk.block.rows.count;
+        }
+
         uint32_t begin(const Chunk& chunk, uint32_t to, uint32_t) {
             to_ = to;
             channels_ = chunk.channels;
