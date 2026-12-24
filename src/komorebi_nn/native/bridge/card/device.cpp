@@ -9,6 +9,7 @@
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
+#include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
@@ -270,6 +271,15 @@ namespace knn {
             case Call::normalize_backward:
                 use = plan::Use::reduce;
                 break;
+            case Call::attention:
+                for (int c = 0; c < cards(); ++c) {
+                    if (
+                        operand.local(c).count() && !plan::attends(view_of(operand, c))
+                    ) {
+                        return false;
+                    }
+                }
+                return true;
             default:
                 return false;
         }
@@ -607,14 +617,42 @@ namespace knn {
     }
 
     void CardDevice::attention(
-        const Operand&,
-        const Operand&,
-        const Operand&,
-        const Attention&,
-        const Operand&,
-        const Tensor&
+        const Operand& q,
+        const Operand& k,
+        const Operand& v,
+        const Attention& how,
+        const Operand& out,
+        const Tensor& lse
     ) {
-        missing("attention");
+        const bool plain = !how.mask && !how.causal && how.offsets_q.empty() && !lse;
+        if (!plain || q.shape[1] != k.shape[1]) {
+            throw Error(
+                "attention: a mask, causal, packed sequences, shared heads of k and v "
+                "and "
+                "the logarithm for a gradient do not run on the cards yet; compose it "
+                "under torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
+            );
+        }
+        const nn::Fidelity fidelity = (
+            precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3
+        );
+        run("attention",
+            {q.base, k.base, v.base, out.base},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                if (q.local(c).count() == 0) {
+                    return;
+                }
+                plan::plan_attention(
+                    view_of(q, c),
+                    view_of(k, c),
+                    view_of(v, c),
+                    view_of(out, c),
+                    how.scale,
+                    fidelity,
+                    at,
+                    commands
+                );
+            });
     }
 
     void CardDevice::attention_backward(

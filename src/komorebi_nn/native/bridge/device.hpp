@@ -121,6 +121,12 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
+        // Whether attention() runs for heads of these sizes; `plain`: without a mask,
+        // causal, a gradient, or fewer heads of k than of q. Else torch composes it.
+        virtual bool attends(DType, int64_t, int64_t, bool) const {
+            return true;
+        }
+
         // Named counts since the start, for looking at what ran: calls by name ("move",
         // "map", ..), and what the implementation wants to show.
         virtual std::vector<std::pair<std::string, int64_t>> counts() const = 0;

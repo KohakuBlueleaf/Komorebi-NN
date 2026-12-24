@@ -477,9 +477,10 @@ namespace nn {
         bool straight_;
     };
 
-    // Copies the product's words from where mover A says they are, on all three CPUs;
-    // the token goes when each has them.
-    inline bool copy_words(km::Compute& compute, uint32_t buffer, Product& p) {
+    // Copies a command's words from where mover A says they are, on all three CPUs; the
+    // token goes when each has them.
+    template <typename Words>
+    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words& p) {
         uint32_t at = 0;
         if (!compute.wait_front(buffer, 1)) {
             return false;
@@ -493,7 +494,7 @@ namespace nn {
         MATH((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
         PACK((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
         invalidate_l1_cache();
-        p = *reinterpret_cast<const Product*>(at);
+        p = *reinterpret_cast<const Words*>(at);
         MATH((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         UNPACK((compute.handed(ckernel::ThreadId::MathThreadId)));

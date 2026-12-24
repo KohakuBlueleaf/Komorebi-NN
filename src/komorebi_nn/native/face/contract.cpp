@@ -872,11 +872,15 @@ namespace knn::face {
             const T& v,
             const OptTensor& mask,
             double dropout,
-            bool,
+            bool causal,
             std::optional<double>,
             bool
         ) {
             const at::Context& on = at::globalContext();
+            const bool train = (
+                at::GradMode::is_enabled() &&
+                (q.requires_grad() || k.requires_grad() || v.requires_grad())
+            );
             const bool fits = (
                 (
                     on.userEnabledFlashSDP() || on.userEnabledMemEfficientSDP() ||
@@ -886,7 +890,13 @@ namespace knn::face {
                 q.size(0) == k.size(0) && k.size(0) == v.size(0) &&
                 k.size(1) == v.size(1) && k.size(1) && q.size(1) % k.size(1) == 0 &&
                 q.numel() && k.numel() && v.numel() &&
-                !(given(mask) && (mask->requires_grad() || mask->dim() > 4))
+                !(given(mask) && (mask->requires_grad() || mask->dim() > 4)) &&
+                bridge().attends(
+                    held_as(q.scalar_type()),
+                    q.size(3),
+                    v.size(3),
+                    !given(mask) && !causal && !train && q.size(1) == k.size(1)
+                )
             );
             return (
                 static_cast<int64_t>(

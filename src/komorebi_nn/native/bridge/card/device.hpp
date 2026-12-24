@@ -86,6 +86,13 @@ namespace knn {
         void conv_weight_grad(
             const Operand&, const Operand&, const Window&, const Tensor&
         ) override;
+
+        bool attends(
+            DType dtype, int64_t head, int64_t value, bool plain
+        ) const override {
+            return plain && dtype == DType::bf16 && head % 32 == 0 && value % 32 == 0;
+        }
+
         void attention(
             const Operand&,
             const Operand&,

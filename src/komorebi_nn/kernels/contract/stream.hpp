@@ -109,26 +109,25 @@ namespace nn {
         uint32_t next_ = 0, freed_ = 0;  // chunks arrived, used by compute
     };
 
-    // One maker. Fill makes a chunk: begin(chunk, address, place), issue() until false,
-    // landed(place), finish(place). A `kPages` one can have several chunks under way.
+    // One maker of a route's `total` chunks. Fill makes one: begin(number, address,
+    // place), its bytes or 0; issue() until false; landed(place); finish(place).
     template <typename Core, typename Fill>
     class Maker {
     public:
         Maker(
             Core& core,
-            const Product& p,
-            const Seat& here,
             const Route& route,
             Fill& fill,
-            uint32_t lane
+            uint32_t lane,
+            uint32_t total,
+            uint32_t ahead
         ) :
             core_(core),
-            p_(p),
-            here_(here),
             route_(route),
             fill_(fill),
             lane_(lane),
-            total_(chunks_of(p)),
+            total_(total),
+            ahead_(ahead),
             each_(route.strip.count * route.lanes),
             cast_(route.strip.count > 1) {
             own_ = landed_ = route.strip.rank + lane * route.strip.count;
@@ -186,7 +185,8 @@ namespace nn {
             return cast_ ? route_.stage + stage * route_.bytes : slot_at(chunk);
         }
 
-        // Whether chunk own_ may be begun: as soon as it has a place, but pages to be
+        // Whether chunk own_ may be begun (several at once where a Fill reads whole
+        // pages, kPages): as soon as it has a place, but pages to be
         // cast a little before their turn: those needed first come first out of the
         // DRAM.
         bool may_begin() const {
@@ -203,9 +203,8 @@ namespace nn {
                 return false;
             }
             return (
-                !Fill::kPages || own_ < p_.ahead ||
-                cell(route_.cells, kValid + route_.slot(own_ - p_.ahead)) >
-                    own_ - p_.ahead
+                !Fill::kPages || own_ < ahead_ ||
+                cell(route_.cells, kValid + route_.slot(own_ - ahead_)) > own_ - ahead_
             );
         }
 
@@ -217,13 +216,9 @@ namespace nn {
                 if (!cast_) {
                     take(own_);
                 }
-                const Chunk chunk(p_, here_, own_);
-                bytes_ = 0;
+                bytes_ = fill_.begin(own_, place_at(own_), place(own_));
                 issuing_ = true;
-                if (holds(fill_, chunk)) {
-                    bytes_ = fill_.begin(chunk, place_at(own_), place(own_));
-                    return true;
-                }
+                return true;
             }
             if (bytes_ == 0 || !fill_.issue()) {
                 filled_[place(own_)] = bytes_;
@@ -308,11 +303,9 @@ namespace nn {
         enum State : uint32_t { kFilling, kFull, kSending };
 
         Core& core_;
-        const Product& p_;
-        const Seat& here_;
         const Route route_;
         Fill& fill_;
-        const uint32_t lane_, total_, each_;
+        const uint32_t lane_, total_, ahead_, each_;
         const bool cast_;
         uint32_t own_, landed_;  // this maker's next chunk to begin, to give out
         uint32_t bytes_ = 0;

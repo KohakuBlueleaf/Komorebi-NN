@@ -11,7 +11,7 @@ class Kernels(
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
     """Local's moves, maps and reductions; `product`: out = a b + bias, a's tiles whole
-    pages or made of its rows; `fetch`: pages of a tensor on any card; `clear`: runs once
+    pages or made of its rows; `attention`: softmax(q k^T) v; `fetch`: pages of a tensor on any card; `clear`: runs once
     on every core after the load, before any product."""
 
     cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
@@ -19,7 +19,7 @@ class Kernels(
     # Tokens: a chunk of a, of b; sums packed, whole, come; a block's result made.
     ready_a: km.L1[km.u32, 8, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 8, 4] = km.own(push="mover_b", raw=True)
-    packed: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
+    packed: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
     summed: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
     came: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
     made: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
@@ -136,6 +136,101 @@ class Kernels(
                 self.ready_b,
                 self.summed,
                 self.came,
+                self.made,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler
+    def attention(self):
+        """One nn::Attention, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../attention/movers.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = reinterpret_cast<uint32_t>(block.words);
+            if (block.bytes != sizeof(nn::Attention)) {
+                return false;
+            }
+            const nn::Attention p = *reinterpret_cast<const nn::Attention*>(at);
+            return nn::bring_queries(
+                    movement,
+                    p,
+                    at,
+                    get_write_ptr(arena),
+                    get_write_ptr(cells),
+                    words,
+                    ready_a
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.words,
+                self.ready_a,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../attention/compute.hpp"
+            nn::make_attention(
+                compute,
+                rank,
+                nn::address_of(arena),
+                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
+                {words, ready_a, ready_b, packed, summed, came, made}
+            );
+            """,
+            takes=[
+                self.arena,
+                self.words,
+                self.ready_a,
+                self.ready_b,
+                self.packed,
+                self.summed,
+                self.came,
+                self.made,
+                self.a_bf16,
+                self.b_bf16,
+                self.b_bfp8,
+                self.b_bfp4,
+                self.factor_a,
+                self.factor_b,
+                self.sums,
+                rank,
+            ],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../attention/movers.hpp"
+            const km::Block block = movement.block(command);
+            if (block.bytes != sizeof(nn::Attention)) {
+                return false;
+            }
+            const nn::Attention p = *reinterpret_cast<const nn::Attention*>(
+                reinterpret_cast<uint32_t>(block.words)
+            );
+            return nn::cast_keys(
+                    movement,
+                    p,
+                    get_write_ptr(arena),
+                    get_write_ptr(cells),
+                    ready_b,
+                    made
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.ready_b,
                 self.made,
                 self.left_a,
                 self.left_b,

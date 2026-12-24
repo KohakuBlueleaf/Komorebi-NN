@@ -200,6 +200,11 @@ namespace knn {
             Tensor lse;
         };
 
+        // Device::attends.
+        bool attends(DType dtype, int64_t head, int64_t value, bool plain) const {
+            return device_->attends(dtype, head, value, plain);
+        }
+
         Attended attention(
             const Input& q,
             const Input& k,
