@@ -2,8 +2,6 @@
 // the result's pages, and how many cores share one of these (reduce/fold_abi.h).
 #pragma once
 
-#include <cmath>
-
 #include "../reduce/fold_abi.h"
 #include "map.hpp"
 
@@ -69,10 +67,6 @@ namespace nn::plan {
             return steps;
         }
     };
-
-    inline int64_t parts_of(int64_t count, int64_t part) {
-        return (count + part - 1) / part;
-    }
 
     // The zones of tiles of which `lines` rows and `lanes` columns count (0: every one,
     // the axis is kept).
@@ -325,103 +319,6 @@ namespace nn::plan {
         return space;
     }
 
-    // What a page of an input costs, in pages read as they lie: all `most` pages of a
-    // core, or those of them that differ.
-    struct PageCost {
-        double each = 1;    // a page read or composed
-        double period = 0;  // the pages come again after so many; 0: they do not
-        double turn = 1;    // the pages the same ones serve
-        double reads = 0;   // pages of the source one is composed of
-        bool near = false;  // the next page is composed of the same ones
-    };
-
-    // The source pages that `count` steps of `step` elements reach.
-    inline double reached(const Store& store, int64_t step, double count) {
-        int64_t side = kPageItems;
-        if (store.tiles) {
-            const int64_t width = store.width(), matrix = width * store.height();
-            side = step < width ? 32 : step < matrix ? 32 * width : 1;
-        }
-        return std::min(std::max(count * step / side, 1.0), count);
-    }
-
-    inline PageCost cost_of(const View& input, const View& place) {
-        PageCost cost;
-        if (pages_from(input, place, false) >= 0) {
-            return cost;
-        }
-        View from = input, to = place;
-        Pick none;
-        std::vector<Turn> turns;
-        if (!turns_of(place.sizes, from, to, none, turns) || turns.empty()) {
-            return cost;
-        }
-        const bool tiles = place.store.tiles;
-        const Turn& near = turns.back();
-        const bool beside = near.to == 1 && (near.from == 0 || near.from == 1);
-        const int64_t most = tiles || input.store.tiles ? 16 : kPageItems;
-        const double run = beside ? std::min(near.size, most) : 1;
-        cost.each = 1 + kPageItems / run / 45;
-        const int64_t width = tiles ? place.store.width() : 1;
-        const int64_t matrix = tiles ? width * place.store.height() : 1;
-        cost.reads = 1;
-        double lanes = tiles ? 32 : kPageItems, lines = tiles ? 32 : 1;  // of a page
-        for (size_t i = turns.size(); i-- > 0;) {
-            const Turn& turn = turns[i];
-            double& left = !tiles || turn.to < width ? lanes : lines;
-            if (left <= 1 || (tiles && turn.to >= matrix)) {
-                continue;
-            }
-            const double count = std::min(left, double(turn.size));
-            const int64_t step = std::llabs(turn.from);
-            cost.reads *= reached(input.store, step, count);
-            // what follows the page in this loop, or in the next one
-            const bool more = turn.size > count || i == 0;
-            const int64_t after = more ? step * count : std::llabs(turns[i - 1].from);
-            cost.near = cost.near || reached(input.store, after, 8) < 8;
-            left = std::ceil(left / count);
-        }
-        for (const Turn& turn : turns) {
-            if (turn.from != 0) {
-                continue;
-            }
-            double period, again;  // pages from one to the next like it; how many
-            if (!tiles) {
-                period = std::max(double(turn.to) / kPageItems, 1.0);
-                again = double(turn.to) * turn.size / kPageItems / period;
-            } else if (turn.to < width) {
-                period = 1;
-                again = double(turn.to) * turn.size / 32;
-            } else if (turn.to < matrix) {
-                period = double(parts_of(width, 32));
-                again = double(turn.to / width) * turn.size / 32;
-            } else {
-                period = double(turn.to / matrix) * side_of(place.store).matrix;
-                again = turn.size;
-            }
-            if (again > 1.5 && again * period > cost.turn) {
-                cost.period = period;
-                cost.turn = again * period;
-            }
-        }
-        return cost;
-    }
-
-    // About what the pages of the busiest core cost.
-    inline double cost_of(const std::vector<PageCost>& inputs, double most) {
-        double sum = 0;
-        for (const PageCost& input : inputs) {
-            const double made = (
-                input.period == 0
-                    ? most
-                    : std::min(most, std::ceil(most / input.turn) * input.period)
-            );
-            const double fetched = input.near ? std::max(made / 8, 1.0) : made;
-            sum += made * input.each + fetched * input.reads * 0.35;
-        }
-        return sum;
-    }
-
     // Values a group's parts have a page or more for; else 32 of them share a page.
     inline bool wide_parts(const Space& space) {
         return (
@@ -508,7 +405,7 @@ namespace nn::plan {
             }
             std::vector<PageCost> costs;
             for (const View& input : inputs) {
-                costs.push_back(cost_of(input, space.place));
+                costs.push_back(cost_of(spread(input, axes.sizes), space.place));
             }
             share(space, costs, cores);
             if (best == nullptr || space.cost < best->cost) {
