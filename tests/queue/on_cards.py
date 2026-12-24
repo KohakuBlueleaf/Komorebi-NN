@@ -18,6 +18,7 @@ from komorebi.device import mock
 from replay import Replay
 
 from komorebi_nn import session
+from komorebi_nn.kernels.kernels import Kernels
 
 HERE = Path(__file__).resolve().parent
 
@@ -38,10 +39,21 @@ def calls_program(number=0):
         compute={
             "math_fidelity": "HiFi4",
             "fp32_dest_acc_en": True,
-            "unpack_to_dest_mode": "UnpackToDestFp32",
+            "unpack_to_dest_mode": dict.fromkeys((0, 1), "UnpackToDestFp32"),
         },
         handlers={"fill": 1, "add": 2, "fail": 3, "hang": 4, "sum": 5, "stamp": 6},
     )
+
+
+def with_calls(opened, copies):
+    """`copies` of the test's kernels beside the package's, whose `fetch` the exchange
+    needs, all with one set of compute options."""
+    made = [calls_program(n) for n in range(copies)]
+    made.append(Kernels(session=opened, form="runtime", beside=made[:1]))
+    compute = made[-1].compute | made[0].compute
+    for program in made:
+        program.compute = compute
+    return made
 
 
 @contextlib.contextmanager
@@ -333,10 +345,7 @@ def main():
             (
                 session.families
                 if own
-                else lambda opened: [
-                    *(calls_program(n) for n in range(options.programs)),
-                    *session.families(opened),
-                ]
+                else lambda opened: with_calls(opened, options.programs)
             ),
             cards,
             memory=options.arena << 13,

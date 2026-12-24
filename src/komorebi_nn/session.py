@@ -105,7 +105,7 @@ class Cards:
             raise
 
     def kernel(self, handler):
-        """The handler of that name as the native side names it: number | program << 8."""
+        """The handler of that name for the native side: its number | program << 8."""
         for field, program in enumerate(self.programs):
             if handler in program.handlers:
                 return program.handlers[handler] | field << 8

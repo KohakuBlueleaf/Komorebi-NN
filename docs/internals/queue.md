@@ -148,7 +148,8 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `KOMOREBI_NN_DEVICE=cards python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
-in microseconds (`--account`):
+in microseconds (`--account`, measured before the thread started calls first; such a call now
+takes 4.4 on one card and 6.4 on two):
 
 | Part | one card | two cards |
 |---|---|---|
@@ -160,15 +161,16 @@ in microseconds (`--account`):
 | from its last instruction to the event in the thread's hand (completion) | 1.39 | 2.85 |
 | a whole call | 7.06 | 12.68 |
 
-A call whose descriptor is a block costs 0.13 us more for each of its words on one card and 0.23
-on two, most of it the thread copying them (`--costs`, one core, one page, in a chain):
+When a call ends, the thread first starts what waited for it and only then takes the next entry,
+so the copy of that entry's block, 0.03 us a word, mostly runs beside a kernel (`--costs`, one core,
+one page, in a chain):
 
 | Words of the block | one card | two cards |
 |---|---|---|
-| 1 | 14.4 | 21.8 |
-| 32 | 18.8 | 30.2 |
-| 128 | 31.2 | 52.2 |
-| 256 | 47.1 | 79.3 |
+| 1 | 8.1 | 11.8 |
+| 32 | 8.1 | 11.8 |
+| 128 | 9.2 | 11.8 |
+| 256 | 14.1 | 16.8 |
 
 A torch operator, microseconds: waited for, in a chain, and what Python and the host take
 to give it (`moves_in_torch.py`, bf16):
