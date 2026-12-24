@@ -3,8 +3,9 @@
 A PyTorch device for Tenstorrent cards, its kernels and execution written with
 [Komorebi](https://github.com/KohakuBlueleaf/Komorebi).
 
-**Early development.** The torch side runs, on a reference implementation of the device that computes on the CPU. It
-defines the results; it is not fast. Running on the cards is being built.
+**Early development.** The torch side runs on a reference implementation of the device that computes on the CPU. It
+defines the results; it is not fast, and it is what opens by default. `KOMOREBI_NN_DEVICE=cards` opens Tenstorrent
+cards instead, where only the operators that move elements run so far.
 
 ```python
 import torch
@@ -22,10 +23,10 @@ print(loss, model.weight.grad.norm())
 
 ## Install
 
-A C++20 compiler and PyTorch are all it needs:
+It needs a C++20 compiler, PyTorch and Komorebi:
 
 ```
-pip install torch
+pip install torch komorebi-tt
 pip install --no-build-isolation .
 ```
 
@@ -57,7 +58,10 @@ pip install pytest pytest-xdist expecttest hypothesis
 pytest -n 8
 ```
 
-They compare every operator in torch's own operator database, small networks and their training with the CPU, on one
+The tests of the queue build against tt-metal's headers: `komorebi-runtime`, or a source tree named by
+`TT_METAL_HOME`. No test opens a card by itself.
+
+`tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on one
 pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
 
 Inside: [the bridge](docs/internals/bridge.md) between the torch side and a device.

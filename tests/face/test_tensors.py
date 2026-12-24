@@ -101,6 +101,18 @@ def test_overlapping_copy(close):
     close(y, x + x.flip(0))
 
 
+def test_copies_of_conjugates(close):
+    z = torch.randn(3, 4, dtype=torch.complex64)
+    copies = (
+        lambda t: t.copy_(t.conj()),
+        lambda t: t.imag.copy_(t.conj().imag),
+        lambda t: t.clone().copy_(t.conj()),
+        lambda t: torch.stack([t, t])[1].copy_(t.conj()),
+    )
+    for copied in copies:
+        close(copied(z.to("tt").clone()), copied(z.clone()))
+
+
 def test_copies_are_apart(close):
     x = torch.randn(4, 8)
     y = x.to("tt")
