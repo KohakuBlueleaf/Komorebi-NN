@@ -288,7 +288,7 @@ namespace knn::face {
             if (!transposed) {
                 settle(
                     out,
-                    bridge().conv(input(x), input(w), input(bias), win, groups, held)
+                    bridge().conv(image(x), input(w), input(bias), win, groups, held)
                 );
                 return out;
             }
