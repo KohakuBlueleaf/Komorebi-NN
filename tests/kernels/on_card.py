@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 
 import numpy as np
-from komorebi_nn.kernels.move.move import Move
 
 import komorebi as km
+from komorebi_nn.kernels.local import Local
 
-HANDLERS = [Move.copy, Move.pages]
+HANDLERS = [Local.copy, Local.pages, Local.map]
 
 
 def main():
@@ -31,7 +31,7 @@ def main():
         marks.append(("send", time.time()))
         arena.write(image)
         marks.append(("load", time.time()))
-        run = session.load(Move(session=session, form="runtime"))
+        run = session.load(Local(session=session, form="runtime"))
         marks.append(("run", time.time()))
         try:
             for call, (kernel, cores, size), block in zip(

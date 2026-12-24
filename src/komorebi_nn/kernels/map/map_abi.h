@@ -1,0 +1,58 @@
+// The block of a map: this head, then its inputs, its outputs, the scalars' bits, the
+// sources of its composed inputs (a Side, a Loops and its loops each) and the steps.
+#pragma once
+
+#include <stdint.h>
+
+#include "../common/nn_abi.h"
+#include "codes.h"
+
+namespace nn {
+
+    constexpr uint32_t kMapInputs = 8;
+    constexpr uint32_t kMapOutputs = 4;
+    constexpr uint32_t kMapRegisters = 8;
+    constexpr uint32_t kMostBatch = 16;
+    constexpr uint32_t kBatches = 3;             // read, computed, written
+    constexpr uint32_t kBatchBytes = 44 * 4096;  // the pages of one in L1
+
+    struct MapHead {
+        uint8_t inputs, outputs, steps, scalars;
+        uint8_t full;    // 1: more than four registers
+        uint8_t batch;   // pages that go through L1 together
+        uint8_t tiles;   // the outputs' layout
+        uint8_t placed;  // 1: a step asks for an element's place
+        uint32_t pages;  // of each output
+        uint32_t wide;   // tiles of one tile row (tiles)
+        uint32_t high;   // tile rows of one matrix (tiles)
+    };
+
+    // How an input's elements come to the outputs' places.
+    enum Reading : uint8_t {
+        kDirect,    // page p + first of the storage is page p of the outputs
+        kHeld,      // one element, number `item` of page `first`, for all
+        kComposed,  // through a walk over its view
+    };
+
+    struct MapInput {
+        uint32_t address, first;
+        uint16_t item;
+        uint8_t reading, type;
+    };
+
+    struct MapOutput {
+        uint32_t address, first;  // as a direct input's
+        uint8_t type, from;       // `from`: the register
+        uint16_t pad;
+    };
+
+    struct MapLoops {
+        uint8_t m, r, c, pad;
+    };
+
+    // Bytes of an element while it is in L1: a u8 lies there as 32 bits.
+    constexpr uint32_t l1_shift(uint8_t type) {
+        return type == kU8 ? 2 : item_shift(type);
+    }
+
+}  // namespace nn

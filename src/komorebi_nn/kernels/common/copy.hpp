@@ -1,17 +1,25 @@
-// Compute's part of a move: pack copies each list's blocks into their page with vector
-// loads and stores, then tells mover B of the page and mover A of the lists read.
+// Pack's copies: each list's blocks into their pages with vector loads and stores. A
+// move is these alone: pack then tells mover B of the pages, mover A of the lists read.
 #pragma once
 
 #include <stdint.h>
 
-#include "../common/nn_abi.h"
-#include "../common/tokens.hpp"
 #include "lists.hpp"
+#include "nn_abi.h"
+#include "tokens.hpp"
 
 #if defined(TRISC_PACK)
 #include <riscv_vector.h>
 
 namespace nn {
+
+    // The word at `at`, stored last, is read back: every store before it is in L1 then,
+    // and what this CPU tells another after the fence follows them.
+    inline void settle_stores(uint32_t at) {
+        const uint32_t word = *l1_words(at & ~3u);
+        asm volatile("" : : "r"(word));
+        invalidate_l1_cache();
+    }
 
 // Columns of at most a vector register group (32 elements), top to bottom: the length
 // is set once a column and two rows are under way together.
@@ -63,7 +71,54 @@ namespace nn {
     NN_COPY_ROWS(32, m8, 4)
 #undef NN_COPY_ROWS
 
+    // t rows of n bytes, each widened to 32 bits.
+    __attribute__((noinline)) void widen_rows(const Piece& piece) {
+        uint32_t from = piece.from, to = piece.to;
+        for (uint32_t t = piece.t; t != 0; --t) {
+            uint32_t a = from, b = to;
+            for (uint32_t n = piece.n; n != 0;) {
+                const size_t vl = __riscv_vsetvl_e32m8(n);
+                const auto bytes = (
+                    __riscv_vlse8_v_u8m2(
+                        reinterpret_cast<const uint8_t*>(a), piece.from_along, vl
+                    )
+                );
+                __riscv_vsse32_v_u32m8(
+                    reinterpret_cast<uint32_t*>(b),
+                    piece.to_along * 4,
+                    __riscv_vzext_vf4_u32m8(bytes, vl),
+                    vl
+                );
+                a += piece.from_along * static_cast<int32_t>(vl);
+                b += piece.to_along * 4 * static_cast<int32_t>(vl);
+                n -= vl;
+            }
+            from += piece.from_across;
+            to += piece.to_across * 4;
+        }
+    }
+
+    // The low bytes of n neighbouring words, side by side at the same place.
+    __attribute__((noinline)) void narrow(uint32_t at, uint32_t n) {
+        const uint32_t* from = reinterpret_cast<const uint32_t*>(at);
+        uint8_t* to = reinterpret_cast<uint8_t*>(at);
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m8(n);
+            const auto words = __riscv_vle32_v_u32m8(from, vl);
+            const auto halves = __riscv_vnsrl_wx_u16m4(words, 0, vl);
+            __riscv_vse8_v_u8m2(to, __riscv_vnsrl_wx_u8m2(halves, 0, vl), vl);
+            from += vl;
+            to += vl;
+            n -= vl;
+        }
+        settle_stores(reinterpret_cast<uint32_t>(to) - 1);
+    }
+
     inline void copy_piece(const Piece& piece, uint32_t item) {
+        if (item == kWiden) {
+            widen_rows(piece);
+            return;
+        }
         uint32_t n = piece.n, t = piece.t;
         int32_t fs = piece.from_along << item, ts = piece.to_along << item;
         int32_t fa = piece.from_across << item, ta = piece.to_across << item;
@@ -100,6 +155,31 @@ namespace nn {
 
 namespace nn {
 
+#if defined(TRISC_PACK)
+    // Copies the list at `at`; false: gave up.
+    __attribute__((noinline)) bool copy_list(
+        km::Compute& compute, uint32_t at, uint32_t done, uint32_t drained
+    ) {
+        invalidate_l1_cache();
+        const List list = *reinterpret_cast<const List*>(at);
+        const Piece* piece = reinterpret_cast<const Piece*>(at + sizeof(List));
+        for (uint32_t i = 0; i < list.count; ++i) {
+            copy_piece(piece[i], list.item);
+        }
+        if (list.count != 0) {
+            const Piece& last = piece[list.count - 1];
+            const int32_t end = (
+                (last.t - 1) * last.to_across + (last.n - 1) * last.to_along
+            );
+            settle_stores(last.to + (end << (list.item == kWiden ? 2 : list.item)));
+        }
+        return (
+            (!list.last || give(compute, done, list.slot)) &&
+            (!list.drained || give(compute, drained, 1))
+        );
+    }
+#endif
+
     inline void copy_lists(
         km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
     ) {
@@ -113,17 +193,7 @@ namespace nn {
                 give(compute, done, kEnd);
                 return;
             }
-            invalidate_l1_cache();
-            const List list = *reinterpret_cast<const List*>(at);
-            const Piece* piece = reinterpret_cast<const Piece*>(at + sizeof(List));
-            for (uint32_t i = 0; i < list.count; ++i) {
-                copy_piece(piece[i], list.item);
-            }
-            invalidate_l1_cache();
-            if (list.last && !give(compute, done, list.slot)) {
-                return;
-            }
-            if (list.drained && !give(compute, drained, 1)) {
+            if (!copy_list(compute, at, done, drained)) {
                 return;
             }
 #else

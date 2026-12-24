@@ -1,0 +1,104 @@
+// What the CPUs of a map share in L1: the batches' pages, the block, and where the
+// block's parts are.
+#pragma once
+
+#include <stdint.h>
+
+#include "../common/lists.hpp"
+#include "map_abi.h"
+
+namespace nn {
+
+    // Pages of the outputs that go through L1 together.
+    struct Batch {
+        uint32_t data;   // the inputs' pages, then the outputs'
+        uint32_t first;  // the outputs' page number of the first
+        uint32_t count;
+        uint32_t pad[13];
+        Slot slots[kMapOutputs];
+    };
+
+    // The buffers of a map's tokens.
+    struct MapTokens {
+        uint32_t work, freed, drained;
+    };
+
+    // What a token of the buffer `work` is, in its low bits.
+    enum Work : uint32_t { kWorkList = 0, kWorkBatch = 1, kWorkBlock = 2 };
+
+    // The arena of a map, in bytes from its start.
+    constexpr uint32_t kBatchesAt = 0;
+    constexpr uint32_t kBlockAt = kBatchesAt + kBatches * sizeof(Batch);
+    constexpr uint32_t kMovesAt = kBlockAt + kBlockBytes;
+    constexpr uint32_t kHeldAt = (
+        (kMovesAt + kMapInputs * sizeof(Move) + 4095) / 4096 * 4096
+    );
+    constexpr uint32_t kDataAt = kHeldAt + kMapInputs * 4096;
+    constexpr uint32_t kMapRunsAt = kDataAt + kBatches * kBatchBytes;
+    constexpr uint32_t kMapTableAt = kMapRunsAt + 4096;
+    constexpr Room kMapRoom{
+        kMapRunsAt,
+        kMapTableAt,
+        11,
+        kMapTableAt + 4096,
+        1024,
+        kMapTableAt + 12288,
+        12288,
+        45056
+    };
+    constexpr uint32_t kMapBytes = kMapRoom.end();
+
+    static_assert(kMapBytes <= kArenaBytes);
+
+    // The parts of a block at `at`.
+    struct Block {
+        const MapHead* head;
+        const MapInput* inputs;
+        const MapOutput* outputs;
+        const uint32_t* scalars;
+        const uint8_t* sources;
+        const MapStep* steps;
+
+        explicit Block(uint32_t at) :
+            head(reinterpret_cast<const MapHead*>(at)),
+            inputs(reinterpret_cast<const MapInput*>(head + 1)),
+            outputs(reinterpret_cast<const MapOutput*>(inputs + head->inputs)),
+            scalars(reinterpret_cast<const uint32_t*>(outputs + head->outputs)),
+            sources(reinterpret_cast<const uint8_t*>(scalars + head->scalars)) {
+            for (uint32_t i = 0; i < head->inputs; ++i) {
+                if (inputs[i].reading == kComposed) {
+                    const auto* loops = (
+                        reinterpret_cast<const MapLoops*>(sources + sizeof(Side))
+                    );
+                    sources += (
+                        sizeof(Side) + sizeof(MapLoops) +
+                        (loops->m + loops->r + loops->c) * sizeof(Loop)
+                    );
+                }
+            }
+            steps = reinterpret_cast<const MapStep*>(sources);
+            sources = reinterpret_cast<const uint8_t*>(scalars + head->scalars);
+        }
+    };
+
+    // Where each operand's pages begin in a batch's data, by its place among them.
+    struct Areas {
+        uint32_t inputs[kMapInputs], outputs[kMapOutputs];
+
+        explicit Areas(const Block& block) {
+            const uint32_t batch = block.head->batch;
+            uint32_t at = 0;
+            for (uint32_t i = 0; i < block.head->inputs; ++i) {
+                inputs[i] = at;
+                if (block.inputs[i].reading != kHeld) {
+                    at += batch * (kPageItems << l1_shift(block.inputs[i].type));
+                }
+            }
+            for (uint32_t i = 0; i < block.head->outputs; ++i) {
+                outputs[i] = at;
+                at += batch * (kPageItems << l1_shift(block.outputs[i].type));
+            }
+        }
+    };
+
+}  // namespace nn
