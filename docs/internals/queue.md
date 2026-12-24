@@ -121,6 +121,12 @@ too, and before the process's memory is unmapped. The queue has it write the thr
 word, so the thread ends within microseconds. The status page and the error records lie in the
 driver's own hugepage, not in the process's memory.
 
+Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
+the session's 1350, but for a file opened as one that asks for power itself (`held`). The files
+for the link routers are opened after the session and are held. The first file, which stops
+the thread, is an ordinary one opened before the session: the kernel closes a dying process's
+last file first, and when only held files are left the driver cuts the power at once.
+
 The next process that opens the card finds the X280's two clusters in a program that is
 over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
 needed. A process that is stopped and continued (Ctrl-Z) keeps its card.

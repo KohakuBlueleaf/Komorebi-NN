@@ -104,8 +104,8 @@ class Cards:
             words = ports().hart_words()
             for card in cards:
                 take_back(card, words)
-            # a dying process closes its files in this order: the threads' stop words go
-            # before the session's own files, which unmap the host's memory
+            # ordinary files: a dying process closes its last file first, and once those
+            # that ask for power are gone the driver takes it from a running X280
             self.files = [DriverFile(card) for card in cards]
         self.session = km.Session(cards=list(cards), log=log, **session)
         self.session.open()
@@ -165,7 +165,7 @@ class Cards:
             stop = base + LAYOUT["KMX_LIM_STOP"]
             self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
             for end in native.router_ends(bus):  # a file holds one such word
-                self.files.append(DriverFile(session.cards[i]))
+                self.files.append(DriverFile(session.cards[i], held=True))
                 self.files[-1].write_at_close(end[:2], *end[2:])
             page, base, tile = lane.host()
             base += records
@@ -243,9 +243,10 @@ class Cards:
         self.lanes = []
         for file in self.files:
             file.write_at_close(None, 0, 0)
+        self.session.close()
+        for file in self.files:  # after the session: closing one sets the clocks anew
             file.close()
         self.files = []
-        self.session.close()
 
     def __enter__(self):
         return self
