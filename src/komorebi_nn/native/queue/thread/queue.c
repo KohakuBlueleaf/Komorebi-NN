@@ -113,52 +113,60 @@ static void finish(queue_t* queue, uint32_t number) {
     queue->published = 0;
 }
 
-/* Copies line `number` into `words` if it has landed: 1, else 0. */
-static int line_landed(const queue_t* queue, uint32_t number, uint32_t* words) {
+/* The payload of line `number` as pairs of words, if it has landed: 1, else 0. */
+static int line_landed(const queue_t* queue, uint32_t number, uint64_t* pairs) {
     volatile const uint64_t*
         line = (queue->list + (number % KNQ_LINES) * (KNQ_LINE_BYTES / 8u));
-    if ((uint32_t)line[0] != number) {
-        return 0;
+    for (uint32_t half = 0; half < 2u; half++, line += 4, pairs += 3) {
+        /* each 16 bytes: the number, then what came with it */
+        const uint64_t first = line[0], second = line[1];
+        const uint64_t third = line[2], fourth = line[3];
+        if ((uint32_t)first != number || (uint32_t)third != number) {
+            return 0;
+        }
+        pairs[0] = first >> 32 | second << 32;
+        pairs[1] = second >> 32 | third >> 32 << 32;
+        pairs[2] = fourth;
     }
-    for (uint32_t pair = 0; pair < KNQ_LINE_BYTES / 8u; pair++) {
-        const uint64_t both = line[pair];
-        words[2u * pair] = (uint32_t)both;
-        words[2u * pair + 1u] = (uint32_t)(both >> 32);
-    }
-    return (
-        words[0] == number && words[4] == number && words[8] == number &&
-        words[12] == number
-    );
+    return 1;
 }
 
-/* The entry's block, `count` words after the first line's last payload word, into this
+/* The same for a later line of an entry whose first is there: it is on its way. */
+static int line_follows(queue_t* queue, uint32_t number, uint64_t* pairs) {
+    const uint64_t until = kmx_time() + LINE_TICKS;
+    while (!line_landed(queue, number, pairs)) {
+        x280_fence_ir();
+        if (kmx_time() > until) {
+            return broken(queue, KNQ_BROKEN_LIST, number);
+        }
+    }
+    return KMX_OK;
+}
+
+/* Payload word `index` of a line's pairs. */
+static inline uint32_t word_of(const uint64_t* pairs, uint32_t index) {
+    return (uint32_t)(pairs[index / 2u] >> (index % 2u * 32u));
+}
+
+/* The entry's block, `count` words from the middle of its second line on, into this
  * call's place of the region and into the command. */
 static int take_block(
-    queue_t* queue, entry_t* entry, const uint32_t* first, uint32_t count
+    queue_t* queue, entry_t* entry, const uint64_t* second, uint32_t count
 ) {
-    const uint32_t offset = (entry->number % KNQ_WINDOW) * KNQ_BLOCK_WORDS * 4u;
+    const uint32_t offset = (entry->number % KNQ_WINDOW) * KNQ_PLACE_BYTES;
     uint64_t bytes = 0;
-    volatile uint32_t* block = (
-        (volatile uint32_t*)((uint8_t*)kmx_region(KNQ_REGION_BLOCKS, &bytes) + offset)
+    uint64_t* block = (
+        (uint64_t*)((uint8_t*)kmx_region(KNQ_REGION_BLOCKS, &bytes) + offset)
     );
-    uint32_t words[16];
-    uint32_t payload = KNQ_E_BODY;
-    for (uint32_t word = 0; word < 16u; word++) {
-        words[word] = first[word];
+    uint32_t copied = KNQ_PAYLOAD - KNQ_E_BODY % KNQ_PAYLOAD;
+    for (uint32_t pair = 0; pair < copied / 2u; pair++) {
+        block[pair] = second[KNQ_E_BODY % KNQ_PAYLOAD / 2u + pair];
     }
-    uint32_t line = queue->line; /* the line in `words` */
-    for (uint32_t word = 0; word < count; word++, payload++) {
-        while (payload / KNQ_PAYLOAD != line - queue->line) {
-            const uint64_t until = kmx_time() + LINE_TICKS;
-            line++;
-            while (!line_landed(queue, line, words)) {
-                x280_fence_ir();
-                if (kmx_time() > until) {
-                    return broken(queue, KNQ_BROKEN_LIST, line);
-                }
-            }
+    for (uint32_t line = queue->line + 2u; copied < count; line++) {
+        if (line_follows(queue, line, block + copied / 2u) != KMX_OK) {
+            return KMX_BAD;
         }
-        block[word] = words[KNQ_WORD(payload % KNQ_PAYLOAD)];
+        copied += KNQ_PAYLOAD;
     }
     kmx_flush_at(KNQ_REGION_BLOCKS, offset, 4ull * count);
     const int status = (
@@ -167,28 +175,24 @@ static int take_block(
     return status == KMX_OK ? KMX_OK : broken(queue, KNQ_BROKEN_BLOCK, status);
 }
 
-/* The arguments of an entry whose first two lines are `words` and the next. */
-static int take_command(queue_t* queue, entry_t* entry, const uint32_t* words) {
-    const uint32_t header = words[KNQ_WORD(KNQ_E_HEADER)];
-    const uint32_t group = words[KNQ_WORD(KNQ_E_GROUP)];
-    const uint32_t count = words[KNQ_WORD(KNQ_E_BLOCK)];
+/* The command of an entry whose first line holds `first`. */
+static int take_command(queue_t* queue, entry_t* entry, const uint64_t* first) {
+    const uint32_t header = word_of(first, KNQ_E_HEADER);
+    const uint32_t group = word_of(first, KNQ_E_GROUP);
+    const uint32_t count = word_of(first, KNQ_E_BLOCK);
     kmx_command(
         &entry->command, header >> 24, header & 0xFFu, group & 0xFFFFu, group >> 16
     );
     entry->command.hdr |= header & 0xFF00u;
-    uint32_t second[16];
-    const uint64_t until = kmx_time() + LINE_TICKS;
-    while (!line_landed(queue, queue->line + 1u, second)) {
-        x280_fence_ir();
-        if (kmx_time() > until) {
-            return broken(queue, KNQ_BROKEN_LIST, queue->line + 1u);
-        }
+    uint64_t second[KNQ_PAYLOAD / 2u];
+    if (line_follows(queue, queue->line + 1u, second) != KMX_OK) {
+        return KMX_BAD;
     }
     uint32_t arguments[10];
     for (uint32_t index = 0; index < 10u; index++) {
         const uint32_t payload = KNQ_E_ARGUMENTS + index;
         arguments[index] = (
-            (payload < KNQ_PAYLOAD ? words : second)[KNQ_WORD(payload % KNQ_PAYLOAD)]
+            word_of(payload < KNQ_PAYLOAD ? first : second, payload % KNQ_PAYLOAD)
         );
     }
     entry->command.a0 = arguments[0];
@@ -206,27 +210,27 @@ static int take_command(queue_t* queue, entry_t* entry, const uint32_t* words) {
     }
     return (
         count <= KNQ_BLOCK_WORDS
-            ? take_block(queue, entry, words, count)
+            ? take_block(queue, entry, second, count)
             : broken(queue, KNQ_BROKEN_LIST, queue->line)
     );
 }
 
 /* Takes the next entry if it is there: KMX_OK, KMX_NONE, or KMX_BAD (broken). */
 static int take(queue_t* queue) {
-    uint32_t words[16];
-    if (!line_landed(queue, queue->line, words)) {
+    uint64_t first[KNQ_PAYLOAD / 2u];
+    if (!line_landed(queue, queue->line, first)) {
         return KMX_NONE;
     }
-    const uint32_t kind = words[KNQ_WORD(KNQ_E_KIND)] & 0xFFu;
-    const uint32_t lines = words[KNQ_WORD(KNQ_E_KIND)] >> 8;
-    const uint32_t number = words[KNQ_WORD(KNQ_E_NUMBER)];
+    const uint32_t kind = word_of(first, KNQ_E_KIND) & 0xFFu;
+    const uint32_t lines = word_of(first, KNQ_E_KIND) >> 8;
+    const uint32_t number = word_of(first, KNQ_E_NUMBER);
     if (number != queue->taken + 1u || lines == 0u) {
         return broken(queue, KNQ_BROKEN_LIST, queue->line);
     }
     entry_t* entry = &queue->entry[number % KNQ_WINDOW];
     entry->number = number;
     entry->nothing = kind != KNQ_COMMAND;
-    if (kind == KNQ_COMMAND && take_command(queue, entry, words) != KMX_OK) {
+    if (kind == KNQ_COMMAND && take_command(queue, entry, first) != KMX_OK) {
         return KMX_BAD;
     }
     queue->taken = number;
@@ -234,9 +238,9 @@ static int take(queue_t* queue) {
         queue->ending = 1u;
         finish(queue, number);
     } else {
-        entry->wanted = words[KNQ_WORD(KNQ_E_AFTER)];
+        entry->wanted = word_of(first, KNQ_E_AFTER);
         entry->after = entry->wanted & queue->open;
-        entry->cards = words[KNQ_WORD(KNQ_E_CARDS)] & ~(1u << queue->card);
+        entry->cards = word_of(first, KNQ_E_CARDS) & ~(1u << queue->card);
         queue->open |= bit(number);
         queue->waiting |= bit(number);
     }
@@ -396,6 +400,9 @@ static uint32_t serve(const km_command_t* command) {
         x280_fence_ir();
         int moved = event(queue);
         going = moved;
+        if (moved == KMX_OK) { /* what waited for it, before the next entry's copy */
+            going = start(queue);
+        }
         if (
             going != KMX_BAD && !queue->ending &&
             queue->taken - queue->done < KNQ_WINDOW

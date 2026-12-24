@@ -28,7 +28,7 @@
 #define KNQ_E_GROUP 5u  /* its cores: first | count << 16 */
 #define KNQ_E_BLOCK 6u  /* words of its block (0: none), after the arguments */
 #define KNQ_E_ARGUMENTS 7u
-#define KNQ_E_BODY (KNQ_E_ARGUMENTS + 10u)
+#define KNQ_E_BODY 18u /* the block's first word: even, for the thread copies pairs */
 #define KNQ_BLOCK_WORDS 256u /* the largest block */
 
 /* Kinds. */
@@ -71,8 +71,9 @@
 
 /* a4 card | commands in flight << 8, a5 the first call's number, a6 the first line's
  * a7 a8 the error records' NoC address (inside 2 MiB) */
-#define KNQ_REGION_BLOCKS 0 /* the thread's region: KNQ_WINDOW blocks */
-#define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_BLOCK_WORDS * 4u)
+#define KNQ_REGION_BLOCKS 0   /* the thread's region: KNQ_WINDOW blocks */
+#define KNQ_PLACE_BYTES 1088u /* a block's, copied by whole lines, in 64-byte steps */
+#define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_PLACE_BYTES)
 
 /* How the host stores `count` lines of 16 words, the first number `first`: `window` is
  * whatever the function's maker gave with it. All are on their way when it returns. */
