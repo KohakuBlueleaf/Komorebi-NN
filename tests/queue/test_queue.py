@@ -126,9 +126,9 @@ def test_exchanges_equal_the_host_reference(made, cards, seed):
     """Random exchanges between every pair of placements (through_host.hpp)."""
     probe, library, folder = made
     queue = builds.simulated(probe, library, folder, cards, 30 + seed, bank=8 << 20)
-    assert probe.exchanges(queue, seed, 300) == ""  # its moves by the kernels
+    assert probe.exchanges(queue, seed, 300, False) == ""  # moved by the kernels
     queue.kernels = []
-    assert probe.exchanges(queue, seed, 300) == ""  # and by the host, with maps
+    assert probe.exchanges(queue, seed, 300, True) == ""  # and by the host, with maps
     assert queue.lost() == "" and queue.allocated() == 0
 
 

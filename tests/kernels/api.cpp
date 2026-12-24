@@ -74,20 +74,72 @@ inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
 }
 
 #include "../../src/komorebi_nn/kernels/move/read.hpp"
-#include "../../src/komorebi_nn/kernels/plan/move.hpp"
+#include "../../src/komorebi_nn/kernels/map/read.hpp"
+#include "../../src/komorebi_nn/kernels/plan/map.hpp"
 
 namespace nn {
+
+    uint32_t map_block = 0;
+
+    // Compute's part of a map whose steps only read inputs: the bits go through.
+    void pass_through(uint32_t word) {
+        const uint32_t at = word & ~3u;
+        if ((word & 3) == kWorkBlock) {
+            map_block = at;
+            return;
+        }
+        const Block block(map_block);
+        const Areas areas(block);
+        const Batch& batch = *reinterpret_cast<const Batch*>(uintptr_t(at));
+        for (uint32_t k = 0; k < block.head->outputs; ++k) {
+            const MapOutput& output = block.outputs[k];
+            const MapStep* step = block.steps;
+            while (step->dst != output.from || step->code != kInput) {
+                ++step;
+            }
+            const MapInput& input = block.inputs[step->a];
+            const uint32_t bytes = kPageItems << item_shift(output.type);
+            const uint32_t in_bytes = kPageItems << l1_shift(input.type);
+            const uint32_t held = map_block - kBlockAt + kHeldAt + step->a * 4096;
+            for (uint32_t i = 0; i < batch.count; ++i) {
+                const uint8_t* from = (
+                    reinterpret_cast<const uint8_t*>(uintptr_t(
+                        input.reading == kHeld
+                            ? held
+                            : batch.data + areas.inputs[step->a] + i * in_bytes
+                    ))
+                );
+                uint8_t* to = (
+                    image +
+                    page_noc(output.address, batch.first + output.first + i, bytes, 0)
+                );
+                for (uint32_t n = 0; n < kPageItems; ++n) {
+                    const uint32_t size = 1u << item_shift(output.type);
+                    std::memcpy(
+                        to + n * size, from + (n << l1_shift(input.type)), size
+                    );
+                }
+            }
+            tokens[kFreed].push_back(1);
+        }
+    }
 
     // Pack's and mover B's part, done as the token is given.
     bool give(Core&, uint32_t buffer, uint32_t word) {
         if (word == kEnd) {
             return true;
         }
+        if (buffer == kWork && (word & 3) != 0) {
+            pass_through(word);
+            return true;
+        }
         uint32_t written = buffer == kWork ? 0 : word;
         if (buffer == kWork) {
             const List& list = *reinterpret_cast<const List*>(uintptr_t(word));
             const Piece* piece = reinterpret_cast<const Piece*>(&list + 1);
-            const uint32_t size = 1u << list.item;
+            const bool widen = list.item == kWiden;
+            const uint32_t size = widen ? 1 : 1u << list.item;
+            const uint32_t size_to = widen ? 4 : size;
             for (uint32_t i = 0; i < list.count; ++i, ++piece) {
                 for (int32_t t = 0; t < piece->t; ++t) {
                     for (int32_t n = 0; n < piece->n; ++n) {
@@ -97,8 +149,15 @@ namespace nn {
                         );
                         const uint32_t to = (
                             piece->to +
-                            (t * piece->to_across + n * piece->to_along) * size
+                            (t * piece->to_across + n * piece->to_along) * size_to
                         );
+                        if (widen) {
+                            const uint8_t byte = (
+                                *reinterpret_cast<uint8_t*>(uintptr_t(from))
+                            );
+                            *reinterpret_cast<uint32_t*>(uintptr_t(to)) = byte;
+                            continue;
+                        }
                         std::memcpy(
                             reinterpret_cast<void*>(uintptr_t(to)),
                             reinterpret_cast<const void*>(uintptr_t(from)),
@@ -214,6 +273,45 @@ int nn_plan_gather(const int64_t* words, int dim, uint32_t cores, uint32_t scrat
     });
 }
 
+// Words: the outputs, the inputs, their number of dimensions' first places, then the
+// steps (op, integer, dst, a, b, c), the outputs' operands and kinds.
+int nn_plan_map(
+    const int64_t* words,
+    const int* counts,  // inputs, outputs, steps, scalars
+    const double* scalars,
+    uint32_t cores,
+    uint32_t scratch
+) {
+    std::vector<View> to, from;
+    for (int i = 0; i < counts[1]; ++i) {
+        to.push_back(view_of(words));
+    }
+    for (int i = 0; i < counts[0]; ++i) {
+        from.push_back(view_of(words));
+    }
+    const std::vector<int64_t> first(words, words + to[0].sizes.size());
+    words += first.size();
+    Program program;
+    for (int i = 0; i < counts[2]; ++i, words += 6) {
+        program.steps.push_back({
+            static_cast<Op>(words[0]),
+            words[1] != 0,
+            static_cast<uint8_t>(words[2]),
+            static_cast<uint8_t>(words[3]),
+            static_cast<uint8_t>(words[4]),
+            static_cast<uint8_t>(words[5])
+        });
+    }
+    for (int i = 0; i < counts[1]; ++i, words += 2) {
+        program.outputs.push_back(words[0]);
+        program.integer.push_back(words[1] != 0);
+    }
+    program.scalars.assign(scalars, scalars + counts[3]);
+    return planned(cores, scratch, [&](const Card& card) {
+        plan_map(program, from, to, first, card, commands);
+    });
+}
+
 // Command i of the last plan: its kernel and cores, where the plan's scratch storages
 // end, and its block.
 int nn_command(int i, uint32_t* out, uint8_t* block) {
@@ -266,34 +364,47 @@ int64_t nn_pages(const int64_t* words) {
     return pages_of(view_of(words).store);
 }
 
-// Runs a move on the host card, core by core; 0: it ran to its end.
-int nn_host_move(uint32_t kernel, uint32_t cores, const uint8_t* block) {
+// Runs a command on the host card, core by core; 0: it ran to its end.
+int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t bytes) {
     static uint8_t* const l1 = (
         static_cast<uint8_t*>(mmap(
             nullptr,
-            nn::kMoveBytes,
+            std::max(nn::kMoveBytes, nn::kMapBytes),
             PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
             -1,
             0
         ))
     );
-    nn::Move move;
-    std::memcpy(&move, block, sizeof(move));
     const uint32_t arena = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(l1));
-    const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
     for (uint32_t rank = 0; rank < cores; ++rank) {
         for (auto& queue : tokens) {
             queue.clear();
         }
         Core core;
-        const uint32_t first = pages * rank / cores, end = pages * (rank + 1) / cores;
+        const auto part = [&](uint64_t pages, uint32_t end) -> uint32_t {
+            return pages * (rank + end) / cores;
+        };
         bool fine;
-        if (static_cast<Kernel>(kernel) == Kernel::move_pages) {
-            fine = nn::read_pages(core, move, arena, kDone, kFreed, first, end);
+        if (static_cast<Kernel>(kernel) == Kernel::map) {
+            std::memcpy(l1 + nn::kBlockAt, block, bytes);
+            const uint32_t pages = reinterpret_cast<const nn::MapHead*>(block)->pages;
+            nn::MapReader<Core> reader(core, arena, {kWork, kFreed, kDrained});
+            fine = reader.run(part(pages, 0), part(pages, 1));
         } else {
-            nn::Mover<Core> mover(core, move, arena, {kWork, kDone, kFreed, kDrained});
-            fine = mover.run(first, end);
+            nn::Move move;
+            std::memcpy(&move, block, sizeof(move));
+            const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
+            const uint32_t first = part(pages, 0), end = part(pages, 1);
+            if (static_cast<Kernel>(kernel) == Kernel::move_pages) {
+                fine = nn::read_pages(core, move, arena, kDone, kFreed, first, end);
+            } else {
+                nn::Lists<Core> lists(core, arena, nn::kMoveRoom, kWork, kDrained);
+                nn::Mover<Core> mover(
+                    core, move, arena, {kWork, kDone, kFreed, kDrained}, lists
+                );
+                fine = mover.run(first, end);
+            }
         }
         if (!fine || !tokens[kFreed].empty() || !tokens[kDrained].empty()) {
             return rank + 1;

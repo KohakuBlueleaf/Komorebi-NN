@@ -1,11 +1,11 @@
-// Mover B's part of a move: each slot's pages to their banks, then the slot
+// Mover B's part: each slot's pages to their banks, then the slot
 // back to mover A.
 #pragma once
 
 #include <stdint.h>
 
-#include "../common/tokens.hpp"
 #include "lists.hpp"
+#include "tokens.hpp"
 
 namespace nn {
 

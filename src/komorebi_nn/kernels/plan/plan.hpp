@@ -14,7 +14,7 @@
 namespace nn::plan {
 
     // The classes' handlers.
-    enum class Kernel : uint8_t { move_copy, move_pages };
+    enum class Kernel : uint8_t { move_copy, move_pages, map };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
     // after the earlier commands that write one of them, or read one it writes.
@@ -75,7 +75,7 @@ namespace nn::plan {
     inline bool takes(Use use, const View& view) {
         const View whole = View::whole(view.store);
         return (
-            use == Use::move ||
+            use != Use::reduce ||
             (
                 view.sizes == whole.sizes && view.strides == whole.strides &&
                 view.offset == 0

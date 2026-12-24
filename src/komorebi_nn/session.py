@@ -17,7 +17,7 @@ from komorebi.device import native as metal
 from komorebi.program import thread
 
 from komorebi_nn.driver import DriverFile, take_back
-from komorebi_nn.kernels.move.move import Move
+from komorebi_nn.kernels.local import Local
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
@@ -26,7 +26,7 @@ FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
-KERNELS = [(Move, "copy"), (Move, "pages")]
+KERNELS = [(Local, "copy"), (Local, "pages"), (Local, "map")]
 SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)

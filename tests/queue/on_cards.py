@@ -293,6 +293,7 @@ def cost(calls, options):
 
 
 def main():
+    """What the options name, in one load."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cards", default="0")
     parser.add_argument("--build", required=True, help="a folder for the native module")
@@ -358,8 +359,9 @@ def main():
             if count := getattr(options, name):
                 began = time.perf_counter()
                 run = getattr(probe, name)
+                more = (True,) if name == "exchanges" else ()  # with partial values
                 for seed in range(options.seed, options.seed + options.rounds):
-                    if wrong := run(calls, seed, count):
+                    if wrong := run(calls, seed, count, *more):
                         break
                 took = time.perf_counter() - began
                 did = f"{options.rounds} x {count} {name} in {took:.1f} s"

@@ -421,13 +421,13 @@ NB_MODULE(probe, m) {
         CardDevice device(c.queue, c.exchange, c.kernels);
         return Moves(device, seed).run(count);
     });
-    m.def("exchanges", [](Calls& c, uint64_t seed, int count) {
+    m.def("exchanges", [](Calls& c, uint64_t seed, int count, bool partial) {
         nb::gil_scoped_release release;  // no kernels: the moves run on the host
         if (c.kernels.empty()) {
             ThroughHost device(c.queue, c.exchange);
-            return exchanges(device, seed, count, true);
+            return exchanges(device, seed, count, true, partial);
         }
         CardDevice device(c.queue, c.exchange, c.kernels);
-        return exchanges(device, seed, count, false);
+        return exchanges(device, seed, count, false, partial);
     });
 }
