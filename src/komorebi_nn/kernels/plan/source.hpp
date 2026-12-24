@@ -256,9 +256,8 @@ namespace nn::plan {
             return needs_[{count, taps}] = need;
         }
 
-        // The words of `p`'s table: for each block row where each piece's part begins,
-        // then the parts: a count of source tile rows, the rows and their places, the
-        // tiles' runs.
+        // The words of `p`'s table: for each block row where each piece's part begins;
+        // a part is a count, that many source tile rows and places, the tiles' runs.
         std::vector<uint32_t> table(const Product& p) const {
             if (most_ >> kRowBits) {
                 throw std::invalid_argument(
@@ -296,17 +295,15 @@ namespace nn::plan {
         }
 
     private:
-        // The places a block row begins at that are counted, each for itself and for
-        // those later ones that are the same some periods on.
+        // The places where a block row is counted, each for `times` places: itself and
+        // those some periods on.
         struct Places {
             std::vector<int64_t> at;
             std::vector<uint32_t> times;
         };
 
-        // After period_ tile rows an image's lines begin at the same place in a tile,
-        // their source rows whole tile rows on. repeats_[i]: tile row i is the one a
-        // period before it, moved so; not near an image's or a frame's edges, nor in
-        // an image shorter than a period.
+        // Sets period_, after which an image's lines and their source rows lie the same
+        // in a tile, and repeats_[i]: tile row i is as i - period_ (no edge is near).
         void find_period() {
             const RowAxis& inner = source_.axes.back();
             repeats_.assign(tiles_, false);
