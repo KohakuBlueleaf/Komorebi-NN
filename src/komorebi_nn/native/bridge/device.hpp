@@ -121,6 +121,12 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
+        // Whether there is a kernel for `call`; asked of the convolutions' gradients,
+        // which the face else makes of conv and matmul.
+        virtual bool runs(Call) const {
+            return true;
+        }
+
         // Whether attention() runs for one head's q [Sq, D] and v [Sk, Dv]; `plain`:
         // without a mask, causal, or fewer heads of k than of q. Else the face composes
         // it of matmul and softmax.

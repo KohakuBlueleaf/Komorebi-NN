@@ -53,6 +53,8 @@ view of it that has the asked shape.
   of an output. Heads split from a projection are then joined again by a view. The face asks `attends` and
   `attends_backward` about each call, and makes what the device does not take of `matmul` and `softmax`
   (`face/attention.cpp`).
+- The face asks `Device::runs` about `conv_input_grad` and `conv_weight_grad`, and makes them of `conv` and `matmul`
+  where there is no kernel (`face/convolution.cpp`).
 - Everything else returns row-major order.
 
 ## Several cards
