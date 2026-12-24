@@ -34,6 +34,7 @@ namespace nn::plan {
         double share = 180;                     // a tile of sums, from core to core
         double turns = 480;                     // from one maker's cast to the next's
         double copy = 45;                       // a run of rows copied in L1
+        double beside_compute = 0.23, beside_dram = 0.8;  // of each, beside the others
     };
 
     struct Estimate {
@@ -104,6 +105,63 @@ namespace nn::plan {
         return at <= arena;
     }
 
+    // The cycles of the fullest core's compute, however its chunks are brought.
+    inline double compute_of(const Product& p, const Rates& rates) {
+        const double shares = p.split_x * p.split_y;
+        const double m = up(p.rows, row_bands(p));
+        const double n = up(p.columns, p.cell_x / p.split_x);
+        const double c = up(p.channels, p.split_x * p.split_y), k = c * p.taps;
+        const double blocks = double(p.turns) * p.down * p.across;
+        const double chunks = blocks * p.groups * p.pieces;
+        const double sub = p.sub_m * p.sub_n, sums = m * n * p.turns;
+        const double products = m * n * k * p.turns;
+        const double math = (
+            products * rates.phases[p.fidelity] *
+            (
+                p.fidelity == kVector || sub > 3 ? 1 : sub < 2 ? 1.3 : 1.12
+            )
+        );
+        const double packs = sums * p.groups * p.pieces * rates.pack;
+        double cycles = (
+            std::max(math, packs) + chunks * rates.chunk + sums * rates.finish
+        );
+        if (p.a.turned) {
+            cycles += m * k * p.turns * p.across * rates.turn;
+        }
+        if (shares > 1) {
+            cycles += sums * rates.pack + blocks * rates.exchange;
+        }
+        return cycles;
+    }
+
+    // What no way to bring the chunks of `p` is shorter than: compute, and the DRAM
+    // without the rows a gather reads.
+    inline double least_of(const Product& p, const Rates& rates) {
+        const double m = up(p.rows, row_bands(p));
+        const double n = up(p.columns, p.cell_x / p.split_x);
+        const double k = double(up(p.channels, p.split_x * p.split_y)) * p.taps;
+        const double cores = uint32_t(p.cells) * p.cell_x * p.cell_y;
+        const bool cast_a = p.split_x == 1 && p.cell_x > 1;
+        const bool cast_b = p.split_y == 1 && p.cell_y > 1;
+        const double strips = cores / (cast_a ? double(p.cell_x) : 1);
+        const double times_b = cast_b ? double(p.cells) * p.cell_x : cores;
+        const double a = p.gather ? 0 : m * k * p.turns * p.across * strips;
+        const double b = n * k * p.turns * p.down * times_b;
+        const double out = double(p.runs) * p.rows * p.columns;
+        const double dram = (
+            (
+                a * tile_bytes(p.a.type) + b * tile_bytes(p.b.type) +
+                out * tile_bytes(p.out.type)
+            ) /
+            rates.dram
+        );
+        const double compute = compute_of(p, rates);
+        return (
+            rates.start +
+            std::max(compute, rates.beside_compute * compute + rates.beside_dram * dram)
+        );
+    }
+
     // The time of `p`, its blocks chosen.
     inline Estimate estimate(
         const Product& p, const Card& card, const Rates& rates, Copies* copies
@@ -115,23 +173,9 @@ namespace nn::plan {
         const double c = up(p.channels, p.split_x * p.split_y), k = c * p.taps;
         const double blocks = double(p.turns) * p.down * p.across;
         const double chunks = blocks * p.groups * p.pieces;
-        const double sub = p.sub_m * p.sub_n;
-        const double products = m * n * k * p.turns, sums = m * n * p.turns;
-        const double phase = rates.phases[p.fidelity];
-
+        const double sums = m * n * p.turns;
         Estimate e;
-        const bool vector = p.fidelity == kVector;
-        const double math = (
-            products * phase * (vector || sub > 3 ? 1 : sub < 2     ? 1.3 : 1.12)
-        );
-        const double packs = sums * p.groups * p.pieces * rates.pack;
-        e.compute = std::max(math, packs) + chunks * rates.chunk + sums * rates.finish;
-        if (p.a.turned) {
-            e.compute += m * k * p.turns * p.across * rates.turn;
-        }
-        if (shares > 1) {
-            e.compute += sums * rates.pack + blocks * rates.exchange;
-        }
+        e.compute = compute_of(p, rates);
 
         // An operand cast over a strip is read once a strip, else by every core.
         const bool cast_a = p.split_x == 1 && p.cell_x > 1;
@@ -213,8 +257,8 @@ namespace nn::plan {
         // The weights are fitted to the times of 300 plans of 12 shapes, 16 % rms. Few
         // chunks overlap little: the first is brought before any product.
         const double mixed = (
-            0.23 * e.compute + 0.8 * e.dram + 1.06 * e.movers + casts +
-            (shares > 1 ? sums * rates.share : 0) +
+            rates.beside_compute * e.compute + rates.beside_dram * e.dram +
+            1.06 * e.movers + casts + (shares > 1 ? sums * rates.share : 0) +
             0.6 * (e.compute + e.dram + e.movers) / chunks
         );
         e.cycles = rates.start + std::max(e.compute, mixed);
@@ -303,9 +347,22 @@ namespace nn::plan {
         return time;
     }
 
-    // The best blocks for the cores of `p`; its cycles are 1e30 where none fit.
+    // Whether some way to bring the chunks of `p` can fit: the smallest is tried.
+    inline bool can_fit(Product p, Copies* copies) {
+        if (uint64_t(p.block_m) * p.block_n * kSumBytes > kArenaBytes) {
+            return false;
+        }
+        const uint32_t chunks = chunks_of(p);
+        p.slots_a = p.slots_b = std::min(2u, chunks);
+        p.lanes_a = p.lanes_b = p.stages_a = p.stages_b = p.in_place = 1;
+        p.keeps_rows = 0;
+        return lay_out(p, kArenaBytes, copies);
+    }
+
+    // The best blocks for the cores of `p`; its cycles are 1e30 where none take less
+    // than `most`.
     inline Estimate best_blocks(
-        Product& p, const Card& card, const Rates& rates, Copies* copies
+        Product& p, const Card& card, const Rates& rates, Copies* copies, double most
     ) {
         const uint32_t m = up(p.rows, row_bands(p));
         const uint32_t n = up(p.columns, p.cell_x / p.split_x);
@@ -313,6 +370,7 @@ namespace nn::plan {
         const auto sizes = chunk_sizes(p.taps, c);
         Product best = p;
         Estimate time;
+        time.cycles = most;
         for (uint32_t down = 1; down <= m; down += up(down, 4)) {
             bool fitted = false;
             for (uint32_t across = 1; across <= n && !fitted; across += up(across, 4)) {
@@ -334,14 +392,19 @@ namespace nn::plan {
                     if (std::max(q.block_m, q.block_n) * taps * channels > kMostTiles) {
                         continue;
                     }
-                    const Estimate now = bring(q, card, rates, copies);
-                    fitted = (
-                        fitted ||
-                        (
-                            now.cycles < 1e30 &&
-                            taps * channels >= std::min(c * p.taps, 8u)
-                        )
+                    // One that ends the search if it fits is brought even if it is
+                    // slow.
+                    const bool ends = (
+                        !fitted && taps * channels >= std::min(c * p.taps, 8u)
                     );
+                    if (
+                        (!ends && least_of(q, rates) >= time.cycles) ||
+                        !can_fit(q, copies)
+                    ) {
+                        continue;
+                    }
+                    const Estimate now = bring(q, card, rates, copies);
+                    fitted = fitted || (ends && now.cycles < 1e30);
                     if (now.cycles < time.cycles) {
                         time = now;
                         best = q;
@@ -351,6 +414,9 @@ namespace nn::plan {
             if (fitted && down > 1) {
                 break;
             }
+        }
+        if (time.cycles >= most) {
+            time.cycles = 1e30;
         }
         p = best;
         return time;
@@ -400,7 +466,9 @@ namespace nn::plan {
                         q.split_x = split_x;
                         q.split_y = split_y;
                         q.turns = up(p.runs, cells);
-                        const Estimate now = best_blocks(q, card, rates, copies);
+                        const Estimate now = (
+                            best_blocks(q, card, rates, copies, time.cycles)
+                        );
                         if (now.cycles < time.cycles) {
                             time = now;
                             best = q;
