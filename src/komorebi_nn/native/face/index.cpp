@@ -690,13 +690,18 @@ namespace knn::face {
         // ---- by what is not zero ----
 
         T nonzero(const T& self) {
-            Tensor at;
             if (self.dim() == 0) {
                 const int64_t n = self.ne(0).item<bool>();
                 return at::empty({n, 0}, self.options().dtype(at::kLong));
             }
             const T truth = self.is_complex() ? self.ne(0) : self;
-            return make(bridge().nonzero(input(truth)), at::kLong);
+            try {
+                return make(bridge().nonzero(input(truth)), at::kLong);
+            } catch (const Unsupported&) {
+                // The caller waits for the count on the host in any case.
+                naming::fell_back("aten::nonzero");
+                return at::nonzero(truth.cpu()).to(self.device());
+            }
         }
 
         T nonzero_static(const T& self, int64_t size, int64_t fill) {
