@@ -1,0 +1,6 @@
+.internal/
+build/
+__pycache__/
+*.so
+*.egg-info/
+results/
