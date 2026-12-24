@@ -39,6 +39,9 @@ SKIP = {
     "as_strided.partial_views",  # reads its input's base, which .to() leaves behind
     "argsort",  # positions of equal values; test_order_is_of_the_values has them
     "half",  # float16 is held as bfloat16
+    "linalg.solve",  # as samplers call it: from the left, without a gradient
+    "linalg.solve_ex",
+    "linalg.tensorsolve",
     "sparse.mm.reduce",  # sparse layouts are not held on tt
     "sparse.sampled_addmm",
     "tensor_split",  # wants its indices on the CPU, whatever the device
@@ -123,13 +126,10 @@ MISSING = {
     "linalg.polar",
     "linalg.qr",
     "linalg.slogdet",
-    "linalg.solve",
-    "linalg.solve_ex",
     "linalg.solve_triangular",
     "linalg.svd",
     "linalg.svdvals",
     "linalg.tensorinv",
-    "linalg.tensorsolve",
     "logdet",
     "lu",
     "lu_solve",
