@@ -258,6 +258,14 @@ def cost(calls, options):
             calls.wait(calls.last())
             took = (time.perf_counter() - began) / count * 1e6
             print(f"{cores:3} cores, nothing to do, {name}: {took:5.2f} us a call")
+    for words in (1, 32, 128, 256):
+        calls.cores, block = [1], [1] * words
+        began = time.perf_counter()
+        for _ in range(count):
+            calls.sum(spare, block)
+        calls.wait(calls.last())
+        took = (time.perf_counter() - began) / count * 1e6
+        print(f"  1 cores, 1 page, a block of {words} words, chained: {took:5.2f} us")
     for cores in (1, 118):
         for pages in (1, 118):
             calls.cores = [cores]
