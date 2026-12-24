@@ -148,6 +148,12 @@ line of an image) is composed once a core and kept in the L1 the batches leave f
 pages. A kept page is overwritten only when no batch under way reads it. A product and the sum
 that alone reads it are one step, rounded once.
 
+A broadcast row (a weight) has as many different pages as the output has tile columns, and a core
+that takes whole tile rows would compose each of them for one use. So where it is quicker by the
+same estimate as a reduction's, a core takes a band: some neighbouring tile columns of many tile
+rows (`band_of`, plan/map.hpp). In microseconds a page of a core (bf16, 2 x 24 x 4096 x 64): x alone
+1.2, times a full bf16 operand 2.0, a full fp32 one 2.5, a broadcast column 2.5 to 2.8, a row 1.5.
+
 ### Where the results differ from float64
 
 `python tests/kernels/test_map.py --ops` prints the largest error of each operation, in units

@@ -30,6 +30,7 @@ namespace nn {
         uint32_t pages;  // of each output
         uint32_t wide;   // tiles of one tile row (tiles)
         uint32_t high;   // tile rows of one matrix (tiles)
+        uint32_t band;   // pages a core takes of each tile row; 0: whole rows
     };
 
     // How an input's elements come to the outputs' places.
@@ -61,6 +62,7 @@ namespace nn {
     struct Repeat {
         uint32_t turn;
         uint16_t period, units;
+        uint32_t wraps;  // 1: pages run from one turn into the next
         uint32_t slots;  // pages of it that are kept in L1
     };
 

@@ -831,6 +831,9 @@ namespace nn::plan {
             whole_pages(spread(View::whole(kept(b, card, commands))), p.b);
         }
         join(p.b);
+        if (p.b.loops == 1 && p.b.steps[0] == 0) {
+            p.b.loops = 0;  // one b for all batches
+        }
         p.taps = 1;
         p.rest = k % 32;
         p.matrix = up(m, 32);

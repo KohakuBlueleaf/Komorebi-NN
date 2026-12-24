@@ -13,7 +13,7 @@ namespace nn {
 
     struct Tokens {
         uint32_t summed;  // pack: this core's sums of a block are whole
-        uint32_t came;    // mover B: the others' sums and the bias are here
+        uint32_t came;    // mover B: the bias is here; then the others' sums are
         uint32_t made;    // pack: the block's result is ready to be written
     };
 
@@ -66,11 +66,12 @@ namespace nn {
                         return false;
                     }
                     spread_bias();
-                    state_ = here_.shares > 1 ? kSummed : kCame;
+                    cb_push_back(tokens_.came, 1);
+                    state_ = here_.shares > 1 ? kSummed : kMade;
                     return true;
                 case kSummed:
                     if (
-                        unread(tokens_.summed) == 0 ||
+                        unread(tokens_.summed) == 0 || unread(tokens_.came) != 0 ||
                         (number_ != 0 && cell(cells_, kEmptied) != here_.shares - 1)
                     ) {
                         return false;
@@ -116,7 +117,13 @@ namespace nn {
         void start() {
             block_ = ProductBlock(p_, here_, number_);
             own_ = band(block_.tiles(), here_.shares, here_.share);
-            state_ = p_.biased ? kBias : here_.shares > 1 ? kSummed : kMade;
+            state_ = (
+                p_.biased && here_.share == 0
+                    ? kBias
+                    : here_.shares > 1
+                        ? kSummed
+                        : kMade
+            );
         }
 
         void read_bias() {

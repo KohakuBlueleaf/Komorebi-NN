@@ -17,7 +17,7 @@ namespace km {
         const uint32_t* words;
         uint32_t bytes;
     };
-}
+}  // namespace km
 
 namespace {
 
@@ -487,9 +487,8 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         bool fine;
         if (static_cast<Kernel>(kernel) == Kernel::map) {
             std::memcpy(l1 + nn::kBlockAt, block, bytes);
-            const uint32_t pages = reinterpret_cast<const nn::MapHead*>(block)->pages;
             nn::MapReader<Core> reader(core, arena, {kWork, kFreed, kDrained});
-            fine = reader.run(part(pages, 0), part(pages, 1));
+            fine = reader.run(rank, cores);
         } else {
             nn::Move move;
             std::memcpy(&move, block, sizeof(move));
