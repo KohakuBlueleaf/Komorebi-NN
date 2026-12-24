@@ -59,7 +59,7 @@ def cost(count):
         x = torch.randn(shape, dtype=torch.bfloat16, device="tt")
         for name, step in (
             ("whole pages copied", lambda t: torch.cat([t[:32], t[32:]])),
-            ("transpose and copy", lambda t: t.t().contiguous()),
+            ("flip of the rows", lambda t: t.flip(0)),
         ):
             for _ in range(20):
                 x = step(x)

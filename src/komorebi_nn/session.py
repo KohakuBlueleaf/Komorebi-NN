@@ -120,7 +120,9 @@ class Cards:
 
     def kernels(self):
         """KERNELS as the native side names them."""
-        return [self.kernel(family.__name__, handler) for family, handler in KERNELS]
+        return [
+            self.kernel(family.__name__.lower(), handler) for family, handler in KERNELS
+        ]
 
     def _load(self, programs, memory, in_flight, deadline):
         session, count = self.session, len(self.session.cards)

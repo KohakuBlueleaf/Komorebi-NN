@@ -407,6 +407,10 @@ namespace knn::face {
                 copy_whole(self, src);
                 return self;
             }
+            if (self.scalar_type() == src.scalar_type()) {  // moved, not computed
+                settle(self, elements(src.expand(self.sizes())));
+                return self;
+            }
             Map m(self);
             if (self.is_complex()) {
                 const auto [re, im] = m.pair(src);
