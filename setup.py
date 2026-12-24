@@ -1,5 +1,5 @@
 """Builds komorebi_nn._C, the native half: it needs a C++20 compiler, torch and
-Komorebi. What needs tt-metal (native/cards) is built when the cards are first opened."""
+Komorebi. What needs tt-metal (native/cards) is built when cards are first opened."""
 
 from pathlib import Path
 
