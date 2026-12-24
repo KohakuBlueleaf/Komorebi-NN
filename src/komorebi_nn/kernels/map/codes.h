@@ -85,6 +85,9 @@ namespace nn {
         kCeil,
         kTrunc,
         kRound,
+        kSiluShort,  // these three to a bf16's accuracy
+        kGeluShort,
+        kGeluTanhShort,
         // i
         kIdiv,
         kAnd,

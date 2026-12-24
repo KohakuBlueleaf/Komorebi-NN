@@ -865,7 +865,6 @@ namespace knn::face {
         real(m, "mish.out", [](Value x) {
             return x * tanh(softplus(x));
         });
-        real(m, "silu.out", silu);
         real(m, "sinc.out", [](Value x) {
             const Value p = x * M_PI;
             return where(x == 0, 1, sin(p) / p);

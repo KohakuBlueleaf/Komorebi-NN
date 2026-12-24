@@ -12,10 +12,20 @@ import numpy as np
 
 from komorebi_nn.kernels.local import Local
 
-HANDLERS = [Local.copy, Local.pages, Local.map, Local.reduce]
+HANDLERS = {0: Local.copy, 1: Local.pages, 2: Local.map, 3: Local.reduce}
+HANDLERS[6] = Local.normalize
+
+
+def tell_base(kept):
+    """The bank address a session gives the arena, into the file `kept`."""
+    with km.Session() as session:
+        kept.write_text(hex(session.empty((8, 1024), "uint32").address))
 
 
 def main():
+    if sys.argv[1] == "--base":
+        tell_base(Path(sys.argv[2]))
+        return
     folder, base, repeat = Path(sys.argv[1]), int(sys.argv[2], 0), int(sys.argv[3])
     image = np.load(folder / "before.npy")
     listed = np.load(folder / "commands.npz")
@@ -25,8 +35,10 @@ def main():
     with km.Session(log=lambda line: print(line, flush=True)) as session:
         arena = session.empty(image.shape, "uint32")
         if arena.address != base:
+            (folder.parent / "base.txt").write_text(hex(arena.address))
             sys.exit(
-                f"the arena is at {arena.address:#x}, the image was made for {base:#x}"
+                f"the arena is at {arena.address:#x}, not {base:#x}; it is now kept: "
+                "run the test again, without NN_TEST_BASE"
             )
         marks.append(("send", time.time()))
         arena.write(image)
