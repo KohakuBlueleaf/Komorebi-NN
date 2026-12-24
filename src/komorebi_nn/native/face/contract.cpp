@@ -802,6 +802,16 @@ namespace knn::face {
             return out;
         }
 
+        // Softmax with 0 for a row of -inf only: a query that sees no key.
+        T safe_softmax(const T& x, int64_t dim, std::optional<at::ScalarType> dtype) {
+            T out = at::softmax(x, dim, dtype);
+            Map m(out);
+            const Value p = m.f(out);
+            m.to(out, where((m.f(x) == -INFINITY) & (p != p), 0.0, p));
+            m.run();
+            return out;
+        }
+
         T& log_softmax_out(const T& x, int64_t dim, bool, T& out) {
             fit(out, x.sizes());
             if (x.dim() == 0) {
@@ -1139,6 +1149,7 @@ namespace knn::face {
         op(m, "_native_batch_norm_legit.no_stats", &batch_norm_no_stats);
         op(m, "batch_norm_update_stats", &batch_norm_update_stats);
 
+        op(m, "_safe_softmax", &safe_softmax);
         op(m, "_softmax.out", &softmax_out);
         op(m, "_log_softmax.out", &log_softmax_out);
         op(m, "_softmax_backward_data.out", &softmax_backward_out);
