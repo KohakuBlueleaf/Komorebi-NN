@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <numeric>
 #include <vector>
 
 #include "../contract/product.h"
@@ -191,6 +192,8 @@ namespace nn::plan {
                     total_ += runs;
                 }
             }
+            held_.resize(most_ + 1);
+            find_period();
         }
 
         // The copies of a tile's side, on average.
@@ -210,44 +213,46 @@ namespace nn::plan {
             if (found != needs_.end()) {
                 return found->second;
             }
+            const Places& places = places_of(count);
             Need need{1, 0, 0};
-            const int64_t places = std::max<int64_t>(tiles_ - count, 0) + 1;
-            std::vector<uint32_t> words(
-                places
-            );  // of the block row that begins at each
-            std::vector<uint32_t> held(most_ + 1);
+            std::vector<uint32_t> words(places.at.size());  // of the block row at each
             uint64_t read = 0;
             for (int64_t first = 0; first < taps_; first += taps) {
                 const int64_t end = std::min<int64_t>(first + taps, taps_);
                 uint32_t rows = 0, runs = 0;
-                std::fill(held.begin(), held.end(), 0);
                 const auto count_in = [&](int64_t i, int by) {
                     for (int64_t t = first; t < end; ++t) {
                         const size_t at = i * taps_ + t;
                         runs += by * int(runs_[at]);
                         for (uint32_t r = starts_[at]; r < starts_[at + 1]; ++r) {
-                            uint32_t& times = held[reads_[r]];
+                            uint32_t& times = held_[reads_[r]];
                             rows += by > 0 ? times == 0 : -(times == 1);
                             times += by;
                         }
                     }
                 };
-                for (int64_t i = 0; i < tiles_; ++i) {
-                    count_in(i, 1);
-                    if (i >= count) {
-                        count_in(i - count, -1);
+                int64_t from = 0, to = 0;  // the tile rows counted in
+                for (size_t n = 0; n < places.at.size(); ++n) {
+                    const int64_t begin = places.at[n];
+                    const int64_t next = std::min<int64_t>(begin + count, tiles_);
+                    for (; from < std::min(begin, to); ++from) {
+                        count_in(from, -1);
                     }
-                    const int64_t place = i + 1 - count;
-                    if (place >= 0 || i + 1 == tiles_) {
-                        need.rows = std::max(need.rows, rows);
-                        words[std::max<int64_t>(place, 0)] += 2 + rows + runs;
-                        read += rows;
+                    from = begin;
+                    for (to = std::max(to, begin); to < next; ++to) {
+                        count_in(to, 1);
                     }
+                    need.rows = std::max(need.rows, rows);
+                    words[n] += 2 + rows + runs;
+                    read += uint64_t(rows) * places.times[n];
+                }
+                for (; from < to; ++from) {
+                    count_in(from, -1);
                 }
             }
             const uint32_t most = *std::max_element(words.begin(), words.end());
             need.pages = (most * 4 + kTablePage - 1) / kTablePage;
-            need.read = double(read) / places;
+            need.read = double(read) / (std::max<int64_t>(tiles_ - count, 0) + 1);
             return needs_[{count, taps}] = need;
         }
 
@@ -291,6 +296,86 @@ namespace nn::plan {
         }
 
     private:
+        // The places a block row begins at that are counted, each for itself and for
+        // those later ones that are the same some periods on.
+        struct Places {
+            std::vector<int64_t> at;
+            std::vector<uint32_t> times;
+        };
+
+        // After period_ tile rows an image's lines begin at the same place in a tile,
+        // their source rows whole tile rows on. repeats_[i]: tile row i is the one a
+        // period before it, moved so; not near an image's or a frame's edges, nor in
+        // an image shorter than a period.
+        void find_period() {
+            const RowAxis& inner = source_.axes.back();
+            repeats_.assign(tiles_, false);
+            int64_t lines = 32 / std::gcd<int64_t>(inner.room, 32);
+            int64_t moved = 0;               // source rows a period
+            if (source_.axes.size() == 1) {  // rows alone: one tile row is a period
+                period_ = 1;
+                moved = 32 * inner.stride * inner.step;
+            } else {
+                const RowAxis& outer = source_.axes[source_.axes.size() - 2];
+                lines *= 32 / std::gcd<int64_t>(lines * outer.stride * outer.step, 32);
+                period_ = lines * inner.room / 32;
+                moved = lines * outer.stride * outer.step;
+            }
+            for (int64_t i = period_; i < tiles_; ++i) {
+                repeats_[i] = same(i, i - period_, moved / 32);
+            }
+        }
+
+        bool same(int64_t i, int64_t before, int64_t moved) const {
+            const size_t at = i * taps_, was = before * taps_;
+            for (int64_t t = 0; t < taps_; ++t) {
+                const uint32_t n = starts_[at + t + 1] - starts_[at + t];
+                if (
+                    runs_[at + t] != runs_[was + t] ||
+                    n != starts_[was + t + 1] - starts_[was + t]
+                ) {
+                    return false;
+                }
+                for (uint32_t r = 0; r < n; ++r) {
+                    if (
+                        reads_[starts_[at + t] + r] !=
+                        reads_[starts_[was + t] + r] + moved
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        const Places& places_of(uint32_t count) {
+            const auto found = places_.find(count);
+            if (found != places_.end()) {
+                return found->second;
+            }
+            const int64_t all = std::max<int64_t>(tiles_ - count, 0) + 1;
+            std::vector<uint32_t> times(all, 1);
+            int64_t end = std::min<int64_t>(all - 1 + count, tiles_), alike = 0;
+            for (int64_t i = end; i-- > all - 1;) {  // tile rows from the place on
+                alike = repeats_[i] ? alike + 1 : 0;
+            }
+            for (int64_t place = all - 1; place > 0; --place) {
+                if (alike >= std::min<int64_t>(count, tiles_ - place)) {
+                    times[place - period_] += times[place];
+                    times[place] = 0;
+                }
+                alike = repeats_[place - 1] ? alike + 1 : 0;
+            }
+            Places& places = places_[count];
+            for (int64_t place = 0; place < all; ++place) {
+                if (times[place] != 0) {
+                    places.at.push_back(place);
+                    places.times.push_back(times[place]);
+                }
+            }
+            return places;
+        }
+
         // The runs of tile row i for tap t, each inside one face of the tile.
         template <typename Emit>
         void each(int64_t i, int64_t t, Emit emit) const {
@@ -370,8 +455,11 @@ namespace nn::plan {
         const int64_t tiles_, taps_;
         std::vector<uint32_t> starts_, runs_;  // by tile row and tap; of reads_, copies
         std::vector<uint32_t> reads_;          // source tile rows
+        std::vector<uint32_t> held_;           // times each is in the block; all 0
+        std::vector<bool> repeats_;
+        std::map<uint32_t, Places> places_;
         std::map<std::pair<uint32_t, uint32_t>, Need> needs_;
-        int64_t most_ = 0;
+        int64_t most_ = 0, period_ = 1;
         uint64_t total_ = 0;
     };
 
