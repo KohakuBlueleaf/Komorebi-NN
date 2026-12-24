@@ -102,6 +102,10 @@ namespace knn {
             );
         }
 
+        bool attends_backward(DType, const Dims&, const Dims&, bool) const override {
+            return false;
+        }
+
         void attention(
             const Operand&,
             const Operand&,
