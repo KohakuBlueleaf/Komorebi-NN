@@ -9,6 +9,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <chrono>
 #include <cstring>
 #include <numeric>
 #include <random>
@@ -73,6 +74,29 @@ namespace {
             auto& at = memory.emplace_back(bytes + 4096);
             const auto address = reinterpret_cast<uintptr_t>(at.data());
             return at.data() + (4096 - address % 4096) % 4096;
+        }
+
+        // Waits until every card's thread serves, as an opening of real cards does.
+        void serving() const {
+            const auto until = (
+                std::chrono::steady_clock::now() + std::chrono::seconds(10)
+            );
+            for (const SimCard& card : cards) {
+                const auto* state = (
+                    reinterpret_cast<const volatile uint32_t*>(
+                        card.status + KNQ_S_STATE(card.card)
+                    )
+                );
+                while (*state != KNQ_STATE_SERVING) {
+                    if (std::chrono::steady_clock::now() > until) {
+                        throw Error(
+                            "a simulated card's thread did not start within 10 s"
+                        );
+                    }
+                    std::this_thread::yield();
+                }
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
         }
 
         ~Sim() {
@@ -326,6 +350,7 @@ namespace {
             );
             sim->threads.emplace_back(run, &sim->cards[c]);
         }
+        sim->serving();
         return {
             sim,
             std::make_shared<Queue>(std::move(spec)),

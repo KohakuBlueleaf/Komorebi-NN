@@ -83,7 +83,8 @@ write-combined window, 0.25 us a line. A line carries its number in each of its 
 parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
 words of a kernel's descriptor (at most 256 words, which the cores read as the command's
 block). A place is used again once its call is done; a host that is 2048 lines ahead waits.
-Numbers wrap at 2^32.
+Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
+then its done word is 0, which reads as "done" for numbers just below 2^32.
 
 Done calls are told in one 64-bit word a card on a page of host memory that every card maps: the
 last call before which all are done, and a bit for each of the 32 after it.
