@@ -23,7 +23,9 @@ namespace knn {
     namespace {
 
         [[noreturn]] void missing(const char* call) {
-            throw Error(std::string("the cards have no kernel for `") + call + "` yet");
+            throw Unsupported(
+                std::string("the cards have no kernel for `") + call + "` yet"
+            );
         }
 
         std::vector<int64_t> list(const Dims& dims) {

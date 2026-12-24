@@ -20,6 +20,11 @@ namespace knn {
         using std::runtime_error::runtime_error;
     };
 
+    // The device has no kernel for a call.
+    struct Unsupported : Error {
+        using Error::Error;
+    };
+
     // A card has no room for a tensor.
     struct OutOfMemory : Error {
         using Error::Error;
