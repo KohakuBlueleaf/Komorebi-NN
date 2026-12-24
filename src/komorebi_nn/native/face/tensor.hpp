@@ -91,6 +91,8 @@ namespace knn::face {
     void settle(const at::Tensor& dst, const Input& value);
     // Makes `dst`, with nothing written yet, a copy of `src`, of its sizes and dtype.
     void copy_whole(const at::Tensor& dst, const at::Tensor& src);
+    // Makes the storage of `dst` a copy of that of `src`, of as many bytes.
+    void copy_storage(const at::Tensor& dst, const at::Tensor& src);
 
     // Resizes an out= argument as torch does.
     void fit(const at::Tensor& out, at::IntArrayRef sizes);

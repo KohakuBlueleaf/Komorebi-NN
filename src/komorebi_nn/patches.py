@@ -1,5 +1,5 @@
-"""What torch does in Python for its built-in devices only, for tt too: printing, saving,
-parameters kept on every card, and tied ones kept tied.
+"""What torch does in Python for its built-in devices only, for tt too: printing,
+saving, torch.compile, parameters kept on every card, and tied ones kept tied.
 """
 
 import os
@@ -12,6 +12,7 @@ from komorebi_nn import _C, placing
 _format_data = torch._tensor_str._tensor_str
 _reduce_ex_internal = torch.Tensor._reduce_ex_internal
 _module_apply = torch.nn.Module._apply
+_compile = torch._TorchCompileInductorWrapper.__call__
 
 
 def setting(name):
@@ -30,8 +31,16 @@ def _reduce_tensor(self, proto):
         return _reduce_ex_internal(self, proto)
     return (
         torch._utils._rebuild_device_tensor_from_cpu_tensor,
-        (self.cpu(), self.dtype, str(self.device), self.requires_grad),
+        (self.detach().cpu(), self.dtype, str(self.device), self.requires_grad),
     )
+
+
+def _compile_graph(self, graph, inputs):
+    """torch.compile's default backend: a graph with tt tensors runs as it is."""
+    held = [*inputs, *graph.parameters(), *graph.buffers()]
+    if any(isinstance(t, torch.Tensor) and t.device.type == "tt" for t in held):
+        return graph
+    return _compile(self, graph, inputs)
 
 
 def _apply(self, fn, recurse=True):
@@ -66,4 +75,5 @@ def install():
     torch._tensor_str._tensor_str = _tensor_str
     torch.Tensor._reduce_ex_internal = _reduce_tensor
     torch.nn.Module._apply = _apply
+    torch._TorchCompileInductorWrapper.__call__ = _compile_graph
     register_module_parameter_registration_hook(_keep_everywhere)

@@ -581,6 +581,46 @@ namespace knn::face {
 
         // The forward variables in logs, one step of the input at a time, every
         // sequence at once.
+        // ---- recurrent cells ----
+
+        T with_bias(const T& gates, const OptTensor& bias) {
+            return given(bias) ? gates + *bias : gates;
+        }
+
+        std::tuple<T, T, T> lstm_cell(
+            const T& from_x,
+            const T& from_h,
+            const T& c,
+            const OptTensor& bx,
+            const OptTensor& bh
+        ) {
+            const auto g = (with_bias(from_x, bx) + with_bias(from_h, bh)).chunk(4, 1);
+            const T next = g[1].sigmoid() * c + g[0].sigmoid() * g[2].tanh();
+            return {g[3].sigmoid() * next.tanh(), next, at::empty({0}, c.options())};
+        }
+
+        std::tuple<T, T> gru_cell(
+            const T& from_x,
+            const T& from_h,
+            const T& h,
+            const OptTensor& bx,
+            const OptTensor& bh
+        ) {
+            const auto x = with_bias(from_x, bx).chunk(3, 1);
+            const auto y = with_bias(from_h, bh).chunk(3, 1);
+            const T fresh = (x[2] + (x[0] + y[0]).sigmoid() * y[2]).tanh();
+            const T next = fresh + (x[1] + y[1]).sigmoid() * (h - fresh);
+            return {next, at::empty({0}, h.options())};
+        }
+
+        // Never: nested tensors are not held, and torch then keeps to the padded ones.
+        bool left_aligned(const T&, const T&) {
+            return false;
+        }
+
+        // The log probability of what cannot be; finite, for the gradient's sake.
+        constexpr double kNever = -1e30;
+
         std::tuple<T, T> ctc(
             const T& log_probs,
             const T& targets,
@@ -613,13 +653,11 @@ namespace knn::face {
             labels = labels.to(log_probs.device());
             skips = skips.to(log_probs.device());
             const T none = at::full(
-                {n, 2}, -INFINITY, log_probs.options().dtype(at::kFloat)
+                {n, 2}, kNever, log_probs.options().dtype(at::kFloat)
             );
             const T probs = log_probs.to(at::kFloat);
             T first = at::arange(wide, labels.options()).lt(2).unsqueeze(0);
-            T a = (
-                probs[0].gather(1, labels).masked_fill(first.logical_not(), -INFINITY)
-            );
+            T a = (probs[0].gather(1, labels).masked_fill(first.logical_not(), kNever));
             std::vector<T> all{a};
             for (int64_t t = 1; t < steps; ++t) {
                 const T one = at::cat(
@@ -629,9 +667,7 @@ namespace knn::face {
                 if (wide > 2) {
                     const T two = at::cat({none, a.narrow(1, 0, wide - 2)}, 1);
                     sum = (
-                        at::logaddexp(
-                            sum, two.masked_fill(skips.logical_not(), -INFINITY)
-                        )
+                        at::logaddexp(sum, two.masked_fill(skips.logical_not(), kNever))
                     );
                 }
                 a = sum + probs[t].gather(1, labels);
@@ -647,7 +683,7 @@ namespace knn::face {
                 );
             }
             T loss = at::stack(losses);
-            loss = zero_infinity ? at::where(loss == INFINITY, 0.0, loss) : loss;
+            loss = at::where(loss > -kNever / 2, zero_infinity ? 0.0 : INFINITY, loss);
             return {loss.to(log_probs.scalar_type()), alpha};
         }
 
@@ -674,6 +710,7 @@ namespace knn::face {
     }  // namespace
 
     KNN_OPS(m) {
+        op(m, "_nested_tensor_from_mask_left_aligned", &left_aligned);
         op(m, "elu.out", &elu_out);
         op(m, "elu_backward.grad_input", &elu_backward_out);
         op(m, "gelu.out", &gelu_out);
@@ -747,6 +784,8 @@ namespace knn::face {
     }
 
     KNN_COMPOSED(m) {
+        op(m, "_thnn_fused_lstm_cell", &lstm_cell);
+        op(m, "_thnn_fused_gru_cell", &gru_cell);
         op(m, "multi_margin_loss", &multi_margin);
         op(m, "multilabel_margin_loss_forward", &multilabel_margin);
         op(m, "_ctc_loss", &ctc);

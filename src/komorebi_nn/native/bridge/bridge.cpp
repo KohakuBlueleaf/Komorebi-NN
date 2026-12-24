@@ -565,8 +565,18 @@ namespace knn {
         std::vector<Operand> outputs(results);
         std::vector<Tensor> made(results);
         Placement at = placement_for(dtypes[0], out_shape);
+        // Outputs written through views of one tensor stay together when it moves.
+        const auto moved = [&](size_t k, const Tensor& to) {
+            const Tensor from = into[k].base;
+            for (Input& other : into) {
+                if (other && same_tensor(other.base, from)) {
+                    other.base = to;
+                }
+            }
+        };
         if (given(0)) {
             outputs[0] = target(into[0]);
+            moved(0, outputs[0].base);
             at = outputs[0].placement;
             ++counters_.calls;
         } else if (!inputs.empty()) {
@@ -603,6 +613,7 @@ namespace knn {
         for (size_t k = 0; k < results; ++k) {
             if (k > 0 && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
+                moved(k, outputs[k].base);
             }
             const bool direct = (
                 outputs[k] && outputs[k].placement == at &&
@@ -638,16 +649,16 @@ namespace knn {
             ));
         }
         device_->map(program, operands, outputs);
-        std::vector<Input> out;
         for (size_t k = 0; k < results; ++k) {
             if (after[k]) {
-                made[k] = write(WriteOp::put, into[k].base, into[k].view, made[k]);
+                moved(k, write(WriteOp::put, into[k].base, into[k].view, made[k]));
+            } else if (given(k) && is_whole(into[k])) {
+                into[k].base = made[k];
             }
-            out.push_back(
-                given(k)
-                    ? Input(made[k], permuted(into[k], back).view)
-                    : seen(made[k], order)
-            );
+        }
+        std::vector<Input> out;
+        for (size_t k = 0; k < results; ++k) {
+            out.push_back(given(k) ? permuted(into[k], back) : seen(made[k], order));
         }
         return out;
     }

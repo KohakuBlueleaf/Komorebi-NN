@@ -226,10 +226,21 @@ namespace knn::face {
             fit(out, {n, k});
             if (out.numel()) {
                 Map m(out);
-                m.to(out, m.index(0) == m.index(1));
+                m.to(out, to_f(m.index(0) == m.index(1)));
                 m.run();
             }
             return out;
+        }
+
+        // Written out: tt has no tensors that are zero by their kind.
+        T efficient_zeros(
+            Ints sizes,
+            std::optional<at::ScalarType> dtype,
+            std::optional<at::Layout>,
+            std::optional<at::Device> device,
+            std::optional<bool>
+        ) {
+            return at::zeros(sizes, at::TensorOptions().device(device).dtype(dtype));
         }
 
         T& eye_out(int64_t n, T& out) {
@@ -389,6 +400,14 @@ namespace knn::face {
                     return self;
                 }
                 from_host(self, src);
+                return self;
+            }
+            if (
+                self.scalar_type() == at::kByte && src.scalar_type() == at::kByte &&
+                covers(self) && covers(src) && self.numel() == src.numel() &&
+                is_blank(self)
+            ) {
+                copy_storage(self, src);
                 return self;
             }
             if (src.is_complex() && !self.is_complex()) {
@@ -636,6 +655,7 @@ namespace knn::face {
         op(m, "range.out", &range_out);
         op(m, "linspace.out", &linspace_out);
         op(m, "logspace.out", &logspace_out);
+        op(m, "_efficientzerotensor", &efficient_zeros);
         op(m, "eye.out", &eye_out);
         op(m, "eye.m_out", &eye_m_out);
         op(m, "tril_indices", &triangle<true>);

@@ -38,14 +38,14 @@ A map's expression is steps on at most 8 registers, with constants outside the
 steps: `x + 2 * y` and `x + 3 * y` have the same steps. A device can interpret the steps, or
 keep something prepared by them.
 
-
 ### Memory order
 
 A result keeps the memory order of its operands. A call that does so returns an `Input`: a new dense tensor and the
 view of it that has the asked shape.
 
-- `map`, `cast` and `normalize` run in the order of their first operand that is not broadcast (what a map writes in
-  place comes before its inputs), `concat` in that of its largest one, and the result lies in it.
+- `map`, `cast` and `normalize` run in the order of what they write in place, else of their first full operand (none
+  of its dims broadcast) that is not row-major, else row-major; `concat` in that of its largest part. The result lies
+  in it.
 - `conv`, `conv_input_grad` and `max_pool` make their images channels last: a dense [N, H, W, C] seen as
   [N, C, H, W]. A device always takes images so; `Device::takes` is asked about any other, and what it does not take
   is moved to channels last.

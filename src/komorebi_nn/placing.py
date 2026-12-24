@@ -18,7 +18,7 @@ def placement(tensor):
 
 
 def shard(tensor, dim):
-    """A copy of `tensor` split on `dim`; for a module, its tensors split so in place."""
+    """A copy of `tensor` split on `dim`; for a module, its tensors in place."""
     if isinstance(tensor, torch.nn.Module):
         return _mark_all(tensor, dim)
     return _C.placed(tensor, dim)

@@ -40,6 +40,19 @@ def set_device(device):
         )
 
 
+class device:
+    """A context in which tt:0 is the current device: it always is."""
+
+    def __init__(self, device):
+        set_device(device)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return None
+
+
 def mesh_size():
     """How many cards are open (0: none yet)."""
     return _C.cards()
