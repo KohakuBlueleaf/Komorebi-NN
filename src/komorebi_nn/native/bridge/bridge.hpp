@@ -104,15 +104,13 @@ namespace knn {
         // suit its dtype: f for floats, i for i32 and u8 (its low 8 bits). `into[k]`
         // (may be null): a view of the result's shape and dtype that output k is
         // written through, in place; the result is then the tensor that now holds the
-        // view's base. An input may be, or overlap, one of them. order (null: the
-        // operands'): the dims from the slowest, for new outputs that must lie so.
+        // view's base. An input may be, or overlap, one of them.
         std::vector<Input> map(
             const Expr& expr,
             Inputs inputs,
             std::span<const DType> dtypes,
             const Dims* shape = nullptr,
-            Inputs into = {},
-            const Dims* order = nullptr
+            Inputs into = {}
         );
         // `in` in another dtype, itself when it has it: floats to integers drop the
         // fraction.

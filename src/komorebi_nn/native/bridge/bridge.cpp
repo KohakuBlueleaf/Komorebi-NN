@@ -498,8 +498,7 @@ namespace knn {
         Inputs inputs,
         std::span<const DType> dtypes,
         const Dims* shape,
-        Inputs into_asked,
-        const Dims* order_asked
+        Inputs into_asked
     ) {
         Dims out_shape = shape ? *shape : Dims{};
         for (const Input& in : inputs) {
@@ -545,12 +544,8 @@ namespace knn {
         }
 
         // Everything below is in the order the result lies in.
-        Dims order = order_asked ? *order_asked : plain_order(out_shape.size());
-        if (!order_asked) {
-            std::vector<Input> all = into;
-            all.insert(all.end(), aligned.begin(), aligned.end());
-            order = common_order(all, out_shape);
-        }
+        const bool placed = given(0);
+        const Dims order = common_order(placed ? into : aligned, out_shape);
         const Dims back = inverse(order);
         out_shape = permuted(out_shape, order);
         for (Input& in : aligned) {

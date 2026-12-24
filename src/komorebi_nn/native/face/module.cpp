@@ -247,7 +247,7 @@ namespace knn::face {
                 "block_float_ takes a whole floating point tensor, not a view of one"
             );
             const DType to = format == "bfp8" ? DType::bfp8 : DType::bfp4;
-            storage_of(t).base = bridge().dense(cast(t, to));
+            storage_of(t).base = Input(bridge().dense(cast(t, to)));
         }
 
         std::string format_of(const T& t) {

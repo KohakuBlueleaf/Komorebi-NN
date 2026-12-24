@@ -75,8 +75,8 @@ namespace knn::face {
             if (!st.base) {
                 return at::zeros({bytes}, at::kByte);
             }
-            T host = at::empty({st.base.count()}, host_type(st.base.dtype));
-            bridge().download(Input(st.base), host.data_ptr());
+            T host = at::empty({st.base.shape().count()}, host_type(st.base.dtype()));
+            bridge().download(st.base, host.data_ptr());
             return host.to(st.dtype).contiguous().view(at::kByte);
         }
 
@@ -279,9 +279,15 @@ namespace knn::face {
         T for_upload(const T& host, at::ScalarType dtype) {
             T values = host.to(dtype);
             if (dtype == at::kLong && values.numel()) {
-                const auto [low, high] = at::aminmax(values);
                 constexpr int64_t least = std::numeric_limits<int32_t>::min();
                 constexpr int64_t most = std::numeric_limits<int32_t>::max();
+                // int64's own limits, as in a mask's fill, become int32's.
+                using Long = std::numeric_limits<int64_t>;
+                values = (
+                    values.masked_fill(values == Long::min(), least)
+                    .masked_fill_(values == Long::max(), most)
+                );
+                const auto [low, high] = at::aminmax(values);
                 const int64_t a = low.item<int64_t>(), b = high.item<int64_t>();
                 TORCH_CHECK(
                     a >= least && b <= most,
@@ -300,20 +306,6 @@ namespace knn::face {
         void from_host(const T& dst, const T& src) {
             Bridge& b = bridge();
             const DType held = held_as(dst.scalar_type());
-            if (
-                is_blank(dst) && !dst.is_contiguous() &&
-                dst.is_non_overlapping_and_dense() && dst.storage_offset() == 0
-            ) {
-                // In the order the elements lie, e.g. channels last.
-                const auto order = sizes_of(
-                    order_of({dims(dst.sizes()), dims(dst.strides()), 0})
-                );
-                const T lying = dst.permute(order);
-                if (covers(lying)) {
-                    from_host(lying, src.expand_as(dst).permute(order));
-                    return;
-                }
-            }
             const T host = for_upload(src.expand_as(dst), dst.scalar_type());
             const Dims shape = dims(host.sizes());
             settle(
@@ -339,7 +331,7 @@ namespace knn::face {
         bool is_bytes(const T& t) {
             return (
                 t.scalar_type() == at::kByte && storage_of(t).dtype != at::kByte &&
-                !(storage_of(t).base && storage_of(t).base.dtype == DType::u8)
+                !(storage_of(t).base && storage_of(t).base.dtype() == DType::u8)
             );
         }
 
@@ -389,7 +381,7 @@ namespace knn::face {
                     (is_bytes(self) || (!st.base && st.dtype == at::kByte))
                 ) {
                     // Raw bytes, e.g. of torch.load: typed at their first use.
-                    st.base = Tensor{};
+                    st.base = Input{};
                     st.dtype = at::kByte;
                     st.pending = (
                         src.to(at::kByte).expand_as(self).contiguous().clone().flatten()
@@ -412,16 +404,10 @@ namespace knn::face {
                 is_blank(self) && fills(self) &&
                 self.scalar_type() == src.scalar_type() && self.sizes() == src.sizes()
             ) {
-                const Input from = elements(src);
-                View to{dims(self.sizes()), dims(self.strides()), 0};
-                Dims order = order_of(to);
-                if (self.is_complex()) {
-                    order.push_back(order.size());
-                }
-                settle(self, seen(bridge().move(permuted(from, order)), order));
+                copy_whole(self, src);
                 return self;
             }
-            Map m(self, true);
+            Map m(self);
             if (self.is_complex()) {
                 const auto [re, im] = m.pair(src);
                 m.to(self, re, im);
@@ -508,10 +494,7 @@ namespace knn::face {
             const T& grad, Ints sizes, int64_t dim, int64_t size, int64_t step
         ) {
             T out = at::zeros(sizes, grad.options());
-            const Input to = place_of(out.unfold(dim, size, step));
-            storage_of(out).base = bridge().write(
-                WriteOp::add, to.base, to.view, elements(grad)
-            );
+            write_into(out.unfold(dim, size, step), WriteOp::add, elements(grad));
             return out;
         }
 
@@ -559,17 +542,8 @@ namespace knn::face {
                 }
                 sizes.push_back(repeats[i] * own[i]);
             }
-            Tensor out = bridge().move(elements(t.expand(wide)));
-            return make(
-                bridge().dense(Input{out, View::whole([&] {
-                    Dims d = dims(sizes);
-                    if (self.is_complex()) {
-                        d.push_back(2);
-                    }
-                    return d;
-                }())}),
-                sizes,
-                self.scalar_type()
+            return (
+                make(bridge().move(elements(t.expand(wide))), sizes, self.scalar_type())
             );
         }
 

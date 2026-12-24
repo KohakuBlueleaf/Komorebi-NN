@@ -361,12 +361,21 @@ namespace knn::face {
             return {face::std(self, dim, c, keep), at::mean(self, dim, keep)};
         }
 
+        // An element, or its absolute value when it is complex.
+        Value size_of(Map& m, const T& t) {
+            if (!t.is_complex()) {
+                return m.f(t);
+            }
+            const auto [re, im] = m.pair(t);
+            return sqrt(re * re + im * im);
+        }
+
         T& norm_to(const T& self, double p, uint32_t dims, bool keep, T& out) {
             fit(out, left(self, dims, keep));
             Tensor r;
             if (std::isinf(p)) {
                 Map m(self.sizes());
-                const Input a = m.held(DType::fp32, abs(m.f(self)));
+                const Input a = m.held(DType::fp32, abs(size_of(m, self)));
                 if (self.numel() == 0 && out.numel()) {
                     return out.fill_(p > 0 ? 0 : INFINITY);
                 }
@@ -383,7 +392,7 @@ namespace knn::face {
                 return out;
             }
             Map m(self.sizes());
-            const Value x = m.f(self);
+            const Value x = size_of(m, self);
             const Value term = (
                 p == 2
                     ? x * x
@@ -451,14 +460,12 @@ namespace knn::face {
                     others.push_back(i);
                 }
             }
-            const T n = at::linalg_vector_norm(self, p, others, true, at::kFloat);
-            Map m(self.sizes());
+            const T n = at::linalg_vector_norm(self, p, others, true);
+            Map m(n.sizes());
             const Value norm = m.f(n), high = m.f(most.toDouble());
             return (
-                m.result(
-                    self.scalar_type(),
-                    m.f(self) * where(norm > high, high / (norm + 1e-7), 1)
-                )
+                self *
+                m.result(n.scalar_type(), where(norm > high, high / (norm + 1e-7), 1))
             );
         }
 

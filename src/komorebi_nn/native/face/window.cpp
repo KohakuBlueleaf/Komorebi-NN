@@ -903,10 +903,7 @@ namespace knn::face {
                 t.size(2)
             );
             const T values = t.reshape(places.sizes());
-            const Input to = place_of(places);
-            storage_of(whole).base = bridge().write(
-                WriteOp::add, to.base, to.view, input(values)
-            );
+            write_into(places, WriteOp::add, input(values));
             T r = whole.narrow(2, h, size[0]).narrow(3, w, size[1]);
             r = x.dim() == 2 ? r.squeeze(0) : r;
             fit(out, r.sizes());

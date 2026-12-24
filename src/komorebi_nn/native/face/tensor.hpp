@@ -13,10 +13,16 @@
 
 namespace knn::face {
 
-    // What a storage on tt holds. `base` is null until the first write, so that a new
-    // tensor costs nothing and gets its place from its first value.
+    // What a storage on tt holds. torch's strides count its elements in one order, that
+    // of a CPU tensor; `base` says where they lie: read in row-major order, its view
+    // gives them in that order. A convolution's result, channels last on the cards, is
+    // so an ordinary contiguous [N, C, H, W] in torch. Null until the first write: a
+    // new tensor costs nothing and gets its place from its first value.
     struct TtStorage {
-        Tensor base;
+        Input base;
+        // Held together with the storages that share base's memory, each a copy of the
+        // others with nothing written since; the first write gives a base of its own.
+        std::shared_ptr<bool> shared;
         // The dtype of its elements; complex64 is held, and named here, as float32
         // pairs. kByte with no base: made by size alone, never typed.
         at::ScalarType dtype = at::kByte;
@@ -60,11 +66,11 @@ namespace knn::face {
     void resize_storage(c10::StorageImpl* storage, size_t bytes);
 
     // A new tt tensor: with nothing written, or holding `t`, whose base is a tensor of
-    // its own; its strides are the view's.
+    // its own.
     at::Tensor blank(at::IntArrayRef sizes, at::ScalarType dtype);
     at::Tensor make(const Input& t, at::ScalarType dtype);
-    // The same over `t` in row-major order, in another shape of its count.
-    at::Tensor make(const Tensor& t, at::IntArrayRef sizes, at::ScalarType dtype);
+    // The same in another shape of t's count.
+    at::Tensor make(const Input& t, at::IntArrayRef sizes, at::ScalarType dtype);
 
     // `t` as a call reads it; raises for complex64. elements(): of a complex64 tensor
     // its pairs, with a last dim of 2.
@@ -72,6 +78,8 @@ namespace knn::face {
     Input elements(const at::Tensor& t);
     // `t` as something to write through; its storage gets a base when it has none.
     Input place_of(const at::Tensor& t);
+    // Writes `value`, of t's sizes and dtype, through `t`; add: sums where t overlaps.
+    void write_into(const at::Tensor& t, WriteOp op, const Input& value);
     // `t` is its whole storage in row-major order; or in any order of its dims.
     bool covers(const at::Tensor& t);
     bool fills(const at::Tensor& t);
@@ -79,9 +87,10 @@ namespace knn::face {
     bool is_blank(const at::Tensor& t);
 
     // `value`, over a base of its own, written into `dst`; cast when it is held in
-    // another dtype. A dst with nothing written yet, and no other tensor on its
-    // storage, takes the value as it lies in memory: its strides become the value's.
+    // another dtype. A dst with nothing written yet takes the value as it lies.
     void settle(const at::Tensor& dst, const Input& value);
+    // Makes `dst`, with nothing written yet, a copy of `src`, of its sizes and dtype.
+    void copy_whole(const at::Tensor& dst, const at::Tensor& src);
 
     // Resizes an out= argument as torch does.
     void fit(const at::Tensor& out, at::IntArrayRef sizes);
@@ -96,9 +105,8 @@ namespace knn::face {
     // what is written is converted as torch converts.
     class Map {
     public:
-        // For results of `out`'s sizes. exact: they lie in memory as out's strides say,
-        // also when nothing is written there yet (else settle()'s rule).
-        explicit Map(const at::Tensor& out, bool exact = false);
+        // For results of `out`'s sizes.
+        explicit Map(const at::Tensor& out);
         // `complex`: the results are complex64, written as pairs.
         explicit Map(at::IntArrayRef sizes, bool complex = false);
         Map(const Map&) = delete;
@@ -136,8 +144,7 @@ namespace knn::face {
 
         std::vector<int64_t> sizes_;
         bool complex_;
-        Dims shape_;                 // the sizes, and the pairs' 2
-        std::optional<Dims> order_;  // of the results in memory, where it is given
+        Dims shape_;  // the sizes, and the pairs' 2
         Expr expr_;
         std::vector<Input> inputs_;
         std::vector<std::pair<at::Tensor, Value>> seen_;

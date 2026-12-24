@@ -41,7 +41,8 @@ namespace knn::face {
                     at::matmul(part(a, 0), part(b, 1)) +
                     at::matmul(part(a, 1), part(b, 0))
                 );
-                out.copy_(at::complex(re, im));
+                const T sum = at::complex(re, im);
+                out.copy_(given(bias) ? sum + *bias : sum);
                 return;
             }
             if (a.size(-1) == 0) {
@@ -400,9 +401,12 @@ namespace knn::face {
         ) {
             const auto float_type = at::kFloat;
             if (x.numel() == 0) {
-                return {
-                    at::empty_like(x), blank({0}, float_type), blank({0}, float_type)
-                };
+                auto kept = x.sizes().vec();
+                for (int64_t i = 0; i < x.dim(); ++i) {
+                    kept[i] = over >> i & 1 ? 1 : kept[i];
+                }
+                const auto zeros = at::zeros(kept, x.options().dtype(float_type));
+                return {at::empty_like(x), zeros, zeros.clone()};
             }
             const int rank = static_cast<int>(x.dim());
             const auto r = (
@@ -462,6 +466,15 @@ namespace knn::face {
             };
         }
 
+        // What torch keeps of a norm: 1 / sqrt(var + eps); and back.
+        T rstd_of(const T& var, double eps) {
+            return (var + eps).rsqrt_();
+        }
+
+        T var_of(const T& rstd) {
+            return rstd.square().reciprocal_();
+        }
+
         uint32_t last(const T& x, size_t n) {
             const auto rank = static_cast<uint32_t>(x.dim());
             return ((1u << rank) - 1) & ~((1u << (rank - n)) - 1);
@@ -483,18 +496,11 @@ namespace knn::face {
             return normalized(x, last(x, shape.size()), w, b, eps);
         }
 
-        // eps is not passed back by torch: it is added to the variance kept.
-        Three with_eps(Three r, double eps) {
-            if (std::get<2>(r).numel()) {
-                std::get<2>(r) = std::get<2>(r) + eps;
-            }
-            return r;
-        }
-
         Three native_layer_norm(
             const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
         ) {
-            return with_eps(face::layer_norm(x, shape, w, b, eps), eps);
+            auto [y, mean, var] = face::layer_norm(x, shape, w, b, eps);
+            return {y, mean, rstd_of(var, eps)};
         }
 
         Three native_layer_norm_backward(
@@ -502,14 +508,14 @@ namespace knn::face {
             const T& x,
             Ints shape,
             const T& mean,
-            const T& var,
+            const T& rstd,
             const OptTensor& w,
             const OptTensor&,
             Mask3 wanted
         ) {
             return (
                 normalized_backward(
-                    grad, x, mean, var, last(x, shape.size()), w, shape, 0, wanted
+                    grad, x, mean, var_of(rstd), last(x, shape.size()), w, shape, 0, wanted
                 )
             );
         }
@@ -525,24 +531,25 @@ namespace knn::face {
             double eps
         ) {
             const std::vector<int64_t> affine{groups, c / groups, 1};
-            auto [y, mean, var] = with_eps(
-                normalized(
-                    x.reshape({n, groups, c / groups, rest}),
-                    0b1100,
-                    reshaped(w, affine),
-                    reshaped(b, affine),
-                    eps
-                ),
+            auto [y, mean, var] = normalized(
+                x.reshape({n, groups, c / groups, rest}),
+                0b1100,
+                reshaped(w, affine),
+                reshaped(b, affine),
                 eps
             );
-            return {y.reshape(x.sizes()), mean, var};
+            return {
+                y.reshape(x.sizes()),
+                mean.reshape({n, groups}),
+                rstd_of(var, eps).reshape({n, groups})
+            };
         }
 
         Three native_group_norm_backward(
             const T& grad,
             const T& x,
             const T& mean,
-            const T& var,
+            const T& rstd,
             const OptTensor& w,
             int64_t n,
             int64_t c,
@@ -552,18 +559,16 @@ namespace knn::face {
         ) {
             const std::vector<int64_t> sizes{n, groups, c / groups, rest},
                 affine{groups, c / groups, 1};
-            auto [dx, dw, db] = (
-                normalized_backward(
-                    grad.reshape(sizes),
-                    x.reshape(sizes),
-                    mean,
-                    var,
-                    0b1100,
-                    reshaped(w, affine),
-                    affine,
-                    0,
-                    wanted
-                )
+            auto [dx, dw, db] = normalized_backward(
+                grad.reshape(sizes),
+                x.reshape(sizes),
+                mean.reshape({n, groups, 1, 1}),
+                var_of(rstd).reshape({n, groups, 1, 1}),
+                0b1100,
+                reshaped(w, affine),
+                affine,
+                0,
+                wanted
             );
             return {reshaped(dx, x.sizes()), reshaped(dw, {c}), reshaped(db, {c})};
         }
@@ -627,7 +632,7 @@ namespace knn::face {
                     momentum,
                     x.size(1) ? x.numel() / x.size(1) : 0
                 );
-                return {y, mean, var};
+                return {y, mean.reshape({-1}), rstd_of(var, eps).reshape({-1})};
             }
             Map m(x.sizes());
             Value v = m.f(x);
@@ -651,24 +656,26 @@ namespace knn::face {
             const OptTensor& kept_mean,
             const OptTensor& kept_var,
             const OptTensor& mean,
-            const OptTensor& var,
+            const OptTensor& rstd,
             bool training,
             double eps,
             Mask3 wanted
         ) {
             const auto shape = channels(x);
             const std::vector<int64_t> flat{x.size(1)};
+            std::vector<int64_t> wide(x.dim(), 1);
+            wide[1] = x.size(1);
             if (training) {
                 auto [dx, dw, db] = (
                     normalized_backward(
                         grad,
                         x,
-                        *mean,
-                        *var,
+                        mean->reshape(wide),
+                        var_of(*rstd).reshape(wide),
                         around(x),
                         reshaped(w, shape),
                         shape,
-                        eps,
+                        0,
                         wanted
                     )
                 );
@@ -772,10 +779,10 @@ namespace knn::face {
             const OptTensor& kept_var,
             double momentum
         ) {
-            const auto [y, mean, var] = face::native_batch_norm(
+            const auto [y, mean, rstd] = face::native_batch_norm(
                 x, {}, {}, kept_mean, kept_var, true, momentum, 0
             );
-            return {mean.reshape({-1}), var.reshape({-1})};
+            return {mean, var_of(rstd)};
         }
 
         // ---- softmax ----

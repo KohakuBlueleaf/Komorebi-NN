@@ -193,16 +193,17 @@ namespace knn {
     }
 
     Dims common_order(std::span<const Input> inputs, const Dims& shape) {
+        const Dims plain = plain_order(shape.size());
         for (const Input& in : inputs) {
             bool full = in && in.view.sizes == shape;
             for (int i = 0; full && i < shape.size(); ++i) {
                 full = shape[i] == 1 || in.view.strides[i] != 0;
             }
-            if (full) {
+            if (full && !(order_of(in.view) == plain)) {
                 return order_of(in.view);
             }
         }
-        return plain_order(shape.size());
+        return plain;
     }
 
     Dims permuted(const Dims& d, const Dims& order) {

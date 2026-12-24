@@ -67,12 +67,11 @@ namespace knn::face {
         // t.
         template <class F>
         void onto(const T& t, F write) {
-            TtStorage& st = storage_of(t);
             const Input to = place_of(t);
-            if (covers(t) && st.base.shape == to.view.sizes) {
-                st.base = write(st.base);
+            if (to.view == View::whole(to.base.shape)) {
+                storage_of(t).base = write(to.base);
             } else {
-                settle(t, write(bridge().move(to)));
+                write_into(t, WriteOp::put, write(bridge().move(to)));
             }
         }
 
@@ -1116,11 +1115,20 @@ namespace knn::face {
             const T& self, int64_t dim, bool, bool inverse, bool counts
         ) {
             dim = at::maybe_wrap_dim(dim, self.dim());
-            const T rows = self.transpose(0, dim).reshape({self.size(dim), -1});
+            const int64_t n = self.size(dim);
+            const T rows = self.transpose(0, dim).reshape({
+                n,
+                n ? self.numel() / n : 0
+            });
             T order = at::arange(rows.size(0), self.options().dtype(at::kLong));
             for (int64_t c = rows.size(1) - 1; c >= 0; --c) {
                 const T column = rows.select(1, c).index_select(0, order);
-                order = order.index_select(0, std::get<1>(at::sort(column, true, 0)));
+                order = (
+                    order.index_select(
+                        0,
+                        std::get<1>(at::sort(column, std::optional<bool>(true), 0, false))
+                    )
+                );
             }
             auto [kept, back, count] = (
                 consecutive(self.index_select(dim, order), inverse, counts, dim)

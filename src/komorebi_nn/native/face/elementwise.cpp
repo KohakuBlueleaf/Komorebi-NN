@@ -103,7 +103,7 @@ namespace knn::face {
             fit(out, self.sizes());
             Map m(out);
             Value x = m.f(self);
-            x = eps ? max(min(x, 1 - *eps), *eps) : x;
+            x = eps ? where(x < *eps, *eps, min(x, 1 - *eps)) : x;
             m.to(out, log(x / (1.0 - x)));
             m.run();
             return out;

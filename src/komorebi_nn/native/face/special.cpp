@@ -95,31 +95,44 @@ namespace knn::face {
             });
         }
 
-        // Hurwitz zeta(s, q) for s > 1, q > 0: eight terms, then Euler and Maclaurin's
-        // correction.
+        // Hurwitz zeta(s, q) for s > 1: terms until q + k is 8 or more, then Euler and
+        // Maclaurin's correction. A q below 0 needs a whole s, and more terms.
         T zeta(const T& exponent, const T& start) {
             const auto sizes = at::infer_size(exponent.sizes(), start.sizes());
-            Map terms(sizes);
-            const Value power = -terms.f(exponent), from = terms.f(start);
-            Value sum = pow(from, power);
-            for (int k = 1; k < 8; ++k) {
-                sum = sum + pow(from + k, power);
+            const double low = start.numel() ? start.min().item<double>() : 0;
+            const int count = (
+                low < 0 ? 8 + static_cast<int>(std::min(-low + 1, 1e3)) : 8
+            );
+            T sum = at::zeros(sizes, exponent.options().dtype(at::kFloat));
+            for (int first = 0; first < count; first += 8) {
+                Map terms(sum);
+                const Value power = -terms.f(exponent), from = terms.f(start);
+                Value more = terms.f(sum);
+                for (int k = first; k < std::min(first + 8, count); ++k) {
+                    more = more + pow(from + k, power);
+                }
+                terms.to(sum, more);
+                terms.run();
             }
-            const T first = terms.result(at::kFloat, sum);
             Map m(sizes);
             const Value s = m.f(exponent);
             const Value q = m.f(start);
-            const Value a = q + 8.0;
+            const Value a = q + count;
             const Value r = 1.0 / (a * a);
             Value rest = 1.0 - (s + 3.0) * (s + 4.0) * r / 42.0;
             rest = 1.0 - rest * (s + 1.0) * (s + 2.0) * r / 60.0;
             rest = a / (s - 1.0) + 0.5 + rest * s / (a * 12.0);
-            const Value all = m.f(first) + pow(a, -s) * rest;
-            return (
+            const Value all = m.f(sum) + pow(a, -s) * rest;
+            const T value = (
                 m.result(
-                    at::kFloat, where(s == 1, INFINITY, where((s < 1) | (q <= 0), NAN, all))
+                    at::kFloat, where(s == 1, INFINITY, where((s < 1) | (a <= 0), NAN, all))
                 )
             );
+            Map poles(sizes);
+            const Value p = poles.f(exponent), at = poles.f(start), v = poles.f(value);
+            const Value pole = (p > 1) & (at <= 0) & (at == floor(at));
+            const Value none = (p > 1) & (at < 0) & (p != floor(p));
+            return poles.result(at::kFloat, where(pole, INFINITY, where(none, NAN, v)));
         }
 
         T& zeta_out(const T& x, const T& q, T& out) {
@@ -133,7 +146,9 @@ namespace knn::face {
                 return at::digamma_out(out, x);
             }
             fit(out, x.sizes());
-            const T order = at::scalar_tensor(static_cast<double>(n) + 1);
+            const T order = at::full(
+                {}, static_cast<double>(n) + 1, x.options().dtype(at::kFloat)
+            );
             if (n > 1) {
                 const double factorial = std::tgamma(static_cast<double>(n) + 1);
                 return out.copy_(zeta(order, x) * (n % 2 ? factorial : -factorial));
