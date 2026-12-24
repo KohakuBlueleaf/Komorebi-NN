@@ -87,14 +87,13 @@ namespace knn {
             const Operand&, const Operand&, const Window&, const Tensor&
         ) override;
 
-        // The kernel reads and writes tiles, and few rows lie dense (layout_of).
+        // The kernel reads and writes tiles. A matrix that fills half of its tiles lies
+        // in them whatever it is a part of (layout_of); one with fewer rows may not.
         bool attends(
             DType dtype, const Dims& q, const Dims& v, bool plain
         ) const override {
-            const auto tiles = [&](int64_t rows, int64_t columns) {
-                return (
-                    columns % 32 == 0 && layout_of(dtype, {rows, columns}) == Layout::tile
-                );
+            const auto tiles = [](int64_t rows, int64_t columns) {
+                return columns % 32 == 0 && rows > 1 && (rows + 31) / 32 * 32 <= 2 * rows;
             };
             return (
                 plain && dtype == DType::bf16 && tiles(q[0], q[1]) &&

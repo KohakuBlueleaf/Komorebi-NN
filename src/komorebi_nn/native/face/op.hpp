@@ -49,6 +49,8 @@ namespace knn::face {
 
         // Runs `op` on the CPU where that is allowed, else raises that it is missing.
         void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack);
+        // Counts a call that the CPU runs, and warns of the first of its operator.
+        void fell_back(const std::string& name);
 
         // For an operator whose call the device has no kernel for.
         template <class R, class... Args>

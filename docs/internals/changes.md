@@ -71,3 +71,6 @@ These raise `NotImplementedError`: matrix decompositions and solvers other than 
 `histogram`, `fractional_max_pool`, `grid_sample` with `mode="bicubic"`, sparse, quantized and nested tensors, and many
 operators on complex64 beyond arithmetic, views and FFTs. `KOMOREBI_NN_CPU_FALLBACK=1` runs them on the CPU and
 `fallback_counts()` says which. `tests/face/operator_tables.py` has the exact list.
+
+On the cards `nonzero`, and what is made of it (`masked_select`, `x[mask]`, one-argument `where`), always runs on the CPU
+and is counted there: the caller waits for the number of results on the host in any case.

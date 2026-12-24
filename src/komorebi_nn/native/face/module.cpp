@@ -193,13 +193,19 @@ namespace knn::face {
             "operator run "
             "there with KOMOREBI_NN_CPU_FALLBACK=1."
         );
-        {
-            std::lock_guard<std::mutex> hold(g_fallbacks_lock);
-            if (g_fallbacks[name]++ == 0) {
-                TORCH_WARN(name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)");
-            }
-        }
+        fell_back(name);
         at::native::cpu_fallback(op, stack);
+    }
+
+    void naming::fell_back(const std::string& name) {
+        std::lock_guard<std::mutex> hold(g_fallbacks_lock);
+        if (g_fallbacks[name]++ == 0) {
+            TORCH_WARN(
+                name,
+                " runs on the CPU, as the device has no kernel for it; "
+                "komorebi_nn.fallback_counts() counts the calls"
+            );
+        }
     }
 
     namespace {

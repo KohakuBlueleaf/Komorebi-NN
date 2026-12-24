@@ -705,7 +705,6 @@ namespace nn::plan {
         for (int i = 0; i < 4; ++i) {
             addresses[i] = std::exchange(parts[i]->address, 0);
         }
-        p.biased = addresses[3] != 0;
         const Products::Made& made = products.of(p, p.gather ? source : nullptr, card);
         p = made.product;
         for (int i = 0; i < 4; ++i) {
@@ -736,20 +735,37 @@ namespace nn::plan {
         return made.time;
     }
 
-    // The bias of `runs` products, columns each, as pages.
-    inline Pages bias_pages(
-        const View& bias, int64_t runs, const Card& card, std::vector<Command>& commands
+    // Sets the bias of the p.runs products, or of all where they are one run.
+    inline void set_bias(
+        Product& p,
+        const View& bias,
+        int64_t runs,
+        const Card& card,
+        std::vector<Command>& commands
     ) {
         const int64_t each = bias.sizes[0] / runs, step = bias.strides[0];
+        p.bias = {};
+        if (
+            !bias.store.tiles && (step == 1 || bias.sizes[0] == 1) &&
+            bias.offset % 32 == 0 && (runs == 1 || each % 32 == 0)
+        ) {
+            p.biased = kBiasLine;
+            p.bias.address = bias.store.address;
+            p.bias.type = bias.store.type;
+            p.bias.first = bias.offset / 32;
+            p.bias.column = p.bias.loops = 1;
+            p.bias.sizes[0] = runs;
+            p.bias.steps[0] = each / 32;
+            return;
+        }
+        p.biased = kBiasTiles;
         const View lines{
             bias.store, {runs, 1, each}, {each * step, 0, step}, bias.offset
         };
-        Pages pages{};
-        if (!whole_pages(lines, pages) || pages.turned) {
-            whole_pages(View::whole(kept(lines, card, commands)), pages);
+        if (!whole_pages(lines, p.bias) || p.bias.turned) {
+            whole_pages(View::whole(kept(lines, card, commands)), p.bias);
         }
-        join(pages);
-        return pages;
+        join(p.bias);
     }
 
     // Plans a product whose result is written to `out`: into tiles, which are moved
@@ -815,6 +831,9 @@ namespace nn::plan {
             whole_pages(spread(View::whole(kept(b, card, commands))), p.b);
         }
         join(p.b);
+        if (p.b.loops == 1 && p.b.steps[0] == 0) {
+            p.b.loops = 0;  // one b for all batches
+        }
         p.taps = 1;
         p.rest = k % 32;
         p.matrix = up(m, 32);
@@ -863,7 +882,7 @@ namespace nn::plan {
         p.out.sizes[0] = p.runs;
         p.out.steps[0] = p.rows * p.columns;
         if (bias) {
-            p.bias = bias_pages(*bias, 1, card, commands);
+            set_bias(p, *bias, 1, card, commands);
         }
         return (
             plan_product(
@@ -1029,7 +1048,7 @@ namespace nn::plan {
         p.out.sizes[0] = groups;
         p.out.steps[0] = aside ? int64_t(p.rows) * p.columns : wide / 32;
         if (bias) {
-            p.bias = bias_pages(*bias, groups, card, commands);
+            set_bias(p, *bias, groups, card, commands);
         }
         const int64_t line = source.axes.back().room, lines = rows / line;
         const Estimate time = (
