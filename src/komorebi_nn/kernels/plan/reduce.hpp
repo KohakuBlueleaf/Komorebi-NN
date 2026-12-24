@@ -2,6 +2,8 @@
 // the result's pages, and how many cores share one of these (reduce/fold_abi.h).
 #pragma once
 
+#include <cmath>
+
 #include "../reduce/fold_abi.h"
 #include "map.hpp"
 
@@ -23,6 +25,7 @@ namespace nn::plan {
         View result;  // of the kept dimensions, one page a group
         FoldShape shape;
         int64_t groups = 0, pages = 0;  // of a group
+        int64_t shares = 1;             // cores that share one
         std::vector<FoldLoop> kept, reduced;
         std::vector<FoldZone> zones;
         uint32_t line_place = 0, lane_place = 0, row_place = 0, column_place = 0;
@@ -248,7 +251,7 @@ namespace nn::plan {
 
     // Dense pages in the order of the elements: kept, reduced, kept and reduced dims,
     // the inner two inside a page. No groups: other sizes.
-    inline Space as_period(const Axes& axes) {
+    inline Space as_period(const Axes& axes, const Store* tiles = nullptr) {
         Space space;
         int64_t parts[4] = {1, 1, 1, 1};  // kept, reduced, kept, reduced
         size_t at = 0;
@@ -280,6 +283,33 @@ namespace nn::plan {
         }
         space.place.store.shape = axes.sizes;
         space.place = View::whole(space.place.store);
+        if (tiles != nullptr) {  // a step a row of the matrices, a turn whole ones
+            const int64_t height = tiles->height(), width = tiles->width();
+            if (values * inner != width || turns % height != 0) {
+                return space;
+            }
+            space.place.store = *tiles;
+            space.place.store.address = 0;
+            const Side side = side_of(space.place.store);
+            space.result.store.shape = {axes.out};
+            space.shape = kColumns;
+            space.groups = outer;
+            space.pages = turns / height * side.matrix;
+            FoldZone zone{};
+            zone.pages = space.pages;
+            zone.lines = (height - 1) % 32 + 1;
+            zone.lanes = (width - 1) % 32 + 1;
+            space.zones = {zone};
+            space.period = {
+                static_cast<uint32_t>(turn),
+                side.wide * 32,
+                static_cast<uint32_t>(inner),
+                static_cast<uint32_t>(values),
+                1,
+                side.wide
+            };
+            return space;
+        }
         space.result.store.shape = {axes.out};
         space.shape = kPeriod;
         space.groups = outer;
@@ -295,15 +325,148 @@ namespace nn::plan {
         return space;
     }
 
-    // Cores that share a group, where there are more of them than groups; each takes a
-    // few pages at least, for joining the parts costs a command.
-    inline int64_t shares_of(const Space& space, int64_t cores) {
-        constexpr int64_t kLeastPages = 6;
+    // What a page of an input costs, in pages read as they lie: all `most` pages of a
+    // core, or those of them that differ.
+    struct PageCost {
+        double each = 1;    // a page read or composed
+        double period = 0;  // the pages come again after so many; 0: they do not
+        double turn = 1;    // the pages the same ones serve
+        double reads = 0;   // pages of the source one is composed of
+        bool near = false;  // the next page is composed of the same ones
+    };
+
+    // The source pages that `count` steps of `step` elements reach.
+    inline double reached(const Store& store, int64_t step, double count) {
+        int64_t side = kPageItems;
+        if (store.tiles) {
+            const int64_t width = store.width(), matrix = width * store.height();
+            side = step < width ? 32 : step < matrix ? 32 * width : 1;
+        }
+        return std::min(std::max(count * step / side, 1.0), count);
+    }
+
+    inline PageCost cost_of(const View& input, const View& place) {
+        PageCost cost;
+        if (pages_from(input, place, false) >= 0) {
+            return cost;
+        }
+        View from = input, to = place;
+        Pick none;
+        std::vector<Turn> turns;
+        if (!turns_of(place.sizes, from, to, none, turns) || turns.empty()) {
+            return cost;
+        }
+        const bool tiles = place.store.tiles;
+        const Turn& near = turns.back();
+        const bool beside = near.to == 1 && (near.from == 0 || near.from == 1);
+        const int64_t most = tiles || input.store.tiles ? 16 : kPageItems;
+        const double run = beside ? std::min(near.size, most) : 1;
+        cost.each = 1 + kPageItems / run / 45;
+        const int64_t width = tiles ? place.store.width() : 1;
+        const int64_t matrix = tiles ? width * place.store.height() : 1;
+        cost.reads = 1;
+        double lanes = tiles ? 32 : kPageItems, lines = tiles ? 32 : 1;  // of a page
+        for (size_t i = turns.size(); i-- > 0;) {
+            const Turn& turn = turns[i];
+            double& left = !tiles || turn.to < width ? lanes : lines;
+            if (left <= 1 || (tiles && turn.to >= matrix)) {
+                continue;
+            }
+            const double count = std::min(left, double(turn.size));
+            const int64_t step = std::llabs(turn.from);
+            cost.reads *= reached(input.store, step, count);
+            // what follows the page in this loop, or in the next one
+            const bool more = turn.size > count || i == 0;
+            const int64_t after = more ? step * count : std::llabs(turns[i - 1].from);
+            cost.near = cost.near || reached(input.store, after, 8) < 8;
+            left = std::ceil(left / count);
+        }
+        for (const Turn& turn : turns) {
+            if (turn.from != 0) {
+                continue;
+            }
+            double period, again;  // pages from one to the next like it; how many
+            if (!tiles) {
+                period = std::max(double(turn.to) / kPageItems, 1.0);
+                again = double(turn.to) * turn.size / kPageItems / period;
+            } else if (turn.to < width) {
+                period = 1;
+                again = double(turn.to) * turn.size / 32;
+            } else if (turn.to < matrix) {
+                period = double(parts_of(width, 32));
+                again = double(turn.to / width) * turn.size / 32;
+            } else {
+                period = double(turn.to / matrix) * side_of(place.store).matrix;
+                again = turn.size;
+            }
+            if (again > 1.5 && again * period > cost.turn) {
+                cost.period = period;
+                cost.turn = again * period;
+            }
+        }
+        return cost;
+    }
+
+    // About what the pages of the busiest core cost.
+    inline double cost_of(const std::vector<PageCost>& inputs, double most) {
+        double sum = 0;
+        for (const PageCost& input : inputs) {
+            const double made = (
+                input.period == 0
+                    ? most
+                    : std::min(most, std::ceil(most / input.turn) * input.period)
+            );
+            const double fetched = input.near ? std::max(made / 8, 1.0) : made;
+            sum += made * input.each + fetched * input.reads * 0.35;
+        }
+        return sum;
+    }
+
+    // Values a group's parts have a page or more for; else 32 of them share a page.
+    inline bool wide_parts(const Space& space) {
         return (
-            std::max<int64_t>(
-                std::min(cores / space.groups, space.pages / kLeastPages), 1
-            )
+            space.shape == kEach ||
+            (periodic(space.shape) && space.period.values > kPartBytes / 4)
         );
+    }
+
+    // The parts one core joins before the last one does, of `shares`.
+    inline int64_t joined_of(const Space& space, int64_t shares) {
+        constexpr int64_t kFew = 16;
+        return wide_parts(space) && shares >= kFew ? std::sqrt(double(shares)) : 1;
+    }
+
+    // Cores that share a group, where there are more of them than groups, and the cost.
+    inline void share(
+        Space& space, const std::vector<PageCost>& inputs, int64_t cores
+    ) {
+        constexpr double kCommand = 4;
+        const double values = (
+            space.shape == kEach
+                ? kPageItems
+                : periodic(space.shape)
+                    ? space.period.values
+                    : 32
+        );
+        const double part = 0.3 + (wide_parts(space) ? values / 240 : 0);
+        space.cost = (
+            cost_of(inputs, double(parts_of(space.groups, cores) * space.pages))
+        );
+        const int64_t most = std::min(cores / space.groups, space.pages);
+        for (int64_t shares = 2; shares <= most; ++shares) {
+            const int64_t joined = joined_of(space, shares), left = shares / joined;
+            if (shares != joined * left) {
+                continue;
+            }
+            const double cost = (
+                cost_of(inputs, double(parts_of(space.pages, shares))) + kCommand +
+                left * part + (joined > 1 ? kCommand + joined * part : 0)
+            );
+            if (cost < space.cost) {
+                space.cost = cost;
+                space.shares = shares;
+            }
+        }
     }
 
     // The space whose pages are the quickest to read.
@@ -318,35 +481,36 @@ namespace nn::plan {
             }
         }
         if (!places) {
-            const Space period = as_period(axes);
-            if (period.groups != 0) {
-                spaces.push_back(period);
+            const Store* tiles = nullptr;
+            for (const View& input : inputs) {
+                if (input.store.tiles && in_order(input)) {
+                    tiles = &input.store;
+                }
+            }
+            for (const Store* store : {static_cast<const Store*>(nullptr), tiles}) {
+                const Space period = as_period(axes, store);
+                if (period.groups != 0) {
+                    spaces.push_back(period);
+                }
             }
         }
         Space* best = nullptr;
         for (Space& space : spaces) {
-            space.pages = space.shape == kPeriod ? space.pages : 0;
-            for (const FoldZone& zone : space.zones) {
-                space.pages += zone.pages;
+            if (!periodic(space.shape)) {
+                space.pages = 0;
+                for (const FoldZone& zone : space.zones) {
+                    space.pages += zone.pages;
+                }
             }
             if (space.result.sizes.empty()) {
                 space.result.sizes = axes.kept();
                 space.result.strides = View::whole({0, 0, false, axes.kept()}).strides;
             }
-            // the pages of the core that has the most, by what one takes: read as it
-            // lies, composed of rows, or in the short runs of a tile's faces
-            const int64_t shares = shares_of(space, cores);
-            const int64_t most = (
-                shares > 1
-                    ? parts_of(space.pages, shares)
-                    : parts_of(space.groups, cores) * space.pages
-            );
+            std::vector<PageCost> costs;
             for (const View& input : inputs) {
-                const bool lies = pages_from(input, space.place, false) >= 0;
-                const bool short_runs = space.place.store.tiles || input.store.tiles;
-                space.cost += most * (lies ? 1 : short_runs ? 8 : 3);
+                costs.push_back(cost_of(input, space.place));
             }
-            space.cost += shares > 1 ? 8 : 0;
+            share(space, costs, cores);
             if (best == nullptr || space.cost < best->cost) {
                 best = &space;
             }
@@ -441,7 +605,7 @@ namespace nn::plan {
         head.lane_place = space.lane_place;
         head.row_place = space.row_place;
         head.column_place = space.column_place;
-        head.shares = shares_of(space, card.cores);
+        head.shares = space.shares;
         const uint32_t cores = (
             head.shares > 1
                 ? head.shares * space.groups
@@ -491,8 +655,8 @@ namespace nn::plan {
         }
         // with several cores to a group: the fields of each one's part
         std::vector<MapOutput> parts;
-        const int64_t values = space.shape == kPeriod ? space.period.values : 0;
-        const bool lanes = space.shape == kEach || values > kPartBytes / 4;
+        const int64_t values = periodic(space.shape) ? space.period.values : 0;
+        const bool lanes = wide_parts(space);
         const int64_t wide = lanes ? parts_of(std::max<int64_t>(values, 1), 1024) : 1;
         const int64_t part_pages = (
             lanes ? head.shares * wide : parts_of(head.shares, 32)
@@ -524,7 +688,7 @@ namespace nn::plan {
             append(command.block, space.zones.data(), space.zones.size());
             append(command.block, space.kept.data(), space.kept.size());
             append(command.block, space.reduced.data(), space.reduced.size());
-            if (space.shape == kPeriod) {
+            if (periodic(space.shape)) {
                 append(command.block, &space.period, 1);
             }
             command.kernel = Kernel::reduce;
@@ -542,49 +706,65 @@ namespace nn::plan {
         Feed feed(sizes, inputs, space.place, fixed, card, commands);
         head.mode = parts.empty() ? kFoldWhole : kFoldPart;
         add(space.place.store, feed, writes, lowered, cores);
-        if (!parts.empty()) {  // the parts of each group, joined by one core
+        // `count` neighbouring parts of each group into one, `left` of them a group
+        const int64_t groups = space.groups;
+        const auto join = [&](
+            const std::vector<MapOutput>& from,
+            int64_t count,
+            int64_t left,
+            const std::vector<MapOutput>& writes
+        ) {
+            const int64_t pages = lanes ? count : part_pages;
             const Store to{
-                0, kI32, false, {space.groups, part_pages * int64_t(kPageItems)}
+                0, kI32, false, {groups * left * pages * wide, int64_t(kPageItems)}
             };
             std::vector<View> fields;
-            Program nothing;
-            for (const MapOutput& part : parts) {
+            for (const MapOutput& part : from) {
                 Store store = to;
                 store.address = part.address;
                 fields.push_back(View::whole(store));
             }
-            head.mode = kFoldMerge;
-            head.pages = part_pages;
-            head.column_place = lanes ? 1 : 32;
-            head.reduced = 0;
-            space.reduced.clear();
+            head.mode = &writes == &results ? kFoldMerge : kFoldJoin;
+            head.shares = count;
+            head.pages = pages;
+            space.groups = head.groups = groups * left * wide;
             space.kept = {
-                {static_cast<uint32_t>(space.groups), uint32_t(part_pages), 0}
+                {uint32_t(groups * left), uint32_t(pages * wide), 0},
+                {uint32_t(wide), 1, 0}
             };
-            head.kept = 1;
+            space.reduced = {{uint32_t(pages), uint32_t(wide), lanes ? 1u : 32u}};
+            head.kept = space.kept.size();
+            head.reduced = space.reduced.size();
             FoldZone zone{};
-            zone.pages = zone.columns = part_pages;
-            zone.rows = 1;
-            if (space.shape == kPeriod) {
+            zone.pages = pages;
+            zone.rows = zone.columns = 1;
+            space.zones = {zone};
+            head.zones = 1;
+            Feed read(to.shape, fields, View::whole(to), fixed, card, commands);
+            const Lowering none(Program{}, to, {}, {}, {});
+            add(to, read, writes, none, std::min<int64_t>(card.cores, space.groups));
+        };
+        if (!parts.empty()) {
+            if (periodic(space.shape)) {
+                space.shape = kPeriod;
+                head.shape = kPeriod;
                 space.period.values = std::min<int64_t>(values, kPageItems);
                 space.period.inner = space.period.rounds = 1;
                 space.period.step = space.period.values;
             }
-            if (wide > 1) {  // the parts' pages of one of the result's
-                zone.pages = head.shares;
-                zone.columns = 1;
-                space.groups = wide;
-                space.kept = {{static_cast<uint32_t>(wide), 1, 0}};
-                space.reduced = {{head.shares, static_cast<uint32_t>(wide), 1}};
-                head.groups = wide;
-                head.reduced = 1;
-                head.pages = head.shares;
+            const int64_t joined = joined_of(space, space.shares);
+            const int64_t left = space.shares / joined;
+            if (joined > 1) {
+                std::vector<MapOutput> some = parts;
+                for (MapOutput& part : some) {
+                    const int64_t pages = groups * left * wide;
+                    const Store store{0, kI32, false, {pages * kPageItems}};
+                    part.address = scratch_of(store, card);
+                }
+                join(parts, joined, left, some);
+                parts = some;
             }
-            space.zones = {zone};
-            head.zones = 1;
-            Feed read(to.shape, fields, View::whole(to), fixed, card, commands);
-            const Lowering none(nothing, to, {}, {}, {});
-            add(to, read, results, none, std::min<int64_t>(card.cores, space.groups));
+            join(parts, left, 1, results);
         }
         for (const auto& [result, output] : after) {
             plan_move(output.sizes, result, output, card, commands);

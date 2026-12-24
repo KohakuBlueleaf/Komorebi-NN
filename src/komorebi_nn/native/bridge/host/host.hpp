@@ -67,7 +67,7 @@ namespace knn::host {
             const Operand&,
             uint32_t,
             double,
-            const Tensor&,
+            const Operand&,
             const Tensor&,
             const Tensor&
         ) override;
@@ -78,7 +78,7 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             uint32_t,
-            const Tensor&,
+            const Operand&,
             const Tensor&,
             const Tensor&
         ) override;

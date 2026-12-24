@@ -34,11 +34,15 @@ def cases(memory):
         if not tiles:
             scale = [Tensor(memory, "bf16", affine[-2:], False) for _ in range(2)]
         steps = [int(np.prod(affine[i + 1 :])) for i in range(len(affine))]
-        views = [t.words() for t in (y, mean, rstd, x)]
-        views += [t.words(affine, steps) for t in scale]
-        more = (1, sum(1 << d for d in dims), ctypes.c_double(1e-5))
+        by = [t.words(affine, steps) for t in scale]
+        views = [t.words() for t in (y, mean, rstd, x)] + by
+        mask = sum(1 << d for d in dims)
+        more = (1, mask, ctypes.c_double(1e-5))
         size = 2 * int(np.prod(sizes)) * WORDS["bf16"]().itemsize
         yield what, memory.plan("nn_plan_normalize", sum(views, []), *more), size
+        views = [y.words(), *by, *(t.words() for t in (x, x, mean, rstd)), by[0]]
+        name = "nn_plan_normalize_backward"
+        yield "  its gradient", memory.plan(name, sum(views, []), mask), size * 3 // 2
     for what, sizes in SCORES.items():
         x, y = (Tensor(memory, "bf16", sizes, True) for _ in range(2))
         size = 2 * int(np.prod(sizes)) * WORDS["bf16"]().itemsize

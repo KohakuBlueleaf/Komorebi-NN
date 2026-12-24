@@ -716,8 +716,18 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         const std::vector<int64_t>& sizes = outputs.at(0).sizes;
-        Store to = outputs[0].store;
-        to.shape = sizes;
+        // the pages it makes are the first output's own, where that is a whole storage
+        View place = outputs[0];
+        const bool placed = std::any_of(
+            program.steps.begin(), program.steps.end(), [](const Step& step) {
+                return step.op == Op::index;
+            }
+        );
+        if (placed || !in_order(place)) {
+            place.store.shape = sizes;
+            place = View::whole(place.store);
+        }
+        const Store to = place.store;
         if (to.count() == 0) {
             return;
         }
@@ -735,7 +745,7 @@ namespace nn::plan {
         uint32_t page_bytes = 0;
         for (size_t k = 0; k < outputs.size(); ++k) {
             const uint8_t type = out_types[k];
-            const int64_t page = pages_from(outputs[k], View::whole(to), true);
+            const int64_t page = pages_from(outputs[k], place, true);
             MapOutput write{
                 outputs[k].store.address,
                 static_cast<uint32_t>(page),
@@ -749,7 +759,9 @@ namespace nn::plan {
                 part.address = scratch_of(part, card);
                 write.address = part.address;
                 write.first = 0;
-                after.push_back({View::whole(part), outputs[k]});
+                View made = place;
+                made.store = part;
+                after.push_back({made, outputs[k]});
             }
             writes.push_back(write);
             page_bytes += kPageItems << l1_shift(type);
@@ -758,7 +770,7 @@ namespace nn::plan {
             sizeof(MapHead) + writes.size() * sizeof(MapOutput) +
             lowered.scalars.size() * 4 + lowered.steps.size() * sizeof(MapStep)
         );
-        Feed feed(sizes, inputs, View::whole(to), fixed, card, commands);
+        Feed feed(sizes, inputs, place, fixed, card, commands);
         append_program(command, to, feed, writes, lowered, kBatchBytes, page_bytes);
         command.kernel = Kernel::map;
         command.cores = std::min<uint64_t>(card.cores, side_of(to).pages);

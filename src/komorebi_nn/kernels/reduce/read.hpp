@@ -55,7 +55,7 @@ namespace nn {
         // One of `shares` equal parts of a group's pages.
         bool part(uint32_t number, uint32_t share, uint32_t shares) {
             // dense results of a batch are of one page
-            const bool period = fold_.shape == kPeriod;
+            const bool period = periodic(fold_.shape);
             const uint32_t values = (
                 period ? period_.values : single(fold_.shape) ? 1 : 0
             );
@@ -66,11 +66,59 @@ namespace nn {
                 return false;
             }
             group_ = number;
-            if (period && fold_.mode != kFoldMerge) {
-                return turn(share, shares);
+            if (period && !from_parts(fold_.mode)) {
+                return (
+                    fold_.shape == kColumns
+                        ? columns(share, shares)
+                        : turn(share, shares)
+                );
             }
             const uint32_t pages = fold_.pages;
             return group(number, pages * share / shares, pages * (share + 1) / shares);
+        }
+
+        // A turn's tiles, those of one tile column together.
+        bool columns(uint32_t share, uint32_t shares) {
+            const MapHead& head = *this->block_.head;
+            const FoldZone& zone = zones_[0];  // the last tile's lines and lanes
+            const uint32_t pages = fold_.pages, down = pages / head.wide;
+            const uint32_t first = group_ * pages, last = pages * (share + 1) / shares;
+            uint32_t at = pages * share / shares, chunk = 0;
+            uint32_t column = at / down, row = at - column * down;
+            while (at < last) {
+                ++at;
+                const auto edge = [&](uint32_t r) {
+                    return zone.lines != 32 && (r + 1) % head.high == 0;
+                };
+                const bool ends = (
+                    row + 1 == down || at == last || edge(row) || edge(row + 1)
+                );
+                const bool full = head.batch - filled() == 1;
+                const uint8_t flags = (
+                    (chunk == 0 ? kChunkBegins : 0) | (ends || full ? kChunkEnds : 0) |
+                    (ends ? kPhaseEnds : 0) | (at == last ? kGroupEnds : 0)
+                );
+                chunk = ends || full ? 0 : chunk + 1;
+                const uint8_t lines = edge(row) ? zone.lines : 32;
+                const uint8_t lanes = column + 1 == head.wide ? zone.lanes : 32;
+                if (!add({
+                    first + row * head.wide + column,
+                    column * 32,
+                    flags,
+                    0,
+                    lines,
+                    lanes,
+                    0,
+                    lanes
+                })) {
+                    return false;
+                }
+                if (++row == down) {
+                    row = 0;
+                    ++column;
+                }
+            }
+            return true;
         }
 
         // The pages of a turn, those that begin at one place of the step together.

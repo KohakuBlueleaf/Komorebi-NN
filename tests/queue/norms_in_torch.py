@@ -42,12 +42,10 @@ def tensors(module, shape, dtype):
 
 
 def placed(tensor, lies):
-    """The tensor on tt; with `lies`, channels last in rows as convolutions give it."""
+    """The tensor on tt; with `lies` channels last, as a convolution gives an image."""
     if not lies:
         return tensor.to("tt")
-    n, c, h, w = tensor.shape
-    rows = tensor.permute(0, 2, 3, 1).reshape(-1).to("tt")
-    return rows.view(n, h, w, c).permute(0, 3, 1, 2)
+    return tensor.permute(0, 2, 3, 1).contiguous().to("tt").permute(0, 3, 1, 2)
 
 
 def look(name, dtype, split):

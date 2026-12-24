@@ -352,6 +352,8 @@ namespace knn {
         Tensor fresh(
             DType dtype, const Dims& shape, Placement placement, bool rows = false
         );
+        // A new tensor that lies as `like` does, and is seen as it is.
+        Operand fresh_as(const Input& like, Placement at, Call call, int position);
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double steps);
         Tensor filled(DType dtype, const Dims& shape, double value);

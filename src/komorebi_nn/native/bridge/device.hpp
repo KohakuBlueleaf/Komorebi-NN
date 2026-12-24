@@ -188,14 +188,15 @@ namespace knn {
         // y = (x - mean) rstd weight + bias over the dims in `dims`, rstd being 1 /
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
-        // rstd: fp32, the dims of `dims` of size 1.
+        // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
+        // x.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
             const Operand& bias,
             uint32_t dims,
             double eps,
-            const Tensor& y,
+            const Operand& y,
             const Tensor& mean,
             const Tensor& rstd
         ) = 0;
@@ -209,7 +210,7 @@ namespace knn {
             const Operand& rstd,
             const Operand& weight,
             uint32_t dims,
-            const Tensor& dx,
+            const Operand& dx,
             const Tensor& dweight,
             const Tensor& dbias
         ) = 0;

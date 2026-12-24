@@ -513,12 +513,12 @@ namespace knn {
         const Operand& bias,
         uint32_t dims,
         double eps,
-        const Tensor& y,
+        const Operand& y,
         const Tensor& mean,
         const Tensor& rstd
     ) {
         run("normalize",
-            given({y, mean, rstd, x.base, weight.base, bias.base}),
+            given({y.base, mean, rstd, x.base, weight.base, bias.base}),
             [&](int c, const plan::Card& at, Commands& commands) {
                 CardViews seen{cards(), c};
                 if (x.local(c).count() != 0) {
@@ -545,13 +545,13 @@ namespace knn {
         const Operand& rstd,
         const Operand& weight,
         uint32_t dims,
-        const Tensor& dx,
+        const Operand& dx,
         const Tensor& dweight,
         const Tensor& dbias
     ) {
         run("normalize_backward",
             given({
-                dx,
+                dx.base,
                 dweight,
                 dbias,
                 grad.base,

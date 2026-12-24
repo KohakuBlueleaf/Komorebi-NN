@@ -53,7 +53,7 @@ namespace nn {
         // Values each field of the group has.
         uint32_t lanes() const {
             return (
-                fold_.shape == kEach || fold_.shape == kPeriod
+                fold_.shape == kEach || periodic(fold_.shape)
                     ? lanes_
                     : fold_.shape == kDown || fold_.shape == kAcross
                         ? 32
@@ -63,7 +63,7 @@ namespace nn {
 
         void begin() {
             count_ = 0;
-            lanes_ = 1024;
+            lanes_ = fold_.shape == kColumns ? 32 : 1024;
         }
 
         // `pages` pages gathered into `a` and, for two fields, `b`.

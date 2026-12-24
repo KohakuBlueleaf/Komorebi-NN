@@ -64,7 +64,7 @@ namespace knn {
             const Operand& bias,
             uint32_t dims,
             double eps,
-            const Tensor& y,
+            const Operand& y,
             const Tensor& mean,
             const Tensor& rstd
         ) override;
@@ -75,7 +75,7 @@ namespace knn {
             const Operand& rstd,
             const Operand& weight,
             uint32_t dims,
-            const Tensor& dx,
+            const Operand& dx,
             const Tensor& dweight,
             const Tensor& dbias
         ) override;

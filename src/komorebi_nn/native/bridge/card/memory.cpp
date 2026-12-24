@@ -59,7 +59,16 @@ namespace knn {
         const int rank = shape.size();
         const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 1;
         const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
-        return block || (is_float(dtype) && matrix) ? Layout::tile : Layout::row;
+        if (block || !matrix || !is_float(dtype)) {
+            return block ? Layout::tile : Layout::row;
+        }
+        // many small matrices that would leave most of their tiles empty lie in rows
+        const auto pages = [&](Layout layout) {
+            const Tensor made{dtype, layout, Placement::same(), shape, nullptr};
+            return Pages(made, 1, 0).count();
+        };
+        const bool sparse = pages(Layout::tile) > 2 * pages(Layout::row) + 64;
+        return sparse ? Layout::row : Layout::tile;
     }
 
     Tensor CardMemory::make(

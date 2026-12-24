@@ -32,9 +32,8 @@ namespace nn {
             }
         }
 
-        // Values `at` and on joined by n others, of `counts` elements each. Their sums
-        // are of the distances from the first value joined, so a mean far from 0 costs
-        // no digits; settle() makes the mean and its squares of them.
+        // Values `at` and on joined by n others, of `counts` elements each: sums of the
+        // distances from the first one, so that a mean far from 0 costs no digits.
         void join(uint32_t at, Ints value, Ints second, Floats counts, uint32_t n) {
             const Floats before = floats(get(count_ + at, n));
             const vbool8_t fresh = __riscv_vmfeq_vf_f32m4_b8(before, 0.0f, n);

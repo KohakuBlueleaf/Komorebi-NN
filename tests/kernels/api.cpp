@@ -353,6 +353,22 @@ int nn_plan_normalize(
     });
 }
 
+// The views of dx, dweight, dbias, grad, x, mean, rstd and the weight.
+int nn_plan_normalize_backward(
+    const int64_t* words, uint32_t dims, uint32_t cores, uint32_t scratch
+) {
+    std::vector<View> views;
+    for (int i = 0; i < 8; ++i) {
+        views.push_back(view_of(words));
+    }
+    const View* v = views.data();
+    return planned(cores, scratch, [&](const Card& card) {
+        plan_normalize_backward(
+            v[3], v[4], v + 5, v[6], v + 7, dims, v, v + 1, v + 2, card, commands
+        );
+    });
+}
+
 int nn_plan_softmax(
     const int64_t* words, int dim, int log, uint32_t cores, uint32_t scratch
 ) {

@@ -20,12 +20,25 @@ namespace nn {
         kFoldSpread,
     };
 
-    // How a page folds: each element apart; a tile down its rows, across its columns or
-    // to one value; a dense page to one, in runs of 16; as FoldPeriod says.
-    enum FoldShape : uint8_t { kEach, kDown, kAcross, kAll, kRuns, kPeriod };
+    // How a page folds: each element apart; a tile down, across or to one; a dense page
+    // to one, in runs of 16; as FoldPeriod says, a dense page or a tile's columns.
+    enum FoldShape : uint8_t { kEach, kDown, kAcross, kAll, kRuns, kPeriod, kColumns };
 
-    // From pages to the result; to a core's part of it; from the parts to the result.
-    enum FoldMode : uint8_t { kFoldWhole, kFoldPart, kFoldMerge };
+    constexpr bool periodic(uint8_t shape) {
+        return shape == kPeriod || shape == kColumns;
+    }
+
+    // From pages to the result; to a core's part of it; from the parts to the result;
+    // from some of the parts to one that stands for them.
+    enum FoldMode : uint8_t { kFoldWhole, kFoldPart, kFoldMerge, kFoldJoin };
+
+    constexpr bool from_parts(uint8_t mode) {
+        return mode == kFoldMerge || mode == kFoldJoin;
+    }
+
+    constexpr bool to_parts(uint8_t mode) {
+        return mode == kFoldPart || mode == kFoldJoin;
+    }
 
     // What an output is made of, in MapOutput::from: the value times the scale; the
     // place, or the mean of a spread; a field of a part.
@@ -73,7 +86,8 @@ namespace nn {
         uint32_t scale;                    // an fp32's bits
         uint32_t line_place, lane_place;   // between two lines, two lanes
         uint32_t row_place, column_place;  // between two tiles
-        // then the zones, the kept loops, the reduced loops, a FoldPeriod for kPeriod
+        // then the zones, the kept loops, the reduced loops, a FoldPeriod where
+        // periodic()
 
         const FoldPeriod& period() const {
             const auto* zone = reinterpret_cast<const FoldZone*>(this + 1);
@@ -86,7 +100,7 @@ namespace nn {
     constexpr uint32_t kFoldPages = 7;
 
     // The flags of a batch's page: a chunk begins, ends, its group ends; the next
-    // page's elements are others of the step (kPeriod).
+    // page's elements are others of the step.
     enum FoldFlag : uint8_t {
         kChunkBegins = 1,
         kChunkEnds = 2,

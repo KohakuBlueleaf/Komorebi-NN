@@ -73,6 +73,18 @@ namespace nn::plan {
         }
     };
 
+    // Whether the view goes over the whole of its storage in order, whatever its sizes.
+    inline bool in_order(const View& view) {
+        int64_t step = 1;
+        for (size_t i = view.sizes.size(); i-- > 0;) {
+            if (view.sizes[i] != 1 && view.strides[i] != step) {
+                return false;
+            }
+            step *= view.sizes[i];
+        }
+        return view.offset == 0 && step == view.store.count();
+    }
+
     // What a call does with an operand: a move (concat, gather and write are moves), a
     // map's input or the output it writes in place, a reduction's input.
     enum class Use : uint8_t { move, map, map_output, reduce };
