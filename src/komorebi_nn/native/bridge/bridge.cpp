@@ -283,11 +283,50 @@ namespace knn {
         }
     }
 
-    Tensor Bridge::fresh(DType dtype, const Dims& shape, Placement placement) {
+    Tensor Bridge::fresh(
+        DType dtype, const Dims& shape, Placement placement, bool rows
+    ) {
         return with_room([&] {
-            return device_->empty(dtype, shape, normal(placement));
+            return device_->empty(dtype, shape, normal(placement), rows);
         });
     }
+
+    Operand Bridge::fresh_as(const Input& like, Placement at, Call call, int position) {
+        const Dims& base = like.base.shape;
+        Placement there = at;
+        bool same = in_order(like.view, base);
+        if (same && at.kind == Placement::kSplit) {  // the base's dim that `at` splits
+            same = false;
+            const Dims steps = base.strides();
+            for (int i = 0; i < base.size() && !same; ++i) {
+                same = (
+                    base[i] == like.shape()[at.at] &&
+                    steps[i] == like.view.strides[at.at]
+                );
+                there = Placement::split(i);
+            }
+        }
+        if (!same) {
+            return {fresh(like.dtype(), like.shape(), at, in_rows(like)), cards_};
+        }
+        const bool rows = like.base.layout == Layout::row;
+        Input made{fresh(like.dtype(), base, there, rows)};
+        made.view = like.view;
+        return operand(made, at, call, position);
+    }
+
+    namespace {
+
+        // What fresh_as() made of `like`, as the caller gets it.
+        Input as_seen(const Operand& made, const Input& like) {
+            const bool same = (
+                made.base.shape == like.base.shape &&
+                in_order(like.view, like.base.shape)
+            );
+            return same ? Input(made.base, like.view) : Input(made.base);
+        }
+
+    }  // namespace
 
     Tensor Bridge::exchanged(const Tensor& in, Placement at, DType dtype) {
         const Tensor out = fresh(dtype, in.shape, at);
@@ -657,6 +696,13 @@ namespace knn {
         // Outputs elsewhere are made new: a whole one replaces its tensor, a view is
         // written after.
         std::vector<bool> after(results, false);
+        const auto wide = [&](const Input& in) {
+            return is_float(in.dtype()) && in.shape() == out_shape;
+        };
+        const bool rows = std::any_of(aligned.begin(), aligned.end(), wide) &&
+            std::all_of(aligned.begin(), aligned.end(), [&](const Input& in) {
+                return !wide(in) || in_rows(in);
+            });
         for (size_t k = 0; k < results; ++k) {
             if (k > 0 && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
@@ -670,7 +716,7 @@ namespace knn {
                 made[k] = outputs[k].base;
             } else {
                 after[k] = given(k) && !is_whole(into[k]);
-                made[k] = fresh(dtypes[k], out_shape, at);
+                made[k] = fresh(dtypes[k], out_shape, at, rows);
                 outputs[k] = Operand(made[k], cards_);
             }
         }
@@ -965,11 +1011,11 @@ namespace knn {
                                   : Operand{};
         const Operand plus = bias ? operand(bias, beside(bias.shape(), at), call, 2)
                                   : Operand{};
-        const Tensor y = fresh(like, shape, at);
+        const Operand y = fresh_as(x, at, call, 3);
         const Tensor mean = center ? fresh(f, stats, at) : Tensor{};
         const Tensor rstd = fresh(f, stats, at);
         device_->normalize(from, by, plus, dims, eps, y, mean, rstd);
-        return {y, mean, rstd};
+        return {as_seen(y, x), mean, rstd};
     }
 
     Bridge::NormalizeGrads Bridge::normalize_backward_in_order(
@@ -1062,7 +1108,7 @@ namespace knn {
         const Operand from[] = {
             read(grad, 0), read(x, 1), read(mean, 2), read(rstd, 3), read(weight, 4)
         };
-        const Tensor dx = wanted[0] ? fresh(like, shape, at) : Tensor{};
+        const Operand dx = wanted[0] ? fresh_as(x, at, call, 5) : Operand{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
             from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
@@ -1071,7 +1117,7 @@ namespace knn {
             dw = dw ? combined(dw, like) : Tensor{};
             db = db ? combined(db, like) : Tensor{};
         }
-        return {dx, dw, db};
+        return {dx ? as_seen(dx, x) : Input{}, dw, db};
     }
 
     // ---- contract ----
@@ -1573,7 +1619,9 @@ namespace knn {
                 operand(in, at, Call::concat, static_cast<int>(from.size()))
             );
         }
-        const Tensor out = fresh(dtype, shape, at);
+        const Tensor out = (
+            fresh(dtype, shape, at, std::all_of(parts.begin(), parts.end(), in_rows))
+        );
         with_room([&] {
             device_->concat(from, dim, out);
         });

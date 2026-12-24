@@ -20,12 +20,25 @@ namespace nn {
         kFoldSpread,
     };
 
-    // How a page folds: each element apart; a tile down its rows, across its columns,
-    // or all of it to one value; a dense page to one, in runs of 16.
-    enum FoldShape : uint8_t { kEach, kDown, kAcross, kAll, kRuns };
+    // How a page folds: each element apart; a tile down, across or to one; a dense page
+    // to one, in runs of 16; as FoldPeriod says, a dense page or a tile's columns.
+    enum FoldShape : uint8_t { kEach, kDown, kAcross, kAll, kRuns, kPeriod, kColumns };
 
-    // From pages to the result; to a core's part of it; from the parts to the result.
-    enum FoldMode : uint8_t { kFoldWhole, kFoldPart, kFoldMerge };
+    constexpr bool periodic(uint8_t shape) {
+        return shape == kPeriod || shape == kColumns;
+    }
+
+    // From pages to the result; to a core's part of it; from the parts to the result;
+    // from some of the parts to one that stands for them.
+    enum FoldMode : uint8_t { kFoldWhole, kFoldPart, kFoldMerge, kFoldJoin };
+
+    constexpr bool from_parts(uint8_t mode) {
+        return mode == kFoldMerge || mode == kFoldJoin;
+    }
+
+    constexpr bool to_parts(uint8_t mode) {
+        return mode == kFoldPart || mode == kFoldJoin;
+    }
 
     // What an output is made of, in MapOutput::from: the value times the scale; the
     // place, or the mean of a spread; a field of a part.
@@ -54,6 +67,15 @@ namespace nn {
         uint8_t top, lines, lanes, pad;
     };
 
+    // A group is `turn` elements: a `step` again and again, `rounds` times `values`
+    // times `inner` neighbours that make one value. Pages begin at `phases` places.
+    struct FoldPeriod {
+        uint32_t turn, step, inner, values, rounds, phases;
+    };
+
+    constexpr uint32_t kMostStep = 4096;
+    constexpr uint32_t kMostFolded = 256;  // values, where several make one
+
     struct FoldHead {
         uint8_t op, shape, mode, key;
         uint8_t value;  // the register the program leaves
@@ -64,11 +86,27 @@ namespace nn {
         uint32_t scale;                    // an fp32's bits
         uint32_t line_place, lane_place;   // between two lines, two lanes
         uint32_t row_place, column_place;  // between two tiles
-        // then the zones, the kept loops, the reduced loops
+        // then the zones, the kept loops, the reduced loops, a FoldPeriod where
+        // periodic()
+
+        const FoldPeriod& period() const {
+            const auto* zone = reinterpret_cast<const FoldZone*>(this + 1);
+            const auto* loop = reinterpret_cast<const FoldLoop*>(zone + zones);
+            return *reinterpret_cast<const FoldPeriod*>(loop + kept + reduced);
+        }
     };
 
-    // The flags of a batch's page: a chunk begins, ends, its group ends.
-    enum FoldFlag : uint8_t { kChunkBegins = 1, kChunkEnds = 2, kGroupEnds = 4 };
+    // The pages of L1 the chunk and its totals take, before those of a period.
+    constexpr uint32_t kFoldPages = 7;
+
+    // The flags of a batch's page: a chunk begins, ends, its group ends; the next
+    // page's elements are others of the step.
+    enum FoldFlag : uint8_t {
+        kChunkBegins = 1,
+        kChunkEnds = 2,
+        kGroupEnds = 4,
+        kPhaseEnds = 8,
+    };
 
     constexpr uint32_t kChunk = kMostBatch;  // the most pages gathered in registers
     constexpr uint32_t kPartBytes = 128;     // of 32 values of a core's part

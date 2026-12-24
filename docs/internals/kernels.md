@@ -143,6 +143,11 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A composed input whose pages come again (a weight for each row, a channel's statistic in every
+line of an image) is composed once a core and kept in the L1 the batches leave free, up to 256
+pages. A kept page is overwritten only when no batch under way reads it. A product and the sum
+that alone reads it are one step, rounded once.
+
 ### Where the results differ from float64
 
 `python tests/kernels/test_map.py --ops` prints the largest error of each operation, in units
@@ -243,12 +248,22 @@ one value. The planner picks the pages that are the quickest to read:
 | 1,024 kept elements side by side | itself | few reduced elements, many kept |
 | tiles of kept rows, reduced columns | a value a row | middle sizes |
 | dense runs of reduced elements | one value | a row storage's last dimensions |
+| dense pages as they lie, by where they begin in the kept inner dimensions | the kept elements inside a page | an image's channels, or groups of them, in rows |
+| the tiles of an operand as they lie, one tile column after another | the kept elements inside a row | the same in tiles |
 
 How it runs: math gathers up to 16 pages in a register, element by element. Pack writes that
 register to L1, folds it with its vector instructions and joins it to the group's totals. Only
-the elements that exist count: the padding of an edge tile is left out there. Where there are
-more cores than groups, several share one; each writes its part and a second command joins
-them.
+the elements that exist count: the padding of an edge tile is left out there.
+
+Where there are more cores than groups, several share one. Each writes its part, and one core a
+group joins them in a second command. A core joins about 160 values a microsecond, so from 16
+parts of more than 32 values on there are two rounds: 120 parts are joined by 12 cores, ten
+each, and those 12 by one.
+
+The pages and the number of cores are chosen by an estimate of the busiest core's time, in pages
+read as they lie (`cost_of` and `share`, plan/reduce.hpp). A composed page costs more the shorter
+the runs it is made of and the more pages of the source it needs; pages that come again are
+composed once; each further command and each part to join is added.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.
@@ -275,12 +290,15 @@ program of a second reduction.
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
-that gives the mean and the variance (of the squares alone where the mean is taken as 0), then
-one map from these to the result; softmax is the largest value, the sum of the exponentials from
-it and the map; the gradient of a normalisation is two means over the normalised dimensions, a
-map, and a sum for each of the weight and the bias. Statistics are fp32. `tests/queue/norms_in_torch.py`
+that gives the mean and the variance (of the squares alone where the mean is taken as 0), a map
+of these alone that makes the factors of `y = x times + plus`, and the map to the result;
+softmax is the largest value, the sum of the exponentials from it, its reciprocal and the map; the
+gradient of a normalisation is two means over the normalised dimensions, a map, and a sum for
+each of the weight and the bias. A result lies as `x` does, in tiles or in rows. Statistics are fp32. `tests/queue/norms_in_torch.py`
 runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
-gradients included, and one rounding (3.6e-03) for a bf16 result.
+gradients included. In bf16 a normalisation, its gradients and a softmax are within 3.6e-03, one
+rounding; the gradient of softmax over channels is within 5.4e-03 and of log_softmax 8.3e-03, for
+it starts from a rounded result.
 
 ## Tests
 

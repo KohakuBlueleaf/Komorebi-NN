@@ -80,7 +80,7 @@ inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
 
 #include "../../src/komorebi_nn/kernels/move/read.hpp"
 #include "../../src/komorebi_nn/kernels/map/read.hpp"
-#include "../../src/komorebi_nn/kernels/plan/reduce.hpp"
+#include "../../src/komorebi_nn/kernels/plan/norm.hpp"
 
 namespace nn {
 
@@ -111,7 +111,9 @@ namespace nn {
                     reinterpret_cast<const uint8_t*>(uintptr_t(
                         input.reading == kHeld
                             ? held
-                            : batch.data + areas.inputs[step->a] + i * in_bytes
+                            : input.reading == kComposed
+                                ? batch.composed[step->a][i]
+                                : batch.data + areas.inputs[step->a] + i * in_bytes
                     ))
                 );
                 uint8_t* to = (
@@ -323,6 +325,61 @@ int nn_plan_map(
     const Program program = program_of(words, counts, scalars);
     return planned(cores, scratch, [&](const Card& card) {
         plan_map(program, from, to, first, card, commands);
+    });
+}
+
+// The views of y, mean, rstd, x and, with `scaled`, of the weight and the bias.
+int nn_plan_normalize(
+    const int64_t* words,
+    int scaled,
+    uint32_t dims,
+    double eps,
+    uint32_t cores,
+    uint32_t scratch
+) {
+    std::vector<View> views;
+    for (int i = 0; i < 4 + 2 * scaled; ++i) {
+        views.push_back(view_of(words));
+    }
+    const View* v = views.data();
+    return planned(cores, scratch, [&](const Card& card) {
+        plan_normalize(
+            v[3],
+            scaled ? v + 4 : nullptr,
+            scaled ? v + 5 : nullptr,
+            dims,
+            eps,
+            v[0],
+            v + 1,
+            v[2],
+            card,
+            commands
+        );
+    });
+}
+
+// The views of dx, dweight, dbias, grad, x, mean, rstd and the weight.
+int nn_plan_normalize_backward(
+    const int64_t* words, uint32_t dims, uint32_t cores, uint32_t scratch
+) {
+    std::vector<View> views;
+    for (int i = 0; i < 8; ++i) {
+        views.push_back(view_of(words));
+    }
+    const View* v = views.data();
+    return planned(cores, scratch, [&](const Card& card) {
+        plan_normalize_backward(
+            v[3], v[4], v + 5, v[6], v + 7, dims, v, v + 1, v + 2, card, commands
+        );
+    });
+}
+
+int nn_plan_softmax(
+    const int64_t* words, int dim, int log, uint32_t cores, uint32_t scratch
+) {
+    const View out = view_of(words), x = view_of(words);
+    return planned(cores, scratch, [&](const Card& card) {
+        plan_softmax(x, dim, log, out, card, commands);
     });
 }
 

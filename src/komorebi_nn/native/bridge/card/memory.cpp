@@ -58,17 +58,16 @@ namespace knn {
         const int rank = shape.size();
         const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 1;
         const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
-        const auto tiled = [](int64_t n) {
-            return (n + 31) / 32 * 32;
+        if (block || !matrix || !is_float(dtype)) {
+            return block ? Layout::tile : Layout::row;
+        }
+        // many small matrices that would leave most of their tiles empty lie in rows
+        const auto pages = [&](Layout layout) {
+            const Tensor made{dtype, layout, Placement::same(), shape, nullptr};
+            return Pages(made, 1, 0).count();
         };
-        // A page holds one matrix's tile: small ones, as a convolution's weight has,
-        // are padding for the most part.
-        const bool full = (
-            matrix &&
-            tiled(shape[rank - 1]) * tiled(shape[rank - 2]) <=
-                4 * shape[rank - 1] * shape[rank - 2]
-        );
-        return block || (is_float(dtype) && full) ? Layout::tile : Layout::row;
+        const bool sparse = pages(Layout::tile) > 2 * pages(Layout::row) + 64;
+        return sparse ? Layout::row : Layout::tile;
     }
 
     Tensor CardMemory::make(
@@ -87,8 +86,11 @@ namespace knn {
         return made;
     }
 
-    Tensor CardMemory::empty(DType dtype, const Dims& shape, Placement placement) {
-        return make(dtype, layout_of(dtype, shape), shape, placement);
+    Tensor CardMemory::empty(
+        DType dtype, const Dims& shape, Placement placement, bool rows
+    ) {
+        const Layout layout = rows ? Layout::row : layout_of(dtype, shape);
+        return make(dtype, layout, shape, placement);
     }
 
     Tensor CardMemory::relabel(

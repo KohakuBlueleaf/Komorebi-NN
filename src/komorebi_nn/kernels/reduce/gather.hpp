@@ -53,8 +53,8 @@ namespace nn {
         // Values each field of the group has.
         uint32_t lanes() const {
             return (
-                fold_.shape == kEach
-                    ? 1024
+                fold_.shape == kEach || periodic(fold_.shape)
+                    ? lanes_
                     : fold_.shape == kDown || fold_.shape == kAcross
                         ? 32
                         : 1
@@ -63,6 +63,7 @@ namespace nn {
 
         void begin() {
             count_ = 0;
+            lanes_ = fold_.shape == kColumns ? 32 : 1024;
         }
 
         // `pages` pages gathered into `a` and, for two fields, `b`.
@@ -72,7 +73,7 @@ namespace nn {
                     put(a + at, ordered(get(a + at, 16), 16), 16);
                 }
             }
-            if (fold_.shape == kEach) {
+            if (fold_.shape == kEach || fold_.shape == kPeriod) {
                 join(a, b, pages);
                 return;
             }
@@ -182,6 +183,60 @@ namespace nn {
             }
         }
 
+        uint32_t count() const {
+            return count_;
+        }
+
+        // The value that changes no other.
+        int32_t neutral() const {
+            return (
+                fold_.op == kFoldMul
+                    ? 0x3F800000
+                    : fold_.op == kFoldMulI
+                        ? 1
+                        : fold_.op == kFoldMost
+                            ? INT32_MIN
+                            : 0
+            );
+        }
+
+        bool spread() const {
+            return fold_.op == kFoldSpread;
+        }
+
+        // n values from number `at` on, whole sums.
+        Ints value(uint32_t at, uint32_t n) const {
+            const Ints x = get(value_ + at, n);
+            return fold_.op == kFoldAdd ? whole_sum(x, at, n) : x;
+        }
+
+        Ints second(uint32_t at, uint32_t n) const {
+            return get(second_ + at, n);
+        }
+
+        // The group's values given.
+        void set(const int32_t* value, const int32_t* second, uint32_t values) {
+            lanes_ = values;
+            count_ = 0;
+            join(value, second, 1);
+        }
+
+        // Two values gathered, for the operations of one field.
+        Ints two(Ints x, Ints y, uint32_t n) const {
+            switch (fold_.op) {
+                case kFoldMul:
+                    return ints(__riscv_vfmul_vv_f32m4(floats(x), floats(y), n));
+                case kFoldAddI:
+                    return __riscv_vadd_vv_i32m4(x, y, n);
+                case kFoldMulI:
+                    return __riscv_vmul_vv_i32m4(x, y, n);
+                case kFoldMost:
+                    return __riscv_vmax_vv_i32m4(x, y, n);
+                default:
+                    return ints(__riscv_vfadd_vv_f32m4(floats(x), floats(y), n));
+            }
+        }
+
         // Field `field` of a part, at `to`.
         void part(uint32_t field, uint32_t to) const {
             int32_t* const words = reinterpret_cast<int32_t*>(to);
@@ -193,11 +248,7 @@ namespace nn {
             const uint32_t end = lanes();
             for (uint32_t at = 0, n; at < end; at += n) {
                 n = __riscv_vsetvl_e32m4(end - at);
-                Ints x = get((field == 0 ? value_ : second_) + at, n);
-                if (field == 0 && fold_.op == kFoldAdd) {
-                    x = whole_sum(x, at, n);
-                }
-                put(words + at, x, n);
+                put(words + at, field == 0 ? value(at, n) : second(at, n), n);
             }
         }
 
@@ -220,22 +271,6 @@ namespace nn {
             return (
                 __riscv_vxor_vv_i32m4(x, __riscv_vand_vx_i32m4(sign, 0x7FFFFFFF, n), n)
             );
-        }
-
-        // Two values gathered, for the operations of one field.
-        Ints two(Ints x, Ints y, uint32_t n) const {
-            switch (fold_.op) {
-                case kFoldMul:
-                    return ints(__riscv_vfmul_vv_f32m4(floats(x), floats(y), n));
-                case kFoldAddI:
-                    return __riscv_vadd_vv_i32m4(x, y, n);
-                case kFoldMulI:
-                    return __riscv_vmul_vv_i32m4(x, y, n);
-                case kFoldMost:
-                    return __riscv_vmax_vv_i32m4(x, y, n);
-                default:
-                    return ints(__riscv_vfadd_vv_f32m4(floats(x), floats(y), n));
-            }
         }
 
         // The larger key and its place; of equal ones the first place.
@@ -486,6 +521,7 @@ namespace nn {
         int32_t* const left_;
         int32_t* const line_;
         int32_t* const line_second_;
+        uint32_t lanes_ = 1024;
         uint32_t count_ = 0;  // elements in the totals
     };
 

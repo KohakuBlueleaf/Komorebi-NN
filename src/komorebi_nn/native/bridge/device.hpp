@@ -139,10 +139,13 @@ namespace knn {
 
         // ---- storage ----
 
-        // A tensor with undefined contents, in a layout of the device's choice. It, and
-        // exchange, move, write, concat and gather, raise OutOfMemory naming the bytes
-        // asked and free when a card has no room; the same call may then be made again.
-        virtual Tensor empty(DType dtype, const Dims& shape, Placement placement) = 0;
+        // A tensor with undefined contents, in a layout of the device's choice; `rows`:
+        // it is made of operands in rows, and calls keep that. It, and exchange, move,
+        // write, concat and gather, raise OutOfMemory naming the bytes asked and free
+        // when a card has no room; the same call may then be made again.
+        virtual Tensor empty(
+            DType dtype, const Dims& shape, Placement placement, bool rows = false
+        ) = 0;
         // Row-major host elements into every part of `out` (bfp8 / bfp4: from fp32).
         // `data` has been read when it returns.
         virtual void upload(const void* data, const Tensor& out) = 0;
@@ -197,14 +200,15 @@ namespace knn {
         // y = (x - mean) rstd weight + bias over the dims in `dims`, rstd being 1 /
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
-        // rstd: fp32, the dims of `dims` of size 1.
+        // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
+        // x.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
             const Operand& bias,
             uint32_t dims,
             double eps,
-            const Tensor& y,
+            const Operand& y,
             const Tensor& mean,
             const Tensor& rstd
         ) = 0;
@@ -218,7 +222,7 @@ namespace knn {
             const Operand& rstd,
             const Operand& weight,
             uint32_t dims,
-            const Tensor& dx,
+            const Operand& dx,
             const Tensor& dweight,
             const Tensor& dbias
         ) = 0;

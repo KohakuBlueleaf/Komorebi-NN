@@ -141,7 +141,7 @@ namespace knn::host {
         const Operand& bias,
         uint32_t dims,
         double eps,
-        const Tensor& y,
+        const Operand& y,
         const Tensor& mean,
         const Tensor& rstd
     ) {
@@ -177,7 +177,7 @@ namespace knn::host {
                     (bias ? b[at[2]] : 0)
                 );
             });
-            store(y, cards_, c, x);
+            store(y, c, x);
             store(rstd, cards_, c, v);
             if (mean) {
                 store(mean, cards_, c, m);
@@ -192,7 +192,7 @@ namespace knn::host {
         const Operand& rstd,
         const Operand& weight,
         uint32_t dims,
-        const Tensor& dx,
+        const Operand& dx,
         const Tensor& dweight,
         const Tensor& dbias
     ) {
@@ -239,7 +239,7 @@ namespace knn::host {
             each<1>(shape, {stat}, [&](int64_t e, auto at) {
                 g[e] = ((g[e] - mg[at[0]] - x[e] * mgx[at[0]]) * r[at[0]]);
             });
-            store(dx, cards_, c, g);
+            store(dx, c, g);
         }
     }
 

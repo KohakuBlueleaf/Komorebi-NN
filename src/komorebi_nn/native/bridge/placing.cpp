@@ -320,4 +320,14 @@ namespace knn {
         return in.view.sizes == in.base.shape && in_order(in.view, in.base.shape);
     }
 
+    bool in_rows(const Input& in) {
+        const Dims &sizes = in.view.sizes, &base = in.base.shape;
+        const int n = sizes.size(), m = base.size();
+        const bool matrices = (
+            in.base.layout == Layout::tile && n > 1 && sizes[n - 1] == base[m - 1] &&
+            sizes[n - 2] == base[m - 2]
+        );
+        return is_float(in.dtype()) && in_order(in.view, base) && !matrices;
+    }
+
 }  // namespace knn

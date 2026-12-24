@@ -96,6 +96,10 @@ namespace nn {
         kToF,
         kToI,
         kNotI,
+        // f: a b + c, a b - c, c - a b, rounded once
+        kMulAdd,
+        kMulSub,
+        kSubMul,
         kCodes
     };
 
