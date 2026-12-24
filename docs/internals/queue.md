@@ -151,18 +151,16 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
-in microseconds (`--account`, measured before the thread started calls first; such a call now
-takes 4.4 on one card and 6.4 on two):
+in microseconds (`--account`):
 
 | Part | one card | two cards |
 |---|---|---|
-| the thread, from an event to the next submit, taking a new entry on the way | 3.70 | 6.49 |
-| the same with no entry left to take | 1.62 | 2.68 |
-| the submit itself | 0.52 | 0.86 |
-| from there to the core's first instruction (dispatcher and launch) | 1.46 | 2.76 |
+| the thread, from an event to the next submit | 0.74 | 1.20 |
+| the submit itself | 0.52 | 0.52 |
+| from there to the core's first instruction (dispatcher and launch) | 1.45 | 2.13 |
 | the kernel | 0.02 | 0.02 |
-| from its last instruction to the event in the thread's hand (completion) | 1.39 | 2.85 |
-| a whole call | 7.06 | 12.68 |
+| from its last instruction to the event in the thread's hand (completion) | 1.46 | 2.17 |
+| a whole call | 4.20 | 6.00 |
 
 When a call ends, the thread first starts what waited for it and only then takes the next entry,
 so the copy of that entry's block, 0.03 us a word, mostly runs beside a kernel (`--costs`, one core,
