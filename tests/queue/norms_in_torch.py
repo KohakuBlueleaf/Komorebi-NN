@@ -41,13 +41,18 @@ def tensors(module, shape, dtype):
     return [t.to(dtype) for t in (x, torch.randn(shape))]
 
 
+def placed(tensor, lies):
+    """The tensor on tt; with `lies` channels last, as a convolution gives an image."""
+    if not lies:
+        return tensor.to("tt")
+    return tensor.permute(0, 2, 3, 1).contiguous().to("tt").permute(0, 3, 1, 2)
+
+
 def look(name, dtype, split):
     """Prints the errors of one case; its names of what is wrong."""
     module, shape, lies = CASES[name]
     host = tensors(module, shape, dtype)
-    there = [t.to("tt") for t in host]
-    if lies:
-        there = [t.to(memory_format=lies) for t in there]
+    there = [placed(t, lies) for t in host]
     if split:
         there = [komorebi_nn.shard(t, 0) for t in there]
     said = []
@@ -81,9 +86,7 @@ def cost(name, count):
     module, shape, lies = CASES[name]
     dtype = torch.bfloat16
     module = copy.deepcopy(module).to("tt", dtype)
-    x, grad = (t.to("tt") for t in tensors(module, shape, dtype))
-    if lies:
-        x, grad = x.to(memory_format=lies), grad.to(memory_format=lies)
+    x, grad = (placed(t, lies) for t in tensors(module, shape, dtype))
 
     def forward():
         with torch.no_grad():

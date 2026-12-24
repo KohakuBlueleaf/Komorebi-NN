@@ -49,8 +49,9 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
   of diffusers and accelerate runs; `torch.accelerator` works on tt.
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
-- `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax; any other backend is the
-  one attention kernel.
+- `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
+  is the device's attention kernel. A call the kernel does not take (on the cards: a mask, causal, fp32, a backward)
+  is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
 - `safetensors` loads onto `device="tt"`.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 
@@ -70,3 +71,6 @@ These raise `NotImplementedError`: matrix decompositions and solvers other than 
 `histogram`, `fractional_max_pool`, `grid_sample` with `mode="bicubic"`, sparse, quantized and nested tensors, and many
 operators on complex64 beyond arithmetic, views and FFTs. `KOMOREBI_NN_CPU_FALLBACK=1` runs them on the CPU and
 `fallback_counts()` says which. `tests/face/operator_tables.py` has the exact list.
+
+On the cards `nonzero`, and what is made of it (`masked_select`, `x[mask]`, one-argument `where`), always runs on the CPU
+and is counted there: the caller waits for the number of results on the host in any case.

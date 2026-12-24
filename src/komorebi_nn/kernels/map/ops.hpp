@@ -174,6 +174,25 @@ namespace nn {
         });
     }
 
+    // x y + z, or with z or x y negated.
+    __attribute__((noinline)) void multiply_add(
+        uint32_t code,
+        uint32_t dst,
+        const Operand& a,
+        const Operand& b,
+        const Operand& c
+    ) {
+        const uint32_t x = vector_of(a, 0), y = vector_of(b, 1), z = vector_of(c, 4);
+        const uint32_t mode = code == kMulSub ? 2 : code == kSubMul ? 1 : 0;
+        recorded(2 + !a.held + !b.held + !c.held, [&]() __attribute__((always_inline)) {
+            load_raw(a, 0);
+            load_raw(b, 1);
+            load_raw(c, 4);
+            TT_SFPMAD(x, y, z, 0, mode);
+            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, dst * kRows);
+        });
+    }
+
     // The bits of a (`format` INT32), or its upper half where the packer takes a bf16
     // (HI16: the register's own fp32 has its fields in another order).
     __attribute__((noinline)) void copied(
@@ -1377,6 +1396,11 @@ namespace nn {
             case kSubF:
             case kMulF:
                 arithmetic(step.code, dst, a, b);
+                break;
+            case kMulAdd:
+            case kMulSub:
+            case kSubMul:
+                multiply_add(step.code, dst, a, b, Operand(step.c, scalars));
                 break;
             case kMinF:
                 NN_TWO(vFloat, extreme<false>(x, y));

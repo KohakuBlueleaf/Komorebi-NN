@@ -200,9 +200,15 @@ namespace knn {
             Tensor lse;
         };
 
-        // Device::attends.
+        // Device::attends, Device::attends_backward.
         bool attends(DType dtype, const Dims& q, const Dims& v, bool plain) const {
             return device_->attends(dtype, q, v, plain);
+        }
+
+        bool attends_backward(
+            DType dtype, const Dims& q, const Dims& v, bool plain
+        ) const {
+            return device_->attends_backward(dtype, q, v, plain);
         }
 
         Attended attention(
@@ -340,6 +346,9 @@ namespace knn {
         Operand new_like(
             const Input& like, const Dims& shape, Placement at, Call call, int position
         );
+        // A new tensor [B, S, H D] seen as heads [B, H, S, D], where q's lie so too:
+        // joining them again is a view. Null where they do not, or `at` splits them.
+        Input joined_heads(const Input& q, const Dims& shape, Placement at);
         // The copy kept beside `base` at a placement, its dims in `order` (empty: as
         // they are); null when there is none.
         Tensor copy_of(const Tensor& base, Placement at, const Dims& order = {});
@@ -359,7 +368,11 @@ namespace knn {
         Operand target(const Input& into);
 
         // Device::empty(), with copies dropped until there is room.
-        Tensor fresh(DType dtype, const Dims& shape, Placement placement);
+        Tensor fresh(
+            DType dtype, const Dims& shape, Placement placement, bool rows = false
+        );
+        // A new tensor that lies as `like` does, and is seen as it is.
+        Operand fresh_as(const Input& like, Placement at, Call call, int position);
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double steps);
         Tensor filled(DType dtype, const Dims& shape, double value);

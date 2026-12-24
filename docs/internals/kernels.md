@@ -16,6 +16,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
 | `contract/` | matrix products and convolutions |
+| `attention/` | softmax(q k^T) v of many heads |
 | `exchange/` | pages of a tensor on any card into this one's |
 | `reduce/` | sums, means, products, extremes with their places, variances of a program's values |
 | `local.py` | the class `Local`: the arena, the common tokens, the handlers of moves, maps and reductions |
@@ -69,7 +70,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`);
+  `reduce` `reduce`, `contract_product` `product`, `attention` `attention`);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -142,6 +143,11 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A composed input whose pages come again (a weight for each row, a channel's statistic in every
+line of an image) is composed once a core and kept in the L1 the batches leave free, up to 256
+pages. A kept page is overwritten only when no batch under way reads it. A product and the sum
+that alone reads it are one step, rounded once.
+
 ### Where the results differ from float64
 
 `python tests/kernels/test_map.py --ops` prints the largest error of each operation, in units
@@ -198,6 +204,34 @@ a move first.
 The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
 channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
 
+## An attention
+
+`nn::Attention` (`attention/attention.h`) is `out = softmax(scale q k^T) v` for many heads, bf16,
+in one command. The matrix of scores never leaves the registers.
+
+- **A query tile row stays on one core**, which meets all its keys, so the sum of the softmax
+  never crosses cores. The cores of a strip, a part of a grid column, are dealt rows of the same
+  heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
+- For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
+  then P v and the sum of P added in fp32 in L1. The result is the one over the other.
+- A power is 2^(s - v), v the row's largest score so far. v moves only when a power would pass
+  2^16; what was summed is then rescaled.
+- The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
+- Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
+  heads is a view.
+- A mask, causal, a gradient, fp32, heads that are not a multiple of 32 wide and fewer heads of
+  k than of q are composed by torch (`Device::attends`).
+
+One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which
+rounding it to bf16 is 1.7e-3:
+
+| Batch x heads x queries x keys x width | us | rms | composed in bf16, us | rms |
+|---|---:|---:|---:|---:|
+| 2 x 10 x 4096 x 4096 x 64 | 2258 | 2.4e-3 | 52,699 | 4.5e-3 |
+| 2 x 20 x 1024 x 1024 x 64 | 390 | 2.4e-3 | 7,080 | 4.4e-3 |
+| 2 x 10 x 4096 x 77 x 64 | 116 | 2.2e-3 | 1,667 | 4.0e-3 |
+| 2 x 20 x 1024 x 77 x 64 | 78 | 2.2e-3 | 983 | 3.9e-3 |
+
 ## A reduction
 
 `plan_reduce` gathers the values of a program (a map's, with one output) over the dimensions
@@ -214,12 +248,22 @@ one value. The planner picks the pages that are the quickest to read:
 | 1,024 kept elements side by side | itself | few reduced elements, many kept |
 | tiles of kept rows, reduced columns | a value a row | middle sizes |
 | dense runs of reduced elements | one value | a row storage's last dimensions |
+| dense pages as they lie, by where they begin in the kept inner dimensions | the kept elements inside a page | an image's channels, or groups of them, in rows |
+| the tiles of an operand as they lie, one tile column after another | the kept elements inside a row | the same in tiles |
 
 How it runs: math gathers up to 16 pages in a register, element by element. Pack writes that
 register to L1, folds it with its vector instructions and joins it to the group's totals. Only
-the elements that exist count: the padding of an edge tile is left out there. Where there are
-more cores than groups, several share one; each writes its part and a second command joins
-them.
+the elements that exist count: the padding of an edge tile is left out there.
+
+Where there are more cores than groups, several share one. Each writes its part, and one core a
+group joins them in a second command. A core joins about 160 values a microsecond, so from 16
+parts of more than 32 values on there are two rounds: 120 parts are joined by 12 cores, ten
+each, and those 12 by one.
+
+The pages and the number of cores are chosen by an estimate of the busiest core's time, in pages
+read as they lie (`cost_of` and `share`, plan/reduce.hpp). A composed page costs more the shorter
+the runs it is made of and the more pages of the source it needs; pages that come again are
+composed once; each further command and each part to join is added.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.
@@ -246,12 +290,15 @@ program of a second reduction.
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
-that gives the mean and the variance (of the squares alone where the mean is taken as 0), then
-one map from these to the result; softmax is the largest value, the sum of the exponentials from
-it and the map; the gradient of a normalisation is two means over the normalised dimensions, a
-map, and a sum for each of the weight and the bias. Statistics are fp32. `tests/queue/norms_in_torch.py`
+that gives the mean and the variance (of the squares alone where the mean is taken as 0), a map
+of these alone that makes the factors of `y = x times + plus`, and the map to the result;
+softmax is the largest value, the sum of the exponentials from it, its reciprocal and the map; the
+gradient of a normalisation is two means over the normalised dimensions, a map, and a sum for
+each of the weight and the bias. A result lies as `x` does, in tiles or in rows. Statistics are fp32. `tests/queue/norms_in_torch.py`
 runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
-gradients included, and one rounding (3.6e-03) for a bf16 result.
+gradients included. In bf16 a normalisation, its gradients and a softmax are within 3.6e-03, one
+rounding; the gradient of softmax over channels is within 5.4e-03 and of log_softmax 8.3e-03, for
+it starts from a rounded result.
 
 ## Tests
 

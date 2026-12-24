@@ -282,13 +282,15 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             )
         );
         const uint32_t bias_bytes = nn::tile_bytes(p.bias.type);
+        const bool line = p.biased == nn::kBiasLine;
+        const uint32_t some = nn::batch_page(p.bias, run) + int32_t(j) * p.bias.column;
         const uint8_t* const bias = (
             image +
             nn::page_noc(
                 p.bias.address,
-                nn::batch_page(p.bias, run) + int32_t(j) * p.bias.column,
+                line ? some / 32 : some,
                 bias_bytes,
-                0
+                line ? some % 32 * (bias_bytes / 32) : 0
             )
         );
         for (uint32_t r = 0; r < 32; ++r) {
@@ -297,7 +299,8 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                 if (p.biased) {
                     value += (
                         value_at(
-                            bias + (item_of(0, c) << nn::item_shift(p.bias.type)),
+                            bias +
+                                ((line ? c : item_of(0, c)) << nn::item_shift(p.bias.type)),
                             p.bias.type
                         )
                     );

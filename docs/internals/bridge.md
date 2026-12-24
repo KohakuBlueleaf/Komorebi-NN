@@ -50,7 +50,9 @@ view of it that has the asked shape.
   [N, C, H, W]. A device always takes images so; `Device::takes` is asked about any other, and what it does not take
   is moved to channels last.
 - `attention`'s output lies as q does, and its gradients as q, k and v do, where `Device::takes` allows that order
-  of an output. Heads split from a projection are then joined again by a view.
+  of an output. Heads split from a projection are then joined again by a view. The face asks `attends` and
+  `attends_backward` about each call, and makes what the device does not take of `matmul` and `softmax`
+  (`face/attention.cpp`).
 - Everything else returns row-major order.
 
 ## Several cards

@@ -97,7 +97,9 @@ namespace nn {
                 const uint32_t at = (
                     input.reading == kHeld
                         ? held_ + step->a * 4096
-                        : batch.data + areas_.inputs[step->a] + page * bytes
+                        : input.reading == kComposed
+                            ? batch.composed[step->a][page]
+                            : batch.data + areas_.inputs[step->a] + page * bytes
                 );
                 const uint32_t format = format_of(wide);
                 if (changes(wide)) {
