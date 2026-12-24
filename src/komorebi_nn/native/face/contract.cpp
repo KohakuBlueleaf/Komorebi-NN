@@ -893,8 +893,8 @@ namespace knn::face {
                 !(given(mask) && (mask->requires_grad() || mask->dim() > 4)) &&
                 bridge().attends(
                     held_as(q.scalar_type()),
-                    q.size(3),
-                    v.size(3),
+                    {q.size(2), q.size(3)},
+                    {v.size(2), v.size(3)},
                     !given(mask) && !causal && !train && q.size(1) == k.size(1)
                 )
             );

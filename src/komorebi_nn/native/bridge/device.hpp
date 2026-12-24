@@ -121,9 +121,10 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
-        // Whether attention() runs for heads of these sizes; `plain`: without a mask,
-        // causal, a gradient, or fewer heads of k than of q. Else torch composes it.
-        virtual bool attends(DType, int64_t, int64_t, bool) const {
+        // Whether attention() runs for one head's q [Sq, D] and v [Sk, Dv]; `plain`:
+        // without a mask, causal, a gradient, or fewer heads of k than of q. Else torch
+        // composes it.
+        virtual bool attends(DType, const Dims&, const Dims&, bool) const {
             return true;
         }
 

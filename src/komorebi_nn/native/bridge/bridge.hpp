@@ -201,8 +201,8 @@ namespace knn {
         };
 
         // Device::attends.
-        bool attends(DType dtype, int64_t head, int64_t value, bool plain) const {
-            return device_->attends(dtype, head, value, plain);
+        bool attends(DType dtype, const Dims& q, const Dims& v, bool plain) const {
+            return device_->attends(dtype, q, v, plain);
         }
 
         Attended attention(
