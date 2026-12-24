@@ -120,8 +120,9 @@ namespace knn {
 
         // ---- storage ----
 
-        // A tensor with undefined contents, in a layout of the device's choice. Raises
-        // OutOfMemory naming the bytes asked and free when a card has no room.
+        // A tensor with undefined contents, in a layout of the device's choice. It, and
+        // exchange, move, write, concat and gather, raise OutOfMemory naming the bytes
+        // asked and free when a card has no room; the same call may then be made again.
         virtual Tensor empty(DType dtype, const Dims& shape, Placement placement) = 0;
         // Row-major host elements into every part of `out` (bfp8 / bfp4: from fp32).
         // `data` has been read when it returns.

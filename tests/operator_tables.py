@@ -42,10 +42,6 @@ SKIP = {
     "sparse.mm.reduce",  # sparse layouts are not held on tt
     "sparse.sampled_addmm",
     "tensor_split",  # wants its indices on the CPU, whatever the device
-    # The least and the greatest int64 stand for "none": int32's on tt.
-    ("masked.amax", torch.int64),
-    ("masked.amin", torch.int64),
-    ("masked.logsumexp", torch.int64),
 }
 
 #: Only the first result: the positions of equal values may differ. Norms: the

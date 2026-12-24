@@ -44,7 +44,9 @@ or set `KOMOREBI_NN_CARDS=2`. Large tensors are split over the cards and paramet
 
 ## What is different from the CPU
 
-float16 is held as bfloat16, float64 as float32, and int64 as int32 (a value that does not fit raises). An operator
+float16 is held as bfloat16 and float64 as float32. int64 stays int64 in torch but is held as 32 bits: a scalar or an
+upload outside -2147483648 to 2147483647 raises and names the value (so `torch.iinfo(torch.int64).min` cannot be a
+mask's fill; use int32's), and arithmetic wraps at 32 bits. An operator
 without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. The full
 list, and what changed from Kohaku-TT: [changes](docs/internals/changes.md).
 

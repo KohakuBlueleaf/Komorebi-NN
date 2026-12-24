@@ -290,23 +290,9 @@ namespace knn::face {
         T for_upload(const T& host, at::ScalarType dtype) {
             T values = host.to(dtype);
             if (dtype == at::kLong && values.numel()) {
-                constexpr int64_t least = std::numeric_limits<int32_t>::min();
-                constexpr int64_t most = std::numeric_limits<int32_t>::max();
-                // int64's own limits, as in a mask's fill, become int32's.
-                using Long = std::numeric_limits<int64_t>;
-                values = (
-                    values.masked_fill(values == Long::min(), least)
-                    .masked_fill_(values == Long::max(), most)
-                );
                 const auto [low, high] = at::aminmax(values);
-                const int64_t a = low.item<int64_t>(), b = high.item<int64_t>();
-                TORCH_CHECK(
-                    a >= least && b <= most,
-                    "the integer ",
-                    a < least ? a : b,
-                    " does not fit: tt holds int64 as 32 bits (-2147483648 to "
-                    "2147483647)"
-                );
+                check_fits(low.item<int64_t>());
+                check_fits(high.item<int64_t>());
             }
             if (dtype == at::kComplexFloat) {
                 values = at::view_as_real(values.resolve_conj());

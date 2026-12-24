@@ -254,6 +254,18 @@ namespace knn::face {
         TORCH_CHECK_NOT_IMPLEMENTED(false, "KomorebiNNUnsupportedOperator: ", what);
     }
 
+    void check_fits(int64_t v) {
+        if (
+            v < std::numeric_limits<int32_t>::min() ||
+            v > std::numeric_limits<int32_t>::max()
+        ) {
+            throw Error(
+                "the integer " + std::to_string(v) +
+                " does not fit: tt holds int64 as 32 bits (-2147483648 to 2147483647)"
+            );
+        }
+    }
+
     DType held_as(at::ScalarType dtype) {
         switch (dtype) {
             case at::kHalf:
@@ -667,19 +679,8 @@ namespace knn::face {
 
     Value Map::number(const at::Scalar& s, at::ScalarType common) {
         if (c10::isIntegralType(common, true)) {
-            // int64's own limits, as in a mask's fill, are int32's here.
-            const int64_t v = s.toLong();
-            using Long = std::numeric_limits<int64_t>;
-            using Int = std::numeric_limits<int32_t>;
-            return (
-                i(
-                    v == Long::min()
-                        ? Int::min()
-                        : v == Long::max()
-                            ? Int::max()
-                            : static_cast<double>(v)
-                )
-            );
+            check_fits(s.toLong());
+            return i(static_cast<double>(s.toLong()));
         }
         return f(s.toDouble());
     }

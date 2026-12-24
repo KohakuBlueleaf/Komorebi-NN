@@ -36,8 +36,9 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 
 - The device opens by itself: `import komorebi_nn; torch.randn(3, 4, device="tt")`. The import adds about 0.02 s to
   torch's own.
-- All integer dtypes and bool keep their dtype and wrap at their own width. An int64 that int32 cannot hold raises and
-  names the value; int64's own least and greatest, common as mask fills, become int32's.
+- All integer dtypes and bool keep their dtype and wrap at their own width. int64 is int64 in
+  torch and 32 bits on the cards: a scalar or an upload that does not fit raises and names the value, and arithmetic
+  wraps at 32 bits.
 - float64 and float16 are accepted, with one warning that says what is held.
 - An operator without a kernel raises, names itself and says what to do. A call that fails raises with the operator
   and the shapes, and the device goes on.

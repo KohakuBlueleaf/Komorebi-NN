@@ -344,6 +344,9 @@ namespace knn {
         void written(const Tensor& t);
         // Drops the copy used longest ago; false when there is none.
         bool drop_a_copy();
+        // `call`, again after each copy dropped for as long as a card has no room.
+        template <class Fn>
+        auto with_room(Fn&& call);
         // The view of a tensor that a call writes, and the tensor that holds it:
         // `into`'s base, or the whole of it on every card when the view needs that.
         Operand target(const Input& into);

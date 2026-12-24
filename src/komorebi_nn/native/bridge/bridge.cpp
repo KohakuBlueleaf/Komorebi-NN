@@ -265,10 +265,11 @@ namespace knn {
         return true;
     }
 
-    Tensor Bridge::fresh(DType dtype, const Dims& shape, Placement placement) {
+    template <class Fn>
+    auto Bridge::with_room(Fn&& call) {
         for (;;) {
             try {
-                return device_->empty(dtype, shape, normal(placement));
+                return call();
             } catch (const OutOfMemory&) {
                 if (!drop_a_copy()) {
                     throw;
@@ -277,12 +278,20 @@ namespace knn {
         }
     }
 
+    Tensor Bridge::fresh(DType dtype, const Dims& shape, Placement placement) {
+        return with_room([&] {
+            return device_->empty(dtype, shape, normal(placement));
+        });
+    }
+
     Tensor Bridge::exchanged(const Tensor& in, Placement at, DType dtype) {
         const Tensor out = fresh(dtype, in.shape, at);
         if (out.count()) {
             ++counters_.exchanges;
             counters_.exchanged_bytes += bytes_of(in.dtype, in.count());
-            device_->exchange(in, out);
+            with_room([&] {
+                device_->exchange(in, out);
+            });
         }
         return out;
     }
@@ -296,7 +305,9 @@ namespace knn {
     Tensor Bridge::contiguous(const Operand& in) {
         const Tensor out = fresh(in.dtype(), in.shape, in.placement);
         if (out.count()) {
-            device_->move(in, out);
+            with_room([&] {
+                device_->move(in, out);
+            });
         }
         return out;
     }
@@ -1439,7 +1450,10 @@ namespace knn {
             value.base.storage == to.base.storage &&
             !(same_tensor(value.base, onto) && !overlap(from.view, view))
         );
-        device_->write(op, to, operand(from, to.placement, Call::write, 1, apart));
+        const Operand by = operand(from, to.placement, Call::write, 1, apart);
+        with_room([&] {
+            device_->write(op, to, by);
+        });
         return to.base;
     }
 
@@ -1504,7 +1518,9 @@ namespace knn {
             );
         }
         const Tensor out = fresh(dtype, shape, at);
-        device_->concat(from, dim, out);
+        with_room([&] {
+            device_->concat(from, dim, out);
+        });
         return seen(out, order);
     }
 
@@ -1541,7 +1557,9 @@ namespace knn {
         const Operand from = operand(in, way.inputs[0], Call::gather, 0);
         const Operand by = operand(index, way.inputs[1], Call::gather, 1);
         const Tensor out = fresh(in.dtype(), shape, way.out);
-        device_->gather(from, by, dim, out);
+        with_room([&] {
+            device_->gather(from, by, dim, out);
+        });
         return out;
     }
 
