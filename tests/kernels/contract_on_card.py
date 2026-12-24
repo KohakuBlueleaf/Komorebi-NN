@@ -14,8 +14,14 @@ import numpy as np
 from komorebi_nn.kernels.contract.contract import Contract
 from komorebi_nn.kernels.local import Local
 
-PRODUCT = 3  # plan.hpp's Kernel
-HANDLERS = [Local.copy, Local.pages, Local.map, Contract.product]
+PRODUCT = 4  # plan.hpp's Kernel
+HANDLERS = [
+    Local.copy,
+    Local.pages,
+    Local.map,
+    Local.reduce,
+    Contract.product,
+]
 
 
 def submit(run, sizes, block, call, repeat, failed):

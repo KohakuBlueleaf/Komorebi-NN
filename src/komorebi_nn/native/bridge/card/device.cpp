@@ -343,7 +343,9 @@ namespace knn {
                     views.push_back(in->base ? view_of(*in, c, true) : plan::View{});
                 }
                 const plan::View to = view_of(whole, c);
-                plan(c, views, to.store, fidelity, at, products_[c], commands);
+                plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
+                    return plan(c, views, tiles, fidelity, at, products_[c], commands);
+                });
             });
     }
 
@@ -356,7 +358,7 @@ namespace knn {
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* plus = bias.base ? &in[2] : nullptr;
-                plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
+                return plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
             }
         );
     }
@@ -381,7 +383,9 @@ namespace knn {
             [&](int c, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* plus = bias.base ? &in[2] : nullptr;
                 const std::vector<int64_t> sizes = list(out.views[c].sizes);
-                plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...);
+                return (
+                    plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...)
+                );
             }
         );
     }
