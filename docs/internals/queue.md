@@ -152,6 +152,16 @@ in microseconds (`--account`):
 | from its last instruction to the event in the thread's hand (completion) | 1.39 | 2.85 |
 | a whole call | 7.06 | 12.68 |
 
+A call whose descriptor is a block costs 0.13 us more for each of its words on one card and 0.23
+on two, most of it the thread copying them (`--costs`, one core, one page, in a chain):
+
+| Words of the block | one card | two cards |
+|---|---|---|
+| 1 | 14.4 | 21.8 |
+| 32 | 18.8 | 30.2 |
+| 128 | 31.2 | 52.2 |
+| 256 | 47.1 | 79.3 |
+
 A torch operator, microseconds: waited for, in a chain, and what Python and the host take
 to give it (`moves_in_torch.py`, bf16):
 

@@ -26,6 +26,7 @@ LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
 KERNELS = [(Move, "copy"), (Move, "pages")]
+SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
@@ -134,6 +135,7 @@ class Cards:
             for program in programs:
                 program.defines["KM_ISLAND_NEAR"] = 1
         self.programs = [*programs, exchange(programs[0].compute)]
+        self.programs[0].slots(count=min(len(self.programs), SLOTS))
         self.programs[0].thread(
             cluster=CLUSTER,
             sources=[THREAD],
