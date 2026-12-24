@@ -8,12 +8,12 @@ class Move(km.Program, compute={"enable_trisc2_rvv": "if_present"}):
     """`copy`: any strided view, element by element where it must be. `pages`: a move
     of whole pages, which the movers do alone."""
 
-    arena: km.L1[km.u32, 1, 159744] = km.own(push=None, raw=True)  # move/lists.hpp
-    work: km.L1[km.u32, 20, 16] = km.own(push="mover_a", raw=True)  # lists to copy
-    done: km.L1[km.u32, 34, 16] = km.own(push="pack", raw=True)  # pages to write
+    arena: km.L1[km.u32, 1, 180224] = km.own(push=None, raw=True)  # move/lists.hpp
+    work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
+    done: km.L1[km.u32, 66, 16] = km.own(push="pack", raw=True)  # pages to write
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
-    ready: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # pages to write
-    freed: km.L1[km.u32, 34, 16] = km.own(push="mover_b", raw=True)  # slots to use
+    ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
+    freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
 
     @km.handler
     def copy(self):

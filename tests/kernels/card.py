@@ -1,8 +1,7 @@
 """What the kernel tests share: tensors in an image of a card's DRAM, the planners
-through ctypes, and a call's commands run on the host or on a card.
-
-A card job (on_card.py) only sends an image, runs commands and saves the image after
-them: cases are drawn before it and compared after it, when no card is held."""
+through ctypes, and a call's commands run on the host or on a card. A card job
+(on_card.py) only sends an image, runs commands and fetches it: the rest needs no card.
+"""
 
 import ctypes
 import json
@@ -157,7 +156,7 @@ class Memory:
         job += [hex(self.base), str(repeat)]
         start = shlex.split(os.environ.get("NN_ON_CARD", ""))
         with open(folder / "log.txt", "w") as log:
-            ended = subprocess.run([*start, *job], stdout=log, stderr=log)
+            ended = subprocess.run([*start, *job], check=False, stdout=log, stderr=log)
         if ended.returncode:
             tail = (folder / "log.txt").read_text()[-3000:]
             raise SystemExit(f"the card job ended {ended.returncode}:\n{tail}")
