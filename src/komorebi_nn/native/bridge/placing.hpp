@@ -45,7 +45,7 @@ namespace knn {
     // Dims of size 1 keep their place; an expanded or flipped view has the plain order.
     Dims order_of(const View& view);
     // The order a call over `shape` runs in and gives its result in: that of the first
-    // input that is not broadcast.
+    // input that is not broadcast and not row-major; row-major without one.
     Dims common_order(std::span<const Input> inputs, const Dims& shape);
     Dims plain_order(int rank);
     // Channels last: 0, 2, .., 1.

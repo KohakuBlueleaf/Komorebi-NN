@@ -10,7 +10,7 @@ calls below.
 
 | Call | Now |
 |---|---|
-| `capture`, `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | accepted; the function runs as it is, on any shape |
+| `capture`, `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | accepted; the function runs as it is, on any shape. `capture` does not run its `warmup` calls: a captured training step used to be taken that many times first |
 | `numerics(fidelity, approx)`, `numerics_for` | `"LoFi"` or `approx=True` is the fast product, all others the exact one |
 | `sdpa_kernel` | accepted; there is one attention kernel |
 | `mesh([0, 1])`, `shard`, `replicate`, `colwise`, `rowwise`, `place`, `placement` | as before |

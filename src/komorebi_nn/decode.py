@@ -163,7 +163,7 @@ def greedy_decode(
     if _takes(forward, "logits_to_keep"):
         prefill["logits_to_keep"] = 1
     with torch.no_grad():
-        cache.reset()  # zeroed in place (a trace keeps its tensors), lengths at 0
+        cache.reset()  # zeroed, lengths at 0
         logits = forward(
             input_ids=input_ids,
             past_key_values=cache,
