@@ -87,6 +87,10 @@ namespace knn {
             const Operand&, const Operand&, const Window&, const Tensor&
         ) override;
 
+        bool runs(Call call) const override {
+            return call != Call::conv_input_grad && call != Call::conv_weight_grad;
+        }
+
         // The kernel reads and writes tiles. A matrix that fills half of its tiles lies
         // in them whatever it is a part of (layout_of); one with fewer rows may not.
         bool attends(
