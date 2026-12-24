@@ -3,7 +3,8 @@ reductions. One class, for they share a core's memory. The planners (plan/) pick
 handler and fill its block; no size, dtype or operation is known here."""
 
 import komorebi as km
-from komorebi_nn.kernels.arena import ARENA_WORDS
+
+ARENA_WORDS = 204800  # 819,200 bytes: kArenaBytes of common/nn_abi.h
 
 
 class Local(
@@ -20,6 +21,8 @@ class Local(
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
     ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
+    left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
+    left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
 
     @km.handler
     def copy(self):
@@ -28,21 +31,13 @@ class Local(
         size = self.size
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../move/read.hpp"
             const km::Block block = movement.block(command);
-            if (block.bytes != sizeof(nn::Move)) {
-                return false;
-            }
-            const nn::Move move = *reinterpret_cast<const nn::Move*>(
-                reinterpret_cast<uint32_t>(block.words)
-            );
-            const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
             const uint32_t at = get_write_ptr(arena);
-            nn::Lists<km::Reader> lists(movement, at, nn::kMoveRoom, work, drained);
-            nn::Mover<km::Reader> mover(
-                movement, move, at, {work, done, freed, drained}, lists
-            );
-            mover.run(pages * rank / size, pages * (rank + 1) / size);
+            km::Reader& core = movement;
+            return nn::read_move(core, block, at, {work, done, freed, drained}, rank, size) &&
+                nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
@@ -52,6 +47,8 @@ class Local(
                 self.drained,
                 rank,
                 size,
+                self.left_a,
+                self.left_b,
             ],
             on="mover_a",
         )
@@ -64,12 +61,14 @@ class Local(
         )
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../common/write.hpp"
             if (!nn::write_slots(movement, done, freed)) {
                 return false;
             }
+            return nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed],
+            takes=[self.done, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
 
@@ -80,6 +79,7 @@ class Local(
         size = self.size
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../move/read.hpp"
             const km::Block block = movement.block(command);
             if (block.bytes != sizeof(nn::Move)) {
@@ -89,7 +89,7 @@ class Local(
                 reinterpret_cast<uint32_t>(block.words)
             );
             const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
-            nn::read_pages(
+            return nn::read_pages(
                 movement,
                 move,
                 get_write_ptr(arena),
@@ -97,19 +97,29 @@ class Local(
                 freed,
                 pages * rank / size,
                 pages * (rank + 1) / size
-            );
+            ) && nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.arena, self.ready, self.freed, rank, size],
+            takes=[
+                self.arena,
+                self.ready,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_a",
         )
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../common/write.hpp"
             if (!nn::write_slots(movement, ready, freed)) {
                 return false;
             }
+            return nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.ready, self.freed],
+            takes=[self.ready, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
 
@@ -120,23 +130,24 @@ class Local(
         size = self.size
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../map/read.hpp"
             const km::Block block = movement.block(command);
-            if (block.bytes == 0 || block.bytes > nn::kBlockBytes) {
-                return false;
-            }
             const uint32_t at = get_write_ptr(arena);
-            const uint32_t words = (block.bytes + 3) / 4;
-            for (uint32_t i = 0; i < words; ++i) {
-                nn::l1_words(at + nn::kBlockAt)[i] = block.words[i];
-            }
-            const uint32_t pages = (
-                reinterpret_cast<const nn::MapHead*>(at + nn::kBlockAt)->pages
-            );
-            nn::MapReader<km::Reader> reader(movement, at, {work, freed, drained});
-            reader.run(pages * rank / size, pages * (rank + 1) / size);
+            km::Reader& core = movement;
+            return nn::read_map(core, block, at, {work, freed, drained}, rank, size) &&
+                nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.arena, self.work, self.freed, self.drained, rank, size],
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                self.drained,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_a",
         )
         km.cxx(
@@ -153,12 +164,14 @@ class Local(
         )
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../common/write.hpp"
             if (!nn::write_slots(movement, done, freed)) {
                 return false;
             }
+            return nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed],
+            takes=[self.done, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
 
@@ -169,20 +182,24 @@ class Local(
         size = self.size
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../reduce/read.hpp"
             const km::Block block = movement.block(command);
-            if (block.bytes == 0 || block.bytes > nn::kBlockBytes) {
-                return false;
-            }
             const uint32_t at = get_write_ptr(arena);
-            const uint32_t words = (block.bytes + 3) / 4;
-            for (uint32_t i = 0; i < words; ++i) {
-                nn::l1_words(at + nn::kBlockAt)[i] = block.words[i];
-            }
-            nn::FoldReader<km::Reader> reader(movement, at, {work, freed, drained});
-            reader.run(rank, size);
+            km::Reader& core = movement;
+            return nn::read_fold(core, block, at, {work, freed, drained}, rank, size) &&
+                nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.arena, self.work, self.freed, self.drained, rank, size],
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                self.drained,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_a",
         )
         km.cxx(
@@ -195,11 +212,13 @@ class Local(
         )
         km.cxx(
             """
+            #include "../../common/leave.hpp"
             #include "../../common/write.hpp"
             if (!nn::write_slots(movement, done, freed)) {
                 return false;
             }
+            return nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed],
+            takes=[self.done, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )

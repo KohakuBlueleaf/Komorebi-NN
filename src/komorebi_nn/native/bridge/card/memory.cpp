@@ -5,7 +5,6 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/expr.hpp"
-#include "kernels/exchange/exchange.h"
 
 namespace knn {
 
@@ -49,8 +48,8 @@ namespace knn {
 
     }  // namespace
 
-    CardMemory::CardMemory(std::shared_ptr<Queue> queue, uint32_t exchange) :
-        queue_(std::move(queue)), exchange_(exchange) {
+    CardMemory::CardMemory(std::shared_ptr<Queue> queue, uint32_t fetch) :
+        queue_(std::move(queue)), fetch_(fetch) {
     }
 
     // ---- tensors ----
@@ -213,8 +212,8 @@ namespace knn {
                 return static_cast<uint32_t>(side.runs == 1 ? run : side.step);
             };
             Command command;
-            command.handler = EXCHANGE_FETCH;
-            command.program = exchange_;
+            command.handler = fetch_ & 0xFF;
+            command.program = fetch_ >> 8;
             command.cores = static_cast<uint32_t>(
                 std::min<int64_t>({pages, kFetchCores, queue_->cores(c)})
             );

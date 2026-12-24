@@ -16,7 +16,6 @@
 
 #include "bridge/bridge.hpp"
 #include "kernels/calls/calls.h"
-#include "../../src/komorebi_nn/kernels/exchange/exchange.h"
 #include "komorebi/abi/km_abi.h"
 #include "queue/arena.cpp"
 #include "queue/places.cpp"
@@ -87,9 +86,10 @@ namespace {
     struct Calls {
         std::shared_ptr<Sim> sim;  // null on real cards
         std::shared_ptr<Queue> queue;
-        uint32_t program = 0, exchange = 1;  // their fields
-        std::vector<uint32_t> cores;         // a call's cores, one of these in turn
-        std::vector<uint32_t> kernels;       // the moves', as CardDevice takes them
+        uint32_t program = 0;           // its field
+        uint32_t exchange = 0x101;      // the handler of a fetch, its program << 8
+        std::vector<uint32_t> cores;    // a call's cores, one of these in turn
+        std::vector<uint32_t> kernels;  // the moves', as CardDevice takes them
         size_t turn = 0;
 
         uint32_t share() {
@@ -159,7 +159,7 @@ namespace {
             const int cards = queue->cards();
             return call(
                 "fetch",
-                EXCHANGE_FETCH,
+                exchange & 0xFF,
                 {in},
                 out,
                 [&](int c) {
@@ -180,7 +180,7 @@ namespace {
                 0,
                 true,
                 {},
-                exchange
+                exchange >> 8
             );
         }
 

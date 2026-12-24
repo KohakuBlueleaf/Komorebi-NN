@@ -18,7 +18,7 @@ namespace knn {
     class CardMemory : public Device {
     public:
         // exchange: the program field of kernels/exchange in the load.
-        CardMemory(std::shared_ptr<Queue> queue, uint32_t exchange);
+        CardMemory(std::shared_ptr<Queue> queue, uint32_t fetch);
 
         int cards() const override {
             return queue_->cards();
@@ -67,7 +67,8 @@ namespace knn {
             int64_t first = 0, pages = 0, runs = 1, step = 0;
         };
 
-        // One card's part in a call of the exchange program: from page there to here.
+        // One card's part in a call of `fetch` (exchange/fetch.hpp): from page there to
+        // here.
         struct Fetch {
             int from = 0;
             Runs there, here;
@@ -85,7 +86,7 @@ namespace knn {
         void round(const Tensor& in, const Tensor& out, int turn);
         void combine(const Tensor& in, const Tensor& out);
 
-        uint32_t exchange_;
+        uint32_t fetch_;  // the handler, its program << 8
         mutable std::mutex mutex_;
         std::map<std::string, int64_t> counts_;
     };

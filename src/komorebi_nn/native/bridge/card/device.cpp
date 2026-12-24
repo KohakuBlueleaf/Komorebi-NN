@@ -126,9 +126,9 @@ namespace knn {
     }  // namespace
 
     CardDevice::CardDevice(
-        std::shared_ptr<Queue> queue, uint32_t exchange, std::vector<uint32_t> kernels
+        std::shared_ptr<Queue> queue, uint32_t fetch, std::vector<uint32_t> kernels
     ) :
-        CardMemory(std::move(queue), exchange),
+        CardMemory(std::move(queue), fetch),
         kernels_(std::move(kernels)),
         tables_(cards()) {
         for (int c = 0; c < cards(); ++c) {

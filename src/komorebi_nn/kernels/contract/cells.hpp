@@ -18,7 +18,6 @@ namespace nn {
         kSide = kSend + 2,       // of one operand; b's follow a's
         kArrived = 2 * kSide,    // sums of the block that have come
         kEmptied,                // cores whose place for this core's sums is free
-        kEnded,                  // 1: this core's mover B is done, mover A not yet
         kCells
     };
 

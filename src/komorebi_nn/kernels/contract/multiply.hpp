@@ -20,7 +20,7 @@ namespace nn {
     struct Formats {
         uint32_t a[2], b[2];  // by Type, bf16 and fp32
         uint32_t b8, b4;
-        uint32_t sums, bf16;  // fp32 unpacked to Dst; a result in bf16
+        uint32_t sums;  // fp32 unpacked to Dst
     };
 
     struct Ready {
@@ -71,7 +71,7 @@ namespace nn {
                         ? formats.b4
                         : formats.b[p.b.type == kFp32]
             );
-            out_ = p.out.type == kFp32 ? formats.sums : formats.bf16;
+            out_ = p.out.type == kFp32 ? formats.sums : formats.a[0];
             // One chunk that needs nothing after it is packed as the result.
             straight_ = (
                 p.groups * p.pieces == 1 && here.shares == 1 && !p.biased &&
@@ -156,7 +156,7 @@ namespace nn {
 
         // The chunk's a, whose tiles hold their transposes, turned back.
         bool turn(uint32_t from, uint32_t count) {
-            const uint32_t out = formats_.bf16;
+            const uint32_t out = formats_.a[0];
             reconfig_data_format_srca(a_);
             copy_init(a_, 1, 1);
             pack_reconfig_data_format(out);

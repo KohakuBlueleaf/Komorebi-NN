@@ -44,8 +44,8 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
         else:
             opened = session.Cards(session.families, chips, memory)
             try:
-                field, kernels = opened.field("exchange"), opened.kernels()
-                _C.open_cards(split_from, *opened.queue, field, kernels)
+                *kernels, fetch = opened.kernels()
+                _C.open_cards(split_from, *opened.queue, fetch, kernels)
             except BaseException:
                 opened.close()
                 raise

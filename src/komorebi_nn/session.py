@@ -17,27 +17,17 @@ from komorebi.device import native as metal
 from komorebi.program import thread
 
 from komorebi_nn.driver import DriverFile, take_back
-from komorebi_nn.kernels.arena import apart
-from komorebi_nn.kernels.contract.contract import Contract
-from komorebi_nn.kernels.local import Local
+from komorebi_nn.kernels.kernels import Kernels
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
 THREAD = HERE / "native" / "queue" / "thread" / "queue.c"
 FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
-# (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
-# family is its kernels here and in that list
-KERNELS = [
-    (Local, "copy"),
-    (Local, "pages"),
-    (Local, "map"),
-    (Local, "reduce"),
-    (Contract, "product"),
-]
-MESH_KERNEL_BYTES = 100 << 10  # of a core's L1, for the kernels of KERNELS
-# programs whose parts a core holds; another is fetched from DRAM at its call
-SLOTS = {"reader": 3, "writer": 3, "compute": 2}
+# the handler of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
+# family is its handlers in kernels.py, here and in that list
+KERNELS = ["copy", "pages", "map", "reduce", "product"]
+MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
@@ -56,26 +46,9 @@ def _words(header):
 WORDS = _words(HERE / "native" / "queue" / "abi.h")
 
 
-def exchange(compute):
-    """The program that reads other cards' memory (kernels/exchange), built with the
-    `compute` options of the load: the programs of one load share one set."""
-    return km.Program(
-        "exchange",
-        kernels=HERE / "kernels" / "exchange",
-        buffers=[km.Buffer(2, "uint32", 4096, 16)],
-        compute=compute,
-        handlers={"fetch": 1},
-    )
-
-
 def families(opened):
-    """The programs behind the device's calls, for the Komorebi session `opened`."""
-    made = []
-    for family in dict.fromkeys(family for family, _ in KERNELS):
-        made.append(family(session=opened, form="runtime", beside=apart(made)))
-    for program in made:  # one set for the load: the last class has them all
-        program.compute = made[-1].compute
-    return made
+    """The program behind the device's calls, for the Komorebi session `opened`."""
+    return [Kernels(session=opened, form="runtime")]
 
 
 @functools.cache
@@ -98,7 +71,7 @@ def ports():
 
 
 class Cards:
-    """The programs `programs(session)` returns and the exchange, loaded on `cards` with
+    """The programs `programs(session)` returns, loaded on `cards` with
     the queue's thread, `memory` bytes of each card (0: all) as one arena. `queue` is
     for places.hpp; its owner closes that queue before close(). `deadline`: the seconds
     one command may take, those before it on its cores included."""
@@ -131,29 +104,20 @@ class Cards:
             self.close()
             raise
 
-    def field(self, name):
-        """The program field of a command of the program called `name`."""
-        return [program.name for program in self.programs].index(name)
-
-    def kernel(self, name, handler):
-        """A handler of a program as the native side names it: number | field << 8."""
-        field = self.field(name)
-        return self.programs[field].handlers[handler] | field << 8
+    def kernel(self, handler):
+        """The handler of that name as the native side names it: number | program << 8."""
+        for field, program in enumerate(self.programs):
+            if handler in program.handlers:
+                return program.handlers[handler] | field << 8
+        raise km.KomorebiError(f"no program of this load has a handler {handler!r}")
 
     def kernels(self):
-        """KERNELS as the native side names them."""
-        return [
-            self.kernel(family.__name__.lower(), handler) for family, handler in KERNELS
-        ]
+        """KERNELS as the native side names them, the exchange's behind them."""
+        return [self.kernel(handler) for handler in [*KERNELS, "fetch"]]
 
     def _load(self, programs, memory, in_flight, deadline):
         session, count = self.session, len(self.session.cards)
-        if count > 1:  # only the exchange reads other cards: smaller without
-            for program in programs:
-                program.defines["KM_ISLAND_NEAR"] = 1
-        self.programs = [*programs, exchange(programs[0].compute)]
-        most = len(self.programs)
-        self.programs[0].slots(count={k: min(most, n) for k, n in SLOTS.items()})
+        self.programs = programs
         self.programs[0].thread(
             cluster=CLUSTER,
             sources=[THREAD],
