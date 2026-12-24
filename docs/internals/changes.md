@@ -49,6 +49,8 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
   of diffusers and accelerate runs; `torch.accelerator` works on tt.
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
+- `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax; any other backend is the
+  one attention kernel.
 - `safetensors` loads onto `device="tt"`.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 
