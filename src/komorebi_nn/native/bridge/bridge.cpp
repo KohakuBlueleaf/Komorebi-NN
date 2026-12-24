@@ -453,6 +453,15 @@ namespace knn {
 
     }  // namespace
 
+    Input Bridge::joined_heads(const Input& q, const Dims& shape, Placement at) {
+        if (!(order_of(q.view) == Dims{0, 2, 1, 3}) || at == Placement::split(1)) {
+            return {};
+        }
+        const int64_t wide = shape[1] * shape[3];
+        const Tensor t = fresh(q.dtype(), {shape[0], shape[2], wide}, at);
+        return {t, View{shape, {shape[2] * wide, shape[3], wide, 1}}};
+    }
+
     Operand Bridge::target(const Input& into) {
         usable(into);
         const Lies now = lies(into, cards_);
@@ -1383,8 +1392,15 @@ namespace knn {
             from[n] = operand(inputs[n], way.inputs[n], Call::attention, n);
         }
         const Attention a{from[3], how.causal, how.scale, how.offsets_q, how.offsets_k};
-        const Operand out = new_like(q, shape, way.out, Call::attention, 4);
         const Tensor lse = with_lse ? fresh(f, rows, way.out) : Tensor{};
+        if (Input heads = joined_heads(q, shape, way.out)) {
+            const Operand out = located(heads, way.out);
+            if (device_->takes(Call::attention, 4, out)) {
+                device_->attention(from[0], from[1], from[2], a, out, lse);
+                return {heads, lse};
+            }
+        }
+        const Operand out = new_like(q, shape, way.out, Call::attention, 4);
         device_->attention(from[0], from[1], from[2], a, out, lse);
         return {result(out, q), lse};
     }
