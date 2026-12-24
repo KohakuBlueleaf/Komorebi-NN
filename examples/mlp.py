@@ -65,7 +65,8 @@ def main():
     parser.add_argument("--batch", type=int, default=2048)
     parser.add_argument("--width", type=int, default=256)
     options = parser.parse_args()
-    komorebi_nn.mesh(range(options.cards))
+    if options.cards > 1:  # one card opens by itself
+        komorebi_nn.mesh(range(options.cards))
     dtype = getattr(torch, options.dtype)
     torch.manual_seed(0)
     on_cpu = Mlp(8, options.width, 4).to(dtype)
