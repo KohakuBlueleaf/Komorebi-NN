@@ -102,15 +102,18 @@ class Replay:
         self.queue.fetch(out.tensor, a.tensor)
 
     def block(self):
-        """A call with a block: every element the sum of its words."""
-        words = self.dice.integers(0, 1 << 20, int(self.dice.integers(1, 257)))
-        pages = int(self.dice.integers(1, self.most + 1))
-        # bits, not a number: a sum with it could be a denormal, which the cards flush
-        out = Pair(self.make(pages), None, 2 * LARGEST, False)
-        total = np.uint32(int(words.sum())).view(np.float32)
-        out.values = [np.full(pages * 1024, total)] * self.queue.cards
-        self.add(out)
-        self.queue.sum(out.tensor, words.tolist())
+        """Calls with blocks, one after another and half of them of the largest size:
+        every element is the sum of the block's words."""
+        for _ in range(int(self.dice.integers(1, 5))):
+            count = 256 if self.dice.random() < 0.5 else int(self.dice.integers(1, 257))
+            words = self.dice.integers(0, 1 << 20, count)
+            pages = int(self.dice.integers(1, self.most + 1))
+            # bits, not a number: a sum with it could be a denormal, which cards flush
+            out = Pair(self.make(pages), None, 2 * LARGEST, False)
+            total = np.uint32(int(words.sum())).view(np.float32)
+            out.values = [np.full(pages * 1024, total)] * self.queue.cards
+            self.add(out)
+            self.queue.sum(out.tensor, words.tolist())
 
     def compare(self, pair=None):
         """Downloads one tensor: its values, or its failure when it is bad."""

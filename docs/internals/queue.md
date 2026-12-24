@@ -73,8 +73,8 @@ A new family is three places:
 3. its views in `CardDevice::takes`.
 
 A call that has no kernel raises an error that names it. `random` is made by the host reference and
-uploaded. `KOMOREBI_NN_DEVICE=cards` makes `mesh()`, `device()` and the first use of `"tt"` open
-Tenstorrent cards; without it the calls run on the host reference.
+uploaded. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
+`KOMOREBI_NN_DEVICE=host` the calls run on the host reference.
 
 ## The list
 
@@ -83,7 +83,8 @@ write-combined window, 0.25 us a line. A line carries its number in each of its 
 parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
 words of a kernel's descriptor (at most 256 words, which the cores read as the command's
 block). A place is used again once its call is done; a host that is 2048 lines ahead waits.
-Numbers wrap at 2^32.
+Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
+then its done word is 0, which reads as "done" for numbers just below 2^32.
 
 Done calls are told in one 64-bit word a card on a page of host memory that every card maps: the
 last call before which all are done, and a bit for each of the 32 after it.
@@ -126,6 +127,8 @@ the session's 1350, but for a file opened as one that asks for power itself (`he
 for the link routers are opened after the session and are held. The first file, which stops
 the thread, is an ordinary one opened before the session: the kernel closes a dying process's
 last file first, and when only held files are left the driver cuts the power at once.
+So a card that another process holds is refused before any file is opened (`refuse_held`): an
+opening beside a running process would leave that one's X280 at 800 MHz until it ends.
 
 The next process that opens the card finds the X280's two clusters in a program that is
 over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
@@ -143,32 +146,32 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `python tests/queue/on_cards.py --cards 0,1 --build DIR --calls 100000` | random calls against numpy, bad ones among them |
 | `.. --calls 0 --moves 2000 --exchanges 500 --rounds 8` | the Device against the host reference, bit for bit |
 | `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
-| `KOMOREBI_NN_DEVICE=cards python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
-| `KOMOREBI_NN_DEVICE=cards python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
-| `KOMOREBI_NN_DEVICE=cards python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
+| `python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
+| `python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
+| `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
 in microseconds (`--account`):
 
 | Part | one card | two cards |
 |---|---|---|
-| the thread, from an event to the next submit, taking a new entry on the way | 3.70 | 6.49 |
-| the same with no entry left to take | 1.62 | 2.68 |
-| the submit itself | 0.52 | 0.86 |
-| from there to the core's first instruction (dispatcher and launch) | 1.46 | 2.76 |
+| the thread, from an event to the next submit | 0.74 | 1.20 |
+| the submit itself | 0.52 | 0.52 |
+| from there to the core's first instruction (dispatcher and launch) | 1.45 | 2.13 |
 | the kernel | 0.02 | 0.02 |
-| from its last instruction to the event in the thread's hand (completion) | 1.39 | 2.85 |
-| a whole call | 7.06 | 12.68 |
+| from its last instruction to the event in the thread's hand (completion) | 1.46 | 2.17 |
+| a whole call | 4.20 | 6.00 |
 
-A call whose descriptor is a block costs 0.13 us more for each of its words on one card and 0.23
-on two, most of it the thread copying them (`--costs`, one core, one page, in a chain):
+When a call ends, the thread first starts what waited for it and only then takes the next entry,
+so the copy of that entry's block, 0.03 us a word, mostly runs beside a kernel (`--costs`, one core,
+one page, in a chain):
 
 | Words of the block | one card | two cards |
 |---|---|---|
-| 1 | 14.4 | 21.8 |
-| 32 | 18.8 | 30.2 |
-| 128 | 31.2 | 52.2 |
-| 256 | 47.1 | 79.3 |
+| 1 | 8.1 | 11.8 |
+| 32 | 8.1 | 11.8 |
+| 128 | 9.2 | 11.8 |
+| 256 | 14.1 | 16.8 |
 
 A torch operator, microseconds: waited for, in a chain, and what Python and the host take
 to give it (`moves_in_torch.py`, bf16):

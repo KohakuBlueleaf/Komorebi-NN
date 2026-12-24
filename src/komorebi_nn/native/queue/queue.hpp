@@ -49,7 +49,9 @@ namespace knn {
         // seconds without any call done, with calls given, after which the cards are
         // taken as lost: above twice the run's command deadline
         double limit = 60;
-        uint64_t first_call = 1;  // as the threads were told
+        // As the threads were told. Calls are given only once every thread says it
+        // serves: until then its done word is 0, which can read as calls that are done.
+        uint64_t first_call = 1;
         uint32_t first_line = 1;
     };
 
