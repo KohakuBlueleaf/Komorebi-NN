@@ -1,0 +1,69 @@
+"""The part of a kernel test that holds a card: sends an image of its memory, runs the
+commands of commands.npz in order and saves the image after them (card.py)."""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from komorebi_nn.kernels.move.move import Move
+
+import komorebi as km
+
+HANDLERS = [Move.copy, Move.pages]
+
+
+def main():
+    folder, base, repeat = Path(sys.argv[1]), int(sys.argv[2], 0), int(sys.argv[3])
+    image = np.load(folder / "before.npy")
+    listed = np.load(folder / "commands.npz")
+    calls, sizes, blocks = (listed[name] for name in ("call", "sizes", "blocks"))
+    marks = [("open", time.time())]
+    us, failed = [], {}
+    with km.Session(log=lambda line: print(line, flush=True)) as session:
+        arena = session.empty(image.shape, "uint32")
+        if arena.address != base:
+            sys.exit(
+                f"the arena is at {arena.address:#x}, the image was made for {base:#x}"
+            )
+        marks.append(("send", time.time()))
+        arena.write(image)
+        marks.append(("load", time.time()))
+        run = session.load(Move(session=session, form="runtime"))
+        marks.append(("run", time.time()))
+        try:
+            for call, (kernel, cores, size), block in zip(
+                calls, sizes, blocks, strict=True
+            ):
+                best = None
+                for _ in range(repeat):
+                    if len(failed) > 3 or int(call) in failed:
+                        break
+                    handler = HANDLERS[kernel]
+                    words = block[:size].tobytes()
+                    handle = run.submit(handler, (0, int(cores)), block=words)
+                    event = run.wait(handle, timeout=5.0)
+                    if event.kind != "done":
+                        failed[int(call)] = f"{handler.name}: {event}"
+                    elif best is None or event.microseconds < best:
+                        best = event.microseconds
+                us.append(best)
+        finally:
+            marks.append(("stop", time.time()))
+            run.stop()
+        marks.append(("fetch", time.time()))
+        after = session.read(arena)[0]
+        marks.append(("close", time.time()))
+    marks.append(("", time.time()))
+    np.save(folder / "after.npy", after.view(np.uint32).reshape(image.shape))
+    times = ", ".join(
+        f"{name} {then - at:.1f}"
+        for (name, at), (_, then) in zip(marks, marks[1:], strict=False)
+    )
+    said = {"us": us, "failed": failed, "times": f"card job, seconds: {times}"}
+    (folder / "said.json").write_text(json.dumps(said))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,67 @@
+// The words a call's kernels are given: the descriptor a planner on the host fills
+// (plan/) and the cores read as the command's block. Plain data, no tt-metal.
+#pragma once
+
+#include <stdint.h>
+
+namespace nn {
+
+    constexpr uint32_t kPageItems = 1024;  // a page holds 1024 elements in both layouts
+    constexpr uint32_t kPageShift = 10;
+    constexpr uint32_t kMostLoops = 14;
+    constexpr uint32_t kBlockBytes = 1024;  // the runtime's most for a command's block
+
+    // An element's type on the card, numbered as the bridge's DType.
+    enum Type : uint8_t { kBf16, kFp32, kI32, kU8, kBfp8, kBfp4 };
+
+    constexpr uint32_t item_shift(uint8_t type) {
+        return type == kFp32 || type == kI32 ? 2 : type == kBf16 ? 1 : 0;
+    }
+
+    // A place in a storage. Tiles: matrix m, row r, column c. Dense rows: c alone, the
+    // element's number in row-major order.
+    struct Place {
+        int32_t m, r, c;
+    };
+
+    // A storage as the kernels address it, and where a view of it begins.
+    struct Side {
+        uint32_t address;  // its bank address
+        uint32_t matrix;   // tiles of one matrix (tiles)
+        uint32_t wide;     // tiles of one tile row (tiles)
+        uint8_t tiles;     // 1: 32 x 32 tiles; 0: dense rows
+        uint8_t item;      // log2 of an element's bytes
+        uint8_t line;      // log2 of the elements read at once, 64 bytes or more
+        uint8_t divided;   // 1: a place is c alone, divided by the shape below
+        uint32_t width;    // columns of a row, where divided
+        uint32_t height;   // rows of a matrix, where divided
+        Place at;          // the view's first element
+    };
+
+    // A loop of a call: `size` turns, each a step in the source, along one axis of the
+    // target and in the elements of a gather's index.
+    struct Loop {
+        uint32_t size;
+        Place from;
+        int32_t to;
+        int32_t pick;
+    };
+
+    // A strided copy: loops in target order (m, then r, then c), each axis' outer loop
+    // first and longer than what the loops inside it reach.
+    struct Move {
+        Side from, to;
+        uint8_t loops_m, loops_r, loops_c;
+        uint8_t keep;                 // 1: elements the loops do not reach stay
+        uint32_t first_m, count_m;    // the target's pages: matrices,
+        uint32_t first_tr, count_tr;  // tile rows,
+        uint32_t first_tc, count_tc;  // tile columns (dense rows: pages)
+        uint32_t gather;              // 0, or the index's values lie in 0 .. gather - 1
+        Side pick;                    // the index, i32, a place its element's number
+        Place pick_step;              // the source's step for one more in the index
+        Loop loops[kMostLoops];
+    };
+
+    static_assert(sizeof(Move) <= kBlockBytes);
+
+}  // namespace nn

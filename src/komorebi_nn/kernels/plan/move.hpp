@@ -1,0 +1,501 @@
+// Plans a strided copy (common/nn_abi.h, Move): loops folded, each step given as a
+// place in tiles or rows, the lines to read and the cores.
+#pragma once
+
+#include <algorithm>
+#include <cstdlib>
+
+#include "plan.hpp"
+
+namespace nn::plan {
+
+    // A loop in elements of each storage, before it is placed.
+    struct Turn {
+        int64_t size, from, to, pick;
+    };
+
+    // The index of a gather: its elements, and the source's dimension it walks.
+    struct Pick {
+        View view;           // the index, over the sizes of the output (stride 0: held)
+        int64_t limit = 0;   // the dimension's size; 0: no gather
+        int64_t stride = 0;  // the dimension's step in the source, in elements
+    };
+
+    // Loops whose steps cross a row or a plane of a tiled storage cut there, where the
+    // cut falls between turns.
+    inline void cut_turns(std::vector<Turn>& turns, const View& view, bool target) {
+        const Store& store = view.store;
+        if (!store.tiles) {
+            return;
+        }
+        for (const int64_t edge : {store.width(), store.width() * store.height()}) {
+            for (size_t i = 0; i < turns.size(); ++i) {
+                const Turn turn = turns[i];
+                const int64_t step = target ? turn.to : turn.from;
+                const int64_t pace = std::llabs(step);
+                if (pace == 0 || pace >= edge || (turn.size - 1) * pace < edge) {
+                    continue;
+                }
+                const int64_t inner = edge / pace;
+                if (edge % pace != 0 || turn.size % inner != 0) {
+                    continue;
+                }
+                turns[i] = {
+                    turn.size / inner,
+                    turn.from * inner,
+                    turn.to * inner,
+                    turn.pick * inner
+                };
+                turns.insert(
+                    turns.begin() + i + 1, {inner, turn.from, turn.to, turn.pick}
+                );
+            }
+        }
+    }
+
+    // A step of `size` turns as matrices, rows and columns: a remainder that would run
+    // off the row is taken from the other side.
+    inline Place place_step(const Store& store, int64_t step, int64_t size) {
+        if (!store.tiles) {
+            return {0, 0, static_cast<int32_t>(step)};
+        }
+        const int64_t sign = step < 0 ? -1 : 1, pace = std::llabs(step);
+        const int64_t width = store.width(), height = store.height();
+        int64_t c = pace % width, r = pace / width;
+        if ((size - 1) * c >= width) {
+            c -= width;
+            ++r;
+        }
+        int64_t m = r / height;
+        r %= height;
+        if ((size - 1) * r >= height) {
+            r -= height;
+            ++m;
+        }
+        return {
+            static_cast<int32_t>(sign * m),
+            static_cast<int32_t>(sign * r),
+            static_cast<int32_t>(sign * c)
+        };
+    }
+
+    inline Place place_of(const Store& store, int64_t element) {
+        if (!store.tiles) {
+            return {0, 0, static_cast<int32_t>(element)};
+        }
+        const int64_t row = element / store.width();
+        return {
+            static_cast<int32_t>(row / store.height()),
+            static_cast<int32_t>(row % store.height()),
+            static_cast<int32_t>(element % store.width())
+        };
+    }
+
+    // Whether every place the steps reach from `at` is inside a row and a matrix.
+    struct Reach {
+        int64_t low = 0, high = 0;
+
+        void add(int64_t step, int64_t size) {
+            (step < 0 ? low : high) += step * (size - 1);
+        }
+
+        bool inside(int64_t at, int64_t size) const {
+            return at + low >= 0 && at + high < size;
+        }
+    };
+
+    // The elements side by side that loops with these steps reach, from their finest.
+    inline int64_t run_of(std::vector<std::pair<int64_t, int64_t>> steps) {
+        std::sort(steps.begin(), steps.end());
+        int64_t run = 1;
+        for (const auto& [step, size] : steps) {
+            if (step == 0) {
+                continue;
+            }
+            if (step > run) {
+                break;
+            }
+            run += step * (size - 1);
+        }
+        return run;
+    }
+
+    // The source's line: what one core's share of the target needs side by side.
+    inline uint8_t line_of(const Move& move, int64_t share, bool tiles) {
+        std::vector<std::pair<int64_t, int64_t>> rows, columns;
+        const uint32_t loops = move.loops_m + move.loops_r + move.loops_c;
+        int64_t covered = 1;
+        const auto take = [&](const Loop& loop, int64_t size) {
+            rows.push_back({std::abs(loop.from.r), size});
+            columns.push_back({std::abs(loop.from.c), size});
+        };
+        for (uint32_t i = loops; i-- > 0 && covered < share;) {
+            const Loop& loop = move.loops[i];
+            const int64_t left = (share + covered - 1) / covered;
+            take(loop, std::min<int64_t>(loop.size, left));
+            covered *= loop.size;
+        }
+        const uint32_t least = 6 - move.from.item;
+        uint32_t line;
+        if (!tiles) {
+            line = log2_floor(run_of(columns));
+        } else {
+            const int64_t run = run_of(columns);
+            const int64_t down = (
+                move.from.divided ? run / move.from.width + 1 : run_of(rows)
+            );
+            const int64_t across = move.from.divided ? move.from.width : run;
+            line = (
+                down >= 24 && across >= 24
+                    ? 10
+                    : down >= 12
+                        ? 8
+                        : 4 + log2_floor(down)
+            );
+        }
+        return std::min<uint32_t>(kPageShift, std::max(line, least));
+    }
+
+    // Whether the loops of one target axis reach every place from the first to the
+    // last, and those are whole pages' `side` places or run to the storage's end.
+    inline bool covers(
+        const Loop* loops, uint32_t count, int64_t at, int64_t side, int64_t size
+    ) {
+        int64_t places = 1, reach = 1;
+        for (uint32_t i = 0; i < count; ++i) {
+            places *= loops[i].size;
+            reach += static_cast<int64_t>(loops[i].size - 1) * loops[i].to;
+        }
+        const int64_t end = at + reach;
+        return places == reach && at % side == 0 && (end % side == 0 || end == size);
+    }
+
+    // The loops of a copy, in target order and folded; false: nothing to copy.
+    inline bool turns_of(
+        const std::vector<int64_t>& sizes,
+        View& from,
+        View& to,
+        Pick& pick,
+        std::vector<Turn>& turns
+    ) {
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            if (sizes[i] == 0) {
+                return false;
+            }
+            if (sizes[i] == 1) {
+                continue;
+            }
+            Turn turn{
+                sizes[i],
+                from.strides[i],
+                to.strides[i],
+                pick.limit ? pick.view.strides[i] : 0
+            };
+            if (turn.to < 0) {
+                from.offset += (turn.size - 1) * turn.from;
+                to.offset += (turn.size - 1) * turn.to;
+                pick.view.offset += (turn.size - 1) * turn.pick;
+                turn = {turn.size, -turn.from, -turn.to, -turn.pick};
+            }
+            turns.push_back(turn);
+        }
+        std::stable_sort(turns.begin(), turns.end(), [](const Turn& a, const Turn& b) {
+            return a.to > b.to;
+        });
+        for (size_t i = 1; i < turns.size();) {
+            Turn &outer = turns[i - 1], &inner = turns[i];
+            if (
+                outer.to == inner.to * inner.size &&
+                outer.from == inner.from * inner.size &&
+                outer.pick == inner.pick * inner.size
+            ) {
+                outer = {outer.size * inner.size, inner.from, inner.to, inner.pick};
+                turns.erase(turns.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+        return true;
+    }
+
+    // Whether a page of the target is a page of the source, for every page.
+    inline bool whole_pages(const Move& move) {
+        const Side &from = move.from, &to = move.to;
+        if (move.gather || move.keep || from.tiles != to.tiles || from.divided) {
+            return false;
+        }
+        const int32_t side = to.tiles ? 32 : kPageItems;
+        if (from.at.r % 32 || from.at.c % side || to.at.r % 32 || to.at.c % side) {
+            return false;
+        }
+        const uint32_t loops = move.loops_m + move.loops_r + move.loops_c;
+        for (uint32_t i = 0; i < loops; ++i) {
+            const Loop& loop = move.loops[i];
+            const Place& step = loop.from;
+            const bool on_m = i < move.loops_m;
+            const bool on_r = !on_m && i < move.loops_m + move.loops_r;
+            const bool same = (
+                !on_m && step.m == 0 && step.r == (on_r ? loop.to : 0) &&
+                step.c == (on_r ? 0 : loop.to)
+            );
+            const bool jumps = (
+                (on_m || loop.to % side == 0) && step.r % 32 == 0 && step.c % side == 0
+            );
+            if (!same && !jumps) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    inline void plan_move(
+        std::vector<int64_t> sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands,
+        Pick pick = {}
+    );
+
+    // A copy whose steps in the target cross one another: its shortest loop's turns one
+    // after the other, each a copy of its own.
+    inline void turn_by_turn(
+        std::vector<int64_t> sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands,
+        Pick pick
+    ) {
+        size_t d = 0;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            if (sizes[i] > 1 && (sizes[d] == 1 || sizes[i] < sizes[d])) {
+                d = i;
+            }
+        }
+        const int64_t turns = sizes[d];
+        sizes[d] = 1;
+        for (int64_t i = 0; i < turns; ++i) {
+            plan_move(sizes, from, to, card, commands, pick);
+            from.offset += from.strides[d];
+            to.offset += to.strides[d];
+            pick.view.offset += pick.limit ? pick.view.strides[d] : 0;
+        }
+    }
+
+    // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
+    inline void plan_move(
+        std::vector<int64_t> sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands,
+        Pick pick
+    ) {
+        std::vector<Turn> turns;
+        const View target = to;
+        const View source = from;
+        const Pick asked_pick = pick;
+        if (!turns_of(sizes, from, to, pick, turns)) {
+            return;
+        }
+        cut_turns(turns, to, true);
+        cut_turns(turns, from, false);
+        Move move{};
+        move.from = side_of(from.store);
+        move.to = side_of(to.store);
+        move.from.at = place_of(from.store, from.offset);
+        move.to.at = place_of(to.store, to.offset);
+        move.gather = pick.limit;
+        if (pick.limit) {
+            move.pick = side_of(pick.view.store);
+            move.pick.at = {0, 0, static_cast<int32_t>(pick.view.offset)};
+            move.pick.divided = move.pick.tiles;
+        }
+        // the target: each loop along one axis, every place inside the storage
+        Reach from_r, from_c;
+        bool direct = turns.size() <= kMostLoops;
+        std::vector<Loop> axes[3];
+        for (const Turn& turn : turns) {
+            const Place step = place_step(to.store, turn.to, turn.size);
+            const int32_t steps[3] = {step.m, step.r, step.c};
+            int axis = -1;
+            for (int a = 0; a < 3; ++a) {
+                if (steps[a] != 0) {
+                    direct = direct && axis < 0 && steps[a] > 0;
+                    axis = a;
+                }
+            }
+            if (axis < 0) {  // the last of the elements for one place stays
+                direct = false;
+                continue;
+            }
+            const Place away = place_step(from.store, turn.from, turn.size);
+            from_r.add(away.r, turn.size);
+            from_c.add(away.c, turn.size);
+            axes[axis].push_back({
+                static_cast<uint32_t>(turn.size),
+                away,
+                steps[axis],
+                static_cast<int32_t>(turn.pick)
+            });
+        }
+        if (pick.limit) {
+            move.pick_step = place_step(from.store, pick.stride, pick.limit);
+            from_r.add(move.pick_step.r, pick.limit);
+            from_c.add(move.pick_step.c, pick.limit);
+        }
+        const int64_t limits[3] = {
+            INT32_MAX,
+            to.store.tiles ? to.store.height() : 1,
+            to.store.tiles ? to.store.width() : INT32_MAX
+        };
+        const int32_t starts[3] = {move.to.at.m, move.to.at.r, move.to.at.c};
+        for (int a = 0; a < 3; ++a) {
+            int64_t reach = 0;
+            for (size_t i = axes[a].size(); i-- > 0;) {
+                direct = direct && axes[a][i].to > reach;
+                reach += static_cast<int64_t>(axes[a][i].size - 1) * axes[a][i].to;
+            }
+            direct = direct && starts[a] + reach < limits[a];
+        }
+        if (!direct) {  // through dense rows, where any step is along one axis
+            if (!to.store.tiles) {
+                turn_by_turn(sizes, source, target, card, commands, asked_pick);
+                return;
+            }
+            Store rows = to.store;
+            rows.tiles = false;
+            rows.address = (
+                card.scratch(pages_of(rows), kPageItems << item_shift(rows.type))
+            );
+            const View all = View::whole(rows), back = View::whole(to.store);
+            plan_move(rows.shape, back, all, card, commands);
+            View through = target;
+            through.store = rows;
+            plan_move(sizes, source, through, card, commands, asked_pick);
+            plan_move(rows.shape, all, back, card, commands);
+            return;
+        }
+        if (
+            from.store.tiles &&
+            !(
+                from_r.inside(move.from.at.r, from.store.height()) &&
+                from_c.inside(move.from.at.c, from.store.width())
+            )
+        ) {
+            move.from.divided = 1;
+            move.from.at = {0, 0, static_cast<int32_t>(from.offset)};
+            move.pick_step = {0, 0, static_cast<int32_t>(pick.stride)};
+        }
+        uint32_t at = 0;
+        for (const auto& axis : axes) {
+            for (Loop loop : axis) {
+                move.loops[at++] = loop;
+            }
+        }
+        move.loops_m = axes[0].size();
+        move.loops_r = axes[1].size();
+        move.loops_c = axes[2].size();
+        if (move.from.divided) {  // steps in elements, by the turns' target order
+            at = 0;
+            for (int a = 0; a < 3; ++a) {
+                for (const Turn& turn : turns) {
+                    const Place step = place_step(to.store, turn.to, turn.size);
+                    if ((a == 0 ? step.m : a == 1 ? step.r : step.c) != 0) {
+                        move.loops[at++].from = {0, 0, static_cast<int32_t>(turn.from)};
+                    }
+                }
+            }
+        }
+        const int32_t side = to.store.tiles ? 32 : kPageItems;
+        int64_t reach[3];
+        for (int a = 0; a < 3; ++a) {
+            reach[a] = starts[a];
+            for (const Loop& loop : axes[a]) {
+                reach[a] += static_cast<int64_t>(loop.size - 1) * loop.to;
+            }
+        }
+        move.first_m = move.to.at.m;
+        move.count_m = reach[0] - move.first_m + 1;
+        move.first_tr = move.to.at.r / 32;
+        move.count_tr = reach[1] / 32 - move.first_tr + 1;
+        move.first_tc = move.to.at.c / side;
+        move.count_tc = reach[2] / side - move.first_tc + 1;
+        const Loop* columns = move.loops + move.loops_m + move.loops_r;
+        move.keep = (
+            !(covers(
+                columns,
+                move.loops_c,
+                move.to.at.c,
+                side,
+                to.store.tiles ? to.store.width() : to.store.count()
+            ) &&
+              (
+                  !to.store.tiles ||
+                  covers(
+                      move.loops + move.loops_m,
+                      move.loops_r,
+                      move.to.at.r,
+                      32,
+                      to.store.height()
+                  )
+              ))
+        );
+        const uint64_t pages = (uint64_t(move.count_m) * move.count_tr * move.count_tc);
+        const uint32_t cores = std::min<uint64_t>(card.cores, pages);
+        if (pages * cores > UINT32_MAX) {
+            throw std::invalid_argument("a move of more than 2^32 / cores pages");
+        }
+        move.from.line = (
+            line_of(move, (pages + cores - 1) / cores * kPageItems, from.store.tiles)
+        );
+        Command command;
+        command.kernel = whole_pages(move) ? Kernel::move_pages : Kernel::move_copy;
+        command.cores = cores;
+        command.reads = {from.store.address};
+        if (pick.limit) {
+            command.reads.push_back(pick.view.store.address);
+        }
+        command.writes = {to.store.address};
+        command.block = bytes_of(move);
+        commands.push_back(std::move(command));
+    }
+
+    // The inputs side by side along `dim` of `to`.
+    inline void plan_concat(
+        const std::vector<View>& inputs,
+        size_t dim,
+        const View& to,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        View part = to;
+        for (const View& input : inputs) {
+            plan_move(input.sizes, input, part, card, commands);
+            part.offset += input.sizes[dim] * to.strides[dim];
+        }
+    }
+
+    // to[.., i, ..] = from[.., index[.., i, ..], ..] along `dim`; the index has the
+    // output's rank, its other sizes the output's or 1.
+    inline void plan_gather(
+        const View& from,
+        size_t dim,
+        const View& index,
+        const View& to,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        Pick pick{index, from.sizes[dim], from.strides[dim]};
+        for (size_t i = 0; i < to.sizes.size(); ++i) {
+            if (index.sizes[i] == 1) {
+                pick.view.strides[i] = 0;
+            }
+        }
+        View base = from;
+        base.strides[dim] = 0;
+        plan_move(to.sizes, base, to, card, commands, pick);
+    }
+
+}  // namespace nn::plan
