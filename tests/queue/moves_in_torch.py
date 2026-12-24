@@ -5,8 +5,9 @@ card queue."""
 import argparse
 import time
 
-import komorebi_nn
 import torch
+
+import komorebi_nn
 
 
 def operators(x, other, index, rows):

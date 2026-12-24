@@ -3,8 +3,9 @@
 A PyTorch device for Tenstorrent cards, its kernels and execution written with
 [Komorebi](https://github.com/KohakuBlueleaf/Komorebi).
 
-**Early development.** The torch side runs, on a reference implementation of the device that computes on the CPU. It
-defines the results; it is not fast. Running on the cards is being built.
+**Early development.** The torch side runs, by default on a reference implementation of the device that computes on the
+CPU. It defines the results; it is not fast. With `KOMOREBI_NN_DEVICE=cards` the cards run it: so far the operators that
+only move elements (views, slices, `cat`, `gather`, assignment), on one card or two; any other raises and names itself.
 
 ```python
 import torch
@@ -22,7 +23,7 @@ print(loss, model.weight.grad.norm())
 
 ## Install
 
-A C++20 compiler and PyTorch are all it needs:
+A C++20 compiler, PyTorch and Komorebi are needed; for the cards also a tt-metal tree, as Komorebi asks:
 
 ```
 pip install torch

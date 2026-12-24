@@ -416,6 +416,10 @@ namespace knn::face {
                 );
                 return self.copy_(at::view_as_real(src).select(-1, 0));
             }
+            // x[i] += y ends by writing the view it changed onto itself
+            if (self.scalar_type() == src.scalar_type() && self.is_set_to(src)) {
+                return self;
+            }
             if (is_blank(src)) {
                 elements(src);
             }

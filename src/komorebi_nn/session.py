@@ -14,6 +14,7 @@ from komorebi.builder import flags
 from komorebi.device import mock
 from komorebi.device import native as metal
 from komorebi.program import thread
+
 from komorebi_nn.driver import DriverFile, take_back
 from komorebi_nn.kernels.move.move import Move
 
