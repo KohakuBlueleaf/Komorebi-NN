@@ -48,21 +48,31 @@ namespace knn::face {
                 if (params[k].numel() == 0) {
                     continue;
                 }
-                // The step's factors once, on the card: nothing is read back.
-                Map f(at::IntArrayRef{1});
-                const Value t = one(f, steps[k]), rate = one(f, lr);
-                const T step = f.make(at::kFloat, rate / -expm1(t * std::log(beta1)));
-                const T root = f.make(at::kFloat, rsqrt(-expm1(t * std::log(beta2))));
-                const T keep = f.make(at::kFloat, 1.0 - rate * decay);
-                f.run();
                 const bool shrink = decay != 0;
                 Map m(params[k].sizes());
+                Value step, root, keep;
+                if (steps[k].is_cpu() && lr.is_cpu()) {
+                    const double t = steps[k].item<double>(), rate = lr.item<double>();
+                    step = m.f(rate / (1 - std::pow(beta1, t)));
+                    root = m.f(1 / std::sqrt(1 - std::pow(beta2, t)));
+                    keep = m.f(1 - rate * decay);
+                } else {  // once, on the card: nothing is read back
+                    Map f(at::IntArrayRef{1});
+                    const Value t = one(f, steps[k]), rate = one(f, lr);
+                    const T a = f.make(at::kFloat, rate / -expm1(t * std::log(beta1)));
+                    const T b = f.make(at::kFloat, rsqrt(-expm1(t * std::log(beta2))));
+                    const T c = f.make(at::kFloat, 1.0 - rate * decay);
+                    f.run();
+                    step = m.f(a);
+                    root = m.f(b);
+                    keep = m.f(c);
+                }
                 Value p = m.f(params[k]), g = m.f(grads[k]);
                 g = *by == 1 ? g : g * *by;
                 g = maximize ? -g : g;
                 if (shrink) {
                     if (decoupled) {
-                        p = p * m.f(keep);
+                        p = p * keep;
                     } else {
                         g = g + p * decay;
                     }
@@ -75,7 +85,7 @@ namespace knn::face {
                     top = max(m.f(most[k]), square);
                     m.to(most[k], top);
                 }
-                m.to(params[k], p - m.f(step) * mean / (sqrt(top) * m.f(root) + eps));
+                m.to(params[k], p - step * mean / (sqrt(top) * root + eps));
                 m.to(means[k], mean);
                 m.to(squares[k], square);
                 m.run();
@@ -298,20 +308,27 @@ namespace knn::face {
 
         // ---- the gradient scaler ----
 
+        // A sum is not finite when an element is not, or when fp32 does not hold it: a
+        // scale to lower as well.
         void unscale_grads(List grads, T& found_inf, const T& inv_scale) {
+            std::vector<T> sums;
             for (const T& g : grads) {
                 if (g.numel() == 0) {
                     continue;
                 }
+                sums.push_back(g.sum(at::kFloat).reshape({1}));
                 Map m(g.sizes());
-                const Value v = m.f(g);
-                const T bad = m.make(at::kBool, (v - v) != 0);
-                m.to(g, v * m.f(inv_scale));
+                m.to(g, m.f(g) * m.f(inv_scale));
                 m.run();
-                found_inf.copy_(
-                    at::maximum(found_inf, bad.any().to(found_inf.scalar_type()))
-                );
             }
+            if (sums.empty()) {
+                return;
+            }
+            const T all = at::cat(sums);
+            Map m(all.sizes());
+            const Value sum = m.f(all);
+            const T bad = m.result(at::kFloat, where((sum - sum) != 0, m.f(1), 0.0));
+            found_inf.copy_(at::maximum(found_inf, bad.amax()));
         }
 
         T& update_scale(
