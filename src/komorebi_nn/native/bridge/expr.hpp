@@ -130,6 +130,7 @@ namespace knn {
         Expr* expr = nullptr;
         int id = 0;
         Kind kind = Kind::f;
+        bool truth = false;  // an i that is 0 or 1
     };
 
     class Expr {

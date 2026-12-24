@@ -1,0 +1,128 @@
+"""torch.tt, the counterpart of torch.cuda. The cards in use are one device, tt:0."""
+
+import torch
+
+from komorebi_nn import _C
+from komorebi_nn.device import memory_stats, synchronize  # noqa: F401
+
+
+def is_available():
+    """True: the device is registered."""
+    return True
+
+
+def is_initialized():
+    """True when the cards are open."""
+    return _C.cards() > 0
+
+
+def _is_in_bad_fork():
+    """False: nothing here breaks in a forked process that opens its own cards."""
+    return False
+
+
+def device_count():
+    """1: the cards work as one device."""
+    return 1
+
+
+def current_device():
+    """0, the only device."""
+    return 0
+
+
+def set_device(device):
+    """Takes tt:0 (or 0) only."""
+    index = device if isinstance(device, int) else torch.device(device).index
+    if index not in (0, None):
+        raise ValueError(f"tt has one device, tt:0 (its cards work as one); got {device}")
+
+
+def mesh_size():
+    """How many cards are open (0: none yet)."""
+    return _C.cards()
+
+
+def device_name(device=None):
+    """What runs the calls, e.g. "host"."""
+    return _C.kind()
+
+
+get_device_name = device_name
+
+
+def memory_allocated(device=None):
+    """Bytes held by live tensors, over all cards."""
+    return memory_stats()["allocated"]
+
+
+def max_memory_allocated(device=None):
+    """The peak of memory_allocated() since the last reset."""
+    return memory_stats()["peak"]
+
+
+memory_reserved = memory_allocated
+max_memory_reserved = max_memory_allocated
+
+
+def mem_get_info(device=None):
+    """(free, total) bytes over all cards."""
+    stats = memory_stats()
+    return stats["free"], stats["total"]
+
+
+def reset_peak_memory_stats(device=None):
+    """Counts the peak from what is held now."""
+    _C.reset_peak()
+
+
+def empty_cache():
+    """Does nothing: memory is given back when a tensor dies."""
+
+
+def mesh_stats(device=None):
+    """Exchanges between cards since they were opened: their number, their bytes, and
+    the reads a kept copy served instead."""
+    counts = _C.counters()
+    return {k: counts[k] for k in ("exchanges", "exchanged_bytes", "copies_used")}
+
+
+def manual_seed(seed):
+    """Seeds tt's generator."""
+    _C.default_generator().manual_seed(int(seed))
+
+
+manual_seed_all = manual_seed
+
+
+def seed():
+    """Seeds tt's generator from the system's randomness."""
+    _C.default_generator().seed()
+
+
+seed_all = seed
+
+
+def initial_seed():
+    """The seed of tt's generator."""
+    return _C.default_generator().initial_seed()
+
+
+def get_rng_state(device="tt"):
+    """The state of tt's generator, a CPU tensor of bytes."""
+    return _C.default_generator().get_state()
+
+
+def set_rng_state(new_state, device="tt"):
+    """Restores the state of tt's generator."""
+    _C.default_generator().set_state(new_state)
+
+
+def get_amp_supported_dtype():
+    """The dtypes torch.autocast("tt") takes."""
+    return [torch.bfloat16]
+
+
+def is_bf16_supported(including_emulation=True):
+    """True: bfloat16 is held and computed as it is."""
+    return True
