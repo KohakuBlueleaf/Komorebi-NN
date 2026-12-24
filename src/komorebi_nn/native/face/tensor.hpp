@@ -78,6 +78,9 @@ namespace knn::face {
     // its pairs, with a last dim of 2.
     Input input(const at::Tensor& t);
     Input elements(const at::Tensor& t);
+    // input() of an image: one kept as a view of another tensor, as channels_last makes
+    // them, is laid out once, not by every convolution that reads it.
+    Input image(const at::Tensor& t);
     // `t` as something to write through; its storage gets a base when it has none.
     Input place_of(const at::Tensor& t);
     // Writes `value`, of t's sizes and dtype, through `t`; add: sums where t overlaps.
