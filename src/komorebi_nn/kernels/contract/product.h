@@ -32,10 +32,14 @@ namespace nn {
         uint8_t loops;
     };
 
+    // Where a bias lies: tiles, or a dense line, of which its Pages count 32 elements
+    // as a page.
+    enum Bias : uint8_t { kNoBias, kBiasTiles, kBiasLine };
+
     struct Product {
         Pages a, b, out, bias;
         uint8_t fidelity;
-        uint8_t biased;
+        uint8_t biased;  // a Bias
         uint8_t gather;  // 1: a's tiles are made of rows of its storage, by the table
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).

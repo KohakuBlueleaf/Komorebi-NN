@@ -128,11 +128,17 @@ namespace nn {
                     first +
                     static_cast<int32_t>(block_.columns.first + j) * p_.bias.column
                 );
-                noc_async_read_one_packet(
-                    page_noc(p_.bias.address, page, bytes, 0),
-                    arena_ + p_.at_bias + j * bytes,
-                    bytes
-                );
+                const uint32_t to = arena_ + p_.at_bias + j * bytes;
+                if (p_.biased == kBiasLine) {
+                    const uint32_t some = bytes / 32, in = page % 32 * some;
+                    noc_async_read_one_packet(
+                        page_noc(p_.bias.address, page / 32, bytes, in), to, some
+                    );
+                } else {
+                    noc_async_read_one_packet(
+                        page_noc(p_.bias.address, page, bytes, 0), to, bytes
+                    );
+                }
             }
             noc_async_read_set_trid(0);
         }
@@ -143,10 +149,12 @@ namespace nn {
             const uint32_t line = 16u << item_shift(p_.bias.type);
             const uint32_t bytes = tile_bytes(p_.bias.type);
             for (uint32_t j = 0; j < block_.tiles() && j < block_.columns.count; ++j) {
+                const uint32_t tile = arena_ + p_.at_bias + j * bytes;
+                for (uint32_t i = 0; p_.biased == kBiasLine && i < line; i += 4) {
+                    *l1_words(tile + 16 * line + i) = *l1_words(tile + line + i);
+                }
                 for (uint32_t side = 0; side < 2; ++side) {
-                    const uint32_t at = (
-                        arena_ + p_.at_bias + j * bytes + side * 16 * line
-                    );
+                    const uint32_t at = tile + side * 16 * line;
                     for (uint32_t i = 0; i < line; i += 4) {
                         const uint32_t word = *l1_words(at + i);
                         *l1_words(at + line + i) = word;
