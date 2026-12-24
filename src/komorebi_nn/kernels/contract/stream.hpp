@@ -220,7 +220,7 @@ namespace nn {
                 const Chunk chunk(p_, here_, own_);
                 bytes_ = 0;
                 issuing_ = true;
-                if (!chunk.empty()) {
+                if (holds(fill_, chunk)) {
                     bytes_ = fill_.begin(chunk, place_at(own_), place(own_));
                     return true;
                 }
