@@ -259,6 +259,11 @@ namespace nn::plan {
         return true;
     }
 
+    // A scratch storage's bank address.
+    inline uint32_t scratch_of(const Store& store, const Card& card) {
+        return card.scratch(pages_of(store), kPageItems << item_shift(store.type));
+    }
+
     // What became of a copy: nothing to do, steps that cross one another in the target,
     // or a descriptor.
     enum class Shape : uint8_t { empty, crossing, direct };

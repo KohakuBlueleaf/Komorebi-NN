@@ -1,6 +1,6 @@
 ---
 title: The kernels
-summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves and the maps run.
+summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves, maps and reductions run.
 ---
 
 # The kernels
@@ -15,7 +15,8 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
-| `local.py` | the class `Local`, whose handlers run both: one build, one L1 arena |
+| `reduce/` | sums, means, products, extremes with their places, variances of a program's values |
+| `local.py` | the class `Local`, whose handlers run them: one build, one L1 arena |
 
 ## Storages and views
 
@@ -33,8 +34,7 @@ its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and 
 ## Planning a call
 
 ```cpp
-#include "plan/map.hpp"
-#include "plan/move.hpp"
+#include "plan/reduce.hpp"  // and with it map.hpp and move.hpp
 
 nn::plan::Card card{cores, banks, scratch};
 std::vector<nn::plan::Command> commands;
@@ -42,20 +42,21 @@ nn::plan::plan_move(from.sizes, from, to, card, commands);   // out = view, or a
 nn::plan::plan_concat(inputs, dim, to, card, commands);
 nn::plan::plan_gather(from, dim, index, to, card, commands);
 nn::plan::plan_map(program, inputs, outputs, first, card, commands);
+nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, card, commands);
 ```
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `Local.copy`, `move_pages`
-  `Local.pages`, `map` `Local.map`);
+  `Local.pages`, `map`
+  `Local.map`, `reduce` `Local.reduce`);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
   after the earlier ones that write a storage it names, or read one it writes.
 
 An empty list: the call has nothing to do. `card.scratch(pages, page_bytes)` is asked for a
-storage when a call needs one between two of its commands. `takes(use, view)` says whether a
-call reads a view as it lies.
+storage when a call needs one between two of its commands. Every view is read as it lies.
 
 Within a command a page is written by one core. A core that writes part of a page reads it
 first and keeps the rest.
@@ -147,6 +148,51 @@ of 2^-24 of the result, on about 16,000 values an operand type that include the 
 - An integer divided by 0 has no defined value. A shift by less than 0 or more than 31 gives 0,
   to the right the sign's bits.
 
+## A reduction
+
+`plan_reduce` gathers the values of a program (a map's, with one output) over the dimensions
+in `dims`. `sum(x * y)` or `mean(|x - m|)` is one command, not two. `outputs[0]` is the result;
+`outputs[1]`, if given, is the place of a `max` or `min`, or the mean of a `var`. A place counts
+the reduced elements in row-major order, and is the first of equal ones.
+
+The values are made in pages, and each page belongs to one group: one page of the result, or
+one value. The planner picks the pages that are the quickest to read:
+
+| Pages | A page folds to | Chosen for |
+|---|---|---|
+| the tiles of an operand as they lie | a value a column, a row, or one | tiled operands |
+| 1,024 kept elements side by side | itself | few reduced elements, many kept |
+| tiles of kept rows, reduced columns | a value a row | middle sizes |
+| dense runs of reduced elements | one value | a row storage's last dimensions |
+
+How it runs: math gathers up to 16 pages in a register, element by element. Pack writes that
+register to L1, folds it with its vector instructions and joins it to the group's totals. Only
+the elements that exist count: the padding of an edge tile is left out there. Where there are
+more cores than groups, several share one; each writes its part and a second command joins
+them.
+
+- A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
+  the error hardly grows with the count.
+- A variance is one pass: mean and squared distance are updated value by value.
+- Largest and smallest order NaN above all numbers.
+- A reduced program has six registers and no `index` leaves.
+
+### Where the results differ from float64
+
+`python tests/kernels/test_reduce.py --cases 1500` compares with float64; n is the count of
+elements reduced to one, u is 2^-24.
+
+| Operation | Bound | Largest part of it seen |
+|---|---|---:|
+| sum, mean | (log2 n + 8) u times the sum of magnitudes | 0.71 |
+| prod | n u: roundings of equal factors all go one way | 0.53 |
+| var | 2^-18, and 4 u times mean / deviation | 0.68 |
+| max, min, argmax, argmin, all on integers | exact | 0 |
+
+A variance loses as many digits as the mean has more than the deviation: with a mean of 100
+and a deviation of 0.001 three digits are left. To keep them, subtract the mean first, in the
+program of a second reduction.
+
 ## Tests
 
 `tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6 and
@@ -158,7 +204,8 @@ which holds the card only to send, run and fetch. The image is made for the bank
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of
 integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and
-`bench_map.py` print times.
+`bench_map.py` print times; `test_reduce.py` and `bench_reduce.py` do the same for reductions,
+on a card.
 
 ```sh
 export PYTHONPATH=src
@@ -166,4 +213,5 @@ python tests/kernels/test_move.py --cases 3000
 python tests/kernels/test_move.py --cases 3000 --card
 python tests/kernels/test_map.py --steps --cases 1000
 python tests/kernels/test_map.py --ops
+python tests/kernels/test_reduce.py --cases 1500
 ```

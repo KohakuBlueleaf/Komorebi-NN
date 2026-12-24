@@ -80,7 +80,13 @@ namespace nn {
     class MapReader {
     public:
         // The block's words lie at `arena` + kBlockAt.
-        MapReader(Core& core, uint32_t arena, const MapTokens& tokens) :
+        MapReader(
+            Core& core,
+            uint32_t arena,
+            const MapTokens& tokens,
+            uint32_t batch_bytes = kBatchBytes
+        ) :
+            batch_bytes_(batch_bytes),
             core_(core),
             arena_(arena),
             tokens_(tokens),
@@ -97,38 +103,53 @@ namespace nn {
             ) {
                 return false;
             }
-            uint32_t out = 0;
-            for (
-                uint32_t turn = 0; first < end;
-                turn = turn + 1 == kBatches ? 0 : turn + 1
-            ) {
-                if (out == kBatches) {
-                    if (!written()) {
-                        return false;
-                    }
-                    --out;
-                }
-                Batch& batch = reinterpret_cast<Batch*>(arena_ + kBatchesAt)[turn];
-                batch.data = arena_ + kDataAt + turn * kBatchBytes;
-                batch.first = first;
-                batch.count = least(end - first, head.batch);
-                if (
-                    !fill(batch) ||
-                    !give(
-                        core_,
-                        tokens_.work,
-                        reinterpret_cast<uint32_t>(&batch) | kWorkBatch
-                    )
-                ) {
+            while (first < end) {
+                Batch* const batch = next();
+                if (batch == nullptr) {
                     return false;
                 }
-                first += batch.count;
-                ++out;
+                batch->first = first;
+                batch->count = least(end - first, head.batch);
+                if (!bring(*batch, 0, first, batch->count) || !hand(*batch)) {
+                    return false;
+                }
+                first += batch->count;
             }
+            return finish();
+        }
+
+    protected:
+        // The next batch's room, once its last outputs are written; null: gave up.
+        Batch* next() {
+            if (out_ == kBatches) {
+                if (!written()) {
+                    return nullptr;
+                }
+                --out_;
+            }
+            Batch& batch = reinterpret_cast<Batch*>(arena_ + kBatchesAt)[turn_];
+            batch.data = arena_ + kDataAt + turn_ * batch_bytes_;
+            turn_ = turn_ + 1 == kBatches ? 0 : turn_ + 1;
+            return &batch;
+        }
+
+        // A filled batch, to compute once its reads have landed.
+        bool hand(Batch& batch) {
+            ++out_;
+            return (
+                core_.flushed(km::kFlushReads, km::kStReader) && lists_.flush() &&
+                give(
+                    core_, tokens_.work, reinterpret_cast<uint32_t>(&batch) | kWorkBatch
+                )
+            );
+        }
+
+        // After the last batch.
+        bool finish() {
             if (!give(core_, tokens_.work, kEnd)) {
                 return false;
             }
-            for (; out != 0; --out) {
+            for (; out_ != 0; --out_) {
                 if (!written()) {
                     return false;
                 }
@@ -136,7 +157,6 @@ namespace nn {
             return lists_.finish();
         }
 
-    private:
         Move& move(uint32_t input) const {
             return reinterpret_cast<Move*>(arena_ + kMovesAt)[input];
         }
@@ -194,39 +214,45 @@ namespace nn {
             lists_.close(0, false, input.type == kU8 ? kWiden : shift);
         }
 
-        bool fill(const Batch& batch) {
+        // Pages [first, first + count) of every input, from page `at` of the batch on.
+        bool bring(const Batch& batch, uint32_t at, uint32_t first, uint32_t count) {
             const MapHead& head = *block_.head;
             for (uint32_t i = 0; i < head.inputs; ++i) {
                 const MapInput& input = block_.inputs[i];
-                const uint32_t data = batch.data + areas_.inputs[i];
+                const uint32_t data = (
+                    batch.data + areas_.inputs[i] +
+                    at * (kPageItems << l1_shift(input.type))
+                );
                 if (input.reading == kDirect) {
-                    if (!pages(input, batch, data)) {
+                    if (!pages(input, first, count, data)) {
                         return false;
                     }
                 } else if (input.reading == kComposed) {
                     Filler<Core> filler(move(i), arena_, lists_);
-                    if (!filler.run(batch.first, batch.count, data)) {
+                    if (!filler.run(first, count, data)) {
                         return false;
                     }
                 }
             }
-            return core_.flushed(km::kFlushReads, km::kStReader) && lists_.flush();
+            return true;
         }
 
         // Whole pages as they lie; those of a u8 go to the end of their place, from
         // where pack widens them.
-        bool pages(const MapInput& input, const Batch& batch, uint32_t data) {
+        bool pages(
+            const MapInput& input, uint32_t first, uint32_t count, uint32_t data
+        ) {
             const bool widen = input.type == kU8;
             const uint32_t bytes = kPageItems << item_shift(input.type);
             if (widen) {
-                if (lists_.left() < batch.count + 1 || !lists_.fits_list()) {
+                if (lists_.left() < count + 1 || !lists_.fits_list()) {
                     if (!lists_.flush()) {
                         return false;
                     }
                 }
                 lists_.open();
             }
-            for (uint32_t i = 0; i < batch.count; ++i) {
+            for (uint32_t i = 0; i < count; ++i) {
                 uint32_t to = data + i * bytes;
                 if (widen) {
                     const uint32_t place = data + i * 4096;
@@ -234,7 +260,7 @@ namespace nn {
                     lists_.add() = {to, place, kPageItems, 1, 1, 1, 0, 0};
                 }
                 noc_async_read(
-                    page_noc(input.address, batch.first + input.first + i, bytes, 0),
+                    page_noc(input.address, first + input.first + i, bytes, 0),
                     to,
                     bytes
                 );
@@ -256,12 +282,14 @@ namespace nn {
             return true;
         }
 
+        const uint32_t batch_bytes_;
         Core& core_;
         const uint32_t arena_;
         const MapTokens tokens_;
         const Block block_;
         const Areas areas_;
         Lists<Core> lists_;
+        uint32_t turn_ = 0, out_ = 0;  // the next batch, and those handed out
     };
 
 }  // namespace nn

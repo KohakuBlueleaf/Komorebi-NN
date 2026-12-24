@@ -359,23 +359,17 @@ namespace nn::plan {
         const std::vector<int64_t>& first_;
     };
 
-    // Whether the elements of the view lie one after the other.
-    inline bool contiguous(const View& view) {
-        int64_t step = 1;
-        for (size_t i = view.sizes.size(); i-- > 0;) {
-            if (view.sizes[i] != 1 && view.strides[i] != step) {
-                return false;
-            }
-            step *= view.sizes[i];
+    // The view's page that is the first page of `place`'s storage, when its pages are
+    // that one's, their elements where `place` has them; else -1.
+    inline int64_t pages_from(const View& view, const View& place, bool written) {
+        const Store &store = view.store, &to = place.store;
+        bool alike = store.tiles == to.tiles;
+        for (size_t i = 0; i < view.sizes.size(); ++i) {
+            alike = (
+                alike && (view.sizes[i] == 1 || view.strides[i] == place.strides[i])
+            );
         }
-        return true;
-    }
-
-    // The page of the view's storage that holds the first page of a storage `to` of
-    // the same elements, when every page of it is a page there; else -1.
-    inline int64_t pages_from(const View& view, const Store& to, bool written) {
-        const Store& store = view.store;
-        if (store.tiles != to.tiles || !contiguous(view)) {
+        if (!alike) {
             return -1;
         }
         const int64_t end = view.offset + to.count();
@@ -400,83 +394,73 @@ namespace nn::plan {
         block.insert(block.end(), bytes, bytes + count * sizeof(T));
     }
 
-    // outputs[k] = program(inputs), elementwise. An input's dimension of size 1 is
-    // broadcast. `first`: where this card's part begins in each dimension of the whole
-    // output, for the program's index leaves (empty: 0).
-    inline void plan_map(
-        const Program& program,
-        std::vector<View> inputs,
-        const std::vector<View>& outputs,
-        const std::vector<int64_t>& first,
-        const Card& card,
-        std::vector<Command>& commands
-    ) {
-        const std::vector<int64_t>& sizes = outputs.at(0).sizes;
-        Store to = outputs[0].store;
-        to.shape = sizes;
-        if (to.count() == 0) {
-            return;
-        }
-        Command command;
-        MapHead head{};
+    // How a program's inputs come to the pages it makes, and the walks of those that
+    // are composed, which the block has after the scalars.
+    struct Feed {
         std::vector<MapInput> reads;
-        std::vector<MapOutput> writes;
-        std::vector<std::pair<View, View>> after;  // values to move where they belong
-        std::vector<uint8_t> in_types, out_types;
-        for (const View& input : inputs) {
-            in_types.push_back(input.store.type);
-        }
-        for (const View& output : outputs) {
-            out_types.push_back(output.store.type);
-        }
-        const Lowering lowered(program, to, first, in_types, out_types);
-        uint32_t page_bytes = 0;
-        const auto count_page = [&](uint8_t type) {
-            page_bytes += kPageItems << l1_shift(type);
-        };
-        for (size_t k = 0; k < outputs.size(); ++k) {
-            const uint8_t type = out_types[k];
-            const int64_t page = pages_from(outputs[k], to, true);
-            MapOutput write{
-                outputs[k].store.address,
-                static_cast<uint32_t>(page),
-                type,
-                lowered.from[k],
-                0
-            };
-            if (page < 0) {
-                Store part = to;
-                part.type = type;
-                part.address = (
-                    card.scratch(pages_of(part), kPageItems << item_shift(type))
-                );
-                write.address = part.address;
-                write.first = 0;
-                after.push_back({View::whole(part), outputs[k]});
+        std::vector<std::vector<uint8_t>> sources;
+        uint32_t page_bytes = 0;  // of all inputs that come page by page, in L1
+
+        // `sizes` elements of each input at `place`, a size of 1 broadcast. While the
+        // block, `fixed` bytes more, is too long, the longest walk becomes a move.
+        Feed(
+            const std::vector<int64_t>& sizes,
+            std::vector<View> inputs,
+            const View& place,
+            size_t fixed,
+            const Card& card,
+            std::vector<Command>& commands
+        ) :
+            sources(inputs.size()) {
+            for (size_t k = 0; k < inputs.size(); ++k) {
+                add(sizes, inputs[k], place, k);
             }
-            writes.push_back(write);
-            command.writes.push_back(write.address);
-            count_page(type);
+            fixed += reads.size() * sizeof(MapInput);
+            for (;;) {
+                size_t bytes = fixed, longest = 0;
+                for (size_t k = 0; k < sources.size(); ++k) {
+                    bytes += sources[k].size();
+                    longest = sources[k].size() > sources[longest].size() ? k : longest;
+                }
+                if (bytes <= kBlockBytes) {
+                    return;
+                }
+                if (sources.empty() || sources[longest].empty()) {
+                    throw std::invalid_argument(
+                        "a program's steps and scalars take " + std::to_string(bytes) +
+                        " of a block's " + std::to_string(kBlockBytes) +
+                        " bytes: split it"
+                    );
+                }
+                View spread = place;
+                spread.store.type = inputs[longest].store.type;
+                spread.store.address = scratch_of(spread.store, card);
+                plan_move(sizes, inputs[longest], spread, card, commands);
+                reads[longest] = direct(spread, 0);
+                sources[longest].clear();
+            }
         }
-        // a composed input's walk, in the block after the scalars
-        std::vector<std::vector<uint8_t>> sources(inputs.size());
-        const auto direct = [&](const View& input, int64_t page) {
-            return MapInput{
+
+    private:
+        static MapInput direct(const View& input, int64_t page) {
+            return {
                 input.store.address,
                 static_cast<uint32_t>(page),
                 0,
                 kDirect,
                 input.store.type
             };
-        };
-        for (size_t k = 0; k < inputs.size(); ++k) {
-            View& input = inputs[k];
+        }
+
+        void add(
+            const std::vector<int64_t>& sizes, View& input, const View& place, size_t k
+        ) {
             int64_t elements = 1;
             for (size_t i = 0; i < sizes.size(); ++i) {
                 elements *= input.sizes[i];
                 if (input.sizes[i] == 1) {
                     input.sizes[i] = sizes[i];
-                    input.strides[i] = sizes[i] == 1 ? 1 : 0;
+                    input.strides[i] = 0;
                 }
             }
             if (elements == 1) {
@@ -491,17 +475,17 @@ namespace nn::plan {
                     kHeld,
                     input.store.type
                 });
-                continue;
+                return;
             }
-            count_page(input.store.type);
-            const int64_t page = pages_from(input, to, false);
+            page_bytes += kPageItems << l1_shift(input.store.type);
+            const int64_t page = pages_from(input, place, false);
             if (page >= 0) {
                 reads.push_back(direct(input, page));
-                continue;
+                return;
             }
             Move move;
-            if (shape_move(sizes, input, View::whole(to), {}, move) != Shape::direct) {
-                throw std::logic_error("a whole tensor's steps cross one another");
+            if (shape_move(sizes, input, place, {}, move) != Shape::direct) {
+                throw std::logic_error("the pages a program makes cross one another");
             }
             move.from.line = std::min(line_of(move, 8), kPageShift);
             const MapLoops loops{move.loops_m, move.loops_r, move.loops_c, 0};
@@ -510,42 +494,21 @@ namespace nn::plan {
             append(sources[k], move.loops, loops.m + loops.r + loops.c);
             reads.push_back({input.store.address, 0, 0, kComposed, input.store.type});
         }
-        const size_t fixed = (
-            sizeof(MapHead) + reads.size() * sizeof(MapInput) +
-            writes.size() * sizeof(MapOutput) + lowered.scalars.size() * 4 +
-            lowered.steps.size() * sizeof(MapStep)
-        );
-        for (;;) {  // the longest walks give way to a move while the block is too long
-            size_t bytes = fixed, longest = 0;
-            for (size_t k = 0; k < sources.size(); ++k) {
-                bytes += sources[k].size();
-                longest = sources[k].size() > sources[longest].size() ? k : longest;
-            }
-            if (bytes <= kBlockBytes) {
-                break;
-            }
-            if (sources.empty() || sources[longest].empty()) {
-                throw std::invalid_argument(
-                    "a map of " + std::to_string(lowered.steps.size()) + " steps and " +
-                    std::to_string(lowered.scalars.size()) +
-                    " scalars is longer than a command's block: split it"
-                );
-            }
-            Store spread = to;
-            spread.type = inputs[longest].store.type;
-            spread.address = (
-                card.scratch(pages_of(spread), kPageItems << item_shift(spread.type))
-            );
-            const View all = View::whole(spread);
-            plan_move(sizes, inputs[longest], all, card, commands);
-            reads[longest] = direct(all, 0);
-            sources[longest].clear();
-        }
-        for (const MapInput& read : reads) {
-            command.reads.push_back(read.address);
-        }
+    };
+
+    // A program's block: `to` the storage of the pages it makes.
+    inline void append_program(
+        Command& command,
+        const Store& to,
+        const Feed& feed,
+        const std::vector<MapOutput>& writes,
+        const Lowering& lowered,
+        uint32_t batch_bytes,
+        uint32_t page_bytes
+    ) {
         const Side side = side_of(to);
-        head.inputs = reads.size();
+        MapHead head{};
+        head.inputs = feed.reads.size();
         head.outputs = writes.size();
         head.steps = lowered.steps.size();
         head.scalars = lowered.scalars.size();
@@ -555,17 +518,84 @@ namespace nn::plan {
         head.pages = side.pages;
         head.wide = side.wide;
         head.high = side.matrix / side.wide;
-        head.batch = std::min(kMostBatch, kBatchBytes / page_bytes);
+        head.batch = (
+            std::min(
+                kMostBatch, batch_bytes / std::max(page_bytes + feed.page_bytes, 1u)
+            )
+        );
         append(command.block, &head, 1);
-        append(command.block, reads.data(), reads.size());
+        append(command.block, feed.reads.data(), feed.reads.size());
         append(command.block, writes.data(), writes.size());
         append(command.block, lowered.scalars.data(), lowered.scalars.size());
-        for (const std::vector<uint8_t>& source : sources) {
+        for (const std::vector<uint8_t>& source : feed.sources) {
             append(command.block, source.data(), source.size());
         }
         append(command.block, lowered.steps.data(), lowered.steps.size());
+        for (const MapInput& read : feed.reads) {
+            command.reads.push_back(read.address);
+        }
+        for (const MapOutput& write : writes) {
+            command.writes.push_back(write.address);
+        }
+    }
+
+    // outputs[k] = program(inputs), an input's size of 1 broadcast. `first`: where this
+    // card's part begins in the whole output, for index leaves (empty: 0).
+    inline void plan_map(
+        const Program& program,
+        const std::vector<View>& inputs,
+        const std::vector<View>& outputs,
+        const std::vector<int64_t>& first,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const std::vector<int64_t>& sizes = outputs.at(0).sizes;
+        Store to = outputs[0].store;
+        to.shape = sizes;
+        if (to.count() == 0) {
+            return;
+        }
+        Command command;
+        std::vector<MapOutput> writes;
+        std::vector<std::pair<View, View>> after;  // values to move where they belong
+        std::vector<uint8_t> in_types, out_types;
+        for (const View& input : inputs) {
+            in_types.push_back(input.store.type);
+        }
+        for (const View& output : outputs) {
+            out_types.push_back(output.store.type);
+        }
+        const Lowering lowered(program, to, first, in_types, out_types);
+        uint32_t page_bytes = 0;
+        for (size_t k = 0; k < outputs.size(); ++k) {
+            const uint8_t type = out_types[k];
+            const int64_t page = pages_from(outputs[k], View::whole(to), true);
+            MapOutput write{
+                outputs[k].store.address,
+                static_cast<uint32_t>(page),
+                type,
+                lowered.from[k],
+                0
+            };
+            if (page < 0) {
+                Store part = to;
+                part.type = type;
+                part.address = scratch_of(part, card);
+                write.address = part.address;
+                write.first = 0;
+                after.push_back({View::whole(part), outputs[k]});
+            }
+            writes.push_back(write);
+            page_bytes += kPageItems << l1_shift(type);
+        }
+        const size_t fixed = (
+            sizeof(MapHead) + writes.size() * sizeof(MapOutput) +
+            lowered.scalars.size() * 4 + lowered.steps.size() * sizeof(MapStep)
+        );
+        const Feed feed(sizes, inputs, View::whole(to), fixed, card, commands);
+        append_program(command, to, feed, writes, lowered, kBatchBytes, page_bytes);
         command.kernel = Kernel::map;
-        command.cores = std::min<uint64_t>(card.cores, head.pages);
+        command.cores = std::min<uint64_t>(card.cores, side_of(to).pages);
         commands.push_back(std::move(command));
         for (const auto& [part, output] : after) {
             plan_move(sizes, part, output, card, commands);

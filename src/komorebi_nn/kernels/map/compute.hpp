@@ -75,7 +75,7 @@ namespace nn {
             }
         }
 
-    private:
+    protected:
         // Whether the formats at hand are not those of `wide` elements.
         bool changes(bool wide) {
             const uint8_t now = wide ? 2 : 1;
@@ -123,6 +123,13 @@ namespace nn {
 
 #if defined(TRISC_MATH)
         void calculate(uint32_t page) {
+            _llk_math_wait_for_dest_available_<kSync>();
+            steps(page);
+            _llk_math_dest_section_done_<kSync, true>();
+        }
+
+        // The program on one page; the vector unit holds the registers after it.
+        void steps(uint32_t page) {
             const MapHead& head = *block_.head;
             PagePlace place{page * kPageItems, 0, 0, 0};
             if (head.placed && head.tiles) {
@@ -133,7 +140,6 @@ namespace nn {
                 place.column = (rest - place.row * head.wide) * 32;
                 place.row *= 32;
             }
-            _llk_math_wait_for_dest_available_<kSync>();
             const MapStep* step = block_.steps;
             bool vectors = false;  // whether the vector unit holds the registers
             for (uint32_t i = 0; i < head.steps; ++i, ++step) {
@@ -169,7 +175,9 @@ namespace nn {
                 }
                 run_step(*step, block_.scalars, place);
             }
-            _llk_math_dest_section_done_<kSync, true>();
+            if (!vectors) {
+                _llk_math_eltwise_sfpu_start_(0);
+            }
         }
 #endif
 
@@ -220,7 +228,7 @@ namespace nn {
             return true;
         }
 
-    private:
+    protected:
 #endif
 
         const Block block_;
@@ -229,12 +237,12 @@ namespace nn {
         uint8_t format_ = 0;   // of the last element: 1 bf16, 2 32 bits
     };
 
-    // The work after the block, to its end.
-    template <DstSync kSync>
-    __attribute__((noinline)) void map_pages(
+    // The work after the block, to its end; `Pages` is a MapCompute or a FoldCompute.
+    template <typename Pages>
+    __attribute__((noinline)) void run_batches(
         km::Compute& compute, uint32_t at, const MapTokens& tokens, uint32_t done
     ) {
-        MapCompute<kSync> map(Block(at), at - kBlockAt + kHeldAt);
+        Pages map(Block(at), at - kBlockAt + kHeldAt);
         for (;;) {
             uint32_t word = 0;
             if (!take(compute, tokens.work, word) || word == kEnd) {
@@ -264,7 +272,11 @@ namespace nn {
         PACK((give(compute, done, kEnd)));
     }
 
-    inline void run_map(km::Compute& compute, const MapTokens& tokens, uint32_t done) {
+    // `Full`, `Half`: the work with the registers as one bank and as two.
+    template <typename Full, typename Half>
+    inline void run_block(
+        km::Compute& compute, const MapTokens& tokens, uint32_t done
+    ) {
         for (;;) {
             uint32_t word = 0;
             if (!take(compute, tokens.work, word)) {
@@ -274,9 +286,9 @@ namespace nn {
                 const uint32_t at = word & ~3u;
                 invalidate_l1_cache();
                 if (reinterpret_cast<const MapHead*>(at)->full) {
-                    map_pages<DstSync::SyncFull>(compute, at, tokens, done);
+                    run_batches<Full>(compute, at, tokens, done);
                 } else {
-                    map_pages<DstSync::SyncHalf>(compute, at, tokens, done);
+                    run_batches<Half>(compute, at, tokens, done);
                 }
                 return;
             }

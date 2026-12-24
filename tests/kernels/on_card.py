@@ -12,7 +12,7 @@ import numpy as np
 import komorebi as km
 from komorebi_nn.kernels.local import Local
 
-HANDLERS = [Local.copy, Local.pages, Local.map]
+HANDLERS = [Local.copy, Local.pages, Local.map, Local.reduce]
 
 
 def main():
@@ -47,6 +47,7 @@ def main():
                     event = run.wait(handle, timeout=5.0)
                     if event.kind != "done":
                         failed[int(call)] = f"{handler.name}: {event}"
+                        print(f"call {call} failed: {event}", flush=True)
                     elif best is None or event.microseconds < best:
                         best = event.microseconds
                 us.append(best)

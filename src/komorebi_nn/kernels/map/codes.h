@@ -95,6 +95,7 @@ namespace nn {
         kGcd,
         kToF,
         kToI,
+        kNotI,
         kCodes
     };
 
