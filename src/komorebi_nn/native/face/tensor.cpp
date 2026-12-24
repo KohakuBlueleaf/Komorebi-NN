@@ -2,6 +2,7 @@
 
 #include <ATen/native/Resize.h>
 #include <c10/core/CPUAllocator.h>
+#include <c10/core/CachingDeviceAllocator.h>
 #include <c10/util/accumulate.h>
 #include <torch/csrc/utils/pybind.h>
 
@@ -22,7 +23,7 @@ namespace knn::face {
         }
 
         // Storages by size alone: what they hold is decided at their first use.
-        struct Allocator final : c10::Allocator {
+        struct Allocator final : c10::DeviceAllocator {
             c10::DataPtr allocate(size_t) override {
                 auto* ctx = new TtStorage;
                 return {ctx, ctx, &drop, tt()};
@@ -34,6 +35,54 @@ namespace knn::face {
 
             void copy_data(void*, const void*, size_t) const override {
                 TORCH_CHECK(false, "tt: a storage on tt has no host address");
+            }
+
+            // What torch.accelerator asks. Nothing is cached: memory is given back
+            // when a tensor dies.
+            bool initialized() override {
+                return bridge_if_open() != nullptr;
+            }
+
+            void emptyCache(c10::MempoolId_t) override {
+            }
+
+            void recordStream(const c10::DataPtr&, c10::Stream) override {
+            }
+
+            c10::CachingDeviceAllocator::DeviceStats getDeviceStats(
+                c10::DeviceIndex
+            ) override {
+                const Memory held = memory();
+                c10::CachingAllocator::Stat bytes;
+                bytes.current = held.allocated;
+                bytes.peak = held.peak;
+                c10::CachingDeviceAllocator::DeviceStats stats;
+                stats.allocated_bytes[0] = stats.reserved_bytes[0] = bytes;
+                stats.active_bytes[0] = stats.requested_bytes[0] = bytes;
+                return stats;
+            }
+
+            void resetAccumulatedStats(c10::DeviceIndex) override {
+            }
+
+            void resetPeakStats(c10::DeviceIndex) override {
+                bridge().device().reset_peak();
+            }
+
+            std::pair<size_t, size_t> getMemoryInfo(c10::DeviceIndex) override {
+                const Memory held = memory();
+                return {held.total - held.allocated, held.total};
+            }
+
+        private:
+            // Over all cards.
+            static Memory memory() {
+                Device& device = bridge().device();
+                Memory m = device.memory();
+                m.allocated *= device.cards();
+                m.peak *= device.cards();
+                m.total *= device.cards();
+                return m;
             }
         };
 
@@ -232,6 +281,18 @@ namespace knn::face {
 
     void unsupported(const std::string& what) {
         TORCH_CHECK_NOT_IMPLEMENTED(false, "KomorebiNNUnsupportedOperator: ", what);
+    }
+
+    void check_fits(int64_t v) {
+        if (
+            v < std::numeric_limits<int32_t>::min() ||
+            v > std::numeric_limits<int32_t>::max()
+        ) {
+            throw Error(
+                "the integer " + std::to_string(v) +
+                " does not fit: tt holds int64 as 32 bits (-2147483648 to 2147483647)"
+            );
+        }
     }
 
     DType held_as(at::ScalarType dtype) {
@@ -647,19 +708,8 @@ namespace knn::face {
 
     Value Map::number(const at::Scalar& s, at::ScalarType common) {
         if (c10::isIntegralType(common, true)) {
-            // int64's own limits, as in a mask's fill, are int32's here.
-            const int64_t v = s.toLong();
-            using Long = std::numeric_limits<int64_t>;
-            using Int = std::numeric_limits<int32_t>;
-            return (
-                i(
-                    v == Long::min()
-                        ? Int::min()
-                        : v == Long::max()
-                            ? Int::max()
-                            : static_cast<double>(v)
-                )
-            );
+            check_fits(s.toLong());
+            return i(static_cast<double>(s.toLong()));
         }
         return f(s.toDouble());
     }

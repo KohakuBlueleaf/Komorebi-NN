@@ -120,8 +120,9 @@ namespace knn {
 
         // ---- storage ----
 
-        // A tensor with undefined contents, in a layout of the device's choice. Raises
-        // OutOfMemory naming the bytes asked and free when a card has no room.
+        // A tensor with undefined contents, in a layout of the device's choice. It, and
+        // exchange, move, write, concat and gather, raise OutOfMemory naming the bytes
+        // asked and free when a card has no room; the same call may then be made again.
         virtual Tensor empty(DType dtype, const Dims& shape, Placement placement) = 0;
         // Row-major host elements into every part of `out` (bfp8 / bfp4: from fp32).
         // `data` has been read when it returns.
@@ -141,8 +142,8 @@ namespace knn {
         virtual bool done(uint64_t event) = 0;
         virtual void wait(uint64_t event) = 0;
 
-        // Ends the device once every call is done: it takes no more. Tensors may still be
-        // freed after it.
+        // Ends the device once every call is done: it takes no more. Tensors may still
+        // be freed after it.
         virtual void close() {
         }
 
@@ -174,10 +175,10 @@ namespace knn {
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out
         ) = 0;
-        // y = (x - mean) / sqrt(var + eps) * weight + bias over the dims in `dims`; var
-        // the mean squared difference. `mean` null: mean is taken as 0. weight and bias
-        // (null: none) have x's rank and broadcast. mean, var: fp32, the dims of `dims`
-        // of size 1.
+        // y = (x - mean) rstd weight + bias over the dims in `dims`, rstd being 1 /
+        // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
+        // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
+        // rstd: fp32, the dims of `dims` of size 1.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
@@ -186,7 +187,7 @@ namespace knn {
             double eps,
             const Tensor& y,
             const Tensor& mean,
-            const Tensor& var
+            const Tensor& rstd
         ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,
@@ -195,10 +196,9 @@ namespace knn {
             const Operand& grad,
             const Operand& x,
             const Operand& mean,
-            const Operand& var,
+            const Operand& rstd,
             const Operand& weight,
             uint32_t dims,
-            double eps,
             const Tensor& dx,
             const Tensor& dweight,
             const Tensor& dbias

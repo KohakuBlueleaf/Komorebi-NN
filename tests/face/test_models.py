@@ -264,3 +264,18 @@ def test_ctc(reduction, close):
         results.append((loss, x.grad))
     close(results[1][0], results[0][0], 1e-4, 1e-4)
     close(results[1][1], results[0][1], 1e-3, 1e-4)
+
+
+def test_data_between_devices(close):
+    """Offloading assigns .data: the parameter stays the object it was."""
+    model = torch.nn.Linear(6, 5)
+    weight, x = model.weight, torch.randn(3, 6)
+    want = model(x)
+    for device in ("tt", "cpu", "tt"):
+        for p in model.parameters():
+            p.data = p.data.to(device)
+        assert model.weight is weight and weight.device.type == device
+        close(model(x.to(device)), want)
+    model(x.to("tt")).sum().backward()
+    assert weight.grad.device.type == "tt"
+    assert model.to("cpu").weight is weight and weight.grad.device.type == "cpu"

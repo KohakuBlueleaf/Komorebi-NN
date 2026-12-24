@@ -133,10 +133,10 @@ namespace knn {
         // x normalised over the dims in `dims`, then times weight plus bias (null:
         // none; x's rank, broadcast). center false: by the mean square alone. Layer,
         // group (on a view with the groups a dim of their own), batch and RMS
-        // normalisation. mean (null without center) and var: fp32, reduced dims of
-        // size 1.
+        // normalisation. mean (null without center) and rstd, 1 / sqrt(var + eps):
+        // fp32, reduced dims of size 1.
         struct Normalized {
-            Input y, mean, var;
+            Input y, mean, rstd;
         };
 
         Normalized normalize(
@@ -157,11 +157,10 @@ namespace knn {
             const Input& grad,
             const Input& x,
             const Input& mean,
-            const Input& var,
+            const Input& rstd,
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
-            double eps,
             std::array<bool, 3> wanted
         );
 
@@ -344,6 +343,9 @@ namespace knn {
         void written(const Tensor& t);
         // Drops the copy used longest ago; false when there is none.
         bool drop_a_copy();
+        // `call`, again after each copy dropped for as long as a card has no room.
+        template <class Fn>
+        auto with_room(Fn&& call);
         // The view of a tensor that a call writes, and the tensor that holds it:
         // `into`'s base, or the whole of it on every card when the view needs that.
         Operand target(const Input& into);
@@ -366,11 +368,10 @@ namespace knn {
             const Input& grad,
             const Input& x,
             const Input& mean,
-            const Input& var,
+            const Input& rstd,
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
-            double eps,
             std::array<bool, 3> wanted
         );
         // A partial result combined and rounded to `dtype`.

@@ -45,6 +45,8 @@ namespace knn::face {
     // Waits for every call, then closes the device.
     void close_bridge();
 
+    // Raises, naming it, for an integer that 32 bits do not hold.
+    void check_fits(int64_t v);
     // Raises NotImplementedError for `what`.
     [[noreturn]] void unsupported(const std::string& what);
 

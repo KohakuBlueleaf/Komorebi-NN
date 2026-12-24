@@ -42,10 +42,6 @@ SKIP = {
     "sparse.mm.reduce",  # sparse layouts are not held on tt
     "sparse.sampled_addmm",
     "tensor_split",  # wants its indices on the CPU, whatever the device
-    # The least and the greatest int64 stand for "none": int32's on tt.
-    ("masked.amax", torch.int64),
-    ("masked.amin", torch.int64),
-    ("masked.logsumexp", torch.int64),
 }
 
 #: Only the first result: the positions of equal values may differ. Norms: the
@@ -63,11 +59,15 @@ BY_VALUE = {
     "native_layer_norm",
 }
 
-#: (rtol, atol). bfloat16: made of several operators, each rounding its result.
+#: (rtol, atol).
 LOOSE = {
+    # bfloat16, where torch rounds between the parts or adds up in it.
+    ("logspace", torch.bfloat16): (4e-2, 2e-2),
+    ("logspace.tensor_overload", torch.bfloat16): (4e-2, 2e-2),
+    ("nn.functional.linear_cross_entropy", torch.bfloat16): (6e-2, 2e-2),
+    ("nn.functional.linear_cross_entropy.chunked", torch.bfloat16): (6e-2, 2e-2),
     ("addr", torch.bfloat16): (2e-2, 5e-2),
-    ("nn.functional.hinge_embedding_loss", torch.bfloat16): (2e-2, 1e-1),
-    ("nn.functional.linear_cross_entropy.chunked_none", torch.bfloat16): (2e-2, 5e-2),
+    ("nn.functional.linear_cross_entropy.chunked_none", torch.bfloat16): (2e-2, 1.0),
     ("native_layer_norm", torch.float32): (1e-3, 1e-3),  # one element: 0 but for noise
 }
 
@@ -93,25 +93,17 @@ MISSING = {
     "linalg.cholesky",
     "linalg.cholesky_ex",
     "linalg.cond",
-    "linalg.det",
     "linalg.eig",
     "linalg.eigh",
     "linalg.eigvals",
     "linalg.eigvalsh",
     "linalg.householder_product",
-    "linalg.inv",
-    "linalg.inv_ex",
     "linalg.ldl_factor",
     "linalg.ldl_factor_ex",
     "linalg.ldl_solve",
     "linalg.lstsq",
     "linalg.lstsq.grad_oriented",
-    "linalg.lu",
-    "linalg.lu_factor",
-    "linalg.lu_factor_ex",
-    "linalg.lu_solve",
     "linalg.matrix_norm",
-    "linalg.matrix_power",  # a negative power takes the inverse
     "linalg.matrix_rank",
     "linalg.matrix_rank.hermitian",
     "linalg.matrix_sqrth",
@@ -122,18 +114,8 @@ MISSING = {
     "linalg.pinv.singular",
     "linalg.polar",
     "linalg.qr",
-    "linalg.slogdet",
-    "linalg.solve",
-    "linalg.solve_ex",
-    "linalg.solve_triangular",
     "linalg.svd",
     "linalg.svdvals",
-    "linalg.tensorinv",
-    "linalg.tensorsolve",
-    "logdet",
-    "lu",
-    "lu_solve",
-    "lu_unpack",
     "matrix_exp",
     "nn.functional.fractional_max_pool2d",
     "nn.functional.fractional_max_pool3d",

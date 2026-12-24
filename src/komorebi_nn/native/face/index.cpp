@@ -800,7 +800,8 @@ namespace knn::face {
         ) {
             const Bags b = bags_of(indices, offsets, include_last);
             const T flat = indices.reshape({-1});
-            T rows = weight.index_select(0, flat);
+            // Summed in float32 and rounded once.
+            T rows = weight.index_select(0, flat).to(at::kFloat);
             T one = at::ones(
                 {flat.numel()},
                 at::TensorOptions().dtype(at::kLong).device(weight.device())
@@ -814,7 +815,7 @@ namespace knn::face {
                 rows = rows.masked_fill(pad.unsqueeze(1), mode == 2 ? -INFINITY : 0.0);
             }
             const T size = at::zeros({b.bags}, one.options()).index_add(0, b.of, one);
-            T out = at::zeros({b.bags, weight.size(1)}, weight.options());
+            T out = at::zeros({b.bags, weight.size(1)}, rows.options());
             T places = at::empty({0}, one.options());
             if (mode == 2) {
                 out = at::index_reduce(out, 0, b.of, rows, "amax", false);
@@ -831,10 +832,10 @@ namespace knn::face {
             } else {
                 out.index_add_(0, b.of, rows);
                 if (mode == 1) {
-                    out = out / size.clamp_min(1).unsqueeze(1).to(out.scalar_type());
+                    out = out / size.clamp_min(1).unsqueeze(1);
                 }
             }
-            return {out, b.of, size, places};
+            return {out.to(weight.scalar_type()), b.of, size, places};
         }
 
         T embedding_bag_dense_backward(
@@ -1116,10 +1117,7 @@ namespace knn::face {
         ) {
             dim = at::maybe_wrap_dim(dim, self.dim());
             const int64_t n = self.size(dim);
-            const T rows = self.transpose(0, dim).reshape({
-                n,
-                n ? self.numel() / n : 0
-            });
+            const T rows = self.movedim(dim, 0).reshape({n, n ? self.numel() / n : 0});
             T order = at::arange(rows.size(0), self.options().dtype(at::kLong));
             for (int64_t c = rows.size(1) - 1; c >= 0; --c) {
                 const T column = rows.select(1, c).index_select(0, order);

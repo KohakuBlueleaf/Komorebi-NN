@@ -140,7 +140,9 @@ namespace knn {
     // How an element is stored. bf16 and fp32 are floats, i32 and u8 integers. bfp8 and
     // bfp4 are weights only: 16 elements in a row share an exponent and keep 7 or 3
     // bits and a sign each. The torch side holds int64, int16 and int8 as i32, bool as
-    // u8 (0 or 1), float16 as bf16 and float64 as fp32.
+    // u8 (0 or 1), float16 as bf16 and float64 as fp32. An integer from the host
+    // outside i32, scalar or upload, is an error naming it; arithmetic wraps at 32
+    // bits.
     enum class DType : uint8_t { bf16, fp32, i32, u8, bfp8, bfp4 };
 
     inline bool is_float(DType t) {
