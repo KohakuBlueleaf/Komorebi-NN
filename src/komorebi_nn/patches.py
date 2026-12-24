@@ -1,11 +1,13 @@
 """What torch does in Python for its built-in devices only, for tt too: printing,
-saving, torch.compile, and parameters kept on every card. And safetensors' files.
+saving, torch.compile, and parameters kept on every card. And safetensors' files,
+and the optimizers' default form.
 """
 
 import os
 
 import torch
 from torch.nn.modules.module import register_module_parameter_registration_hook
+from torch.optim import adam, sgd
 
 from komorebi_nn import _C, placing
 
@@ -68,6 +70,18 @@ def _keep_everywhere(module, name, param):
         _C.keep_everywhere(param, True)
 
 
+def _fused_on_tt(many, fused):
+    """An optimizer's step in several calls a parameter, for parameters on tt the same
+    step in one: `fused` takes the same arguments."""
+
+    def step(params, *args, **options):
+        on_tt = params and all(p.device.type == "tt" for p in params)
+        run = fused if on_tt and not options.get("has_complex") else many
+        return run(params, *args, **options)
+
+    return step
+
+
 class _OpenedOnTt:
     """A safetensors file whose tensors are given on tt."""
 
@@ -114,3 +128,5 @@ def install():
     torch.nn.Module._apply = _apply
     torch._TorchCompileInductorWrapper.__call__ = _compile_graph
     register_module_parameter_registration_hook(_keep_everywhere)
+    adam._multi_tensor_adam = _fused_on_tt(adam._multi_tensor_adam, adam._fused_adam)
+    sgd._multi_tensor_sgd = _fused_on_tt(sgd._multi_tensor_sgd, sgd._fused_sgd)
