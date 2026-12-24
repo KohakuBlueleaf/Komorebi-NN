@@ -114,7 +114,23 @@ def nonzero(rng, n):
 
 WIDE, ANY = log(-60, 60, True), log(-120, 120, True)
 NEAR = line(-10, 10)
+
+
 # operation: (what float64 gives, the bound in u, how each operand is drawn)
+def gated(gate, most):
+    """x gate(x), x no less than -most."""
+
+    def of(x):
+        x = np.maximum(x, -most)
+        return np.where(x == np.inf, x, x * gate(x))
+
+    return of
+
+
+def sigmoid(x):
+    return 1 / (1 + np.exp(-x))
+
+
 REAL = {
     "add": (np.add, 2, mix(NEAR, WIDE), mix(NEAR, WIDE)),
     "sub": (np.subtract, 2, mix(NEAR, WIDE), mix(NEAR, WIDE)),
@@ -169,6 +185,17 @@ REAL = {
     "ceil": (np.ceil, 0, mix(NEAR, WIDE)),
     "trunc": (np.trunc, 0, mix(NEAR, WIDE)),
     "round": (np.rint, 0, mix(NEAR, WIDE)),
+    "silu_short": (gated(sigmoid, 87), 2**13, mix(line(-80, 100), NEAR)),
+    "gelu_short": (
+        gated(lambda x: each(math.erfc)(x * -(0.5**0.5)) / 2, 13),
+        2**13,
+        mix(line(-12, 20), NEAR),
+    ),
+    "gelu_tanh_short": (
+        gated(lambda x: sigmoid((x + 0.044715 * x**3) * (8 / math.pi) ** 0.5), 10),
+        2**13,
+        mix(line(-9, 20), NEAR),
+    ),
 }
 COMPARE = {"eq": np.equal, "ne": np.not_equal, "lt": np.less, "le": np.less_equal}
 

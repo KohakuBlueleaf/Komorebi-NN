@@ -3,6 +3,7 @@
 #pragma once
 
 #include "reduce.hpp"
+#include "row_norm.hpp"
 
 namespace nn::plan {
 
@@ -113,6 +114,12 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
+        if (
+            dims == 1u << (x.sizes.size() - 1) &&
+            plan_rows(x, weight, bias, eps, y, mean, rstd, card, commands)
+        ) {
+            return;
+        }
         const View var = between(x.sizes, dims, rstd, card);
         Steps values;
         values.read(0, x);

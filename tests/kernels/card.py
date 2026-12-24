@@ -17,10 +17,31 @@ HERE = Path(__file__).resolve().parent
 KERNELS = HERE.parents[1] / "src/komorebi_nn/kernels"
 FOLDER = Path(os.environ.get("NN_TEST_FOLDER", HERE / "build"))
 PAGE = 1024
-BASE = int(os.environ.get("NN_TEST_BASE", "0"), 0)  # the arena's bank address
+BASE = int(os.environ.get("NN_TEST_BASE", "0"), 0)  # the arena's, where given
 CORES, BANKS = 120, 8  # a Blackhole card's
 DTYPES = {"bf16": 0, "fp32": 1, "i32": 2, "u8": 3}
 WORDS = {"bf16": np.uint16, "fp32": np.float32, "i32": np.int32, "u8": np.uint8}
+
+
+def start_job(log, *words):
+    """on_card.py with `words`, started by $NN_ON_CARD: a queue's command, or none."""
+    start = shlex.split(os.environ.get("NN_ON_CARD", ""))
+    job = [*start, sys.executable, str(HERE / "on_card.py"), *map(str, words)]
+    with open(log, "w") as out:
+        ended = subprocess.run(job, check=False, stdout=out, stderr=out)
+    if ended.returncode:
+        tail = log.read_text()[-3000:]
+        raise SystemExit(f"the card job ended {ended.returncode}:\n{tail}")
+
+
+def card_base():
+    """The arena's bank address on a card: $NN_TEST_BASE, else what a session gives,
+    asked once and kept in the tests' folder."""
+    kept = FOLDER / "base.txt"
+    if not BASE and not kept.exists():
+        FOLDER.mkdir(parents=True, exist_ok=True)
+        start_job(FOLDER / "base.log", "--base", kept)
+    return BASE or int(kept.read_text(), 0)
 
 
 def library():
@@ -138,9 +159,9 @@ class Memory:
                 raise RuntimeError(f"core {failed - 1} did not end")
 
     def run_on_card(self, calls, name, repeat=1):
-        """Runs the calls (lists of commands) in one card job, which $NN_ON_CARD starts
-        (a queue's command, else none), and takes back the memory. Returns the best
-        microseconds of each command of each call, or the error of a call."""
+        """Runs the calls (lists of commands) in one card job and takes back the memory.
+        Returns the best microseconds of each command of each call, or the error of a
+        call."""
         folder = FOLDER / name
         folder.mkdir(parents=True, exist_ok=True)
         used = -(-self.next // 4096) * self.banks
@@ -152,14 +173,7 @@ class Memory:
         call = np.repeat(np.arange(len(calls)), [len(c) for c in calls])
         sizes = [[k, n, len(b)] for k, n, b in flat]
         np.savez(folder / "commands.npz", call=call, sizes=sizes, blocks=blocks)
-        job = [sys.executable, str(HERE / "on_card.py"), str(folder)]
-        job += [hex(self.base), str(repeat)]
-        start = shlex.split(os.environ.get("NN_ON_CARD", ""))
-        with open(folder / "log.txt", "w") as log:
-            ended = subprocess.run([*start, *job], check=False, stdout=log, stderr=log)
-        if ended.returncode:
-            tail = (folder / "log.txt").read_text()[-3000:]
-            raise SystemExit(f"the card job ended {ended.returncode}:\n{tail}")
+        start_job(folder / "log.txt", folder, hex(self.base), repeat)
         after = np.load(folder / "after.npy", mmap_mode="r")
         self.image[: len(after)] = after
         said = json.loads((folder / "said.json").read_text())

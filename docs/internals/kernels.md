@@ -132,6 +132,11 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
+- `silu_short`, `gelu_short` and `gelu_tanh_short` are right to 2^-11, for values that come from
+  bf16 and go to bf16; the face takes them there and the full functions elsewhere. Each is
+  max(x, 0) - t f(-t), t = |x|, with one exponential and one reciprocal: 2 x 1,024 x 5,120
+  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`.
+
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
@@ -279,7 +284,7 @@ composed once; each further command and each part to join is added.
 
 ### Where the results differ from float64
 
-`python tests/kernels/test_reduce.py --cases 1500` compares with float64; n is the count of
+`python tests/kernels/test_reduce.py --cases 1500 --card` compares with float64; n is the count of
 elements reduced to one, u is 2^-24.
 
 | Operation | Bound | Largest part of it seen |
@@ -292,6 +297,26 @@ elements reduced to one, u is 2^-24.
 A variance loses as many digits as the mean has more than the deviation: with a mean of 100
 and a deviation of 0.001 three digits are left. To keep them, subtract the mean first, in the
 program of a second reduction.
+
+## A normalisation of rows
+
+A layer or RMS norm over the last dimension of tiles is one command, `normalize` (norm/, planned
+by plan/row_norm.hpp). A core holds whole tile rows. Math adds up each row's distances from a
+pivot, the mean of 8 of its elements, and their squares, in 8 columns side by side; it folds the 8
+by turning the vector, and leaves `times` and `plus` of y = x times + plus in a register that no
+other page replaces. Then it brings the row again from L1, four tiles at a time with one page of
+the weight's and the bias' values for them, and pack writes y over x. x is read from DRAM once and
+nothing but y and the statistics is written.
+
+| bf16, one card | Reductions and maps | `normalize` |
+|---|---:|---:|
+| 4 x 1,024 x 1,280, weight and bias | 306 us | 82 us |
+| 2 x 4,096 x 1,536, weight and bias | 515 us | 158 us |
+| 2 x 24 x 4,096 x 64, RMS, weight | 1,265 us | 197 us |
+
+It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
+elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
+so long that one core each is slower than all cores on pieces of them.
 
 ## Softmax and the normalisations
 
@@ -311,16 +336,17 @@ it starts from a rounded result.
 `tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6 and
 compares them with numpy, bit for bit. Without `--card` the reader's own code runs on the host.
 With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's command) and
-which holds the card only to send, run and fetch. The image is made for the bank address in
-`NN_TEST_BASE`; the job stops and says the right one when the card gives another.
+which holds the card only to send, run and fetch. The image is made for the bank address a
+session gives the arena, asked of a card once and kept in the tests' folder (`NN_TEST_BASE` says
+it without asking).
 
 `tests/kernels/test_contract.py` draws products and convolutions, compared with float64.
 
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of
 integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and
-`bench_map.py` print times; `test_reduce.py` and `bench_reduce.py` do the same for reductions,
-on a card.
+`bench_map.py` print times. `test_reduce.py` plans random reductions, and with `--card` runs and
+judges them; `bench_reduce.py` prints their times.
 
 ```sh
 export PYTHONPATH=src
@@ -328,5 +354,5 @@ python tests/kernels/test_move.py --cases 3000
 python tests/kernels/test_move.py --cases 3000 --card
 python tests/kernels/test_map.py --steps --cases 1000
 python tests/kernels/test_map.py --ops
-python tests/kernels/test_reduce.py --cases 1500
+python tests/kernels/test_reduce.py --cases 1500 --card
 ```

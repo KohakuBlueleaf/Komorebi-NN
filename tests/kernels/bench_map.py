@@ -5,7 +5,7 @@ import argparse
 import sys
 
 import numpy as np
-from card import BASE, CORES, Memory, Tensor
+from card import CORES, Memory, Tensor, card_base
 from map_cases import Program
 
 SHAPES = ((1,), (32, 32), (256, 256), (1024, 1024), (16, 1024, 1024))
@@ -85,7 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--megabytes", type=int, default=2048)
     args = parser.parse_args()
-    memory = Memory(args.megabytes, BASE)
+    memory = Memory(args.megabytes, card_base())
     drawn = list(cases(memory))
     times, failed = memory.run_on_card([c[1] for c in drawn], "bench_map", repeat=5)
     for i, (what, commands, elements) in enumerate(drawn):

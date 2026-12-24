@@ -4,7 +4,7 @@ import argparse
 import sys
 
 import numpy as np
-from card import BASE, WORDS, Memory, Tensor
+from card import WORDS, Memory, Tensor, card_base
 
 
 def strides_of(shape):
@@ -62,7 +62,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--megabytes", type=int, default=2048)
     args = parser.parse_args()
-    memory = Memory(args.megabytes, BASE)
+    memory = Memory(args.megabytes, card_base())
     listed = list(cases(memory))
     times, failed = memory.run_on_card([c[1] for c in listed], "bench_move", repeat=5)
     for i, (what, commands, size) in enumerate(listed):

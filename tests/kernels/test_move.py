@@ -7,7 +7,7 @@ import time
 from collections import Counter
 
 import numpy as np
-from card import BASE, CORES, Memory, Tensor
+from card import CORES, Memory, Tensor, card_base
 from move_cases import case_of
 
 
@@ -59,7 +59,7 @@ def main():
     parser.add_argument("--card", action="store_true")
     args = parser.parse_args()
     began = time.time()
-    base = BASE if args.card else 4096
+    base = card_base() if args.card else 4096
     memory = Memory(args.megabytes, base, args.cores, args.banks)
     cases = draw(args, memory)
     drawn, failed = time.time(), {}

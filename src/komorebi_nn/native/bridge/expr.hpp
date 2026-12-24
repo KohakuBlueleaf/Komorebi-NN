@@ -74,6 +74,12 @@ namespace knn {
         ceil,
         trunc,
         round,  // half to even
+        // To a bf16's accuracy, 2^-11 relative; below -87, -13 and -10, -inf too,
+        // what
+        // they are there, under 2e-36.
+        silu_short,
+        gelu_short,
+        gelu_tanh_short,
         // i. idiv drops the fraction; shr keeps the sign; gcd is not negative.
         idiv,
         bit_and,
@@ -259,6 +265,9 @@ namespace knn {
     KNN_UNARY(ceil, ceil)
     KNN_UNARY(trunc, trunc)
     KNN_UNARY(round, round)
+    KNN_UNARY(silu_short, silu_short)
+    KNN_UNARY(gelu_short, gelu_short)
+    KNN_UNARY(gelu_tanh_short, gelu_tanh_short)
     KNN_UNARY(bits_f, bits_f)
     KNN_UNARY(bits_i, bits_i)
 #undef KNN_UNARY

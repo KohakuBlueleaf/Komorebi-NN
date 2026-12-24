@@ -6,7 +6,7 @@ import ctypes
 import sys
 
 import numpy as np
-from card import BASE, WORDS, Memory, Tensor
+from card import WORDS, Memory, Tensor, card_base
 from map_cases import Program
 from test_reduce import OPS
 
@@ -57,7 +57,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--megabytes", type=int, default=1024)
     args = parser.parse_args()
-    memory = Memory(args.megabytes, BASE)
+    memory = Memory(args.megabytes, card_base())
     drawn = list(cases(memory))
     times, failed = memory.run_on_card([c[1] for c in drawn], "bench_reduce", repeat=5)
     for i, (what, commands, size) in enumerate(drawn):

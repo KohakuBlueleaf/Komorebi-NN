@@ -64,6 +64,9 @@ namespace nn::plan {
         ceil,
         trunc,
         round,
+        silu_short,
+        gelu_short,
+        gelu_tanh_short,
         idiv,
         bit_and,
         bit_or,
@@ -102,7 +105,7 @@ namespace nn::plan {
         if (op == Op::where) {
             return kWhere;
         }
-        if (op >= Op::div && op <= Op::round) {
+        if (op >= Op::div && op <= Op::gelu_tanh_short) {
             return kDiv + n - static_cast<uint8_t>(Op::div);
         }
         if (op >= Op::idiv && op <= Op::to_i) {

@@ -5,8 +5,9 @@ import ctypes
 import sys
 
 import numpy as np
-from card import BASE, WORDS, Memory, Tensor
+from card import WORDS, Memory, Tensor, card_base
 
+KERNELS = ("copy", "pages", "map", "reduce", "product", "attention", "normalize")
 SHAPES = {  # the norms' views: sizes, dims, the weight's, tiles
     "LayerNorm of tokens": ((4, 1024, 1280), (2,), (1, 1, 1280), True),
     "LayerNorm of an image's": ((2, 4096, 1536), (2,), (1, 1, 1536), True),
@@ -29,7 +30,10 @@ def cases(memory):
     for what, (sizes, dims, affine, tiles) in SHAPES.items():
         x, y = (Tensor(memory, "bf16", sizes, tiles) for _ in range(2))
         stats = [1 if d in dims else n for d, n in enumerate(sizes)]
-        mean, rstd = (Tensor(memory, "fp32", stats, tiles) for _ in range(2))
+        mean, rstd = (
+            Tensor(memory, "fp32", stats, tiles and dims != (len(sizes) - 1,))
+            for _ in range(2)
+        )
         scale = [Tensor(memory, "bf16", (affine[-1],), False) for _ in range(2)]
         if not tiles:
             scale = [Tensor(memory, "bf16", affine[-2:], False) for _ in range(2)]
@@ -51,7 +55,7 @@ def cases(memory):
 
 
 def main():
-    memory = Memory(1024, BASE)
+    memory = Memory(1024, card_base())
     drawn = list(cases(memory))
     times, failed = memory.run_on_card([c[1] for c in drawn], "bench_norm", repeat=5)
     for i, (what, commands, size) in enumerate(drawn):
@@ -60,7 +64,7 @@ def main():
             continue
         us = sum(times[i])
         kinds = " + ".join(f"{t:.1f}" for t in times[i])
-        run = [f"{('copy', 'pages', 'map', 'reduce')[c[0]]} {c[1]}" for c in commands]
+        run = [f"{KERNELS[c[0]]} {c[1]}" for c in commands]
         print(f"{what:26} {us:7.1f} us {size / us / 1000:6.1f} GB/s  {kinds} {run}")
 
 

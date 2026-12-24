@@ -56,9 +56,28 @@ namespace knn::face {
             });
         }
 
-        T& gelu_out(const T& x, c10::string_view approximate, T& out) {
+        // Whether a value goes from bf16 to bf16, so that the short forms do.
+        bool in_halves(const T& x, const T& out) {
+            return (
+                x.scalar_type() == at::kBFloat16 && out.scalar_type() == at::kBFloat16
+            );
+        }
+
+        T& silu_out(const T& x, T& out) {
+            const bool half = in_halves(x, out);
             return each(x, out, [&](Map& m) {
-                return approximate == "tanh" ? gelu_tanh(m.f(x)) : gelu(m.f(x));
+                return half ? silu_short(m.f(x)) : silu(m.f(x));
+            });
+        }
+
+        T& gelu_out(const T& x, c10::string_view approximate, T& out) {
+            const bool half = in_halves(x, out);
+            return each(x, out, [&](Map& m) {
+                const Value v = m.f(x);
+                if (approximate == "tanh") {
+                    return half ? gelu_tanh_short(v) : gelu_tanh(v);
+                }
+                return half ? gelu_short(v) : gelu(v);
             });
         }
 
@@ -713,6 +732,7 @@ namespace knn::face {
         op(m, "_nested_tensor_from_mask_left_aligned", &left_aligned);
         op(m, "elu.out", &elu_out);
         op(m, "elu_backward.grad_input", &elu_backward_out);
+        op(m, "silu.out", &silu_out);
         op(m, "gelu.out", &gelu_out);
         op(m, "gelu_backward.grad_input", &gelu_backward_out);
         op(m, "glu.out", &glu_out);

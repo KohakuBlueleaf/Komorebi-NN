@@ -167,6 +167,14 @@ namespace knn::host {
                     return std::trunc(a);
                 case Op::round:
                     return std::nearbyint(a);
+                case Op::silu_short:
+                    return a / (1.0 + std::exp(-double(a)));
+                case Op::gelu_short:
+                    return a * 0.5 * std::erfc(a * -0.70710678118654752);
+                case Op::gelu_tanh_short: {
+                    const double t = (a + 0.044715 * a * a * a) * 1.5957691216057307;
+                    return a / (1.0 + std::exp(-t));
+                }
                 default:
                     throw Error(std::string("host: map step ") + name(op));
             }
