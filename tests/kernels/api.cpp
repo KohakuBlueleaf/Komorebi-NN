@@ -20,9 +20,13 @@ namespace {
     // tensor of 4096-byte pages holds it.
     uint8_t* image = nullptr;
     uint32_t base = 0, banks = 8;
+    uint64_t bank_bytes = 0;  // not 0: the image is bank after bank of so many bytes
 
     uint64_t place_in(uint32_t bank, uint64_t address) {
         const uint64_t at = address - base;
+        if (bank_bytes != 0) {
+            return bank * bank_bytes + at;
+        }
         return (at / 4096 * banks + bank) * 4096 + at % 4096;
     }
 
@@ -226,6 +230,12 @@ void nn_memory(uint8_t* bytes, uint32_t from, uint32_t count) {
     image = bytes;
     base = from;
     banks = count;
+}
+
+// The same for a memory that holds bank after bank, `each` bytes of one.
+void nn_banks(uint8_t* bytes, uint32_t count, uint64_t each) {
+    nn_memory(bytes, 0, count);
+    bank_bytes = each;
 }
 
 // A storage's elements between the memory and row-major order (put: into the memory).

@@ -1,0 +1,190 @@
+---
+title: The bridge
+summary: The interface between the torch side and the cards - its files, how a call runs, where results live on several cards, and which call every operator uses.
+---
+
+# The bridge
+
+`src/komorebi_nn/native/bridge/` is plain C++ with no torch and no Komorebi types.
+
+| File | What |
+|---|---|
+| `tensor.hpp` | `Tensor`, `View`, `Input`, `Placement`, `Storage`, `Error` |
+| `expr.hpp` | `Expr`, the operation of a map, and `Program`, its steps on registers |
+| `bridge.hpp` | `Bridge`, what the torch side calls |
+| `device.hpp` | `Device`, what an implementation provides |
+| `host/` | the reference implementation: host memory, plain loops |
+| `card/` | the Tenstorrent implementation |
+
+## How a call runs
+
+`Bridge` is written once, for every implementation. For a call it
+
+1. checks the arguments, and raises for an input whose own call failed;
+2. chooses the placement of the inputs and the result (below), and exchanges the inputs
+   that live elsewhere;
+3. asks the device (`Device::takes`) for each input that is a view whether the call can read
+   it as it lies, and makes contiguous (`Device::move`) only the others;
+4. makes the outputs (`Device::empty`) and gives the device operands: a base tensor and one
+   view of it a card.
+
+So a `Device` checks nothing and knows no broadcasting of ranks, no dtype promotion and no
+placement rule: it does the same work on each card, on that card's part. `x[:, 1:3] += y`, heads
+split from a projection and a transposed operand are one pass over the data. A map writes
+its outputs in place through a view too. The reference implementation takes every view,
+so the way without copies is the one the tests run.
+
+A map's expression is steps on at most 8 registers, with constants outside the
+steps: `x + 2 * y` and `x + 3 * y` have the same steps. A device can interpret the steps, or
+keep something prepared by them.
+
+### Memory order
+
+A result keeps the memory order of its operands. A call that does so returns an `Input`: a new dense tensor and the
+view of it that has the asked shape.
+
+- `map`, `cast` and `normalize` run in the order of what they write in place, else of their first full operand (none
+  of its dims broadcast) that is not row-major, else row-major; `concat` in that of its largest part. The result lies
+  in it.
+- `conv`, `conv_input_grad` and `max_pool` make their images channels last: a dense [N, H, W, C] seen as
+  [N, C, H, W]. A device always takes images so; `Device::takes` is asked about any other, and what it does not take
+  is moved to channels last.
+- `attention`'s output lies as q does, and its gradients as q, k and v do, where `Device::takes` allows that order
+  of an output. Heads split from a projection are then joined again by a view.
+- Everything else returns row-major order.
+
+## Several cards
+
+A tensor is on every card (`same`), on one (`one`), or split over them along a dim
+(`split`): card c holds `ceil(n / cards)` elements from `c * ceil(n / cards)`, the last cards
+fewer or none. Any size can be split. A new tensor of at least 1 MiB is split along its first
+dim that has an element for each card; a smaller one is `same`.
+
+Every call takes inputs placed in any way, and picks among the ways to run it below the one
+that takes the least time by the device's `Rates`:
+
+- the busiest card's work over the rate of one card;
+- for each exchange its start and its bytes over the link's rate. Reading a part of a `same`
+  tensor is no exchange;
+- one start more when the result is split, for the exchange it may need later.
+
+So a small call stays `same`, work worth sharing is split and its result stays split.
+
+A tensor gathered for a call is kept beside the split one and serves later calls, until the
+tensor is written, or a card has no room: then the copies go first, the one used longest ago
+before the others. A weight is gathered once a training step.
+
+| Call | Ways, besides everything `same` |
+|---|---|
+| map | everything split along one dim |
+| map in place | where the tensor it writes is |
+| reduce | split along a kept dim; along a reduced dim (sum, mean, max, min: a term a card) |
+| softmax, scan, sort | split along another dim |
+| normalize and its gradients | split along a dim not normalised; along a normalised one, the statistics from a term a card |
+| matmul | a batch dim, a's rows, or b's columns split; the inner dim split (a term a card) |
+| conv | the batch; the output channels (w split along O, x `same`); whole groups |
+| conv_input_grad | the batch; the input channels (w split along C); whole groups |
+| conv_weight_grad | the batch (a term a card); the output or the input channels; whole groups |
+| attention and its gradients | batch or heads |
+| max_pool | batch or channels |
+| concat, gather, scatter | split along another dim; gather also with the index split along `dim` |
+| move, write, a view as an operand | where the base is, when the view keeps each card's elements on it |
+
+A term is held in fp32 whatever the result's dtype, and the combined sum is rounded
+once, so two cards give a bf16 result as good as one card's. `partial` never leaves
+a call.
+
+## Every Core ATen operator
+
+A *view* changes sizes and strides only and makes no call; the call that reads it gets the
+view in its `Input`. `into` names a map writing in place.
+
+| Calls | Operators |
+|---|---|
+| map, one input | `abs` `acos` `acosh` `asin` `asinh` `atan` `atanh` `bitwise_not` `ceil` `cos` `cosh` `elu` `erf` `exp` `expm1` `floor` `gelu` `hardtanh` `isinf` `isnan` `leaky_relu` `log` `log10` `log1p` `log2` `logical_not` `neg` `reciprocal` `relu` `round` `rsqrt` `sigmoid` `sign` `sin` `sinh` `sqrt` `tan` `tanh` `trunc` |
+| map, two inputs or a scalar | `add.Scalar` `add.Tensor` `atan2` `atan2.out` `bitwise_and.Scalar` `bitwise_and.Tensor` `bitwise_or.Scalar` `bitwise_or.Tensor` `bitwise_xor.Scalar` `bitwise_xor.Tensor` `div.Scalar` `div.Scalar_mode` `div.Tensor` `div.Tensor_mode` `eq.Scalar` `eq.Tensor` `fmod.Scalar` `fmod.Tensor` `ge.Scalar` `ge.Tensor` `gt.Scalar` `gt.Tensor` `le.Scalar` `le.Tensor` `logical_and` `logical_or` `logical_xor` `lt.Scalar` `lt.Tensor` `maximum` `minimum` `mul.Scalar` `mul.Tensor` `ne.Scalar` `ne.Tensor` `pow.Scalar` `pow.Tensor_Scalar` `pow.Tensor_Tensor` `remainder.Scalar` `remainder.Tensor` `sub.Scalar` `sub.Tensor` |
+| map, more inputs | `clamp` `clamp.Tensor` `where.self` |
+| map, no input (constants, `index`) | `arange.start_step` `fill.Scalar` `full` `full_like` `scalar_tensor` |
+| map (cast), exchange, upload, download | `_to_copy` `_local_scalar_dense` `copy` |
+| empty | `empty.memory_format` `empty_strided` `resize_` |
+| reduce | `amax` `amin` `any` `any.dim` `any.dims` `argmax` `argmin` `max.dim` (with gather) `mean` `mean.dim` `min.dim` (with gather) `prod` `prod.dim_int` `sum.dim_IntList` `var.correction` `var.dim` |
+| softmax | `_softmax` `_log_softmax` |
+| normalize, normalize_backward | `_native_batch_norm_legit` `_native_batch_norm_legit.no_stats` `native_group_norm` `native_group_norm_backward` `native_layer_norm` `native_layer_norm_backward` |
+| map with given statistics | `_native_batch_norm_legit_no_training` |
+| matmul | `addmm` `bmm` `mm` |
+| matmul with weights made by map | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` `_fft_r2c` `_fft_c2r` |
+| map and reduce | `_cdist_forward` `_pdist_forward` |
+| conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |
+| conv, conv_input_grad with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool2d_backward` `avg_pool3d` |
+| max_pool; scatter add | `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
+| view | `alias` `as_strided` `diagonal` `expand` `permute` `select.int` `slice.Tensor` `split_with_sizes` `squeeze.dim` `squeeze.dims` `unsqueeze` `view` |
+| sizes only, no tensor | `sym_is_contiguous` `sym_numel` `sym_size.int` `sym_storage_offset` `sym_stride.int` |
+| move | `clone` `flip` (negative strides) `repeat` (strides of 0) |
+| write put | `constant_pad_nd` (over a fill) `select_scatter` `slice_scatter` |
+| write add | `col2im` |
+| concat | `cat` |
+| gather | `embedding` `gather` `index.Tensor` `index_select` `reflection_pad1d` `reflection_pad2d` `reflection_pad3d` `replication_pad2d` `replication_pad3d` `upsample_nearest2d.vec` |
+| gather and map | `grid_sampler_2d` |
+| scatter | `scatter.src` `scatter.value` `scatter_add` `scatter_reduce.two` `index_put` `embedding_dense_backward` |
+| gather and reduce | `_embedding_bag` |
+| scan | `cumsum` |
+| scan, gather and map | `masked_scatter` |
+| sort | `sort` `topk` |
+| nonzero | `nonzero` |
+| random | `rand` `randn` |
+| random and map | `native_dropout` |
+| random and sort | `randperm` |
+
+## The old bridge's calls
+
+What the torch side of Kohaku-TT calls, and what it becomes.
+
+| Kohaku-TT's bridge | Here |
+|---|---|
+| `unary` `binary` `binary_scalar` `clamp` `where` `addcmul` `addcdiv` `lerp` `typecast` `bitcast` `complex_mul` `gelu_backward` `tril` `full` `full_like` `shared_full` `empty_like` `arange` `arange_range` `scaled_copy` `adam_step` `rotary` | `map` |
+| `group_norm_affine` `nll_loss` `nll_loss_backward` | `map`, with `reduce`, `gather` and `scatter` |
+| `sum` `mean` `prod` `amax` `argmax_last` `argmax_own` | `reduce` |
+| `softmax` | `softmax` |
+| `layer_norm` `rms_norm` `rms_norm_train` `group_norm_moments` `group_norm_stats` `group_norm_rows` `group_norm_rows_sums` `group_norm_rows_supported` `group_norm_twin_supported` `own_norm_kernels` | `normalize` |
+| `layer_norm_backward` `rms_norm_backward` `group_norm_rows_backward` | `normalize_backward` |
+| `mm` `linear` `is_block` | `matmul` (a transposed operand is a view) |
+| `conv2d` `conv2d_nhwc` `nhwc_conv` `own_grouped_conv` `ttnn_grouped_conv` | `conv` |
+| `conv2d_input_grad` `conv2d_nhwc_input_grad` `own_grouped_input_grad` | `conv_input_grad` |
+| `conv2d_weight_grad` `conv2d_nhwc_weight_grad` `own_grouped_weight_grad` | `conv_weight_grad` |
+| `sdpa` `sdpa_train` `sdpa_pitched` `sdpa_lengths` `sdpa_varlen` and what asks first: `sdpa_refusal` `sdpa_flash_supported` `sdpa_pitched_supported` `sdpa_train_ragged` `flash_attention_enabled` `ktt_flash` `count_math_attention` `debug_flash_dump` | `attention` (lengths: a mask; varlen: offsets; `sdpa_pitched`: views) |
+| `sdpa_train_backward` `sdpa_lengths_backward` `sdpa_varlen_backward` | `attention_backward` |
+| `reshape` `permute` `slice` `repeat` `select_last` `split_heads` `split_qkv_heads` `concat_heads` `pixel_shuffle` `upsample_nearest` `clone` `as_stored` | a view, read by the call that needs it; `move`, `dense` |
+| `copy_into` `note_in_place` `aliases` | `write`, or `map` with `into` |
+| `concat` `interleave_columns` | `concat` |
+| `gather` `embedding_rows` `row_gather` | `gather` |
+| `scatter` `index_copy_rows` | `scatter` |
+| `cumsum` `cumprod` | `scan` |
+| `sort` `topk` | `sort` |
+| `uniform` `normal` `bernoulli` `philox_uniform` `philox_enabled` | `random`, with `map` |
+| `upload` `upload_auto` `upload_placed` `download` `empty` `empty_auto` | `upload`, `download`, `empty` with `placement_for` |
+| `distribute`, and `replicated` `converted` `conversions_of` `reduce_add` `reduce_linear` `mesh_rs` | `place`; copies kept inside `Bridge` |
+| `placement` `dtype` `device_sizes` | fields of `Tensor` |
+| `local_view` `adopt_placed` `local_sizes` `download_local` | inside `Bridge`; `Tensor::local()` |
+| `stale` `never_computed` | `Error` at the use |
+| `synchronize` `memory_stats` `mem_info` `reset_peak_memory` `counters` `mesh_counters` `reset_mesh_counters` `mesh_size` `mesh_shape` `shard_min_bytes` | `wait`, `Device::memory`, `counters`, `cards` |
+| `open` `close` `mark_exiting` | making and dropping the `Bridge` |
+| `numerics_push` `numerics_pop` `numerics_current` `numerics_set_backward_probe` | `set_precision` |
+| formats: `format` `to_format` `to_nchw` `to_nhwc` `to_head_major` `convert_layout` `view_as` `stored_sizes_of` `device_sizes_of` `fold_rule` `fold_enabled` `flat_vector` `flat_from_taps` `tap_major` `head_major_rule` `head_major_reads` `reset_head_major_reads` `count_head_major_read` `layout_reader` `layout_conversions` `layout_expansions` `nhwc_propagation` `padding_max` `column_programs` | none: the device picks tile or row for each tensor |
+| traces: `trace_begin` `trace_end` `trace_abort` `trace_execute` `trace_release` `trace_placement` `trace_footprint` `trace_l1_state` `traces_alive` `tracing` `set_tracing` `capturing` `keep_in_dram` `try_fence` `unsafe_buffers` `write_epoch` `buffer_range` | none: nothing is captured |
+| TT-NN and its kernels: `cb_budget` `clear_program_cache` `compute_grid` `read_device_profiler` `launch_phases` `reset_launch_phases` `conv_weight_preps` `nhwc_conv_runs` `nhwc_conv_fallbacks` `nhwc_conv_input_moves` `nhwc_conv_last_plan` `nhwc_conv_debug_plan` `nhwc_wgrad_runs` `nhwc_wgrad_last_plan` `nhwc_wgrad_debug_plan` `nhwc_xt_rotates` | none |
+| `run_program` `run_registered` `user_program` | later: a user's Komorebi class as an operator |
+
+## Dtypes
+
+The cards hold six: bf16, fp32, i32, u8, bfp8, bfp4. The torch side holds the others so:
+
+| torch | held as | |
+|---|---|---|
+| `int64` | i32 | a value outside -2147483648 .. 2147483647, uploaded or as a scalar, raises, naming it; arithmetic wraps at 32 bits |
+| `int16` `int8` | i32 | wrapped at their own width after each operation |
+| `uint8` `bool` | u8 | |
+| `float16` | bf16 | 8 significant bits for 11; one warning a process |
+| `float64` | fp32 | 24 significant bits for 53; one warning a process |
+| `complex64` | fp32 pairs | |
+
+`dtype` and `itemsize` stay what the user asked for.

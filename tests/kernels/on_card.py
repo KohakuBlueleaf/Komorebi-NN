@@ -7,10 +7,10 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-from komorebi_nn.kernels.move.move import Move
-
 import komorebi as km
+import numpy as np
+
+from komorebi_nn.kernels.move.move import Move
 
 HANDLERS = [Move.copy, Move.pages]
 
