@@ -1,6 +1,5 @@
-// The words of a product, out[i, j] = sum over k = (tap t, channel c) of a[i, k] b[k,
-// j]
-// + bias[j]; a[i, (t, c)] is row source(i, t), column c of a's storage, or 0.
+// A product, out[i, j] = sum over k = (tap t, channel c) of a[i, k] b[k, j] + bias[j];
+// a[i, (t, c)] is row source(i, t), column c of a's storage, or 0.
 #pragma once
 
 #include <stdint.h>
@@ -219,9 +218,8 @@ namespace nn {
         Chunk(const Product& p, const Seat& here, uint32_t number, uint32_t at) :
             block(p, here, number) {
             const uint32_t chunk = at - number * p.groups * p.pieces;
-            // Channels in the inner loop, each cell from its own: pages of one channel
-            // are often in one bank. Where source rows are kept, the taps that share
-            // them are.
+            // Channels in the inner loop, for a channel's pages are often in one bank;
+            // where source rows are kept, the taps that share them.
             const uint32_t inner = p.keeps_rows ? p.pieces : p.groups;
             const uint32_t outer = chunk / inner, in = chunk - outer * inner;
             piece = p.keeps_rows ? in : outer;

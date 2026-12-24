@@ -55,8 +55,8 @@ def main():
         marks.append(("send", time.time()))
         arena.write(image)
         us = [None] * len(calls)
-        # A call's copies before its product, the products, the copies after them: a load
-        # each, for the two classes are not one program yet.
+        # A call's copies before its product, the products, the copies after them: a
+        # load each.
         product = sizes[:, 0] == PRODUCT
         later = np.array(
             [any(product[:i] & (calls[:i] == call)) for i, call in enumerate(calls)]

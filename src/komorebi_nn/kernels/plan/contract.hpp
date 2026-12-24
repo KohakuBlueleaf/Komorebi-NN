@@ -515,9 +515,8 @@ namespace nn::plan {
         return stride > 0 && stride % width == 0 && reach * step < store.height();
     }
 
-    // Where the rows of a view begin and each axis' step, in rows of the storage;
-    // false: the movers cannot gather it, its columns are not whole tiles of a storage
-    // in tiles.
+    // Where a view's rows begin and each axis' step, in rows of the storage; false: the
+    // movers cannot gather it, its columns are not whole tiles of a tiled storage.
     inline bool source_rows(
         const View& view,
         const std::vector<int64_t>& strides,
