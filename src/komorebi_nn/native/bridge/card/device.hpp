@@ -44,31 +44,31 @@ namespace knn {
             const Tensor& out
         ) override;
 
-        // ---- no kernels yet: an error that names the call ----
-
-        void softmax(const Operand&, int, bool, const Tensor&) override;
+        void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void normalize(
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            uint32_t,
-            double,
-            const Tensor&,
-            const Tensor&,
-            const Tensor&
+            const Operand& x,
+            const Operand& weight,
+            const Operand& bias,
+            uint32_t dims,
+            double eps,
+            const Tensor& y,
+            const Tensor& mean,
+            const Tensor& rstd
         ) override;
         void normalize_backward(
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            uint32_t,
-            double,
-            const Tensor&,
-            const Tensor&,
-            const Tensor&
+            const Operand& grad,
+            const Operand& x,
+            const Operand& mean,
+            const Operand& rstd,
+            const Operand& weight,
+            uint32_t dims,
+            const Tensor& dx,
+            const Tensor& dweight,
+            const Tensor& dbias
         ) override;
+
+        // ---- no kernels yet: an error that names the call ----
+
         void matmul(
             const Operand&, const Operand&, const Operand&, const Tensor&
         ) override;

@@ -193,6 +193,16 @@ A variance loses as many digits as the mean has more than the deviation: with a 
 and a deviation of 0.001 three digits are left. To keep them, subtract the mean first, in the
 program of a second reduction.
 
+## Softmax and the normalisations
+
+`plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
+that gives the mean and the variance (of the squares alone where the mean is taken as 0), then
+one map from these to the result; softmax is the largest value, the sum of the exponentials from
+it and the map; the gradient of a normalisation is two means over the normalised dimensions, a
+map, and a sum for each of the weight and the bias. Statistics are fp32. `tests/queue/norms_in_torch.py`
+runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
+gradients included, and one rounding (3.6e-03) for a bf16 result.
+
 ## Tests
 
 `tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6 and
