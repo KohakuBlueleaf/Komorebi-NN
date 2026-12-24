@@ -25,6 +25,11 @@ def _device_kind():
     return os.environ.get("KOMOREBI_NN_DEVICE", "host")
 
 
+def _visible():
+    """The cards TT_VISIBLE_DEVICES names; empty: it hides none."""
+    return [int(c) for c in os.environ.get("TT_VISIBLE_DEVICES", "").split(",") if c]
+
+
 def mesh(chips, shape=None, *, split_from=None, memory=None):
     """Opens the cards `chips` (a list of numbers) as one device and returns it. The
     same number of cards again returns the open one. `shape` is accepted and unused:
@@ -49,6 +54,12 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
             # Here, so that the host device needs no Komorebi to be loaded.
             from komorebi_nn import session  # noqa: PLC0415
 
+            visible = _visible() or chips
+            if hidden := [chip for chip in chips if chip not in visible]:
+                raise ValueError(
+                    f"komorebi_nn: cards {hidden} are hidden: TT_VISIBLE_DEVICES shows "
+                    f"{visible}; name those, or leave mesh() out to use the first"
+                )
             opened = session.Cards(session.families, chips, memory)
             try:
                 *kernels, fetch = opened.kernels()
@@ -66,9 +77,9 @@ def open_default():
     those TT_VISIBLE_DEVICES names."""
     count = _setting("KOMOREBI_NN_CARDS", 1)
     chips = list(range(count))
-    visible = os.environ.get("TT_VISIBLE_DEVICES")
+    visible = _visible()
     if visible and _device_kind() == "cards":
-        chips = [int(c) for c in visible.split(",")][:count]
+        chips = visible[:count]
         if len(chips) < count:
             raise ValueError(
                 f"KOMOREBI_NN_CARDS asks for {count} cards and TT_VISIBLE_DEVICES "

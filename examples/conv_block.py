@@ -46,7 +46,8 @@ def main():
     parser.add_argument("--size", type=int, default=64)
     parser.add_argument("--batch", type=int, default=4)
     options = parser.parse_args()
-    komorebi_nn.mesh(range(options.cards))
+    if options.cards > 1:  # one card opens by itself
+        komorebi_nn.mesh(range(options.cards))
     torch.manual_seed(0)
     block = Block(options.channels, 10)
     image = torch.randn(options.batch, 3, options.size, options.size)
@@ -73,6 +74,14 @@ def main():
                 print(f"{dtype} {name}: largest {most:.1e}, rms {rms:.1e}")
             x = x.to("tt")
             here(x)
+            host = 0.0
+            for _ in range(
+                100
+            ):  # the queue empty, so that nothing waits for room in it
+                komorebi_nn.synchronize()
+                began = time.perf_counter()
+                here(x)
+                host += time.perf_counter() - began
             komorebi_nn.synchronize()
             began = time.perf_counter()
             for _ in range(100):
@@ -81,7 +90,9 @@ def main():
             komorebi_nn.synchronize()
             took = time.perf_counter() - began
         print(
-            f"{dtype} block: {took * 1e4:.0f} us, {given * 1e4:.0f} us of it the host"
+            f"{dtype} block: {took * 1e4:.0f} us one after another; the host works "
+            f"{host * 1e4:.0f} us on one and waits {(given - host) * 1e4:.0f} for room "
+            f"in the queue"
         )
     print(komorebi_nn.counters())
 
