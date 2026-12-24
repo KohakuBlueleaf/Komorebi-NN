@@ -12,12 +12,12 @@ import time
 from pathlib import Path
 
 import builds
+import komorebi as km
 import numpy as np
-from komorebi_nn import session
+from komorebi.device import mock
 from replay import Replay
 
-import komorebi as km
-from komorebi.device import mock
+from komorebi_nn import session
 
 HERE = Path(__file__).resolve().parent
 

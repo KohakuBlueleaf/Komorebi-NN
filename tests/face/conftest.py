@@ -5,7 +5,7 @@ import torch
 
 import komorebi_nn as knn
 
-torch.set_num_threads(1)  # pytest -n runs a process a core
+torch.set_num_threads(1)  # each of xdist's processes would take every core
 
 
 @pytest.fixture(autouse=True, params=[1, 2], ids=["1card", "2cards"])

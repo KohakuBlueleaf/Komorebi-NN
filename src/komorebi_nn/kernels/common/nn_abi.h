@@ -31,10 +31,11 @@ namespace nn {
         uint32_t wide;     // tiles of one tile row (tiles)
         uint8_t tiles;     // 1: 32 x 32 tiles; 0: dense rows
         uint8_t item;      // log2 of an element's bytes
-        uint8_t line;      // log2 of the elements read at once, 64 bytes or more
+        uint8_t line;      // log2 of the elements read at once, 64 bytes to 8 pages
         uint8_t divided;   // 1: a place is c alone, divided by the shape below
         uint32_t width;    // columns of a row, where divided
         uint32_t height;   // rows of a matrix, where divided
+        uint32_t pages;    // of the storage
         Place at;          // the view's first element
     };
 

@@ -332,21 +332,8 @@ namespace knn::face {
             );
         }
 
-        // x[..] += y ends by assigning the view to itself.
-        bool same_view(const T& a, const T& b) {
-            return (
-                a.is_same(b) ||
-                (
-                    a.is_alias_of(b) && a.scalar_type() == b.scalar_type() &&
-                    a.sizes() == b.sizes() && a.strides() == b.strides() &&
-                    a.storage_offset() == b.storage_offset() &&
-                    a.is_conj() == b.is_conj() && a.is_neg() == b.is_neg()
-                )
-            );
-        }
-
         T& copy_(T& self, const T& src, bool) {
-            if (self.numel() == 0 || same_view(self, src)) {
+            if (self.is_same(src) || self.numel() == 0) {
                 TORCH_CHECK(
                     self.numel() || at::is_expandable_to(src.sizes(), self.sizes()),
                     "The size of tensor a ",
@@ -414,6 +401,10 @@ namespace knn::face {
                     "Casting complex values to real discards the imaginary part"
                 );
                 return self.copy_(at::view_as_real(src).select(-1, 0));
+            }
+            // x[i] += y ends by writing the view it changed onto itself
+            if (self.scalar_type() == src.scalar_type() && self.is_set_to(src)) {
+                return self;
             }
             if (is_blank(src)) {
                 elements(src);
