@@ -46,7 +46,6 @@ namespace nn {
 
     constexpr uint8_t kWiden = 3;  // u8 elements copied to 32 bits each
     constexpr uint32_t kGenerations = 2;
-    constexpr uint32_t kArenaBytes = 720896;  // local.py's field
 
     // Where a handler's generations lie in its arena, in bytes from its start.
     struct Room {

@@ -1,0 +1,63 @@
+"""Random matmuls and convolutions of every rank against float64: on the host card (the
+planner, the tables and the movers' readers), or on a card with --card."""
+
+import argparse
+import json
+import sys
+import time
+
+import numpy as np
+from card import BASE
+from contract_card import Memory, draw_conv, draw_matmul, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases", type=int, default=300)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--megabytes", type=int, default=256)
+    parser.add_argument("--dtype", choices=["bf16", "fp32"])
+    parser.add_argument("--base", type=lambda text: int(text, 0), default=BASE)
+    parser.add_argument("--card", action="store_true")
+    parser.add_argument("--limit", type=float, help="the error allowed, a power of 2")
+    args = parser.parse_args()
+    rng = np.random.default_rng(args.seed)
+    memory = Memory(args.megabytes, args.base)
+    start, cases, found, failed = time.time(), [], [], {}
+    for _ in range(args.cases):
+        draw = draw_matmul if rng.random() < 0.4 else draw_conv
+        cases.append(draw(memory, rng, dtype=args.dtype))
+        if not args.card:  # one after the other, in the same memory
+            memory.run_on_host(cases[-1].commands)
+            found.append(errors(cases[-1]))
+            memory.next = 0
+    print(f"{len(cases)} cases in {time.time() - start:.1f} s")
+    if args.card:
+        _, failed, said = memory.run_on_card([c.commands for c in cases], "random")
+        print(said["times"])
+        found = [errors(case) for case in cases]
+    bad, worst = 0, {}
+    for i, (case, (largest, rms)) in enumerate(zip(cases, found, strict=True)):
+        phases = f" HiFi{case.said['phases']}" if case.said["dtype"] == "bf16" else ""
+        kind = case.said["dtype"] + phases
+        worst.setdefault(kind, []).append((largest, rms))
+        if i in failed or largest > 2.0 ** (args.limit or 99):
+            bad += 1
+            if bad <= 8:
+                print(
+                    i,
+                    failed.get(i, f"error 2^{np.log2(largest):.1f}"),
+                    json.dumps(case.said),
+                )
+    for kind, both in worst.items():
+        top, rms = np.max(both, axis=0)
+        with np.errstate(divide="ignore"):
+            print(
+                f"{kind}: {len(both)} cases, largest 2^{np.log2(top):.2f}, rms 2^{np.log2(rms):.2f}"
+            )
+    print(f"{bad} of {len(cases)} wrong")
+    sys.exit(bad != 0)
+
+
+if __name__ == "__main__":
+    main()
