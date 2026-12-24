@@ -66,6 +66,7 @@ namespace nn::plan {
         const uint32_t dims = 1u << dim;
         const View most = between(x.sizes, dims, out, card);
         const View sum = between(x.sizes, dims, out, card);
+        const View over = between(x.sizes, dims, out, card);
         Steps all;
         all.read(0, x);
         plan_reduce(
@@ -85,13 +86,15 @@ namespace nn::plan {
             card,
             commands
         );
+        Steps total;  // the sum's logarithm or reciprocal
+        total.read(0, sum);
+        total.step(log ? Op::log : Op::recip, 0, 0);
+        plan_map(total.give(0), total.inputs, {over}, {}, card, commands);
         if (log) {
-            last.read(1, sum);
-            last.step(Op::log, 1, 1);
-            last.step(Op::sub, 0, 0, 1);
+            last.with(Op::sub, 0, &over, 1);
         } else {
             last.step(Op::exp, 0, 0);
-            last.with(Op::div, 0, &sum, 1);
+            last.with(Op::mul, 0, &over, 1);
         }
         plan_map(last.give(0), last.inputs, {out}, {}, card, commands);
     }
@@ -128,22 +131,65 @@ namespace nn::plan {
             card,
             commands
         );
-        const auto root = [&](Steps& steps, uint8_t r) {
-            steps.read(r, var);
-            steps.step(Op::add, r, r, steps.scalar(eps));
-            steps.step(Op::rsqrt, r, r);
+        // y = x times + plus of the factors' sizes, where they are few; else of the
+        // statistics' alone, the weight and the bias after
+        std::vector<int64_t> sizes = var.sizes;
+        int64_t factors = 1;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            for (const View* affine : {weight, bias}) {
+                sizes[i] = affine ? std::max(sizes[i], affine->sizes[i]) : sizes[i];
+            }
+            factors *= sizes[i];
+        }
+        const bool few = factors * 8 <=
+            View::whole({0, 0, false, x.sizes}).store.count();
+        if (!few) {
+            sizes = var.sizes;
+        }
+        const View times = few ? between(sizes, 0, rstd, card) : rstd;
+        const View plus = between(sizes, 0, rstd, card);
+        const auto root = [&](Steps& steps) {
+            steps.read(0, var);
+            steps.step(Op::add, 0, 0, steps.scalar(eps));
+            steps.step(Op::rsqrt, 0, 0);
         };
+        Steps roots;
+        root(roots);
+        if (few) {
+            roots.with(Op::mul, 0, weight, 1);
+        }
+        roots.program.outputs = {0};
+        std::vector<View> made{times};
+        const View* shift = few ? bias : nullptr;
+        if (mean != nullptr) {
+            roots.read(1, *mean);
+            roots.step(Op::mul, 1, 1, 0);
+            if (shift != nullptr) {
+                roots.read(2, *shift);
+                roots.step(Op::sub, 1, 2, 1);
+            } else {
+                roots.step(Op::neg, 1, 1);
+            }
+            made.push_back(plus);
+            shift = &plus;
+            roots.program.outputs.push_back(1);
+        }
+        roots.program.integer.assign(made.size(), false);
+        plan_map(roots.program, roots.inputs, made, {}, card, commands);
         Steps scaled;
         scaled.read(0, x);
-        scaled.with(Op::sub, 0, mean, 1);
-        root(scaled, 1);
-        scaled.step(Op::mul, 0, 0, 1);
-        scaled.with(Op::mul, 0, weight, 1);
-        scaled.with(Op::add, 0, bias, 1);
+        scaled.with(Op::mul, 0, &times, 1);
+        scaled.with(Op::add, 0, shift, 1);
+        if (!few) {
+            scaled.with(Op::mul, 0, weight, 1);
+            scaled.with(Op::add, 0, bias, 1);
+        }
         plan_map(scaled.give(0), scaled.inputs, {y}, {}, card, commands);
-        Steps roots;
-        root(roots, 0);
-        plan_map(roots.give(0), roots.inputs, {rstd}, {}, card, commands);
+        if (few) {
+            Steps alone;
+            root(alone);
+            plan_map(alone.give(0), alone.inputs, {rstd}, {}, card, commands);
+        }
     }
 
     // With n = (x - mean) rstd and g = grad weight: dx = rstd (g - mean of g - n mean

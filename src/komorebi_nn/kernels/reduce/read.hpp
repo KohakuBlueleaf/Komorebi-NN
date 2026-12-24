@@ -14,11 +14,12 @@ namespace nn {
 
     public:
         FoldReader(Core& core, uint32_t arena, const MapTokens& tokens) :
-            Base(core, arena, tokens, kFoldBatchBytes),
+            Base(core, arena, tokens),
             fold_(this->block_.fold()),
             zones_(reinterpret_cast<const FoldZone*>(&fold_ + 1)),
             kept_(reinterpret_cast<const FoldLoop*>(zones_ + fold_.zones)),
-            reduced_(kept_ + fold_.kept) {
+            reduced_(kept_ + fold_.kept),
+            period_(fold_.period()) {
         }
 
         // The part of core `rank` of `size`.
@@ -33,21 +34,16 @@ namespace nn {
             ) {
                 return false;
             }
-            const uint32_t pages = fold_.pages;
             const uint32_t shares = fold_.mode == kFoldPart ? fold_.shares : 1;
             if (shares > 1) {
-                const uint32_t share = share_ = rank % shares;
-                if (!group(
-                    rank / shares,
-                    pages * share / shares,
-                    pages * (share + 1) / shares
-                )) {
+                share_ = rank % shares;
+                if (!part(rank / shares, share_, shares)) {
                     return false;
                 }
             } else {
                 const uint32_t end = fold_.groups * (rank + 1) / size;
                 for (uint32_t i = fold_.groups * rank / size; i < end; ++i) {
-                    if (!group(i, 0, pages)) {
+                    if (!part(i, 0, 1)) {
                         return false;
                     }
                 }
@@ -56,15 +52,87 @@ namespace nn {
         }
 
     private:
-        // Pages [first, end) of a group.
-        bool group(uint32_t number, uint32_t first, uint32_t end) {
+        // One of `shares` equal parts of a group's pages.
+        bool part(uint32_t number, uint32_t share, uint32_t shares) {
             // dense results of a batch are of one page
-            if (single(fold_.shape) && number % kPageItems == 0 && filled() != 0) {
-                if (!send()) {
-                    return false;
-                }
+            const bool period = fold_.shape == kPeriod;
+            const uint32_t values = (
+                period ? period_.values : single(fold_.shape) ? 1 : 0
+            );
+            if (
+                values != 0 && number * values % kPageItems == 0 && filled() != 0 &&
+                !send()
+            ) {
+                return false;
             }
             group_ = number;
+            if (period && fold_.mode != kFoldMerge) {
+                return turn(share, shares);
+            }
+            const uint32_t pages = fold_.pages;
+            return group(number, pages * share / shares, pages * (share + 1) / shares);
+        }
+
+        // The pages of a turn, those that begin at one place of the step together.
+        bool turn(uint32_t share, uint32_t shares) {
+            const uint32_t step = period_.step, phases = period_.phases;
+            const uint32_t begin = group_ * period_.turn, end = begin + period_.turn;
+            const uint32_t first = begin >> kPageShift;
+            const uint32_t pages = ((end - 1) >> kPageShift) + 1 - first;
+            const auto whole = [&](uint32_t page) {
+                const uint32_t start = page * kPageItems;
+                return start >= begin && end - start >= kPageItems;
+            };
+            uint32_t at = pages * share / shares, skip = at, chunk = 0;
+            const uint32_t last = pages * (share + 1) / shares;
+            for (uint32_t phase = 0; phase < phases && at < last; ++phase) {
+                const uint32_t count = (
+                    phase < pages ? (pages - phase + phases - 1) / phases : 0
+                );
+                if (skip >= count) {
+                    skip -= count;
+                    continue;
+                }
+                const uint32_t place = (
+                    ((first + phase) * kPageItems + step - begin % step) % step
+                );
+                uint32_t page = first + phase + skip * phases;
+                for (; skip < count && at < last; ++skip, page += phases) {
+                    ++at;
+                    const bool ends = (
+                        skip + 1 == count || at == last || !whole(page) ||
+                        !whole(page + phases)
+                    );
+                    const bool full = this->block_.head->batch - filled() == 1;
+                    const uint8_t flags = (
+                        (chunk == 0 ? kChunkBegins : 0) |
+                        (ends || full ? kChunkEnds : 0) | (ends ? kPhaseEnds : 0) |
+                        (at == last ? kGroupEnds : 0)
+                    );
+                    chunk = ends || full ? 0 : chunk + 1;
+                    const uint32_t start = page * kPageItems;
+                    const uint32_t from = start < begin ? begin - start : 0;
+                    const uint32_t to = least(end - start, kPageItems);
+                    if (!add({
+                        page,
+                        place,
+                        flags,
+                        0,
+                        0,
+                        0,
+                        static_cast<uint16_t>(from),
+                        static_cast<uint16_t>(to)
+                    })) {
+                        return false;
+                    }
+                }
+                skip = 0;
+            }
+            return true;
+        }
+
+        // Pages [first, end) of a group.
+        bool group(uint32_t number, uint32_t first, uint32_t end) {
             uint32_t base = 0;
             for (uint32_t i = fold_.kept; i-- > 0;) {
                 const FoldLoop& loop = kept_[i];
@@ -123,7 +191,9 @@ namespace nn {
                         flags,
                         zone.top,
                         zone.lines,
-                        zone.lanes
+                        zone.lanes,
+                        0,
+                        0
                     })) {
                         return false;
                     }
@@ -175,6 +245,7 @@ namespace nn {
         const FoldZone* const zones_;
         const FoldLoop* const kept_;
         const FoldLoop* const reduced_;
+        const FoldPeriod& period_;
         Batch* batch_ = nullptr;
         uint32_t group_ = 0, share_ = 0;
     };

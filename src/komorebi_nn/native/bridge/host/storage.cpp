@@ -55,7 +55,9 @@ namespace knn::host {
         }
     }
 
-    Tensor HostDevice::empty(DType dtype, const Dims& shape, Placement placement) {
+    Tensor HostDevice::empty(
+        DType dtype, const Dims& shape, Placement placement, bool
+    ) {
         Tensor t{dtype, Layout::row, placement, shape, nullptr};
         std::vector<int64_t> bytes;
         {

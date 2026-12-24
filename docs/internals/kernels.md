@@ -122,6 +122,11 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A composed input whose pages come again (a weight for each row, a channel's statistic in every
+line of an image) is composed once a core and kept in the L1 the batches leave free, up to 256
+pages. A kept page is overwritten only when no batch under way reads it. A product and the sum
+that alone reads it are one step, rounded once.
+
 ### Where the results differ from float64
 
 `python tests/kernels/test_map.py --ops` prints the largest error of each operation, in units
@@ -164,6 +169,7 @@ one value. The planner picks the pages that are the quickest to read:
 | 1,024 kept elements side by side | itself | few reduced elements, many kept |
 | tiles of kept rows, reduced columns | a value a row | middle sizes |
 | dense runs of reduced elements | one value | a row storage's last dimensions |
+| dense pages as they lie, by where they begin in the kept inner dimensions | the kept elements inside a page | an image's channels, or groups of them, in rows |
 
 How it runs: math gathers up to 16 pages in a register, element by element. Pack writes that
 register to L1, folds it with its vector instructions and joins it to the group's totals. Only
@@ -196,9 +202,9 @@ program of a second reduction.
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
-that gives the mean and the variance (of the squares alone where the mean is taken as 0), then
-one map from these to the result; softmax is the largest value, the sum of the exponentials from
-it and the map; the gradient of a normalisation is two means over the normalised dimensions, a
+that gives the mean and the variance (of the squares alone where the mean is taken as 0), a map
+of these alone that makes the factors of `y = x times + plus`, and the map to the result;
+softmax is the largest value, the sum of the exponentials from it, its reciprocal and the map; the gradient of a normalisation is two means over the normalised dimensions, a
 map, and a sum for each of the weight and the bias. Statistics are fp32. `tests/queue/norms_in_torch.py`
 runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
 gradients included, and one rounding (3.6e-03) for a bf16 result.

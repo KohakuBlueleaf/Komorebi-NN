@@ -348,7 +348,9 @@ namespace knn {
         Operand target(const Input& into);
 
         // Device::empty(), with copies dropped until there is room.
-        Tensor fresh(DType dtype, const Dims& shape, Placement placement);
+        Tensor fresh(
+            DType dtype, const Dims& shape, Placement placement, bool rows = false
+        );
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double steps);
         Tensor filled(DType dtype, const Dims& shape, double value);

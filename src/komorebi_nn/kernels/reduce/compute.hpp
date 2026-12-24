@@ -6,6 +6,7 @@
 
 #include "../map/compute.hpp"
 #include "gather.hpp"
+#include "period.hpp"
 
 #if defined(COMPILE_FOR_TRISC)
 
@@ -139,6 +140,10 @@ namespace nn {
     }
 #endif
 
+#if defined(TRISC_PACK)
+    static_assert(kFoldAt + kFoldPages * 4096 + Periods::kRoom <= kMapRunsAt);
+#endif
+
     class FoldCompute : public MapCompute<DstSync::SyncFull> {
         using Base = MapCompute<DstSync::SyncFull>;
 
@@ -149,9 +154,14 @@ namespace nn {
 #if defined(TRISC_PACK)
             ,
             chunk_(held - kHeldAt + kFoldAt),
-            totals_(fold_, chunk_ + 2 * 4096)
+            totals_(fold_, chunk_ + 2 * 4096),
+            period_(fold_.period()),
+            periods_(period_, totals_, chunk_ + kFoldPages * 4096)
 #endif
         {
+#if defined(TRISC_PACK)
+            begin();
+#endif
         }
 
         void run(Batch& batch) {
@@ -209,10 +219,12 @@ namespace nn {
                     0,
                     {}
                 };
+                const uint32_t values = result_values();
                 if (fold_.mode == kFoldPart && groups_ != 0) {
                     const uint32_t share = batch.share;
-                    if (fold_.shape == kEach) {
-                        slot.page = batch.first * fold_.shares + share;
+                    if (values > kPartBytes / 4) {
+                        slot.count = (values + kPageItems - 1) / kPageItems;
+                        slot.page = ((batch.first * fold_.shares + share) * slot.count);
                     } else {
                         slot.page = (
                             batch.first * ((fold_.shares + 31) / 32) + share / 32
@@ -221,13 +233,17 @@ namespace nn {
                         slot.part = kPartBytes;
                     }
                 }
-                uint32_t last = slot.data + groups_ * slot.bytes;
-                if (fold_.mode != kFoldPart && single(fold_.shape)) {
+                if (fold_.mode != kFoldPart && values >= kPageItems) {
+                    slot.count *= (values + kPageItems - 1) / kPageItems;
+                }
+                uint32_t last = slot.data + slot.count * slot.bytes;
+                if (fold_.mode != kFoldPart && values != 0 && values < kPageItems) {
                     const uint32_t shift = item_shift(output.type);
-                    slot.page = output.first + (batch.first >> kPageShift);
-                    slot.offset = (batch.first & (kPageItems - 1)) << shift;
+                    const uint32_t first = batch.first * values;
+                    slot.page = output.first + (first >> kPageShift);
+                    slot.offset = (first & (kPageItems - 1)) << shift;
                     slot.data += slot.offset;
-                    slot.part = groups_ << shift;
+                    slot.part = groups_ * values << shift;
                     slot.count = groups_ != 0;
                     last = slot.data + slot.part;
                 }
@@ -260,6 +276,9 @@ namespace nn {
             invalidate_l1_cache();
             int32_t* const words = reinterpret_cast<int32_t*>(chunk_);
             totals_.chunk(page, in_chunk_, words, words + 1024);
+            if (page.flags & kPhaseEnds) {
+                periods_.phase(page.place, page.from, page.to);
+            }
             if (page.flags & kGroupEnds) {
                 end_group(batch);
             }
@@ -276,12 +295,19 @@ namespace nn {
                     )
                 );
             }
-            const uint32_t values = fold_.shape == kEach ? 1024 : kPartBytes / 4;
-            const uint32_t parts = (
-                fold_.shape == kEach ? 1 : least(fold_.shares - page.place, 32)
-            );
+            const bool wide = result_values() > kPartBytes / 4;
+            const uint32_t values = wide ? 1024 : kPartBytes / 4;
+            const uint32_t parts = wide ? 1 : least(fold_.shares - page.place, 32);
             for (uint32_t part = 0; part < parts; ++part) {
                 const uint32_t at = part * values;
+                if (fold_.shape == kPeriod) {
+                    const int32_t* some[kFoldFields];
+                    for (uint32_t i = 0; i < kFoldFields; ++i) {
+                        some[i] = fields[i] == nullptr ? nullptr : fields[i] + at;
+                    }
+                    periods_.merge(some, period_.values);
+                    continue;
+                }
                 uint32_t count = 1;
                 if (fields[2] != nullptr) {
                     float number;
@@ -295,23 +321,56 @@ namespace nn {
             }
         }
 
+        // The values a group's result has; 0 where they lie in a tile.
+        uint32_t result_values() const {
+            return (
+                fold_.shape == kPeriod
+                    ? period_.values
+                    : single(fold_.shape)
+                        ? 1
+                        : fold_.shape == kEach
+                            ? kPageItems
+                            : 0
+            );
+        }
+
+        void begin() {
+            totals_.begin();
+            if (fold_.shape == kPeriod) {
+                periods_.begin();
+            }
+        }
+
         void end_group(const Batch& batch) {
-            for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
-                const MapOutput& output = this->block_.outputs[i];
-                const uint32_t shift = item_shift(output.type);
-                uint32_t to = batch.data + this->areas_.outputs[i];
-                if (fold_.mode != kFoldPart && single(fold_.shape)) {
-                    to += ((batch.first & (kPageItems - 1)) + groups_) << shift;
-                } else {
-                    to += groups_ * (kPageItems << shift);
-                }
-                if (fold_.mode == kFoldPart) {
-                    totals_.part(i, to);
-                } else {
-                    totals_.result(output.from, output.type, to);
+            const uint32_t values = result_values();
+            const bool side_by_side = (
+                fold_.mode != kFoldPart && values != 0 && values < kPageItems
+            );
+            const uint32_t pages = (
+                values == 0 ? 1 : (values + kPageItems - 1) / kPageItems
+            );
+            for (uint32_t at = 0; at == 0 || at < values; at += kPageItems) {
+                const uint32_t some = fold_.shape == kPeriod ? periods_.load(at) : 0;
+                for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
+                    const MapOutput& output = this->block_.outputs[i];
+                    const uint32_t shift = item_shift(output.type);
+                    uint32_t to = batch.data + this->areas_.outputs[i];
+                    if (side_by_side) {
+                        const uint32_t first = batch.first * values;
+                        to += (first % kPageItems + groups_ * values) << shift;
+                    } else {
+                        to += (groups_ * pages * kPageItems + at) << shift;
+                    }
+                    if (fold_.mode != kFoldPart) {
+                        totals_.result(output.from, output.type, to);
+                    } else if (fold_.shape == kPeriod && i == 2) {
+                        periods_.counts(at, some, to);
+                    } else {
+                        totals_.part(i, to);
+                    }
                 }
             }
-            totals_.begin();
+            begin();
             ++groups_;
         }
 #else
@@ -323,6 +382,8 @@ namespace nn {
 #if defined(TRISC_PACK)
         const uint32_t chunk_;  // the chunk's page, one a field
         Totals totals_;
+        const FoldPeriod& period_;
+        Periods periods_;
         uint32_t groups_ = 0;  // ended in the batch
 #endif
     };

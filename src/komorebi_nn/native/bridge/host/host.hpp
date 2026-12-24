@@ -28,7 +28,7 @@ namespace knn::host {
             return "host";
         }
 
-        Tensor empty(DType, const Dims&, Placement) override;
+        Tensor empty(DType, const Dims&, Placement, bool = false) override;
         void upload(const void*, const Tensor&) override;
         void download(const Tensor&, void*) override;
         void exchange(const Tensor&, const Tensor&) override;

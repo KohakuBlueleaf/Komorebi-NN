@@ -28,7 +28,9 @@ namespace knn {
             return "blackhole";
         }
 
-        Tensor empty(DType dtype, const Dims& shape, Placement placement) override;
+        Tensor empty(
+            DType dtype, const Dims& shape, Placement placement, bool rows
+        ) override;
         void upload(const void* data, const Tensor& out) override;
         void download(const Tensor& in, void* data) override;
         void exchange(const Tensor& in, const Tensor& out) override;

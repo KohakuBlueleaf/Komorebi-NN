@@ -13,11 +13,13 @@ namespace nn {
     constexpr uint32_t kMapOutputs = 4;
     constexpr uint32_t kMapRegisters = 8;
     constexpr uint32_t kMostBatch = 16;
-    constexpr uint32_t kBatches = 3;             // read, computed, written
-    constexpr uint32_t kBatchBytes = 44 * 4096;  // the pages of one in L1
+    constexpr uint32_t kBatches = 3;                // read, computed, written
+    constexpr uint32_t kMostKept = 256;             // composed pages kept
+    constexpr uint32_t kKeptBytes = kMostKept * 8;  // their numbers
+    constexpr uint32_t kBatchBytes = 44 * 4096;     // the pages of one in L1
 
     // of a reduction, which has pages of its own beside its batches
-    constexpr uint32_t kFoldBatchBytes = kBatchBytes - 2 * 4096;
+    constexpr uint32_t kFoldBatchBytes = kBatchBytes - 8 * 4096;
 
     struct MapHead {
         uint8_t inputs, outputs, steps, scalars;
@@ -50,7 +52,16 @@ namespace nn {
     };
 
     struct MapLoops {
-        uint8_t m, r, c, pad;
+        uint8_t m, r, c;
+        uint8_t repeats;  // 1: a Repeat follows the loops
+    };
+
+    // Composed pages that come again: page p begins at `units` p, and holds what its
+    // block of `turn` units and its place modulo `period` say.
+    struct Repeat {
+        uint32_t turn;
+        uint16_t period, units;
+        uint32_t slots;  // pages of it that are kept in L1
     };
 
     // Bytes of an element while it is in L1: a u8 lies there as 32 bits.

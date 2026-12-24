@@ -22,11 +22,12 @@ namespace nn::plan {
         View place;   // of the values; its storage has an address nowhere
         View result;  // of the kept dimensions, one page a group
         FoldShape shape;
-        int64_t groups, pages;  // of a group
+        int64_t groups = 0, pages = 0;  // of a group
         std::vector<FoldLoop> kept, reduced;
         std::vector<FoldZone> zones;
         uint32_t line_place = 0, lane_place = 0, row_place = 0, column_place = 0;
-        double cost = 0;  // about, in pages read as they lie
+        FoldPeriod period{};  // of kPeriod
+        double cost = 0;      // about, in pages read as they lie
     };
 
     // Sizes with the steps of a view whose dimensions are not yet told apart.
@@ -245,6 +246,55 @@ namespace nn::plan {
         return space;
     }
 
+    // Dense pages in the order of the elements: kept, reduced, kept and reduced dims,
+    // the inner two inside a page. No groups: other sizes.
+    inline Space as_period(const Axes& axes) {
+        Space space;
+        int64_t parts[4] = {1, 1, 1, 1};  // kept, reduced, kept, reduced
+        size_t at = 0;
+        for (size_t i = 0; i < axes.sizes.size(); ++i) {
+            if (axes.sizes[i] == 1) {
+                continue;
+            }
+            while (at < 4 && (at % 2 == 1) != axes.reduced[i]) {
+                ++at;
+            }
+            if (at == 4) {
+                return space;
+            }
+            parts[at] *= axes.sizes[i];
+        }
+        const auto [outer, turns, values, inner] = parts;
+        const int64_t turn = turns * values * inner;
+        int64_t rounds = 1;
+        while (rounds * values * inner < 16) {  // the vectors that join them are of 16
+            rounds *= 2;
+        }
+        const int64_t step = rounds * values * inner;
+        const bool beside = outer == 1 || kPageItems % values == 0;
+        if (
+            step > kMostStep || (step != values && values > kMostFolded) || !beside ||
+            turn < 2 * int64_t(kPageItems) || outer * turn > INT32_MAX
+        ) {
+            return space;
+        }
+        space.place.store.shape = axes.sizes;
+        space.place = View::whole(space.place.store);
+        space.result.store.shape = {axes.out};
+        space.shape = kPeriod;
+        space.groups = outer;
+        space.pages = parts_of(turn, kPageItems) + (turn % kPageItems != 0);
+        space.period = {
+            static_cast<uint32_t>(turn),
+            static_cast<uint32_t>(step),
+            static_cast<uint32_t>(inner),
+            static_cast<uint32_t>(values),
+            static_cast<uint32_t>(rounds),
+            static_cast<uint32_t>(step / std::gcd(step, int64_t(kPageItems)))
+        };
+        return space;
+    }
+
     // Cores that share a group, where there are more of them than groups; each takes a
     // few pages at least, for joining the parts costs a command.
     inline int64_t shares_of(const Space& space, int64_t cores) {
@@ -258,7 +308,7 @@ namespace nn::plan {
 
     // The space whose pages are the quickest to read.
     inline Space space_of(
-        const Axes& axes, const std::vector<View>& inputs, int64_t cores
+        const Axes& axes, const std::vector<View>& inputs, int64_t cores, bool places
     ) {
         std::vector<Space> spaces = {as_lanes(axes), as_rows(axes), as_runs(axes)};
         for (const View& input : inputs) {
@@ -267,9 +317,15 @@ namespace nn::plan {
                 break;
             }
         }
+        if (!places) {
+            const Space period = as_period(axes);
+            if (period.groups != 0) {
+                spaces.push_back(period);
+            }
+        }
         Space* best = nullptr;
         for (Space& space : spaces) {
-            space.pages = 0;
+            space.pages = space.shape == kPeriod ? space.pages : 0;
             for (const FoldZone& zone : space.zones) {
                 space.pages += zone.pages;
             }
@@ -319,9 +375,10 @@ namespace nn::plan {
             }
             return;
         }
-        Space space = space_of(axes, inputs, card.cores);
         const bool integer = program.integer.at(0);
         const bool place = how.op == ReduceOp::argmax || how.op == ReduceOp::argmin;
+        const bool places = place || (outputs.size() > 1 && how.op != ReduceOp::var);
+        Space space = space_of(axes, inputs, card.cores, places);
         std::vector<uint8_t> in_types;
         for (const View& input : inputs) {
             in_types.push_back(input.store.type);
@@ -434,8 +491,12 @@ namespace nn::plan {
         }
         // with several cores to a group: the fields of each one's part
         std::vector<MapOutput> parts;
-        const bool lanes = space.shape == kEach;
-        const int64_t part_pages = lanes ? head.shares : parts_of(head.shares, 32);
+        const int64_t values = space.shape == kPeriod ? space.period.values : 0;
+        const bool lanes = space.shape == kEach || values > kPartBytes / 4;
+        const int64_t wide = lanes ? parts_of(std::max<int64_t>(values, 1), 1024) : 1;
+        const int64_t part_pages = (
+            lanes ? head.shares * wide : parts_of(head.shares, 32)
+        );
         if (head.shares > 1) {
             const int fields = (
                 head.op == kFoldSpread      ? 3 : head.op == kFoldPlace ? 2 : 1
@@ -447,7 +508,7 @@ namespace nn::plan {
         }
         const auto add = [&](
             const Store& to,
-            const Feed& feed,
+            Feed& feed,
             const std::vector<MapOutput>& writes,
             const Lowering& steps,
             uint32_t run_on
@@ -463,6 +524,9 @@ namespace nn::plan {
             append(command.block, space.zones.data(), space.zones.size());
             append(command.block, space.kept.data(), space.kept.size());
             append(command.block, space.reduced.data(), space.reduced.size());
+            if (space.shape == kPeriod) {
+                append(command.block, &space.period, 1);
+            }
             command.kernel = Kernel::reduce;
             command.cores = run_on;
             commands.push_back(std::move(command));
@@ -472,9 +536,10 @@ namespace nn::plan {
             sizeof(MapHead) + writes.size() * sizeof(MapOutput) +
             lowered.scalars.size() * 4 + lowered.steps.size() * sizeof(MapStep) + 3 +
             sizeof(FoldHead) + space.zones.size() * sizeof(FoldZone) +
-            (space.kept.size() + space.reduced.size()) * sizeof(FoldLoop)
+            (space.kept.size() + space.reduced.size()) * sizeof(FoldLoop) +
+            sizeof(FoldPeriod)
         );
-        const Feed feed(sizes, inputs, space.place, fixed, card, commands);
+        Feed feed(sizes, inputs, space.place, fixed, card, commands);
         head.mode = parts.empty() ? kFoldWhole : kFoldPart;
         add(space.place.store, feed, writes, lowered, cores);
         if (!parts.empty()) {  // the parts of each group, joined by one core
@@ -500,9 +565,24 @@ namespace nn::plan {
             FoldZone zone{};
             zone.pages = zone.columns = part_pages;
             zone.rows = 1;
+            if (space.shape == kPeriod) {
+                space.period.values = std::min<int64_t>(values, kPageItems);
+                space.period.inner = space.period.rounds = 1;
+                space.period.step = space.period.values;
+            }
+            if (wide > 1) {  // the parts' pages of one of the result's
+                zone.pages = head.shares;
+                zone.columns = 1;
+                space.groups = wide;
+                space.kept = {{static_cast<uint32_t>(wide), 1, 0}};
+                space.reduced = {{head.shares, static_cast<uint32_t>(wide), 1}};
+                head.groups = wide;
+                head.reduced = 1;
+                head.pages = head.shares;
+            }
             space.zones = {zone};
             head.zones = 1;
-            const Feed read(to.shape, fields, View::whole(to), fixed, card, commands);
+            Feed read(to.shape, fields, View::whole(to), fixed, card, commands);
             const Lowering none(nothing, to, {}, {}, {});
             add(to, read, results, none, std::min<int64_t>(card.cores, space.groups));
         }

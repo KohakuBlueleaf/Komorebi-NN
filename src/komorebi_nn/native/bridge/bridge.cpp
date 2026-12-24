@@ -265,10 +265,12 @@ namespace knn {
         return true;
     }
 
-    Tensor Bridge::fresh(DType dtype, const Dims& shape, Placement placement) {
+    Tensor Bridge::fresh(
+        DType dtype, const Dims& shape, Placement placement, bool rows
+    ) {
         for (;;) {
             try {
-                return device_->empty(dtype, shape, normal(placement));
+                return device_->empty(dtype, shape, normal(placement), rows);
             } catch (const OutOfMemory&) {
                 if (!drop_a_copy()) {
                     throw;
@@ -610,6 +612,15 @@ namespace knn {
         // Outputs elsewhere are made new: a whole one replaces its tensor, a view is
         // written after.
         std::vector<bool> after(results, false);
+        const auto wide = [&](const Input& in) {
+            return is_float(in.dtype()) && in.shape() == out_shape;
+        };
+        const bool rows = (
+            std::any_of(aligned.begin(), aligned.end(), wide) &&
+            std::all_of(aligned.begin(), aligned.end(), [&](const Input& in) {
+                return !wide(in) || in_rows(in);
+            })
+        );
         for (size_t k = 0; k < results; ++k) {
             if (k > 0 && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
@@ -623,7 +634,7 @@ namespace knn {
                 made[k] = outputs[k].base;
             } else {
                 after[k] = given(k) && !is_whole(into[k]);
-                made[k] = fresh(dtypes[k], out_shape, at);
+                made[k] = fresh(dtypes[k], out_shape, at, rows);
                 outputs[k] = Operand(made[k], cards_);
             }
         }
@@ -918,7 +929,7 @@ namespace knn {
                                   : Operand{};
         const Operand plus = bias ? operand(bias, beside(bias.shape(), at), call, 2)
                                   : Operand{};
-        const Tensor y = fresh(like, shape, at);
+        const Tensor y = fresh(like, shape, at, in_rows(x));
         const Tensor mean = center ? fresh(f, stats, at) : Tensor{};
         const Tensor rstd = fresh(f, stats, at);
         device_->normalize(from, by, plus, dims, eps, y, mean, rstd);
@@ -1015,7 +1026,9 @@ namespace knn {
         const Operand from[] = {
             read(grad, 0), read(x, 1), read(mean, 2), read(rstd, 3), read(weight, 4)
         };
-        const Tensor dx = wanted[0] ? fresh(like, shape, at) : Tensor{};
+        const Tensor dx = (
+            wanted[0] ? fresh(like, shape, at, in_rows(x)) : Tensor{}
+        );
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
             from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
@@ -1503,7 +1516,9 @@ namespace knn {
                 operand(in, at, Call::concat, static_cast<int>(from.size()))
             );
         }
-        const Tensor out = fresh(dtype, shape, at);
+        const Tensor out = (
+            fresh(dtype, shape, at, std::all_of(parts.begin(), parts.end(), in_rows))
+        );
         device_->concat(from, dim, out);
         return seen(out, order);
     }

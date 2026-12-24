@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cmath>
+#include <numeric>
 
 #include "../map/map_abi.h"
 #include "move.hpp"
@@ -114,7 +115,7 @@ namespace nn::plan {
         if (code <= kMatrix) {
             return 0;
         }
-        if (code == kWhere) {
+        if (code == kWhere || (code >= kMulAdd && code <= kSubMul)) {
             return 3;
         }
         const bool two = (
@@ -194,6 +195,7 @@ namespace nn::plan {
                 short_f[step.dst] = stays;
             }
             finish(outputs, short_f);
+            fuse();
             spares();
         }
 
@@ -314,6 +316,40 @@ namespace nn::plan {
             );
         }
 
+        // A product and the sum or difference that alone reads it become one step.
+        void fuse() {
+            for (size_t i = 0; i < steps.size(); ++i) {
+                const MapStep times = steps[i];
+                if (times.code != kMulF) {
+                    continue;
+                }
+                size_t j = i + 1;
+                while (
+                    j < steps.size() && !reads(steps[j], times.dst) &&
+                    steps[j].dst != times.dst && steps[j].dst != times.a &&
+                    steps[j].dst != times.b
+                ) {
+                    ++j;
+                }
+                if (j == steps.size() || !reads(steps[j], times.dst)) {
+                    continue;
+                }
+                const MapStep plus = steps[j];
+                const bool first = plus.a == times.dst;
+                if (
+                    (plus.code != kAddF && plus.code != kSubF) || plus.a == plus.b ||
+                    (plus.dst != times.dst && taken(j, times.dst, false))
+                ) {
+                    continue;
+                }
+                const uint8_t code = (
+                    plus.code == kAddF ? kMulAdd : first        ? kMulSub : kSubMul
+                );
+                steps[j] = {code, plus.dst, times.a, times.b, first ? plus.b : plus.a};
+                steps.erase(steps.begin() + i);
+            }
+        }
+
         // A register no value is in for each step that needs one.
         void spares() {
             for (const MapStep& step : steps) {
@@ -338,9 +374,10 @@ namespace nn::plan {
             }
         }
 
-        // Whether register r is of step i, or holds a value a later step reads.
-        bool taken(size_t i, uint8_t r) const {
-            if (steps[i].dst == r || reads(steps[i], r)) {
+        // Whether register r is of step i (`with_it`), or holds a value a later step
+        // reads.
+        bool taken(size_t i, uint8_t r, bool with_it = true) const {
+            if (with_it && (steps[i].dst == r || reads(steps[i], r))) {
                 return true;
             }
             for (size_t j = i + 1; j < steps.size(); ++j) {
@@ -394,12 +431,113 @@ namespace nn::plan {
         block.insert(block.end(), bytes, bytes + count * sizeof(T));
     }
 
+    // How a composed input's pages come again, from the loops of its walk that stay on
+    // one element; turn 0: they do not. Such a loop then covers its last page whole.
+    inline Repeat repeat_of(Move& move, int64_t pages) {
+        struct Span {
+            int64_t step, size;
+        };
+
+        const auto stays = [](const Loop& loop) {
+            return loop.from.m == 0 && loop.from.r == 0 && loop.from.c == 0;
+        };
+        std::vector<Span> spans;  // of target places, from the finest
+        Loop *const r = move.loops + move.loops_m, *const c = r + move.loops_r;
+        if (!move.to.tiles) {
+            for (uint32_t i = move.loops_c; i-- > 0;) {
+                if (stays(c[i])) {
+                    const uint32_t whole = pages * kPageItems;
+                    if (i == 0 && c[i].to > 0) {
+                        c[i].size = (whole + c[i].to - 1) / c[i].to;
+                    }
+                    spans.push_back({c[i].to, c[i].size});
+                }
+            }
+        } else {
+            const auto axis = [&](Loop* loops, uint32_t count, int64_t step) {
+                if (count == 1 && loops->to == 1 && stays(*loops)) {
+                    loops->size = (loops->size + 31) / 32 * 32;
+                    spans.push_back({step, loops->size / 32});
+                }
+            };
+            axis(c, move.loops_c, 1);
+            axis(r, move.loops_r, move.to.wide);
+            for (uint32_t i = move.loops_m; i-- > 0;) {
+                if (stays(move.loops[i])) {
+                    const int64_t step = int64_t(move.loops[i].to) * move.to.matrix;
+                    spans.push_back({step, move.loops[i].size});
+                }
+            }
+        }
+        Repeat best{};
+        double most = 1.5;  // pages for each distinct one
+        for (size_t i = 0; i < spans.size(); ++i) {
+            Span span = spans[i];
+            while (i + 1 < spans.size() && spans[i + 1].step == span.step * span.size) {
+                span.size *= spans[++i].size;
+            }
+            const int64_t part = (
+                move.to.tiles ? 1 : std::gcd(span.step, int64_t(kPageItems))
+            );
+            const int64_t units = move.to.tiles ? 1 : kPageItems / part;
+            const int64_t period = span.step / part, turn = period * span.size;
+            const double again = double(turn) / units / (period + 1);
+            if (again > most && period < UINT16_MAX && turn <= UINT32_MAX) {
+                most = again;
+                best = {
+                    static_cast<uint32_t>(turn),
+                    static_cast<uint16_t>(period),
+                    static_cast<uint16_t>(units),
+                    0
+                };
+            }
+        }
+        return best;
+    }
+
     // How a program's inputs come to the pages it makes, and the walks of those that
     // are composed, which the block has after the scalars.
     struct Feed {
         std::vector<MapInput> reads;
         std::vector<std::vector<uint8_t>> sources;
         uint32_t page_bytes = 0;  // of all inputs that come page by page, in L1
+
+        // The pages a batch has, of `bytes` more each, with three batches in `room`;
+        // the rest of the room is given to the pages that come again.
+        uint32_t batch(uint32_t bytes, uint32_t room) {
+            bytes += page_bytes;
+            std::stable_sort(
+                again_.begin(), again_.end(), [](const auto& a, const auto& b) {
+                    return a.slots * a.bytes < b.slots * b.bytes;
+                }
+            );
+            uint32_t want = again_.empty() ? 0 : kKeptBytes;
+            for (const Again& some : again_) {
+                want += some.slots * some.bytes + 4096;
+            }
+            const uint32_t most = room / kBatches / std::max(bytes, 1u);
+            const uint32_t left = want < room ? (room - want) / kBatches / bytes : 0;
+            const uint32_t pages = std::min({
+                std::max(left, std::min(most, 4u)),
+                most,
+                kMostBatch
+            });
+            uint32_t free = room - kBatches * pages * bytes;
+            free -= std::min<uint32_t>(free, again_.empty() ? 0 : kKeptBytes);
+            uint32_t slots = 0;
+            for (const Again& some : again_) {
+                const uint32_t takes = some.slots * some.bytes + 4096;
+                if (takes > free || slots + some.slots > kMostKept) {
+                    continue;
+                }
+                free -= takes;
+                slots += some.slots;
+                std::vector<uint8_t>& source = sources[some.input];
+                const size_t at = source.size() - sizeof(uint32_t);
+                std::memcpy(source.data() + at, &some.slots, sizeof(uint32_t));
+            }
+            return pages;
+        }
 
         // `sizes` elements of each input at `place`, a size of 1 broadcast. While the
         // block, `fixed` bytes more, is too long, the longest walk becomes a move.
@@ -438,10 +576,21 @@ namespace nn::plan {
                 plan_move(sizes, inputs[longest], spread, card, commands);
                 reads[longest] = direct(spread, 0);
                 sources[longest].clear();
+                std::erase_if(again_, [&](const Again& some) {
+                    return some.input == longest;
+                });
             }
         }
 
     private:
+        // An input with pages to keep: how many, and the bytes of one.
+        struct Again {
+            size_t input;
+            uint32_t slots, bytes;
+        };
+
+        std::vector<Again> again_;
+
         static MapInput direct(const View& input, int64_t page) {
             return {
                 input.store.address,
@@ -488,10 +637,31 @@ namespace nn::plan {
                 throw std::logic_error("the pages a program makes cross one another");
             }
             move.from.line = std::min(line_of(move, 8), kPageShift);
-            const MapLoops loops{move.loops_m, move.loops_r, move.loops_c, 0};
+            const int64_t pages = pages_of(place.store);
+            const Repeat repeat = repeat_of(move, pages);
+            const MapLoops loops{
+                static_cast<uint8_t>(move.loops_m),
+                static_cast<uint8_t>(move.loops_r),
+                static_cast<uint8_t>(move.loops_c),
+                repeat.turn != 0
+            };
             append(sources[k], &move.from, 1);
             append(sources[k], &loops, 1);
             append(sources[k], move.loops, loops.m + loops.r + loops.c);
+            if (repeat.turn != 0) {
+                append(sources[k], &repeat, 1);
+                // the turns that the pages in the batches of a core lie in
+                const int64_t turns = (
+                    (pages * repeat.units + repeat.turn - 1) / repeat.turn
+                );
+                const int64_t near = 4 * kMostBatch * repeat.units / repeat.turn + 2;
+                const uint32_t slots = (repeat.period + 1) * std::min(turns, near);
+                again_.push_back({
+                    k,
+                    slots,
+                    uint32_t(kPageItems) << l1_shift(input.store.type)
+                });
+            }
             reads.push_back({input.store.address, 0, 0, kComposed, input.store.type});
         }
     };
@@ -500,7 +670,7 @@ namespace nn::plan {
     inline void append_program(
         Command& command,
         const Store& to,
-        const Feed& feed,
+        Feed& feed,
         const std::vector<MapOutput>& writes,
         const Lowering& lowered,
         uint32_t batch_bytes,
@@ -518,11 +688,7 @@ namespace nn::plan {
         head.pages = side.pages;
         head.wide = side.wide;
         head.high = side.matrix / side.wide;
-        head.batch = (
-            std::min(
-                kMostBatch, batch_bytes / std::max(page_bytes + feed.page_bytes, 1u)
-            )
-        );
+        head.batch = feed.batch(page_bytes, kBatches * batch_bytes);
         append(command.block, &head, 1);
         append(command.block, feed.reads.data(), feed.reads.size());
         append(command.block, writes.data(), writes.size());
@@ -592,7 +758,7 @@ namespace nn::plan {
             sizeof(MapHead) + writes.size() * sizeof(MapOutput) +
             lowered.scalars.size() * 4 + lowered.steps.size() * sizeof(MapStep)
         );
-        const Feed feed(sizes, inputs, View::whole(to), fixed, card, commands);
+        Feed feed(sizes, inputs, View::whole(to), fixed, card, commands);
         append_program(command, to, feed, writes, lowered, kBatchBytes, page_bytes);
         command.kernel = Kernel::map;
         command.cores = std::min<uint64_t>(card.cores, side_of(to).pages);

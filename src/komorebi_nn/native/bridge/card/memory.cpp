@@ -78,8 +78,11 @@ namespace knn {
         return made;
     }
 
-    Tensor CardMemory::empty(DType dtype, const Dims& shape, Placement placement) {
-        return make(dtype, layout_of(dtype, shape), shape, placement);
+    Tensor CardMemory::empty(
+        DType dtype, const Dims& shape, Placement placement, bool rows
+    ) {
+        const Layout layout = rows ? Layout::row : layout_of(dtype, shape);
+        return make(dtype, layout, shape, placement);
     }
 
     Tensor CardMemory::relabel(

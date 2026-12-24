@@ -23,7 +23,8 @@ namespace nn {
             Base(move, arena, kMapRoom, lists), bytes_(kPageItems << move.to.item) {
         }
 
-        // The outputs' pages [first, first + count) into the pages at `data`.
+        // The outputs' pages [first, first + count) into the pages at `data`; finish()
+        // comes after the last ones.
         bool run(uint32_t first, uint32_t count, uint32_t data) {
             const Side& to = this->move_.to;
             first_ = first;
@@ -46,11 +47,14 @@ namespace nn {
                     }
                 }
             }
+            return fine;
+        }
+
+        void finish() {
             if (listed_) {
                 this->close(false);
             }
             this->lists_.use_space(this->lines_.bytes());
-            return fine;
         }
 
     private:
@@ -80,13 +84,7 @@ namespace nn {
     class MapReader {
     public:
         // The block's words lie at `arena` + kBlockAt.
-        MapReader(
-            Core& core,
-            uint32_t arena,
-            const MapTokens& tokens,
-            uint32_t batch_bytes = kBatchBytes
-        ) :
-            batch_bytes_(batch_bytes),
+        MapReader(Core& core, uint32_t arena, const MapTokens& tokens) :
             core_(core),
             arena_(arena),
             tokens_(tokens),
@@ -128,8 +126,9 @@ namespace nn {
                 --out_;
             }
             Batch& batch = reinterpret_cast<Batch*>(arena_ + kBatchesAt)[turn_];
-            batch.data = arena_ + kDataAt + turn_ * batch_bytes_;
+            batch.data = arena_ + kDataAt + turn_ * areas_.end;
             turn_ = turn_ + 1 == kBatches ? 0 : turn_ + 1;
+            ++number_;
             return &batch;
         }
 
@@ -165,6 +164,10 @@ namespace nn {
         bool prepare() {
             const MapHead& head = *block_.head;
             const uint8_t* at = block_.sources;
+            // the kept pages lie behind the batches, their numbers before them
+            kept_ = reinterpret_cast<Kept*>(arena_ + kDataAt + kBatches * areas_.end);
+            uint32_t room = reinterpret_cast<uint32_t>(kept_ + kMostKept);
+            uint32_t slots = 0;
             for (uint32_t i = 0; i < head.inputs; ++i) {
                 const MapInput& input = block_.inputs[i];
                 if (input.reading == kHeld) {
@@ -193,6 +196,20 @@ namespace nn {
                     move.loops[j] = loop[j];
                 }
                 at = reinterpret_cast<const uint8_t*>(loop + count);
+                Again& again = again_[i];
+                again = {};
+                if (loops.repeats) {
+                    again.repeat = *reinterpret_cast<const Repeat*>(at);
+                    at += sizeof(Repeat);
+                    room = (room + 4095) & ~4095u;
+                    again.first = slots;
+                    again.at = room;
+                    slots += again.repeat.slots;
+                    room += again.repeat.slots * (kPageItems << move.to.item);
+                }
+            }
+            for (uint32_t i = 0; i < slots; ++i) {
+                kept_[i] = {~0u, 0};
             }
             return lists_.flush();
         }
@@ -215,7 +232,7 @@ namespace nn {
         }
 
         // Pages [first, first + count) of every input, from page `at` of the batch on.
-        bool bring(const Batch& batch, uint32_t at, uint32_t first, uint32_t count) {
+        bool bring(Batch& batch, uint32_t at, uint32_t first, uint32_t count) {
             const MapHead& head = *block_.head;
             for (uint32_t i = 0; i < head.inputs; ++i) {
                 const MapInput& input = block_.inputs[i];
@@ -228,12 +245,57 @@ namespace nn {
                         return false;
                     }
                 } else if (input.reading == kComposed) {
-                    Filler<Core> filler(move(i), arena_, lists_);
-                    if (!filler.run(first, count, data)) {
+                    if (!composed(batch, i, at, first, count, data)) {
                         return false;
                     }
                 }
             }
+            return true;
+        }
+
+        // Pages of composed input i, each where it is kept already, or composed there,
+        // or composed at `data` where its place is still read.
+        bool composed(
+            Batch& batch,
+            uint32_t i,
+            uint32_t at,
+            uint32_t first,
+            uint32_t count,
+            uint32_t data
+        ) {
+            Filler<Core> filler(move(i), arena_, lists_);
+            const uint32_t bytes = kPageItems << move(i).to.item;
+            const Again& again = again_[i];
+            if (again.repeat.slots == 0) {
+                for (uint32_t k = 0; k < count; ++k) {
+                    batch.composed[i][at + k] = data + k * bytes;
+                }
+                if (!filler.run(first, count, data)) {
+                    return false;
+                }
+                filler.finish();
+                return true;
+            }
+            for (uint32_t k = 0; k < count; ++k) {
+                const uint32_t page = again.number(first + k);
+                const uint32_t slot = page % again.repeat.slots;
+                Kept& kept = kept_[again.first + slot];
+                uint32_t to = again.at + slot * bytes;
+                if (kept.page == page) {
+                    kept.batch = number_;
+                } else {
+                    if (kept.page == ~0u || kept.batch + out_ < number_) {
+                        kept = {page, number_};
+                    } else {
+                        to = data + k * bytes;
+                    }
+                    if (!filler.run(first + k, 1, to)) {
+                        return false;
+                    }
+                }
+                batch.composed[i][at + k] = to;
+            }
+            filler.finish();
             return true;
         }
 
@@ -282,7 +344,25 @@ namespace nn {
             return true;
         }
 
-        const uint32_t batch_bytes_;
+        // Where a repeating input's kept pages are, and which of them page p is.
+        struct Again {
+            Repeat repeat;
+            uint32_t first, at;
+
+            uint32_t number(uint32_t p) const {
+                const uint32_t units = repeat.units, from = p * units;
+                const uint32_t turn = from / repeat.turn;
+                const uint32_t inside = from - turn * repeat.turn;
+                // one that runs into the next turn is a page of its own
+                const uint32_t place = (
+                    inside + units > repeat.turn
+                        ? repeat.period
+                        : inside % repeat.period
+                );
+                return turn * (repeat.period + 1) + place;
+            }
+        };
+
         Core& core_;
         const uint32_t arena_;
         const MapTokens tokens_;
@@ -290,6 +370,9 @@ namespace nn {
         const Areas areas_;
         Lists<Core> lists_;
         uint32_t turn_ = 0, out_ = 0;  // the next batch, and those handed out
+        uint32_t number_ = 0;          // batches begun
+        Kept* kept_ = nullptr;
+        Again again_[kMapInputs];
     };
 
 }  // namespace nn

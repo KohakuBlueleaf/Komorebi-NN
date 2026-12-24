@@ -15,6 +15,7 @@ namespace nn {
     struct FoldPage {
         uint32_t page, place;
         uint8_t flags, top, lines, lanes;
+        uint16_t from, to;  // the elements that count (kPeriod)
     };
 
     // Pages that go through L1 together.
@@ -23,7 +24,9 @@ namespace nn {
         uint32_t first;  // the outputs' page number of the first
         uint32_t count;
         uint32_t share;  // of a reduction: the core's number among its group's
-        FoldPage pages[kMostBatch];  // of a reduction
+        uint32_t composed[kMapInputs]
+                         [kMostBatch];  // where a composed input's pages are
+        FoldPage pages[kMostBatch];     // of a reduction
         Slot slots[kMapOutputs];
     };
 
@@ -63,6 +66,13 @@ namespace nn {
 
     static_assert(kMapBytes <= kArenaBytes);
 
+    // A kept page: its number among the distinct ones, the last batch that read it.
+    struct Kept {
+        uint32_t page, batch;
+    };
+
+    static_assert(kMostKept * sizeof(Kept) == kKeptBytes);
+
     // The parts of a block at `at`.
     struct Block {
         const MapHead* head;
@@ -85,7 +95,8 @@ namespace nn {
                     );
                     sources += (
                         sizeof(Side) + sizeof(MapLoops) +
-                        (loops->m + loops->r + loops->c) * sizeof(Loop)
+                        (loops->m + loops->r + loops->c) * sizeof(Loop) +
+                        loops->repeats * sizeof(Repeat)
                     );
                 }
             }
@@ -103,6 +114,7 @@ namespace nn {
     // Where each operand's pages begin in a batch's data, by its place among them.
     struct Areas {
         uint32_t inputs[kMapInputs], outputs[kMapOutputs];
+        uint32_t end;  // the bytes of a batch
 
         explicit Areas(const Block& block) {
             const uint32_t batch = block.head->batch;
@@ -117,6 +129,7 @@ namespace nn {
                 outputs[i] = at;
                 at += batch * (kPageItems << l1_shift(block.outputs[i].type));
             }
+            end = at;
         }
     };
 
