@@ -120,40 +120,50 @@ namespace nn::plan {
         return run;
     }
 
-    // The source's line: what one core's share of the target needs side by side.
-    inline uint8_t line_of(const Move& move, int64_t share, bool tiles) {
+    // log2 of the source's line: what `share` neighbouring pages of the target need
+    // side by side. Rows long enough are read several pages at once.
+    inline uint32_t line_of(const Move& move, int64_t share) {
         std::vector<std::pair<int64_t, int64_t>> rows, columns;
-        const uint32_t loops = move.loops_m + move.loops_r + move.loops_c;
-        int64_t covered = 1;
-        const auto take = [&](const Loop& loop, int64_t size) {
-            rows.push_back({std::abs(loop.from.r), size});
-            columns.push_back({std::abs(loop.from.c), size});
+        const auto take = [&](const Loop* loops, uint32_t count, int64_t places) {
+            int64_t covered = 1;
+            for (uint32_t i = count; i-- > 0 && covered < places;) {
+                const Loop& loop = loops[i];
+                const int64_t size = (
+                    std::min<int64_t>(loop.size, (places + covered - 1) / covered)
+                );
+                rows.push_back({std::abs(loop.from.r), size});
+                columns.push_back({std::abs(loop.from.c), size});
+                covered *= loop.size;
+            }
         };
-        for (uint32_t i = loops; i-- > 0 && covered < share;) {
-            const Loop& loop = move.loops[i];
-            const int64_t left = (share + covered - 1) / covered;
-            take(loop, std::min<int64_t>(loop.size, left));
-            covered *= loop.size;
-        }
+        const int64_t across = std::min<int64_t>(share, move.count_tc);
+        const int64_t down = (
+            std::min<int64_t>((share + across - 1) / across, move.count_tr)
+        );
+        const Loop *r = move.loops + move.loops_m, *c = r + move.loops_r;
+        take(c, move.loops_c, across * (move.to.tiles ? 32 : kPageItems));
+        take(r, move.loops_r, down * 32);
+        take(move.loops, move.loops_m, (share + across * down - 1) / (across * down));
         const uint32_t least = 6 - move.from.item;
-        uint32_t line;
-        if (!tiles) {
-            line = log2_floor(run_of(columns));
-        } else {
-            const int64_t run = run_of(columns);
-            const int64_t down = (
-                move.from.divided ? run / move.from.width + 1 : run_of(rows)
-            );
-            const int64_t across = move.from.divided ? move.from.width : run;
-            line = (
-                down >= 24 && across >= 24
-                    ? 10
-                    : down >= 12
-                        ? 8
-                        : 4 + log2_floor(down)
+        const int64_t run = run_of(columns);
+        if (!move.from.tiles) {
+            const uint32_t line = log2_floor(run);
+            return (
+                line < kPageShift + 2
+                    ? std::max(std::min(line, kPageShift), least)
+                    : std::min(line - 2, kPageShift + 3)
             );
         }
-        return std::min<uint32_t>(kPageShift, std::max(line, least));
+        const int64_t width = move.from.divided ? move.from.width : run;
+        const int64_t height = move.from.divided ? run / width + 1 : run_of(rows);
+        const uint32_t line = (
+            height >= 24 && width >= 24
+                ? kPageShift
+                : height >= 12
+                    ? 8
+                    : 4 + log2_floor(height)
+        );
+        return std::max(line, least);
     }
 
     // Whether the loops of one target axis reach every place from the first to the
@@ -447,9 +457,8 @@ namespace nn::plan {
         if (pages * cores > UINT32_MAX) {
             throw std::invalid_argument("a move of more than 2^32 / cores pages");
         }
-        move.from.line = (
-            line_of(move, (pages + cores - 1) / cores * kPageItems, from.store.tiles)
-        );
+        constexpr uint64_t kAtOnce = 32;  // pages a core composes together
+        move.from.line = line_of(move, std::min((pages + cores - 1) / cores, kAtOnce));
         Command command;
         command.kernel = whole_pages(move) ? Kernel::move_pages : Kernel::move_copy;
         command.cores = cores;

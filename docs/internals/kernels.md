@@ -69,17 +69,18 @@ Where a target's steps do not (a diagonal written in tiles), the write goes thro
 storage from `scratch`: the target there, the write, and back.
 
 A core takes an even share of the target's pages, in order. The planner chooses how many
-elements the core reads at once (`line`, 64 bytes to a page) from how many of them its share
+elements the core reads at once (`line`, 64 bytes to 8 pages) from how many of them its share
 needs side by side.
 
 ## How a move runs
 
-- Mover A walks the loops over its pages. For every page it cuts the elements into blocks that
-  lie in one line of the source and one face of the target, starts the read of each line it
-  does not hold, and lists the blocks. After a batch of pages it waits for the reads and passes
-  the lists on. Two batches are in L1: one is read while the other is copied.
-- The pack CPU copies the blocks with vector loads and stores into the page's slot.
-- Mover B writes each whole page and hands its slot back.
+- Mover A walks the loops over its pages. It cuts the elements into blocks that lie in one line
+  of the source and one face of a tile, or, in a row storage, one region of up to 32
+  neighbouring pages; starts the read of each line it does not hold; and lists the blocks.
+  After at most 32 pages it waits for the reads and passes the lists on. Two batches are in L1:
+  one is read while the other is copied.
+- The pack CPU copies the blocks with vector loads and stores into the pages.
+- Mover B writes the whole pages and hands their room back.
 
 When every target page is one page of the source (`Move.pages`), mover A reads it into the slot
 and mover B writes it; compute has no part.

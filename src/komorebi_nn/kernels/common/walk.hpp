@@ -74,12 +74,9 @@ namespace nn {
             return in_tiles(at.m, at.r, at.c);
         }
 
-        // The bytes between two elements a step apart in one line.
+        // The elements of a line from one place to the place a step on.
         int32_t stride(const Place& step) const {
-            const int32_t items = (
-                side_.tiles && !side_.divided ? step.c + step.r * 16 : step.c
-            );
-            return items * (1 << side_.item);
+            return side_.tiles && !side_.divided ? step.c + step.r * 16 : step.c;
         }
 
     private:
@@ -115,17 +112,17 @@ namespace nn {
         int32_t pick, pick_step;
     };
 
-    // The runs of one target axis in ascending order: its loops, the outer first, each
-    // step longer than the loops inside it reach.
+    // The runs of one target axis in ascending order, from the place `at` of the target
+    // and `from` of the source: its loops, the outer first, each longer than its inner.
     class Axis {
     public:
-        Axis(const Loop* loops, uint32_t count, int32_t at) :
-            loops_(loops), count_(count), at_(at) {
+        Axis(const Loop* loops, uint32_t count, int32_t at, const Place& from) :
+            loops_(loops), count_(count), at_(at), from_(from) {
         }
 
         // To the first element at `low` or after it; false: none is below `high`.
         bool seek(int32_t low, int32_t high) {
-            here_ = {at_, 1, 0, {0, 0, 0}, {0, 0, 0}, 0, 0};
+            here_ = {at_, 1, 0, from_, {0, 0, 0}, 0, 0};
             high_ = high;
             done_ = false;
             int32_t left = low - at_;
@@ -234,6 +231,7 @@ namespace nn {
         const Loop* const loops_;
         const uint32_t count_;
         const int32_t at_;
+        const Place from_;
         int32_t high_ = 0;
         int32_t turns_[kMostLoops];
         Run here_;
