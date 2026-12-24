@@ -289,13 +289,17 @@ namespace knn::face {
         // the exchange, and the handlers of nn::plan::Kernel
         m.def(
             "open_cards",
-            [](int64_t split_from,
-               const std::vector<std::array<uint64_t, kPlaces>>& places,
-               uint32_t banks,
-               double limit,
-               uint32_t exchange,
-               std::vector<uint32_t> kernels) {
-                auto queue = std::make_shared<Queue>(queue_spec(places, banks, limit));
+            [](
+                int64_t split_from,
+                const std::vector<std::array<uint64_t, kPlaces>>& places,
+                uint32_t banks,
+                double limit,
+                uint32_t exchange,
+                std::vector<uint32_t> kernels
+            ) {
+                auto queue = (
+                    std::make_shared<Queue>(queue_spec(places, banks, limit))
+                );
                 open_bridge(
                     std::make_unique<CardDevice>(queue, exchange, std::move(kernels)),
                     split_from

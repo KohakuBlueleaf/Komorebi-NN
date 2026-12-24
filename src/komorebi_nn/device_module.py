@@ -1,5 +1,7 @@
 """torch.tt, the counterpart of torch.cuda. The cards in use are one device, tt:0."""
 
+import contextlib
+
 import torch
 
 from komorebi_nn import _C
@@ -51,6 +53,41 @@ class device:
 
     def __exit__(self, *error):
         return None
+
+
+class Stream(torch.Stream):
+    """The one queue of the cards: calls run in the order they are made."""
+
+    def __new__(cls, device=None, priority=0):
+        """Any two are the same queue."""
+        return super().__new__(cls, device="tt", priority=priority)
+
+
+class Event(torch.Event):
+    """A point in the queue."""
+
+    def __new__(cls, enable_timing=False, blocking=False, interprocess=False):
+        """As torch.Event on tt."""
+        return super().__new__(
+            cls,
+            "tt",
+            enable_timing=enable_timing,
+            blocking=blocking,
+            interprocess=interprocess,
+        )
+
+
+def current_stream(device=None):
+    """The one stream."""
+    return Stream()
+
+
+default_stream = current_stream
+
+
+def stream(stream):
+    """A context in which calls go to `stream`: they always go to the one there is."""
+    return contextlib.nullcontext(stream)
 
 
 def mesh_size():

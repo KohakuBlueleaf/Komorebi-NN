@@ -1,6 +1,6 @@
 ---
 title: The kernels
-summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves, maps and reductions run.
+summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves, maps, reductions and products run.
 ---
 
 # The kernels
@@ -15,8 +15,10 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
+| `contract/` | the class `Contract`: matrix products and convolutions |
+| `arena.py` | the L1 arena, one buffer that both classes declare alike and so share |
 | `reduce/` | sums, means, products, extremes with their places, variances of a program's values |
-| `local.py` | the class `Local`, whose handlers run them: one build, one L1 arena |
+| `local.py` | the class `Local`, whose handlers run moves, maps and reductions |
 
 ## Storages and views
 
@@ -153,6 +155,36 @@ of 2^-24 of the result, on about 16,000 values an operand type that include the 
 - An integer divided by 0 has no defined value. A shift by less than 0 or more than 31 gives 0,
   to the right the sign's bits.
 
+## A product
+
+`nn::Product` (`contract/product.h`) is `out[i, j] = sum over k of a[i, k] b[k, j] + bias[j]`. A
+convolution is the same product: k runs over taps and channels, and a's rows for a tap are
+other rows of its storage, which the movers gather by a table the planner made. No line of the
+kernels asks which of the two it runs. An operand the movers cannot read this way is copied by
+a move first.
+
+- The cores of a row share a's chunks and those of a column b's: each is read or made once and
+  cast to the others. The planner cuts the work by a fitted estimate of the time.
+- bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
+  by the vector unit.
+- A CPU that ends its part begins the next command, so the two movers end a product together:
+  otherwise the next command would write over sums and results still in use. A product waits
+  until its cores are free (`KM_FLAG_EXCLUSIVE`).
+- `clear` zeroes, once after the load, the words the cores write to one another.
+
+`python tests/kernels/contract_times.py --phases 3 --no-errors`, bf16 on one P150A:
+
+| Shape | us |
+|---|---:|
+| 1024 x 1024 x 1024 | 40.6 |
+| 4096 x 4096 x 4096 | 893 |
+| 3 x 3 convolution, 512 to 512 channels, 64 x 64 | 234 |
+| 3 x 3 convolution, 320 to 320 channels, 64 x 64 | 88 |
+| 3 x 3 x 3 convolution, 256 to 256 channels, 8 x 60 x 90 | 1132 |
+
+The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
+channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
+
 ## A reduction
 
 `plan_reduce` gathers the values of a program (a map's, with one output) over the dimensions
@@ -216,6 +248,8 @@ compares them with numpy, bit for bit. Without `--card` the reader's own code ru
 With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's command) and
 which holds the card only to send, run and fetch. The image is made for the bank address in
 `NN_TEST_BASE`; the job stops and says the right one when the card gives another.
+
+`tests/kernels/test_contract.py` draws products and convolutions, compared with float64.
 
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of

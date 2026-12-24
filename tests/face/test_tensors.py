@@ -101,6 +101,18 @@ def test_overlapping_copy(close):
     close(y, x + x.flip(0))
 
 
+def test_copies_of_conjugates(close):
+    z = torch.randn(3, 4, dtype=torch.complex64)
+    copies = (
+        lambda t: t.copy_(t.conj()),
+        lambda t: t.imag.copy_(t.conj().imag),
+        lambda t: t.clone().copy_(t.conj()),
+        lambda t: torch.stack([t, t])[1].copy_(t.conj()),
+    )
+    for copied in copies:
+        close(copied(z.to("tt").clone()), copied(z.clone()))
+
+
 def test_copies_are_apart(close):
     x = torch.randn(4, 8)
     y = x.to("tt")
@@ -151,13 +163,45 @@ def test_integers_wrap_and_are_exact():
     assert torch.equal((x.to("tt") - 10).cpu(), x - 10)
 
 
-def test_integer_out_of_range():
-    with pytest.raises(RuntimeError, match="1099511627776 does not fit"):
-        torch.tensor([1, 2**40]).to("tt")
-    low = torch.iinfo(torch.int64).min
+@pytest.mark.parametrize("value", [2**31, -(2**31) - 1, 2**53 + 1, 2**63 - 1, -(2**63)])
+def test_integer_out_of_range(value):
     x = torch.tensor([3, 1], device="tt")
-    x = x.masked_fill(torch.tensor([True, False], device="tt"), low)
-    assert x.argmax().item() == 1
+    for enter in (
+        lambda: torch.tensor([1, value]).to("tt"),
+        lambda: torch.full((2,), value, device="tt"),
+        lambda: x + value,
+        lambda: x == value,
+        lambda: x.masked_fill(x > 1, value),
+        lambda: x.__setitem__(0, value),
+    ):
+        with pytest.raises(RuntimeError, match=f"the integer {value} does not fit"):
+            enter()
+    assert x.tolist() == [3, 1]
+
+
+INTEGERS = {
+    "add": lambda a, b: a + b,
+    "mul": lambda a, b: a * b,
+    "neg": lambda a, b: -a,
+    "abs": lambda a, b: a.abs(),
+    "cube": lambda a, b: a**3,
+    "shift": lambda a, b: a << 3,
+    "sum": lambda a, b: a.sum(),
+    "prod": lambda a, b: a.prod(),
+    "cumsum": lambda a, b: a.cumsum(0),
+    "matmul": lambda a, b: a[None] @ b[:, None],
+    "scatter_add": lambda a, b: a.scatter_add(0, b * 0, b),
+}
+
+
+@pytest.mark.parametrize("name", INTEGERS)
+def test_int64_wraps_at_32_bits(name):
+    a = torch.tensor([2**31 - 1, -(2**31), 65536, 123456789, -7])
+    b = torch.tensor([1, -1, 65536, 1000, 3])
+    exact = INTEGERS[name](a, b)
+    result = INTEGERS[name](a.to("tt"), b.to("tt"))
+    assert result.dtype == torch.int64
+    assert torch.equal(result.cpu(), (exact + 2**31) % 2**32 - 2**31)
 
 
 def test_wider_dtypes_warn_once():

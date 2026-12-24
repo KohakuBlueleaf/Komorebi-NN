@@ -1,5 +1,6 @@
 """The package's own calls: packed attention, block floats, decoding, statistics."""
 
+import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -74,3 +75,39 @@ def test_device_module():
     torch.tt.synchronize()
     free, total = torch.tt.mem_get_info()
     assert 0 < free <= total
+
+
+def test_accelerator():
+    """What offloading libraries ask of the device in use."""
+    x = torch.ones(1000, device="tt")
+    torch.accelerator.empty_cache()
+    torch.accelerator.synchronize()
+    assert torch.accelerator.memory_allocated() == torch.tt.memory_allocated() >= 4000
+    free, total = torch.accelerator.get_memory_info()
+    assert 0 < free < total
+    with torch.tt.stream(torch.tt.Stream()):
+        x.record_stream(torch.tt.current_stream())
+    event = torch.tt.Event()
+    event.record()
+    assert event.query()
+
+
+def test_small_reads_move_nothing():
+    steps = torch.arange(1000, 0, -20, device="tt")
+    before = knn.counters().get("move", 0)
+    assert steps[3].item() == 940
+    assert steps[::7].tolist() == list(range(1000, 0, -140))
+    assert knn.counters().get("move", 0) == before
+
+
+@pytest.mark.parametrize("scale", [2, 3, 1.5])
+def test_enlarging_is_one_move(scale, close):
+    x = torch.randn(2, 8, 6, 10).to(memory_format=torch.channels_last)
+    y = x.to("tt")
+    before = knn.counters()
+    out = torch.nn.functional.interpolate(y, scale_factor=scale)
+    after = knn.counters()
+    close(out, torch.nn.functional.interpolate(x, scale_factor=scale))
+    if isinstance(scale, int):
+        assert after["calls"] - before["calls"] == 1
+        assert after.get("uploads", 0) == before.get("uploads", 0)

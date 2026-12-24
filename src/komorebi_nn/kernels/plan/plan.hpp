@@ -14,7 +14,13 @@
 namespace nn::plan {
 
     // The classes' handlers.
-    enum class Kernel : uint8_t { move_copy, move_pages, map, reduce };
+    enum class Kernel : uint8_t {
+        move_copy,
+        move_pages,
+        map,
+        reduce,
+        contract_product
+    };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
     // after the earlier commands that write one of them, or read one it writes.
@@ -23,6 +29,7 @@ namespace nn::plan {
         uint32_t cores = 1;
         std::vector<uint32_t> reads, writes;
         std::vector<uint8_t> block;
+        bool exclusive = false;  // its cores wait for one another: none other on them
     };
 
     // A storage and how its shape's elements lie in it.
@@ -80,6 +87,8 @@ namespace nn::plan {
     struct Card {
         uint32_t cores, banks;
         std::function<uint32_t(int64_t pages, uint32_t page_bytes)> scratch;
+        uint32_t columns = 0;          // cores of a grid row
+        std::vector<uint32_t> panels;  // the first column of each multicast rectangle
     };
 
     inline uint32_t log2_floor(uint64_t value) {

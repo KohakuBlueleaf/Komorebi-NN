@@ -3,6 +3,7 @@ reductions. One class, for they share a core's memory. The planners (plan/) pick
 handler and fill its block; no size, dtype or operation is known here."""
 
 import komorebi as km
+from komorebi_nn.kernels.arena import ARENA_WORDS
 
 
 class Local(
@@ -13,7 +14,7 @@ class Local(
     of whole pages, which the movers do alone. `map`: a program of steps on elements.
     `reduce`: such a program's values gathered over dimensions."""
 
-    arena: km.L1[km.u32, 1, 180224] = km.own(push=None, raw=True)  # */arena.hpp
+    arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
     work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
     done: km.L1[km.u32, 66, 16] = km.own(push="pack", raw=True)  # pages to write
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read

@@ -4,8 +4,9 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 [Komorebi](https://github.com/KohakuBlueleaf/Komorebi).
 
 **Early development.** The torch side runs, by default on a reference implementation of the device that computes on the
-CPU. It defines the results; it is not fast. With `KOMOREBI_NN_DEVICE=cards` the cards run it: so far the operators that
-only move elements (views, slices, `cat`, `gather`, assignment), on one card or two; any other raises and names itself.
+CPU. It defines the results; it is not fast. With `KOMOREBI_NN_DEVICE=cards` the cards run it, one or two: so far moves
+(views, slices, `cat`, `gather`, assignment), elementwise operators, `@`, `linear` and `conv1d` to `conv3d`; any other
+raises and names itself. `examples/conv_block.py` is a block of them beside its answer on the CPU.
 
 ```python
 import torch
@@ -26,7 +27,7 @@ print(loss, model.weight.grad.norm())
 A C++20 compiler, PyTorch and Komorebi are needed; for the cards also a tt-metal tree, as Komorebi asks:
 
 ```
-pip install torch
+pip install torch komorebi-tt
 pip install --no-build-isolation .
 ```
 
@@ -45,7 +46,9 @@ or set `KOMOREBI_NN_CARDS=2`. Large tensors are split over the cards and paramet
 
 ## What is different from the CPU
 
-float16 is held as bfloat16, float64 as float32, and int64 as int32 (a value that does not fit raises). An operator
+float16 is held as bfloat16 and float64 as float32. int64 stays int64 in torch but is held as 32 bits: a scalar or an
+upload outside -2147483648 to 2147483647 raises and names the value (so `torch.iinfo(torch.int64).min` cannot be a
+mask's fill; use int32's), and arithmetic wraps at 32 bits. An operator
 without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. The full
 list, and what changed from Kohaku-TT: [changes](docs/internals/changes.md).
 
@@ -56,7 +59,10 @@ pip install pytest pytest-xdist expecttest hypothesis
 pytest -n 8
 ```
 
-They compare every operator in torch's own operator database, small networks and their training with the CPU, on one
+The tests of the queue build against tt-metal's headers: `komorebi-runtime`, or a source tree named by
+`TT_METAL_HOME`. No test opens a card by itself.
+
+`tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on one
 pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
 
 Inside: [the bridge](docs/internals/bridge.md) between the torch side and a device.

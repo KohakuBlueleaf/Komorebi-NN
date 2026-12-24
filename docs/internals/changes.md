@@ -27,17 +27,17 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - **Layouts a user could see.** No tile padding of small or 1-D tensors and no format to choose. A convolution's
   result lies channels last on the cards; torch sees the strides it has on the CPU, so `view` works where it works
   there, and `memory_format=torch.channels_last` is never needed for speed.
-- **Switches between kernels** (about 90 environment variables). Four are left: `KOMOREBI_NN_CARDS`,
-  `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`.
+- **Switches between kernels** (about 90 environment variables). Five are left: `KOMOREBI_NN_DEVICE`,
+  `KOMOREBI_NN_CARDS`, `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`.
 - **Gathering a strided view through an index made on the host.** Views reach a kernel as sizes and strides.
 - **Limits on `gather`.** Any dim, any size; an index out of range raises.
 
 ## Better for a user
 
-- The device opens by itself: `import komorebi_nn; torch.randn(3, 4, device="tt")`. The import adds about 0.02 s to
+- The device opens by itself: `import komorebi_nn; torch.randn(3, 4, device="tt")`. The import adds about 0.2 s to
   torch's own.
-- All integer dtypes and bool keep their dtype and wrap at their own width. An int64 that int32 cannot hold raises and
-  names the value; int64's own least and greatest, common as mask fills, become int32's.
+- All integer dtypes and bool keep their dtype and wrap at their own width. int64 is int64 in torch and 32 bits on the
+  cards: a scalar or an upload that does not fit raises and names the value, and arithmetic wraps at 32 bits.
 - float64 and float16 are accepted, with one warning that says what is held.
 - An operator without a kernel raises, names itself and says what to do. A call that fails raises with the operator
   and the shapes, and the device goes on.
@@ -45,6 +45,9 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - Plain `torch.compile(model)` works: the graph runs as it is.
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
   split where that takes less time. Random numbers do not depend on the number of cards.
+- `x.data = y` works between the CPU and tt, so `module.to()` keeps its parameters the same objects and the offloading
+  of diffusers and accelerate runs; `torch.accelerator` works on tt.
+- `torch.linalg.solve`, `inv`, `det` and LU run on the device, some calls a column: for small systems.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 
 ## Different from the CPU, on purpose
@@ -58,8 +61,8 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 
 ## Not there
 
-These raise `NotImplementedError`: matrix decompositions and solvers (`torch.linalg.inv`, `solve`, `svd`, `qr`,
-`eigh`, `cholesky` and what is made of them), most of `torch.special`'s polynomials and Bessel functions,
+These raise `NotImplementedError`: matrix decompositions other than LU (`torch.linalg.svd`, `qr`, `eigh`, `cholesky`
+and what is made of them), the float8 dtypes, most of `torch.special`'s polynomials and Bessel functions,
 `histogram`, `fractional_max_pool`, `grid_sample` with `mode="bicubic"`, sparse, quantized and nested tensors, and many
 operators on complex64 beyond arithmetic, views and FFTs. `KOMOREBI_NN_CPU_FALLBACK=1` runs them on the CPU and
-`fallback_counts()` says which. `tests/operator_tables.py` has the exact list.
+`fallback_counts()` says which. `tests/face/operator_tables.py` has the exact list.
