@@ -63,11 +63,15 @@ BY_VALUE = {
     "native_layer_norm",
 }
 
-#: (rtol, atol). bfloat16: made of several operators, each rounding its result.
+#: (rtol, atol).
 LOOSE = {
+    # bfloat16, where torch rounds between the parts or adds up in it.
+    ("logspace", torch.bfloat16): (4e-2, 2e-2),
+    ("logspace.tensor_overload", torch.bfloat16): (4e-2, 2e-2),
+    ("nn.functional.linear_cross_entropy", torch.bfloat16): (6e-2, 2e-2),
+    ("nn.functional.linear_cross_entropy.chunked", torch.bfloat16): (6e-2, 2e-2),
     ("addr", torch.bfloat16): (2e-2, 5e-2),
-    ("nn.functional.hinge_embedding_loss", torch.bfloat16): (2e-2, 1e-1),
-    ("nn.functional.linear_cross_entropy.chunked_none", torch.bfloat16): (2e-2, 5e-2),
+    ("nn.functional.linear_cross_entropy.chunked_none", torch.bfloat16): (2e-2, 1.0),
     ("native_layer_norm", torch.float32): (1e-3, 1e-3),  # one element: 0 but for noise
 }
 

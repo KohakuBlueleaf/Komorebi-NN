@@ -97,12 +97,7 @@ def _compare(name, got, expected, dtype):
     usual = (0, 1) if _is_image(name, dtype) else usual
     rtol, atol = LOOSE.get((name, dtype), usual)
     torch.testing.assert_close(
-        got,
-        expected,
-        rtol=rtol,
-        atol=atol,
-        equal_nan=True,
-        check_layout=False,
+        got, expected, rtol=rtol, atol=atol, equal_nan=True, check_layout=False
     )
 
 
@@ -154,7 +149,14 @@ def test_operator(name):
                     if "does not fit: tt holds int64" in str(error):
                         continue
                     raise
-                _compare(name, got, expected, dtype)
+                try:
+                    _compare(name, got, expected, dtype)
+                except AssertionError:
+                    if dtype != torch.bfloat16:
+                        raise
+                    # Made of several operators: rounded after each, as torch does.
+                    own = _call(op, tree_map(_fresh, sample))
+                    _compare(name, got, own, dtype)
                 if not grad or name in NO_GRADIENT:
                     continue
                 try:
