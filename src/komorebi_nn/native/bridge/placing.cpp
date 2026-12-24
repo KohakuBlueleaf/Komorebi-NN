@@ -1,5 +1,7 @@
 #include "bridge/placing.hpp"
 
+#include <algorithm>
+
 namespace knn {
     namespace {
 
@@ -141,6 +143,120 @@ namespace knn {
             }
         }
         return out;
+    }
+
+    Dims plain_order(int rank) {
+        Dims order;
+        for (int i = 0; i < rank; ++i) {
+            order.push_back(i);
+        }
+        return order;
+    }
+
+    Dims image_order(int rank) {
+        Dims order{0};
+        for (int i = 2; i < rank; ++i) {
+            order.push_back(i);
+        }
+        order.push_back(1);
+        return order;
+    }
+
+    Dims inverse(const Dims& order) {
+        Dims back = order;
+        for (int k = 0; k < order.size(); ++k) {
+            back[static_cast<int>(order[k])] = k;
+        }
+        return back;
+    }
+
+    Dims order_of(const View& view) {
+        const int rank = view.sizes.size();
+        std::vector<int> moving;
+        for (int i = 0; i < rank; ++i) {
+            if (view.sizes[i] != 1) {
+                if (view.strides[i] <= 0) {
+                    return plain_order(rank);
+                }
+                moving.push_back(i);
+            }
+        }
+        std::vector<int> sorted = moving;
+        std::stable_sort(sorted.begin(), sorted.end(), [&](int a, int b) {
+            return view.strides[a] > view.strides[b];
+        });
+        Dims order = plain_order(rank);
+        for (size_t k = 0; k < moving.size(); ++k) {
+            order[moving[k]] = sorted[k];
+        }
+        return order;
+    }
+
+    Dims common_order(std::span<const Input> inputs, const Dims& shape) {
+        for (const Input& in : inputs) {
+            bool full = in && in.view.sizes == shape;
+            for (int i = 0; full && i < shape.size(); ++i) {
+                full = shape[i] == 1 || in.view.strides[i] != 0;
+            }
+            if (full) {
+                return order_of(in.view);
+            }
+        }
+        return plain_order(shape.size());
+    }
+
+    Dims permuted(const Dims& d, const Dims& order) {
+        Dims out = d;
+        for (int k = 0; k < order.size(); ++k) {
+            out[k] = d[static_cast<int>(order[k])];
+        }
+        return out;
+    }
+
+    uint32_t permuted(uint32_t dims, const Dims& order) {
+        uint32_t out = 0;
+        for (int k = 0; k < order.size(); ++k) {
+            out |= (dims >> order[k] & 1) << k;
+        }
+        return out;
+    }
+
+    Placement permuted(Placement at, const Dims& order) {
+        for (int k = 0; at.kind == Placement::kSplit && k < order.size(); ++k) {
+            if (order[k] == at.at) {
+                return Placement::split(k);
+            }
+        }
+        return at;
+    }
+
+    Input permuted(const Input& in, const Dims& order) {
+        if (!in) {
+            return in;
+        }
+        return {
+            in.base,
+            View{
+                permuted(in.view.sizes, order),
+                permuted(in.view.strides, order),
+                in.view.offset
+            }
+        };
+    }
+
+    Operand permuted(const Operand& o, const Dims& order) {
+        Operand out = o;
+        out.shape = permuted(o.shape, order);
+        out.placement = permuted(o.placement, order);
+        for (View& v : out.views) {
+            v.sizes = permuted(v.sizes, order);
+            v.strides = permuted(v.strides, order);
+        }
+        return out;
+    }
+
+    Input seen(const Tensor& t, const Dims& order) {
+        return permuted(Input(t), inverse(order));
     }
 
     Input with_rank(const Input& in, int rank) {

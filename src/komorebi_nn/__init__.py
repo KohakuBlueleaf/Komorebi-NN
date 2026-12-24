@@ -22,6 +22,14 @@ from komorebi_nn.device import (
     reset_fallback_counts,
     synchronize,
 )
+from komorebi_nn.placing import (
+    colwise,
+    place,
+    placement,
+    replicate,
+    rowwise,
+    shard,
+)
 from komorebi_nn.plain import (
     Captured,
     Numerics,
@@ -30,14 +38,6 @@ from komorebi_nn.plain import (
     numerics,
     numerics_for,
     sdpa_kernel,
-)
-from komorebi_nn.placing import (
-    colwise,
-    place,
-    placement,
-    replicate,
-    rowwise,
-    shard,
 )
 from komorebi_nn.stats import diff_stats, format_stats
 

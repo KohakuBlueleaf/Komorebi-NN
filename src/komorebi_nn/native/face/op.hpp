@@ -1,5 +1,6 @@
 // Registering operators: KNN_OPS(m) { op(m, "abs.out", &abs_out); } gives aten::abs.out
-// its tt kernel, and every failure below it the operator's name and its tensors' shapes.
+// its tt kernel, and every failure below it the operator's name and its tensors'
+// shapes.
 #pragma once
 
 #include <sstream>
@@ -126,8 +127,13 @@ namespace knn::face {
         std::index_sequence<I...>
     ) {
         using All = std::tuple<A...>;
-        op(m, name, [f](at::Tensor& self, std::tuple_element_t<I + 1, All>... args)
-                        -> at::Tensor& { return f(self, args..., self); });
+        op(m,
+           name,
+           [f](
+               at::Tensor & self, std::tuple_element_t<I + 1, All>... args
+           ) -> at::Tensor& {
+               return f(self, args..., self);
+           });
     }
 
     template <class... A>
@@ -152,14 +158,14 @@ namespace knn::face {
     using OptTensor = std::optional<at::Tensor>;
 
     // For operators written as other operators: autograd differentiates those.
-#define KNN_COMPOSED(m)                                                                 \
-    static void composed_ops(torch::Library& m);                                        \
-    TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {                                          \
-        composed_ops(m);                                                                \
-    }                                                                                   \
-    TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m) {                                  \
-        composed_ops(m);                                                                \
-    }                                                                                   \
+#define KNN_COMPOSED(m)                                \
+    static void composed_ops(torch::Library& m);       \
+    TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {         \
+        composed_ops(m);                               \
+    }                                                  \
+    TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m) { \
+        composed_ops(m);                               \
+    }                                                  \
     void composed_ops(torch::Library& m)
 
     inline bool given(const OptTensor& t) {

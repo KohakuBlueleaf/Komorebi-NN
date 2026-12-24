@@ -6,8 +6,8 @@
 
 namespace knn::face {
 
-    // (out [Tq, H, D], the scores' log sums [H, Tq]). mask (or none) [Tk]: the keys kept,
-    // or what is added to their scores.
+    // (out [Tq, H, D], the scores' log sums [H, Tq]). mask (or none) [Tk]: the keys
+    // kept, or what is added to their scores.
     std::tuple<at::Tensor, at::Tensor> packed_attention(
         const at::Tensor& q,
         const at::Tensor& k,

@@ -15,7 +15,9 @@ namespace knn::face {
     void naming::raise(
         const char* op, const std::string& tensors, const Error& error, bool memory
     ) {
-        const std::string text = c10::str("aten::", op, "(", tensors, "): ", error.what());
+        const std::string text = (
+            c10::str("aten::", op, "(", tensors, "): ", error.what())
+        );
         if (memory) {
             TORCH_CHECK_WITH(OutOfMemoryError, false, text);
         }
@@ -98,7 +100,9 @@ namespace knn::face {
 
             void setDevice(c10::Device d) const override {
                 TORCH_CHECK(
-                    d.index() <= 0, "tt has one device, tt:0 (its cards work as one); got ", d
+                    d.index() <= 0,
+                    "tt has one device, tt:0 (its cards work as one); got ",
+                    d
                 );
             }
 
@@ -167,14 +171,20 @@ namespace knn::face {
         void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
             const std::string name = c10::toString(op.operator_name());
             TORCH_CHECK_NOT_IMPLEMENTED(
-                g_cpu_fallback, "KomorebiNNUnsupportedOperator: ", name, " has no kernel on tt. "
-                "Compute it on the CPU yourself (x.cpu()), or let every missing operator run "
+                g_cpu_fallback,
+                "KomorebiNNUnsupportedOperator: ",
+                name,
+                " has no kernel on tt. "
+                "Compute it on the CPU yourself (x.cpu()), or let every missing "
+                "operator run "
                 "there with KOMOREBI_NN_CPU_FALLBACK=1."
             );
             {
                 std::lock_guard<std::mutex> hold(g_fallbacks_lock);
                 if (g_fallbacks[name]++ == 0) {
-                    TORCH_WARN(name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)");
+                    TORCH_WARN(
+                        name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)"
+                    );
                 }
             }
             at::native::cpu_fallback(op, stack);
@@ -184,7 +194,7 @@ namespace knn::face {
 
         // "same", or the dim of `t` it is split on.
         std::string placement(const T& t) {
-            const Input in = input(t);
+            const Input in = elements(t);
             const Placement p = in.base.placement;
             if (bridge().cards() == 1 || p == Placement::same()) {
                 return "same";
@@ -196,8 +206,10 @@ namespace knn::face {
                     return c10::str("split(", i, ")");
                 }
                 for (int d = 0; d < steps.size(); ++d) {
-                    if (p == Placement::split(d) && in.view.strides[i] == steps[d] &&
-                        in.view.sizes[i] == in.base.shape[d]) {
+                    if (
+                        p == Placement::split(d) && in.view.strides[i] == steps[d] &&
+                        in.view.sizes[i] == in.base.shape[d]
+                    ) {
                         return c10::str("split(", i, ")");
                     }
                 }
@@ -206,15 +218,21 @@ namespace knn::face {
         }
 
         T placed(const T& t, std::optional<int64_t> dim) {
-            const Placement p = dim
-                ? Placement::split(static_cast<int>(at::maybe_wrap_dim(*dim, t.dim())))
-                : Placement::same();
-            return make(bridge().place(input(t), p), t.sizes(), t.scalar_type());
+            const Placement p = (
+                dim
+                    ? Placement::split(
+                        static_cast<int>(at::maybe_wrap_dim(*dim, t.dim()))
+                    )
+                    : Placement::same()
+            );
+            return make(bridge().place(elements(t), p), t.sizes(), t.scalar_type());
         }
 
         // Puts `t`'s own storage at a placement, for good.
         void place_(const T& t, std::optional<int64_t> dim) {
-            TORCH_CHECK(covers(t), "only a whole tensor can be placed, not a view of one");
+            TORCH_CHECK(
+                covers(t), "only a whole tensor can be placed, not a view of one"
+            );
             const T moved = placed(t, dim);
             TtStorage& st = storage_of(t);
             st.base = storage_of(moved).base;
@@ -229,7 +247,7 @@ namespace knn::face {
                 "block_float_ takes a whole floating point tensor, not a view of one"
             );
             const DType to = format == "bfp8" ? DType::bfp8 : DType::bfp4;
-            storage_of(t).base = cast(t, to);
+            storage_of(t).base = bridge().dense(cast(t, to));
         }
 
         std::string format_of(const T& t) {
@@ -253,22 +271,33 @@ namespace knn::face {
             const auto b = bridge_if_open();
             return b ? b->cards() : 0;
         });
-        m.def("kind", [] { return std::string(bridge().device().kind()); });
-        m.def("synchronize", [] {
-            if (const auto b = bridge_if_open()) {
-                b->wait();
-            }
-        }, free);
+        m.def("kind", [] {
+            return std::string(bridge().device().kind());
+        });
+        m.def(
+            "synchronize",
+            [] {
+                if (const auto b = bridge_if_open()) {
+                    b->wait();
+                }
+            },
+            free
+        );
         m.def("memory", [] {
             const Memory x = bridge().device().memory();
             return std::make_tuple(x.allocated, x.peak, x.total);
         });
-        m.def("reset_peak", [] { bridge().device().reset_peak(); });
+        m.def("reset_peak", [] {
+            bridge().device().reset_peak();
+        });
         m.def("counters", [] {
             const auto& c = bridge().counters();
             std::map<std::string, int64_t> all{
-                {"calls", c.calls}, {"uploads", c.uploads}, {"downloads", c.downloads},
-                {"exchanges", c.exchanges}, {"exchanged_bytes", c.exchanged_bytes},
+                {"calls", c.calls},
+                {"uploads", c.uploads},
+                {"downloads", c.downloads},
+                {"exchanges", c.exchanges},
+                {"exchanged_bytes", c.exchanged_bytes},
                 {"copies_used", c.copies_used}
             };
             return all;
@@ -283,9 +312,15 @@ namespace knn::face {
         m.def("set_fast", [](bool fast) {
             bridge().set_precision(fast ? Precision::fast : Precision::full);
         });
-        m.def("fast", [] { return bridge().precision() == Precision::fast; });
-        m.def("default_generator", [] { return default_generator(); });
-        m.def("set_cpu_fallback", [](bool on) { g_cpu_fallback = on; });
+        m.def("fast", [] {
+            return bridge().precision() == Precision::fast;
+        });
+        m.def("default_generator", [] {
+            return default_generator();
+        });
+        m.def("set_cpu_fallback", [](bool on) {
+            g_cpu_fallback = on;
+        });
         m.def("fallback_counts", [] {
             std::lock_guard<std::mutex> hold(g_fallbacks_lock);
             return g_fallbacks;

@@ -87,10 +87,14 @@ namespace knn::host {
             const Operand&, const Operand&, const Operand&, const Tensor&
         ) override;
         void conv(
-            const Operand&, const Operand&, const Operand&, const Window&, const Tensor&
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Window&,
+            const Operand&
         ) override;
         void conv_input_grad(
-            const Operand&, const Operand&, const Window&, const Tensor&
+            const Operand&, const Operand&, const Window&, const Operand&
         ) override;
         void conv_weight_grad(
             const Operand&, const Operand&, const Window&, const Tensor&
@@ -100,7 +104,7 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             const Attention&,
-            const Tensor&,
+            const Operand&,
             const Tensor&
         ) override;
         void attention_backward(
@@ -111,12 +115,12 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             const Attention&,
-            const Tensor&,
-            const Tensor&,
-            const Tensor&
+            const Operand&,
+            const Operand&,
+            const Operand&
         ) override;
         void max_pool(
-            const Operand&, const Dims&, const Window&, const Tensor&, const Tensor&
+            const Operand&, const Dims&, const Window&, const Operand&, const Operand&
         ) override;
         void move(const Operand&, const Tensor&) override;
         void write(WriteOp, const Operand&, const Operand&) override;
@@ -227,7 +231,7 @@ namespace knn::host {
 
         // The element of either kind as a number.
         double get(int64_t e) const {
-            return is_float(dtype) ? f(e) : i(e);
+            return is_float(dtype) ? double(f(e)) : double(i(e));
         }
 
         void put_f(int64_t e, float v) const {
@@ -282,6 +286,7 @@ namespace knn::host {
     // The elements of an operand's part, in order; and a part filled from them.
     std::vector<double> read(const Operand& o, int card);
     void store(const Tensor& t, int cards, int card, const std::vector<double>& v);
+    void store(const Operand& o, int card, const std::vector<double>& v);
 
     // Strides `s` of a tensor of `shape` read as `to`: 0 where it is broadcast.
     inline Dims spread(const Dims& shape, const Dims& to, Dims s) {

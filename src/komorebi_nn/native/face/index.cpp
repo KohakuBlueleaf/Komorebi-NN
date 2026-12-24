@@ -40,7 +40,7 @@ namespace knn::face {
         }
 
         Tensor taken(const T& self, int dim, const Input& index) {
-            return bridge().gather(input(self), dim, fitted(index, self));
+            return bridge().gather(elements(self), dim, fitted(index, self));
         }
 
         // `t` over the index's sizes: gather and scatter use only that corner of it.
@@ -49,8 +49,13 @@ namespace knn::face {
             for (int i = 0; i < t.dim(); ++i) {
                 if (all || i != dim) {
                     TORCH_CHECK(
-                        index.size(i) <= t.size(i), "Expected index ", index.sizes(),
-                        " to be no larger than ", t.sizes(), " apart from dimension ", dim
+                        index.size(i) <= t.size(i),
+                        "Expected index ",
+                        index.sizes(),
+                        " to be no larger than ",
+                        t.sizes(),
+                        " apart from dimension ",
+                        dim
                     );
                     part = part.narrow(i, 0, index.size(i));
                 }
@@ -58,7 +63,8 @@ namespace knn::face {
             return part;
         }
 
-        // Runs `write` on a base of the sizes of `t`, and puts what it gives back into t.
+        // Runs `write` on a base of the sizes of `t`, and puts what it gives back into
+        // t.
         template <class F>
         void onto(const T& t, F write) {
             TtStorage& st = storage_of(t);
@@ -90,7 +96,11 @@ namespace knn::face {
             const int d = wrapped(from, dim);
             auto sizes = from.sizes().vec();
             sizes[d] = index.numel();
-            const T out = blank(self.dim() ? at::IntArrayRef(sizes) : self.sizes(), self.scalar_type());
+            const T out = (
+                blank(
+                    self.dim() ? at::IntArrayRef(sizes) : self.sizes(), self.scalar_type()
+                )
+            );
             if (out.numel()) {
                 settle(out, taken(from, d, for_slices(index, from, d)));
             }
@@ -101,8 +111,11 @@ namespace knn::face {
             const T flat = self.reshape({-1});
             Map m(index.sizes());
             const Value i = m(index);
-            const Tensor at =
-                m.held(DType::i32, where(i < 0, i + static_cast<double>(flat.numel()), i));
+            const Tensor at = (
+                bridge().dense(m.held(
+                    DType::i32, where(i < 0, i + static_cast<double>(flat.numel()), i)
+                ))
+            );
             Input in(at);
             in.view = View::whole({index.numel()});
             const T out = blank(index.sizes(), self.scalar_type());
@@ -126,8 +139,9 @@ namespace knn::face {
                 std::vector<int64_t> order, others;
                 bool gap = false, adjacent = true;
                 for (int64_t i = 0; i < t.dim(); ++i) {
-                    const bool used =
-                        i < static_cast<int64_t>(indices.size()) && indices[i].defined();
+                    const bool used = (
+                        i < static_cast<int64_t>(indices.size()) && indices[i].defined()
+                    );
                     (used ? order : others).push_back(i);
                     adjacent = adjacent && !(used && gap);
                     gap = gap || (!used && !order.empty());
@@ -142,7 +156,11 @@ namespace knn::face {
                     Value at = where(i < 0, i + static_cast<double>(n), i);
                     if (order.size() > 1) {
                         // Out of range in one dim must not land inside the span.
-                        at = where((at < 0) | (at >= static_cast<double>(n)), -1073741824.0, at);
+                        at = (
+                            where(
+                                (at < 0) | (at >= static_cast<double>(n)), -1073741824.0, at
+                            )
+                        );
                     }
                     flat = k ? flat * static_cast<double>(n) + at : at;
                     if (k) {
@@ -150,7 +168,7 @@ namespace knn::face {
                     }
                     span *= n;
                 }
-                index = m.held(DType::i32, flat);
+                index = bridge().dense(m.held(DType::i32, flat));
                 for (int64_t i : others) {
                     rest.push_back(t.size(i));
                     order.push_back(i);
@@ -212,9 +230,16 @@ namespace knn::face {
                     for (int64_t d = 0; d < t.dim(); ++d) {
                         const auto at = static_cast<int64_t>(indices.size()) + d;
                         TORCH_CHECK_INDEX(
-                            at < self.dim() && t.size(d) == self.size(at), "The shape of the mask ",
-                            t.sizes(), " at index ", d, " does not match the shape of the indexed "
-                            "tensor ", self.sizes(), " at index ", at
+                            at < self.dim() && t.size(d) == self.size(at),
+                            "The shape of the mask ",
+                            t.sizes(),
+                            " at index ",
+                            d,
+                            " does not match the shape of the indexed "
+                            "tensor ",
+                            self.sizes(),
+                            " at index ",
+                            at
                         );
                     }
                     const T places = at::nonzero(t);
@@ -224,14 +249,20 @@ namespace knn::face {
                 } else {
                     TORCH_CHECK_INDEX(
                         c10::isIntegralType(t.scalar_type(), false),
-                        "tensors used as indices must be long, int, byte or bool tensors"
+                        "tensors used as indices must be long, int, byte or bool "
+                        "tensors"
                     );
                     indices.push_back(t);
                 }
             }
             TORCH_CHECK_INDEX(
-                static_cast<int64_t>(indices.size()) <= self.dim(), "too many indices for tensor "
-                "of dimension ", self.dim(), " (got ", indices.size(), ")"
+                static_cast<int64_t>(indices.size()) <= self.dim(),
+                "too many indices for tensor "
+                "of dimension ",
+                self.dim(),
+                " (got ",
+                indices.size(),
+                ")"
             );
             std::vector<int64_t> shape;
             for (const T& t : indices) {
@@ -248,8 +279,8 @@ namespace knn::face {
         T index(const T& self, const c10::List<std::optional<T>>& given_indices) {
             const auto indices = prepared(self, given_indices);
             if (std::none_of(indices.begin(), indices.end(), [](const T& t) {
-                    return t.defined();
-                })) {
+                return t.defined();
+            })) {
                 return self.clone();
             }
             const Advanced a(self, indices);
@@ -268,27 +299,38 @@ namespace knn::face {
         void scatter_onto(
             const T& self, int dim, const Input& index, const T& source, ScatterOp op
         ) {
-            const T from = source.scalar_type() == self.scalar_type() ? source
-                                                                      : source.to(self.dtype());
+            const T from = (
+                source.scalar_type() == self.scalar_type()
+                    ? source
+                    : source.to(self.dtype())
+            );
             onto(self, [&](const Tensor& base) {
-                return bridge().scatter(op, base, dim, fitted(index, self), input(from));
+                return (
+                    bridge().scatter(op, base, dim, fitted(index, self), elements(from))
+                );
             });
         }
 
         T& index_put_(
-            T& self, const c10::List<std::optional<T>>& given_indices, const T& values, bool add, bool
+            T& self,
+            const c10::List<std::optional<T>>& given_indices,
+            const T& values,
+            bool add,
+            bool
         ) {
             const auto indices = prepared(self, given_indices);
             TORCH_CHECK_INDEX(!indices.empty(), "at least one index must be provided");
             if (std::none_of(indices.begin(), indices.end(), [](const T& t) {
-                    return t.defined();
-                })) {
+                return t.defined();
+            })) {
                 return add ? self.add_(values) : self.copy_(values);
             }
             const Advanced a(self, indices);
             // The values in the result's shape, turned to [index dims, rest].
             const auto stacked = a.stacked();
-            const T shaped = a.arranged(at::empty(stacked, at::TensorOptions().device(at::kMeta)));
+            const T shaped = (
+                a.arranged(at::empty(stacked, at::TensorOptions().device(at::kMeta)))
+            );
             T v = values.to(self.options()).expand(shaped.sizes());
             std::vector<int64_t> back;
             const auto k = static_cast<int64_t>(a.shape.size());
@@ -304,9 +346,17 @@ namespace knn::face {
             }
             const auto op = add ? ScatterOp::add : ScatterOp::put;
             const auto wide = a.flat_sizes(a.span);
-            const auto flat = at::detail::computeStride(a.self.sizes(), a.self.strides(), wide);
+            const auto flat = (
+                at::detail::computeStride(a.self.sizes(), a.self.strides(), wide)
+            );
             if (flat) {
-                scatter_onto(a.self.as_strided(wide, *flat, self.storage_offset()), 0, a.slices(), v, op);
+                scatter_onto(
+                    a.self.as_strided(wide, *flat, self.storage_offset()),
+                    0,
+                    a.slices(),
+                    v,
+                    op
+                );
             } else {
                 const T copy = a.self.reshape(wide);
                 scatter_onto(copy, 0, a.slices(), v, op);
@@ -317,7 +367,12 @@ namespace knn::face {
 
         // out = self, then written at `index` along `dim`.
         T& scattered(
-            const T& self, int64_t dim, const T& index, const T& source, T& out, ScatterOp op
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const T& source,
+            T& out,
+            ScatterOp op
         ) {
             if (!out.is_same(self)) {
                 fit(out, self.sizes());
@@ -329,11 +384,15 @@ namespace knn::face {
             const T to = line(out), at = line(index);
             const int d = wrapped(to, dim);
             const T part = corner(to, at, d, false);
-            scatter_onto(part, d, cast(at, DType::i32), corner(line(source), at, d, true), op);
+            scatter_onto(
+                part, d, cast(at, DType::i32), corner(line(source), at, d, true), op
+            );
             return out;
         }
 
-        T& scatter_src_out(const T& self, int64_t dim, const T& index, const T& src, T& out) {
+        T& scatter_src_out(
+            const T& self, int64_t dim, const T& index, const T& src, T& out
+        ) {
             return scattered(self, dim, index, src, out, ScatterOp::put);
         }
 
@@ -344,7 +403,11 @@ namespace knn::face {
         T& scatter_value_out(
             const T& self, int64_t dim, const T& index, const at::Scalar& value, T& out
         ) {
-            return scattered(self, dim, index, filled_like(index, self, value), out, ScatterOp::put);
+            return (
+                scattered(
+                    self, dim, index, filled_like(index, self, value), out, ScatterOp::put
+                )
+            );
         }
 
         ScatterOp named_op(c10::string_view name) {
@@ -356,62 +419,105 @@ namespace knn::face {
             }
             TORCH_CHECK(
                 name == "amax" || name == "amin",
-                "reduce argument must be either sum, prod, mean, amax or amin, got ", name
+                "reduce argument must be either sum, prod, mean, amax or amin, got ",
+                name
             );
             return name == "amax" ? ScatterOp::max : ScatterOp::min;
         }
 
         T& scatter_reduce_name_out(
-            const T& self, int64_t dim, const T& index, const T& src, c10::string_view reduce, T& out
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const T& src,
+            c10::string_view reduce,
+            T& out
         ) {
             return scattered(self, dim, index, src, out, named_op(reduce));
         }
 
         T& scatter_value_reduce_out(
-            const T& self, int64_t dim, const T& index, const at::Scalar& value,
-            c10::string_view reduce, T& out
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const at::Scalar& value,
+            c10::string_view reduce,
+            T& out
         ) {
-            return scattered(self, dim, index, filled_like(index, self, value), out, named_op(reduce));
+            return (
+                scattered(
+                    self, dim, index, filled_like(index, self, value), out, named_op(reduce)
+                )
+            );
         }
 
-        T& scatter_add_out(const T& self, int64_t dim, const T& index, const T& src, T& out) {
+        T& scatter_add_out(
+            const T& self, int64_t dim, const T& index, const T& src, T& out
+        ) {
             return scattered(self, dim, index, src, out, ScatterOp::add);
         }
 
         // What an element starts from when it is not itself counted.
         at::Scalar neutral(c10::string_view reduce, at::ScalarType dtype) {
             const bool whole = c10::isIntegralType(dtype, true);
-            const double most = dtype == at::kByte ? 255
-                : dtype == at::kChar               ? 127
-                : dtype == at::kShort              ? 32767
-                : dtype == at::kBool               ? 1
-                                                   : 2147483647;
-            const double least = dtype == at::kByte || dtype == at::kBool ? 0 : -most - 1;
+            const double most = (
+                dtype == at::kByte
+                    ? 255
+                    : dtype == at::kChar
+                        ? 127
+                        : dtype == at::kShort
+                            ? 32767
+                            : dtype == at::kBool
+                                ? 1
+                                : 2147483647
+            );
+            const double least = (
+                dtype == at::kByte || dtype == at::kBool ? 0 : -most - 1
+            );
             if (reduce == "prod") {
                 return 1;
             }
             if (reduce == "amax") {
-                return whole ? at::Scalar(static_cast<int64_t>(least)) : at::Scalar(-INFINITY);
+                return (
+                    whole
+                        ? at::Scalar(static_cast<int64_t>(least))
+                        : at::Scalar(-INFINITY)
+                );
             }
             if (reduce == "amin") {
-                return whole ? at::Scalar(static_cast<int64_t>(most)) : at::Scalar(INFINITY);
+                return (
+                    whole
+                        ? at::Scalar(static_cast<int64_t>(most))
+                        : at::Scalar(INFINITY)
+                );
             }
             return 0;
         }
 
         // The reduction of scatter_reduce and index_reduce, for an index of any form.
         void reduce_onto(
-            const T& out, int dim, const Input& index, const T& source, c10::string_view reduce,
+            const T& out,
+            int dim,
+            const Input& index,
+            const T& source,
+            c10::string_view reduce,
             bool include_self
         ) {
             if (!include_self) {
-                const T none = at::full({}, neutral(reduce, out.scalar_type()), out.options());
-                scatter_onto(out, dim, index, none.expand(source.sizes()), ScatterOp::put);
+                const T none = at::full(
+                    {}, neutral(reduce, out.scalar_type()), out.options()
+                );
+                scatter_onto(
+                    out, dim, index, none.expand(source.sizes()), ScatterOp::put
+                );
             }
             scatter_onto(out, dim, index, source, named_op(reduce));
             if (reduce == "mean") {
-                const T count = include_self ? at::ones_like(out, at::kFloat)
-                                             : at::zeros_like(out, at::kFloat);
+                const T count = (
+                    include_self
+                        ? at::ones_like(out, at::kFloat)
+                        : at::zeros_like(out, at::kFloat)
+                );
                 const T one = at::ones({}, count.options()).expand(source.sizes());
                 scatter_onto(count, dim, index, one, ScatterOp::add);
                 const T by = count.clamp_min(1);
@@ -424,8 +530,13 @@ namespace knn::face {
         }
 
         T& scatter_reduce_out(
-            const T& self, int64_t dim, const T& index, const T& src, c10::string_view reduce,
-            bool include_self, T& out
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const T& src,
+            c10::string_view reduce,
+            bool include_self,
+            T& out
         ) {
             if (!out.is_same(self)) {
                 fit(out, self.sizes());
@@ -435,16 +546,25 @@ namespace knn::face {
                 const T to = line(out), at = line(index);
                 const int d = wrapped(to, dim);
                 reduce_onto(
-                    corner(to, at, d, false), d, cast(at, DType::i32),
-                    corner(line(src), at, d, true), reduce, include_self
+                    corner(to, at, d, false),
+                    d,
+                    cast(at, DType::i32),
+                    corner(line(src), at, d, true),
+                    reduce,
+                    include_self
                 );
             }
             return out;
         }
 
         T& index_reduce_out(
-            const T& self, int64_t dim, const T& index, const T& source, c10::string_view reduce,
-            bool include_self, T& out
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const T& source,
+            c10::string_view reduce,
+            bool include_self,
+            T& out
         ) {
             if (!out.is_same(self)) {
                 fit(out, self.sizes());
@@ -453,13 +573,20 @@ namespace knn::face {
             if (index.numel()) {
                 const T to = line(out);
                 const int d = wrapped(to, dim);
-                reduce_onto(to, d, for_slices(index, to, d), line(source), reduce, include_self);
+                reduce_onto(
+                    to, d, for_slices(index, to, d), line(source), reduce, include_self
+                );
             }
             return out;
         }
 
         T& index_write(
-            const T& self, int64_t dim, const T& index, const T& source, T& out, ScatterOp op
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const T& source,
+            T& out,
+            ScatterOp op
         ) {
             if (!out.is_same(self)) {
                 fit(out, self.sizes());
@@ -471,8 +598,15 @@ namespace knn::face {
                 auto sizes = to.sizes().vec();
                 sizes[d] = index.numel();
                 TORCH_CHECK_INDEX(
-                    line(source).sizes() == at::IntArrayRef(sizes), "the source ", source.sizes(),
-                    " does not fit ", self.sizes(), " at ", index.numel(), " indices along ", d
+                    line(source).sizes() == at::IntArrayRef(sizes),
+                    "the source ",
+                    source.sizes(),
+                    " does not fit ",
+                    self.sizes(),
+                    " at ",
+                    index.numel(),
+                    " indices along ",
+                    d
                 );
                 scatter_onto(to, d, for_slices(index, to, d), line(source), op);
             }
@@ -480,19 +614,34 @@ namespace knn::face {
         }
 
         T& index_add_out(
-            const T& self, int64_t dim, const T& index, const T& source, const at::Scalar& alpha,
+            const T& self,
+            int64_t dim,
+            const T& index,
+            const T& source,
+            const at::Scalar& alpha,
             T& out
         ) {
-            return index_write(
-                self, dim, index, alpha.equal(1) ? source : source.mul(alpha), out, ScatterOp::add
+            return (
+                index_write(
+                    self,
+                    dim,
+                    index,
+                    alpha.equal(1) ? source : source.mul(alpha),
+                    out,
+                    ScatterOp::add
+                )
             );
         }
 
-        T& index_copy_out(const T& self, int64_t dim, const T& index, const T& source, T& out) {
+        T& index_copy_out(
+            const T& self, int64_t dim, const T& index, const T& source, T& out
+        ) {
             return index_write(self, dim, index, source, out, ScatterOp::put);
         }
 
-        T& index_fill_scalar_(T& self, int64_t dim, const T& index, const at::Scalar& value) {
+        T& index_fill_scalar_(
+            T& self, int64_t dim, const T& index, const at::Scalar& value
+        ) {
             if (index.numel()) {
                 const T to = line(self);
                 const int d = wrapped(to, dim);
@@ -501,16 +650,27 @@ namespace knn::face {
                 const Input at = for_slices(index, to, d);
                 Map m(sizes_of(at.shape()));
                 const Value i = m(bridge().dense(at));
-                const Tensor up =
-                    m.held(DType::i32, where(i < 0, i + static_cast<double>(to.size(d)), i));
-                scatter_onto(to, d, up, at::full({}, value, self.options()).expand(sizes),
-                             ScatterOp::put);
+                const Input up = (
+                    m.held(
+                        DType::i32, where(i < 0, i + static_cast<double>(to.size(d)), i)
+                    )
+                );
+                scatter_onto(
+                    to,
+                    d,
+                    up,
+                    at::full({}, value, self.options()).expand(sizes),
+                    ScatterOp::put
+                );
             }
             return self;
         }
 
         T& index_fill_tensor_(T& self, int64_t dim, const T& index, const T& value) {
-            TORCH_CHECK(value.dim() == 0, "index_fill_ only supports a 0-dimensional value tensor");
+            TORCH_CHECK(
+                value.dim() == 0,
+                "index_fill_ only supports a 0-dimensional value tensor"
+            );
             return index_fill_scalar_(self, dim, index, value.item());
         }
 
@@ -550,7 +710,8 @@ namespace knn::face {
 
         T masked_select(const T& self, const T& mask) {
             TORCH_CHECK(
-                mask.scalar_type() == at::kBool, "masked_select: expected BoolTensor for mask"
+                mask.scalar_type() == at::kBool,
+                "masked_select: expected BoolTensor for mask"
             );
             const auto sizes = at::infer_size(self.sizes(), mask.sizes());
             const T at = face::nonzero(mask.expand(sizes).reshape({-1})).select(1, 0);
@@ -561,10 +722,13 @@ namespace knn::face {
         T& masked_scatter_(T& self, const T& mask, const T& source) {
             const T m = mask.expand(self.sizes());
             const T at = at::cumsum(m.reshape({-1}), 0).view(self.sizes()) - 1;
-            const T picked = at::take(source, at.clamp(0, std::max<int64_t>(0, source.numel() - 1)));
+            const T picked = (
+                at::take(source, at.clamp(0, std::max<int64_t>(0, source.numel() - 1)))
+            );
             TORCH_CHECK(
                 at.numel() == 0 || at.max().item<int64_t>() < source.numel(),
-                "masked_scatter_: expected self and source to have same dtypes and the source to "
+                "masked_scatter_: expected self and source to have same dtypes and the "
+                "source to "
                 "have at least as many elements as the mask keeps"
             );
             return self.copy_(at::where(m, picked, self));
@@ -579,9 +743,13 @@ namespace knn::face {
             const T flat = indices.reshape({-1}).to(at::kInt);
             T g = grad.reshape({-1, wide});
             if (by_freq || padding >= 0) {
-                T scale = at::ones({flat.numel()}, at::TensorOptions().dtype(at::kFloat).device(grad.device()));
+                T scale = at::ones(
+                    {flat.numel()},
+                    at::TensorOptions().dtype(at::kFloat).device(grad.device())
+                );
                 if (by_freq) {
-                    const T count = at::zeros({rows}, scale.options()).index_add(0, flat, scale);
+                    const T count = at::zeros({rows}, scale.options())
+                                        .index_add(0, flat, scale);
                     scale = count.index_select(0, flat).reciprocal();
                 }
                 if (padding >= 0) {
@@ -596,7 +764,9 @@ namespace knn::face {
             const T at = std::get<0>(at::_unique(indices.reshape({-1})));
             const T rows = self.index_select(0, at);
             const T norm = rows.norm(p, {1}, true);
-            const T scale = at::where(norm > most, most / (norm + 1e-7), at::ones_like(norm));
+            const T scale = (
+                at::where(norm > most, most / (norm + 1e-7), at::ones_like(norm))
+            );
             return self.index_copy_(0, at, rows * scale);
         }
 
@@ -619,13 +789,23 @@ namespace knn::face {
 
         // sum, mean and max of the rows of each bag, by scatter.
         std::tuple<T, T, T, T> embedding_bag(
-            const T& weight, const T& indices, const T& offsets, bool, int64_t mode, bool,
-            const OptTensor& per_sample, bool include_last, int64_t padding
+            const T& weight,
+            const T& indices,
+            const T& offsets,
+            bool,
+            int64_t mode,
+            bool,
+            const OptTensor& per_sample,
+            bool include_last,
+            int64_t padding
         ) {
             const Bags b = bags_of(indices, offsets, include_last);
             const T flat = indices.reshape({-1});
             T rows = weight.index_select(0, flat);
-            T one = at::ones({flat.numel()}, at::TensorOptions().dtype(at::kLong).device(weight.device()));
+            T one = at::ones(
+                {flat.numel()},
+                at::TensorOptions().dtype(at::kLong).device(weight.device())
+            );
             if (given(per_sample)) {
                 rows = rows * per_sample->reshape({-1, 1});
             }
@@ -640,9 +820,12 @@ namespace knn::face {
             if (mode == 2) {
                 out = at::index_reduce(out, 0, b.of, rows, "amax", false);
                 out = out.masked_fill((size == 0).unsqueeze(1), 0);
-                // For the gradient: the index that gave each maximum, the first of equals.
+                // For the gradient: the index that gave each maximum, the first of
+                // equals.
                 const T hit = rows == out.index_select(0, b.of);
-                const T at = at::where(hit, flat.unsqueeze(1).to(at::kLong), 2147483647);
+                const T at = (
+                    at::where(hit, flat.unsqueeze(1).to(at::kLong), 2147483647)
+                );
                 places = at::full(out.sizes(), 2147483647, one.options());
                 places = at::index_reduce(places, 0, b.of, at, "amin", true);
                 places = places.masked_fill(places == 2147483647, 0);
@@ -656,14 +839,27 @@ namespace knn::face {
         }
 
         T embedding_bag_dense_backward(
-            const T& grad, const T& indices, const T& of, const T& size, const T& places,
-            int64_t rows, bool by_freq, int64_t mode, const OptTensor& per_sample, int64_t padding
+            const T& grad,
+            const T& indices,
+            const T& of,
+            const T& size,
+            const T& places,
+            int64_t rows,
+            bool by_freq,
+            int64_t mode,
+            const OptTensor& per_sample,
+            int64_t padding
         ) {
             if (mode == 2) {
                 const T kept = grad.masked_fill((size == 0).unsqueeze(1), 0);
-                return at::zeros({rows, grad.size(1)}, grad.options()).scatter_add(0, places, kept);
+                return at::zeros({rows, grad.size(1)}, grad.options())
+                    .scatter_add(0, places, kept);
             }
-            T g = mode == 1 ? grad / size.clamp_min(1).unsqueeze(1).to(grad.scalar_type()) : grad;
+            T g = (
+                mode == 1
+                    ? grad / size.clamp_min(1).unsqueeze(1).to(grad.scalar_type())
+                    : grad
+            );
             g = g.index_select(0, of);
             if (given(per_sample)) {
                 g = g * per_sample->reshape({-1, 1});
@@ -672,24 +868,51 @@ namespace knn::face {
         }
 
         T embedding_bag_backward(
-            const T& grad, const T& indices, const T&, const T& of, const T& size, const T& places,
-            int64_t rows, bool by_freq, int64_t mode, bool sparse, const OptTensor& per_sample,
+            const T& grad,
+            const T& indices,
+            const T&,
+            const T& of,
+            const T& size,
+            const T& places,
+            int64_t rows,
+            bool by_freq,
+            int64_t mode,
+            bool sparse,
+            const OptTensor& per_sample,
             int64_t padding
         ) {
             if (sparse) {
                 unsupported("the sparse gradient of an embedding (sparse=True)");
             }
-            return embedding_bag_dense_backward(
-                grad, indices, of, size, places, rows, by_freq, mode, per_sample, padding
+            return (
+                embedding_bag_dense_backward(
+                    grad,
+                    indices,
+                    of,
+                    size,
+                    places,
+                    rows,
+                    by_freq,
+                    mode,
+                    per_sample,
+                    padding
+                )
             );
         }
 
         T embedding_bag_per_sample_backward(
-            const T& grad, const T& weight, const T& indices, const T&, const T& of, int64_t,
+            const T& grad,
+            const T& weight,
+            const T& indices,
+            const T&,
+            const T& of,
+            int64_t,
             int64_t padding
         ) {
             const T flat = indices.reshape({-1});
-            const T g = (grad.index_select(0, of) * weight.index_select(0, flat)).sum(1);
+            const T g = (
+                (grad.index_select(0, of) * weight.index_select(0, flat)).sum(1)
+            );
             return padding >= 0 ? g.masked_fill(flat == padding, 0) : g;
         }
 
@@ -711,27 +934,42 @@ namespace knn::face {
                 for (; step; step /= 2) {
                     const T at = (low + (step - 1)).clamp_max(n - 1);
                     const T v = sorted.gather(-1, at);
-                    const T pass = (right ? v <= wide : v < wide).logical_and(low + step <= n);
+                    const T pass = (
+                        (right ? v <= wide : v < wide).logical_and(low + step <= n)
+                    );
                     low = at::where(pass, low + step, low);
                 }
             }
-            return low.view(self.sizes()).to(type);
+            return low.reshape(self.sizes()).to(type);
         }
 
         T searchsorted(
-            const T& sorted, const T& self, bool out_int32, bool right,
-            std::optional<c10::string_view> side, const OptTensor& sorter
+            const T& sorted,
+            const T& self,
+            bool out_int32,
+            bool right,
+            std::optional<c10::string_view> side,
+            const OptTensor& sorter
         ) {
             const T s = given(sorter) ? sorted.gather(-1, *sorter) : sorted;
             return search(s, self, out_int32, side ? *side == "right" : right);
         }
 
         T searchsorted_scalar(
-            const T& sorted, const at::Scalar& self, bool out_int32, bool right,
-            std::optional<c10::string_view> side, const OptTensor& sorter
+            const T& sorted,
+            const at::Scalar& self,
+            bool out_int32,
+            bool right,
+            std::optional<c10::string_view> side,
+            const OptTensor& sorter
         ) {
             return face::searchsorted(
-                sorted, at::full({}, self, sorted.options()), out_int32, right, side, sorter
+                sorted,
+                at::full({}, self, sorted.options()),
+                out_int32,
+                right,
+                side,
+                sorter
             );
         }
 
@@ -739,12 +977,19 @@ namespace knn::face {
             return search(boundaries, self, out_int32, right);
         }
 
-        T bucketize_scalar(const at::Scalar& self, const T& boundaries, bool out_int32, bool right) {
-            return search(boundaries, at::full({}, self, boundaries.options()), out_int32, right);
+        T bucketize_scalar(
+            const at::Scalar& self, const T& boundaries, bool out_int32, bool right
+        ) {
+            return search(
+                boundaries, at::full({}, self, boundaries.options()), out_int32, right
+            );
         }
 
         T bincount(const T& self, const OptTensor& weights, int64_t least) {
-            TORCH_CHECK(self.dim() == 1, "bincount only supports 1-d non-negative integral inputs.");
+            TORCH_CHECK(
+                self.dim() == 1,
+                "bincount only supports 1-d non-negative integral inputs."
+            );
             int64_t n = least;
             if (self.numel()) {
                 TORCH_CHECK(
@@ -753,15 +998,23 @@ namespace knn::face {
                 );
                 n = std::max(n, self.max().item<int64_t>() + 1);
             }
-            const auto type = !given(weights) ? at::kLong
-                : weights->scalar_type() == at::kFloat ? at::kFloat
-                                                       : at::kDouble;
+            const auto type = (
+                !given(weights)
+                    ? at::kLong
+                    : weights->scalar_type() == at::kFloat
+                        ? at::kFloat
+                        : at::kDouble
+            );
             const auto options = self.options().dtype(type);
-            const T w = given(weights) ? weights->to(type) : at::ones(self.sizes(), options);
+            const T w = (
+                given(weights) ? weights->to(type) : at::ones(self.sizes(), options)
+            );
             return at::zeros({n}, options).index_add(0, self.to(at::kInt), w);
         }
 
-        T histc(const T& self, int64_t bins, const at::Scalar& low, const at::Scalar& high) {
+        T histc(
+            const T& self, int64_t bins, const at::Scalar& low, const at::Scalar& high
+        ) {
             TORCH_CHECK(bins > 0, "bins must be > 0");
             double a = low.toDouble(), b = high.toDouble();
             if (a == b && self.numel()) {
@@ -775,13 +1028,17 @@ namespace knn::face {
             Map m(self.sizes());
             const Value x = m.f(self);
             const Value in = (x >= a) & (x <= b);
-            const Value bin = min(to_i((x - a) * (static_cast<double>(bins) / (b - a))),
-                                  static_cast<double>(bins - 1));
+            const Value bin = (
+                min(
+                    to_i((x - a) * (static_cast<double>(bins) / (b - a))),
+                    static_cast<double>(bins - 1)
+                )
+            );
             const T at = m.make(at::kInt, where(in, bin, 0));
             const T one = m.make(at::kFloat, to_f(in));
             m.run();
             return at::zeros({bins}, one.options())
-                .index_add(0, at.view({-1}), one.view({-1}))
+                .index_add(0, at.reshape({-1}), one.reshape({-1}))
                 .to(self.scalar_type());
         }
 
@@ -799,7 +1056,8 @@ namespace knn::face {
             T fresh = at::ones({n}, self.options().dtype(at::kBool));
             if (n > 1) {
                 T differs = t.narrow(0, 1, n - 1) != t.narrow(0, 0, n - 1);
-                differs = differs.dim() > 1 ? differs.reshape({n - 1, -1}).any(1) : differs;
+                differs = differs.dim() > 1 ? differs.reshape({n - 1, -1}).any(1)
+                                            : differs;
                 fresh = at::cat({fresh.narrow(0, 0, 1), differs});
             }
             const T starts = face::nonzero(fresh).select(1, 0);
@@ -807,11 +1065,13 @@ namespace knn::face {
             T back = at::empty({0}, options), count = at::empty({0}, options);
             if (inverse) {
                 back = at::cumsum(fresh, 0) - 1;
-                back = dim ? back : back.view(self.sizes());
+                back = dim ? back : back.reshape(self.sizes());
             }
             if (counts) {
-                const T ends = at::cat({starts.narrow(0, 1, starts.numel() - 1),
-                                        at::full({1}, n, options)});
+                const T ends = at::cat({
+                    starts.narrow(0, 1, starts.numel() - 1),
+                    at::full({1}, n, options)
+                });
                 count = ends - starts;
             }
             return {dim ? kept.transpose(0, *dim).contiguous() : kept, back, count};
@@ -825,9 +1085,15 @@ namespace knn::face {
 
         std::tuple<T, T, T> unique2(const T& self, bool, bool inverse, bool counts) {
             const auto [sorted, order] = at::sort(self.reshape({-1}));
-            auto [kept, back, count] = consecutive(sorted, inverse, counts, std::nullopt);
+            auto [kept, back, count] = (
+                consecutive(sorted, inverse, counts, std::nullopt)
+            );
             if (inverse && back.numel()) {
-                back = at::empty_like(back).index_copy_(0, order, back).view(self.sizes());
+                back = (
+                    at::empty_like(back)
+                        .index_copy_(0, order, back)
+                        .reshape(self.sizes())
+                );
             }
             return {kept, back, count};
         }
@@ -840,7 +1106,9 @@ namespace knn::face {
         std::tuple<T, T, T> unique_dim_consecutive(
             const T& self, int64_t dim, bool inverse, bool counts
         ) {
-            return consecutive(self, inverse, counts, at::maybe_wrap_dim(dim, self.dim()));
+            return (
+                consecutive(self, inverse, counts, at::maybe_wrap_dim(dim, self.dim()))
+            );
         }
 
         // Rows in lexical order by sorting on each column, the last first.
@@ -854,8 +1122,9 @@ namespace knn::face {
                 const T column = rows.select(1, c).index_select(0, order);
                 order = order.index_select(0, std::get<1>(at::sort(column, true, 0)));
             }
-            auto [kept, back, count] =
-                consecutive(self.index_select(dim, order), inverse, counts, dim);
+            auto [kept, back, count] = (
+                consecutive(self.index_select(dim, order), inverse, counts, dim)
+            );
             if (inverse && back.numel()) {
                 back = at::empty_like(back).index_copy_(0, order, back);
             }
@@ -864,11 +1133,17 @@ namespace knn::face {
 
         // Each index as often as its count.
         T repeat_interleave(const T& repeats, std::optional<int64_t> size) {
-            TORCH_CHECK(repeats.dim() == 1, "repeat_interleave only accept 1D vector as repeat");
+            TORCH_CHECK(
+                repeats.dim() == 1, "repeat_interleave only accept 1D vector as repeat"
+            );
             const T ends = at::cumsum(repeats, 0);
-            const int64_t n = size ? *size : repeats.numel() ? ends[-1].item<int64_t>() : 0;
+            const int64_t n = (
+                size ? *size : repeats.numel() ? ends[-1].item<int64_t>() : 0
+            );
             const T at = at::arange(n, repeats.options().dtype(at::kInt));
-            return search(ends.to(at::kInt), at, repeats.scalar_type() == at::kInt, true);
+            return (
+                search(ends.to(at::kInt), at, repeats.scalar_type() == at::kInt, true)
+            );
         }
 
         T& isin_out(const T& elements, const T& tests, bool, bool invert, T& out) {
@@ -884,8 +1159,14 @@ namespace knn::face {
             return out.copy_(invert ? hit.logical_not() : hit);
         }
 
-        T& isin_scalar_out(const T& elements, const at::Scalar& test, bool, bool invert, T& out) {
-            return invert ? at::ne_out(out, elements, test) : at::eq_out(out, elements, test);
+        T& isin_scalar_out(
+            const T& elements, const at::Scalar& test, bool, bool invert, T& out
+        ) {
+            return (
+                invert
+                    ? at::ne_out(out, elements, test)
+                    : at::eq_out(out, elements, test)
+            );
         }
 
         T& isin_of_scalar_out(
@@ -932,7 +1213,11 @@ namespace knn::face {
         op(m, "_embedding_bag_forward_only", &embedding_bag);
         op(m, "_embedding_bag_backward", &embedding_bag_backward);
         op(m, "_embedding_bag_dense_backward", &embedding_bag_dense_backward);
-        op(m, "_embedding_bag_per_sample_weights_backward", &embedding_bag_per_sample_backward);
+        op(
+            m,
+            "_embedding_bag_per_sample_weights_backward",
+            &embedding_bag_per_sample_backward
+        );
         op(m, "searchsorted.Tensor", &searchsorted);
         op(m, "searchsorted.Scalar", &searchsorted_scalar);
         op_out(m, "searchsorted.Tensor_out", &searchsorted);

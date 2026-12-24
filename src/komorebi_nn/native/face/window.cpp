@@ -4,6 +4,7 @@
 
 #include <ATen/ExpandUtils.h>
 
+#include "bridge/placing.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -41,21 +42,45 @@ namespace knn::face {
 
         // The last window may reach past the low padding's twin when ceil_mode is set.
         Pool pooling(
-            const T& x, Ints kernel, Ints stride, Ints padding, Ints dilation, bool ceil, int64_t n
+            const T& x,
+            Ints kernel,
+            Ints stride,
+            Ints padding,
+            Ints dilation,
+            bool ceil,
+            int64_t n
         ) {
             TORCH_CHECK(
-                x.dim() == n + 1 || x.dim() == n + 2, "expected ", n + 1, " or ", n + 2,
-                " dims for a pooling over ", n, " of them, got ", x.sizes()
+                x.dim() == n + 1 || x.dim() == n + 2,
+                "expected ",
+                n + 1,
+                " or ",
+                n + 2,
+                " dims for a pooling over ",
+                n,
+                " of them, got ",
+                x.sizes()
             );
             Pool p;
             for (int64_t k = 0; k < n; ++k) {
                 const int64_t size = x.size(x.dim() - n + k), w = at_dim(kernel, k, 1);
-                const int64_t s = at_dim(stride, k, w), pad = at_dim(padding, k, 0),
-                              d = at_dim(dilation, k, 1), span = d * (w - 1) + 1;
-                TORCH_CHECK(w > 0 && s > 0 && d > 0, "kernel, stride and dilation must be positive");
+                const int64_t s = at_dim(stride, k, w);
+                const int64_t pad = at_dim(padding, k, 0);
+                const int64_t d = at_dim(dilation, k, 1);
+                const int64_t span = d * (w - 1) + 1;
                 TORCH_CHECK(
-                    pad >= 0 && pad <= span / 2, "pad should be at most half of effective kernel "
-                    "size, but got pad=", pad, ", kernel_size=", w, " and dilation=", d
+                    w > 0 && s > 0 && d > 0,
+                    "kernel, stride and dilation must be positive"
+                );
+                TORCH_CHECK(
+                    pad >= 0 && pad <= span / 2,
+                    "pad should be at most half of effective kernel "
+                    "size, but got pad=",
+                    pad,
+                    ", kernel_size=",
+                    w,
+                    " and dilation=",
+                    d
                 );
                 const int64_t room = size + 2 * pad - span;
                 int64_t out = (room + (ceil ? s - 1 : 0)) / s + 1;
@@ -63,24 +88,32 @@ namespace knn::face {
                     --out;
                 }
                 TORCH_CHECK(
-                    room >= 0 && out > 0, "Given input size ", x.sizes(),
+                    room >= 0 && out > 0,
+                    "Given input size ",
+                    x.sizes(),
                     ", the pooled output size is too small"
                 );
                 p.kernel.push_back(w);
                 p.window.stride.push_back(s);
                 p.window.pad_low.push_back(pad);
-                p.window.pad_high.push_back(std::max<int64_t>(0, (out - 1) * s + span - size - pad));
+                p.window.pad_high.push_back(
+                    std::max<int64_t>(0, (out - 1) * s + span - size - pad)
+                );
                 p.window.dilation.push_back(d);
                 p.out.push_back(out);
             }
             return p;
         }
 
-        // Dims as [rows, 1 channel, spatial].
-        T one_channel(const T& x, int64_t n) {
-            Sizes s{-1, 1};
-            s.insert(s.end(), x.sizes().end() - n, x.sizes().end());
-            return x.reshape(s);
+        T batched(const T& x, int64_t n) {
+            return x.dim() == n + 1 ? x.unsqueeze(0) : x;
+        }
+
+        // A kernel of ones for each channel of x.
+        T ones_for(const T& x, const Dims& kernel) {
+            Sizes sizes{x.size(1), 1};
+            sizes.insert(sizes.end(), kernel.begin(), kernel.end());
+            return at::ones(sizes, x.options());
         }
 
         // 1 over each average's count, one factor a spatial dim.
@@ -95,9 +128,13 @@ namespace knn::face {
                 const T one = at::empty({p.out[k]}, at::kFloat);
                 const int64_t size = x.size(x.dim() - n + k), pad = p.window.pad_low[k];
                 for (int64_t i = 0; i < p.out[k]; ++i) {
-                    const int64_t low = i * p.window.stride[k] - pad, high = low + p.kernel[k];
-                    const int64_t count = count_pad ? std::min(high, size + pad) - low
-                                                    : std::min(high, size) - std::max<int64_t>(low, 0);
+                    const int64_t low = i * p.window.stride[k] - pad;
+                    const int64_t high = low + p.kernel[k];
+                    const int64_t count = (
+                        count_pad
+                            ? std::min(high, size + pad) - low
+                            : std::min(high, size) - std::max<int64_t>(low, 0)
+                    );
                     one.data_ptr<float>()[i] = divisor
                         ? (k ? 1.f : 1.f / static_cast<float>(*divisor))
                         : 1.f / static_cast<float>(count);
@@ -110,8 +147,14 @@ namespace knn::face {
         // The sum under each window is a convolution with ones.
         template <int n>
         T& avg_pool_out(
-            const T& x, Ints kernel, Ints stride, Ints padding, bool ceil, bool count_pad,
-            std::optional<int64_t> divisor, T& out
+            const T& x,
+            Ints kernel,
+            Ints stride,
+            Ints padding,
+            bool ceil,
+            bool count_pad,
+            std::optional<int64_t> divisor,
+            T& out
         ) {
             const Pool p = pooling(x, kernel, stride, padding, {}, ceil, n);
             const Sizes sizes = with_spatial(x, p.out);
@@ -119,14 +162,15 @@ namespace knn::face {
             if (out.numel() == 0) {
                 return out;
             }
-            const T flat = one_channel(x, n);
-            Sizes ones{1, 1};
-            ones.insert(ones.end(), p.kernel.begin(), p.kernel.end());
-            const T w = at::ones(ones, x.options());
-            Tensor sum = bridge().conv(input(flat), input(w), {}, p.window, 1, DType::fp32);
-            sum = bridge().dense({sum, View::whole(dims(sizes))});
+            const T in = batched(x, n), w = ones_for(in, p.kernel);
+            const T sum = make(
+                bridge().conv(
+                    input(in), input(w), {}, p.window, in.size(1), DType::fp32
+                ),
+                at::kFloat
+            );
             Map m(out);
-            Value v = m(sum);
+            Value v = m(x.dim() == n + 1 ? sum.squeeze(0) : sum);
             for (const T& f : divisors(x, p, count_pad, divisor)) {
                 v = v * m.f(f);
             }
@@ -137,8 +181,15 @@ namespace knn::face {
 
         template <int n>
         T& avg_pool_backward_out(
-            const T& grad, const T& x, Ints kernel, Ints stride, Ints padding, bool ceil,
-            bool count_pad, std::optional<int64_t> divisor, T& out
+            const T& grad,
+            const T& x,
+            Ints kernel,
+            Ints stride,
+            Ints padding,
+            bool ceil,
+            bool count_pad,
+            std::optional<int64_t> divisor,
+            T& out
         ) {
             const Pool p = pooling(x, kernel, stride, padding, {}, ceil, n);
             fit(out, x.sizes());
@@ -150,21 +201,34 @@ namespace knn::face {
             for (const T& f : divisors(x, p, count_pad, divisor)) {
                 v = v * m.f(f);
             }
-            const T each = one_channel(m.result(x.scalar_type(), v), n);
-            Sizes ones{1, 1};
-            ones.insert(ones.end(), p.kernel.begin(), p.kernel.end());
-            const T w = at::ones(ones, x.options());
-            const T flat = one_channel(x, n);
-            const Tensor g = bridge().conv_input_grad(
-                input(each), input(w), dims(flat.sizes()), p.window, 1, held_as(x.scalar_type())
+            const T each = batched(m.result(x.scalar_type(), v), n), in = batched(x, n);
+            const T w = ones_for(in, p.kernel);
+            const T g = (
+                make(
+                    bridge().conv_input_grad(
+                        input(each),
+                        input(w),
+                        dims(in.sizes()),
+                        p.window,
+                        in.size(1),
+                        held_as(x.scalar_type())
+                    ),
+                    x.scalar_type()
+                )
             );
-            settle(out, bridge().dense({g, View::whole(dims(x.sizes()))}));
+            settle(out, input(x.dim() == n + 1 ? g.squeeze(0) : g));
             return out;
         }
 
         template <int n>
         std::tuple<T&, T&> max_pool_out(
-            const T& x, Ints kernel, Ints stride, Ints padding, Ints dilation, bool ceil, T& out,
+            const T& x,
+            Ints kernel,
+            Ints stride,
+            Ints padding,
+            Ints dilation,
+            bool ceil,
+            T& out,
             T& places
         ) {
             const Pool p = pooling(x, kernel, stride, padding, dilation, ceil, n);
@@ -172,11 +236,14 @@ namespace knn::face {
             fit(out, sizes);
             fit(places, sizes);
             if (out.numel()) {
-                const T in = x.dim() == n + 1 ? x.unsqueeze(0) : x;
-                auto [v, i] = bridge().max_pool(input(in), p.kernel, p.window, dims(p.out));
-                const View whole = View::whole(dims(sizes));
-                settle(out, bridge().dense({v, whole}));
-                settle(places, bridge().dense({i, whole}));
+                const bool one = x.dim() == n + 1;
+                const T in = batched(x, n);
+                const auto [v, i] = (
+                    bridge().max_pool(input(in), p.kernel, p.window, dims(p.out))
+                );
+                const T a = make(v, x.scalar_type()), b = make(i, at::kInt);
+                settle(out, input(one ? a.squeeze(0) : a));
+                settle(places, input(one ? b.squeeze(0) : b));
             }
             return {out, places};
         }
@@ -194,7 +261,9 @@ namespace knn::face {
         T& unpool(const T& grad, const T& places, int64_t n, T& out) {
             out.zero_();
             if (grad.numel()) {
-                T flat = out.is_contiguous() ? out : at::zeros(out.sizes(), out.options());
+                T flat = (
+                    out.is_contiguous() ? out : at::zeros(out.sizes(), out.options())
+                );
                 T to = flat.flatten(-n);
                 to.scatter_add_(-1, places.flatten(-n), grad.flatten(-n));
                 if (!flat.is_same(out)) {
@@ -206,14 +275,24 @@ namespace knn::face {
 
         template <int n>
         T& max_pool_backward_out(
-            const T& grad, const T& x, Ints, Ints, Ints, Ints, bool, const T& places, T& out
+            const T& grad,
+            const T& x,
+            Ints,
+            Ints,
+            Ints,
+            Ints,
+            bool,
+            const T& places,
+            T& out
         ) {
             fit(out, x.sizes());
             return unpool(grad, places, n, out);
         }
 
         template <int n>
-        T& adaptive_max_backward_out(const T& grad, const T& x, const T& places, T& out) {
+        T& adaptive_max_backward_out(
+            const T& grad, const T& x, const T& places, T& out
+        ) {
             fit(out, x.sizes());
             return unpool(grad, places, n, out);
         }
@@ -228,7 +307,9 @@ namespace knn::face {
             return out.copy_(flat);
         }
 
-        T& max_unpool3d_out(const T& x, const T& places, Ints size, Ints, Ints, T& out) {
+        T& max_unpool3d_out(
+            const T& x, const T& places, Ints size, Ints, Ints, T& out
+        ) {
             return max_unpool_to(x, places, size, out);
         }
 
@@ -251,14 +332,17 @@ namespace knn::face {
                 even = even && o && in % o == 0;
                 int64_t wide = 0;
                 for (int64_t i = 0; i < o; ++i) {
-                    wide = std::max(wide, window_end(i, in, o) - window_start(i, in, o));
+                    wide = (
+                        std::max(wide, window_end(i, in, o) - window_start(i, in, o))
+                    );
                 }
                 kernel.push_back(wide);
             }
             if (even) {
                 return max_pool_out<n>(x, kernel, kernel, {0}, {1}, false, out, places);
             }
-            // Every window laid out on its own, shorter ones repeating their last element.
+            // Every window laid out on its own, shorter ones repeating their last
+            // element.
             fit(out, with_spatial(x, size));
             fit(places, out.sizes());
             T laid = x;
@@ -269,9 +353,11 @@ namespace knn::face {
                 std::vector<int32_t> from;
                 for (int64_t i = 0; i < o; ++i) {
                     for (int64_t j = 0; j < kernel[k]; ++j) {
-                        from.push_back(static_cast<int32_t>(
-                            std::min(window_start(i, in, o) + j, window_end(i, in, o) - 1)
-                        ));
+                        from.push_back(
+                            static_cast<int32_t>(std::min(
+                                window_start(i, in, o) + j, window_end(i, in, o) - 1
+                            ))
+                        );
                     }
                 }
                 at.push_back(indices(from, x).view({o, kernel[k]}));
@@ -293,7 +379,9 @@ namespace knn::face {
                 shape[k] = at[k].size(0);
                 const T inside = left.remainder(kernel[k]);
                 left = at::floor_divide(left, kernel[k]);
-                const T row = at::arange(at[k].size(0), left.options()).view(shape) * kernel[k];
+                const T row = (
+                    at::arange(at[k].size(0), left.options()).view(shape) * kernel[k]
+                );
                 int64_t under = 1;
                 for (int j = k + 1; j < n; ++j) {
                     under *= x.size(lead + j);
@@ -325,7 +413,9 @@ namespace knn::face {
                 return;
             }
             const auto n = static_cast<int>(matrices.size());
-            Input now = input(x);
+            const bool whole = !out.is_floating_point();
+            const DType last_type = whole ? DType::fp32 : held_as(out.scalar_type());
+            Input now = whole ? cast(x, DType::fp32) : input(x);
             Tensor held;
             for (int k = 0; k < n; ++k) {
                 const int last = static_cast<int>(x.dim()) - 1, d = last - k;
@@ -333,13 +423,20 @@ namespace knn::face {
                 std::swap(now.view.strides[d], now.view.strides[last]);
                 const T w = matrices[n - 1 - k].to(x.device());
                 held = bridge().matmul(
-                    now, input(w), {}, k == n - 1 ? held_as(out.scalar_type()) : DType::fp32
+                    now, input(w), {}, k == n - 1 ? last_type : DType::fp32
                 );
                 now = Input(held);
                 std::swap(now.view.sizes[d], now.view.sizes[last]);
                 std::swap(now.view.strides[d], now.view.strides[last]);
             }
-            settle(out, bridge().dense(now));
+            if (whole) {
+                // uint8 images: to the nearest value they hold.
+                Map m(out);
+                m.to(out, min(max(round(m(now)), 0), 255));
+                m.run();
+            } else {
+                settle(out, now);
+            }
         }
 
         std::vector<T> transposed(std::vector<T> matrices) {
@@ -356,8 +453,11 @@ namespace knn::face {
                 const int64_t in = x.size(x.dim() - n + k), out = size[k];
                 const T w = weights(in, out);
                 for (int64_t i = 0; i < out; ++i) {
-                    const int64_t a = window_start(i, in, out), b = window_end(i, in, out);
-                    w.select(1, i).narrow(0, a, b - a).fill_(1.0 / static_cast<double>(b - a));
+                    const int64_t a = window_start(i, in, out);
+                    const int64_t b = window_end(i, in, out);
+                    w.select(1, i)
+                        .narrow(0, a, b - a)
+                        .fill_(1.0 / static_cast<double>(b - a));
                 }
                 all.push_back(w);
             }
@@ -366,7 +466,13 @@ namespace knn::face {
 
         T& adaptive_avg_out(const T& x, Ints size, T& out) {
             const auto n = static_cast<int64_t>(size.size());
-            if (std::all_of(size.begin(), size.end(), [](int64_t s) { return s == 1; }) &&
+            if (std::all_of(
+                size.begin(),
+                size.end(),
+                [](int64_t s) {
+                    return s == 1;
+                }
+            ) &&
                 x.numel()) {
                 Sizes over(n);
                 std::iota(over.begin(), over.end(), x.dim() - n);
@@ -389,33 +495,54 @@ namespace knn::face {
 
         double scale_of(int64_t in, int64_t out, bool corners, Factor factor) {
             if (corners) {
-                return out > 1 ? static_cast<double>(in - 1) / static_cast<double>(out - 1) : 0;
+                return (
+                    out > 1
+                        ? static_cast<double>(in - 1) / static_cast<double>(out - 1)
+                        : 0
+                );
             }
-            return factor && *factor > 0 ? 1 / *factor
-                                         : static_cast<double>(in) / static_cast<double>(out);
+            return (
+                factor && *factor > 0
+                    ? 1 / *factor
+                    : static_cast<double>(in) / static_cast<double>(out)
+            );
         }
 
         double cubic(double x, double a) {
             x = std::abs(x);
-            return x < 1 ? ((a + 2) * x - (a + 3)) * x * x + 1
-                : x < 2  ? ((a * x - 5 * a) * x + 8 * a) * x - 4 * a
-                         : 0;
+            return (
+                x < 1
+                    ? ((a + 2) * x - (a + 3)) * x * x + 1
+                    : x < 2
+                        ? ((a * x - 5 * a) * x + 8 * a) * x - 4 * a
+                        : 0
+            );
         }
 
-        T interpolation(Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor) {
+        T interpolation(
+            Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor
+        ) {
             const T w = weights(in, out);
             float* p = w.data_ptr<float>();
             const double scale = scale_of(in, out, corners, factor);
             for (int64_t i = 0; i < out; ++i) {
-                double x = corners ? static_cast<double>(i) * scale
-                                   : (static_cast<double>(i) + 0.5) * scale - 0.5;
+                double x = (
+                    corners
+                        ? static_cast<double>(i) * scale
+                        : (static_cast<double>(i) + 0.5) * scale - 0.5
+                );
                 x = kind == Kind2::linear ? std::max(x, 0.0) : x;
                 const auto base = static_cast<int64_t>(std::floor(x));
                 const double t = x - static_cast<double>(base);
-                const int first = kind == Kind2::linear ? 0 : -1, last = kind == Kind2::linear ? 1 : 2;
+                const int first = kind == Kind2::linear ? 0 : -1;
+                const int last = kind == Kind2::linear ? 1 : 2;
                 for (int j = first; j <= last; ++j) {
-                    const double v = kind == Kind2::linear ? (j ? t : 1 - t) : cubic(t - j, -0.75);
-                    p[std::clamp<int64_t>(base + j, 0, in - 1) * out + i] += static_cast<float>(v);
+                    const double v = (
+                        kind == Kind2::linear ? (j ? t : 1 - t) : cubic(t - j, -0.75)
+                    );
+                    p[
+                        std::clamp<int64_t>(base + j, 0, in - 1) * out + i
+                    ] += static_cast<float>(v);
                 }
             }
             return w;
@@ -425,23 +552,32 @@ namespace knn::face {
         T smoothed(Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor) {
             const T w = weights(in, out);
             float* p = w.data_ptr<float>();
-            const double scale = scale_of(in, out, corners, factor), wide = std::max(scale, 1.0);
+            const double scale = scale_of(in, out, corners, factor);
+            const double wide = std::max(scale, 1.0);
             const double support = (kind == Kind2::linear ? 1 : 2) * wide;
             for (int64_t i = 0; i < out; ++i) {
                 const double center = (static_cast<double>(i) + 0.5) * scale;
-                const auto a = std::max<int64_t>(static_cast<int64_t>(center - support + 0.5), 0),
-                           b = std::min<int64_t>(static_cast<int64_t>(center + support + 0.5), in);
+                const auto a = (
+                    std::max<int64_t>(static_cast<int64_t>(center - support + 0.5), 0)
+                );
+                const auto b = (
+                    std::min<int64_t>(static_cast<int64_t>(center + support + 0.5), in)
+                );
                 double sum = 0;
                 std::vector<double> v;
                 for (int64_t j = a; j < b; ++j) {
                     const double x = (static_cast<double>(j) + 0.5 - center) / wide;
                     v.push_back(
-                        kind == Kind2::linear ? std::max(0.0, 1 - std::abs(x)) : cubic(x, -0.5)
+                        kind == Kind2::linear
+                            ? std::max(0.0, 1 - std::abs(x))
+                            : cubic(x, -0.5)
                     );
                     sum += v.back();
                 }
                 for (int64_t j = a; j < b; ++j) {
-                    p[j * out + i] = static_cast<float>(sum ? v[j - a] / sum : v[j - a]);
+                    p[j * out + i] = (
+                        static_cast<float>(sum ? v[j - a] / sum : v[j - a])
+                    );
                 }
             }
             return w;
@@ -450,17 +586,26 @@ namespace knn::face {
         using Maker = T (*)(Kind2, int64_t, int64_t, bool, Factor);
 
         std::vector<T> matrices(
-            Maker make, Kind2 kind, Ints in, Ints out, bool corners, const std::vector<Factor>& by
+            Maker make,
+            Kind2 kind,
+            Ints in,
+            Ints out,
+            bool corners,
+            const std::vector<Factor>& by
         ) {
             std::vector<T> all;
             for (size_t k = 0; k < out.size(); ++k) {
-                all.push_back(make(kind, in[in.size() - out.size() + k], out[k], corners, by[k]));
+                all.push_back(
+                    make(kind, in[in.size() - out.size() + k], out[k], corners, by[k])
+                );
             }
             return all;
         }
 
         template <Kind2 kind, Maker make>
-        T& upsample2d_out(const T& x, Ints size, bool corners, Factor h, Factor w, T& out) {
+        T& upsample2d_out(
+            const T& x, Ints size, bool corners, Factor h, Factor w, T& out
+        ) {
             resample(x, matrices(make, kind, x.sizes(), size, corners, {h, w}), out);
             return out;
         }
@@ -469,19 +614,27 @@ namespace knn::face {
         T& upsample2d_backward_out(
             const T& grad, Ints size, Ints in, bool corners, Factor h, Factor w, T& out
         ) {
-            resample(grad, transposed(matrices(make, kind, in, size, corners, {h, w})), out);
+            resample(
+                grad, transposed(matrices(make, kind, in, size, corners, {h, w})), out
+            );
             return out;
         }
 
         T& linear1d_out(const T& x, Ints size, bool corners, Factor w, T& out) {
-            resample(x, matrices(interpolation, Kind2::linear, x.sizes(), size, corners, {w}), out);
+            resample(
+                x,
+                matrices(interpolation, Kind2::linear, x.sizes(), size, corners, {w}),
+                out
+            );
             return out;
         }
 
         T& linear1d_backward_out(
             const T& grad, Ints size, Ints in, bool corners, Factor w, T& out
         ) {
-            const auto by = matrices(interpolation, Kind2::linear, in, size, corners, {w});
+            const auto by = matrices(
+                interpolation, Kind2::linear, in, size, corners, {w}
+            );
             resample(grad, transposed(by), out);
             return out;
         }
@@ -489,16 +642,26 @@ namespace knn::face {
         T& trilinear_out(
             const T& x, Ints size, bool corners, Factor d, Factor h, Factor w, T& out
         ) {
-            const auto by =
-                matrices(interpolation, Kind2::linear, x.sizes(), size, corners, {d, h, w});
+            const auto by = matrices(
+                interpolation, Kind2::linear, x.sizes(), size, corners, {d, h, w}
+            );
             resample(x, by, out);
             return out;
         }
 
         T& trilinear_backward_out(
-            const T& grad, Ints size, Ints in, bool corners, Factor d, Factor h, Factor w, T& out
+            const T& grad,
+            Ints size,
+            Ints in,
+            bool corners,
+            Factor d,
+            Factor h,
+            Factor w,
+            T& out
         ) {
-            const auto by = matrices(interpolation, Kind2::linear, in, size, corners, {d, h, w});
+            const auto by = matrices(
+                interpolation, Kind2::linear, in, size, corners, {d, h, w}
+            );
             resample(grad, transposed(by), out);
             return out;
         }
@@ -507,45 +670,64 @@ namespace knn::face {
 
         // x's last dims read at indices.
         void pick(const T& x, const std::vector<T>& at, const T& out) {
-            T t = x;
+            // In the order x lies in, so that an image stays channels last.
+            const Dims order = order_of(input(x).view), back = inverse(order);
+            T t = x.permute(sizes_of(order));
             const int64_t lead = x.dim() - static_cast<int64_t>(at.size());
             for (size_t k = 0; k < at.size(); ++k) {
-                const auto d = lead + static_cast<int64_t>(k);
+                const int64_t d = (
+                    back[static_cast<int>(lead + static_cast<int64_t>(k))]
+                );
                 t = at[k].defined() ? t.index_select(d, at[k]) : t;
             }
+            t = t.permute(sizes_of(back));
             fit(out, t.sizes());
-            out.copy_(t);
+            t.is_alias_of(x) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
         // Its gradient: summed back, from the last dim to the first.
-        void give_back(const T& grad, const std::vector<T>& at, Ints sizes, const T& out) {
-            T t = grad;
+        void give_back(
+            const T& grad, const std::vector<T>& at, Ints sizes, const T& out
+        ) {
+            const Dims order = order_of(input(grad).view), back = inverse(order);
+            T t = grad.permute(sizes_of(order));
             const int64_t lead = grad.dim() - static_cast<int64_t>(at.size());
             for (size_t k = at.size(); k-- > 0;) {
                 if (at[k].defined()) {
-                    const auto d = lead + static_cast<int64_t>(k);
+                    const int64_t d = (
+                        back[static_cast<int>(lead + static_cast<int64_t>(k))]
+                    );
                     Sizes s = t.sizes().vec();
                     s[d] = sizes[sizes.size() - at.size() + k];
                     t = at::zeros(s, t.options()).index_add(d, at[k], t);
                 }
             }
+            t = t.permute(sizes_of(back));
             fit(out, t.sizes());
-            out.copy_(t);
+            t.is_alias_of(grad) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
         template <bool exact>
-        std::vector<T> nearest(const T& like, Ints in, Ints out, const std::vector<Factor>& by) {
+        std::vector<T> nearest(
+            const T& like, Ints in, Ints out, const std::vector<Factor>& by
+        ) {
             std::vector<T> all;
             for (size_t k = 0; k < out.size(); ++k) {
                 const int64_t n = in[in.size() - out.size() + k];
-                const auto scale = static_cast<float>(scale_of(n, out[k], false, by[k]));
+                const auto scale = (
+                    static_cast<float>(scale_of(n, out[k], false, by[k]))
+                );
                 std::vector<int32_t> at;
                 bool same = n == out[k];
                 for (int64_t i = 0; i < out[k]; ++i) {
-                    const float x = (static_cast<float>(i) + (exact ? 0.5f : 0.f)) * scale;
-                    at.push_back(static_cast<int32_t>(
-                        std::min(static_cast<int64_t>(std::floor(x)), n - 1)
-                    ));
+                    const float x = (
+                        (static_cast<float>(i) + (exact ? 0.5f : 0.f)) * scale
+                    );
+                    at.push_back(
+                        static_cast<int32_t>(
+                            std::min(static_cast<int64_t>(std::floor(x)), n - 1)
+                        )
+                    );
                     same = same && at.back() == i;
                 }
                 all.push_back(same ? T() : indices(at, like));
@@ -600,20 +782,39 @@ namespace knn::face {
             const auto n = static_cast<int64_t>(pads.size()) / 2;
             std::vector<T> all(n);
             for (int64_t k = 0; k < n; ++k) {
-                const int64_t in = x.size(x.dim() - 1 - k), low = pads[2 * k], high = pads[2 * k + 1];
+                const int64_t in = x.size(x.dim() - 1 - k);
+                const int64_t low = pads[2 * k];
+                const int64_t high = pads[2 * k + 1];
                 TORCH_CHECK(
-                    !reflect || (low < in && high < in), "Padding size should be less than the "
-                    "corresponding input dimension, but got: padding (", low, ", ", high,
-                    ") at dimension ", x.dim() - 1 - k, " of input ", x.sizes()
+                    !reflect || (low < in && high < in),
+                    "Padding size should be less than the "
+                    "corresponding input dimension, but got: padding (",
+                    low,
+                    ", ",
+                    high,
+                    ") at dimension ",
+                    x.dim() - 1 - k,
+                    " of input ",
+                    x.sizes()
                 );
-                TORCH_CHECK(in + low + high > 0 && in > 0, "a padding of ", pads, " leaves nothing of ",
-                            x.sizes());
+                TORCH_CHECK(
+                    in + low + high > 0 && in > 0,
+                    "a padding of ",
+                    pads,
+                    " leaves nothing of ",
+                    x.sizes()
+                );
                 std::vector<int32_t> at;
                 for (int64_t i = -low; i < in + high; ++i) {
-                    const int64_t j = !reflect ? std::clamp<int64_t>(i, 0, in - 1)
-                        : i < 0                ? -i
-                        : i >= in              ? 2 * (in - 1) - i
-                                               : i;
+                    const int64_t j = (
+                        !reflect
+                            ? std::clamp<int64_t>(i, 0, in - 1)
+                            : i < 0
+                                ? -i
+                                : i >= in
+                                    ? 2 * (in - 1) - i
+                                    : i
+                    );
                     at.push_back(static_cast<int32_t>(j));
                 }
                 all[n - 1 - k] = low || high ? indices(at, x) : T();
@@ -637,8 +838,10 @@ namespace knn::face {
 
         // The patches of [N, C, H, W] as a view: [N, C, kh, kw, rows, columns].
         T patches(const T& x, Ints kernel, Ints dilation, Ints stride) {
-            const int64_t kh = at_dim(kernel, 0, 1), kw = at_dim(kernel, 1, 1),
-                          dh = at_dim(dilation, 0, 1), dw = at_dim(dilation, 1, 1);
+            const int64_t kh = at_dim(kernel, 0, 1);
+            const int64_t kw = at_dim(kernel, 1, 1);
+            const int64_t dh = at_dim(dilation, 0, 1);
+            const int64_t dw = at_dim(dilation, 1, 1);
             return x.unfold(2, dh * (kh - 1) + 1, at_dim(stride, 0, 1))
                 .unfold(3, dw * (kw - 1) + 1, at_dim(stride, 1, 1))
                 .slice(4, std::nullopt, std::nullopt, dh)
@@ -646,9 +849,12 @@ namespace knn::face {
                 .permute({0, 1, 4, 5, 2, 3});
         }
 
-        T& im2col_out(const T& x, Ints kernel, Ints dilation, Ints padding, Ints stride, T& out) {
+        T& im2col_out(
+            const T& x, Ints kernel, Ints dilation, Ints padding, Ints stride, T& out
+        ) {
             TORCH_CHECK(
-                x.dim() == 3 || x.dim() == 4, "Expected 3D or 4D (batch mode) tensor, got ",
+                x.dim() == 3 || x.dim() == 4,
+                "Expected 3D or 4D (batch mode) tensor, got ",
                 x.sizes()
             );
             T t = x.dim() == 3 ? x.unsqueeze(0) : x;
@@ -661,28 +867,46 @@ namespace knn::face {
         }
 
         T& col2im_out(
-            const T& x, Ints size, Ints kernel, Ints dilation, Ints padding, Ints stride, T& out
+            const T& x,
+            Ints size,
+            Ints kernel,
+            Ints dilation,
+            Ints padding,
+            Ints stride,
+            T& out
         ) {
             const T t = x.dim() == 2 ? x.unsqueeze(0) : x;
-            const int64_t kh = at_dim(kernel, 0, 1), kw = at_dim(kernel, 1, 1),
-                          h = at_dim(padding, 0, 0), w = at_dim(padding, 1, 0);
+            const int64_t kh = at_dim(kernel, 0, 1);
+            const int64_t kw = at_dim(kernel, 1, 1);
+            const int64_t h = at_dim(padding, 0, 0);
+            const int64_t w = at_dim(padding, 1, 0);
             TORCH_CHECK(
-                t.size(1) % (kh * kw) == 0, "Expected size of input's dimension 1 to be divisible by "
-                "the product of kernel_size, but got ", x.sizes(), " and kernel_size=", kernel
+                t.size(1) % (kh * kw) == 0,
+                "Expected size of input's dimension 1 to be divisible by "
+                "the product of kernel_size, but got ",
+                x.sizes(),
+                " and kernel_size=",
+                kernel
             );
             const T whole = at::zeros(
-                {t.size(0), t.size(1) / (kh * kw), size[0] + 2 * h, size[1] + 2 * w}, x.options()
+                {t.size(0), t.size(1) / (kh * kw), size[0] + 2 * h, size[1] + 2 * w},
+                x.options()
             );
             const T places = patches(whole, kernel, dilation, stride);
             TORCH_CHECK(
-                places.size(4) * places.size(5) == t.size(2), "Given output_size=", size,
-                ", expected size of input's dimension 2 to be ", places.size(4) * places.size(5),
-                ", but got ", t.size(2)
+                places.size(4) * places.size(5) == t.size(2),
+                "Given output_size=",
+                size,
+                ", expected size of input's dimension 2 to be ",
+                places.size(4) * places.size(5),
+                ", but got ",
+                t.size(2)
             );
             const T values = t.reshape(places.sizes());
             const Input to = place_of(places);
-            storage_of(whole).base =
-                bridge().write(WriteOp::add, to.base, to.view, input(values));
+            storage_of(whole).base = bridge().write(
+                WriteOp::add, to.base, to.view, input(values)
+            );
             T r = whole.narrow(2, h, size[0]).narrow(3, w, size[1]);
             r = x.dim() == 2 ? r.squeeze(0) : r;
             fit(out, r.sizes());
@@ -691,10 +915,17 @@ namespace knn::face {
 
         T channel_shuffle(const T& x, int64_t groups) {
             TORCH_CHECK(
-                groups > 0 && x.size(1) % groups == 0, "Number of channels must be divisible by "
-                "groups. Got ", x.size(1), " channels and ", groups, " groups."
+                groups > 0 && x.size(1) % groups == 0,
+                "Number of channels must be divisible by "
+                "groups. Got ",
+                x.size(1),
+                " channels and ",
+                groups,
+                " groups."
             );
-            return x.unflatten(1, {groups, x.size(1) / groups}).transpose(1, 2).flatten(1, 2)
+            return x.unflatten(1, {groups, x.size(1) / groups})
+                .transpose(1, 2)
+                .flatten(1, 2)
                 .contiguous();
         }
 
@@ -719,9 +950,11 @@ namespace knn::face {
             return x;
         }
 
-        // x [N, C, *in] at grid [N, *out, dims]: the corners around each point, each read
-        // by one index, times its weight.
-        T grid_sample(const T& x, const T& grid, int64_t mode, int64_t padding, bool corners) {
+        // x [N, C, *in] at grid [N, *out, dims]: the corners around each point, each
+        // read by one index, times its weight.
+        T grid_sample(
+            const T& x, const T& grid, int64_t mode, int64_t padding, bool corners
+        ) {
             const int64_t n = x.dim() - 2;
             if (mode == 2) {
                 unsupported("grid_sample with mode='bicubic'");
@@ -731,7 +964,9 @@ namespace knn::face {
             std::vector<T> low, part;
             for (int64_t k = 0; k < n; ++k) {
                 // The grid's last dim names x's last dim first.
-                const T c = coordinate(g.select(-1, n - 1 - k), x.size(2 + k), padding, corners);
+                const T c = (
+                    coordinate(g.select(-1, n - 1 - k), x.size(2 + k), padding, corners)
+                );
                 low.push_back(mode == 1 ? c.round() : c.floor());
                 part.push_back(c - low.back());
             }
@@ -797,17 +1032,29 @@ namespace knn::face {
         op(m, "upsample_linear1d.out", &linear1d_out);
         op(m, "upsample_linear1d_backward.grad_input", &linear1d_backward_out);
         op(m, "upsample_bilinear2d.out", &upsample2d_out<line, interpolation>);
-        op(m, "upsample_bilinear2d_backward.grad_input",
-           &upsample2d_backward_out<line, interpolation>);
+        op(
+            m,
+            "upsample_bilinear2d_backward.grad_input",
+            &upsample2d_backward_out<line, interpolation>
+        );
         op(m, "upsample_bicubic2d.out", &upsample2d_out<cube, interpolation>);
-        op(m, "upsample_bicubic2d_backward.grad_input",
-           &upsample2d_backward_out<cube, interpolation>);
+        op(
+            m,
+            "upsample_bicubic2d_backward.grad_input",
+            &upsample2d_backward_out<cube, interpolation>
+        );
         op(m, "_upsample_bilinear2d_aa.out", &upsample2d_out<line, smoothed>);
-        op(m, "_upsample_bilinear2d_aa_backward.grad_input",
-           &upsample2d_backward_out<line, smoothed>);
+        op(
+            m,
+            "_upsample_bilinear2d_aa_backward.grad_input",
+            &upsample2d_backward_out<line, smoothed>
+        );
         op(m, "_upsample_bicubic2d_aa.out", &upsample2d_out<cube, smoothed>);
-        op(m, "_upsample_bicubic2d_aa_backward.grad_input",
-           &upsample2d_backward_out<cube, smoothed>);
+        op(
+            m,
+            "_upsample_bicubic2d_aa_backward.grad_input",
+            &upsample2d_backward_out<cube, smoothed>
+        );
         op(m, "upsample_trilinear3d.out", &trilinear_out);
         op(m, "upsample_trilinear3d_backward.grad_input", &trilinear_backward_out);
         op(m, "upsample_nearest1d.out", &nearest1d_out<false>);
@@ -817,11 +1064,23 @@ namespace knn::face {
         op(m, "upsample_nearest3d.out", &nearest3d_out<false>);
         op(m, "upsample_nearest3d_backward.grad_input", &nearest3d_backward_out<false>);
         op(m, "_upsample_nearest_exact1d.out", &nearest1d_out<true>);
-        op(m, "_upsample_nearest_exact1d_backward.grad_input", &nearest1d_backward_out<true>);
+        op(
+            m,
+            "_upsample_nearest_exact1d_backward.grad_input",
+            &nearest1d_backward_out<true>
+        );
         op(m, "_upsample_nearest_exact2d.out", &nearest2d_out<true>);
-        op(m, "_upsample_nearest_exact2d_backward.grad_input", &nearest2d_backward_out<true>);
+        op(
+            m,
+            "_upsample_nearest_exact2d_backward.grad_input",
+            &nearest2d_backward_out<true>
+        );
         op(m, "_upsample_nearest_exact3d.out", &nearest3d_out<true>);
-        op(m, "_upsample_nearest_exact3d_backward.grad_input", &nearest3d_backward_out<true>);
+        op(
+            m,
+            "_upsample_nearest_exact3d_backward.grad_input",
+            &nearest3d_backward_out<true>
+        );
 
         op(m, "reflection_pad1d.out", &pad_out<true>);
         op(m, "reflection_pad1d_backward.grad_input", &pad_backward_out<true>);

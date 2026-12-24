@@ -23,25 +23,64 @@ namespace knn::face {
         Value i0e(Value x) {
             const Value a = abs(x), t = (a / 3.75) * (a / 3.75), u = 3.75 / a;
             const Value low = polynomial(
-                t, {0.0045813, 0.0360768, 0.2659732, 1.2067492, 3.0899424, 3.5156229, 1.0}
-            ) * exp(-a);
+                t,
+                {
+                    0.0045813,
+                    0.0360768,
+                    0.2659732,
+                    1.2067492,
+                    3.0899424,
+                    3.5156229,
+                    1.0
+                }
+            ) *
+                exp(-a);
             const Value high = polynomial(
-                u, {0.00392377, -0.01647633, 0.02635537, -0.02057706, 0.00916281, -0.00157565,
-                    0.00225319, 0.01328592, 0.39894228}
-            ) * rsqrt(a);
+                u,
+                {
+                    0.00392377,
+                    -0.01647633,
+                    0.02635537,
+                    -0.02057706,
+                    0.00916281,
+                    -0.00157565,
+                    0.00225319,
+                    0.01328592,
+                    0.39894228
+                }
+            ) *
+                rsqrt(a);
             return where(a < 3.75, low, high);
         }
 
         // exp(-|x|) I1(x), by 9.8.3 and 9.8.4.
         Value i1e(Value x) {
             const Value a = abs(x), t = (a / 3.75) * (a / 3.75), u = 3.75 / a;
-            const Value low = a * polynomial(
-                t, {0.00032411, 0.00301532, 0.02658733, 0.15084934, 0.51498869, 0.87890594, 0.5}
-            ) * exp(-a);
+            const Value low = a *
+                polynomial(t,
+                           {0.00032411,
+                            0.00301532,
+                            0.02658733,
+                            0.15084934,
+                            0.51498869,
+                            0.87890594,
+                            0.5}) *
+                exp(-a);
             const Value high = polynomial(
-                u, {-0.00420059, 0.01787654, -0.02895312, 0.02282967, -0.01031555, 0.00163801,
-                    -0.00362018, -0.03988024, 0.39894228}
-            ) * rsqrt(a);
+                u,
+                {
+                    -0.00420059,
+                    0.01787654,
+                    -0.02895312,
+                    0.02282967,
+                    -0.01031555,
+                    0.00163801,
+                    -0.00362018,
+                    -0.03988024,
+                    0.39894228
+                }
+            ) *
+                rsqrt(a);
             const Value r = where(a < 3.75, low, high);
             return where(x < 0, -r, r);
         }
@@ -58,25 +97,34 @@ namespace knn::face {
 
         // Hurwitz zeta(s, q) for s > 1, q > 0: eight terms, then Euler and Maclaurin's
         // correction.
-        Value zeta(Map& m, Value s, Value q) {
-            Value sum = m.f(0.0);
-            for (int k = 0; k < 8; ++k) {
-                sum = sum + pow(q + k, -s);
+        T zeta(const T& exponent, const T& start) {
+            const auto sizes = at::infer_size(exponent.sizes(), start.sizes());
+            Map terms(sizes);
+            const Value power = -terms.f(exponent), from = terms.f(start);
+            Value sum = pow(from, power);
+            for (int k = 1; k < 8; ++k) {
+                sum = sum + pow(from + k, power);
             }
-            const Value a = q + 8.0, p = pow(a, -s), a2 = a * a;
-            sum = sum + p * a / (s - 1.0) + p * 0.5 + p * s / (a * 12.0);
-            const Value s3 = s * (s + 1.0) * (s + 2.0);
-            sum = sum - p * s3 / (a * a2 * 720.0);
-            sum = sum + p * s3 * (s + 3.0) * (s + 4.0) / (a * a2 * a2 * 30240.0);
-            return where(s == 1, INFINITY, where((s < 1) | (q <= 0), NAN, sum));
+            const T first = terms.result(at::kFloat, sum);
+            Map m(sizes);
+            const Value s = m.f(exponent);
+            const Value q = m.f(start);
+            const Value a = q + 8.0;
+            const Value r = 1.0 / (a * a);
+            Value rest = 1.0 - (s + 3.0) * (s + 4.0) * r / 42.0;
+            rest = 1.0 - rest * (s + 1.0) * (s + 2.0) * r / 60.0;
+            rest = a / (s - 1.0) + 0.5 + rest * s / (a * 12.0);
+            const Value all = m.f(first) + pow(a, -s) * rest;
+            return (
+                m.result(
+                    at::kFloat, where(s == 1, INFINITY, where((s < 1) | (q <= 0), NAN, all))
+                )
+            );
         }
 
         T& zeta_out(const T& x, const T& q, T& out) {
             fit(out, at::infer_size(x.sizes(), q.sizes()));
-            Map m(out);
-            m.to(out, zeta(m, m.f(x), m.f(q)));
-            m.run();
-            return out;
+            return out.copy_(zeta(x, q));
         }
 
         T& polygamma_out(int64_t n, const T& x, T& out) {
@@ -85,17 +133,20 @@ namespace knn::face {
                 return at::digamma_out(out, x);
             }
             fit(out, x.sizes());
-            const double sign = n % 2 ? 1 : -1, factorial = std::tgamma(static_cast<double>(n) + 1);
-            Map m(x.sizes());
-            const Value v = m.f(x), s = m.f(static_cast<double>(n) + 1);
+            const T order = at::scalar_tensor(static_cast<double>(n) + 1);
             if (n > 1) {
-                m.to(out, zeta(m, s, v) * (sign * factorial));
-            } else {
-                // Below a half by reflection.
-                const Value low = v < 0.5, root = sin((v - floor(v)) * M_PI);
-                const Value z = zeta(m, s, where(low, 1.0 - v, v));
-                m.to(out, where(low, (M_PI * M_PI) / (root * root) - z, z));
+                const double factorial = std::tgamma(static_cast<double>(n) + 1);
+                return out.copy_(zeta(order, x) * (n % 2 ? factorial : -factorial));
             }
+            // Below a half by reflection.
+            Map flip(x.sizes());
+            const Value v = flip.f(x);
+            const T z = (
+                zeta(order, flip.result(at::kFloat, where(v < 0.5, 1.0 - v, v)))
+            );
+            Map m(out);
+            const Value u = m.f(x), root = sin((u - floor(u)) * M_PI);
+            m.to(out, where(u < 0.5, (M_PI * M_PI) / (root * root) - m.f(z), m.f(z)));
             m.run();
             return out;
         }
@@ -125,7 +176,9 @@ namespace knn::face {
 
         T& cross_out(const T& a, const T& b, int64_t dim, T& out) {
             const T u = a.expand_as(out), v = b.expand_as(out);
-            const auto at = [&](const T& t, int64_t k) { return t.select(dim, k); };
+            const auto at = [&](const T& t, int64_t k) {
+                return t.select(dim, k);
+            };
             Map m(at(out, 0).sizes());
             Value x[3], y[3];
             for (int k = 0; k < 3; ++k) {
@@ -170,9 +223,13 @@ namespace knn::face {
                 }
             }
             Map p(v.sizes());
-            const T along = p.result(at::kFloat, p.f(grad) * p.f(v)).sum(others, true) / n;
+            const T along = (
+                p.result(at::kFloat, p.f(grad) * p.f(v)).sum(others, true) / n
+            );
             Map m(v.sizes());
-            const Value d = (m.f(grad) - m.f(v) * m.f(along) / m.f(n)) * m.f(g) / m.f(n);
+            const Value d = (
+                (m.f(grad) - m.f(v) * m.f(along) / m.f(n)) * m.f(g) / m.f(n)
+            );
             return {m.result(v.scalar_type(), d), along.to(g.scalar_type())};
         }
 
@@ -180,11 +237,14 @@ namespace knn::face {
 
         // cos and sin of 2 pi j k / n, [from, to] each.
         std::pair<T, T> waves(int64_t n, int64_t from, int64_t to, const T& like) {
-            const T c = at::empty({from, to}, at::kFloat), s = at::empty({from, to}, at::kFloat);
+            const T c = at::empty({from, to}, at::kFloat),
+                    s = at::empty({from, to}, at::kFloat);
             for (int64_t j = 0; j < from; ++j) {
                 for (int64_t k = 0; k < to; ++k) {
-                    const double a =
-                        2 * M_PI * static_cast<double>(j * k % n) / static_cast<double>(n);
+                    const double a = (
+                        2 * M_PI * static_cast<double>(j * k % n) /
+                        static_cast<double>(n)
+                    );
                     c.data_ptr<float>()[j * to + k] = static_cast<float>(std::cos(a));
                     s.data_ptr<float>()[j * to + k] = static_cast<float>(std::sin(a));
                 }
@@ -223,16 +283,24 @@ namespace knn::face {
             const auto [c, s] = waves(n, n, onesided ? n / 2 + 1 : n, x);
             const T a = x.to(at::kFloat).transpose(last, -1);
             const double by = normalising(mode, n);
-            const T out = at::complex(
-                (at::matmul(a, c) * by).transpose(last, -1),
-                (at::matmul(a, s) * -by).transpose(last, -1)
+            const T out = (
+                at::complex(
+                    (at::matmul(a, c) * by).transpose(last, -1),
+                    (at::matmul(a, s) * -by).transpose(last, -1)
+                )
             );
-            return dim.size() > 1 ? c2c(out, dim.slice(0, dim.size() - 1), mode, true) : out;
+            return (
+                dim.size() > 1
+                    ? c2c(out, dim.slice(0, dim.size() - 1), mode, true)
+                    : out
+            );
         }
 
         T c2r(const T& x, Ints dim, int64_t mode, int64_t n) {
             const int64_t last = dim.back();
-            const T in = dim.size() > 1 ? c2c(x, dim.slice(0, dim.size() - 1), mode, false) : x;
+            const T in = (
+                dim.size() > 1 ? c2c(x, dim.slice(0, dim.size() - 1), mode, false) : x
+            );
             const int64_t half = n / 2 + 1;
             const auto [c, s] = waves(n, half, n, x);
             // The half not given is the conjugate of this one: all but its ends twice.
@@ -241,8 +309,8 @@ namespace knn::face {
             if (n % 2 == 0) {
                 twice[half - 1].fill_(1);
             }
-            const T a = part(in, 0).narrow(last, 0, half).transpose(last, -1),
-                    b = part(in, 1).narrow(last, 0, half).transpose(last, -1);
+            const T a = part(in, 0).narrow(last, 0, half).transpose(last, -1);
+            const T b = part(in, 1).narrow(last, 0, half).transpose(last, -1);
             const T sum = at::matmul(a, c * twice) - at::matmul(b, s * twice);
             return (sum * normalising(mode, n)).transpose(last, -1).contiguous();
         }
@@ -269,8 +337,11 @@ namespace knn::face {
 
         T cdist(const T& a, const T& b, double p, std::optional<int64_t>) {
             TORCH_CHECK(
-                a.size(-1) == b.size(-1), "X1 and X2 must have the same number of columns. X1: ",
-                a.size(-1), " X2: ", b.size(-1)
+                a.size(-1) == b.size(-1),
+                "X1 and X2 must have the same number of columns. X1: ",
+                a.size(-1),
+                " X2: ",
+                b.size(-1)
             );
             return distance(a.unsqueeze(-2) - b.unsqueeze(-3), p);
         }
@@ -285,8 +356,18 @@ namespace knn::face {
     KNN_OPS(m) {
         real(m, "special_i0e.out", i0e);
         real(m, "special_i1e.out", i1e);
-        real(m, "i0.out", [](Value x) { return i0e(x) * exp(abs(x)); });
-        real(m, "special_i1.out", [](Value x) { return i1e(x) * exp(abs(x)); });
+        real(m, "special_modified_bessel_i0.out", [](Value x) {
+            return i0e(x) * exp(abs(x));
+        });
+        real(m, "special_modified_bessel_i1.out", [](Value x) {
+            return i1e(x) * exp(abs(x));
+        });
+        real(m, "i0.out", [](Value x) {
+            return i0e(x) * exp(abs(x));
+        });
+        real(m, "special_i1.out", [](Value x) {
+            return i1e(x) * exp(abs(x));
+        });
         op(m, "special_zeta.out", &zeta_out);
         op(m, "polygamma.out", &polygamma_out);
         op(m, "mvlgamma.out", &mvlgamma_out);

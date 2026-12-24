@@ -35,7 +35,9 @@ def set_device(device):
     """Takes tt:0 (or 0) only."""
     index = device if isinstance(device, int) else torch.device(device).index
     if index not in (0, None):
-        raise ValueError(f"tt has one device, tt:0 (its cards work as one); got {device}")
+        raise ValueError(
+            f"tt has one device, tt:0 (its cards work as one); got {device}"
+        )
 
 
 def mesh_size():

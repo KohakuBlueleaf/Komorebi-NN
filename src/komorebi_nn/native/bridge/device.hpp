@@ -106,9 +106,12 @@ namespace knn {
         virtual Rates rates() const = 0;
 
         // Whether `call` can read `operand`, a view that is not whole(), as it lies.
-        // `position`: which argument it is, counted from 0 in the call's order below
-        // (attention's mask: after v; its backward's: after lse; map_output: 0 for the
-        // first output).
+        // The images of conv, its gradients and max_pool (x, grad) are always taken
+        // channels last, a dense [N, H, W, C] seen as [N, C, H, W]; any other is asked
+        // about, a whole() one too. What is not taken is moved: images to channels
+        // last. `position`: which argument it is, counted from 0 in the call's order
+        // below (attention's mask: after v; its backward's: after lse; map_output: 0
+        // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
         // Named counts since the start, for looking at what ran: calls by name ("move",
@@ -206,13 +209,14 @@ namespace knn {
             const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
         ) = 0;
         // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O].
-        // On each card the groups are x's channels there over w's second size.
+        // On each card the groups are x's channels there over w's second size. out,
+        // like dx and max_pool's results, is a new tensor made channels last.
         virtual void conv(
             const Operand& x,
             const Operand& w,
             const Operand& bias,
             const Window& window,
-            const Tensor& out
+            const Operand& out
         ) = 0;
         // The gradients of conv() to x and to w, from the gradient of its output. An
         // output placed partial gets this card's term.
@@ -220,7 +224,7 @@ namespace knn {
             const Operand& grad,
             const Operand& w,
             const Window& window,
-            const Tensor& dx
+            const Operand& dx
         ) = 0;
         virtual void conv_weight_grad(
             const Operand& grad,
@@ -232,13 +236,16 @@ namespace knn {
         // Hk, Sk, D], v [B, Hk, Sk, Dv]; Hk divides H, each k head serving H / Hk query
         // heads in turn. lse (null: not asked): fp32 [B, H, Sq, 1], the log of the sum
         // of the exponentials of each query's scores. A query that sees no key gives 0.
-        // Heads split from a projection [B, S, H D] are views of it.
+        // Heads split from a projection [B, S, H D] are views of it; out, a new tensor,
+        // lies in memory as q does where takes(attention, 4, out) allows it, so that
+        // joining the heads again is a view too, else row-major. In the backward dq, dk
+        // and dv lie as q, k and v do (positions 7, 8 and 9).
         virtual void attention(
             const Operand& q,
             const Operand& k,
             const Operand& v,
             const Attention& how,
-            const Tensor& out,
+            const Operand& out,
             const Tensor& lse
         ) = 0;
         virtual void attention_backward(
@@ -249,9 +256,9 @@ namespace knn {
             const Operand& out,
             const Operand& lse,
             const Attention& how,
-            const Tensor& dq,
-            const Tensor& dk,
-            const Tensor& dv
+            const Operand& dq,
+            const Operand& dk,
+            const Operand& dv
         ) = 0;
         // The largest element under each window of x [N, C, ..]; padding never wins.
         // indices: i32, its row-major position in x's spatial dims (the first of
@@ -260,8 +267,8 @@ namespace knn {
             const Operand& x,
             const Dims& kernel,
             const Window& window,
-            const Tensor& out,
-            const Tensor& indices
+            const Operand& out,
+            const Operand& indices
         ) = 0;
 
         // ---- move ----

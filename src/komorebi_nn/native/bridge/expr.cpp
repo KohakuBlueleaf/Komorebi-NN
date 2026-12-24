@@ -127,9 +127,13 @@ namespace knn {
         n.b = s.arity > 1 ? b.id : -1;
         n.c = s.arity > 2 ? c.id : -1;
         Value v = add(n);
-        v.truth = op == Op::eq || op == Op::ne || op == Op::lt || op == Op::le ||
-            ((op == Op::bit_and || op == Op::bit_or || op == Op::bit_xor) && a.truth &&
-             b.truth);
+        v.truth = (
+            op == Op::eq || op == Op::ne || op == Op::lt || op == Op::le ||
+            (
+                (op == Op::bit_and || op == Op::bit_or || op == Op::bit_xor) &&
+                a.truth && b.truth
+            )
+        );
         return v;
     }
 

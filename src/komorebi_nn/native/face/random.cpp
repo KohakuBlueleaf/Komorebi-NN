@@ -7,11 +7,11 @@
 
 namespace knn::face {
 
-    Generator::Generator()
-        : GeneratorImpl(
-              {c10::DeviceType::PrivateUse1, 0},
-              c10::DispatchKeySet(c10::DispatchKey::PrivateUse1)
-          ) {
+    Generator::Generator() :
+        GeneratorImpl(
+            {c10::DeviceType::PrivateUse1, 0},
+            c10::DispatchKeySet(c10::DispatchKey::PrivateUse1)
+        ) {
     }
 
     void Generator::set_current_seed(uint64_t seed) {
@@ -40,7 +40,9 @@ namespace knn::face {
         TORCH_CHECK(
             state.numel() == 16 && state.dtype_initialized() &&
                 state.dtype() == caffe2::TypeMeta::Make<uint8_t>(),
-            "a tt generator's state is 16 bytes, got ", state.numel(), " elements"
+            "a tt generator's state is 16 bytes, got ",
+            state.numel(),
+            " elements"
         );
         std::memcpy(&key, state.data(), 8);
         std::memcpy(&used, static_cast<const char*>(state.data()) + 8, 8);
@@ -75,7 +77,8 @@ namespace knn::face {
             const at::Generator& g = gen && gen->defined() ? *gen : default_generator();
             TORCH_CHECK(
                 g.device().type() == c10::DeviceType::PrivateUse1,
-                "Expected a 'tt' device type for generator but found '", g.device().type(),
+                "Expected a 'tt' device type for generator but found '",
+                g.device().type(),
                 "'; make it with torch.Generator('tt')"
             );
             auto* own = static_cast<Generator*>(g.unsafeGetGeneratorImpl());
@@ -105,7 +108,9 @@ namespace knn::face {
 
         void real(const T& self, const char* what) {
             TORCH_CHECK(
-                self.is_floating_point(), what, " needs a floating point tensor, got ",
+                self.is_floating_point(),
+                what,
+                " needs a floating point tensor, got ",
                 self.scalar_type()
             );
         }
@@ -119,7 +124,10 @@ namespace knn::face {
             }
             real(self, "normal_");
             if (mean == 0 && std == 1 && self.numel()) {
-                settle(self, draw(RandomKind::normal, held_as(self.scalar_type()), self, gen));
+                settle(
+                    self,
+                    draw(RandomKind::normal, held_as(self.scalar_type()), self, gen)
+                );
                 return self;
             }
             return drawn(self, RandomKind::normal, gen, [&](Map&, Value z) {
@@ -128,13 +136,24 @@ namespace knn::face {
         }
 
         T& uniform_(T& self, double from, double to, Gen gen) {
+            if (self.is_complex()) {
+                T pairs = at::view_as_real(self);
+                uniform_(pairs, from, to, gen);
+                return self;
+            }
             real(self, "uniform_");
             TORCH_CHECK(
-                from <= to, "uniform_ expects to return a [from, to) range, but found from=", from,
-                " > to=", to
+                from <= to,
+                "uniform_ expects to return a [from, to) range, but found from=",
+                from,
+                " > to=",
+                to
             );
             if (from == 0 && to == 1 && self.numel()) {
-                settle(self, draw(RandomKind::uniform, held_as(self.scalar_type()), self, gen));
+                settle(
+                    self,
+                    draw(RandomKind::uniform, held_as(self.scalar_type()), self, gen)
+                );
                 return self;
             }
             return drawn(self, RandomKind::uniform, gen, [&](Map&, Value u) {
@@ -183,10 +202,17 @@ namespace knn::face {
                 : held_as(type) == DType::fp32     ? 1 << 24
                                                    : int64_t{1} << 31;
             const int64_t range = to.value_or(most) - from;
-            TORCH_CHECK(range > 0, "random_ expects 'from' to be less than 'to', but got from=",
-                        from, " >= to=", to.value_or(most));
             TORCH_CHECK(
-                range <= int64_t{1} << 31, "random_: a range of ", range,
+                range > 0,
+                "random_ expects 'from' to be less than 'to', but got from=",
+                from,
+                " >= to=",
+                to.value_or(most)
+            );
+            TORCH_CHECK(
+                range <= int64_t{1} << 31,
+                "random_: a range of ",
+                range,
                 " values is wider than the 2^31 tt draws from"
             );
             return drawn(self, RandomKind::bits, gen, [&](Map&, Value bits) {
@@ -205,8 +231,12 @@ namespace knn::face {
         }
 
         T& bernoulli_(T& self, double p, Gen gen) {
-            TORCH_CHECK(0 <= p && p <= 1, "bernoulli_ expects p to be in [0, 1], but got p=", p);
-            return drawn(self, RandomKind::uniform, gen, [&](Map&, Value u) { return u < p; });
+            TORCH_CHECK(
+                0 <= p && p <= 1, "bernoulli_ expects p to be in [0, 1], but got p=", p
+            );
+            return drawn(self, RandomKind::uniform, gen, [&](Map&, Value u) {
+                return u < p;
+            });
         }
 
         T& bernoulli_tensor_(T& self, const T& p, Gen gen) {
@@ -222,7 +252,9 @@ namespace knn::face {
 
         T& exponential_(T& self, double rate, Gen gen) {
             real(self, "exponential_");
-            TORCH_CHECK(rate > 0, "exponential_ expects lambda > 0.0, but found lambda=", rate);
+            TORCH_CHECK(
+                rate > 0, "exponential_ expects lambda > 0.0, but found lambda=", rate
+            );
             return drawn(self, RandomKind::uniform, gen, [&](Map&, Value u) {
                 return log1p(-u) * (-1 / rate);
             });
@@ -243,7 +275,9 @@ namespace knn::face {
         }
 
         T& geometric_(T& self, double p, Gen gen) {
-            TORCH_CHECK(0 < p && p < 1, "geometric_ expects p to be in (0, 1), but got p=", p);
+            TORCH_CHECK(
+                0 < p && p < 1, "geometric_ expects p to be in (0, 1), but got p=", p
+            );
             return drawn(self, RandomKind::uniform, gen, [&](Map&, Value u) {
                 return max(ceil(log1p(-u) / std::log1p(-p)), 1);
             });
@@ -261,12 +295,17 @@ namespace knn::face {
         // Without replacement: the largest of log(u) / weight are such a sample.
         T multinomial(const T& p, int64_t count, bool replacement, Gen gen) {
             TORCH_CHECK(
-                p.dim() == 1 || p.dim() == 2, "prob_dist must be 1 or 2 dim, got ", p.sizes()
+                p.dim() == 1 || p.dim() == 2,
+                "prob_dist must be 1 or 2 dim, got ",
+                p.sizes()
             );
             TORCH_CHECK(count > 0, "cannot sample n_sample <= 0 samples");
-            TORCH_CHECK(p.is_floating_point(), "multinomial only supports floating-point dtypes");
             TORCH_CHECK(
-                replacement || count <= p.size(-1), "cannot sample n_sample > prob_dist.size(-1) "
+                p.is_floating_point(), "multinomial only supports floating-point dtypes"
+            );
+            TORCH_CHECK(
+                replacement || count <= p.size(-1),
+                "cannot sample n_sample > prob_dist.size(-1) "
                 "samples without replacement"
             );
             const T w = p.to(at::kFloat);
@@ -277,19 +316,27 @@ namespace knn::face {
                 T u = blank(sizes, at::kFloat);
                 uniform_(u, 0, 1, gen);
                 // The first place whose sum is above the draw: never one of weight 0.
-                const T at = at::searchsorted(sums, u * sums.narrow(-1, p.size(-1) - 1, 1), false, true);
+                const T at = (
+                    at::searchsorted(
+                        sums, u * sums.narrow(-1, p.size(-1) - 1, 1), false, true
+                    )
+                );
                 return at.clamp_max(p.size(-1) - 1);
             }
             Map m(p.sizes());
             const Tensor u = draw(RandomKind::uniform, DType::fp32, p, gen);
             const Value weight = m.f(w);
-            const T keys = m.result(
-                at::kFloat, where(weight == 0, -INFINITY, log1p(-m(u)) / weight)
+            const T keys = (
+                m.result(
+                    at::kFloat, where(weight == 0, -INFINITY, log1p(-m(u)) / weight)
+                )
             );
             return std::get<1>(at::topk(keys, count, -1));
         }
 
-        std::tuple<T, T> native_dropout(const T& x, double p, std::optional<bool> train) {
+        std::tuple<T, T> native_dropout(
+            const T& x, double p, std::optional<bool> train
+        ) {
             if (!train.value_or(true) || p == 0 || x.numel() == 0) {
                 return {x.clone(), at::ones(x.sizes(), x.options().dtype(at::kBool))};
             }
@@ -297,7 +344,9 @@ namespace knn::face {
             const Tensor u = draw(RandomKind::uniform, DType::fp32, x, std::nullopt);
             Map m(x.sizes());
             const Value kept = m(u) < keep;
-            const T y = m.make(x.scalar_type(), where(kept, m.f(x) * (keep ? 1 / keep : 0), 0));
+            const T y = (
+                m.make(x.scalar_type(), where(kept, m.f(x) * (keep ? 1 / keep : 0), 0))
+            );
             const T mask = m.make(at::kBool, kept);
             m.run();
             return {y, mask};
@@ -305,7 +354,12 @@ namespace knn::face {
 
         // Slopes below 0 drawn in training, their mean otherwise; `noise` keeps them.
         T& rrelu_(
-            T& x, T& noise, const at::Scalar& low, const at::Scalar& high, bool training, Gen gen
+            T& x,
+            T& noise,
+            const at::Scalar& low,
+            const at::Scalar& high,
+            bool training,
+            Gen gen
         ) {
             const double a = low.toDouble(), b = high.toDouble();
             if (!training) {
@@ -321,7 +375,11 @@ namespace knn::face {
         }
 
         T rrelu(
-            const T& x, T& noise, const at::Scalar& low, const at::Scalar& high, bool training,
+            const T& x,
+            T& noise,
+            const at::Scalar& low,
+            const at::Scalar& high,
+            bool training,
             Gen gen
         ) {
             T y = x.clone();

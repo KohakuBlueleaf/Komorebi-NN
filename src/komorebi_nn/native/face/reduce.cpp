@@ -25,20 +25,33 @@ namespace knn::face {
 
         // `self` reduced into `out`, computed in `as`.
         void into(
-            ReduceOp op, const T& self, uint32_t dims, bool keep, const T& out, double correction = 1
+            ReduceOp op,
+            const T& self,
+            uint32_t dims,
+            bool keep,
+            const T& out,
+            double correction = 1
         ) {
             fit(out, left(self, dims, keep));
             const DType held = held_as(out.scalar_type());
             const bool float_in = is_float(held_as(self.scalar_type()));
             Input in = input(self);
-            if (is_float(held) && !float_in && op != ReduceOp::argmax && op != ReduceOp::argmin) {
+            if (
+                is_float(held) && !float_in && op != ReduceOp::argmax &&
+                op != ReduceOp::argmin
+            ) {
                 in = Input(cast(self, DType::fp32));
             }
             settle(out, bridge().reduce(op, in, dims, keep, held, correction));
         }
 
         T reduced(
-            ReduceOp op, const T& self, uint32_t dims, bool keep, Type dtype, double correction = 1
+            ReduceOp op,
+            const T& self,
+            uint32_t dims,
+            bool keep,
+            Type dtype,
+            double correction = 1
         ) {
             const T out = blank(left(self, dims, keep), dtype);
             into(op, self, dims, keep, out, correction);
@@ -46,26 +59,37 @@ namespace knn::face {
         }
 
         Type sum_type(const T& self, std::optional<Type> dtype) {
-            return dtype ? *dtype
-                : c10::isIntegralType(self.scalar_type(), true) ? at::kLong
-                                                                : self.scalar_type();
+            return (
+                dtype
+                    ? *dtype
+                    : c10::isIntegralType(self.scalar_type(), true)
+                        ? at::kLong
+                        : self.scalar_type()
+            );
         }
 
         T& sum_out(const T& self, OptInts dim, bool keep, std::optional<Type>, T& out) {
             const uint32_t dims = dim_bits(dim, self.dim());
             if (out.is_complex()) {
                 fit(out, left(self, dims, keep));
-                const T pairs = at::view_as_real(self.is_complex() ? self : self.to(out.dtype()));
-                settle(out, bridge().reduce(
-                    ReduceOp::sum, input(pairs), dims, keep, DType::fp32
-                ));
+                const T pairs = (
+                    at::view_as_real(self.is_complex() ? self : self.to(out.dtype()))
+                );
+                settle(
+                    out,
+                    bridge().reduce(
+                        ReduceOp::sum, input(pairs), dims, keep, DType::fp32
+                    )
+                );
                 return out;
             }
             into(ReduceOp::sum, self, dims, keep, out);
             return out;
         }
 
-        T& mean_out(const T& self, OptInts dim, bool keep, std::optional<Type>, T& out) {
+        T& mean_out(
+            const T& self, OptInts dim, bool keep, std::optional<Type>, T& out
+        ) {
             into(ReduceOp::mean, self, dim_bits(dim, self.dim()), keep, out);
             return out;
         }
@@ -77,22 +101,36 @@ namespace knn::face {
             }
             Map m(self.sizes());
             const Value x = m(self);
-            return at::sum(m.result(self.scalar_type(), where(x != x, 0, x)), dim, keep, type);
+            return (
+                at::sum(
+                    m.result(self.scalar_type(), where(x != x, 0, x)), dim, keep, type
+                )
+            );
         }
 
-        T& nansum_out(const T& self, OptInts dim, bool keep, std::optional<Type> dtype, T& out) {
-            const T r = face::nansum(self, dim, keep, dtype ? *dtype : out.scalar_type());
+        T& nansum_out(
+            const T& self, OptInts dim, bool keep, std::optional<Type> dtype, T& out
+        ) {
+            const T r = (
+                face::nansum(self, dim, keep, dtype ? *dtype : out.scalar_type())
+            );
             fit(out, r.sizes());
             return out.copy_(r);
         }
 
         T prod(const T& self, std::optional<Type> dtype) {
             return reduced(
-                ReduceOp::prod, self, dim_bits({}, self.dim()), false, sum_type(self, dtype)
+                ReduceOp::prod,
+                self,
+                dim_bits({}, self.dim()),
+                false,
+                sum_type(self, dtype)
             );
         }
 
-        T& prod_out(const T& self, int64_t dim, bool keep, std::optional<Type>, T& out) {
+        T& prod_out(
+            const T& self, int64_t dim, bool keep, std::optional<Type>, T& out
+        ) {
             into(ReduceOp::prod, self, dim_bits({{dim}}, self.dim()), keep, out);
             return out;
         }
@@ -106,15 +144,17 @@ namespace knn::face {
             if (self.numel() == 0) {
                 return out.fill_(!any);
             }
-            Tensor truth;
+            Input truth;
             if (self.scalar_type() == at::kBool) {
-                truth = bridge().dense(input(self));
+                truth = input(self);
             } else {
                 Map m(self.sizes());
                 truth = m.held(DType::u8, m(self) != 0);
             }
-            const Tensor r = bridge().reduce(
-                any ? ReduceOp::max : ReduceOp::min, truth, dims, keep, DType::u8
+            const Tensor r = (
+                bridge().reduce(
+                    any ? ReduceOp::max : ReduceOp::min, truth, dims, keep, DType::u8
+                )
             );
             settle(out, r);
             return out;
@@ -153,8 +193,11 @@ namespace knn::face {
         void not_empty(const T& self, uint32_t dims, const char* what) {
             for (int64_t i = 0; i < self.dim(); ++i) {
                 TORCH_CHECK_INDEX(
-                    !(dims >> i & 1) || self.size(i) != 0, what,
-                    ": Expected reduction dim ", i, " to have non-zero size."
+                    !(dims >> i & 1) || self.size(i) != 0,
+                    what,
+                    ": Expected reduction dim ",
+                    i,
+                    " to have non-zero size."
                 );
             }
         }
@@ -175,12 +218,17 @@ namespace knn::face {
 
         T whole_extreme(const T& self, bool larger) {
             TORCH_CHECK(
-                self.numel() > 0, larger ? "max" : "min",
-                "(): Expected reduction dim to be specified for input.numel() == 0. Specify "
+                self.numel() > 0,
+                larger ? "max" : "min",
+                "(): Expected reduction dim to be specified for input.numel() == 0. "
+                "Specify "
                 "the reduction dim with the 'dim' argument."
             );
             return reduced(
-                larger ? ReduceOp::max : ReduceOp::min, self, dim_bits({}, self.dim()), false,
+                larger ? ReduceOp::max : ReduceOp::min,
+                self,
+                dim_bits({}, self.dim()),
+                false,
                 self.scalar_type()
             );
         }
@@ -193,8 +241,11 @@ namespace knn::face {
             return whole_extreme(self, false);
         }
 
-        T& arg_out(const T& self, std::optional<int64_t> dim, bool keep, T& out, bool larger) {
-            const uint32_t dims = dim ? dim_bits({{*dim}}, self.dim()) : dim_bits({}, self.dim());
+        T& arg_out(
+            const T& self, std::optional<int64_t> dim, bool keep, T& out, bool larger
+        ) {
+            const uint32_t dims = dim ? dim_bits({{*dim}}, self.dim())
+                                      : dim_bits({}, self.dim());
             not_empty(self, dims, larger ? "argmax()" : "argmin()");
             into(larger ? ReduceOp::argmax : ReduceOp::argmin, self, dims, keep, out);
             return out;
@@ -213,24 +264,31 @@ namespace knn::face {
         ) {
             const uint32_t dims = dim_bits({{dim}}, self.dim());
             not_empty(self, dims, larger ? "max()" : "min()");
-            into(larger ? ReduceOp::argmax : ReduceOp::argmin, self, dims, keep, indices);
+            into(
+                larger ? ReduceOp::argmax : ReduceOp::argmin, self, dims, keep, indices
+            );
             into(larger ? ReduceOp::max : ReduceOp::min, self, dims, keep, values);
             return {values, indices};
         }
 
-        std::tuple<T&, T&> max_dim_out(const T& self, int64_t dim, bool keep, T& v, T& i) {
+        std::tuple<T&, T&> max_dim_out(
+            const T& self, int64_t dim, bool keep, T& v, T& i
+        ) {
             return extreme_out(self, dim, keep, v, i, true);
         }
 
-        std::tuple<T&, T&> min_dim_out(const T& self, int64_t dim, bool keep, T& v, T& i) {
+        std::tuple<T&, T&> min_dim_out(
+            const T& self, int64_t dim, bool keep, T& v, T& i
+        ) {
             return extreme_out(self, dim, keep, v, i, false);
         }
 
         std::tuple<T&, T&> aminmax_out(
             const T& self, std::optional<int64_t> dim, bool keep, T& low, T& high
         ) {
-            const uint32_t dims = dim ? dim_bits({{*dim}}, self.dim()) : dim_bits({}, self.dim());
-            TORCH_CHECK(self.numel(), "aminmax(): cannot compute aminmax over an empty dimension");
+            const uint32_t dims = dim ? dim_bits({{*dim}}, self.dim())
+                                      : dim_bits({}, self.dim());
+            not_empty(self, dims, "aminmax()");
             into(ReduceOp::min, self, dims, keep, low);
             into(ReduceOp::max, self, dims, keep, high);
             return {low, high};
@@ -247,25 +305,45 @@ namespace knn::face {
         // ---- spread ----
 
         T var(
-            const T& self, OptInts dim, const std::optional<at::Scalar>& correction, bool keep
+            const T& self,
+            OptInts dim,
+            const std::optional<at::Scalar>& correction,
+            bool keep
         ) {
             TORCH_CHECK(
-                self.is_floating_point(), "std and var only support floating point dtypes"
+                self.is_floating_point(),
+                "std and var only support floating point dtypes on tt"
             );
-            return reduced(
-                ReduceOp::var, self, dim_bits(dim, self.dim()), keep, self.scalar_type(),
-                correction.value_or(1).toDouble()
+            return (
+                reduced(
+                    ReduceOp::var,
+                    self,
+                    dim_bits(dim, self.dim()),
+                    keep,
+                    self.scalar_type(),
+                    correction.value_or(1).toDouble()
+                )
             );
         }
 
         // Its root taken in fp32, before the one rounding.
-        T std(const T& self, OptInts dim, const std::optional<at::Scalar>& c, bool keep) {
+        T std(
+            const T& self, OptInts dim, const std::optional<at::Scalar>& c, bool keep
+        ) {
             TORCH_CHECK(
-                self.is_floating_point(), "std and var only support floating point dtypes"
+                self.is_floating_point(),
+                "std and var only support floating point dtypes on tt"
             );
             const uint32_t dims = dim_bits(dim, self.dim());
-            const Tensor v = bridge().reduce(
-                ReduceOp::var, input(self), dims, keep, DType::fp32, c.value_or(1).toDouble()
+            const Tensor v = (
+                bridge().reduce(
+                    ReduceOp::var,
+                    input(self),
+                    dims,
+                    keep,
+                    DType::fp32,
+                    c.value_or(1).toDouble()
+                )
             );
             Map m(left(self, dims, keep));
             return m.result(self.scalar_type(), sqrt(m(v)));
@@ -288,24 +366,37 @@ namespace knn::face {
             Tensor r;
             if (std::isinf(p)) {
                 Map m(self.sizes());
-                const Tensor a = m.held(DType::fp32, abs(m.f(self)));
+                const Input a = m.held(DType::fp32, abs(m.f(self)));
                 if (self.numel() == 0 && out.numel()) {
                     return out.fill_(p > 0 ? 0 : INFINITY);
                 }
-                r = bridge().reduce(
-                    p > 0 ? ReduceOp::max : ReduceOp::min, a, dims, keep, DType::fp32
+                r = (
+                    bridge().reduce(
+                        p > 0 ? ReduceOp::max : ReduceOp::min,
+                        a,
+                        dims,
+                        keep,
+                        DType::fp32
+                    )
                 );
                 settle(out, r);
                 return out;
             }
             Map m(self.sizes());
             const Value x = m.f(self);
-            const Value term = p == 2 ? x * x
-                : p == 1              ? abs(x)
-                : p == 0              ? to_f(x != 0)
-                                      : pow(abs(x), p);
-            r = bridge().reduce(
-                ReduceOp::sum, m.held(DType::fp32, term), dims, keep, DType::fp32
+            const Value term = (
+                p == 2
+                    ? x * x
+                    : p == 1
+                        ? abs(x)
+                        : p == 0
+                            ? to_f(x != 0)
+                            : pow(abs(x), p)
+            );
+            r = (
+                bridge().reduce(
+                    ReduceOp::sum, m.held(DType::fp32, term), dims, keep, DType::fp32
+                )
             );
             Map root(out);
             const Value s = root(r);
@@ -314,24 +405,46 @@ namespace knn::face {
             return out;
         }
 
-        T& norm_out(const T& self, const std::optional<at::Scalar>& p, Ints dim, bool keep, T& out) {
-            return norm_to(self, p.value_or(2).toDouble(), dim_bits(dim, self.dim()), keep, out);
+        T& norm_out(
+            const T& self,
+            const std::optional<at::Scalar>& p,
+            Ints dim,
+            bool keep,
+            T& out
+        ) {
+            return (
+                norm_to(
+                    self, p.value_or(2).toDouble(), dim_bits(dim, self.dim()), keep, out
+                )
+            );
         }
 
         T& norm_dtype_out(
-            const T& self, const std::optional<at::Scalar>& p, Ints dim, bool keep, Type, T& out
+            const T& self,
+            const std::optional<at::Scalar>& p,
+            Ints dim,
+            bool keep,
+            Type,
+            T& out
         ) {
             return norm_out(self, p, dim, keep, out);
         }
 
         T& vector_norm_out(
-            const T& self, const at::Scalar& p, OptInts dim, bool keep, std::optional<Type>, T& out
+            const T& self,
+            const at::Scalar& p,
+            OptInts dim,
+            bool keep,
+            std::optional<Type>,
+            T& out
         ) {
             return norm_to(self, p.toDouble(), dim_bits(dim, self.dim()), keep, out);
         }
 
         // Each slice along `dim` brought down to a norm of `most`.
-        T renorm(const T& self, const at::Scalar& p, int64_t dim, const at::Scalar& most) {
+        T renorm(
+            const T& self, const at::Scalar& p, int64_t dim, const at::Scalar& most
+        ) {
             std::vector<int64_t> others;
             for (int64_t i = 0; i < self.dim(); ++i) {
                 if (i != at::maybe_wrap_dim(dim, self.dim())) {
@@ -341,8 +454,11 @@ namespace knn::face {
             const T n = at::linalg_vector_norm(self, p, others, true, at::kFloat);
             Map m(self.sizes());
             const Value norm = m.f(n), high = m.f(most.toDouble());
-            return m.result(
-                self.scalar_type(), m.f(self) * where(norm > high, high / (norm + 1e-7), 1)
+            return (
+                m.result(
+                    self.scalar_type(),
+                    m.f(self) * where(norm > high, high / (norm + 1e-7), 1)
+                )
             );
         }
 
@@ -380,7 +496,9 @@ namespace knn::face {
             return out;
         }
 
-        void running_extreme(const T& self, T& values, T& indices, int64_t dim, ScanOp op) {
+        void running_extreme(
+            const T& self, T& values, T& indices, int64_t dim, ScanOp op
+        ) {
             if (self.numel() == 0) {
                 return;
             }
@@ -390,7 +508,9 @@ namespace knn::face {
                 return;
             }
             const int d = static_cast<int>(at::maybe_wrap_dim(dim, self.dim()));
-            const auto [v, i] = bridge().scan(op, input(self), d, held_as(values.scalar_type()));
+            const auto [v, i] = (
+                bridge().scan(op, input(self), d, held_as(values.scalar_type()))
+            );
             settle(values, v);
             settle(indices, i);
         }
@@ -416,7 +536,12 @@ namespace knn::face {
         // ---- order ----
 
         std::tuple<T&, T&> sort_out(
-            const T& self, std::optional<bool>, int64_t dim, bool descending, T& values, T& indices
+            const T& self,
+            std::optional<bool>,
+            int64_t dim,
+            bool descending,
+            T& values,
+            T& indices
         ) {
             fit(values, self.sizes());
             fit(indices, self.sizes());
@@ -425,7 +550,9 @@ namespace knn::face {
                 indices.fill_(0);
             } else if (self.numel()) {
                 const int d = static_cast<int>(at::maybe_wrap_dim(dim, self.dim()));
-                const auto [v, i] = bridge().sort(input(self), d, descending, self.size(d));
+                const auto [v, i] = (
+                    bridge().sort(input(self), d, descending, self.size(d))
+                );
                 settle(values, v);
                 settle(indices, i);
             }
@@ -433,7 +560,13 @@ namespace knn::face {
         }
 
         std::tuple<T&, T&> topk_out(
-            const T& self, int64_t k, int64_t dim, bool largest, bool, T& values, T& indices
+            const T& self,
+            int64_t k,
+            int64_t dim,
+            bool largest,
+            bool,
+            T& values,
+            T& indices
         ) {
             if (self.dim() == 0) {
                 values.copy_(self);
@@ -457,7 +590,9 @@ namespace knn::face {
             dim = at::maybe_wrap_dim(dim, self.dim());
             const auto [v, i] = at::topk(self, k, dim, false, true);
             const T a = v.narrow(dim, k - 1, 1), b = i.narrow(dim, k - 1, 1);
-            return {(keep ? a : a.squeeze(dim)).clone(), (keep ? b : b.squeeze(dim)).clone()};
+            return {
+                (keep ? a : a.squeeze(dim)).clone(), (keep ? b : b.squeeze(dim)).clone()
+            };
         }
 
         std::tuple<T&, T&> kthvalue_out(
@@ -465,7 +600,8 @@ namespace knn::face {
         ) {
             TORCH_CHECK(
                 self.dim() == 0 || (k > 0 && k <= self.size(dim)),
-                "kthvalue(): selected number k out of range for dimension ", dim
+                "kthvalue(): selected number k out of range for dimension ",
+                dim
             );
             const auto [v, i] = kth(self, k, dim, keep);
             fit(values, v.sizes());
@@ -487,8 +623,11 @@ namespace knn::face {
             T at = at::full({}, (n - 1) / 2, i.options());
             if (self.is_floating_point()) {
                 const T nans = at::sum(self.isnan(), dim, true);
-                at = ignore ? at::clamp_min(at::div(n - 1 - nans, 2, "floor"), 0)
-                            : at::where(nans > 0, n - nans, (n - 1) / 2);
+                at = (
+                    ignore
+                        ? at::clamp_min(at::div(n - 1 - nans, 2, "floor"), 0)
+                        : at::where(nans > 0, n - nans, (n - 1) / 2)
+                );
             }
             auto one = self.sizes().vec();
             one[dim] = 1;
@@ -526,8 +665,11 @@ namespace knn::face {
             Map m(v.sizes());
             const T place = m.result(at::kLong, m.index(dim));
             const T fresh = at::cat(
-                {at::ones_like(v.narrow(dim, 0, 1), at::kBool),
-                 v.narrow(dim, 1, n - 1) != v.narrow(dim, 0, n - 1)}, dim
+                {
+                    at::ones_like(v.narrow(dim, 0, 1), at::kBool),
+                    v.narrow(dim, 1, n - 1) != v.narrow(dim, 0, n - 1)
+                },
+                dim
             );
             const T start = std::get<0>(at::cummax(place * fresh, dim));
             const T best = at::argmax(place - start, dim, true);

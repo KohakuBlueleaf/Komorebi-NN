@@ -87,9 +87,14 @@ namespace knn::face {
             const double ten = std::pow(10.0, static_cast<double>(std::abs(decimals)));
             Map m(out);
             const Value x = m(self);
-            m.to(out, x.kind == Kind::i ? x
-                     : decimals < 0     ? round(x / ten) * ten
-                                        : round(x * ten) / ten);
+            m.to(
+                out,
+                x.kind == Kind::i
+                    ? x
+                    : decimals < 0
+                        ? round(x / ten) * ten
+                        : round(x * ten) / ten
+            );
             m.run();
             return out;
         }
@@ -98,18 +103,23 @@ namespace knn::face {
             fit(out, self.sizes());
             Map m(out);
             Value x = m.f(self);
-            x = eps ? min(max(x, *eps), 1 - *eps) : x;
+            x = eps ? max(min(x, 1 - *eps), *eps) : x;
             m.to(out, log(x / (1.0 - x)));
             m.run();
             return out;
         }
 
         T logit(const T& self, std::optional<double> eps) {
-            T out = blank(self.sizes(), c10::typeMetaToScalarType(
-                                            c10::isIntegralType(self.scalar_type(), true)
-                                                ? at::get_default_dtype()
-                                                : self.dtype()
-                                        ));
+            T out = (
+                blank(
+                    self.sizes(),
+                    c10::typeMetaToScalarType(
+                        c10::isIntegralType(self.scalar_type(), true)
+                            ? at::get_default_dtype()
+                            : self.dtype()
+                    )
+                )
+            );
             return logit_out(self, eps, out);
         }
 
@@ -119,6 +129,10 @@ namespace knn::face {
 
         T isnan(const T& self) {
             Map m(self.sizes());
+            if (self.is_complex()) {
+                const auto [re, im] = m.pair(self);
+                return m.result(at::kBool, (re != re) | (im != im));
+            }
             const Value x = m(self);
             return m.result(at::kBool, x.kind == Kind::f ? x != x : m.i(0));
         }
@@ -138,19 +152,20 @@ namespace knn::face {
 
         T angle_of(const T& self) {
             const bool complex = self.is_complex();
-            const auto dtype = complex ? at::kFloat
-                : c10::isIntegralType(self.scalar_type(), true)
-                ? c10::typeMetaToScalarType(at::get_default_dtype())
-                : self.scalar_type();
+            const auto dtype = (
+                complex
+                    ? at::kFloat
+                    : c10::isIntegralType(self.scalar_type(), true)
+                        ? c10::typeMetaToScalarType(at::get_default_dtype())
+                        : self.scalar_type()
+            );
             Map m(self.sizes());
             if (complex) {
                 const auto [re, im] = m.pair(self);
                 return m.result(dtype, atan2(im, re));
             }
             const Value x = m.f(self);
-            return m.result(
-                dtype, where(x != x, x, where(x < 0, m.f(M_PI), m.f(0.0)))
-            );
+            return m.result(dtype, where(x != x, x, where(x < 0, m.f(M_PI), m.f(0.0))));
         }
 
         T& angle_out(const T& self, T& out) {
@@ -186,7 +201,9 @@ namespace knn::face {
         }
 
         // A comparison: `name`.Tensor_out and .Scalar_out.
-        void compare(torch::Library& m, const char* tensor, const char* scalar, Fn2 fn) {
+        void compare(
+            torch::Library& m, const char* tensor, const char* scalar, Fn2 fn
+        ) {
             op(m, tensor, [fn](const T& self, const T& other, T& out) -> T& {
                 if (self.is_complex() || other.is_complex()) {
                     fit(out, at::infer_size(self.sizes(), other.sizes()));
@@ -210,13 +227,15 @@ namespace knn::face {
             });
         }
 
-        T& add_scaled(const T& self, const T& other, const S& alpha, T& out, double sign) {
+        T& add_scaled(
+            const T& self, const T& other, const S& alpha, T& out, double sign
+        ) {
             fit(out, at::infer_size(self.sizes(), other.sizes()));
             Map m(out);
+            if (alpha.isComplex()) {
+                return add_scaled(self, other.mul(alpha), 1, out, sign);
+            }
             if (out.is_complex()) {
-                TORCH_CHECK_NOT_IMPLEMENTED(
-                    !alpha.isComplex(), "tt: a complex alpha is not supported"
-                );
                 const auto [a, b] = m.pair(self);
                 const auto [c, d] = m.pair(other);
                 const double k = sign * alpha.toDouble();
@@ -250,7 +269,13 @@ namespace knn::face {
         T& mul_out(const T& self, const T& other, T& out) {
             if (!out.is_complex()) {
                 return binary(
-                    self, other, out, [](Value a, Value b) { return a * b; }, false
+                    self,
+                    other,
+                    out,
+                    [](Value a, Value b) {
+                        return a * b;
+                    },
+                    false
                 );
             }
             fit(out, at::infer_size(self.sizes(), other.sizes()));
@@ -265,7 +290,13 @@ namespace knn::face {
         T& div_out(const T& self, const T& other, T& out) {
             if (!out.is_complex()) {
                 return binary(
-                    self, other, out, [](Value a, Value b) { return a / b; }, true
+                    self,
+                    other,
+                    out,
+                    [](Value a, Value b) {
+                        return a / b;
+                    },
+                    true
                 );
             }
             fit(out, at::infer_size(self.sizes(), other.sizes()));
@@ -301,8 +332,10 @@ namespace knn::face {
 
         void no_zero(const T& self, const T& other) {
             const auto n = number(other);
-            if (n && n->isIntegral(true) && n->toLong() == 0 &&
-                c10::isIntegralType(at::result_type(self, other), true)) {
+            if (
+                n && n->isIntegral(true) && n->toLong() == 0 &&
+                c10::isIntegralType(at::result_type(self, other), true)
+            ) {
                 TORCH_CHECK(false, "ZeroDivisionError");
             }
         }
@@ -314,7 +347,11 @@ namespace knn::face {
                 return div_out(self, other, out);
             }
             no_zero(self, other);
-            return binary(self, other, out, *mode == "floor" ? floor_div : trunc_div, false);
+            return (
+                binary(
+                    self, other, out, *mode == "floor" ? floor_div : trunc_div, false
+                )
+            );
         }
 
         T& floor_divide_out(const T& self, const T& other, T& out) {
@@ -335,7 +372,12 @@ namespace knn::face {
         }
 
         T remainder_scalar(const S& self, const T& other) {
-            return at::remainder(at::scalar_tensor(self, at::dtype(at::result_type(self, other))), other);
+            return (
+                at::remainder(
+                    at::scalar_tensor(self, at::dtype(at::result_type(self, other))),
+                    other
+                )
+            );
         }
 
         // Integer powers of integers by squaring; reals by pow, small whole powers by
@@ -343,7 +385,9 @@ namespace knn::face {
         Value power(Map& m, Value x, const S& exponent) {
             if (x.kind == Kind::i) {
                 int64_t n = exponent.toLong();
-                TORCH_CHECK(n >= 0, "Integers to negative integer powers are not allowed.");
+                TORCH_CHECK(
+                    n >= 0, "Integers to negative integer powers are not allowed."
+                );
                 Value r = m.i(1);
                 bool any = false;
                 for (; n; n >>= 1) {
@@ -358,15 +402,25 @@ namespace knn::face {
                 return r;
             }
             const double p = exponent.toDouble();
-            return p == 0 ? m.f(1.0)
-                : p == 1  ? x
-                : p == 2  ? x * x
-                : p == 3  ? x * x * x
-                : p == .5 ? sqrt(x)
-                : p == -1 ? recip(x)
-                : p == -2 ? recip(x * x)
-                : p == -.5 ? rsqrt(x)
-                           : pow(x, p);
+            return (
+                p == 0
+                    ? m.f(1.0)
+                    : p == 1
+                        ? x
+                        : p == 2
+                            ? x * x
+                            : p == 3
+                                ? x * x * x
+                                : p == .5
+                                    ? sqrt(x)
+                                    : p == -1
+                                        ? recip(x)
+                                        : p == -2
+                                            ? recip(x * x)
+                                            : p == -.5
+                                                ? rsqrt(x)
+                                                : pow(x, p)
+            );
         }
 
         T& pow_scalar_out(const T& self, const S& exponent, T& out) {
@@ -378,23 +432,31 @@ namespace knn::face {
         }
 
         T& pow_out(const T& self, const T& exponent, T& out) {
-            return binary(self, exponent, out, [](Value a, Value b) {
-                if (a.kind == Kind::f) {
-                    return pow(a, b);
-                }
-                // 31 bits of exponent; a negative one gives 0 but for 1 and -1.
-                Value r = where(b & 1, a, a.expr->scalar(1, Kind::i)), x = a;
-                for (int k = 1; k < 8; ++k) {
-                    x = x * x;
-                    r = where((b >> k) & 1, r * x, r);
-                }
-                const Value unit = where(a == -1, 1 - ((b & 1) << 1), to_i(a == 1));
-                return where(b < 0, unit, r);
-            }, false);
+            return binary(
+                self,
+                exponent,
+                out,
+                [](Value a, Value b) {
+                    if (a.kind == Kind::f) {
+                        return pow(a, b);
+                    }
+                    // 31 bits of exponent; a negative one gives 0 but for 1 and -1.
+                    Value r = where(b & 1, a, a.expr->scalar(1, Kind::i)), x = a;
+                    for (int k = 1; k < 8; ++k) {
+                        x = x * x;
+                        r = where((b >> k) & 1, r * x, r);
+                    }
+                    const Value unit = where(a == -1, 1 - ((b & 1) << 1), to_i(a == 1));
+                    return where(b < 0, unit, r);
+                },
+                false
+            );
         }
 
         T& pow_base_out(const S& self, const T& exponent, T& out) {
-            const auto base = at::scalar_tensor(self, at::dtype(at::result_type(self, exponent)));
+            const auto base = (
+                at::scalar_tensor(self, at::dtype(at::result_type(self, exponent)))
+            );
             return pow_out(base, exponent, out);
         }
 
@@ -418,14 +480,22 @@ namespace knn::face {
         // ---- shifts of the old operators ----
 
         T shift(const T& self, const T& other, bool left) {
-            return left ? at::bitwise_left_shift(self, other)
-                        : at::bitwise_right_shift(self, other);
+            return (
+                left
+                    ? at::bitwise_left_shift(self, other)
+                    : at::bitwise_right_shift(self, other)
+            );
         }
 
         // ---- three inputs ----
 
         T& where_out(const T& cond, const T& self, const T& other, T& out) {
-            fit(out, at::infer_size(cond.sizes(), at::infer_size(self.sizes(), other.sizes())));
+            fit(
+                out,
+                at::infer_size(
+                    cond.sizes(), at::infer_size(self.sizes(), other.sizes())
+                )
+            );
             const auto common = out.scalar_type();
             Map m(out);
             if (out.is_complex()) {
@@ -441,8 +511,11 @@ namespace knn::face {
         }
 
         T where_self(const T& cond, const T& self, const T& other) {
-            const auto sizes =
-                at::infer_size(cond.sizes(), at::infer_size(self.sizes(), other.sizes()));
+            const auto sizes = (
+                at::infer_size(
+                    cond.sizes(), at::infer_size(self.sizes(), other.sizes())
+                )
+            );
             T out = blank(sizes, at::result_type(self, other));
             return where_out(cond, self, other, out);
         }
@@ -450,10 +523,14 @@ namespace knn::face {
         T& addc(
             const T& self, const T& a, const T& b, const S& value, T& out, bool divide
         ) {
-            fit(out, at::infer_size(self.sizes(), at::infer_size(a.sizes(), b.sizes())));
+            fit(
+                out, at::infer_size(self.sizes(), at::infer_size(a.sizes(), b.sizes()))
+            );
             const auto common = out.scalar_type();
             Map m(out);
-            const Value x = m.as(self, common), y = m.as(a, common), z = m.as(b, common);
+            const Value x = m.as(self, common);
+            const Value y = m.as(a, common);
+            const Value z = m.as(b, common);
             const Value v = divide ? y / z : y * z;
             m.to(out, x + (value.equal(1) ? v : v * m.number(value, common)));
             m.run();
@@ -484,9 +561,12 @@ namespace knn::face {
         }
 
         T& lerp_out(const T& self, const T& end, const T& weight, T& out) {
-            fit(out, at::infer_size(
-                self.sizes(), at::infer_size(end.sizes(), weight.sizes())
-            ));
+            fit(
+                out,
+                at::infer_size(
+                    self.sizes(), at::infer_size(end.sizes(), weight.sizes())
+                )
+            );
             Map m(out);
             m.to(out, lerp(m.f(self), m.f(end), m.f(weight)));
             m.run();
@@ -494,7 +574,10 @@ namespace knn::face {
         }
 
         T& clamp_out(
-            const T& self, const std::optional<S>& lo, const std::optional<S>& hi, T& out
+            const T& self,
+            const std::optional<S>& lo,
+            const std::optional<S>& hi,
+            T& out
         ) {
             fit(out, self.sizes());
             const auto common = out.scalar_type();
@@ -508,10 +591,14 @@ namespace knn::face {
             return out;
         }
 
-        T& clamp_tensor_out(const T& self, const OptTensor& lo, const OptTensor& hi, T& out) {
+        T& clamp_tensor_out(
+            const T& self, const OptTensor& lo, const OptTensor& hi, T& out
+        ) {
             auto sizes = self.sizes().vec();
             for (const auto* bound : {&lo, &hi}) {
-                sizes = given(*bound) ? at::infer_size(sizes, (*bound)->sizes()) : sizes;
+                sizes = (
+                    given(*bound) ? at::infer_size(sizes, (*bound)->sizes()) : sizes
+                );
             }
             fit(out, sizes);
             const auto common = out.scalar_type();
@@ -542,18 +629,26 @@ namespace knn::face {
 
         T& masked_fill_scalar_(T& self, const T& mask, const S& value) {
             TORCH_CHECK(
-                mask.scalar_type() == at::kBool, "masked_fill_ only supports boolean masks"
+                mask.scalar_type() == at::kBool,
+                "masked_fill_ only supports boolean masks"
             );
             Map m(self);
             const Value c = m(mask);
-            const Value x = m(self);
-            m.to(self, where(c, m.number(value, self.scalar_type()), x));
+            if (self.is_complex()) {
+                const auto z = value.toComplexDouble();
+                const auto [re, im] = m.pair(self);
+                m.to(self, where(c, z.real(), re), where(c, z.imag(), im));
+            } else {
+                m.to(self, where(c, m.number(value, self.scalar_type()), m(self)));
+            }
             m.run();
             return self;
         }
 
         T& masked_fill_tensor_(T& self, const T& mask, const T& value) {
-            TORCH_CHECK(value.dim() == 0, "masked_fill_ only supports a 0-dimensional value");
+            TORCH_CHECK(
+                value.dim() == 0, "masked_fill_ only supports a 0-dimensional value"
+            );
             Map m(self);
             const Value c = m(mask);
             const Value x = m(self);
@@ -587,10 +682,15 @@ namespace knn::face {
             TORCH_CHECK(self.dim() >= 2, "tril and triu need at least 2 dimensions");
             fit(out, self.sizes());
             Map m(out);
-            const Value x = m(self), off = m.index(-1) - m.index(-2);
-            const Value kept = lower ? off <= static_cast<double>(diagonal)
-                                     : off >= static_cast<double>(diagonal);
-            m.to(out, where(kept, x, 0));
+            const Value off = m.index(-1) - m.index(-2);
+            const Value kept = (
+                lower
+                    ? off <= static_cast<double>(diagonal)
+                    : off >= static_cast<double>(diagonal)
+            );
+            const auto [re, im] = self.is_complex() ? m.pair(self)
+                                                    : std::pair{m(self), m.f(0.0)};
+            m.to(out, where(kept, re, 0), where(kept, im, 0));
             m.run();
             return out;
         }
@@ -620,18 +720,34 @@ namespace knn::face {
             const Value r = small / big;
             return {where(big == 0, 0, big * sqrt(r * r + 1.0)), b};
         });
-        both(m, "neg.out", operator-, [](Value a, Value b) -> P { return {-a, -b}; });
-        both(m, "conj_physical.out", [](Value x) { return x; }, [](Value a, Value b) -> P {
-            return {a, -b};
+        both(m, "neg.out", operator-, [](Value a, Value b) -> P {
+            return {-a, -b};
         });
+        both(
+            m,
+            "conj_physical.out",
+            [](Value x) {
+                return x;
+            },
+            [](Value a, Value b) -> P {
+                return {a, -b};
+            }
+        );
         both(m, "sgn.out", sign, [](Value a, Value b) -> P {
             const Value r = sqrt(a * a + b * b);
             return {where(r == 0, 0, a / r), where(r == 0, 0, b / r)};
         });
-        both(m, "exp.out", [](Value x) { return exp(to_f(x)); }, [](Value a, Value b) -> P {
-            const Value r = exp(a);
-            return {r * cos(b), r * sin(b)};
-        });
+        both(
+            m,
+            "exp.out",
+            [](Value x) {
+                return exp(to_f(x));
+            },
+            [](Value a, Value b) -> P {
+                const Value r = exp(a);
+                return {r * cos(b), r * sin(b)};
+            }
+        );
 
         real(m, "acos.out", acos);
         real(m, "acosh.out", acosh);
@@ -660,28 +776,49 @@ namespace knn::face {
         real(m, "sqrt.out", sqrt);
         real(m, "tan.out", tan);
         real(m, "tanh.out", tanh);
-        real(m, "hardsigmoid.out", [](Value x) { return min(max(x + 3.0, 0), 6) / 6.0; });
-        real(m, "mish.out", [](Value x) { return x * tanh(softplus(x)); });
+        real(m, "hardsigmoid.out", [](Value x) {
+            return min(max(x + 3.0, 0), 6) / 6.0;
+        });
+        real(m, "mish.out", [](Value x) {
+            return x * tanh(softplus(x));
+        });
         real(m, "silu.out", silu);
         real(m, "sinc.out", [](Value x) {
             const Value p = x * M_PI;
             return where(x == 0, 1, sin(p) / p);
         });
+        real(m, "special_ndtri.out", [](Value x) {
+            return erfinv(x * 2.0 - 1.0) * M_SQRT2;
+        });
         real(m, "special_entr.out", [](Value x) {
             return where(x == 0, 0, where(x < 0, -INFINITY, -x * log(x)));
         });
 
-        own(m, "ceil.out", [](Value x) { return unless_integer(x, ceil); });
-        own(m, "floor.out", [](Value x) { return unless_integer(x, floor); });
-        own(m, "round.out", [](Value x) { return unless_integer(x, round); });
-        own(m, "trunc.out", [](Value x) { return unless_integer(x, trunc); });
-        own(m, "frac.out", [](Value x) { return x - trunc(x); });
+        own(m, "ceil.out", [](Value x) {
+            return unless_integer(x, ceil);
+        });
+        own(m, "floor.out", [](Value x) {
+            return unless_integer(x, floor);
+        });
+        own(m, "round.out", [](Value x) {
+            return unless_integer(x, round);
+        });
+        own(m, "trunc.out", [](Value x) {
+            return unless_integer(x, trunc);
+        });
+        own(m, "frac.out", [](Value x) {
+            return x - trunc(x);
+        });
         own(m, "sign.out", sign);
         own(m, "signbit.out", [](Value x) {
             return x.kind == Kind::i ? x < 0 : bits_i(x) < 0;
         });
-        own(m, "logical_not.out", [](Value x) { return x == 0; });
-        own(m, "bitwise_not.out", [](Value x) { return x.truth ? x == 0 : x ^ -1; });
+        own(m, "logical_not.out", [](Value x) {
+            return x == 0;
+        });
+        own(m, "bitwise_not.out", [](Value x) {
+            return x.truth ? x == 0 : x ^ -1;
+        });
         own(m, "isposinf.out", [](Value x) {
             return x.kind == Kind::i ? x != x : x == INFINITY;
         });
@@ -717,12 +854,18 @@ namespace knn::face {
         pairwise(m, "maximum.out", max);
         pairwise(m, "minimum.out", min);
         pairwise(m, "fmax.out", [](Value a, Value b) {
-            return a.kind == Kind::i ? max(a, b)
-                                     : where(a != a, b, where(b != b, a, max(a, b)));
+            return (
+                a.kind == Kind::i
+                    ? max(a, b)
+                    : where(a != a, b, where(b != b, a, max(a, b)))
+            );
         });
         pairwise(m, "fmin.out", [](Value a, Value b) {
-            return a.kind == Kind::i ? min(a, b)
-                                     : where(a != a, b, where(b != b, a, min(a, b)));
+            return (
+                a.kind == Kind::i
+                    ? min(a, b)
+                    : where(a != a, b, where(b != b, a, min(a, b)))
+            );
         });
         pairwise(m, "bitwise_and.Tensor_out", operator&);
         pairwise(m, "bitwise_or.Tensor_out", operator|);
@@ -745,7 +888,8 @@ namespace knn::face {
         real2(m, "hypot.out", [](Value a, Value b) {
             const Value x = abs(a), y = abs(b), big = max(x, y);
             const Value r = min(x, y) / big;
-            return where(big == 0, 0, where(big == INFINITY, big, big * sqrt(r * r + 1.0)));
+            const Value inf = (x == INFINITY) | (y == INFINITY);
+            return where(big == 0, 0, where(inf, INFINITY, big * sqrt(r * r + 1.0)));
         });
         real2(m, "xlogy.OutTensor", [](Value a, Value b) {
             return where((a == 0) & (b == b), 0, a * log(b));
@@ -764,9 +908,16 @@ namespace knn::face {
         real2(m, "nextafter.out", [](Value a, Value b) {
             const Value away = (a < b) ^ (a < 0);
             const Value bits = bits_i(a) + where(away, 1, a.expr->scalar(-1, Kind::i));
-            const Value tiny = bits_f(where(b < 0, -2147483647.0, a.expr->scalar(1, Kind::i)));
-            return where((a != a) | (b != b), a + b,
-                         where(a == b, b, where(a == 0, tiny, bits_f(bits))));
+            const Value tiny = (
+                bits_f(where(b < 0, -2147483647.0, a.expr->scalar(1, Kind::i)))
+            );
+            return (
+                where(
+                    (a != a) | (b != b),
+                    a + b,
+                    where(a == b, b, where(a == 0, tiny, bits_f(bits)))
+                )
+            );
         });
 
         compare(m, "eq.Tensor_out", "eq.Scalar_out", operator==);
@@ -779,8 +930,12 @@ namespace knn::face {
         logical(m, "logical_or.out", operator|);
         logical(m, "logical_xor.out", operator^);
 
-        op(m, "__lshift__.Tensor", [](const T& a, const T& b) { return shift(a, b, true); });
-        op(m, "__rshift__.Tensor", [](const T& a, const T& b) { return shift(a, b, false); });
+        op(m, "__lshift__.Tensor", [](const T& a, const T& b) {
+            return shift(a, b, true);
+        });
+        op(m, "__rshift__.Tensor", [](const T& a, const T& b) {
+            return shift(a, b, false);
+        });
         op(m, "__lshift__.Scalar", [](const T& a, const S& b) {
             return shift(a, at::scalar_tensor(b, at::dtype(a.scalar_type())), true);
         });
@@ -788,13 +943,25 @@ namespace knn::face {
             return shift(a, at::scalar_tensor(b, at::dtype(a.scalar_type())), false);
         });
 
-        op(m, "__ilshift__.Tensor", [](T& a, const T& b) -> T& { return a.copy_(shift(a, b, true)); });
-        op(m, "__irshift__.Tensor", [](T& a, const T& b) -> T& { return a.copy_(shift(a, b, false)); });
+        op(m, "__ilshift__.Tensor", [](T& a, const T& b) -> T& {
+            return a.copy_(shift(a, b, true));
+        });
+        op(m, "__irshift__.Tensor", [](T& a, const T& b) -> T& {
+            return a.copy_(shift(a, b, false));
+        });
         op(m, "__ilshift__.Scalar", [](T& a, const S& b) -> T& {
-            return a.copy_(shift(a, at::scalar_tensor(b, at::dtype(a.scalar_type())), true));
+            return (
+                a.copy_(
+                    shift(a, at::scalar_tensor(b, at::dtype(a.scalar_type())), true)
+                )
+            );
         });
         op(m, "__irshift__.Scalar", [](T& a, const S& b) -> T& {
-            return a.copy_(shift(a, at::scalar_tensor(b, at::dtype(a.scalar_type())), false));
+            return (
+                a.copy_(
+                    shift(a, at::scalar_tensor(b, at::dtype(a.scalar_type())), false)
+                )
+            );
         });
 
         op(m, "where.self", &where_self);

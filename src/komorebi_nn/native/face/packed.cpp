@@ -6,7 +6,10 @@ namespace knn::face {
         using T = at::Tensor;
 
         AttentionCall how(
-            const OptTensor& mask, std::vector<int64_t> q, std::vector<int64_t> k, bool causal,
+            const OptTensor& mask,
+            std::vector<int64_t> q,
+            std::vector<int64_t> k,
+            bool causal,
             double scale
         ) {
             AttentionCall call;
@@ -25,7 +28,7 @@ namespace knn::face {
             return input(t.transpose(0, 1).unsqueeze(0));
         }
 
-        T tokens_first(const Tensor& t, at::ScalarType dtype) {
+        T tokens_first(const Input& t, at::ScalarType dtype) {
             return make(t, dtype).squeeze(0).transpose(0, 1).contiguous();
         }
 
@@ -46,7 +49,9 @@ namespace knn::face {
             }
         };
 
-        std::vector<int64_t> offsets(const c10::IValue& value, std::vector<int64_t> none = {}) {
+        std::vector<int64_t> offsets(
+            const c10::IValue& value, std::vector<int64_t> none = {}
+        ) {
             if (value.isNone()) {
                 return none;
             }
@@ -60,24 +65,29 @@ namespace knn::face {
             bool causal;
             double scale;
 
-            explicit Call(const Arguments& a)
-                : q(a["query"].toTensor()),
-                  k(a["key"].toTensor()),
-                  v(a["value"].toTensor()),
-                  at_q(offsets(a["cu_seq_q"])),
-                  at_k(offsets(a["cu_seq_k"], at_q)),
-                  causal(a["is_causal"].toBool()),
-                  scale(
-                      a["scale"].isNone() ? 1 / std::sqrt(static_cast<double>(q.size(-1)))
-                                          : a["scale"].toDouble()
-                  ) {
+            explicit Call(const Arguments& a) :
+                q(a["query"].toTensor()),
+                k(a["key"].toTensor()),
+                v(a["value"].toTensor()),
+                at_q(offsets(a["cu_seq_q"])),
+                at_k(offsets(a["cu_seq_k"], at_q)),
+                causal(a["is_causal"].toBool()),
+                scale(
+                    a["scale"].isNone()
+                        ? 1 / std::sqrt(static_cast<double>(q.size(-1)))
+                        : a["scale"].toDouble()
+                ) {
                 if (!a["window_size"].isNone()) {
                     const auto w = a["window_size"].toIntVector();
                     causal = causal || (w[0] == -1 && w[1] == 0);
                     if (w[0] != -1 || (w[1] != -1 && w[1] != 0)) {
-                        unsupported(c10::str(
-                            "varlen_attn with window_size=", w, ": tt takes (-1, -1) and (-1, 0)"
-                        ));
+                        unsupported(
+                            c10::str(
+                                "varlen_attn with window_size=",
+                                w,
+                                ": tt takes (-1, -1) and (-1, 0)"
+                            )
+                        );
                     }
                 }
             }
@@ -90,8 +100,9 @@ namespace knn::face {
                 unsupported("varlen_attn with seqused_k");
             }
             const Call c(a);
-            const auto [out, lse] =
-                packed_attention(c.q, c.k, c.v, {}, c.at_q, c.at_k, c.causal, c.scale);
+            const auto [out, lse] = packed_attention(
+                c.q, c.k, c.v, {}, c.at_q, c.at_k, c.causal, c.scale
+            );
             torch::jit::drop(*stack, n);
             torch::jit::push(*stack, out, lse, blank({0}, at::kByte));
         }
@@ -101,8 +112,17 @@ namespace knn::face {
             const Arguments a{op.schema(), torch::jit::last(*stack, n)};
             const Call c(a);
             const auto [q, k, v] = packed_attention_backward(
-                a["grad_out"].toTensor(), c.q, c.k, c.v, a["out"].toTensor(), a["lse"].toTensor(),
-                {}, c.at_q, c.at_k, c.causal, c.scale
+                a["grad_out"].toTensor(),
+                c.q,
+                c.k,
+                c.v,
+                a["out"].toTensor(),
+                a["lse"].toTensor(),
+                {},
+                c.at_q,
+                c.at_k,
+                c.causal,
+                c.scale
             );
             torch::jit::drop(*stack, n);
             torch::jit::push(*stack, q, k, v);
@@ -111,29 +131,57 @@ namespace knn::face {
     }  // namespace
 
     std::tuple<T, T> packed_attention(
-        const T& q, const T& k, const T& v, const OptTensor& mask, std::vector<int64_t> at_q,
-        std::vector<int64_t> at_k, bool causal, double scale
+        const T& q,
+        const T& k,
+        const T& v,
+        const OptTensor& mask,
+        std::vector<int64_t> at_q,
+        std::vector<int64_t> at_k,
+        bool causal,
+        double scale
     ) {
-        const auto r = bridge().attention(
-            heads_first(q), heads_first(k), heads_first(v),
-            how(mask, std::move(at_q), std::move(at_k), causal, scale), true
+        const auto r = (
+            bridge().attention(
+                heads_first(q),
+                heads_first(k),
+                heads_first(v),
+                how(mask, std::move(at_q), std::move(at_k), causal, scale),
+                true
+            )
         );
-        return {tokens_first(r.out, q.scalar_type()),
-                make(r.lse, at::kFloat).view({q.size(1), q.size(0)})};
+        return {
+            tokens_first(r.out, q.scalar_type()),
+            make(r.lse, at::kFloat).view({q.size(1), q.size(0)})
+        };
     }
 
     std::tuple<T, T, T> packed_attention_backward(
-        const T& grad, const T& q, const T& k, const T& v, const T& out, const T& lse,
-        const OptTensor& mask, std::vector<int64_t> at_q, std::vector<int64_t> at_k, bool causal,
+        const T& grad,
+        const T& q,
+        const T& k,
+        const T& v,
+        const T& out,
+        const T& lse,
+        const OptTensor& mask,
+        std::vector<int64_t> at_q,
+        std::vector<int64_t> at_k,
+        bool causal,
         double scale
     ) {
         const auto g = bridge().attention_backward(
-            heads_first(grad), heads_first(q), heads_first(k), heads_first(v), heads_first(out),
+            heads_first(grad),
+            heads_first(q),
+            heads_first(k),
+            heads_first(v),
+            heads_first(out),
             input(lse.view({1, q.size(1), q.size(0), 1})),
             how(mask, std::move(at_q), std::move(at_k), causal, scale)
         );
-        return {tokens_first(g[0], q.scalar_type()), tokens_first(g[1], k.scalar_type()),
-                tokens_first(g[2], v.scalar_type())};
+        return {
+            tokens_first(g[0], q.scalar_type()),
+            tokens_first(g[1], k.scalar_type()),
+            tokens_first(g[2], v.scalar_type())
+        };
     }
 
     TORCH_LIBRARY_IMPL(torch_attn, PrivateUse1, m) {

@@ -6,8 +6,6 @@ import contextlib
 import functools
 from dataclasses import dataclass
 
-import torch
-
 from komorebi_nn import _C
 
 
@@ -49,7 +47,9 @@ class numerics(contextlib.ContextDecorator):
 
     def __init__(self, fidelity=None, approx=None, strict=None, attention=None):
         if fidelity not in (None, "LoFi", "HiFi2", "HiFi3", "HiFi4"):
-            raise ValueError(f"fidelity is LoFi, HiFi2, HiFi3 or HiFi4, got {fidelity!r}")
+            raise ValueError(
+                f"fidelity is LoFi, HiFi2, HiFi3 or HiFi4, got {fidelity!r}"
+            )
         self.fast = None
         if fidelity is not None or approx is not None:
             self.fast = fidelity == "LoFi" or (fidelity is None and bool(approx))

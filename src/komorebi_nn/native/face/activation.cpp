@@ -23,8 +23,12 @@ namespace knn::face {
 
         // ---- activations ----
 
-        T& elu_out(const T& x, const S& alpha, const S& scale, const S& input_scale, T& out) {
-            const double a = alpha.toDouble(), s = scale.toDouble(), k = input_scale.toDouble();
+        T& elu_out(
+            const T& x, const S& alpha, const S& scale, const S& input_scale, T& out
+        ) {
+            const double a = alpha.toDouble();
+            const double s = scale.toDouble();
+            const double k = input_scale.toDouble();
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x);
                 return where(v > 0, v * s, expm1(v * k) * (a * s));
@@ -32,13 +36,22 @@ namespace knn::face {
         }
 
         T& elu_backward_out(
-            const T& grad, const S& alpha, const S& scale, const S& input_scale, bool is_result,
-            const T& x, T& out
+            const T& grad,
+            const S& alpha,
+            const S& scale,
+            const S& input_scale,
+            bool is_result,
+            const T& x,
+            T& out
         ) {
-            const double a = alpha.toDouble(), s = scale.toDouble(), k = input_scale.toDouble();
+            const double a = alpha.toDouble();
+            const double s = scale.toDouble();
+            const double k = input_scale.toDouble();
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
-                const Value low = is_result ? (v + a * s) * k : exp(v * k) * (a * s * k);
+                const Value low = (
+                    is_result ? (v + a * s) * k : exp(v * k) * (a * s * k)
+                );
                 return where(v > 0, g * s, g * low);
             });
         }
@@ -49,11 +62,15 @@ namespace knn::face {
             });
         }
 
-        T& gelu_backward_out(const T& grad, const T& x, c10::string_view approximate, T& out) {
+        T& gelu_backward_out(
+            const T& grad, const T& x, c10::string_view approximate, T& out
+        ) {
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
                 if (approximate == "tanh") {
-                    const Value t = tanh((v + v * v * v * 0.044715) * 0.79788456080286536);
+                    const Value t = (
+                        tanh((v + v * v * v * 0.044715) * 0.79788456080286536)
+                    );
                     const Value dt = (v * v * 0.134145 + 1.0) * 0.79788456080286536;
                     return g * ((t + 1.0) + v * (1.0 - t * t) * dt) * 0.5;
                 }
@@ -66,10 +83,16 @@ namespace knn::face {
             TORCH_CHECK(x.dim() > 0, "glu does not support 0-dimensional tensors");
             const int64_t n = x.size(dim);
             TORCH_CHECK(
-                n % 2 == 0, "Halving dimension must be even, but dimension ", dim, " is size ", n
+                n % 2 == 0,
+                "Halving dimension must be even, but dimension ",
+                dim,
+                " is size ",
+                n
             );
             const T a = x.narrow(dim, 0, n / 2), b = x.narrow(dim, n / 2, n / 2);
-            return each(a, out, [&](Map& m) { return m.f(a) * sigmoid(m.f(b)); });
+            return each(a, out, [&](Map& m) {
+                return m.f(a) * sigmoid(m.f(b));
+            });
         }
 
         T& glu_backward_out(const T& grad, const T& x, int64_t dim, T& out) {
@@ -103,10 +126,14 @@ namespace knn::face {
             return at::clamp_out(out, x, low, high);
         }
 
-        T& hardtanh_backward_out(const T& grad, const T& x, const S& low, const S& high, T& out) {
+        T& hardtanh_backward_out(
+            const T& grad, const T& x, const S& low, const S& high, T& out
+        ) {
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x);
-                return where((v <= low.toDouble()) | (v >= high.toDouble()), 0, m.f(grad));
+                return (
+                    where((v <= low.toDouble()) | (v >= high.toDouble()), 0, m.f(grad))
+                );
             });
         }
 
@@ -117,7 +144,9 @@ namespace knn::face {
             });
         }
 
-        T& leaky_relu_backward_out(const T& grad, const T& x, const S& slope, bool, T& out) {
+        T& leaky_relu_backward_out(
+            const T& grad, const T& x, const S& slope, bool, T& out
+        ) {
             return each(x, out, [&](Map& m) {
                 const Value g = m.f(grad);
                 return where(m.f(x) > 0, g, g * slope.toDouble());
@@ -125,7 +154,9 @@ namespace knn::face {
         }
 
         std::tuple<T&, T&> log_sigmoid_out(const T& x, T& out, T& buffer) {
-            each(x, out, [&](Map& m) { return -softplus(-m.f(x)); });
+            each(x, out, [&](Map& m) {
+                return -softplus(-m.f(x));
+            });
             fit(buffer, {0});
             return {out, buffer};
         }
@@ -137,10 +168,14 @@ namespace knn::face {
         }
 
         T& log_sigmoid_backward_out(const T& grad, const T& x, const T&, T& out) {
-            return each(x, out, [&](Map& m) { return m.f(grad) * sigmoid(-m.f(x)); });
+            return each(x, out, [&](Map& m) {
+                return m.f(grad) * sigmoid(-m.f(x));
+            });
         }
 
-        T& logit_backward_out(const T& grad, const T& x, std::optional<double> eps, T& out) {
+        T& logit_backward_out(
+            const T& grad, const T& x, std::optional<double> eps, T& out
+        ) {
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad) / (v * (1.0 - v));
                 const double low = eps.value_or(0);
@@ -198,7 +233,9 @@ namespace knn::face {
             });
         }
 
-        T& threshold_backward_out(const T& grad, const T& x, const S& threshold, T& out) {
+        T& threshold_backward_out(
+            const T& grad, const T& x, const S& threshold, T& out
+        ) {
             return each(x, out, [&](Map& m) {
                 return where(m.f(x) <= threshold.toDouble(), 0, m.f(grad));
             });
@@ -224,7 +261,9 @@ namespace knn::face {
         // `name`(grad, x, out); y for a function given its result.
         void backward(torch::Library& m, const char* name, Grad fn) {
             op(m, name, [fn](const T& grad, const T& x, T& out) -> T& {
-                return each(x, out, [&](Map& map) { return fn(map.f(grad), map.f(x)); });
+                return each(x, out, [&](Map& map) {
+                    return fn(map.f(grad), map.f(x));
+                });
             });
         }
 
@@ -248,13 +287,19 @@ namespace knn::face {
                 return out;
             }
             Map m(sizes);
-            const Tensor values = m.held(DType::fp32, fn(m));
+            const Input values = m.held(DType::fp32, fn(m));
             const bool mean = reduction == at::Reduction::Mean;
             fit(out, {});
-            settle(out, bridge().reduce(
-                mean ? ReduceOp::mean : ReduceOp::sum, values,
-                dim_bits({}, static_cast<int64_t>(sizes.size())), false, DType::fp32
-            ));
+            settle(
+                out,
+                bridge().reduce(
+                    mean ? ReduceOp::mean : ReduceOp::sum,
+                    values,
+                    dim_bits({}, static_cast<int64_t>(sizes.size())),
+                    false,
+                    DType::fp32
+                )
+            );
             return out;
         }
 
@@ -265,37 +310,56 @@ namespace knn::face {
         ) {
             fit(out, sizes);
             Map m(out);
-            const double by = reduction == at::Reduction::Mean
-                ? 1.0 / static_cast<double>(c10::multiply_integers(sizes))
-                : 1.0;
+            const double by = (
+                reduction == at::Reduction::Mean
+                    ? 1.0 / static_cast<double>(c10::multiply_integers(sizes))
+                    : 1.0
+            );
             m.to(out, fn(m) * m.f(grad) * by);
             m.run();
             return out;
         }
 
         T& mse_out(const T& x, const T& y, int64_t reduction, T& out) {
-            return loss(at::infer_size(x.sizes(), y.sizes()), reduction, out, [&](Map& m) {
-                const Value d = m.f(x) - m.f(y);
-                return d * d;
-            });
+            return loss(
+                at::infer_size(x.sizes(), y.sizes()), reduction, out, [&](Map& m) {
+                    const Value d = m.f(x) - m.f(y);
+                    return d * d;
+                }
+            );
         }
 
-        T& mse_backward_out(const T& grad, const T& x, const T& y, int64_t reduction, T& out) {
+        T& mse_backward_out(
+            const T& grad, const T& x, const T& y, int64_t reduction, T& out
+        ) {
             const auto sizes = at::infer_size(x.sizes(), y.sizes());
             return loss_backward(grad, sizes, reduction, out, [&](Map& m) {
                 return (m.f(x) - m.f(y)) * 2.0;
             });
         }
 
-        T& smooth_l1_out(const T& x, const T& y, int64_t reduction, double beta, T& out) {
-            return loss(at::infer_size(x.sizes(), y.sizes()), reduction, out, [&](Map& m) {
-                const Value d = abs(m.f(x) - m.f(y));
-                return beta == 0 ? d : where(d < beta, d * d * (0.5 / beta), d - 0.5 * beta);
-            });
+        T& smooth_l1_out(
+            const T& x, const T& y, int64_t reduction, double beta, T& out
+        ) {
+            return loss(
+                at::infer_size(x.sizes(), y.sizes()), reduction, out, [&](Map& m) {
+                    const Value d = abs(m.f(x) - m.f(y));
+                    return (
+                        beta == 0
+                            ? d
+                            : where(d < beta, d * d * (0.5 / beta), d - 0.5 * beta)
+                    );
+                }
+            );
         }
 
         T& smooth_l1_backward_out(
-            const T& grad, const T& x, const T& y, int64_t reduction, double beta, T& out
+            const T& grad,
+            const T& x,
+            const T& y,
+            int64_t reduction,
+            double beta,
+            T& out
         ) {
             const auto sizes = at::infer_size(x.sizes(), y.sizes());
             return loss_backward(grad, sizes, reduction, out, [&](Map& m) {
@@ -305,14 +369,21 @@ namespace knn::face {
         }
 
         T& huber_out(const T& x, const T& y, int64_t reduction, double delta, T& out) {
-            return loss(at::infer_size(x.sizes(), y.sizes()), reduction, out, [&](Map& m) {
-                const Value d = abs(m.f(x) - m.f(y));
-                return where(d <= delta, d * d * 0.5, (d - 0.5 * delta) * delta);
-            });
+            return loss(
+                at::infer_size(x.sizes(), y.sizes()), reduction, out, [&](Map& m) {
+                    const Value d = abs(m.f(x) - m.f(y));
+                    return where(d <= delta, d * d * 0.5, (d - 0.5 * delta) * delta);
+                }
+            );
         }
 
         T& huber_backward_out(
-            const T& grad, const T& x, const T& y, int64_t reduction, double delta, T& out
+            const T& grad,
+            const T& x,
+            const T& y,
+            int64_t reduction,
+            double delta,
+            T& out
         ) {
             const auto sizes = at::infer_size(x.sizes(), y.sizes());
             return loss_backward(grad, sizes, reduction, out, [&](Map& m) {
@@ -320,16 +391,25 @@ namespace knn::face {
             });
         }
 
-        T& bce_out(const T& x, const T& y, const OptTensor& w, int64_t reduction, T& out) {
+        T& bce_out(
+            const T& x, const T& y, const OptTensor& w, int64_t reduction, T& out
+        ) {
             return loss(x.sizes(), reduction, out, [&](Map& m) {
                 const Value p = m.f(x), t = m.f(y);
-                const Value v = -(t * max(log(p), -100) + (1.0 - t) * max(log1p(-p), -100));
+                const Value v = (
+                    -(t * max(log(p), -100) + (1.0 - t) * max(log1p(-p), -100))
+                );
                 return given(w) ? v * m.f(*w) : v;
             });
         }
 
         T& bce_backward_out(
-            const T& grad, const T& x, const T& y, const OptTensor& w, int64_t reduction, T& out
+            const T& grad,
+            const T& x,
+            const T& y,
+            const OptTensor& w,
+            int64_t reduction,
+            T& out
         ) {
             return loss_backward(grad, x.sizes(), reduction, out, [&](Map& m) {
                 const Value p = m.f(x);
@@ -349,13 +429,16 @@ namespace knn::face {
             if (given(weight)) {
                 Map m(target.sizes());
                 const Value t = m(target);
-                const T safe =
-                    m.result(at::kInt, where(t == static_cast<double>(ignore), 0, t));
-                w = weight->index_select(0, safe.reshape({-1})).view(target.sizes());
+                const T safe = (
+                    m.result(at::kInt, where(t == static_cast<double>(ignore), 0, t))
+                );
+                w = weight->index_select(0, safe.reshape({-1})).reshape(target.sizes());
             }
             Map m(target.sizes());
             const Value kept = m(target) != static_cast<double>(ignore);
-            return m.result(at::kFloat, where(kept, w.defined() ? -m.f(w) : m.f(-1.0), 0));
+            return (
+                m.result(at::kFloat, where(kept, w.defined() ? -m.f(w) : m.f(-1.0), 0))
+            );
         }
 
         T safe_target(const T& target, int64_t ignore) {
@@ -365,14 +448,23 @@ namespace knn::face {
         }
 
         std::tuple<T&, T&> nll_out(
-            const T& x, const T& target, const OptTensor& weight, int64_t reduction, int64_t ignore,
-            T& out, T& total
+            const T& x,
+            const T& target,
+            const OptTensor& weight,
+            int64_t reduction,
+            int64_t ignore,
+            T& out,
+            T& total
         ) {
             const int64_t d = class_dim(x);
             TORCH_CHECK(
                 target.dim() == x.dim() - 1 || (x.dim() == 1 && target.dim() <= 1),
-                "expected a target of ", x.dim() - 1, " dims for an input of ", x.sizes(),
-                ", got one of ", target.sizes()
+                "expected a target of ",
+                x.dim() - 1,
+                " dims for an input of ",
+                x.sizes(),
+                ", got one of ",
+                target.sizes()
             );
             const T at = x.dim() == 1 ? target.reshape({1}) : target.unsqueeze(d);
             const T w = target_weights(at, weight, ignore);
@@ -382,7 +474,7 @@ namespace knn::face {
             fit(total, {});
             if (reduction == at::Reduction::None) {
                 fit(out, target.sizes());
-                out.copy_(each.view(target.sizes()));
+                out.copy_(each.reshape(target.sizes()));
                 total.fill_(0);
                 return {out, total};
             }
@@ -394,7 +486,11 @@ namespace knn::face {
         }
 
         std::tuple<T, T> nll(
-            const T& x, const T& target, const OptTensor& weight, int64_t reduction, int64_t ignore
+            const T& x,
+            const T& target,
+            const OptTensor& weight,
+            int64_t reduction,
+            int64_t ignore
         ) {
             T out = blank({0}, x.scalar_type()), total = blank({0}, x.scalar_type());
             nll_out(x, target, weight, reduction, ignore, out, total);
@@ -402,15 +498,24 @@ namespace knn::face {
         }
 
         T& nll_backward_out(
-            const T& grad, const T& x, const T& target, const OptTensor& weight, int64_t reduction,
-            int64_t ignore, const T& total, T& out
+            const T& grad,
+            const T& x,
+            const T& target,
+            const OptTensor& weight,
+            int64_t reduction,
+            int64_t ignore,
+            const T& total,
+            T& out
         ) {
             const int64_t d = class_dim(x);
             const T at = x.dim() == 1 ? target.reshape({1}) : target.unsqueeze(d);
             const T w = target_weights(at, weight, ignore);
             Map m(at.sizes());
             Value v = m.f(w);
-            v = v * m.f(reduction == at::Reduction::None ? grad.reshape(at.sizes()) : grad);
+            v = (
+                v *
+                m.f(reduction == at::Reduction::None ? grad.reshape(at.sizes()) : grad)
+            );
             v = reduction == at::Reduction::Mean ? v / m.f(total) : v;
             const T g = m.result(x.scalar_type(), v);
             fit(out, x.sizes());
@@ -419,47 +524,70 @@ namespace knn::face {
         }
 
         T reduced(const T& loss, int64_t reduction) {
-            return reduction == at::Reduction::Mean ? loss.mean()
-                : reduction == at::Reduction::Sum   ? loss.sum()
-                                                    : loss;
+            return (
+                reduction == at::Reduction::Mean
+                    ? loss.mean()
+                    : reduction == at::Reduction::Sum
+                        ? loss.sum()
+                        : loss
+            );
         }
 
         // ---- composed: autograd goes through their parts ----
 
         T multi_margin(
-            const T& x, const T& target, const S& p, const S& margin, const OptTensor& weight,
+            const T& x,
+            const T& target,
+            const S& p,
+            const S& margin,
+            const OptTensor& weight,
             int64_t reduction
         ) {
-            const T in = x.dim() == 1 ? x.unsqueeze(0) : x;
+            const T in = x.dim() < 2 ? x.reshape({1, -1}) : x;
             const T at = target.reshape({-1, 1});
             T z = (margin - in.gather(1, at) + in).clamp_min(0);
             z = p.equal(1) ? z : z * z;
-            z = given(weight) ? z * weight->index_select(0, at.view({-1})).unsqueeze(1) : z;
+            z = given(weight)
+                ? z * weight->index_select(0, at.reshape({-1})).unsqueeze(1)
+                : z;
             const T other = at::ones_like(in.detach()).scatter(1, at, 0);
             const T each = (z * other).sum(1) / in.size(1);
-            return reduced(x.dim() == 1 ? each.squeeze(0) : each, reduction);
+            return reduced(x.dim() < 2 ? each.squeeze(0) : each, reduction);
         }
 
-        std::tuple<T, T> multilabel_margin(const T& x, const T& target, int64_t reduction) {
+        std::tuple<T, T> multilabel_margin(
+            const T& x, const T& target, int64_t reduction
+        ) {
             const T in = x.dim() < 2 ? x.reshape({1, -1}) : x;
             const T t = target.reshape(in.sizes());
             // Targets count up to the first negative one.
-            const T valid = std::get<0>(at::cummin(t.ge(0).to(at::kInt), 1)).to(in.dtype());
+            const T valid = (
+                std::get<0>(at::cummin(t.ge(0).to(at::kInt), 1)).to(in.dtype())
+            );
             const T safe = t.clamp_min(0);
-            const T marked = at::zeros_like(in.detach()).scatter_add(1, safe, valid).clamp_max(1);
+            const T marked = (
+                at::zeros_like(in.detach()).scatter_add(1, safe, valid).clamp_max(1)
+            );
             const T own = in.gather(1, safe).unsqueeze(2);
             const T z = (1 - own + in.unsqueeze(1)).clamp_min(0);
-            const T each =
-                (z * valid.unsqueeze(2) * (1 - marked).unsqueeze(1)).sum({1, 2}) / in.size(1);
-            return {reduced(x.dim() < 2 ? each.squeeze(0) : each, reduction),
-                    marked.view(target.sizes())};
+            const T each = (z * valid.unsqueeze(2) * (1 - marked).unsqueeze(1))
+                               .sum({1, 2}) /
+                in.size(1);
+            return {
+                reduced(x.dim() < 2 ? each.squeeze(0) : each, reduction),
+                marked.reshape(target.sizes())
+            };
         }
 
         // The forward variables in logs, one step of the input at a time, every
         // sequence at once.
         std::tuple<T, T> ctc(
-            const T& log_probs, const T& targets, at::IntArrayRef in_lengths,
-            at::IntArrayRef target_lengths, int64_t blank_label, bool zero_infinity
+            const T& log_probs,
+            const T& targets,
+            at::IntArrayRef in_lengths,
+            at::IntArrayRef target_lengths,
+            int64_t blank_label,
+            bool zero_infinity
         ) {
             const int64_t steps = log_probs.size(0), n = log_probs.size(1);
             int64_t longest = 0;
@@ -475,24 +603,36 @@ namespace knn::face {
                 for (int64_t k = 0; k < target_lengths[i]; ++k) {
                     const T l = cpu.dim() == 1 ? cpu[at + k] : cpu[i][k];
                     labels[i][2 * k + 1] = l;
-                    skips[i][2 * k + 1] =
-                        k > 0 && labels[i][2 * k - 1].item<int64_t>() != l.item<int64_t>();
+                    skips[i][2 * k + 1] = (
+                        k > 0 &&
+                        labels[i][2 * k - 1].item<int64_t>() != l.item<int64_t>()
+                    );
                 }
                 at += cpu.dim() == 1 ? target_lengths[i] : 0;
             }
             labels = labels.to(log_probs.device());
             skips = skips.to(log_probs.device());
-            const T none = at::full({n, 2}, -INFINITY, log_probs.options().dtype(at::kFloat));
+            const T none = at::full(
+                {n, 2}, -INFINITY, log_probs.options().dtype(at::kFloat)
+            );
             const T probs = log_probs.to(at::kFloat);
             T first = at::arange(wide, labels.options()).lt(2).unsqueeze(0);
-            T a = probs[0].gather(1, labels).masked_fill(first.logical_not(), -INFINITY);
+            T a = (
+                probs[0].gather(1, labels).masked_fill(first.logical_not(), -INFINITY)
+            );
             std::vector<T> all{a};
             for (int64_t t = 1; t < steps; ++t) {
-                const T one = at::cat({none.narrow(1, 0, 1), a.narrow(1, 0, wide - 1)}, 1);
+                const T one = at::cat(
+                    {none.narrow(1, 0, 1), a.narrow(1, 0, wide - 1)}, 1
+                );
                 T sum = at::logaddexp(a, one);
                 if (wide > 2) {
                     const T two = at::cat({none, a.narrow(1, 0, wide - 2)}, 1);
-                    sum = at::logaddexp(sum, two.masked_fill(skips.logical_not(), -INFINITY));
+                    sum = (
+                        at::logaddexp(
+                            sum, two.masked_fill(skips.logical_not(), -INFINITY)
+                        )
+                    );
                 }
                 a = sum + probs[t].gather(1, labels);
                 all.push_back(a);
@@ -502,7 +642,9 @@ namespace knn::face {
             for (int64_t i = 0; i < n; ++i) {
                 const T row = alpha[in_lengths[i] - 1][i];
                 const int64_t l = target_lengths[i];
-                losses.push_back(-(l ? at::logaddexp(row[2 * l], row[2 * l - 1]) : row[0]));
+                losses.push_back(
+                    -(l ? at::logaddexp(row[2 * l], row[2 * l - 1]) : row[0])
+                );
             }
             T loss = at::stack(losses);
             loss = zero_infinity ? at::where(loss == INFINITY, 0.0, loss) : loss;
@@ -510,14 +652,22 @@ namespace knn::face {
         }
 
         std::tuple<T, T> ctc_tensor(
-            const T& log_probs, const T& targets, const T& in_lengths, const T& target_lengths,
-            int64_t blank_label, bool zero_infinity
+            const T& log_probs,
+            const T& targets,
+            const T& in_lengths,
+            const T& target_lengths,
+            int64_t blank_label,
+            bool zero_infinity
         ) {
-            const T a = in_lengths.to(at::kLong).cpu().contiguous(),
-                    b = target_lengths.to(at::kLong).cpu().contiguous();
+            const T a = in_lengths.to(at::kLong).cpu().contiguous();
+            const T b = target_lengths.to(at::kLong).cpu().contiguous();
             return ctc(
-                log_probs, targets, {a.data_ptr<int64_t>(), static_cast<size_t>(a.numel())},
-                {b.data_ptr<int64_t>(), static_cast<size_t>(b.numel())}, blank_label, zero_infinity
+                log_probs,
+                targets,
+                {a.data_ptr<int64_t>(), static_cast<size_t>(a.numel())},
+                {b.data_ptr<int64_t>(), static_cast<size_t>(b.numel())},
+                blank_label,
+                zero_infinity
             );
         }
 

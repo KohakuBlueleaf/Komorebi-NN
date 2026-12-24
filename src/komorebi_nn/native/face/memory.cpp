@@ -12,6 +12,7 @@
 #include <ATen/ops/view_as_real_native.h>
 #include <ATen/ops/view_native.h>
 
+#include "bridge/placing.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -85,8 +86,11 @@ namespace knn::face {
             if (self.sizes() == size) {
                 return self;
             }
-            const auto bytes = static_cast<size_t>(
-                (self.storage_offset() + c10::multiply_integers(size)) * self.element_size()
+            const auto bytes = (
+                static_cast<size_t>(
+                    (self.storage_offset() + c10::multiply_integers(size)) *
+                    self.element_size()
+                )
             );
             if (bytes > self.storage().nbytes()) {
                 resize_storage(self.storage().unsafeGetStorageImpl(), bytes);
@@ -119,9 +123,12 @@ namespace knn::face {
             TORCH_CHECK(
                 value.dim() == 0,
                 "fill_ only supports 0-dimension value tensor but got tensor with ",
-                value.dim(), " dimensions."
+                value.dim(),
+                " dimensions."
             );
-            return value.is_cpu() ? fill_scalar_(self, value.item()) : self.copy_(value);
+            return (
+                value.is_cpu() ? fill_scalar_(self, value.item()) : self.copy_(value)
+            );
         }
 
         T& zero_(T& self) {
@@ -129,27 +136,19 @@ namespace knn::face {
         }
 
         T& arange_out(
-            const at::Scalar& start, const at::Scalar& end, const at::Scalar& step, T& out
+            const at::Scalar& start,
+            const at::Scalar& end,
+            const at::Scalar& step,
+            T& out
         ) {
             const bool whole = c10::isIntegralType(out.scalar_type(), true);
-            int64_t count = 0;
-            if (whole) {
-                const int64_t a = start.toLong(), b = end.toLong(), s = step.toLong();
-                TORCH_CHECK(s != 0, "step must be nonzero");
-                TORCH_CHECK(
-                    s > 0 ? b >= a : b <= a,
-                    "upper bound and lower bound inconsistent with step sign"
-                );
-                count = (b - a + s - (s > 0 ? 1 : -1)) / s;
-            } else {
-                const double a = start.toDouble(), b = end.toDouble(), s = step.toDouble();
-                TORCH_CHECK(s != 0, "step must be nonzero");
-                TORCH_CHECK(
-                    s > 0 ? b >= a : b <= a,
-                    "upper bound and lower bound inconsistent with step sign"
-                );
-                count = static_cast<int64_t>(std::ceil((b - a) / s));
-            }
+            const double a = start.toDouble(), b = end.toDouble(), s = step.toDouble();
+            TORCH_CHECK(s != 0, "step must be nonzero");
+            TORCH_CHECK(
+                s > 0 ? b >= a : b <= a,
+                "upper bound and lower bound inconsistent with step sign"
+            );
+            const auto count = static_cast<int64_t>(std::ceil((b - a) / s));
             if (out.numel() != count) {
                 out.resize_({count});
             }
@@ -157,34 +156,58 @@ namespace knn::face {
                 const T line = out.dim() == 1 ? out : out.view({count});
                 Map m(line);
                 const Value i = m.index(0);
-                m.to(line, whole ? i * static_cast<double>(step.toLong()) +
-                             static_cast<double>(start.toLong())
-                                 : to_f(i) * step.toDouble() + start.toDouble());
+                m.to(
+                    line,
+                    whole
+                        ? i * static_cast<double>(step.toLong()) +
+                            static_cast<double>(start.toLong())
+                        : to_f(i) * step.toDouble() + start.toDouble()
+                );
                 m.run();
             }
             return out;
         }
 
         T& range_out(
-            const at::Scalar& start, const at::Scalar& end, const at::Scalar& step, T& out
+            const at::Scalar& start,
+            const at::Scalar& end,
+            const at::Scalar& step,
+            T& out
         ) {
-            const double n = std::floor((end.toDouble() - start.toDouble()) / step.toDouble());
-            return arange_out(
-                start, start.toDouble() + (n + 0.5) * step.toDouble(), step, out
+            const double n = (
+                std::floor((end.toDouble() - start.toDouble()) / step.toDouble())
+            );
+            return (
+                arange_out(
+                    start, start.toDouble() + (n + 0.5) * step.toDouble(), step, out
+                )
             );
         }
 
         // From the nearer end, as torch: the last element is `end` itself.
-        T& linspace_out(const at::Scalar& a, const at::Scalar& b, int64_t steps, T& out) {
+        T& linspace_out(
+            const at::Scalar& a, const at::Scalar& b, int64_t steps, T& out
+        ) {
             TORCH_CHECK(steps >= 0, "number of steps must be non-negative");
             fit(out, {steps});
+            if (steps && !out.is_floating_point()) {
+                return out.copy_(at::linspace(a, b, steps, out.scalar_type()));
+            }
             if (steps) {
                 const double from = a.toDouble(), to = b.toDouble();
-                const double by = steps > 1 ? (to - from) / static_cast<double>(steps - 1) : 0;
+                const double by = (
+                    steps > 1 ? (to - from) / static_cast<double>(steps - 1) : 0
+                );
                 Map m(out);
                 const Value i = m.index(0), left = static_cast<double>(steps - 1) - i;
-                m.to(out, where(i < static_cast<double>(steps / 2 + (steps == 1)),
-                                to_f(i) * by + from, to - to_f(left) * by));
+                m.to(
+                    out,
+                    where(
+                        i < static_cast<double>(steps / 2 + (steps == 1)),
+                        to_f(i) * by + from,
+                        to - to_f(left) * by
+                    )
+                );
                 m.run();
             }
             return out;
@@ -193,12 +216,10 @@ namespace knn::face {
         T& logspace_out(
             const at::Scalar& a, const at::Scalar& b, int64_t steps, double base, T& out
         ) {
-            const T power = at::linspace(a, b, steps, out.options().dtype(at::kFloat));
+            // On the host: float32 powers of large exponents lose digits.
             fit(out, {steps});
-            Map m(out);
-            m.to(out, pow(base, m.f(power)));
-            m.run();
-            return out;
+            const auto type = out.is_floating_point() ? at::kDouble : out.scalar_type();
+            return out.copy_(at::logspace(a, b, steps, base, type));
         }
 
         T& eye_m_out(int64_t n, int64_t k, T& out) {
@@ -217,20 +238,36 @@ namespace knn::face {
 
         // Row then column of each element of a matrix's lower or upper triangle.
         T triangle_indices(
-            int64_t rows, int64_t columns, int64_t offset, std::optional<at::ScalarType> dtype,
-            const std::optional<at::Device>& device, bool lower
+            int64_t rows,
+            int64_t columns,
+            int64_t offset,
+            std::optional<at::ScalarType> dtype,
+            const std::optional<at::Device>& device,
+            bool lower
         ) {
-            const T host = lower ? at::tril_indices(rows, columns, offset, at::kLong)
-                                 : at::triu_indices(rows, columns, offset, at::kLong);
-            return host.to(at::TensorOptions().dtype(dtype.value_or(at::kLong)).device(
-                device.value_or(at::Device(at::kPrivateUse1, 0))
-            ));
+            const T host = (
+                lower
+                    ? at::tril_indices(rows, columns, offset, at::kLong)
+                    : at::triu_indices(rows, columns, offset, at::kLong)
+            );
+            return (
+                host.to(
+                    at::TensorOptions()
+                        .dtype(dtype.value_or(at::kLong))
+                        .device(device.value_or(at::Device(at::kPrivateUse1, 0)))
+                )
+            );
         }
 
         template <bool lower>
         T triangle(
-            int64_t rows, int64_t columns, int64_t offset, std::optional<at::ScalarType> dtype,
-            std::optional<at::Layout>, std::optional<at::Device> device, std::optional<bool>
+            int64_t rows,
+            int64_t columns,
+            int64_t offset,
+            std::optional<at::ScalarType> dtype,
+            std::optional<at::Layout>,
+            std::optional<at::Device> device,
+            std::optional<bool>
         ) {
             return triangle_indices(rows, columns, offset, dtype, device, lower);
         }
@@ -243,12 +280,15 @@ namespace knn::face {
             T values = host.to(dtype);
             if (dtype == at::kLong && values.numel()) {
                 const auto [low, high] = at::aminmax(values);
-                constexpr int64_t least = std::numeric_limits<int32_t>::min(),
-                                  most = std::numeric_limits<int32_t>::max();
+                constexpr int64_t least = std::numeric_limits<int32_t>::min();
+                constexpr int64_t most = std::numeric_limits<int32_t>::max();
                 const int64_t a = low.item<int64_t>(), b = high.item<int64_t>();
                 TORCH_CHECK(
-                    a >= least && b <= most, "the integer ", a < least ? a : b,
-                    " does not fit: tt holds int64 as 32 bits (-2147483648 to 2147483647)"
+                    a >= least && b <= most,
+                    "the integer ",
+                    a < least ? a : b,
+                    " does not fit: tt holds int64 as 32 bits (-2147483648 to "
+                    "2147483647)"
                 );
             }
             if (dtype == at::kComplexFloat) {
@@ -260,14 +300,14 @@ namespace knn::face {
         void from_host(const T& dst, const T& src) {
             Bridge& b = bridge();
             const DType held = held_as(dst.scalar_type());
-            if (is_blank(dst) && !dst.is_contiguous() && dst.is_non_overlapping_and_dense() &&
-                dst.storage_offset() == 0) {
+            if (
+                is_blank(dst) && !dst.is_contiguous() &&
+                dst.is_non_overlapping_and_dense() && dst.storage_offset() == 0
+            ) {
                 // In the order the elements lie, e.g. channels last.
-                std::vector<int64_t> order(dst.dim());
-                std::iota(order.begin(), order.end(), 0);
-                std::stable_sort(order.begin(), order.end(), [&](int64_t p, int64_t q) {
-                    return dst.stride(p) > dst.stride(q);
-                });
+                const auto order = sizes_of(
+                    order_of({dims(dst.sizes()), dims(dst.strides()), 0})
+                );
                 const T lying = dst.permute(order);
                 if (covers(lying)) {
                     from_host(lying, src.expand_as(dst).permute(order));
@@ -276,26 +316,40 @@ namespace knn::face {
             }
             const T host = for_upload(src.expand_as(dst), dst.scalar_type());
             const Dims shape = dims(host.sizes());
-            settle(dst, b.upload(host.data_ptr(), held, shape, place_for(dst, held, shape)));
+            settle(
+                dst, b.upload(host.data_ptr(), held, shape, place_for(dst, held, shape))
+            );
         }
 
         T to_host(const T& src) {
-            const Input in = input(src);
-            T host = at::empty(sizes_of(in.shape()), host_type(in.dtype()));
-            bridge().download(in, host.data_ptr());
-            return src.is_complex() ? at::view_as_complex(host) : host.to(src.scalar_type());
+            // In the order it lies in, turned on the host.
+            const Input in = elements(src);
+            const Dims order = order_of(in.view);
+            const Input lying = permuted(in, order);
+            T host = at::empty(sizes_of(lying.shape()), host_type(in.dtype()));
+            bridge().download(lying, host.data_ptr());
+            host = host.permute(sizes_of(inverse(order)));
+            return (
+                src.is_complex()
+                    ? at::view_as_complex(host.contiguous())
+                    : host.to(src.scalar_type())
+            );
         }
 
         bool is_bytes(const T& t) {
-            return t.scalar_type() == at::kByte && storage_of(t).dtype != at::kByte &&
-                !(storage_of(t).base && storage_of(t).base.dtype == DType::u8);
+            return (
+                t.scalar_type() == at::kByte && storage_of(t).dtype != at::kByte &&
+                !(storage_of(t).base && storage_of(t).base.dtype == DType::u8)
+            );
         }
 
         T& copy_(T& self, const T& src, bool) {
             if (self.is_same(src) || self.numel() == 0) {
                 TORCH_CHECK(
                     self.numel() || at::is_expandable_to(src.sizes(), self.sizes()),
-                    "The size of tensor a ", self.sizes(), " must match the size of tensor b ",
+                    "The size of tensor a ",
+                    self.sizes(),
+                    " must match the size of tensor b ",
                     src.sizes()
                 );
                 return self;
@@ -306,29 +360,40 @@ namespace knn::face {
                 return self;
             }
             if (src.is_privateuseone() && (src.is_conj() || src.is_neg())) {
-                const T plain = src.is_conj() ? at::conj_physical(src.conj())
-                                              : at::neg(src._neg_view());
+                const T plain = (
+                    src.is_conj()
+                        ? at::conj_physical(src.conj())
+                        : at::neg(src._neg_view())
+                );
                 return self.copy_(plain);
             }
             if (!self.is_privateuseone()) {
-                const T bytes = is_bytes(src) ? host_bytes(src).narrow(
-                                                    0, src.storage_offset(), src.numel()
-                                                )
-                                              : T();
+                const T bytes = (
+                    is_bytes(src)
+                        ? host_bytes(src).narrow(0, src.storage_offset(), src.numel())
+                        : T()
+                );
                 self.copy_(bytes.defined() ? bytes.view(src.sizes()) : to_host(src));
                 return self;
             }
             if (!src.is_privateuseone()) {
                 TORCH_CHECK(
-                    src.is_cpu(), "a copy from ", src.device(), " to tt goes through the CPU"
+                    src.is_cpu(),
+                    "a copy from ",
+                    src.device(),
+                    " to tt goes through the CPU"
                 );
                 TtStorage& st = storage_of(self);
-                if (self.scalar_type() == at::kByte && covers(self) &&
-                    (is_bytes(self) || (!st.base && st.dtype == at::kByte))) {
+                if (
+                    self.scalar_type() == at::kByte && covers(self) &&
+                    (is_bytes(self) || (!st.base && st.dtype == at::kByte))
+                ) {
                     // Raw bytes, e.g. of torch.load: typed at their first use.
                     st.base = Tensor{};
                     st.dtype = at::kByte;
-                    st.pending = src.to(at::kByte).expand_as(self).contiguous().clone().flatten();
+                    st.pending = (
+                        src.to(at::kByte).expand_as(self).contiguous().clone().flatten()
+                    );
                     return self;
                 }
                 from_host(self, src);
@@ -341,16 +406,22 @@ namespace knn::face {
                 return self.copy_(at::view_as_real(src).select(-1, 0));
             }
             if (is_blank(src)) {
-                input(src);
+                elements(src);
             }
-            if (self.is_complex() == src.is_complex() && covers(self) &&
-                (is_blank(self) || storage_of(self).base.placement == Placement::same()) &&
-                self.scalar_type() == src.scalar_type() && self.sizes() == src.sizes() &&
-                is_blank(self)) {
-                settle(self, bridge().move(input(src)));
+            if (
+                is_blank(self) && fills(self) &&
+                self.scalar_type() == src.scalar_type() && self.sizes() == src.sizes()
+            ) {
+                const Input from = elements(src);
+                View to{dims(self.sizes()), dims(self.strides()), 0};
+                Dims order = order_of(to);
+                if (self.is_complex()) {
+                    order.push_back(order.size());
+                }
+                settle(self, seen(bridge().move(permuted(from, order)), order));
                 return self;
             }
-            Map m(self);
+            Map m(self, true);
             if (self.is_complex()) {
                 const auto [re, im] = m.pair(src);
                 m.to(self, re, im);
@@ -373,7 +444,9 @@ namespace knn::face {
         }
 
         at::Scalar item(const T& self) {
-            TORCH_CHECK(self.numel() == 1, "item() of a tensor with ", self.numel(), " elements");
+            TORCH_CHECK(
+                self.numel() == 1, "item() of a tensor with ", self.numel(), " elements"
+            );
             return to_host(self).item();
         }
 
@@ -387,12 +460,17 @@ namespace knn::face {
             c10::SymIntArrayRef stride
         ) {
             TORCH_CHECK(
-                source.device() == self.device(), "set_: the storage is on ", source.device()
+                source.device() == self.device(),
+                "set_: the storage is on ",
+                source.device()
             );
             const auto sizes = C10_AS_INTARRAYREF_SLOW(size);
             Dims steps = dims(sizes).strides();
-            const auto strides = stride.empty() ? at::IntArrayRef(steps.begin(), steps.end())
-                                                : C10_AS_INTARRAYREF_SLOW(stride);
+            const auto strides = (
+                stride.empty()
+                    ? at::IntArrayRef(steps.begin(), steps.end())
+                    : C10_AS_INTARRAYREF_SLOW(stride)
+            );
             int64_t last = offset.expect_int();
             for (size_t i = 0; i < sizes.size(); ++i) {
                 last += (sizes[i] - 1) * strides[i];
@@ -401,7 +479,11 @@ namespace knn::face {
                 c10::multiply_integers(sizes) == 0 ||
                     (last + 1) * static_cast<int64_t>(self.element_size()) <=
                         static_cast<int64_t>(source.nbytes()),
-                "set_: sizes ", sizes, " do not fit a storage of ", source.nbytes(), " bytes"
+                "set_: sizes ",
+                sizes,
+                " do not fit a storage of ",
+                source.nbytes(),
+                " bytes"
             );
             auto* impl = self.unsafeGetTensorImpl();
             impl->set_storage_keep_dtype(std::move(source));
@@ -410,7 +492,9 @@ namespace knn::face {
         }
 
         T& set_whole_(T& self, c10::Storage source) {
-            const auto count = static_cast<int64_t>(source.nbytes() / self.element_size());
+            const auto count = (
+                static_cast<int64_t>(source.nbytes() / self.element_size())
+            );
             return set_storage_(self, std::move(source), 0, {count}, {});
         }
 
@@ -420,15 +504,19 @@ namespace knn::face {
         }
 
         // The gradient of unfold: windows summed back to where they came from.
-        T unfold_backward(const T& grad, Ints sizes, int64_t dim, int64_t size, int64_t step) {
+        T unfold_backward(
+            const T& grad, Ints sizes, int64_t dim, int64_t size, int64_t step
+        ) {
             T out = at::zeros(sizes, grad.options());
             const Input to = place_of(out.unfold(dim, size, step));
-            storage_of(out).base = bridge().write(WriteOp::add, to.base, to.view, input(grad));
+            storage_of(out).base = bridge().write(
+                WriteOp::add, to.base, to.view, elements(grad)
+            );
             return out;
         }
 
         T flip(const T& self, Ints flipped) {
-            Input in = input(self);
+            Input in = elements(self);
             for (int64_t d : flipped) {
                 const int i = static_cast<int>(at::maybe_wrap_dim(d, self.dim()));
                 if (self.dim() && self.size(i)) {
@@ -448,12 +536,16 @@ namespace knn::face {
             // Each repeated dim: a new one before it, of stride 0.
             std::vector<int64_t> wide, sizes;
             T t = self;
-            for (int64_t k = self.dim(); k < static_cast<int64_t>(repeats.size()); ++k) {
+            for (
+                int64_t k = self.dim(); k < static_cast<int64_t>(repeats.size()); ++k
+            ) {
                 t = t.unsqueeze(0);
             }
             const auto own = t.sizes().vec();
             for (int64_t i = t.dim() - 1; i >= 0; --i) {
-                TORCH_CHECK(repeats[i] >= 0, "Trying to create tensor with negative dimension");
+                TORCH_CHECK(
+                    repeats[i] >= 0, "Trying to create tensor with negative dimension"
+                );
                 if (repeats[i] != 1 && own[i] != 1) {
                     t = t.unsqueeze(i);
                 }
@@ -467,14 +559,18 @@ namespace knn::face {
                 }
                 sizes.push_back(repeats[i] * own[i]);
             }
-            Tensor out = bridge().move(input(t.expand(wide)));
-            return make(bridge().dense({out, View::whole([&] {
-                Dims d = dims(sizes);
-                if (self.is_complex()) {
-                    d.push_back(2);
-                }
-                return d;
-            }())}), sizes, self.scalar_type());
+            Tensor out = bridge().move(elements(t.expand(wide)));
+            return make(
+                bridge().dense(Input{out, View::whole([&] {
+                    Dims d = dims(sizes);
+                    if (self.is_complex()) {
+                        d.push_back(2);
+                    }
+                    return d;
+                }())}),
+                sizes,
+                self.scalar_type()
+            );
         }
 
         T roll(const T& self, Ints shifts, Ints rolled) {
@@ -482,14 +578,18 @@ namespace knn::face {
                 TORCH_CHECK(shifts.size() == 1, "shifts and dimensions must align");
                 return self.flatten().roll(shifts[0], 0).view(self.sizes());
             }
-            TORCH_CHECK(shifts.size() == rolled.size(), "shifts and dimensions must align");
+            TORCH_CHECK(
+                shifts.size() == rolled.size(), "shifts and dimensions must align"
+            );
             T t = self;
             for (size_t k = 0; k < rolled.size(); ++k) {
                 const int64_t n = t.size(rolled[k]);
                 const int64_t s = n ? ((shifts[k] % n) + n) % n : 0;
                 if (s) {
-                    t = at::cat({t.narrow(rolled[k], n - s, s), t.narrow(rolled[k], 0, n - s)},
-                                rolled[k]);
+                    t = at::cat(
+                        {t.narrow(rolled[k], n - s, s), t.narrow(rolled[k], 0, n - s)},
+                        rolled[k]
+                    );
                 }
             }
             return t.is_same(self) ? self.clone() : t;
@@ -502,7 +602,9 @@ namespace knn::face {
                 // torch skips the old empty tensors of one dim.
                 if (!(t.dim() == 1 && t.numel() == 0)) {
                     kept.push_back(
-                        t.scalar_type() == out.scalar_type() ? t : t.to(out.scalar_type())
+                        t.scalar_type() == out.scalar_type()
+                            ? t
+                            : t.to(out.scalar_type())
                     );
                 }
             }
@@ -510,7 +612,7 @@ namespace knn::face {
                 return out;
             }
             for (const T& t : kept) {
-                parts.push_back(input(t));
+                parts.push_back(elements(t));
             }
             dim = at::maybe_wrap_dim(dim, kept[0].dim());
             settle(out, bridge().concat(parts, static_cast<int>(dim)));
@@ -524,12 +626,18 @@ namespace knn::face {
         T view_dtype(const T& self, at::ScalarType dtype) {
             TORCH_CHECK_NOT_IMPLEMENTED(
                 static_cast<int64_t>(c10::elementSize(dtype)) == self.element_size(),
-                "tt: view(dtype) between dtypes of different sizes (", self.scalar_type(),
-                " as ", dtype, ") is not supported"
+                "tt: view(dtype) between dtypes of different sizes (",
+                self.scalar_type(),
+                " as ",
+                dtype,
+                ") is not supported"
             );
-            T out = at::detail::make_tensor<c10::TensorImpl>(
-                c10::Storage(self.storage()), self.key_set(),
-                caffe2::TypeMeta::fromScalarType(dtype)
+            T out = (
+                at::detail::make_tensor<c10::TensorImpl>(
+                    c10::Storage(self.storage()),
+                    self.key_set(),
+                    caffe2::TypeMeta::fromScalarType(dtype)
+                )
             );
             out.unsafeGetTensorImpl()->set_sizes_and_strides(
                 self.sizes(), self.strides(), self.storage_offset()

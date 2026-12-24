@@ -8,7 +8,9 @@ namespace knn::face {
         using List = at::TensorList;
 
         // With a gradient scaler: 1 / scale, or nothing when the step is skipped.
-        std::optional<double> unscale(const OptTensor& scale, const OptTensor& found_inf) {
+        std::optional<double> unscale(
+            const OptTensor& scale, const OptTensor& found_inf
+        ) {
             if (given(found_inf) && found_inf->item<double>() != 0) {
                 return std::nullopt;
             }
@@ -21,9 +23,22 @@ namespace knn::face {
         }
 
         void adam(
-            List params, List grads, List means, List squares, List most, List steps, const T& lr,
-            double beta1, double beta2, double decay, double eps, bool amsgrad, bool maximize,
-            const OptTensor& scale, const OptTensor& found_inf, bool decoupled
+            List params,
+            List grads,
+            List means,
+            List squares,
+            List most,
+            List steps,
+            const T& lr,
+            double beta1,
+            double beta2,
+            double decay,
+            double eps,
+            bool amsgrad,
+            bool maximize,
+            const OptTensor& scale,
+            const OptTensor& found_inf,
+            bool decoupled
         ) {
             const auto by = unscale(scale, found_inf);
             if (!by) {
@@ -69,27 +84,92 @@ namespace knn::face {
 
         template <bool decoupled>
         void fused_adam(
-            List p, List g, List m, List v, List most, List steps, double lr, double beta1,
-            double beta2, double decay, double eps, bool amsgrad, bool maximize,
-            const OptTensor& scale, const OptTensor& found
+            List p,
+            List g,
+            List m,
+            List v,
+            List most,
+            List steps,
+            double lr,
+            double beta1,
+            double beta2,
+            double decay,
+            double eps,
+            bool amsgrad,
+            bool maximize,
+            const OptTensor& scale,
+            const OptTensor& found
         ) {
-            adam(p, g, m, v, most, steps, at::scalar_tensor(lr, at::kDouble), beta1, beta2, decay,
-                 eps, amsgrad, maximize, scale, found, decoupled);
+            adam(
+                p,
+                g,
+                m,
+                v,
+                most,
+                steps,
+                at::scalar_tensor(lr, at::kDouble),
+                beta1,
+                beta2,
+                decay,
+                eps,
+                amsgrad,
+                maximize,
+                scale,
+                found,
+                decoupled
+            );
         }
 
         template <bool decoupled>
         void fused_adam_tensor(
-            List p, List g, List m, List v, List most, List steps, const T& lr, double beta1,
-            double beta2, double decay, double eps, bool amsgrad, bool maximize,
-            const OptTensor& scale, const OptTensor& found
+            List p,
+            List g,
+            List m,
+            List v,
+            List most,
+            List steps,
+            const T& lr,
+            double beta1,
+            double beta2,
+            double decay,
+            double eps,
+            bool amsgrad,
+            bool maximize,
+            const OptTensor& scale,
+            const OptTensor& found
         ) {
-            adam(p, g, m, v, most, steps, lr, beta1, beta2, decay, eps, amsgrad, maximize, scale,
-                 found, decoupled);
+            adam(
+                p,
+                g,
+                m,
+                v,
+                most,
+                steps,
+                lr,
+                beta1,
+                beta2,
+                decay,
+                eps,
+                amsgrad,
+                maximize,
+                scale,
+                found,
+                decoupled
+            );
         }
 
         void sgd_tensor(
-            List params, List grads, List buffers, double decay, double momentum, const T& lr,
-            double dampening, bool nesterov, bool maximize, bool first, const OptTensor& scale,
+            List params,
+            List grads,
+            List buffers,
+            double decay,
+            double momentum,
+            const T& lr,
+            double dampening,
+            bool nesterov,
+            bool maximize,
+            bool first,
+            const OptTensor& scale,
             const OptTensor& found_inf
         ) {
             const auto by = unscale(scale, found_inf);
@@ -107,8 +187,9 @@ namespace knn::face {
                 g = maximize ? -g : g;
                 g = decay ? g + p * decay : g;
                 if (momentum) {
-                    const Value kept =
-                        first ? g : m.f(buffers[k]) * momentum + g * (1 - dampening);
+                    const Value kept = (
+                        first ? g : m.f(buffers[k]) * momentum + g * (1 - dampening)
+                    );
                     m.to(buffers[k], kept);
                     g = nesterov ? g + kept * momentum : kept;
                 }
@@ -118,17 +199,46 @@ namespace knn::face {
         }
 
         void sgd(
-            List p, List g, List buffers, double decay, double momentum, double lr,
-            double dampening, bool nesterov, bool maximize, bool first, const OptTensor& scale,
+            List p,
+            List g,
+            List buffers,
+            double decay,
+            double momentum,
+            double lr,
+            double dampening,
+            bool nesterov,
+            bool maximize,
+            bool first,
+            const OptTensor& scale,
             const OptTensor& found
         ) {
-            sgd_tensor(p, g, buffers, decay, momentum, at::scalar_tensor(lr, at::kDouble),
-                       dampening, nesterov, maximize, first, scale, found);
+            sgd_tensor(
+                p,
+                g,
+                buffers,
+                decay,
+                momentum,
+                at::scalar_tensor(lr, at::kDouble),
+                dampening,
+                nesterov,
+                maximize,
+                first,
+                scale,
+                found
+            );
         }
 
         void adagrad_tensor(
-            List params, List grads, List sums, List steps, const T& lr, double lr_decay,
-            double decay, double eps, bool maximize, const OptTensor& scale,
+            List params,
+            List grads,
+            List sums,
+            List steps,
+            const T& lr,
+            double lr_decay,
+            double decay,
+            double eps,
+            bool maximize,
+            const OptTensor& scale,
             const OptTensor& found_inf
         ) {
             const auto by = unscale(scale, found_inf);
@@ -140,8 +250,11 @@ namespace knn::face {
                     continue;
                 }
                 Map f(at::IntArrayRef{1});
-                const T rate =
-                    f.result(at::kFloat, one(f, lr) / ((one(f, steps[k]) - 1.0) * lr_decay + 1.0));
+                const T rate = (
+                    f.result(
+                        at::kFloat, one(f, lr) / ((one(f, steps[k]) - 1.0) * lr_decay + 1.0)
+                    )
+                );
                 Map m(params[k].sizes());
                 const Value p = m.f(params[k]);
                 Value g = m.f(grads[k]);
@@ -156,11 +269,31 @@ namespace knn::face {
         }
 
         void adagrad(
-            List p, List g, List sums, List steps, double lr, double lr_decay, double decay,
-            double eps, bool maximize, const OptTensor& scale, const OptTensor& found
+            List p,
+            List g,
+            List sums,
+            List steps,
+            double lr,
+            double lr_decay,
+            double decay,
+            double eps,
+            bool maximize,
+            const OptTensor& scale,
+            const OptTensor& found
         ) {
-            adagrad_tensor(p, g, sums, steps, at::scalar_tensor(lr, at::kDouble), lr_decay, decay,
-                           eps, maximize, scale, found);
+            adagrad_tensor(
+                p,
+                g,
+                sums,
+                steps,
+                at::scalar_tensor(lr, at::kDouble),
+                lr_decay,
+                decay,
+                eps,
+                maximize,
+                scale,
+                found
+            );
         }
 
         // ---- the gradient scaler ----
@@ -175,12 +308,19 @@ namespace knn::face {
                 const T bad = m.make(at::kBool, (v - v) != 0);
                 m.to(g, v * m.f(inv_scale));
                 m.run();
-                found_inf.copy_(at::maximum(found_inf, bad.any().to(found_inf.scalar_type())));
+                found_inf.copy_(
+                    at::maximum(found_inf, bad.any().to(found_inf.scalar_type()))
+                );
             }
         }
 
         T& update_scale(
-            T& scale, T& tracker, const T& found_inf, double growth, double backoff, int64_t every
+            T& scale,
+            T& tracker,
+            const T& found_inf,
+            double growth,
+            double backoff,
+            int64_t every
         ) {
             Map m(scale.sizes());
             const Value s = m.f(scale), n = m(tracker) + 1.0, bad = m.f(found_inf) > 0;
