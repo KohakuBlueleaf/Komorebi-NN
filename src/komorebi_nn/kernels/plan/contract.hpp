@@ -1,20 +1,23 @@
-// A product's plan: which cores hold which part, the blocks that fit a core's L1, and
-// the time that choice takes. Among the forms the grid allows the shortest is taken.
+// The plan of a product, which a matmul and a convolution of any dimensions both are:
+// which cores hold which part, the blocks that fit a core's L1, and the time that takes.
+// Among the forms the grid allows the shortest is taken.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 
 #include "../contract/product.h"
 #include "move.hpp"
+#include "source.hpp"
 
 namespace nn::plan {
 
     // What the parts of a product cost, in the cores' clock cycles, as measured on a
     // Blackhole card (tests/kernels/contract_times.py measures them again).
     struct Rates {
-        double phases[4] = {36, 54, 72, 2600};  // a tile product, by Fidelity
+        double phases[4] = {36, 54, 72, 3600};  // a tile product, by Fidelity
         double pack = 110;                      // a tile of sums into L1
         double finish = 150;                    // a tile of sums to its result
         double turn = 90;                       // a tile of a transposed in L1
@@ -24,6 +27,7 @@ namespace nn::plan {
         double dram = 360;                      // bytes a cycle, all banks together
         double start = 2700;                    // a command, its first read and its end
         double hop = 700;                       // a message between two cores
+        double copy = 45;                       // a run of rows copied in L1
     };
 
     struct Estimate {
@@ -45,11 +49,11 @@ namespace nn::plan {
     }
 
     // Lays the blocks of `p` out in `arena` bytes; false: they do not fit.
-    inline bool lay_out(Product& p, uint32_t arena) {
+    inline bool lay_out(Product& p, uint32_t arena, Copies* copies) {
         const uint32_t block = p.block_m * p.block_n;
         const uint32_t shares = p.split_x * p.split_y;
-        const uint32_t a = p.block_m * p.block_k * tile_bytes(p.a.type);
-        const uint32_t b = p.block_n * p.block_k * tile_bytes(p.b.type);
+        const uint32_t a = p.block_m * p.block_t * p.block_c * tile_bytes(p.a.type);
+        const uint32_t b = p.block_n * p.block_t * p.block_c * tile_bytes(p.b.type);
         const bool cast_a = p.split_x == 1 && p.cell_x > 1;
         const bool cast_b = p.split_y == 1 && p.cell_y > 1;
         uint64_t at = 0;
@@ -60,38 +64,63 @@ namespace nn::plan {
         place(p.at_sum, uint64_t(block) * 4096);
         p.at_out = p.at_sum;
         if (!p.in_place) {
-            place(p.at_out, uint64_t(up(block, shares)) * tile_bytes(p.out_type));
+            place(p.at_out, uint64_t(up(block, shares)) * tile_bytes(p.out.type));
         }
-        place(p.at_bias, p.bias ? p.block_n * tile_bytes(p.bias_type) : 0);
+        place(p.at_bias, p.bias.address ? p.block_n * tile_bytes(p.bias.type) : 0);
         place(p.at_came, shares > 1 ? uint64_t(up(block, shares)) * shares * 4096 : 0);
-        place(p.at_turned, p.a.turned ? a : 0);
+        const uint32_t inner = p.block_t * p.block_c;
+        const bool wide = p.fidelity == kVector;
+        place(
+            p.at_turned,
+            !wide ? (p.a.turned ? a : 0)
+                : p.a.turned || p.a.type != kFp32 ? uint64_t(p.block_m) * inner * kSumBytes : 0
+        );
+        place(
+            p.at_turned_b,
+            wide && !(p.b.turned && p.b.type == kFp32)
+                ? uint64_t(p.block_n) * inner * kSumBytes : 0
+        );
         place(p.stage_a, cast_a ? a : 0);
         place(p.stage_b, cast_b ? b : 0);
+        if (p.gather) {
+            const Copies::Need need = copies->need(p.block_m);
+            p.raw_rows = need.rows;
+            p.table_pages = need.pages;
+            place(p.at_table, uint64_t(need.pages) * kTablePage);
+            place(p.at_zero, kZeroBytes);
+            place(p.at_raw, uint64_t(need.rows) * p.block_c * tile_bytes(p.a.type));
+        }
         place(p.at_a, uint64_t(a) * p.slots_a);
         place(p.at_b, uint64_t(b) * p.slots_b);
         return at <= arena;
     }
 
     // The time of `p`, its blocks chosen.
-    inline Estimate estimate(const Product& p, const Card& card, const Rates& rates) {
+    inline Estimate estimate(
+        const Product& p, const Card& card, const Rates& rates, Copies* copies
+    ) {
         const double shares = p.split_x * p.split_y;
         const uint32_t cores = uint32_t(p.cells) * p.cell_x * p.cell_y;
         const uint32_t bands_m = p.cell_y / p.split_y, bands_n = p.cell_x / p.split_x;
         const double m = up(p.rows, bands_m), n = up(p.columns, bands_n);
-        const double k = up(p.inner, p.split_x * p.split_y);
-        const double turns = p.turns, chunks = turns * p.down * p.across * p.chunks;
+        const double c = up(p.channels, p.split_x * p.split_y), k = c * p.taps;
+        const double blocks = double(p.turns) * p.down * p.across;
+        const double chunks = blocks * p.groups * p.pieces;
         const double sub = p.sub_m * p.sub_n;
-        const double products = m * n * k * turns, sums = m * n * turns;
-        const double width = rates.phases[p.fidelity] * (sub < 2 ? 1.3 : sub < 4 ? 1.12 : 1);
+        const double products = m * n * k * p.turns, sums = m * n * p.turns;
+        const double phase = rates.phases[p.fidelity];
 
         Estimate e;
-        const double math = products * width, packs = sums * p.chunks * rates.pack;
+        const bool vector = p.fidelity == kVector;
+        const double math = products * phase *
+            (vector || sub > 3 ? 1 : sub < 2 ? 1.3 : 1.12);
+        const double packs = sums * p.groups * p.pieces * rates.pack;
         e.compute = std::max(math, packs) + chunks * rates.chunk + sums * rates.finish;
         if (p.a.turned) {
-            e.compute += m * k * turns * p.across * rates.turn;
+            e.compute += m * k * p.turns * p.across * rates.turn;
         }
         if (shares > 1) {
-            e.compute += sums * rates.pack + turns * p.down * p.across * rates.hop * 2;
+            e.compute += sums * rates.pack + blocks * rates.hop * 2;
         }
 
         // An operand cast over a strip is read once a strip, else by every core.
@@ -104,16 +133,22 @@ namespace nn::plan {
                 : double(p.cell_x) * p.cell_y;
         }
         const double size_a = tile_bytes(p.a.type), size_b = tile_bytes(p.b.type);
-        const double size_out = tile_bytes(p.out_type);
-        const double tiles_a = m * k * turns * p.across, tiles_b = n * k * turns * p.down;
+        const double size_out = tile_bytes(p.out.type);
+        const double made = m * k * p.turns * p.across;  // tiles of a, a strip
+        // The source rows of a chunk's taps are read once, in quarter pages.
+        const double read = p.gather
+            ? double(p.raw_rows) * p.down * c * p.turns * p.across : made;
+        const double tiles_b = n * k * p.turns * p.down;
         const double times_b = cast_b ? double(p.cells) * p.cell_x : double(cores);
         const double out = double(p.runs) * p.rows * p.columns;
         e.dram = (
-            tiles_a * strips * size_a + tiles_b * times_b * size_b + out * size_out
+            read * strips * size_a + tiles_b * times_b * size_b + out * size_out
         ) / rates.dram;
         const double wide = cores / strips;
+        const double make = p.gather ? 2 * copies->runs() * rates.copy : 0;
         const double mover_a = (
-            tiles_a * (rates.issue / wide + (cast_a ? rates.cast * size_a / 2048 : 0))
+            (read * rates.issue * (p.gather ? 4 : 1) + made * make) / wide +
+            (cast_a ? made * rates.cast * size_a / 2048 : 0)
         );
         const double mover_b = (
             tiles_b * (
@@ -124,12 +159,12 @@ namespace nn::plan {
         );
         e.movers = std::max(mover_a, mover_b);
 
-        // The first chunk is read before the first product, the last block written after.
-        const double lead = 1.0 / std::max(1.0, chunks), tail = 1.0 / (turns * p.down * p.across);
+        // The first chunk comes before the first product, the last block goes after.
         const double inputs = e.dram - out * size_out / rates.dram;
+        const double lead = inputs / chunks + made / (chunks / blocks) / blocks * make;
         e.cycles = (
-            rates.start + std::max({e.compute, e.dram, e.movers}) + inputs * lead +
-            0.5 * out * size_out / rates.dram * tail +
+            rates.start + std::max({e.compute, e.dram, e.movers}) + lead +
+            0.5 * out * size_out / rates.dram / blocks +
             (cast_a || cast_b ? rates.hop * 2 : 0)
         );
         return e;
@@ -142,11 +177,36 @@ namespace nn::plan {
         p.sub_n = m >= 2 && n >= 2 ? 2 : m >= 2 ? 1 : std::min(n, 4u);
     }
 
+    // The sizes of a chunk worth trying: all taps of some channel tiles, or some taps
+    // of one.
+    inline std::vector<std::pair<uint32_t, uint32_t>> chunk_sizes(
+        uint32_t taps, uint32_t channels
+    ) {
+        std::vector<std::pair<uint32_t, uint32_t>> sizes;
+        uint32_t last = 0;
+        for (const uint32_t inner : {32u, 24u, 16u, 12u, 8u, 6u, 4u, 3u, 2u, 1u}) {
+            const uint32_t c = std::min(channels, inner / taps);
+            if (c != 0 && c != last) {
+                sizes.push_back({taps, c});
+                last = c;
+            }
+        }
+        for (uint32_t parts = 1; taps > 1 && parts <= taps; parts += up(parts, 3)) {
+            if (parts > 1 || last == 0) {
+                sizes.push_back({up(taps, parts), 1});
+            }
+        }
+        return sizes;
+    }
+
     // The best blocks for the cores of `p`; its cycles are 1e30 where none fit.
-    inline Estimate best_blocks(Product& p, const Card& card, const Rates& rates) {
+    inline Estimate best_blocks(
+        Product& p, const Card& card, const Rates& rates, Copies* copies
+    ) {
         const uint32_t m = up(p.rows, p.cell_y / p.split_y);
         const uint32_t n = up(p.columns, p.cell_x / p.split_x);
-        const uint32_t k = up(p.inner, p.split_x * p.split_y);
+        const uint32_t c = up(p.channels, p.split_x * p.split_y);
+        const auto sizes = chunk_sizes(p.taps, c);
         Product best = p;
         Estimate time;
         for (uint32_t down = 1; down <= m; down += up(down, 4)) {
@@ -161,31 +221,28 @@ namespace nn::plan {
                 q.down = up(m, q.block_m);
                 q.across = up(n, q.block_n);
                 subblock(q);
-                const bool alone = q.down * q.across * q.turns == 1;
-                const uint32_t most = kMostTiles / std::max(q.block_m, q.block_n);
-                for (const uint32_t inner : {k, 16u, 12u, 8u, 6u, 4u, 3u, 2u, 1u}) {
-                    if (inner > k || inner > most || inner > 64) {
-                        continue;
-                    }
-                    q.block_k = inner;
-                    q.chunks = up(k, inner);
-                    q.in_place = alone;
+                for (const auto& [taps, channels] : sizes) {
+                    q.block_t = taps;
+                    q.block_c = channels;
+                    q.pieces = up(p.taps, taps);
+                    q.groups = up(c, channels);
+                    q.in_place = blocks_of(q) == 1;
                     q.slots_a = q.slots_b = std::min<uint32_t>(2, chunks_of(q));
-                    if (!lay_out(q, card.arena)) {
+                    if (!lay_out(q, card.arena, copies)) {
                         q.in_place = 1;
-                        if (!lay_out(q, card.arena)) {
+                        if (!lay_out(q, card.arena, copies)) {
                             continue;
                         }
                     }
-                    const Estimate now = estimate(q, card, rates);
-                    fitted = fitted || inner >= std::min(k, 8u);
+                    const Estimate now = estimate(q, card, rates, copies);
+                    fitted = fitted || taps * channels >= std::min(c * p.taps, 8u);
                     if (now.cycles < time.cycles) {
                         time = now;
                         best = q;
                     }
                 }
             }
-            if (fitted && down > 1 && time.cycles < 1e30) {
+            if (fitted && down > 1) {
                 break;
             }
         }
@@ -194,12 +251,14 @@ namespace nn::plan {
     }
 
     // Fills the cores and blocks of `p`, whose whole is set, with the shortest form.
-    inline Estimate choose(Product& p, const Card& card, const Rates& rates = {}) {
+    inline Estimate choose(
+        Product& p, const Card& card, const Rates& rates, Copies* copies
+    ) {
         const uint32_t high = card.cores / card.columns;
         Product best = p;
         Estimate time;
-        for (uint32_t cell_x = 1; cell_x <= card.columns; ++cell_x) {
-            for (uint32_t cell_y = 1; cell_y <= high; ++cell_y) {
+        for (uint32_t cell_x = card.columns; cell_x > 0; --cell_x) {
+            for (uint32_t cell_y = high; cell_y > 0; --cell_y) {
                 const uint32_t cells = std::min(
                     p.runs, card.columns / cell_x * (high / cell_y)
                 );
@@ -208,14 +267,14 @@ namespace nn::plan {
                         const uint32_t bands_n = cell_x / split_x;
                         const uint32_t bands_m = cell_y / split_y;
                         if (cell_x % split_x || cell_y % split_y || bands_n > p.columns ||
-                            bands_m > p.rows || split_x * split_y > p.inner) {
+                            bands_m > p.rows || split_x * split_y > p.channels) {
                             continue;
                         }
                         // Bound: the products of the fullest core alone.
                         const double turns = up(p.runs, cells);
                         const double least = rates.start + rates.phases[p.fidelity] *
                             turns * up(p.rows, bands_m) * up(p.columns, bands_n) *
-                            up(p.inner, split_x * split_y);
+                            up(p.channels, split_x * split_y) * p.taps;
                         if (least >= time.cycles || turns > 65535) {
                             continue;
                         }
@@ -228,7 +287,7 @@ namespace nn::plan {
                         q.split_x = split_x;
                         q.split_y = split_y;
                         q.turns = up(p.runs, cells);
-                        const Estimate now = best_blocks(q, card, rates);
+                        const Estimate now = best_blocks(q, card, rates, copies);
                         if (now.cycles < time.cycles) {
                             time = now;
                             best = q;
@@ -255,16 +314,15 @@ namespace nn::plan {
         int64_t rows = view.sizes[rank - 2], columns = view.sizes[rank - 1];
         const int64_t in = view.offset % plane;
         const int64_t row = in / width, column = in % width;
-        // A dimension of size 1 has any stride: the one the other leaves.
-        const bool turned = (columns > 1 && along == width && width > 1) ||
-            (rows > 1 && down == 1 && width > 1) ||
-            (columns > 1 && rows == 1 && along == width);
+        // A dimension of size 1 has any stride: the other says how the tiles lie.
+        const bool plain = (rows == 1 || down == width) && (columns == 1 || along == 1);
+        const bool turned = !plain && (rows == 1 || down == 1) &&
+            (columns == 1 || along == width);
         if (turned) {
-            std::swap(down, along);
             std::swap(rows, columns);
         }
-        if ((rows > 1 && down != width) || (columns > 1 && along != 1) || row % 32 ||
-            column % 32 || row + rows > height || column + columns > width) {
+        if ((!plain && !turned) || row % 32 || column % 32 || row + rows > height ||
+            column + columns > width) {
             return false;
         }
         pages = {};
@@ -276,26 +334,34 @@ namespace nn::plan {
         pages.column = turned ? wide : 1;
         pages.loops = rank - 2;
         for (size_t i = 0; i + 2 < rank; ++i) {
-            if (view.sizes[i] > 1 && view.strides[i] % plane) {
+            int64_t step = view.sizes[i] > 1 ? view.strides[i] : 0;
+            pages.sizes[i] = view.sizes[i];
+            if (step % plane == 0) {
+                pages.steps[i] = step / plane * matrix;
+                continue;
+            }
+            // A step inside a matrix, by whole tiles: a slice of its columns or rows.
+            const int64_t reach = step * (view.sizes[i] - 1);
+            if (step % 32 == 0 && step > 0 && column + columns + reach <= width) {
+                pages.steps[i] = step / 32;
+            } else if (step % (32 * width) == 0 && step > 0 &&
+                       row + rows + reach / width <= height) {
+                pages.steps[i] = step / (32 * width) * wide;
+            } else {
                 return false;
             }
-            pages.sizes[i] = view.sizes[i];
-            pages.steps[i] = view.sizes[i] > 1 ? view.strides[i] / plane * matrix : 0;
         }
         return true;
     }
 
-    // A view as whole pages, copied to a storage of its own shape where it is not.
-    inline Pages operand(View view, const Card& card, std::vector<Command>& commands) {
-        Pages pages{};
-        if (!whole_pages(view, pages)) {
-            Store kept{0, view.store.type, true, view.sizes};
-            kept.address = card.scratch(pages_of(kept), kPageItems << item_shift(kept.type));
-            const View all = View::whole(kept);
-            plan_move(view.sizes, view, all, card, commands);
-            whole_pages(all, pages);
-        }
-        return pages;
+    // A storage of `sizes` in tiles that holds a view's elements, by a copy of its own.
+    inline Store kept(const View& view, const Card& card, std::vector<Command>& commands) {
+        Store store{0, view.store.type, true, view.sizes};
+        store.address = card.scratch(
+            pages_of(store), kPageItems << item_shift(store.type)
+        );
+        plan_move(view.sizes, view, View::whole(store), card, commands);
+        return store;
     }
 
     // Drops the batch dimensions of size 1 and joins those that step on evenly.
@@ -318,14 +384,178 @@ namespace nn::plan {
         pages.loops = n;
     }
 
+    // The storage's row a step of `stride` elements moves by, a matrix's padding rows
+    // counted; false: it is not whole rows, or leaves its matrix part of the way.
+    inline bool row_step(const Store& store, int64_t stride, int64_t reach, int64_t& step) {
+        const int64_t width = store.width(), plane = width * store.height();
+        if (stride % plane == 0) {
+            step = stride / plane * up(store.height(), 32) * 32;
+            return stride >= 0;
+        }
+        step = stride / width;
+        return stride > 0 && stride % width == 0 && reach * step < store.height();
+    }
+
+    // Where the rows of a view with the strides `axis` of its row dimensions begin, and
+    // each axis' step, in rows of the storage; false: the movers cannot gather it (its
+    // columns are not whole tiles of a storage in tiles).
+    inline bool source_rows(
+        const View& view,
+        const std::vector<int64_t>& strides,
+        int64_t columns,
+        Source& source,
+        Pages& pages
+    ) {
+        const Store& store = view.store;
+        const int64_t width = store.width(), height = store.height();
+        if (!store.tiles || store.count() == 0) {
+            return false;
+        }
+        const int64_t plane = width * height, in = view.offset % plane;
+        const int64_t padded = int64_t(up(height, 32)) * 32;
+        int64_t row = in / width;
+        if (in % width % 32 || in % width + columns > width) {
+            return false;
+        }
+        int64_t last = row;
+        for (size_t d = 0; d < source.axes.size(); ++d) {
+            Axis& axis = source.axes[d];
+            if (axis.extent == 1) {
+                axis.step = 0;
+                continue;
+            }
+            if (!row_step(store, strides[d], axis.extent - 1, axis.step)) {
+                return false;
+            }
+            if (strides[d] % plane) {
+                last += axis.step * (axis.extent - 1);
+            }
+        }
+        if (last >= height) {
+            return false;
+        }
+        source.first = view.offset / plane * padded + row;
+        pages = {};
+        pages.address = store.address;
+        pages.type = store.type;
+        pages.first = in % width / 32;
+        pages.row = up(width, 32);
+        pages.column = 1;
+        return true;
+    }
+
+    // Whether each tile of the output reads one whole tile of the storage; `pages` then
+    // steps over them, `matrix` tile rows of the output at a time.
+    inline bool whole_rows(const Source& source, Pages& pages, uint32_t& matrix) {
+        const Axis& inner = source.axes.back();
+        const size_t outer = source.axes.size() - 1;
+        if (source.taps() != 1 || !inner.plain() || source.first % 32 ||
+            (inner.step != 1 && inner.extent != 1) || outer > kBatchLoops ||
+            (outer != 0 && inner.room % 32)) {
+            return false;
+        }
+        Pages all = pages;
+        all.first += source.first / 32 * pages.row;
+        all.loops = outer;
+        for (size_t d = 0; d < outer; ++d) {
+            const Axis& axis = source.axes[d];
+            const int64_t step = axis.stride * axis.step;
+            if (axis.before != 0 || step % 32 || (axis.size - 1) * axis.stride >= axis.extent) {
+                return false;
+            }
+            all.sizes[d] = axis.size;
+            all.steps[d] = step / 32 * pages.row;
+        }
+        pages = all;
+        matrix = up(inner.room, 32);
+        return true;
+    }
+
+    // Finishes the plan of `p`, whose operands, sizes and result are set: a's rows are
+    // those of `source`, or whole pages already where it is null.
+    inline Estimate plan_product(
+        Product& p,
+        Source* source,
+        Fidelity fidelity,
+        const Card& card,
+        std::vector<Command>& commands,
+        const Rates& rates
+    ) {
+        std::unique_ptr<Copies> copies;
+        p.gather = 0;
+        if (source) {
+            source->join();
+            if (p.runs != 1 || !whole_rows(*source, p.a, p.matrix)) {
+                p.gather = 1;
+                copies = std::make_unique<Copies>(*source);
+            }
+        }
+        const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
+        p.fidelity = wide ? kVector : fidelity;
+        // Past the channels' end one operand's elements are made zero; compute does it
+        // to both on the vector unit.
+        const bool packed = p.b.type == kBfp8 || p.b.type == kBfp4;
+        (packed && !p.gather ? p.a : p.b).clear = p.rest != 0 && !wide;
+        std::fill(std::begin(p.panels), std::end(p.panels), 0xFF);
+        for (size_t i = 0; i < card.panels.size() && i < kPanels; ++i) {
+            p.panels[i] = card.panels[i];
+        }
+        const Estimate time = choose(p, card, rates, copies.get());
+        if (time.cycles >= 1e30) {
+            throw std::runtime_error(
+                "product: no block of it fits the arena of " + std::to_string(card.arena) +
+                " bytes; load the kernels with a larger arena"
+            );
+        }
+        Command command;
+        command.kernel = Kernel::contract_product;
+        // Cores 0 .. cores - 1 of the grid's rows; those outside every cell do nothing.
+        const uint32_t row = (p.cells - 1) / p.cells_x, last = p.cells - row * p.cells_x;
+        const uint32_t end = row != 0 && last < p.cells_x && p.cell_y == 1
+            ? last * p.cell_x : std::min<uint32_t>(p.cells, p.cells_x) * p.cell_x;
+        command.cores = ((row + 1) * p.cell_y - 1) * p.grid_x + end;
+        command.reads = {p.a.address, p.b.address};
+        if (p.bias.address) {
+            command.reads.push_back(p.bias.address);
+        }
+        command.writes = {p.out.address};
+        command.exclusive = p.cell_x * p.cell_y > 1;
+        if (p.gather) {
+            command.table = copies->table(p);
+            command.table_page = kTablePage;
+            command.table_address = card.scratch(
+                command.table.size() * 4 / kTablePage, kTablePage
+            );
+            p.table = command.table_address;
+            command.reads.push_back(p.table);
+        }
+        command.block = bytes_of(p);
+        commands.push_back(command);
+        return time;
+    }
+
+    // The bias of `runs` products, columns each, as pages.
+    inline Pages bias_pages(
+        const View& bias, int64_t runs, const Card& card, std::vector<Command>& commands
+    ) {
+        const int64_t each = bias.sizes[0] / runs, step = bias.strides[0];
+        const View lines{bias.store, {runs, 1, each}, {each * step, 0, step}, bias.offset};
+        Pages pages{};
+        if (!whole_pages(lines, pages) || pages.turned) {
+            whole_pages(View::whole(kept(lines, card, commands)), pages);
+        }
+        join(pages);
+        return pages;
+    }
+
     // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out a storage in tiles.
-    // `fast`: bf16 operands in two phases of the matrix unit.
+    // `fidelity`: the matrix unit's phases for operands without fp32 among them.
     inline Estimate plan_matmul(
-        const View& a,
-        const View& b,
+        View a,
+        View b,
         const View* bias,
         const Store& out,
-        bool fast,
+        Fidelity fidelity,
         const Card& card,
         std::vector<Command>& commands,
         const Rates& rates = {}
@@ -342,60 +572,31 @@ namespace nn::plan {
                 "fill or copy it instead of planning a product"
             );
         }
-        // Each operand with the result's batch dimensions, one it lacks or has once
-        // with step 0.
+        // The operand with the result's batch dimensions: one it lacks, or has once,
+        // steps by 0.
         const auto spread = [&](const View& view) {
             View all = view;
             all.sizes = out.shape;
             all.strides.assign(rank, 0);
             const size_t skip = rank - view.sizes.size();
             for (size_t i = skip; i < rank; ++i) {
-                const bool matrix = i + 2 >= rank;
-                all.strides[i] = view.sizes[i - skip] == 1 && !matrix
-                    ? 0 : view.strides[i - skip];
-                all.sizes[i] = matrix ? view.sizes[i - skip] : out.shape[i];
+                const bool batch = i + 2 < rank;
+                const bool once = batch && view.sizes[i - skip] == 1;
+                all.strides[i] = once ? 0 : view.strides[i - skip];
+                all.sizes[i] = batch ? out.shape[i] : view.sizes[i - skip];
             }
             return all;
         };
         Product p{};
-        const auto pages = [&](const View& view) {
-            Pages made{};
-            if (!whole_pages(spread(view), made)) {
-                const Pages kept = operand(view, card, commands);
-                Store store{kept.address, view.store.type, true, view.sizes};
-                whole_pages(spread(View::whole(store)), made);
-            }
-            join(made);
-            return made;
-        };
-        p.a = pages(a);
-        p.b = pages(b);
-        p.out = out.address;
-        p.out_type = out.type;
-        p.banks = card.banks;
-        if (bias) {
-            View line = *bias;
-            line.sizes.insert(line.sizes.begin(), 1);
-            line.strides.insert(line.strides.begin(), 0);
-            Pages made = operand(line, card, commands);
-            if (made.turned || made.first || made.column != 1) {
-                View kept = line;
-                kept.store = {0, bias->store.type, true, {1, n}};
-                kept.store.address = card.scratch(
-                    pages_of(kept.store), kPageItems << item_shift(kept.store.type)
-                );
-                plan_move(line.sizes, line, View::whole(kept.store), card, commands);
-                made.address = kept.store.address;
-            }
-            p.bias = made.address;
-            p.bias_type = made.type;
+        if (!whole_pages(spread(b), p.b)) {
+            whole_pages(spread(View::whole(kept(b, card, commands))), p.b);
         }
-        const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
-        p.fidelity = wide ? kVector : fast ? kHiFi2 : kHiFi4;
+        join(p.b);
+        p.taps = 1;
         p.rest = k % 32;
         p.matrix = up(m, 32);
         p.columns = up(n, 32);
-        p.inner = up(k, 32);
+        p.channels = up(k, 32);
         p.rows = p.matrix;
         p.runs = 1;
         for (size_t i = 0; i + 2 < rank; ++i) {
@@ -405,37 +606,218 @@ namespace nn::plan {
             p.rows *= p.runs;
             p.runs = 1;
         }
-        std::fill(std::begin(p.panels), std::end(p.panels), 0xFF);
-        for (size_t i = 0; i < card.panels.size() && i < kPanels; ++i) {
-            p.panels[i] = card.panels[i];
+        // a as whole pages; else as rows to gather, where b has no batches; else a copy.
+        Source source;
+        bool rows = false;
+        if (!whole_pages(spread(a), p.a)) {
+            const View all = spread(a);
+            if (p.runs == 1 && (k == 1 || all.strides[rank - 1] == 1)) {
+                for (size_t i = 0; i + 1 < rank; ++i) {
+                    const int64_t size = all.strides[i] == 0 ? 1 : all.sizes[i];
+                    Axis axis;
+                    axis.size = axis.room = axis.extent = all.sizes[i];
+                    axis.stride = size == 1 && all.sizes[i] > 1 ? 0 : 1;
+                    axis.extent = size;
+                    if (i + 2 == rank) {
+                        axis.room = int64_t(p.matrix) * 32;
+                    }
+                    source.axes.push_back(axis);
+                }
+                rows = source_rows(
+                    all, {all.strides.begin(), all.strides.end() - 1}, k, source, p.a
+                );
+            }
+            if (!rows) {
+                whole_pages(spread(View::whole(kept(a, card, commands))), p.a);
+            }
         }
-        // Past the inner dimension's end one operand's elements are made zero.
-        (p.b.type == kBfp8 || p.b.type == kBfp4 ? p.a : p.b).clear = p.rest != 0;
+        if (!rows) {
+            join(p.a);
+        }
+        whole_pages(View::whole(out), p.out);
+        p.out.loops = 1;  // the batches lie one after the other
+        p.out.sizes[0] = p.runs;
+        p.out.steps[0] = p.rows * p.columns;
+        if (bias) {
+            p.bias = bias_pages(*bias, 1, card, commands);
+        }
+        return plan_product(p, rows ? &source : nullptr, fidelity, card, commands, rates);
+    }
 
-        const Estimate time = choose(p, card, rates);
-        if (time.cycles >= 1e30) {
-            throw std::runtime_error(
-                "matmul: no block of the product fits the arena of " +
-                std::to_string(card.arena) + " bytes; load the kernels with a larger one"
+    // The window of a convolution, one value for each spatial dimension.
+    struct Window {
+        std::vector<int64_t> stride, before, dilation;
+    };
+
+    // out [N, O, ..] of x [N, C, ..], w [O, C / groups, ..] and bias [O]; out's storage,
+    // in tiles, holds [N, .., O], or its pixels and O.
+    inline Estimate plan_conv(
+        const View& x,
+        const View& w,
+        const View* bias,
+        const Window& window,
+        const std::vector<int64_t>& sizes,
+        const Store& out,
+        Fidelity fidelity,
+        const Card& card,
+        std::vector<Command>& commands,
+        const Rates& rates = {}
+    ) {
+        const size_t rank = x.sizes.size(), spatial = rank - 2;
+        const int64_t outputs = w.sizes[0], each = w.sizes[1];
+        const int64_t groups = x.sizes[1] / each, wide = outputs / groups;
+        if (out.count() == 0) {
+            return {};
+        }
+        Product p{};
+        // w as [group, taps, channels, outputs].
+        View weights{w.store, {groups}, {w.strides[0] * wide}, w.offset};
+        int64_t taps = 1;
+        for (size_t d = 0; d < spatial; ++d) {
+            weights.sizes.push_back(w.sizes[2 + d]);
+            weights.strides.push_back(w.strides[2 + d]);
+            taps *= w.sizes[2 + d];
+        }
+        weights.sizes.insert(weights.sizes.end(), {each, wide});
+        weights.strides.insert(weights.strides.end(), {w.strides[1], w.strides[0]});
+        const auto weight_pages = [&](const View& view) {
+            Pages found{};
+            if (!whole_pages(view, found)) {
+                return false;
+            }
+            const int32_t group = found.steps[0];
+            found.sizes[0] = 1;
+            join(found);
+            if (found.loops > 1) {
+                return false;
+            }
+            p.b = found;
+            p.b.tap = found.loops == 1 ? found.steps[0] : 0;
+            p.b.loops = 1;
+            p.b.sizes[0] = groups;
+            p.b.steps[0] = group;
+            return true;
+        };
+        if (!weight_pages(weights)) {
+            weight_pages(View::whole(kept(weights, card, commands)));
+        }
+
+        p.taps = taps;
+        p.rest = each % 32;
+        p.channels = up(each, 32);
+        p.columns = up(wide, 32);
+        p.runs = groups;
+
+        // Each batch and spatial dimension is an axis of the rows.
+        const bool pitched = out.shape.size() > 2;
+        const auto rows_of = [&](const View& view, int64_t held, Source& source) {
+            source.axes.clear();
+            std::vector<int64_t> strides;
+            for (size_t d = 0; d < rank; ++d) {
+                if (d == 1) {
+                    continue;
+                }
+                Axis axis;
+                axis.size = axis.room = sizes[d];
+                axis.extent = view.sizes[d];
+                if (d > 1) {
+                    axis.taps = w.sizes[d];
+                    axis.stride = window.stride[d - 2];
+                    axis.dilation = window.dilation[d - 2];
+                    axis.before = window.before[d - 2];
+                }
+                source.axes.push_back(axis);
+                strides.push_back(view.strides[d]);
+            }
+            if (pitched) {
+                source.axes.back().room = int64_t(up(sizes[rank - 1], 32)) * 32;
+            }
+            return source_rows(view, strides, held, source, p.a);
+        };
+        Source source;
+        const bool even = groups == 1 || each % 32 == 0;
+        if (!even || (x.sizes[1] > 1 && x.strides[1] != 1) || !rows_of(x, x.sizes[1], source)) {
+            // A copy of x channels last, each group's channels a matrix of their own.
+            int64_t pixels = x.sizes[0];
+            for (size_t d = 2; d < rank; ++d) {
+                pixels *= x.sizes[d];
+            }
+            Store store{0, x.store.type, true, {groups, pixels, each}};
+            store.address = card.scratch(
+                pages_of(store), kPageItems << item_shift(store.type)
+            );
+            View from{x.store, {groups}, {x.strides[1] * each}, x.offset};
+            View to{store, {groups}, {pixels * each}, 0};
+            View last = x;  // the copy's first group, seen as x is
+            last.store = store;
+            last.offset = 0;
+            last.strides[1] = 1;
+            int64_t step = pixels * each;
+            for (size_t d = 0; d < rank; ++d) {
+                if (d == 1) {
+                    continue;
+                }
+                step /= x.sizes[d];
+                from.sizes.push_back(x.sizes[d]);
+                from.strides.push_back(x.strides[d]);
+                to.strides.push_back(step);
+                last.strides[d] = step;
+            }
+            from.sizes.push_back(each);
+            from.strides.push_back(x.strides[1]);
+            to.sizes = from.sizes;
+            to.strides.push_back(1);
+            plan_move(from.sizes, from, to, card, commands);
+            if (!rows_of(last, each, source)) {
+                throw std::logic_error("conv: the copy of x is not in rows");
+            }
+            p.a.steps[0] = up(pixels, 32) * up(each, 32);
+        } else {
+            p.a.steps[0] = each / 32;
+        }
+        p.a.sizes[0] = groups;
+        p.a.loops = groups > 1;
+        const int64_t rows = source.rows();
+        p.rows = p.matrix = up(rows, 32);
+
+        // The result, or a storage with each group's outputs a matrix of their own.
+        const bool aside = groups > 1 && wide % 32;
+        Store result = out;
+        if (aside) {
+            result = {0, out.type, true, {groups, rows, wide}};
+            result.address = card.scratch(
+                pages_of(result), kPageItems << item_shift(out.type)
             );
         }
-        Command command;
-        command.kernel = Kernel::contract_product;
-        // The cores are 0 .. cores - 1: whole grid rows but for the last cell's.
-        const uint32_t last = p.cells - 1;
-        command.cores = p.cells_x == 0 ? 1
-            : (last / p.cells_x + 1) * p.cell_y * p.grid_x;
-        if (p.cells <= p.cells_x) {
-            command.cores = (p.cell_y - 1) * p.grid_x + p.cells * p.cell_x;
+        p.out = {};
+        p.out.address = result.address;
+        p.out.type = out.type;
+        p.out.row = up(result.width(), 32);
+        p.out.column = 1;
+        p.out.loops = 1;
+        p.out.sizes[0] = groups;
+        p.out.steps[0] = aside ? int64_t(p.rows) * p.columns : wide / 32;
+        if (bias) {
+            p.bias = bias_pages(*bias, groups, card, commands);
         }
-        command.reads = {p.a.address, p.b.address};
-        if (p.bias) {
-            command.reads.push_back(p.bias);
+        const int64_t line = source.axes.back().room, lines = rows / line;
+        const Estimate time = plan_product(p, &source, fidelity, card, commands, rates);
+        if (aside) {
+            const int64_t inside = pitched ? sizes[rank - 1] : line;
+            const View from{
+                result,
+                {lines, inside, groups, wide},
+                {line * wide, wide, rows * wide, 1},
+                0
+            };
+            const View to{
+                out,  // padding rows are no elements of a pitched storage
+                from.sizes,
+                {inside * outputs, outputs, wide, 1},
+                0
+            };
+            plan_move(from.sizes, from, to, card, commands);
         }
-        command.writes = {p.out};
-        command.exclusive = p.cell_x * p.cell_y > 1;
-        command.block = bytes_of(p);
-        commands.push_back(command);
         return time;
     }
 

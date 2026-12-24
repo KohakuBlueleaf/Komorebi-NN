@@ -1,0 +1,321 @@
+"""What the product's tests share: card.py's memory with the product's planners, cases
+of matmul and convolution drawn at random, and their check against float64."""
+
+import ctypes
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import card
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+PRODUCT = 2  # plan.hpp's Kernel
+ARENA = 1085440  # contract.py's ARENA_WORDS, bytes
+
+
+def library():
+    """The planners' library with the host card, built when a source is newer."""
+    card.FOLDER.mkdir(parents=True, exist_ok=True)
+    built = card.FOLDER / "nn_contract.so"
+    sources = [*HERE.glob("*.cpp"), *card.KERNELS.rglob("*.h*")]
+    newest = max(source.stat().st_mtime for source in sources)
+    if not built.exists() or built.stat().st_mtime < newest:
+        command = ["g++", "-std=c++20", "-O2", "-shared", "-fPIC", "-fpermissive", "-w"]
+        fresh = card.FOLDER / f"nn_contract.{os.getpid()}.so"
+        source = str(HERE / "contract_api.cpp")
+        subprocess.run([*command, source, "-o", str(fresh)], check=True)
+        fresh.replace(built)
+    lib = ctypes.CDLL(str(built))
+    lib.nn_message.restype = ctypes.c_char_p
+    lib.nn_pages.restype = ctypes.c_int64
+    return lib
+
+
+class Memory(card.Memory):
+    """card.Memory whose commands are (kernel, cores, block, exclusive)."""
+
+    def __init__(self, megabytes, base=0, cores=card.CORES, banks=card.BANKS):
+        self.lib, self.base = library(), base
+        self.cores, self.banks = cores, banks
+        self.image = np.zeros((megabytes * 256 // banks * banks, 1024), np.uint32)
+        self.next = 0
+
+    def take(self, pages, page_bytes):
+        return super().take(max(pages, 1), page_bytes)
+
+    def plan(self, name, words, *more):
+        self.use()
+        start = -(-self.next // 4096) * 4096
+        scratch = ctypes.c_uint32(self.base + start)
+        count = getattr(self.lib, name)(self.words(words), *more, self.cores, scratch)
+        if count < 0:
+            raise ValueError(self.lib.nn_message().decode())
+        out, block = (ctypes.c_uint32 * 3)(), (ctypes.c_uint8 * 1024)()
+        commands, end = [], self.base + start
+        for i in range(count):
+            size = self.lib.nn_command(i, out, block)
+            command, end = [out[0], out[1], bytes(block[:size])], out[2]
+            if (end - self.base) * self.banks > self.image.nbytes:
+                raise MemoryError("the test's memory is full")
+            self.lib.nn_more(i, out)
+            commands.append((*command, out[0]))
+        self.next = end - self.base
+        return commands
+
+    def estimate(self):
+        """Microseconds the last plan expects: whole, compute, DRAM, movers."""
+        out = (ctypes.c_double * 4)()
+        self.lib.nn_estimate(out)
+        return [cycles / 1350 for cycles in out]
+
+    def run_on_host(self, commands):
+        self.use()
+        for kernel, cores, block, _ in commands:
+            run = self.lib.nn_host_product if kernel == PRODUCT else None
+            failed = (
+                run(cores, block) if run else self.lib.nn_host_move(kernel, cores, block)
+            )
+            if failed:
+                raise RuntimeError(f"kernel {kernel}, core {failed - 1} went wrong")
+
+    def run_on_card(self, calls, name, repeat=1, card_index=0):
+        """card.Memory.run_on_card through contract_on_card.py: (times, failures,
+        what the job said)."""
+        folder = card.FOLDER / name
+        folder.mkdir(parents=True, exist_ok=True)
+        used = -(-self.next // 4096) * self.banks
+        np.save(folder / "before.npy", self.image[: max(used, self.banks)])
+        flat = [command for call in calls for command in call]
+        blocks = np.zeros((len(flat), 1024), np.uint8)
+        for row, command in zip(blocks, flat, strict=True):
+            row[: len(command[2])] = np.frombuffer(command[2], np.uint8)
+        call = np.repeat(np.arange(len(calls)), [len(c) for c in calls])
+        sizes = [[k, n, len(b), alone] for k, n, b, alone in flat]
+        np.savez(folder / "commands.npz", call=call, sizes=sizes, blocks=blocks)
+        job = [sys.executable, str(HERE / "contract_on_card.py"), str(folder)]
+        job += [hex(self.base), str(repeat)]
+        start = shlex.split(os.environ.get("NN_ON_CARD", ""))
+        with open(folder / "log.txt", "w") as log:
+            ended = subprocess.run([*start, *job], stdout=log, stderr=log, cwd=folder)
+        if ended.returncode:
+            tail = (folder / "log.txt").read_text()[-3000:]
+            raise SystemExit(f"the card job ended {ended.returncode}:\n{tail}")
+        after = np.load(folder / "after.npy", mmap_mode="r")
+        self.image[: len(after)] = after
+        said = json.loads((folder / "said.json").read_text())
+        times = [[] for _ in calls]
+        for i, us in zip(call, said["us"], strict=True):
+            times[i].append(us)
+        return times, {int(i): error for i, error in said["failed"].items()}, said
+
+
+def as_words(values, dtype):
+    return card.to_bf16(values) if dtype == "bf16" else np.float32(values)
+
+
+def as_floats(words, dtype):
+    return np.float64(card.from_bf16(words) if dtype == "bf16" else words)
+
+
+def garbage(memory, tensor, rng):
+    """Random numbers in every page of a tensor, so in its padding too; with $NN_TEST_BITS
+    random bits, infinities and NaNs among them."""
+    pages = memory.lib.nn_pages(memory.words(tensor.words()))
+    item = card.WORDS[tensor.dtype]().itemsize
+    if os.environ.get("NN_TEST_BITS"):
+        noise = np.frombuffer(rng.bytes(pages * 1024 * item), np.uint8)
+    else:
+        noise = rng.standard_normal(pages * 1024).astype(np.float32) * 100
+        noise = as_words(noise, tensor.dtype).view(np.uint8)
+    at, flat = tensor.address - memory.base, memory.image.reshape(-1).view(np.uint8)
+    for page in range(pages):
+        bank, place = page % memory.banks, at + page // memory.banks * 1024 * item
+        start = (place // 4096 * memory.banks + bank) * 4096 + place % 4096
+        flat[start : start + 1024 * item] = noise[page * 1024 * item :][: 1024 * item]
+    return tensor
+
+
+def strides_of(shape):
+    return [int(np.prod(shape[i + 1 :], dtype=np.int64)) for i in range(len(shape))]
+
+
+def seen(values, sizes, strides, offset):
+    """numpy's view of a flat array, strides in elements."""
+    item = values.itemsize
+    flat = values.reshape(-1)[offset:]
+    steps = [s * item for s in strides]
+    return np.lib.stride_tricks.as_strided(flat, sizes, steps)
+
+
+class Case:
+    """One call: its operands' views, its result, and what float64 gives."""
+
+    def __init__(self, memory, rng, said):
+        self.memory, self.rng, self.said = memory, rng, said
+        self.commands, self.error = [], None
+
+    def tensor(self, dtype, shape, tiles=True):
+        made = card.Tensor(self.memory, dtype, shape, tiles)
+        garbage(self.memory, made, self.rng)
+        values = self.rng.standard_normal(shape) * 2.0 ** self.rng.integers(-3, 4)
+        words = as_words(values.astype(np.float32), dtype)
+        made.store(words)
+        return made, as_floats(words, dtype)
+
+
+def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
+    """A matmul of random rank, sizes, views and dtypes."""
+    size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))  # noqa: E731
+    m, k, n = size(), size(), size()
+    batch = [int(rng.integers(1, 5)) for _ in range(rng.integers(0, 4))]
+    own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]  # noqa: E731
+    left, right = own(), own() if rng.random() < 0.5 else []
+    out_batch = [max(a, b) for a, b in zip(left, right or [1] * len(left), strict=True)]
+    dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
+    said = {"matmul": [left, right, m, k, n], "dtype": dtype}
+    case = Case(memory, rng, said)
+
+    def operand(batch, rows, columns, name):
+        """A tensor and a view of [*batch, rows, columns] in it."""
+        turned = rng.random() < 0.25
+        cut = [int(rng.choice([0, 0, 0, 32, 5])), int(rng.choice([0, 0, 0, 32, 3]))]
+        held = [rows + cut[0], columns + cut[1]]
+        shape = [*batch, *(held[::-1] if turned else held)]
+        base, values = case.tensor(dtype, shape, tiles=rng.random() < 0.9)
+        strides = strides_of(shape)
+        if turned:
+            strides[-1], strides[-2] = strides[-2], strides[-1]
+        offset = cut[0] * strides[-2] + cut[1] * strides[-1]
+        view = [*batch, rows, columns], strides, offset
+        said[name] = {"turned": turned, "cut": cut, "tiles": base.tiles}
+        return base.words(*view), seen(values, *view)
+
+    a_words, a = operand(left, m, k, "a")
+    b_words, b = operand(right, k, n, "b")
+    words, bias = [], 0
+    out_type = "fp32" if dtype == "fp32" or rng.random() < 0.2 else "bf16"
+    out = card.Tensor(memory, out_type, [*out_batch, m, n], True)
+    if rng.random() < 0.4:
+        held, bias = case.tensor(dtype, [n])
+        words = held.words()
+    said["out"] = out_type
+    case.out, case.view = out, None
+    case.want = a @ b + bias
+    case.scale = np.abs(a) @ np.abs(b) + np.abs(bias)
+    phases = int(rng.choice(3)) if phases is None else phases
+    said["phases"] = phases + 2
+    case.commands = memory.plan(
+        "nn_plan_matmul", [*a_words, *b_words, *out.words(), *words], int(bool(words)), phases
+    )
+    case.estimate = memory.estimate()
+    return case
+
+
+def correlate(x, w, stride, before, dilation, sizes):
+    """A convolution in float64: x [N, C, ..], w [O, C, ..] to [N, O, ..], by taps."""
+    spatial = x.shape[2:]
+    out = np.zeros((x.shape[0], w.shape[0], *sizes))
+    for tap in np.ndindex(*w.shape[2:]):
+        to, of = [slice(None)] * 2, [slice(None)] * 2
+        for d, t in enumerate(tap):
+            at = np.arange(sizes[d]) * stride[d] + t * dilation[d] - before[d]
+            inside = np.flatnonzero((at >= 0) & (at < spatial[d]))
+            if len(inside) == 0:
+                break
+            to.append(slice(inside[0], inside[-1] + 1))
+            of.append(slice(at[inside[0]], at[inside[-1]] + 1, stride[d]))
+        else:
+            out[tuple(to)] += np.einsum("nc...,oc->no...", x[tuple(of)], w[(..., *tap)])
+    return out
+
+
+def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
+    """A convolution of 1 to 3 dimensions with a random window, layout and groups."""
+    dims = dims or int(rng.integers(1, 4))
+    most = most or {1: 200, 2: 40, 3: 14}[dims]
+    dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
+    draw = lambda low, high: [int(v) for v in rng.integers(low, high, dims)]  # noqa: E731
+    kernel, stride, dilation = draw(1, 4), draw(1, 4), draw(1, 3)
+    before = draw(0, 3)
+    size = [
+        max(int(s), (t - 1) * d + 1 - 2 * p)
+        for s, t, d, p in zip(draw(1, most), kernel, dilation, before, strict=True)
+    ]
+    out_size = [
+        (n + 2 * p - (t - 1) * d - 1) // s + 1
+        for n, t, s, d, p in zip(size, kernel, stride, dilation, before, strict=True)
+    ]
+    groups = int(rng.choice([1, 1, 1, 2, 3]))
+    each, wide = (int(rng.choice([1, 3, 32, 64, *rng.integers(1, 70, 4)])) for _ in "co")
+    batch = int(rng.integers(1, 4))
+    channels, outputs = each * groups, wide * groups
+    said = {
+        "conv": [batch, channels, outputs, groups], "size": size, "kernel": kernel,
+        "stride": stride, "dilation": dilation, "before": before, "dtype": dtype,
+    }  # fmt: skip
+    case = Case(memory, rng, said)
+    # x lies channels last as pixels, or by its last dimension's lines, or as torch's.
+    layout = rng.choice(["pixels", "pixels", "lines", "first"])
+    said["layout"] = str(layout)
+    if layout == "first":
+        shape = [batch, channels, *size]
+        held, values = case.tensor(dtype, shape, tiles=dims == 2 and rng.random() < 0.5)
+        view, x = (shape, strides_of(shape), 0), values
+    else:
+        last = [batch, *size, channels]
+        shape = last if layout == "lines" else [batch * int(np.prod(size)), channels]
+        held, values = case.tensor(dtype, shape)
+        steps = strides_of(last)
+        view = ([batch, channels, *size], [steps[0], 1, *steps[1:-1]], 0)
+        x = np.moveaxis(values.reshape(last), -1, 1)
+    tiles = outputs * each * kernel[0] < 2000 and rng.random() < 0.5
+    w_held, w = case.tensor(dtype, [outputs, each, *kernel], tiles)
+    out_type = "fp32" if dtype == "fp32" or rng.random() < 0.2 else "bf16"
+    lines = rng.random() < 0.3
+    pixels = [batch, *out_size]
+    out_shape = [*pixels, outputs] if lines else [int(np.prod(pixels)), outputs]
+    out = card.Tensor(memory, out_type, out_shape, True)
+    words, bias = [], None
+    if rng.random() < 0.4:
+        b_held, bias = case.tensor(dtype, [outputs])
+        words = b_held.words()
+    said["out"] = [out_type, "lines" if lines else "pixels", bias is not None]
+    window = [batch, outputs, *out_size, *stride, *before, *dilation]
+    phases = int(rng.choice(3)) if phases is None else phases
+    said["phases"] = phases + 2
+    want, scale = [], []
+    for g in range(groups):
+        some = x[:, g * each : (g + 1) * each], w[g * wide : (g + 1) * wide]
+        how = stride, before, dilation, out_size
+        want.append(correlate(*some, *how))
+        scale.append(correlate(*map(np.abs, some), *how))
+    case.want = np.moveaxis(np.concatenate(want, 1), 1, -1)
+    case.scale = np.moveaxis(np.concatenate(scale, 1), 1, -1)
+    if bias is not None:
+        case.want, case.scale = case.want + bias, case.scale + np.abs(bias)
+    case.out, case.view = out, [*pixels, outputs]
+    case.commands = memory.plan(
+        "nn_plan_conv",
+        [*held.words(*view), *w_held.words(), *out.words(), *words],
+        memory.words(window),
+        int(bool(words)),
+        phases,
+    )
+    case.estimate = memory.estimate()
+    return case
+
+
+def errors(case):
+    """The result's errors beyond half a unit of its last place, over the sum of the
+    products' magnitudes: the largest and the rms."""
+    got = as_floats(case.out.load(), case.out.dtype).reshape(case.want.shape)
+    unit = 2.0**-9 if case.out.dtype == "bf16" else 2.0**-24
+    miss = np.abs(got - case.want)
+    room = np.abs(case.want) * unit * 2 if case.out.dtype == "bf16" else 0
+    over = np.maximum(miss - room, 0) / np.maximum(case.scale, 1e-30)
+    over = np.where(np.isfinite(got), over, np.inf)
+    return float(over.max(initial=0)), float(np.sqrt(np.mean(over**2)))
