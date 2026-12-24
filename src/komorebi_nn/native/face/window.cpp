@@ -707,72 +707,158 @@ namespace knn::face {
             t.is_alias_of(grad) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
+        // For each of the last dims, the element each place of the output shows.
         template <bool exact>
-        std::vector<T> nearest(
-            const T& like, Ints in, Ints out, const std::vector<Factor>& by
+        std::vector<std::vector<int32_t>> nearest(
+            Ints in, Ints out, const std::vector<Factor>& by
         ) {
-            std::vector<T> all;
+            std::vector<std::vector<int32_t>> all(out.size());
             for (size_t k = 0; k < out.size(); ++k) {
                 const int64_t n = in[in.size() - out.size() + k];
                 const auto scale = (
                     static_cast<float>(scale_of(n, out[k], false, by[k]))
                 );
-                std::vector<int32_t> at;
-                bool same = n == out[k];
                 for (int64_t i = 0; i < out[k]; ++i) {
                     const float x = (
                         (static_cast<float>(i) + (exact ? 0.5f : 0.f)) * scale
                     );
-                    at.push_back(
+                    all[k].push_back(
                         static_cast<int32_t>(
                             std::min(static_cast<int64_t>(std::floor(x)), n - 1)
                         )
                     );
-                    same = same && at.back() == i;
                 }
-                all.push_back(same ? T() : indices(at, like));
+            }
+            return all;
+        }
+
+        // How often each place shows in turn; empty when they do not all show equally.
+        Sizes repeats(const std::vector<std::vector<int32_t>>& at, Ints in) {
+            Sizes times;
+            for (size_t k = 0; k < at.size(); ++k) {
+                const int64_t n = in[in.size() - at.size() + k];
+                const auto size = static_cast<int64_t>(at[k].size());
+                if (!n || !size || size % n) {
+                    return {};
+                }
+                times.push_back(size / n);
+                for (int64_t i = 0; i < size; ++i) {
+                    if (at[k][i] != i / times[k]) {
+                        return {};
+                    }
+                }
+            }
+            return times;
+        }
+
+        std::vector<T> uploaded(
+            const std::vector<std::vector<int32_t>>& at, const T& like
+        ) {
+            std::vector<T> all;
+            for (const auto& v : at) {
+                all.push_back(indices(v, like));
+            }
+            return all;
+        }
+
+        // sizes in `order`, each of the last dims as (size, times).
+        Sizes apart(Ints sizes, const Sizes& times, const Dims& order) {
+            Sizes all;
+            const auto lead = static_cast<int64_t>(sizes.size() - times.size());
+            for (int64_t d : order) {
+                all.insert(all.end(), {sizes[d], d < lead ? 1 : times[d - lead]});
             }
             return all;
         }
 
         template <bool exact>
-        T& nearest1d_out(const T& x, Ints size, Factor w, T& out) {
-            pick(x, nearest<exact>(x, x.sizes(), size, {w}), out);
+        T& enlarge(const T& x, Ints size, const std::vector<Factor>& by, T& out) {
+            const auto at = nearest<exact>(x.sizes(), size, by);
+            const Sizes times = repeats(at, x.sizes());
+            if (times.empty() || !x.numel()) {
+                pick(x, uploaded(at, x), out);
+                return out;
+            }
+            // One copy, in the order x lies in.
+            const Dims order = order_of(input(x).view), back = inverse(order);
+            const Sizes wide = apart(x.sizes(), times, order);
+            Sizes one = wide, joined;
+            for (size_t i = 0; i < wide.size(); i += 2) {
+                one[i + 1] = 1;
+                joined.push_back(wide[i] * wide[i + 1]);
+            }
+            const T t = (
+                x.permute(sizes_of(order))
+                               .reshape(one)
+                               .expand(wide)
+                               .reshape(joined)
+                .permute(sizes_of(back))
+            );
+            fit(out, t.sizes());
+            t.is_alias_of(x) ? void(out.copy_(t)) : settle(out, input(t));
             return out;
+        }
+
+        template <bool exact>
+        T& enlarge_backward(
+            const T& grad, Ints size, Ints in, const std::vector<Factor>& by, T& out
+        ) {
+            const auto at = nearest<exact>(in, size, by);
+            const Sizes times = repeats(at, in);
+            if (times.empty() || !grad.numel()) {
+                give_back(grad, uploaded(at, grad), in, out);
+                return out;
+            }
+            // One sum over the places that show an element.
+            const Dims order = order_of(input(grad).view), back = inverse(order);
+            const Sizes wide = apart(in, times, order);
+            Sizes shown;
+            for (size_t i = 1; i < wide.size(); i += 2) {
+                shown.push_back(static_cast<int64_t>(i));
+            }
+            const T t = (
+                grad.permute(sizes_of(order))
+                               .reshape(wide)
+                               .sum(shown)
+                .permute(sizes_of(back))
+            );
+            fit(out, t.sizes());
+            settle(out, input(t));
+            return out;
+        }
+
+        template <bool exact>
+        T& nearest1d_out(const T& x, Ints size, Factor w, T& out) {
+            return enlarge<exact>(x, size, {w}, out);
         }
 
         template <bool exact>
         T& nearest1d_backward_out(const T& grad, Ints size, Ints in, Factor w, T& out) {
-            give_back(grad, nearest<exact>(grad, in, size, {w}), in, out);
-            return out;
+            return enlarge_backward<exact>(grad, size, in, {w}, out);
         }
 
         template <bool exact>
         T& nearest2d_out(const T& x, Ints size, Factor h, Factor w, T& out) {
-            pick(x, nearest<exact>(x, x.sizes(), size, {h, w}), out);
-            return out;
+            return enlarge<exact>(x, size, {h, w}, out);
         }
 
         template <bool exact>
         T& nearest2d_backward_out(
             const T& grad, Ints size, Ints in, Factor h, Factor w, T& out
         ) {
-            give_back(grad, nearest<exact>(grad, in, size, {h, w}), in, out);
-            return out;
+            return enlarge_backward<exact>(grad, size, in, {h, w}, out);
         }
 
         template <bool exact>
         T& nearest3d_out(const T& x, Ints size, Factor d, Factor h, Factor w, T& out) {
-            pick(x, nearest<exact>(x, x.sizes(), size, {d, h, w}), out);
-            return out;
+            return enlarge<exact>(x, size, {d, h, w}, out);
         }
 
         template <bool exact>
         T& nearest3d_backward_out(
             const T& grad, Ints size, Ints in, Factor d, Factor h, Factor w, T& out
         ) {
-            give_back(grad, nearest<exact>(grad, in, size, {d, h, w}), in, out);
-            return out;
+            return enlarge_backward<exact>(grad, size, in, {d, h, w}, out);
         }
 
         // ---- padding ----

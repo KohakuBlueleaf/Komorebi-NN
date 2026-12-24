@@ -1,5 +1,5 @@
 """What torch does in Python for its built-in devices only, for tt too: printing,
-saving, torch.compile, parameters kept on every card, and tied ones kept tied.
+saving, torch.compile, and parameters kept on every card.
 """
 
 import os
@@ -44,21 +44,13 @@ def _compile_graph(self, graph, inputs):
 
 
 def _apply(self, fn, recurse=True):
-    """Module._apply with its new tensors whole on every card, parameters that were
-    shared still shared, and the module's placements applied."""
-    slots = {}
-    for owner in self.modules():
-        for name, param in owner._parameters.items():
-            if param is not None:
-                slots.setdefault(id(param), []).append((owner, name))
+    """Module._apply with its new tensors whole on every card, and the module's
+    placements applied."""
     outer = _C.everywhere_scope(True)
     try:
         result = _module_apply(self, fn, recurse)
     finally:
         _C.everywhere_scope(outer)
-    for (first, first_name), *others in slots.values():
-        for owner, name in others:
-            owner._parameters[name] = first._parameters[first_name]
     if not outer:
         placing.apply(self)
     return result

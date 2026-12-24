@@ -2,6 +2,7 @@
 
 #include <ATen/native/Resize.h>
 #include <c10/core/CPUAllocator.h>
+#include <c10/core/CachingDeviceAllocator.h>
 #include <c10/util/accumulate.h>
 #include <torch/csrc/utils/pybind.h>
 
@@ -22,7 +23,7 @@ namespace knn::face {
         }
 
         // Storages by size alone: what they hold is decided at their first use.
-        struct Allocator final : c10::Allocator {
+        struct Allocator final : c10::DeviceAllocator {
             c10::DataPtr allocate(size_t) override {
                 auto* ctx = new TtStorage;
                 return {ctx, ctx, &drop, tt()};
@@ -34,6 +35,54 @@ namespace knn::face {
 
             void copy_data(void*, const void*, size_t) const override {
                 TORCH_CHECK(false, "tt: a storage on tt has no host address");
+            }
+
+            // What torch.accelerator asks. Nothing is cached: memory is given back
+            // when a tensor dies.
+            bool initialized() override {
+                return bridge_if_open() != nullptr;
+            }
+
+            void emptyCache(c10::MempoolId_t) override {
+            }
+
+            void recordStream(const c10::DataPtr&, c10::Stream) override {
+            }
+
+            c10::CachingDeviceAllocator::DeviceStats getDeviceStats(
+                c10::DeviceIndex
+            ) override {
+                const Memory held = memory();
+                c10::CachingAllocator::Stat bytes;
+                bytes.current = held.allocated;
+                bytes.peak = held.peak;
+                c10::CachingDeviceAllocator::DeviceStats stats;
+                stats.allocated_bytes[0] = stats.reserved_bytes[0] = bytes;
+                stats.active_bytes[0] = stats.requested_bytes[0] = bytes;
+                return stats;
+            }
+
+            void resetAccumulatedStats(c10::DeviceIndex) override {
+            }
+
+            void resetPeakStats(c10::DeviceIndex) override {
+                bridge().device().reset_peak();
+            }
+
+            std::pair<size_t, size_t> getMemoryInfo(c10::DeviceIndex) override {
+                const Memory held = memory();
+                return {held.total - held.allocated, held.total};
+            }
+
+        private:
+            // Over all cards.
+            static Memory memory() {
+                Device& device = bridge().device();
+                Memory m = device.memory();
+                m.allocated *= device.cards();
+                m.peak *= device.cards();
+                m.total *= device.cards();
+                return m;
             }
         };
 

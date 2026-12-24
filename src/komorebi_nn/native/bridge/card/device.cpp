@@ -256,7 +256,6 @@ namespace knn {
         const Operand&,
         const Operand&,
         uint32_t,
-        double,
         const Tensor&,
         const Tensor&,
         const Tensor&

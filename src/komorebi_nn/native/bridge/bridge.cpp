@@ -834,7 +834,7 @@ namespace knn {
             )
         );
         return {
-            permuted(out.y, back), permuted(out.mean, back), permuted(out.var, back)
+            permuted(out.y, back), permuted(out.mean, back), permuted(out.rstd, back)
         };
     }
 
@@ -842,11 +842,10 @@ namespace knn {
         const Input& grad,
         const Input& x,
         const Input& mean,
-        const Input& var,
+        const Input& rstd,
         uint32_t dims,
         const Input& weight,
         const Dims& affine,
-        double eps,
         std::array<bool, 3> wanted
     ) {
         const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
@@ -859,11 +858,10 @@ namespace knn {
                 permuted(grad, order),
                 permuted(x, order),
                 permuted(mean, order),
-                permuted(var, order),
+                permuted(rstd, order),
                 permuted(dims, order),
                 permuted(weight, order),
                 permuted(of, order),
-                eps,
                 wanted
             )
         );
@@ -904,12 +902,15 @@ namespace knn {
             v = center ? v - square.input(f) : v;
             square.output(v * v);
             const Input squares = map(square, read, {&f, 1})[0];
-            out.var = reduce(ReduceOp::mean, squares, dims, true, f);
+            const Input var = reduce(ReduceOp::mean, squares, dims, true, f);
+            Expr root;
+            root.output(rsqrt(root.input(f) + eps));
+            out.rstd = map(root, {&var, 1}, {&f, 1})[0];
             Expr scale;
             v = scale.input(like);
             v = center ? v - scale.input(f) : v;
-            v = v * rsqrt(scale.input(f) + eps);
-            read.push_back(out.var);
+            v = v * scale.input(f);
+            read.push_back(out.rstd);
             if (weight) {
                 v = v * scale.input(weight.dtype());
                 read.push_back(weight);
@@ -930,20 +931,19 @@ namespace knn {
                                   : Operand{};
         const Tensor y = fresh(like, shape, at);
         const Tensor mean = center ? fresh(f, stats, at) : Tensor{};
-        const Tensor var = fresh(f, stats, at);
-        device_->normalize(from, by, plus, dims, eps, y, mean, var);
-        return {y, mean, var};
+        const Tensor rstd = fresh(f, stats, at);
+        device_->normalize(from, by, plus, dims, eps, y, mean, rstd);
+        return {y, mean, rstd};
     }
 
     Bridge::NormalizeGrads Bridge::normalize_backward_in_order(
         const Input& grad,
         const Input& x,
         const Input& mean,
-        const Input& var,
+        const Input& rstd,
         uint32_t dims,
         const Input& weight,
         const Dims& affine,
-        double eps,
         std::array<bool, 3> wanted
     ) {
         usable(x);
@@ -961,22 +961,22 @@ namespace knn {
             summed |= (affine[i] == 1 && shape[i] != 1) ? 1u << i : 0;
         }
         const auto ways = (
-            normalize_ways(shape, dims, lies(x, cards_), cards_, var.shape().count())
+            normalize_ways(shape, dims, lies(x, cards_), cards_, rstd.shape().count())
         );
         const Placement at = choose(ways, {&x, 1}, 12.0 * shape.count() / rates_.elements).out;
         const bool split = at.kind == Placement::kSplit;
         if (split && (dims >> at.at & 1)) {
-            // xn = (x - mean) r, g = grad weight, r = 1 / sqrt(var + eps):
+            // xn = (x - mean) r, g = grad weight, r = rstd:
             // dx = r (g - mean(g) - xn mean(g xn)), the means over all cards.
             Expr products;
             Value vx = products.input(like);
-            const Value vg = products.input(grad.dtype()), vv = products.input(f);
-            std::vector<Input> read{x, grad, var};
+            const Value vg = products.input(grad.dtype()), r = products.input(f);
+            std::vector<Input> read{x, grad, rstd};
             if (mean) {
                 vx = vx - products.input(f);
                 read.push_back(mean);
             }
-            const Value xn = vx * rsqrt(vv + eps);
+            const Value xn = vx * r;
             Value g = vg;
             if (weight) {
                 g = vg * products.input(weight.dtype());
@@ -998,17 +998,17 @@ namespace knn {
                 Expr e;
                 const Value n = e.input(f);
                 const Value gg = e.input(f);
-                const Value v2 = e.input(f);
+                const Value r2 = e.input(f);
                 const Value mgx = e.input(f);
                 std::vector<Input> in{
-                    p[0], p[1], var, reduce(ReduceOp::mean, p[2], dims, true, f)
+                    p[0], p[1], rstd, reduce(ReduceOp::mean, p[2], dims, true, f)
                 };
                 Value left = gg;
                 if (mean) {
                     left = left - e.input(f);
                     in.push_back(reduce(ReduceOp::mean, p[1], dims, true, f));
                 }
-                e.output(rsqrt(v2 + eps) * (left - n * mgx));
+                e.output(r2 * (left - n * mgx));
                 out.x = map(e, in, {&like, 1})[0];
             }
             return out;
@@ -1024,12 +1024,12 @@ namespace knn {
             return in ? operand(in, beside(in.shape(), at), call, position) : Operand{};
         };
         const Operand from[] = {
-            read(grad, 0), read(x, 1), read(mean, 2), read(var, 3), read(weight, 4)
+            read(grad, 0), read(x, 1), read(mean, 2), read(rstd, 3), read(weight, 4)
         };
         const Tensor dx = wanted[0] ? fresh(like, shape, at) : Tensor{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
-            from[0], from[1], from[2], from[3], from[4], dims, eps, dx, dw, db
+            from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
         );
         if (terms) {
             dw = dw ? combined(dw, like) : Tensor{};

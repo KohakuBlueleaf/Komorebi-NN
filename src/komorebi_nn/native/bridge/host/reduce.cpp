@@ -143,7 +143,7 @@ namespace knn::host {
         double eps,
         const Tensor& y,
         const Tensor& mean,
-        const Tensor& var
+        const Tensor& rstd
     ) {
         count("normalize");
         for (int c = 0; c < cards_; ++c) {
@@ -165,18 +165,20 @@ namespace knn::host {
                 const double d = x[e] - m[at[0]];
                 v[at[0]] += d * d / n;
             });
+            for (double& r : v) {
+                r = 1 / std::sqrt(r + eps);
+            }
             const Dims none = Dims::filled(shape.size(), 0);
             const Dims by = weight ? spread(weight.local(c), shape) : none;
             const Dims add = bias ? spread(bias.local(c), shape) : none;
             each<3>(shape, {stat, by, add}, [&](int64_t e, auto at) {
                 x[e] = (
-                    (x[e] - m[at[0]]) / std::sqrt(v[at[0]] + eps) *
-                        (weight ? w[at[1]] : 1) +
+                    (x[e] - m[at[0]]) * v[at[0]] * (weight ? w[at[1]] : 1) +
                     (bias ? b[at[2]] : 0)
                 );
             });
             store(y, cards_, c, x);
-            store(var, cards_, c, v);
+            store(rstd, cards_, c, v);
             if (mean) {
                 store(mean, cards_, c, m);
             }
@@ -187,10 +189,9 @@ namespace knn::host {
         const Operand& grad,
         const Operand& x_in,
         const Operand& mean,
-        const Operand& var,
+        const Operand& rstd,
         const Operand& weight,
         uint32_t dims,
-        double eps,
         const Tensor& dx,
         const Tensor& dweight,
         const Tensor& dbias
@@ -200,12 +201,12 @@ namespace knn::host {
             const Dims& shape = x_in.local(c);
             std::vector<double> x = read(x_in, c), g = read(grad, c);
             const std::vector<double> m = read(mean, c);
-            const std::vector<double> v = read(var, c);
+            const std::vector<double> r = read(rstd, c);
             const std::vector<double> w = read(weight, c);
             const Dims stat = kept_strides(shape, dims);
-            // x becomes (x - mean) / sqrt(var + eps).
+            // x becomes (x - mean) rstd.
             each<1>(shape, {stat}, [&](int64_t e, auto at) {
-                x[e] = (x[e] - (mean ? m[at[0]] : 0)) / std::sqrt(v[at[0]] + eps);
+                x[e] = (x[e] - (mean ? m[at[0]] : 0)) * r[at[0]];
             });
             for (const Tensor* out : {&dweight, &dbias}) {
                 if (*out) {
@@ -228,17 +229,15 @@ namespace knn::host {
                 );
             }
             const double n = (
-                static_cast<double>(x.size()) / std::max<size_t>(1, v.size())
+                static_cast<double>(x.size()) / std::max<size_t>(1, r.size())
             );
-            std::vector<double> mg(v.size(), 0), mgx(v.size(), 0);
+            std::vector<double> mg(r.size(), 0), mgx(r.size(), 0);
             each<1>(shape, {stat}, [&](int64_t e, auto at) {
                 mg[at[0]] += mean ? g[e] / n : 0;
                 mgx[at[0]] += g[e] * x[e] / n;
             });
             each<1>(shape, {stat}, [&](int64_t e, auto at) {
-                g[e] = (
-                    (g[e] - mg[at[0]] - x[e] * mgx[at[0]]) / std::sqrt(v[at[0]] + eps)
-                );
+                g[e] = ((g[e] - mg[at[0]] - x[e] * mgx[at[0]]) * r[at[0]]);
             });
             store(dx, cards_, c, g);
         }

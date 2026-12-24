@@ -310,14 +310,32 @@ namespace knn::face {
             );
         }
 
+        // Up to so many elements a view's whole tensor is read, with no move.
+        constexpr int64_t kSmall = 1024;
+
         T to_host(const T& src) {
-            // In the order it lies in, turned on the host.
             const Input in = elements(src);
-            const Dims order = order_of(in.view);
-            const Input lying = permuted(in, order);
-            T host = at::empty(sizes_of(lying.shape()), host_type(in.dtype()));
-            bridge().download(lying, host.data_ptr());
-            host = host.permute(sizes_of(inverse(order)));
+            T host;
+            if (
+                !(in.view == View::whole(in.base.shape)) &&
+                in.base.shape.count() <= kSmall
+            ) {
+                const Dims& all = in.base.shape;
+                host = at::empty(sizes_of(all), host_type(in.dtype()));
+                bridge().download(in.base, host.data_ptr());
+                host = (
+                    host.as_strided(
+                        sizes_of(in.view.sizes), sizes_of(in.view.strides), in.view.offset
+                    )
+                );
+            } else {
+                // In the order it lies in, turned on the host.
+                const Dims order = order_of(in.view);
+                const Input lying = permuted(in, order);
+                host = at::empty(sizes_of(lying.shape()), host_type(in.dtype()));
+                bridge().download(lying, host.data_ptr());
+                host = host.permute(sizes_of(inverse(order)));
+            }
             return (
                 src.is_complex()
                     ? at::view_as_complex(host.contiguous())
@@ -447,6 +465,20 @@ namespace knn::face {
                 self.numel() == 1, "item() of a tensor with ", self.numel(), " elements"
             );
             return to_host(self).item();
+        }
+
+        // x.data = y between tt and the CPU, as module.to() and offloading assign it.
+        bool may_become(const T& x, const T& from) {
+            const auto dense = [](const T& t) {
+                return (
+                    t.layout() == at::kStrided && (t.is_cpu() || t.is_privateuseone())
+                );
+            };
+            return dense(x) && dense(from);
+        }
+
+        // One queue in order: a tensor given back is reused only by later calls.
+        void record_stream(T&, c10::Stream) {
         }
 
         // ---- views ----
@@ -655,6 +687,9 @@ namespace knn::face {
         op(m, "_copy_from", &copy_from);
         op(m, "_copy_from_and_resize", &copy_from_and_resize);
         op(m, "_local_scalar_dense", &item);
+
+        op(m, "record_stream", &record_stream);
+        op(m, "_has_compatible_shallow_copy_type", &may_become);
 
         m.impl("view", &at::native::view);
         m.impl("as_strided", &at::native::as_strided_tensorimpl);
