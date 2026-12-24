@@ -1,0 +1,255 @@
+// The queue: calls given by the host, run by the cards in the order of the memory they
+// share (docs/internals/queue.md). Plain C++: the cards are behind Port.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "bridge/device.hpp"
+#include "queue/abi.h"
+#include "queue/arena.hpp"
+#include "queue/uses.hpp"
+
+namespace knn {
+
+    // Stores lines (16 words each, numbered) into a card's list, line n at place
+    // n % KNQ_LINES, in any order and all on their way when it returns.
+    class Port {
+    public:
+        virtual ~Port() = default;
+        virtual void lines(uint32_t first, const uint32_t* words, uint32_t count) = 0;
+    };
+
+    // One card, as the session that loaded the programs describes it.
+    struct CardSpec {
+        std::unique_ptr<Port> port;
+        uint32_t first_core = 0, cores = 0;   // its ranks in the run
+        uint64_t arena = 0, arena_bytes = 0;  // bank address, bytes in every bank
+        uint8_t* channel = nullptr;           // the host channel's region, mapped here
+        uint64_t records = 0;                 // its error records there (abi.h), zeroed
+        uint64_t channel_bytes = 0;           // the region, as the transfers name it
+        uint64_t staging = 0;                 // from here to its end is the queue's
+        uint32_t buffer = 0, chunk = 0;       // the cores' transfer buffer in L1
+    };
+
+    struct QueueSpec {
+        std::vector<CardSpec> cards;
+        volatile uint8_t* status = nullptr;  // the status page (abi.h), zeroed
+        uint32_t banks = 0;  // of DRAM on every card: page p is in bank p % banks
+        // seconds without any call done, with calls given, after which the cards are
+        // taken as lost: above twice the run's command deadline
+        double limit = 60;
+        uint64_t first_call = 1;  // as the threads were told
+        uint32_t first_line = 1;
+    };
+
+    // What one card runs for a call: a handler of a program on `cores` of its cores.
+    struct Command {
+        uint32_t handler = 0, program = 0;
+        uint32_t first = 0, cores = 1;  // counted from the card's first core
+        uint32_t flags = 0;             // KM_FLAG_*
+        std::array<uint32_t, 10> args{};
+        // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
+        // address and length take the place of args 7 and 8
+        std::span<const uint32_t> block;
+    };
+
+    class CardStorage;
+
+    // What becomes of a storage's values, for the calls that read them: it outlives the
+    // storage. Under the queue's lock.
+    struct Fate {
+        CardStorage* storage = nullptr;  // null once the storage is gone
+        std::string failure;             // empty: none
+    };
+
+    class Queue : public std::enable_shared_from_this<Queue> {
+    public:
+        explicit Queue(QueueSpec spec);
+        ~Queue();
+
+        int cards() const {
+            return static_cast<int>(cards_.size());
+        }
+
+        uint32_t banks() const {
+            return banks_;
+        }
+
+        uint32_t cores(int card) const {
+            return cards_[card].spec.cores;
+        }
+
+        // Memory of `bytes[c]` bytes in every bank of card c (0: none there).
+        std::shared_ptr<CardStorage> allocate(std::span<const uint64_t> bytes);
+
+        // Queues a call, commands[c] on card c, or nothing there; returns its number.
+        // crosses: it reads other cards' parts of `reads`. A tensor may be null.
+        uint64_t call(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::optional<Command>> commands,
+            bool crosses = false
+        );
+
+        // Fills pages [first, first + pages) of `out` on `card`: `fill` writes
+        // them into the memory it is given before this returns.
+        using Fill = std::function<void(uint8_t* to, uint64_t first, uint64_t pages)>;
+        void pull(const Tensor& out, int card, uint64_t pages, const Fill& fill);
+        // Hands `use` the pages of `in` on `card`, after the calls that write them.
+        using Use = std::function<
+            void(const uint8_t* from, uint64_t first, uint64_t pages)>;
+        void push(const Tensor& in, int card, uint64_t pages, const Use& use);
+
+        uint64_t last();
+        bool done(uint64_t call);
+        void wait(uint64_t call);
+
+        Memory memory();
+        void reset_peak();
+
+        // Every call done, then the threads' lists ended. No call after it.
+        void close();
+        // Why the cards take no more calls; empty while they do.
+        std::string lost();
+
+    private:
+        friend class CardStorage;
+
+        // Memory of the host channel handed out in order, given back in any.
+        struct Span {
+            uint64_t begin = 0, end = 0;
+            bool free = false;
+        };
+
+        struct Card {
+            Card(CardSpec given, uint32_t first_line) :
+                spec(std::move(given)),
+                arena(spec.arena, spec.arena_bytes),
+                line(first_line) {
+            }
+
+            CardSpec spec;
+            Arena arena;
+            uint32_t line;           // the next line
+            uint64_t allocated = 0;  // bytes in every bank
+            uint64_t peak = 0;
+            std::deque<Span> spans;
+            uint64_t span_id = 0;  // the first of `spans`
+        };
+
+        struct Operand {
+            std::shared_ptr<Fate> fate;
+            DType dtype;
+            Dims shape;
+        };
+
+        // A call given and not known to be done.
+        struct Open {
+            const char* name = nullptr;
+            const char* op = nullptr;
+            std::vector<Operand> reads, writes;
+            uint32_t line = 0;   // its first
+            int span_card = -1;  // the staging to give back when it is done
+            uint64_t span = 0;
+        };
+
+        struct Staging {
+            uint64_t id = 0, offset = 0;
+        };
+
+        using Lock = std::unique_lock<std::mutex>;
+
+        uint64_t give(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::optional<Command>> commands,
+            bool crosses,
+            Lock& lock
+        );
+        void store(
+            int card,
+            uint32_t lines,
+            uint64_t call,
+            uint32_t after,
+            uint32_t cards,
+            const Command* command
+        );
+        Command transfer(
+            bool to_card,
+            const Tensor& tensor,
+            int card,
+            uint64_t first,
+            uint64_t pages,
+            uint64_t offset
+        ) const;
+
+        void require_alive() const;
+        void reap();
+        void settle(uint64_t call);
+        void lose(std::string why);
+        std::string failure_of(uint64_t call, const Open& open) const;
+        // Waits until `ready()` or the cards are lost, looking with the lock held.
+        template <class Ready>
+        void until(Lock& lock, Ready ready);
+        std::optional<Staging> stage(int card, uint64_t bytes);
+        void unstage(int card, uint64_t id);
+        void release(CardStorage& storage);
+
+        std::mutex mutex_;
+        std::vector<Card> cards_;
+        volatile uint8_t* status_;
+        uint32_t banks_;
+        double limit_;
+        uint64_t next_;    // the next call's number
+        uint64_t reaped_;  // every call up to it is done and settled
+        std::vector<Open> open_;
+        std::string lost_;
+        bool closed_ = false;
+    };
+
+    // A storage on the cards. Its memory goes back when it is destroyed, for calls
+    // given after that.
+    class CardStorage : public Storage {
+    public:
+        struct Part {
+            uint64_t address = 0;  // its bank address
+            uint64_t bytes = 0;    // in every bank; 0: nothing on this card
+        };
+
+        explicit CardStorage(std::shared_ptr<Queue> queue);
+        ~CardStorage() override;
+
+        std::vector<Part> parts;
+        const uint32_t banks;
+
+    private:
+        friend class Queue;
+        std::shared_ptr<Queue> queue_;
+        std::shared_ptr<Fate> fate_;
+        Uses reads_, writes_;
+    };
+
+    // The bank address of a tensor's first page on a card (its offset: a whole number
+    // of pages in every bank).
+    inline uint32_t address(const Tensor& tensor, int card) {
+        const auto& storage = static_cast<const CardStorage&>(*tensor.storage);
+        return (
+            static_cast<uint32_t>(
+                storage.parts[card].address +
+                static_cast<uint64_t>(tensor.offset) / storage.banks
+            )
+        );
+    }
+
+}  // namespace knn

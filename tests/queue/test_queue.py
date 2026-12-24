@@ -1,0 +1,117 @@
+"""The ordering rule, the errors and the reuse of memory and of the list, on simulated
+cards whose commands end in any order (sim/). They need a tt-metal tree, no card."""
+
+import time
+
+import builds
+import numpy as np
+import pytest
+from replay import Replay
+
+
+@pytest.fixture(scope="session")
+def made(tmp_path_factory):
+    """(probe, the simulated card's library, a folder)."""
+    folder = tmp_path_factory.mktemp("queue")
+    return builds.module(folder, False), builds.simulated_card(folder), folder
+
+
+@pytest.mark.parametrize(
+    "cards, seed, first",
+    [(1, 1, 1), (2, 2, 1), (4, 3, 1), (1, 4, 2**32 - 5000), (2, 5, 2**32 - 5000)],
+)
+def test_random_calls_equal_their_replay(made, cards, seed, first):
+    """10^4 random calls, one in 1500 bad, in memory so small that it is reused at once;
+    the numbers wrap in the last two."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, cards, seed, first)
+    replay = Replay(probe, queue, seed, live=40, most=12)
+    replay.run(10_000, bad=range(500, 10_000, 1500))
+    assert replay.wrong == [] and queue.lost() == ""
+    assert replay.compared > 100 and replay.full > 1000
+    replay.pairs.clear()
+    assert queue.allocated() == 0
+    queue.close()
+
+
+def test_a_failed_call_names_itself_and_ends_alone(made):
+    """Its result and what was made from it are failed, a later writer of the same
+    memory is not, and other calls go on."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 21)
+    good, bad, after = (queue.empty(1, True) for _ in range(3))
+    queue.fill(good, 0)
+    queue.fail(bad, good, 7)
+    queue.add(after, bad, good)
+    other = queue.empty(1, True)
+    queue.add(other, good, good)
+    queue.wait(queue.last())
+    for tensor in (bad, after):
+        said = tensor.failure()
+        assert "fail(fp32[1024]) -> fp32[1024] failed on card 0" in said
+        assert "reported error 7" in said
+    assert good.failure() is None and other.failure() is None
+
+
+def test_a_call_past_its_deadline_is_named(made):
+    """The dispatcher gives the command up: the call fails, the queue goes on."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 22)
+    late, good = queue.empty(1, True), queue.empty(1, True)
+    queue.hang(late, 0)
+    queue.fill(good, 1)
+    queue.wait(queue.last())
+    assert "given up" in late.failure() and good.failure() is None
+
+
+def test_large_transfers_share_the_channel(made):
+    """Tensors larger than a piece and, together, than the channel."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 23, bank=16 << 20)
+    pages, kept = 10_000, []
+    dice = np.random.default_rng(0)
+    for _ in range(3):
+        data = dice.integers(0, 256, pages * 4096, np.uint8)
+        tensor = queue.empty(pages, True)
+        queue.upload(tensor, 0, data)
+        kept.append((tensor, data))
+    for tensor, data in kept:
+        got = np.empty_like(data)
+        queue.download(tensor, 0, got)
+        assert np.array_equal(got, data)
+
+
+def test_no_room_says_what_is_there(made):
+    """The error names the bytes asked and free; the queue goes on."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 24)
+    with pytest.raises(probe.OutOfMemory, match="1081344 bytes: 1048576 are free"):
+        queue.empty(257, True)
+    queue.fill(queue.empty(256, True), 0)
+    queue.wait(queue.last())
+
+
+def test_cards_that_stop_are_named(made):
+    """No call done within the limit: what waits ends, later calls raise the cause."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 25, limit=0.5)
+    tensor = queue.empty(1, True)
+    queue.fill(tensor, 0)
+    queue.wait(queue.last())
+    queue.stop()
+    time.sleep(0.2)
+    queue.fill(tensor, 0)
+    queue.wait(queue.last())
+    assert "no call was done for" in queue.lost()
+    assert "no call was done for" in tensor.failure()
+    with pytest.raises(probe.Error, match="take no more calls"):
+        queue.fill(tensor, 0)
+
+
+@pytest.mark.parametrize("cards, seed", [(1, 1), (2, 2), (3, 3), (4, 4)])
+def test_exchanges_equal_the_host_reference(made, cards, seed):
+    """Random exchanges between every pair of placements (through_host.hpp)."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, cards, 30 + seed, bank=8 << 20)
+    assert probe.exchanges(queue, seed, 300) == ""
+    assert queue.lost() == "" and queue.allocated() == 0
