@@ -2,6 +2,7 @@
 cards whose commands end in any order (sim/). They need a tt-metal tree, no card."""
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import builds
 import numpy as np
@@ -32,6 +33,18 @@ def test_random_calls_equal_their_replay(made, cards, seed, first):
     replay.pairs.clear()
     assert queue.allocated() == 0
     queue.close()
+
+
+def test_several_threads_give_calls(made):
+    """Four host threads with tensors of their own on one queue: each one's replay."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 50, bank=1 << 19)
+    replays = [Replay(probe, queue, 50 + n, live=20, most=8) for n in range(4)]
+    with ThreadPoolExecutor(4) as threads:
+        bad = range(500, 3000, 900)
+        runs = [threads.submit(one.run, 3000, bad=bad) for one in replays]
+    assert all(run.result() for run in runs) and queue.lost() == ""
+    assert [one.wrong for one in replays] == [[]] * 4
 
 
 def test_a_failed_call_names_itself_and_ends_alone(made):
