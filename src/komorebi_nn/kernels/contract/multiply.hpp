@@ -56,16 +56,27 @@ namespace nn {
             uint32_t arena,
             const Formats& formats,
             const Ready& ready
-        )
-            : compute_(compute), p_(p), here_(here), arena_(arena), ready_(ready),
-              formats_(formats) {
+        ) :
+            compute_(compute),
+            p_(p),
+            here_(here),
+            arena_(arena),
+            ready_(ready),
+            formats_(formats) {
             a_ = formats.a[p.a.type == kFp32];
-            b_ = p.b.type == kBfp8 ? formats.b8
-                : p.b.type == kBfp4 ? formats.b4 : formats.b[p.b.type == kFp32];
+            b_ = (
+                p.b.type == kBfp8
+                    ? formats.b8
+                    : p.b.type == kBfp4
+                        ? formats.b4
+                        : formats.b[p.b.type == kFp32]
+            );
             out_ = p.out.type == kFp32 ? formats.sums : formats.bf16;
             // One chunk that needs nothing after it is packed as the result.
-            straight_ = p.groups * p.pieces == 1 && here.shares == 1 &&
-                p.bias.address == 0 && p.fidelity != kVector;
+            straight_ = (
+                p.groups * p.pieces == 1 && here.shares == 1 && p.bias.address == 0 &&
+                p.fidelity != kVector
+            );
         }
 
         bool run() {
@@ -79,8 +90,10 @@ namespace nn {
                     }
                 }
                 for (uint32_t i = 0; i < chunks; ++i, ++at) {
-                    if (!compute_.wait_front(ready_.a, 1) ||
-                        !compute_.wait_front(ready_.b, 1)) {
+                    if (
+                        !compute_.wait_front(ready_.a, 1) ||
+                        !compute_.wait_front(ready_.b, 1)
+                    ) {
                         return false;
                     }
                     const Chunk chunk(p_, here_, at);
@@ -117,7 +130,9 @@ namespace nn {
 
         // Copies `count` tiles, `per` at once: from tile `first` at `from` of buffer
         // `in` to tile 0 on at `to` of `out`.
-        void copy(uint32_t in, uint32_t from, uint32_t out, uint32_t to, uint32_t count) {
+        void copy(
+            uint32_t in, uint32_t from, uint32_t out, uint32_t to, uint32_t count
+        ) {
             read_at(in, from);
             write_at(out, to);
             for (uint32_t at = 0; at < count; at += kDstTiles) {
@@ -146,8 +161,11 @@ namespace nn {
             return packed();
         }
 
-        // `count` tiles of buffer `in` as fp32 tiles at `to`, transposed or as they are.
-        bool widen(uint32_t in, uint32_t from, uint32_t to, uint32_t count, bool turned) {
+        // `count` tiles of buffer `in` as fp32 tiles at `to`, transposed or as they
+        // are.
+        bool widen(
+            uint32_t in, uint32_t from, uint32_t to, uint32_t count, bool turned
+        ) {
             reconfig_data_format_srca(in);
             pack_reconfig_data_format(formats_.sums);
             pack_reconfig_l1_acc(0);
@@ -211,6 +229,7 @@ namespace nn {
                     copy_init(left);
                     MATH((_llk_math_eltwise_unary_sfpu_init_<SfpuType::unused>()));
                     tile_regs_acquire();
+                    MATH((clear_partial_sums()));
                     for (uint32_t k = 0; k < inner; ++k) {
                         copy_tile(left, k, 0);
                         copy_tile(right, k * columns, 1);
@@ -253,8 +272,15 @@ namespace nn {
 
         // The subblocks of rows [m0, m1) and columns [n0, n1), all of one shape.
         void part(
-            uint32_t m0, uint32_t m1, uint32_t n0, uint32_t n1, uint32_t high,
-            uint32_t wide, uint32_t columns, uint32_t inner, uint32_t out
+            uint32_t m0,
+            uint32_t m1,
+            uint32_t n0,
+            uint32_t n1,
+            uint32_t high,
+            uint32_t wide,
+            uint32_t columns,
+            uint32_t inner,
+            uint32_t out
         ) {
             if (m0 == m1 || n0 == n1) {
                 return;
@@ -289,10 +315,14 @@ namespace nn {
             const uint32_t rows = chunk.block.rows.count, inner = chunk.inner();
             const uint32_t columns = chunk.block.columns.count;
             const uint32_t each = uint32_t(p_.block_t) * p_.block_c;
-            uint32_t a = arena_ + p_.at_a +
-                at % p_.slots_a * p_.block_m * each * tile_bytes(p_.a.type);
-            const uint32_t b = arena_ + p_.at_b +
-                at % p_.slots_b * p_.block_n * each * tile_bytes(p_.b.type);
+            uint32_t a = (
+                arena_ + p_.at_a +
+                at % p_.slots_a * p_.block_m * each * tile_bytes(p_.a.type)
+            );
+            const uint32_t b = (
+                arena_ + p_.at_b +
+                at % p_.slots_b * p_.block_n * each * tile_bytes(p_.b.type)
+            );
             if (p_.fidelity == kVector) {
                 return multiply_wide(chunk, a, b, more);
             }

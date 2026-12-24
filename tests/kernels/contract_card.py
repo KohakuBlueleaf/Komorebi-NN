@@ -12,6 +12,7 @@ from pathlib import Path
 import card
 import numpy as np
 
+BASE = card.BASE
 HERE = Path(__file__).resolve().parent
 PRODUCT = 2  # plan.hpp's Kernel
 ARENA = 1085440  # contract.py's ARENA_WORDS, bytes
@@ -77,7 +78,9 @@ class Memory(card.Memory):
         for kernel, cores, block, _ in commands:
             run = self.lib.nn_host_product if kernel == PRODUCT else None
             failed = (
-                run(cores, block) if run else self.lib.nn_host_move(kernel, cores, block)
+                run(cores, block)
+                if run
+                else self.lib.nn_host_move(kernel, cores, block)
             )
             if failed:
                 raise RuntimeError(f"kernel {kernel}, core {failed - 1} went wrong")
@@ -169,10 +172,10 @@ class Case:
 
 def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     """A matmul of random rank, sizes, views and dtypes."""
-    size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))  # noqa: E731
+    size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))
     m, k, n = size(), size(), size()
     batch = [int(rng.integers(1, 5)) for _ in range(rng.integers(0, 4))]
-    own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]  # noqa: E731
+    own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]
     left, right = own(), own() if rng.random() < 0.5 else []
     out_batch = [max(a, b) for a, b in zip(left, right or [1] * len(left), strict=True)]
     dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
@@ -209,7 +212,10 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
     case.commands = memory.plan(
-        "nn_plan_matmul", [*a_words, *b_words, *out.words(), *words], int(bool(words)), phases
+        "nn_plan_matmul",
+        [*a_words, *b_words, *out.words(), *words],
+        int(bool(words)),
+        phases,
     )
     case.estimate = memory.estimate()
     return case
@@ -229,7 +235,8 @@ def correlate(x, w, stride, before, dilation, sizes):
             to.append(slice(inside[0], inside[-1] + 1))
             of.append(slice(at[inside[0]], at[inside[-1]] + 1, stride[d]))
         else:
-            out[tuple(to)] += np.einsum("nc...,oc->no...", x[tuple(of)], w[(..., *tap)])
+            some = np.moveaxis(x[tuple(of)], 1, -1) @ w[(..., *tap)].T
+            out[tuple(to)] += np.moveaxis(some, -1, 1)
     return out
 
 
@@ -238,7 +245,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     dims = dims or int(rng.integers(1, 4))
     most = most or {1: 200, 2: 40, 3: 14}[dims]
     dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
-    draw = lambda low, high: [int(v) for v in rng.integers(low, high, dims)]  # noqa: E731
+    draw = lambda low, high: [int(v) for v in rng.integers(low, high, dims)]
     kernel, stride, dilation = draw(1, 4), draw(1, 4), draw(1, 3)
     before = draw(0, 3)
     size = [
@@ -250,7 +257,9 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         for n, t, s, d, p in zip(size, kernel, stride, dilation, before, strict=True)
     ]
     groups = int(rng.choice([1, 1, 1, 2, 3]))
-    each, wide = (int(rng.choice([1, 3, 32, 64, *rng.integers(1, 70, 4)])) for _ in "co")
+    each, wide = (
+        int(rng.choice([1, 3, 32, 64, *rng.integers(1, 70, 4)])) for _ in "co"
+    )
     batch = int(rng.integers(1, 4))
     channels, outputs = each * groups, wide * groups
     said = {

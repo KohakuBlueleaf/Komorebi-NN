@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "cells.hpp"
+#include "pages.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
@@ -26,9 +27,14 @@ namespace nn {
             uint32_t arena,
             uint32_t cells,
             const Tokens& tokens
-        )
-            : core_(core), p_(p), here_(here), arena_(arena), cells_(cells), tokens_(tokens),
-              total_(blocks_of(p)) {
+        ) :
+            core_(core),
+            p_(p),
+            here_(here),
+            arena_(arena),
+            cells_(cells),
+            tokens_(tokens),
+            total_(blocks_of(p)) {
             core.produce(tokens.came);
             core.consume(tokens.summed);
             core.consume(tokens.made);
@@ -54,15 +60,19 @@ namespace nn {
                     state_ = kBiasComes;
                     return true;
                 case kBiasComes:
-                    if (!ncrisc_noc_reads_flushed(noc_index)) {
+                    if (!ncrisc_noc_read_with_transaction_id_flushed(
+                        noc_index, kTagBias
+                    )) {
                         return false;
                     }
                     spread_bias();
                     state_ = here_.shares > 1 ? kSummed : kCame;
                     return true;
                 case kSummed:
-                    if (unread(tokens_.summed) == 0 ||
-                        (number_ != 0 && cell(cells_, kEmptied) != here_.shares - 1)) {
+                    if (
+                        unread(tokens_.summed) == 0 ||
+                        (number_ != 0 && cell(cells_, kEmptied) != here_.shares - 1)
+                    ) {
                         return false;
                     }
                     set_cell(cells_, kEmptied, 0);
@@ -70,8 +80,10 @@ namespace nn {
                     state_ = kOthers;
                     return true;
                 case kOthers:
-                    if (cell(cells_, kArrived) != here_.shares - 1 ||
-                        !ncrisc_noc_nonposted_writes_sent(noc_index)) {
+                    if (
+                        cell(cells_, kArrived) != here_.shares - 1 ||
+                        !ncrisc_noc_nonposted_writes_sent(noc_index)
+                    ) {
                         return false;
                     }
                     set_cell(cells_, kArrived, 0);
@@ -110,15 +122,19 @@ namespace nn {
         void read_bias() {
             const uint32_t bytes = tile_bytes(p_.bias.type);
             const int32_t first = batch_page(p_.bias, block_.run);
+            noc_async_read_set_trid(kTagBias);
             for (uint32_t j = 0; j < block_.tiles() && j < block_.columns.count; ++j) {
-                const uint32_t page = first +
-                    static_cast<int32_t>(block_.columns.first + j) * p_.bias.column;
+                const uint32_t page = (
+                    first +
+                    static_cast<int32_t>(block_.columns.first + j) * p_.bias.column
+                );
                 noc_async_read_one_packet(
                     page_noc(p_.bias.address, page, bytes, 0),
                     arena_ + p_.at_bias + j * bytes,
                     bytes
                 );
             }
+            noc_async_read_set_trid(0);
         }
 
         // Row 0 of the upper faces also in rows 1 to 3: the vector unit loads four.
@@ -128,7 +144,9 @@ namespace nn {
             const uint32_t bytes = tile_bytes(p_.bias.type);
             for (uint32_t j = 0; j < block_.tiles() && j < block_.columns.count; ++j) {
                 for (uint32_t side = 0; side < 2; ++side) {
-                    const uint32_t at = arena_ + p_.at_bias + j * bytes + side * 16 * line;
+                    const uint32_t at = (
+                        arena_ + p_.at_bias + j * bytes + side * 16 * line
+                    );
                     for (uint32_t i = 0; i < line; i += 4) {
                         const uint32_t word = *l1_words(at + i);
                         *l1_words(at + line + i) = word;
@@ -169,9 +187,11 @@ namespace nn {
             uint32_t at = arena_ + p_.at_out;
             for (uint32_t tile = own_.first; tile < end; ++tile, at += bytes) {
                 const uint32_t i = tile / wide, j = tile - i * wide;
-                const uint32_t page = batch_page(p_.out, block_.run) +
+                const uint32_t page = (
+                    batch_page(p_.out, block_.run) +
                     static_cast<int32_t>(block_.rows.first + i) * p_.out.row +
-                    static_cast<int32_t>(block_.columns.first + j) * p_.out.column;
+                    static_cast<int32_t>(block_.columns.first + j) * p_.out.column
+                );
                 noc_async_write(at, page_noc(p_.out.address, page, bytes, 0), bytes);
             }
             for (uint32_t s = 0; number_ + 1 < total_ && s < here_.shares; ++s) {
@@ -182,7 +202,13 @@ namespace nn {
         }
 
         enum State : uint32_t {
-            kBias, kBiasComes, kSummed, kOthers, kCame, kMade, kWritten
+            kBias,
+            kBiasComes,
+            kSummed,
+            kOthers,
+            kCame,
+            kMade,
+            kWritten
         };
 
         Core& core_;

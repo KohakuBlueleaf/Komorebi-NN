@@ -1,46 +1,105 @@
-// Makes a's tiles of rows of its storage: the source tile rows a block row needs are
-// read once for a group of channels, and the table's runs copied from them in L1.
+// Makes a's tiles of rows of its storage: the source tile rows a chunk needs are read
+// once however many of its taps meet them, and the table's runs copied from them in L1.
 #pragma once
 
 #include <stdint.h>
 
 #include "../common/tokens.hpp"
+#include "pages.hpp"
 #include "product.h"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC) || defined(NN_HOST_CARD)
 
 namespace nn {
 
+#if !defined(NN_HOST_CARD)
+    // Reads of this core's own L1 write four registers each, the core's coordinates
+    // once.
+    inline void local_reads_begin(uint64_t self) {
+        while (!noc_cmd_buf_ready(noc_index, read_cmd_buf)) {
+            ;
+        }
+        NOC_CMD_BUF_WRITE_REG(
+            noc_index,
+            read_cmd_buf,
+            NOC_TARG_ADDR_COORDINATE,
+            static_cast<uint32_t>(self >> NOC_ADDR_COORD_SHIFT) & NOC_COORDINATE_MASK
+        );
+    }
+
+    inline void local_read(uint64_t, uint32_t from, uint32_t to, uint32_t bytes) {
+        while (!noc_cmd_buf_ready(noc_index, read_cmd_buf)) {
+            ;
+        }
+        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_RET_ADDR_LO, to);
+        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_TARG_ADDR_LO, from);
+        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_AT_LEN_BE, bytes);
+        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_CMD_CTRL, NOC_CTRL_SEND_REQ);
+        noc_reads_num_issued[noc_index] += 1;
+    }
+#endif
+
+    // Copies inside this core's L1, by its own NoC interface.
+    class L1Copies {
+    public:
+        L1Copies(uint64_t self, uint32_t tag) : self_(self) {
+            noc_async_read_set_trid(tag);
+            local_reads_begin(self);
+        }
+
+        ~L1Copies() {
+            noc_async_read_set_trid(0);
+        }
+
+        void copy(uint32_t from, uint32_t to, uint32_t bytes) const {
+            local_read(self_, from, to, bytes);
+        }
+
+    private:
+        const uint64_t self_;
+    };
+
     class Gather {
     public:
+        static constexpr bool kPages = false;
+        static constexpr uint32_t kTilesAStep = 4;  // the mover looks up between them
+
         // `self`: the NoC address of this core's L1.
-        Gather(const Product& p, const Seat& here, uint32_t arena, uint64_t self)
-            : p_(p),
-              here_(here),
-              table_(arena + p.at_table),
-              raw_(arena + p.at_raw),
-              zero_(arena + p.at_zero),
-              self_(self),
-              line_(16u << item_shift(p.a.type)) {
+        Gather(
+            const Product& p,
+            const Seat& here,
+            uint32_t arena,
+            uint64_t self,
+            uint32_t lane
+        ) :
+            p_(p),
+            here_(here),
+            table_(arena + p.at_table + lane * p.table_pages * kTablePage),
+            raw_(
+                arena + p.at_raw + lane * p.raw_rows * p.block_c * tile_bytes(p.a.type)
+            ),
+            zero_(arena + p.at_zero + lane * kZeroBytes),
+            self_(self),
+            line_(16u << item_shift(p.a.type)) {
             for (uint32_t at = 0; at < kZeroBytes; at += 4) {
                 *l1_words(zero_ + at) = 0;
             }
         }
 
-        uint32_t begin(const Chunk& chunk, uint32_t to) {
+        uint32_t begin(const Chunk& chunk, uint32_t to, uint32_t) {
             to_ = to;
             channels_ = chunk.channels;
-            taps_ = chunk.taps.count;
-            rows_ = chunk.block.rows.count;
+            left_ = chunk.block.rows.count * chunk.taps.count;
             run_ = chunk.block.run;
-            row_ = tap_ = 0;
-            if (chunk.piece != 0) {
-                state_ = kMake;  // the rows of this group of channels are here
-            } else if (chunk.block.row_block == held_) {
+            piece_ = chunk.piece;
+            if (chunk.block.row_block == held_) {
                 start_rows();
             } else {
                 held_ = chunk.block.row_block;
-                const uint32_t first = (here_.row_band * p_.down + held_) * p_.table_pages;
+                const uint32_t first = (
+                    (here_.row_band * p_.down + held_) * p_.table_pages
+                );
+                noc_async_read_set_trid(kTagGather);
                 for (uint32_t i = 0; i < p_.table_pages; ++i) {
                     noc_async_read_one_packet(
                         page_noc(p_.table, first + i, kTablePage, 0),
@@ -48,15 +107,16 @@ namespace nn {
                         kTablePage
                     );
                 }
+                noc_async_read_set_trid(0);
                 state_ = kTable;
             }
-            return rows_ * chunk.inner() * line_ * 64;
+            return chunk.block.rows.count * chunk.inner() * line_ * 64;
         }
 
-        bool more() {
+        bool issue() {
             switch (state_) {
                 case kTable:
-                    if (ncrisc_noc_reads_flushed(noc_index)) {
+                    if (landed(0)) {
                         invalidate_l1_cache();
                         start_rows();
                     }
@@ -65,22 +125,29 @@ namespace nn {
                     read_row();
                     return true;
                 case kRowsCome:
-                    if (ncrisc_noc_reads_flushed(noc_index)) {
+                    if (landed(0)) {
                         state_ = kMake;
                     }
                     return true;
-                case kMake:
-                    make_tile();
-                    return true;
                 default:
-                    return !ncrisc_noc_reads_flushed(noc_index);
+                    return make_tiles();
             }
+        }
+
+        bool landed(uint32_t) const {
+            return ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagGather);
+        }
+
+        void finish(uint32_t) {
         }
 
     private:
         void start_rows() {
-            sources_ = *l1_words(table_);
-            runs_ = table_ + 4 + sources_ * 4;
+            // The table begins with where each piece's part does.
+            rows_at_ = table_ + *l1_words(table_ + piece_ * 4) * 4;
+            sources_ = *l1_words(rows_at_);
+            rows_at_ += 4;
+            runs_ = rows_at_ + sources_ * 4;
             source_ = 0;
             batch_ = batch_page(p_.a, run_);
             state_ = sources_ != 0 ? kRows : kMake;
@@ -92,60 +159,62 @@ namespace nn {
         }
 
         void read_row() {
-            const uint32_t row = *l1_words(table_ + 4 + source_ * 4);
+            const uint32_t word = *l1_words(rows_at_ + source_ * 4);
+            const uint32_t row = word & ((1u << kRowBits) - 1);
+            const uint32_t place = word >> kRowBits;
             const uint32_t face = 16 * line_;
+            noc_async_read_set_trid(kTagGather);
             for (uint32_t c = 0; c < channels_.count; ++c) {
-                const uint32_t page = batch_ + static_cast<int32_t>(row) * p_.a.row +
-                    static_cast<int32_t>(channels_.first + c) * p_.a.column;
+                const uint32_t page = (
+                    batch_ + static_cast<int32_t>(row) * p_.a.row +
+                    static_cast<int32_t>(channels_.first + c) * p_.a.column
+                );
                 const uint64_t from = page_noc(p_.a.address, page, 4 * face, 0);
                 for (uint32_t i = 0; i < 4; ++i) {
                     noc_async_read_one_packet(
                         from + i * face,
-                        plane(c, i & 1) + (source_ * 2 + (i >> 1)) * face,
+                        plane(c, i & 1) + (place * 2 + (i >> 1)) * face,
                         face
                     );
                 }
             }
+            noc_async_read_set_trid(0);
             if (++source_ == sources_) {
                 state_ = kRowsCome;
             }
         }
 
-        // One tile of each channel: the same runs.
-        void make_tile() {
-            const uint32_t inner = taps_ * channels_.count;
-            const uint32_t to = (
-                to_ + (row_ * inner + tap_ * channels_.count) * 64 * line_
+        // Some of the chunk's tiles; false: the last is made.
+        bool make_tiles() {
+            const uint32_t face = 16 * line_, tiles = channels_.count * 4 * face;
+            const uint32_t plane_bytes = p_.raw_rows * 32 * line_;
+            const uint32_t* run_at = (
+                reinterpret_cast<const uint32_t*>(uintptr_t(runs_))
             );
-            for (;;) {
-                const Span run{*l1_words(runs_)};
-                runs_ += 4;
-                const uint32_t bytes = run.rows() * line_;
-                const uint32_t row = run.to();
-                const uint32_t in = ((row & 16) * 2 + (row & 15)) * line_;
-                const uint32_t from = run.from() * line_;
-                for (uint32_t c = 0; c < channels_.count; ++c) {
-                    for (uint32_t side = 0; side < 2; ++side) {
-                        noc_async_read_one_packet(
-                            self_ + (run.word & Span::kZero ? zero_ : plane(c, side) + from),
-                            to + c * 64 * line_ + side * 16 * line_ + in,
-                            bytes
-                        );
+            const L1Copies copies(self_, kTagGather);
+            for (uint32_t i = 0; i < kTilesAStep && left_ != 0; ++i, --left_) {
+                for (bool last = false; !last;) {  // a tile of each channel, the same
+                                                   // runs
+                    const Span run{*run_at++};
+                    last = run.word & Span::kLast;
+                    const uint32_t bytes = run.rows() * line_, row = run.to();
+                    const uint32_t in = to_ + ((row & 16) * 2 + (row & 15)) * line_;
+                    const bool zero = run.word & Span::kZero;
+                    const uint32_t step = zero ? 0 : plane_bytes;
+                    uint32_t from = zero ? zero_ : raw_ + run.from() * line_;
+                    for (uint32_t to = in; to < in + tiles; to += 4 * face) {
+                        copies.copy(from, to, bytes);
+                        copies.copy(from + step, to + face, bytes);
+                        from += 2 * step;
                     }
                 }
-                if (run.word & Span::kLast) {
-                    break;
-                }
+                to_ += tiles;
             }
-            if (++tap_ == taps_) {
-                tap_ = 0;
-                if (++row_ == rows_) {
-                    state_ = kMade;
-                }
-            }
+            runs_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(run_at));
+            return left_ != 0;
         }
 
-        enum State : uint32_t { kTable, kRows, kRowsCome, kMake, kMade };
+        enum State : uint32_t { kTable, kRows, kRowsCome, kMake };
 
         const Product& p_;
         const Seat& here_;
@@ -153,11 +222,12 @@ namespace nn {
         const uint64_t self_;
         const uint32_t line_;  // bytes of a row of a face
         uint32_t held_ = ~0u;  // the block row whose table is in L1
-        uint32_t to_ = 0, taps_ = 0, rows_ = 0, run_ = 0, row_ = 0, tap_ = 0;
-        uint32_t sources_ = 0, source_ = 0, runs_ = 0;
+        uint32_t to_ = 0, left_ = 0,
+                 run_ = 0;  // where the next tile goes, tiles to make
+        uint32_t piece_ = 0, rows_at_ = 0, sources_ = 0, source_ = 0, runs_ = 0;
         int32_t batch_ = 0;
         Band channels_{};
-        State state_ = kMade;
+        State state_ = kMake;
     };
 
 }  // namespace nn

@@ -1,7 +1,6 @@
-// The words of a product, out[i, j] = sum over k of a[i, k] b[k, j] + bias[j], as its
-// planner fills them (plan/contract.hpp), and what each core makes of them. k runs over
-// taps and channels, k = (t, c); a[i, (t, c)] is row source(i, t), column c of a's
-// storage, or 0. Plain data.
+// The words of a product, out[i, j] = sum over k = (t, c), taps and channels, of a[i,
+// k] b[k, j] + bias[j]; a[i, (t, c)] is row source(i, t), column c of a's storage, or
+// 0.
 #pragma once
 
 #include <stdint.h>
@@ -12,10 +11,11 @@ namespace nn {
 
     constexpr uint32_t kBatchLoops = 6;
     constexpr uint32_t kPanels = 4;
-    constexpr uint32_t kMostSlots = 8;       // chunks of an operand in L1
-    constexpr uint32_t kTablePage = 2048;    // bytes of a page of the table of copies
-    constexpr uint32_t kSumBytes = 4096;     // a tile of sums, fp32
-    constexpr uint32_t kZeroBytes = 1024;    // sixteen rows of a face, fp32
+    constexpr uint32_t kMostSlots = 4;     // chunks of an operand in L1
+    constexpr uint32_t kTablePage = 2048;  // bytes of a page of the table of copies
+    constexpr uint32_t kMostTiles = 240;   // of a chunk: a transaction id counts 255
+    constexpr uint32_t kSumBytes = 4096;   // a tile of sums, fp32
+    constexpr uint32_t kZeroBytes = 1024;  // sixteen rows of a face, fp32
 
     // What multiplies: the matrix unit in 2 to 4 phases, or the vector unit in fp32.
     enum Fidelity : uint8_t { kHiFi2, kHiFi3, kHiFi4, kVector };
@@ -45,15 +45,15 @@ namespace nn {
         uint32_t matrix;  // tile rows of one matrix of a and out
         uint32_t rest;    // elements of the last channel tile; 0: all 32
 
-        // The cores: cells of cell_x x cell_y of them, cells_x a row of the grid. In a
-        // cell the rows are cut in bands down it and the columns across it; split_x x
-        // split_y neighbours make one band's sum together, each a share of the channels.
+        // Cells of cell_x x cell_y cores, each with some of the runs or of one run's
+        // rows, cut in bands down it; split_x x split_y neighbours share the channels
+        // of a sum.
         uint8_t grid_x, cells_x, cells, cell_x, cell_y, split_x, split_y;
-        uint8_t panels[kPanels];  // first columns a multicast stops at; 0xFF: none
+        uint8_t panels[kPanels];  // first columns of the runs one multicast covers
 
-        // A core's work: at most down x across blocks of block_m x block_n tiles, each
-        // the sum of chunks of block_t taps of block_c channel tiles; the chunks of one
-        // group of channels follow one another. sub_m x sub_n tiles in Dst.
+        // A core's work: down x across blocks of block_m x block_n tiles, each the sum
+        // of chunks of block_t taps of block_c channel tiles; sub_m x sub_n tiles in
+        // Dst.
         uint8_t block_m, block_n, block_c, sub_m, sub_n;
         uint16_t block_t, pieces, groups;  // chunks a group of channels, groups a block
         uint16_t down, across, turns;      // turns: the most runs of a cell
@@ -61,16 +61,25 @@ namespace nn {
         // The table of copies: table_pages pages for each block row of each band.
         uint32_t table;
         uint16_t table_pages;
-        uint16_t raw_rows;  // the most source tile rows a block row reads
+        uint16_t raw_rows;   // the most source tile rows held
+        uint8_t keeps_rows;  // for a group's next taps
 
         // L1, in bytes from the arena's start.
         uint8_t slots_a, slots_b;
+        uint8_t lanes_a, lanes_b;    // movers of a core that make an operand's chunks
+        uint8_t stages_a, stages_b;  // chunks to be cast that a maker holds
+        uint8_t ahead;     // chunks before its turn that pages to be cast are read
         uint8_t in_place;  // 1: the result is packed over the sums it is made from
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;
-        uint32_t at_turned, at_turned_b;  // tiles compute transposes, or makes fp32
-        uint32_t at_table, at_raw, at_zero;
+        uint32_t at_turned, at_turned_b;     // tiles compute transposes, or makes fp32
+        uint32_t at_table, at_raw, at_zero;  // of a gather's lane 0; lane 1's behind
     };
+
     static_assert(sizeof(Product) <= kBlockBytes);
+
+    // Of a word of the table that names a source tile row to read: its place in L1
+    // above.
+    constexpr uint32_t kRowBits = 21;
 
     // A run of rows copied into a tile, as a word of the table: from row `from` of the
     // block row's source rows (or zeros) to row `to` of the tile, inside one face.
@@ -96,6 +105,11 @@ namespace nn {
         uint32_t first, count;
     };
 
+    // The bands the rows of a run are cut in, over all cells that share it.
+    inline uint32_t row_bands(const Product& p) {
+        return p.cell_y / p.split_y * (p.runs == 1 ? p.cells : 1);
+    }
+
     // Part `index` of n things in `parts` even parts.
     inline Band band(uint32_t n, uint32_t parts, uint32_t index) {
         const uint32_t first = n * index / parts;
@@ -116,6 +130,7 @@ namespace nn {
         Strip a, b;              // along its row, down its column
         uint32_t share, shares;  // in the group that sums one band
         uint32_t group_x, group_y;
+        uint32_t first_group;  // of the channels, of a block's chunks
 
         Seat(const Product& p, uint32_t core) {
             x = core % p.grid_x;
@@ -133,25 +148,16 @@ namespace nn {
             shares = p.split_x * p.split_y;
             group_x = x - sx;
             group_y = y - sy;
-            row_band = by;
-            runs = band(p.runs, p.cells, cell);
-            rows = band(p.rows, p.cell_y / p.split_y, by);
+            first_group = cell * p.groups / p.cells;
+            row_band = by + (p.runs == 1 ? cell * (p.cell_y / p.split_y) : 0);
+            runs = p.runs == 1 ? Band{0, 1} : band(p.runs, p.cells, cell);
+            rows = band(p.rows, row_bands(p), row_band);
             columns = band(p.columns, p.cell_x / p.split_x, bx);
             channels = band(p.channels, shares, share);
             a = {x, 1, 0};
             b = {y, 1, 0};
             if (p.split_x == 1 && p.cell_x > 1) {
-                uint32_t low = x - cx, high = low + p.cell_x;
-                for (uint32_t i = 0; i < kPanels && p.panels[i] != 0xFF; ++i) {
-                    const uint32_t start = p.panels[i];
-                    if (start <= x) {
-                        low = low > start ? low : start;
-                    } else {
-                        high = high < start ? high : start;
-                        break;
-                    }
-                }
-                a = {low, high - low, x - low};
+                a = {x - cx, p.cell_x, cx};
             }
             if (p.split_y == 1 && p.cell_y > 1) {
                 b = {y - cy, p.cell_y, cy};
@@ -198,8 +204,9 @@ namespace nn {
         uint32_t piece;  // of the chunks of its group of channels
         Band channels, taps;
 
-        Chunk(const Product& p, const Seat& here, uint32_t at)
-            : Chunk(p, here, at / (uint32_t(p.groups) * p.pieces), at) {}
+        Chunk(const Product& p, const Seat& here, uint32_t at) :
+            Chunk(p, here, at / (uint32_t(p.groups) * p.pieces), at) {
+        }
 
         uint32_t inner() const {
             return channels.count * taps.count;
@@ -210,11 +217,17 @@ namespace nn {
         }
 
     private:
-        Chunk(const Product& p, const Seat& here, uint32_t number, uint32_t at)
-            : block(p, here, number) {
+        Chunk(const Product& p, const Seat& here, uint32_t number, uint32_t at) :
+            block(p, here, number) {
             const uint32_t chunk = at - number * p.groups * p.pieces;
-            const uint32_t group = chunk / p.pieces;
-            piece = chunk - group * p.pieces;
+            // Channels in the inner loop, each cell from its own: pages of one channel
+            // are often in one bank. Where source rows are kept, the taps that share
+            // them are.
+            const uint32_t inner = p.keeps_rows ? p.pieces : p.groups;
+            const uint32_t outer = chunk / inner, in = chunk - outer * inner;
+            piece = p.keeps_rows ? in : outer;
+            uint32_t group = (p.keeps_rows ? outer : in) + here.first_group;
+            group -= group >= p.groups ? p.groups : 0;
             channels = Block::cut(here.channels, false, group * p.block_c, p.block_c);
             taps = Block::cut({0, p.taps}, false, piece * p.block_t, p.block_t);
         }
@@ -229,7 +242,13 @@ namespace nn {
     }
 
     constexpr uint32_t tile_bytes(uint8_t type) {
-        return type == kBfp8 ? 1088 : type == kBfp4 ? 576 : kPageItems << item_shift(type);
+        return (
+            type == kBfp8
+                ? 1088
+                : type == kBfp4
+                    ? 576
+                    : kPageItems << item_shift(type)
+        );
     }
 
     // The page of batch `n`, its dimensions row-major.

@@ -44,11 +44,17 @@ def main():
         if i in failed or largest > 2.0 ** (args.limit or 99):
             bad += 1
             if bad <= 8:
-                print(i, failed.get(i, f"error 2^{np.log2(largest):.1f}"), json.dumps(case.said))
+                print(
+                    i,
+                    failed.get(i, f"error 2^{np.log2(largest):.1f}"),
+                    json.dumps(case.said),
+                )
     for kind, both in worst.items():
         top, rms = np.max(both, axis=0)
         with np.errstate(divide="ignore"):
-            print(f"{kind}: {len(both)} cases, largest 2^{np.log2(top):.2f}, rms 2^{np.log2(rms):.2f}")
+            print(
+                f"{kind}: {len(both)} cases, largest 2^{np.log2(top):.2f}, rms 2^{np.log2(rms):.2f}"
+            )
     print(f"{bad} of {len(cases)} wrong")
     sys.exit(bad != 0)
 

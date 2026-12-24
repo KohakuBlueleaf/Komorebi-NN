@@ -1,6 +1,5 @@
-// The vector unit's product of fp32 tiles, for a sum's rounding errors alone. A pass
-// makes eight rows of a tile of a b; Dst holds a's tile, b's transpose, and two tiles of
-// partial sums: eight an element, one for every eighth k.
+// The vector unit's product of fp32 tiles, eight rows of a tile a pass. Dst holds a's
+// tile, b's transpose and two tiles of partial sums: eight an element, by k modulo 8.
 #pragma once
 
 #include <stdint.h>
@@ -14,12 +13,28 @@
 
 namespace nn {
 
-    // A vector is four rows of eight columns, every second one: vector 2 b + c of a face
-    // begins at row 4 b, column c. A tile has 32 of them, face after face.
+    // A vector is four rows of eight columns, every second one: vector 2 b + c of a
+    // face begins at row 4 b, column c. A tile has 32 of them, face after face.
     constexpr uint32_t kVectorsA = 0, kSpread = 16, kVectorsB = 32, kPartial = 64;
 
-    // Rows 4 band .. + 3 of a, each four times over: vector r * 4 + v from kSpread on is
-    // row r at the v-th eight k.
+    // Zeroes `count` vectors from `first` on. Dst's release only marks its rows empty,
+    // which the vector unit's loads do not see.
+    template <uint32_t first, uint32_t count>
+    inline void clear_vectors() {
+#pragma GCC unroll 64
+        for (uint32_t i = 0; i < count; ++i) {
+            sfpi::dst_reg[first + i] = 0.0f;
+        }
+    }
+
+    inline void clear_partial_sums() {
+        _llk_math_eltwise_sfpu_start_(0);
+        clear_vectors<kPartial, 64>();
+        _llk_math_eltwise_sfpu_done_();
+    }
+
+    // Rows 4 band .. + 3 of a, each four times over: vector r * 4 + v from kSpread on
+    // is row r at the v-th eight k.
     template <uint32_t band>
     inline void spread_rows() {
 #pragma GCC unroll 2
@@ -49,8 +64,9 @@ namespace nn {
 #pragma GCC unroll 8
         for (uint32_t j = 0; j < 8; ++j) {  // four columns of b, rows of its transpose
             const uint32_t b = kVectorsB + (j >> 2) * 16 + (j & 3) * 2;
-            const uint32_t to = kPartial + ((row & 3) * 2 + (j >> 2)) * 8 + (j & 3) * 2 +
-                (row >> 2);
+            const uint32_t to = (
+                kPartial + ((row & 3) * 2 + (j >> 2)) * 8 + (j & 3) * 2 + (row >> 2)
+            );
             sfpi::vFloat sum = sfpi::dst_reg[to];
             sum = sum + a0 * sfpi::vFloat(sfpi::dst_reg[b]);
             sum = sum + a1 * sfpi::vFloat(sfpi::dst_reg[b + 1]);
@@ -68,7 +84,7 @@ namespace nn {
         for (uint32_t i = 0; i < 48; ++i) {
             const uint32_t at = i < 16 ? kVectorsA + i : kVectorsB + i - 16;
             const int first = (at >> 3 & 1) * 16 + (at & 1);
-            v_if (column >= static_cast<int>(rest) - first) {
+            v_if(column >= static_cast<int>(rest) - first) {
                 sfpi::dst_reg[at] = 0.0f;
             }
             v_endif;
@@ -105,10 +121,7 @@ namespace nn {
     // 0, whose other rows are made zero.
     inline void fold_sums(uint32_t pass) {
         _llk_math_eltwise_sfpu_start_(0);
-#pragma GCC unroll 32
-        for (uint32_t i = 0; i < 32; ++i) {
-            sfpi::dst_reg[i] = 0.0f;
-        }
+        clear_vectors<0, 32>();
         const auto column = [](uint32_t from) {
             sfpi::vFloat sum = sfpi::dst_reg[from];
             sum = sum + sfpi::vFloat(sfpi::dst_reg[from + 2]);
