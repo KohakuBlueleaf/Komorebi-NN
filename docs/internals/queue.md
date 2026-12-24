@@ -144,6 +144,7 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `.. --calls 0 --moves 2000 --exchanges 500 --rounds 8` | the Device against the host reference, bit for bit |
 | `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
 | `KOMOREBI_NN_DEVICE=cards python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
+| `KOMOREBI_NN_DEVICE=cards python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
 in microseconds (`--account`):

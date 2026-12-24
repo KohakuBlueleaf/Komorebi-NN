@@ -20,11 +20,12 @@ namespace nn {
                 return true;
             }
             const Slot& slot = *reinterpret_cast<const Slot*>(at);
+            const uint32_t part = slot.part == 0 ? slot.bytes : slot.part;
             for (uint32_t i = 0; i < slot.count; ++i) {
                 noc_async_write(
                     slot.data + i * slot.bytes,
-                    page_noc(slot.address, slot.page + i, slot.bytes, 0),
-                    slot.bytes
+                    page_noc(slot.address, slot.page + i, slot.bytes, slot.offset),
+                    part
                 );
             }
             if (!core.flushed(km::kFlushSent, km::kStWriter) || !give(core, freed, 1)) {

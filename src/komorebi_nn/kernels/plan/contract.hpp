@@ -337,7 +337,7 @@ namespace nn::plan {
                     const Estimate now = bring(q, card, rates, copies);
                     fitted = (
                         fitted ||
-                        now.cycles < 1e30 && taps * channels >= std::min(c * p.taps, 8u)
+                        (now.cycles < 1e30 && taps * channels >= std::min(c * p.taps, 8u))
                     );
                     if (now.cycles < time.cycles) {
                         time = now;

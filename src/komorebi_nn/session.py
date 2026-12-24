@@ -32,10 +32,12 @@ KERNELS = [
     (Local, "copy"),
     (Local, "pages"),
     (Local, "map"),
+    (Local, "reduce"),
     (Contract, "product"),
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1, for the kernels of KERNELS
-SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
+# programs whose parts a core holds; another is fetched from DRAM at its call
+SLOTS = {"reader": 3, "writer": 3, "compute": 2}
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
@@ -150,7 +152,8 @@ class Cards:
             for program in programs:
                 program.defines["KM_ISLAND_NEAR"] = 1
         self.programs = [*programs, exchange(programs[0].compute)]
-        self.programs[0].slots(count=min(len(self.programs), SLOTS))
+        most = len(self.programs)
+        self.programs[0].slots(count={k: min(most, n) for k, n in SLOTS.items()})
         self.programs[0].thread(
             cluster=CLUSTER,
             sources=[THREAD],

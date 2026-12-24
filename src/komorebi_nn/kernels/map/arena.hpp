@@ -5,18 +5,29 @@
 #include <stdint.h>
 
 #include "../common/lists.hpp"
+#include "../reduce/fold_abi.h"
 #include "map_abi.h"
 
 namespace nn {
 
-    // Pages of the outputs that go through L1 together.
+    // A page of a reduction's batch: its number, the place of its first element among
+    // those reduced, and what of it counts (reduce/fold_abi.h).
+    struct FoldPage {
+        uint32_t page, place;
+        uint8_t flags, top, lines, lanes;
+    };
+
+    // Pages that go through L1 together.
     struct Batch {
         uint32_t data;   // the inputs' pages, then the outputs'
         uint32_t first;  // the outputs' page number of the first
         uint32_t count;
-        uint32_t pad[13];
+        uint32_t share;  // of a reduction: the core's number among its group's
+        FoldPage pages[kMostBatch];  // of a reduction
         Slot slots[kMapOutputs];
     };
+
+    static_assert(sizeof(Batch) % 16 == 0);
 
     // The buffers of a map's tokens.
     struct MapTokens {
@@ -34,6 +45,8 @@ namespace nn {
         (kMovesAt + kMapInputs * sizeof(Move) + 4095) / 4096 * 4096
     );
     constexpr uint32_t kDataAt = kHeldAt + kMapInputs * 4096;
+    // of a reduction: the chunk's and the totals' pages
+    constexpr uint32_t kFoldAt = kDataAt + kBatches * kFoldBatchBytes;
     constexpr uint32_t kMapRunsAt = kDataAt + kBatches * kBatchBytes;
     constexpr uint32_t kMapTableAt = kMapRunsAt + 4096;
     constexpr Room kMapRoom{
@@ -78,6 +91,12 @@ namespace nn {
             }
             steps = reinterpret_cast<const MapStep*>(sources);
             sources = reinterpret_cast<const uint8_t*>(scalars + head->scalars);
+        }
+
+        // What follows the steps in a reduction's block.
+        const FoldHead& fold() const {
+            const uint32_t end = reinterpret_cast<uint32_t>(steps + head->steps);
+            return *reinterpret_cast<const FoldHead*>((end + 3) & ~3u);
         }
     };
 
