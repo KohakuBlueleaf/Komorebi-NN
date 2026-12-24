@@ -129,7 +129,7 @@ namespace knn {
         void run(const char* name, std::vector<Tensor> operands, const Planner& plan);
 
         // Adds card `card`'s commands of a product of `in` (a null operand: no view).
-        using ProductPlanner = std::function<void(
+        using ProductPlanner = std::function<nn::plan::Estimate(
             int card,
             const std::vector<nn::plan::View>& in,
             const nn::plan::Store& out,

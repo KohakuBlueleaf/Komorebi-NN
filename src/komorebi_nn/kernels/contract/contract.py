@@ -2,6 +2,7 @@
 command. The planner (plan/contract.hpp) picks its cores and blocks by time."""
 
 import komorebi as km
+
 from komorebi_nn.kernels.arena import ARENA_WORDS
 
 
@@ -9,7 +10,7 @@ class Contract(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """`product`: out = a b + bias, a's tiles whole pages or made of rows of its storage.
+    """`product`: out = a b + bias, a's tiles whole pages or made of its rows.
     `clear`: runs once on every core after the load, before any product."""
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)
@@ -34,6 +35,7 @@ class Contract(
 
     @km.handler
     def clear(self):
+        """The words other cores write set to zero."""
         km.cxx(
             """
             #include "../../cells.hpp"
@@ -47,6 +49,7 @@ class Contract(
 
     @km.handler
     def product(self):
+        """One nn::Product, the command's block."""
         rank = self.rank
         km.cxx(
             """

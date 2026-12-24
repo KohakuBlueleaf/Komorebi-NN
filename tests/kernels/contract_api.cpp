@@ -119,18 +119,11 @@ int nn_plan_matmul(
     const View a = view_of(words), b = view_of(words), out = view_of(words);
     const View bias = with_bias ? view_of(words) : View{};
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
-        return (
-            plan_matmul(
-                a,
-                b,
-                with_bias ? &bias : nullptr,
-                out.store,
-                static_cast<nn::Fidelity>(fidelity),
-                card,
-                products,
-                commands
-            )
-        );
+        return into_tiles(out.store, card, commands, [&](const Store& to) {
+            const View* plus = with_bias ? &bias : nullptr;
+            const auto how = static_cast<nn::Fidelity>(fidelity);
+            return plan_matmul(a, b, plus, to, how, card, products, commands);
+        });
     });
 }
 
@@ -154,20 +147,11 @@ int nn_plan_conv(
         {window + 2 * d, window + 3 * d}
     };
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
-        return (
-            plan_conv(
-                x,
-                w,
-                with_bias ? &bias : nullptr,
-                how,
-                sizes,
-                out.store,
-                static_cast<nn::Fidelity>(fidelity),
-                card,
-                products,
-                commands
-            )
-        );
+        return into_tiles(out.store, card, commands, [&](const Store& to) {
+            const View* plus = with_bias ? &bias : nullptr;
+            const auto of = static_cast<nn::Fidelity>(fidelity);
+            return plan_conv(x, w, plus, how, sizes, to, of, card, products, commands);
+        });
     });
 }
 
@@ -206,22 +190,33 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         if (!here.in) {
             continue;
         }
+        std::memset(l1, 0x7F, nn::kArenaBytes);  // NaN where nothing is written
         nn::Pager pages_a(p, p.a, true), pages_b(p, p.b, false);
         nn::Gather rows(p, here, arena, kInL1, 0);
+        std::vector<bool> summed(nn::blocks_of(p));
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {
             const nn::Chunk chunk(p, here, at);
+            // The cores of a strip make its chunks in turns, each by its own seat; the
+            // table and the rows are the same for all of a's.
+            const uint32_t to_a = arena + p.at_a, to_b = arena + p.at_b;
+            const uint32_t x = here.a.first + at % here.a.count;
+            const uint32_t y = here.b.first + at % here.b.count;
+            const nn::Seat of_a(p, here.y * p.grid_x + x);
+            const nn::Seat of_b(p, y * p.grid_x + here.x);
+            const nn::Chunk left(p, of_a, at), right(p, of_b, at);
+            std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
+            if (p.gather && nn::holds(rows, left)) {
+                fill_all(rows, left, to_a);
+            } else if (!p.gather && nn::holds(pages_a, left)) {
+                fill_all(pages_a, left, to_a);
+            }
+            if (nn::holds(pages_b, right)) {
+                fill_all(pages_b, right, to_b);
+            }
             if (chunk.empty()) {
                 continue;
             }
-            // Its strip's cores make a's chunks in turns: this one makes them all, so
-            // the later chunks of a group of channels find their rows.
-            const uint32_t to_a = arena + p.at_a, to_b = arena + p.at_b;
-            if (p.gather) {
-                fill_all(rows, chunk, to_a);
-            } else {
-                fill_all(pages_a, chunk, to_a);
-            }
-            fill_all(pages_b, chunk, to_b);
+            summed[at / (uint32_t(p.groups) * p.pieces)] = true;
             const uint32_t k_tiles = chunk.inner(), n_tiles = chunk.block.columns.count;
             for (uint32_t i = 0; i < chunk.block.rows.count; ++i) {
                 for (uint32_t k = 0; k < k_tiles; ++k) {
@@ -261,6 +256,11 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                         }
                     }
                 }
+            }
+        }
+        for (uint32_t i = 0; i < nn::blocks_of(p); ++i) {
+            if (nn::ProductBlock(p, here, i).tiles() != 0 && !summed[i]) {
+                return 1 + core;  // it would send sums it never wrote
             }
         }
     }

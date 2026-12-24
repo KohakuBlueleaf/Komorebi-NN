@@ -337,7 +337,10 @@ namespace nn::plan {
                     const Estimate now = bring(q, card, rates, copies);
                     fitted = (
                         fitted ||
-                        (now.cycles < 1e30 && taps * channels >= std::min(c * p.taps, 8u))
+                        (
+                            now.cycles < 1e30 &&
+                            taps * channels >= std::min(c * p.taps, 8u)
+                        )
                     );
                     if (now.cycles < time.cycles) {
                         time = now;
@@ -515,9 +518,8 @@ namespace nn::plan {
         return stride > 0 && stride % width == 0 && reach * step < store.height();
     }
 
-    // Where the rows of a view begin and each axis' step, in rows of the storage;
-    // false: the movers cannot gather it, its columns are not whole tiles of a storage
-    // in tiles.
+    // Where a view's rows begin and each axis' step, in rows of the storage; false: the
+    // movers cannot gather it, its columns are not whole tiles of a tiled storage.
     inline bool source_rows(
         const View& view,
         const std::vector<int64_t>& strides,
@@ -750,7 +752,26 @@ namespace nn::plan {
         return pages;
     }
 
-    // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out a storage in tiles.
+    // Plans a product whose result is written to `out`: into tiles, which are moved
+    // where `out` lies in dense rows (a tensor of one row does).
+    template <typename Plan>
+    inline Estimate into_tiles(
+        const Store& out, const Card& card, std::vector<Command>& commands, Plan plan
+    ) {
+        if (out.tiles) {
+            return plan(out);
+        }
+        Store tiles = out;
+        tiles.tiles = true;
+        tiles.address = (
+            card.scratch(pages_of(tiles), kPageItems << item_shift(tiles.type))
+        );
+        const Estimate time = plan(tiles);
+        plan_move(out.shape, View::whole(tiles), View::whole(out), card, commands);
+        return time;
+    }
+
+    // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out in tiles.
     // `fidelity`: the matrix unit's phases for operands without fp32 among them.
     inline Estimate plan_matmul(
         View a,
@@ -856,8 +877,8 @@ namespace nn::plan {
         std::vector<int64_t> stride, before, dilation;
     };
 
-    // out [N, O, ..] of x [N, C, ..], w [O, C / groups, ..] and bias [O]; out's
-    // storage, in tiles, holds [N, .., O], or its pixels and O.
+    // out [N, O, ..] of x [N, C, ..], w [O, C / groups, ..] and bias [O]; out,
+    // in tiles, holds [N, .., O], or its pixels and O.
     inline Estimate plan_conv(
         const View& x,
         const View& w,

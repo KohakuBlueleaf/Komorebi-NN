@@ -89,6 +89,7 @@ namespace nn {
                         return false;
                     }
                 }
+                bool summed = false;  // a share's first chunk can be empty
                 for (uint32_t i = 0; i < chunks; ++i, ++at) {
                     if (
                         !compute_.wait_front(ready_.a, 1) ||
@@ -97,8 +98,11 @@ namespace nn {
                         return false;
                     }
                     const Chunk chunk(p_, here_, at);
-                    if (!chunk.empty() && !multiply(chunk, at, i != 0)) {
-                        return false;
+                    if (!chunk.empty()) {
+                        if (!multiply(chunk, at, summed)) {
+                            return false;
+                        }
+                        summed = true;
                     }
                     cb_pop_front(ready_.a, 1);
                     cb_pop_front(ready_.b, 1);
