@@ -36,9 +36,16 @@ namespace knn {
             RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
         ) override;
 
+        void reduce(
+            ReduceOp op,
+            const Operand& in,
+            uint32_t dims,
+            double correction,
+            const Tensor& out
+        ) override;
+
         // ---- no kernels yet: an error that names the call ----
 
-        void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void softmax(const Operand&, int, bool, const Tensor&) override;
         void normalize(
             const Operand&,

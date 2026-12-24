@@ -1,6 +1,6 @@
-"""The kernels that work on each core's own pages: moves and maps. One class, for they
-share a core's memory. The planners (plan/) pick the handler and fill its block; no
-size, dtype or operation is known here."""
+"""The kernels that work on each core's own pages: moves, maps and
+reductions. One class, for they share a core's memory. The planners (plan/) pick the
+handler and fill its block; no size, dtype or operation is known here."""
 
 import komorebi as km
 
@@ -10,7 +10,8 @@ class Local(
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
     """`copy`: any strided view, element by element where it must be. `pages`: a move
-    of whole pages, which the movers do alone. `map`: a program of steps on elements."""
+    of whole pages, which the movers do alone. `map`: a program of steps on elements.
+    `reduce`: such a program's values gathered over dimensions."""
 
     arena: km.L1[km.u32, 1, 180224] = km.own(push=None, raw=True)  # */arena.hpp
     work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
@@ -113,6 +114,7 @@ class Local(
 
     @km.handler
     def map(self):
+        """A program of steps on each element of its inputs."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -139,7 +141,54 @@ class Local(
         km.cxx(
             """
             #include "../../map/compute.hpp"
-            nn::run_map(compute, {work, 0, drained}, done);
+            using nn::MapCompute;
+            nn::run_block<
+                MapCompute<ckernel::DstSync::SyncFull>,
+                MapCompute<ckernel::DstSync::SyncHalf>>(
+                compute, {work, 0, drained}, done
+            );
+            """,
+            takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/write.hpp"
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            """,
+            takes=[self.done, self.freed],
+            on="mover_b",
+        )
+
+    @km.handler
+    def reduce(self):
+        """A program's values gathered over some of their dimensions."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../reduce/read.hpp"
+            const km::Block block = movement.block(command);
+            if (block.bytes == 0 || block.bytes > nn::kBlockBytes) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena);
+            const uint32_t words = (block.bytes + 3) / 4;
+            for (uint32_t i = 0; i < words; ++i) {
+                nn::l1_words(at + nn::kBlockAt)[i] = block.words[i];
+            }
+            nn::FoldReader<km::Reader> reader(movement, at, {work, freed, drained});
+            reader.run(rank, size);
+            """,
+            takes=[self.arena, self.work, self.freed, self.drained, rank, size],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../reduce/compute.hpp"
+            using nn::FoldCompute;
+            nn::run_block<FoldCompute, FoldCompute>(compute, {work, 0, drained}, done);
             """,
             takes=[self.work, self.done, self.drained],
         )

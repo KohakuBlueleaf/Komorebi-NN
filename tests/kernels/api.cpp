@@ -75,7 +75,7 @@ inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
 
 #include "../../src/komorebi_nn/kernels/move/read.hpp"
 #include "../../src/komorebi_nn/kernels/map/read.hpp"
-#include "../../src/komorebi_nn/kernels/plan/map.hpp"
+#include "../../src/komorebi_nn/kernels/plan/reduce.hpp"
 
 namespace nn {
 
@@ -237,6 +237,30 @@ namespace {
         return commands.size();
     }
 
+    // The steps, the outputs and the scalars after a call's views; `words` goes past
+    // them.
+    Program program_of(
+        const int64_t*& words, const int* counts, const double* scalars
+    ) {
+        Program program;
+        for (int i = 0; i < counts[2]; ++i, words += 6) {
+            program.steps.push_back({
+                static_cast<Op>(words[0]),
+                words[1] != 0,
+                static_cast<uint8_t>(words[2]),
+                static_cast<uint8_t>(words[3]),
+                static_cast<uint8_t>(words[4]),
+                static_cast<uint8_t>(words[5])
+            });
+        }
+        for (int i = 0; i < counts[1]; ++i, words += 2) {
+            program.outputs.push_back(words[0]);
+            program.integer.push_back(words[1] != 0);
+        }
+        program.scalars.assign(scalars, scalars + counts[3]);
+        return program;
+    }
+
 }  // namespace
 
 extern "C" {
@@ -291,24 +315,37 @@ int nn_plan_map(
     }
     const std::vector<int64_t> first(words, words + to[0].sizes.size());
     words += first.size();
-    Program program;
-    for (int i = 0; i < counts[2]; ++i, words += 6) {
-        program.steps.push_back({
-            static_cast<Op>(words[0]),
-            words[1] != 0,
-            static_cast<uint8_t>(words[2]),
-            static_cast<uint8_t>(words[3]),
-            static_cast<uint8_t>(words[4]),
-            static_cast<uint8_t>(words[5])
-        });
-    }
-    for (int i = 0; i < counts[1]; ++i, words += 2) {
-        program.outputs.push_back(words[0]);
-        program.integer.push_back(words[1] != 0);
-    }
-    program.scalars.assign(scalars, scalars + counts[3]);
+    const Program program = program_of(words, counts, scalars);
     return planned(cores, scratch, [&](const Card& card) {
         plan_map(program, from, to, first, card, commands);
+    });
+}
+
+// The outputs' views, the inputs', the values' sizes, then the program.
+int nn_plan_reduce(
+    const int64_t* words,
+    const int* counts,  // inputs, outputs, steps, scalars, rank
+    const double* scalars,
+    int op,
+    uint32_t dims,
+    double correction,
+    uint32_t cores,
+    uint32_t scratch
+) {
+    std::vector<View> to, from;
+    for (int i = 0; i < counts[1]; ++i) {
+        to.push_back(view_of(words));
+    }
+    for (int i = 0; i < counts[0]; ++i) {
+        from.push_back(view_of(words));
+    }
+    const std::vector<int64_t> sizes(words, words + counts[4]);
+    words += counts[4];
+    const int one[] = {counts[0], 1, counts[2], counts[3]};  // a program's outputs
+    const Program program = program_of(words, one, scalars);
+    const Reduction how{static_cast<ReduceOp>(op), dims, correction};
+    return planned(cores, scratch, [&](const Card& card) {
+        plan_reduce(how, program, from, sizes, to, card, commands);
     });
 }
 

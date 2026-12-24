@@ -8,6 +8,7 @@
 #include "bridge/card/pages.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
+#include "kernels/plan/reduce.hpp"
 
 namespace knn {
 
@@ -274,11 +275,56 @@ namespace knn {
         upload(data.data(), out);
     }
 
-    // ---- no kernels yet ----
+    // ---- reductions ----
 
-    void CardDevice::reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) {
-        missing("reduce");
+    static_assert(
+        static_cast<int>(plan::ReduceOp::var) == static_cast<int>(ReduceOp::var)
+    );
+
+    void CardDevice::reduce(
+        ReduceOp op,
+        const Operand& in,
+        uint32_t dims,
+        double correction,
+        const Tensor& out
+    ) {
+        // integers stay integers unless the result is a fraction
+        const bool places = op == ReduceOp::argmax || op == ReduceOp::argmin;
+        Expr values;
+        const Value value = values.input(in.dtype());
+        values.output(is_float(out.dtype) && !places ? to_f(value) : value);
+        const plan::Program steps = program_of(values.lower());
+        Expr none;  // of a card that holds no elements: what changes no other's term
+        const bool most = op == ReduceOp::max, least = op == ReduceOp::min;
+        none.output(
+            is_float(out.dtype)
+                ? none.scalar(most        ? -INFINITY : least ? INFINITY : 0.0)
+                : none.scalar(most        ? INT32_MIN : least ? INT32_MAX : 0, Kind::i)
+        );
+        const plan::Program neutral = program_of(none.lower());
+        const Operand whole(out, cards());
+        double count = 1;  // reduced to one, over all cards
+        for (int i = 0; i < in.shape.size(); ++i) {
+            count *= dims >> i & 1 ? static_cast<double>(in.shape[i]) : 1;
+        }
+        const plan::Reduction how{
+            static_cast<plan::ReduceOp>(op), dims, correction, count
+        };
+        run("reduce",
+            {out, in.base},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                const plan::View from = view_of(in, c), to = view_of(whole, c);
+                if (in.local(c).count() == 0) {
+                    plan::plan_map(neutral, {}, {to}, {}, at, commands);
+                } else {
+                    plan::plan_reduce(
+                        how, steps, {from}, from.sizes, {to}, at, commands
+                    );
+                }
+            });
     }
+
+    // ---- no kernels yet ----
 
     void CardDevice::softmax(const Operand&, int, bool, const Tensor&) {
         missing("softmax");
