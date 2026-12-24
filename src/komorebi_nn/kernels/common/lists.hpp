@@ -16,7 +16,9 @@ namespace nn {
         uint32_t count;    // pages
         uint32_t address;  // the target's bank address
         uint32_t bytes;    // of a page
-        uint32_t pad[11];
+        uint32_t offset;   // where in the page `part` bytes go; part 0: a whole page
+        uint32_t part;
+        uint32_t pad[9];
     };
 
     static_assert(sizeof(Slot) == 64);

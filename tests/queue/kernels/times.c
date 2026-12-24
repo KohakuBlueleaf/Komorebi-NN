@@ -23,8 +23,8 @@ static volatile uint32_t* times_line(uint32_t index) {
     return (volatile uint32_t*)(g_queue.status + TIMES_AT + 16u * index);
 }
 
-/* {thread's time, the core's clock then, how long the reading took}: the quickest of 32
- * reads, through the records' window, which is not used again. */
+/* {thread's time, the core's clock, how long the reading took, the X280's cycles}: the
+ * quickest of 32, through the records' window, which is not used again. */
 static void read_clock(uint32_t tile, uint32_t line) {
     volatile const uint32_t* clock = (
         (volatile const uint32_t*)host_window(RECORDS_WINDOW, tile, CORE_CLOCK, 0)
@@ -34,6 +34,8 @@ static void read_clock(uint32_t tile, uint32_t line) {
         x280_fence_iorw();
         const uint32_t before = (uint32_t)kmx_time();
         const uint32_t cycles = *clock;
+        uint64_t own;
+        __asm__ volatile("rdcycle %0" : "=r"(own));
         x280_fence_iorw();
         const uint32_t after = (uint32_t)kmx_time();
         if (after - before < best) {
@@ -41,6 +43,7 @@ static void read_clock(uint32_t tile, uint32_t line) {
             times_line(line)[0] = before + best / 2u;
             times_line(line)[1] = cycles;
             times_line(line)[2] = best;
+            times_line(line)[3] = (uint32_t)own;
         }
     }
 }

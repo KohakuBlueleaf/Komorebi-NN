@@ -176,13 +176,15 @@ def account(calls, opened, block):
     calls.download(out, 0, got.view(np.uint8))
     notes = got[2:258].reshape(128, 2)[10:120].astype(np.int64)
     times = words[page : page + 130 * 4].reshape(130, 4).astype(np.int64)
-    (at, cycle, width, _), (later, cycles, _, _) = times[128:]
+    (at, cycle, width, own), (later, cycles, _, owns) = times[128:]
     rate = (cycles - cycle) % 2**32 / ((later - at) % 2**32)  # cycles a tick
+    x280 = (owns - own) % 2**32 / ((later - at) % 2**32)
     first, last = ((notes[:, i] - cycle) / rate + at for i in (0, 1))
     before, after, taken, ticks = times[10:120].T
     print(
-        f"a core's clock: {rate * 50:.0f} MHz, read to +-{width / 100:.2f} us; "
-        f"a call with a block of {block} words after the one before it, in us:"
+        f"a core at {rate * 50:.0f} MHz, the X280 at {x280 * 50:.0f}, read to "
+        f"+-{width / 100:.2f} us; a call with a block of {block} words, after the "
+        f"one before it, in us:"
     )
     for name, spent in (
         ("whole", np.diff(before)),

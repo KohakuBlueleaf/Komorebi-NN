@@ -116,9 +116,8 @@ namespace nn {
         });
     }
 
-    // ---- recorded steps ----
-    // The commonest steps: the vector unit records one vector's instructions as they
-    // run and repeats them without the CPU, which would make each of them anew.
+    // Recorded steps: the vector unit keeps one vector's instructions as they run and
+    // repeats them without the CPU, which would make each of them anew.
 
     constexpr uint32_t kRows = 2;  // of a register to a vector, in raw addresses
 
@@ -385,9 +384,8 @@ namespace nn {
         });
     }
 
-    // What is left of x by j pi / 2, j an integer: pi / 2 in four parts, the first
-    // three short enough for exact products with half of j. NaN from 2^22 on, where j's
-    // own rounding ends. Prgm0 and 1 hold the last two.
+    // What is left of x by j pi / 2, j an integer, pi / 2 in four parts (Prgm0 and 1
+    // the last two); NaN from 2^22 on, where j's own rounding ends.
     sfpi_inline vFloat turned_back(vFloat x, vFloat j) {
         const vFloat high = high_bits(j);
         const vFloat low = j - high;
@@ -1632,6 +1630,8 @@ namespace nn {
                 ckernel::math::clear_dst_reg_addr();
                 break;
             }
+            case kNotI:
+                NN_ONE(vInt, ~x);
             case kToF:
                 each([&]() __attribute__((always_inline)) {
                     store(dst, to_f(get<vInt>(a)));

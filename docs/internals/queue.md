@@ -121,6 +121,12 @@ too, and before the process's memory is unmapped. The queue has it write the thr
 word, so the thread ends within microseconds. The status page and the error records lie in the
 driver's own hugepage, not in the process's memory.
 
+Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
+the session's 1350, but for a file opened as one that asks for power itself (`held`). The files
+for the link routers are opened after the session and are held. The first file, which stops
+the thread, is an ordinary one opened before the session: the kernel closes a dying process's
+last file first, and when only held files are left the driver cuts the power at once.
+
 The next process that opens the card finds the X280's two clusters in a program that is
 over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
 needed. A process that is stopped and continued (Ctrl-Z) keeps its card.
@@ -138,6 +144,7 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `.. --calls 0 --moves 2000 --exchanges 500 --rounds 8` | the Device against the host reference, bit for bit |
 | `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
 | `KOMOREBI_NN_DEVICE=cards python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
+| `KOMOREBI_NN_DEVICE=cards python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
 in microseconds (`--account`):
