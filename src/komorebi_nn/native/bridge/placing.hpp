@@ -1,0 +1,69 @@
+// Where a view of a placed tensor lies, and the ways a call can be placed.
+#pragma once
+
+#include <span>
+#include <vector>
+
+#include "bridge/tensor.hpp"
+
+namespace knn {
+
+    // Where the elements of an input are, with nothing moved between cards.
+    struct Lies {
+        Placement at;  // of a tensor of the view's shape
+        std::vector<View>
+            views;         // each card's part of it, over that card's part of base
+        bool kept = true;  // false: only the whole base on a card has them all
+    };
+
+    Lies lies(const Input& in, int cards);
+
+    // The views that read an input placed `same` as a tensor placed `at`.
+    std::vector<View> parts_of(const View& view, Placement at, int cards);
+
+    // One way to run a call: where it wants each input, where its result is, the part
+    // of the work its busiest card does, and the bytes exchanged for the result.
+    struct Way {
+        std::vector<Placement> inputs;
+        Placement out;
+        double part = 1;
+        double bytes = 0;
+    };
+
+    // The common shape of two that broadcast; raises naming both when they do not.
+    Dims broadcast(const Dims& a, const Dims& b);
+
+    // `in` with leading dims of size 1 up to `rank`; expanded to `shape`.
+    Input with_rank(const Input& in, int rank);
+    Input expanded(const Input& in, const Dims& shape);
+
+    // The view reads its whole base in order: as the base itself, or in another shape.
+    bool is_whole(const Input& in);
+    bool in_order(const View& view, const Dims& base);
+
+    // The order a tensor's dims lie in memory, from the slowest: order[k] is a dim.
+    // Dims of size 1 keep their place; an expanded or flipped view has the plain order.
+    Dims order_of(const View& view);
+    // The order a call over `shape` runs in and gives its result in: that of the first
+    // input that is not broadcast and not row-major; row-major without one.
+    Dims common_order(std::span<const Input> inputs, const Dims& shape);
+    Dims plain_order(int rank);
+    // Channels last: 0, 2, .., 1.
+    Dims image_order(int rank);
+    Dims inverse(const Dims& order);
+
+    // What the dims order[0], order[1], .. are of these.
+    Dims permuted(const Dims& d, const Dims& order);
+    uint32_t permuted(uint32_t dims, const Dims& order);
+    Placement permuted(Placement at, const Dims& order);
+    Input permuted(const Input& in, const Dims& order);
+    Operand permuted(const Operand& o, const Dims& order);
+    // `t`, made in `order`, seen in the plain one.
+    Input seen(const Tensor& t, const Dims& order);
+
+    // Whether two views of one tensor may share an element; read the same ones in
+    // order.
+    bool overlap(const View& a, const View& b);
+    bool same_places(const View& a, const View& b);
+
+}  // namespace knn

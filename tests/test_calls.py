@@ -1,0 +1,76 @@
+"""The package's own calls: packed attention, block floats, decoding, statistics."""
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import komorebi_nn as knn
+
+
+def test_attention_with_key_lengths(close):
+    q, k = torch.randn(2, 4, 5, 8), torch.randn(2, 2, 7, 8)
+    lengths = [3, 7]
+    out = knn.sdpa(q.to("tt"), k.to("tt"), k.to("tt"), key_lengths=lengths)
+    for b, n in enumerate(lengths):
+        wide = k[b : b + 1, :, :n].repeat_interleave(2, 1)
+        close(out[b : b + 1], F.scaled_dot_product_attention(q[b : b + 1], wide, wide))
+
+
+def test_packed_attention(close):
+    at = [0, 3, 3, 9, 10]
+    q, k, v = (torch.randn(10, 2, 8, requires_grad=True) for _ in range(3))
+    tt = [t.detach().to("tt").requires_grad_() for t in (q, k, v)]
+    for causal in (False, True):
+        rows = [
+            F.scaled_dot_product_attention(
+                *(t[a:b].transpose(0, 1) for t in (q, k, v)), is_causal=causal
+            ).transpose(0, 1)
+            for a, b in zip(at[:-1], at[1:], strict=True)
+            if b > a
+        ]
+        expected = torch.cat(rows)
+        out = knn.sdpa_varlen(*tt, at, is_causal=causal)
+        close(out, expected, 1e-4)
+        w = torch.randn(10, 2, 8)
+        grads = torch.autograd.grad(out, tt, w.to("tt"))
+        for g, e in zip(
+            grads, torch.autograd.grad(expected, (q, k, v), w), strict=True
+        ):
+            close(g, e, 1e-3, 1e-4)
+
+
+def test_block_floats(close):
+    model = nn.Sequential(nn.Linear(32, 32), nn.ReLU(), nn.Linear(32, 8))
+    x = torch.randn(4, 32)
+    expected = model(x)
+    model.to("tt")
+    assert knn.block_float_linears(model, skip=("2",)) == ["0"]
+    assert knn.storage_format(model[0].weight) == "bfp8"
+    close(model(x.to("tt")), expected, 0.05, 0.05)
+    with torch.no_grad():
+        model[0].weight.add_(1)
+    assert knn.storage_format(model[0].weight) != "bfp8"
+
+
+def test_decode_loop():
+    loop = knn.DecodeLoop(
+        lambda t: t * 2, torch.ones(1, device="tt"), lambda out, _: out, read_every=3
+    )
+    assert [int(v) for v in loop.run(5)] == [2, 4, 8, 16, 32]
+    loop.reset(torch.ones(1, device="tt"))
+    assert [int(v) for v in loop.run(9, stop=lambda v: v >= 8)] == [2, 4, 8]
+
+
+def test_statistics():
+    a = torch.randn(100)
+    stats = knn.diff_stats(a.to("tt"), a)
+    assert stats["abs_max"] == 0 and stats["nonfinite"] == 0
+    assert "cos 1.0" in knn.format_stats(stats)
+
+
+def test_device_module():
+    assert torch.tt.is_available() and torch.tt.device_count() == 1
+    assert torch.tt.current_device() == 0 and torch.tt.mesh_size() == knn.cards()
+    torch.tt.synchronize()
+    free, total = torch.tt.mem_get_info()
+    assert 0 < free <= total

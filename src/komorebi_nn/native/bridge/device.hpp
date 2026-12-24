@@ -1,0 +1,350 @@
+// What one implementation of the bridge provides: storage on its cards, and the calls.
+// bridge/host is the reference; bridge/card is the Tenstorrent one.
+//
+// The Bridge (bridge.hpp) has checked every argument, chosen the placements and made
+// the outputs before a call gets here, so:
+// - An input is an Operand: a base tensor and one view of it a card. takes() says which
+//   views a call can read (or map can write) as they lie; the Bridge makes every other
+//   one contiguous first, with move(). An operand that is whole() is always taken.
+// - An output is a tensor made by empty(), except where a call writes in place.
+// - A call does the same work on every card, each on its own part. The parts fit one
+//   another on each card, and no card needs what another holds: only exchange() and
+//   download() take data from other cards. A part can be empty on a card; a whole
+//   operand never is.
+// - A call returns at once and runs in the order of the calls it shares tensors with. A
+//   call that fails on a card calls fail() on its outputs' storages, and so on for the
+//   calls that read them; or it throws Error at once. Other work goes on either way.
+// - Calls come from more than one thread (torch runs a backward pass on its own).
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "bridge/expr.hpp"
+#include "bridge/tensor.hpp"
+
+namespace knn {
+
+    using Operands = std::span<const Operand>;
+
+    enum class ReduceOp : uint8_t { sum, mean, prod, max, min, argmax, argmin, var };
+    enum class ScanOp : uint8_t { sum, prod, max, min };
+    enum class ScatterOp : uint8_t { put, add, mul, max, min };
+    enum class WriteOp : uint8_t { put, add };
+    enum class RandomKind : uint8_t { bits, uniform, normal };
+
+    // The calls takes() is asked about. map_output: an output of map() written through
+    // a view, in place.
+    enum class Call : uint8_t {
+        map,
+        map_output,
+        reduce,
+        softmax,
+        normalize,
+        normalize_backward,
+        matmul,
+        conv,
+        conv_input_grad,
+        conv_weight_grad,
+        attention,
+        attention_backward,
+        max_pool,
+        write,
+        concat,
+        gather,
+        scatter,
+        scan,
+        sort,
+        nonzero
+    };
+
+    // How fast one card works, for choosing where a call runs. Estimates: a way of
+    // running a call takes its busiest card's work over the rate, plus for each
+    // exchange `start` and its bytes over `link`.
+    struct Rates {
+        double elements;    // steps on elements a second (map, reduce, ..)
+        double multiplies;  // of matmul, conv and attention, a second
+        double link;        // bytes a second between two cards
+        double start;       // seconds before an exchange's first byte
+    };
+
+    // A convolution's or a pooling's window, one value per spatial dim (1 to 3).
+    // pad_low and pad_high are the elements added before and after the dim.
+    struct Window {
+        Dims stride, pad_low, pad_high, dilation;
+    };
+
+    // Which keys a query sees, and the scores' factor. `mask` (null: none) is broadcast
+    // to [B, H, Sq, Sk]: a u8 mask keeps the keys that are not 0, a float mask is added
+    // to the scores. causal: query r sees keys 0 .. r. offsets_q / offsets_k (empty:
+    // none): B is 1 and the sequence dim holds sequences back to back, the k-th from
+    // offsets[k] to offsets[k + 1]; a query sees the keys of its own sequence, with
+    // causal the first min(Lk, r + 1 + Lk - Lq) of them.
+    struct Attention {
+        Operand mask;
+        bool causal = false;
+        double scale = 1;
+        std::vector<int64_t> offsets_q, offsets_k;
+    };
+
+    // Bytes on the fullest card.
+    struct Memory {
+        int64_t allocated = 0, peak = 0, total = 0;
+    };
+
+    class Device {
+    public:
+        virtual ~Device() = default;
+
+        virtual int cards() const = 0;
+        // A short name of what runs the calls, e.g. "host" or "blackhole".
+        virtual const char* kind() const = 0;
+        virtual Rates rates() const = 0;
+
+        // Whether `call` can read `operand`, a view that is not whole(), as it lies.
+        // The images of conv, its gradients and max_pool (x, grad) are always taken
+        // channels last, a dense [N, H, W, C] seen as [N, C, H, W]; any other is asked
+        // about, a whole() one too. What is not taken is moved: images to channels
+        // last. `position`: which argument it is, counted from 0 in the call's order
+        // below (attention's mask: after v; its backward's: after lse; map_output: 0
+        // for the first output).
+        virtual bool takes(Call call, int position, const Operand& operand) const = 0;
+
+        // Named counts since the start, for looking at what ran: calls by name ("move",
+        // "map", ..), and what the implementation wants to show.
+        virtual std::vector<std::pair<std::string, int64_t>> counts() const = 0;
+
+        // ---- storage ----
+
+        // A tensor with undefined contents, in a layout of the device's choice. Raises
+        // OutOfMemory naming the bytes asked and free when a card has no room.
+        virtual Tensor empty(DType dtype, const Dims& shape, Placement placement) = 0;
+        // Row-major host elements into every part of `out` (bfp8 / bfp4: from fp32).
+        // `data` has been read when it returns.
+        virtual void upload(const void* data, const Tensor& out) = 0;
+        // The whole of `in` as row-major host elements (bfp8 / bfp4: as fp32), after
+        // the calls that write it. From one card where every card holds it.
+        virtual void download(const Tensor& in, void* data) = 0;
+        // The values of `in` at the placement (and dtype) of `out`, between cards where
+        // a part is elsewhere. From partial: the terms combined, rounded once to out's
+        // dtype. Never to partial.
+        virtual void exchange(const Tensor& in, const Tensor& out) = 0;
+
+        // Waits for every call given so far. Raises nothing: failures stay on storages.
+        virtual void wait() = 0;
+        // A mark in the order of the calls; whether every call before it is done; wait.
+        virtual uint64_t event() = 0;
+        virtual bool done(uint64_t event) = 0;
+        virtual void wait(uint64_t event) = 0;
+
+        // Ends the device once every call is done: it takes no more. Tensors may still be
+        // freed after it.
+        virtual void close() {
+        }
+
+        virtual Memory memory() = 0;
+        virtual void reset_peak() = 0;
+
+        // ---- map ----
+
+        // outputs[k] = program(inputs), elementwise. An input's dim of size 1 is
+        // broadcast (the ranks are equal). An output is a whole new tensor or a view
+        // written in place, whose other elements keep their values. An input may be the
+        // same view as an output; it never overlaps one otherwise.
+        virtual void map(const Program& program, Operands inputs, Operands outputs) = 0;
+
+        // ---- reduce ----
+
+        // Over the dims in `dims` (bit d: dim d). `out` holds the kept dims' elements
+        // in order; the reduced dims are there with size 1 or not at all. argmax and
+        // argmin: the first position, row-major over the reduced dims. var: divided by
+        // the count less `correction`. An `out` placed partial gets this card's term
+        // (of a mean: its sum over the whole count).
+        virtual void reduce(
+            ReduceOp op,
+            const Operand& in,
+            uint32_t dims,
+            double correction,
+            const Tensor& out
+        ) = 0;
+        virtual void softmax(
+            const Operand& in, int dim, bool log, const Tensor& out
+        ) = 0;
+        // y = (x - mean) / sqrt(var + eps) * weight + bias over the dims in `dims`; var
+        // the mean squared difference. `mean` null: mean is taken as 0. weight and bias
+        // (null: none) have x's rank and broadcast. mean, var: fp32, the dims of `dims`
+        // of size 1.
+        virtual void normalize(
+            const Operand& x,
+            const Operand& weight,
+            const Operand& bias,
+            uint32_t dims,
+            double eps,
+            const Tensor& y,
+            const Tensor& mean,
+            const Tensor& var
+        ) = 0;
+        // Its gradients from the gradient of y (dx, dweight, dbias: null where not
+        // asked). dweight and dbias are summed over the dims where they have size 1,
+        // and are this card's term when placed partial.
+        virtual void normalize_backward(
+            const Operand& grad,
+            const Operand& x,
+            const Operand& mean,
+            const Operand& var,
+            const Operand& weight,
+            uint32_t dims,
+            double eps,
+            const Tensor& dx,
+            const Tensor& dweight,
+            const Tensor& dbias
+        ) = 0;
+
+        // ---- contract ----
+
+        // out [.., m, n] = a [.., m, k] b [.., k, n] + bias. A transposed operand is a
+        // view with its last two strides swapped. a and out have one rank; b has it, or
+        // is [k, n] for every matrix of a. Leading dims broadcast. bias (null: none):
+        // [n]. b may be a block float.
+        virtual void matmul(
+            const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+        ) = 0;
+        // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O].
+        // On each card the groups are x's channels there over w's second size. out,
+        // like dx and max_pool's results, is a new tensor made channels last.
+        virtual void conv(
+            const Operand& x,
+            const Operand& w,
+            const Operand& bias,
+            const Window& window,
+            const Operand& out
+        ) = 0;
+        // The gradients of conv() to x and to w, from the gradient of its output. An
+        // output placed partial gets this card's term.
+        virtual void conv_input_grad(
+            const Operand& grad,
+            const Operand& w,
+            const Window& window,
+            const Operand& dx
+        ) = 0;
+        virtual void conv_weight_grad(
+            const Operand& grad,
+            const Operand& x,
+            const Window& window,
+            const Tensor& dw
+        ) = 0;
+        // out [B, H, Sq, Dv] = softmax(q k^T scale + mask) v of q [B, H, Sq, D], k [B,
+        // Hk, Sk, D], v [B, Hk, Sk, Dv]; Hk divides H, each k head serving H / Hk query
+        // heads in turn. lse (null: not asked): fp32 [B, H, Sq, 1], the log of the sum
+        // of the exponentials of each query's scores. A query that sees no key gives 0.
+        // Heads split from a projection [B, S, H D] are views of it; out, a new tensor,
+        // lies in memory as q does where takes(attention, 4, out) allows it, so that
+        // joining the heads again is a view too, else row-major. In the backward dq, dk
+        // and dv lie as q, k and v do (positions 7, 8 and 9).
+        virtual void attention(
+            const Operand& q,
+            const Operand& k,
+            const Operand& v,
+            const Attention& how,
+            const Operand& out,
+            const Tensor& lse
+        ) = 0;
+        virtual void attention_backward(
+            const Operand& grad,
+            const Operand& q,
+            const Operand& k,
+            const Operand& v,
+            const Operand& out,
+            const Operand& lse,
+            const Attention& how,
+            const Operand& dq,
+            const Operand& dk,
+            const Operand& dv
+        ) = 0;
+        // The largest element under each window of x [N, C, ..]; padding never wins.
+        // indices: i32, its row-major position in x's spatial dims (the first of
+        // equals).
+        virtual void max_pool(
+            const Operand& x,
+            const Dims& kernel,
+            const Window& window,
+            const Operand& out,
+            const Operand& indices
+        ) = 0;
+
+        // ---- move ----
+
+        // out = the elements of `in`, any view.
+        virtual void move(const Operand& in, const Tensor& out) = 0;
+        // Writes `value` through `target`, any view, in place; what the view leaves out
+        // keeps its value, inside a page too. add: elements that share a place are
+        // summed. put: the view does not overlap itself.
+        virtual void write(WriteOp op, const Operand& target, const Operand& value) = 0;
+        // `in` itself in another shape of the same count, sharing its storage, when
+        // each card's part holds its elements in the same places so (row: always); else
+        // null.
+        virtual Tensor relabel(
+            const Tensor& in, const Dims& shape, Placement placement
+        ) = 0;
+        virtual void concat(Operands inputs, int dim, const Tensor& out) = 0;
+        // out[.., i, ..] = in[.., index[.., i, ..], ..] along `dim`. index: i32, in's
+        // rank; its other dims are in's, or 1 (one index for a whole row, plane, ..).
+        // An index outside 0 .. n - 1 fails the call, naming the index and n.
+        virtual void gather(
+            const Operand& in, const Operand& index, int dim, const Tensor& out
+        ) = 0;
+
+        // ---- scatter, scan, order ----
+
+        // target[.., index[.., i, ..], ..] op= source[.., i, ..] in place; index as in
+        // gather(). put: of several sources for one place, the last in row-major order.
+        virtual void scatter(
+            ScatterOp op,
+            const Tensor& target,
+            const Operand& index,
+            const Operand& source,
+            int dim
+        ) = 0;
+        // Running sum, product, max or min along `dim`. indices (null: not asked; max
+        // and min): the position of the running extreme, the last of equals.
+        virtual void scan(
+            ScanOp op,
+            const Operand& in,
+            int dim,
+            const Tensor& out,
+            const Tensor& indices
+        ) = 0;
+        // The first out.shape[dim] elements along `dim` in sorted order, and their
+        // positions. Equal elements stay in order; NaN is larger than every number.
+        virtual void sort(
+            const Operand& in,
+            int dim,
+            bool descending,
+            const Tensor& out,
+            const Tensor& indices
+        ) = 0;
+        // The positions of the elements that are not 0, [n, rank] i32 in row-major
+        // order. Waits, since n is a value. `in` is on every card.
+        virtual Tensor nonzero(const Operand& in) = 0;
+
+        // ---- random ----
+
+        // Element e of the whole tensor, counted from `offset` with the last dim's size
+        // rounded up to even, is word e & 1 of Threefry-2x32 (20 rounds) of counter
+        // e >> 1 (low word, high word) under key `seed` (low, high). bits: the word
+        // (i32). uniform: (word >> 8) 2^-24, in [0, 1); bf16 rounds down. normal:
+        // Box-Muller of the pair, r = sqrt(-2 log(((w0 >> 8) + 1) 2^-24)) and t = 2 pi
+        // (w1 >> 8) 2^-24: r cos t where e is even, r sin t where it is odd.
+        virtual void random(
+            RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
+        ) = 0;
+    };
+
+    // The reference: host memory, `cards` pretended cards of `bytes` each.
+    std::unique_ptr<Device> host_device(int cards, int64_t bytes);
+
+}  // namespace knn

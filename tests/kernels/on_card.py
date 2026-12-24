@@ -7,9 +7,9 @@ import sys
 import time
 from pathlib import Path
 
+import komorebi as km
 import numpy as np
 
-import komorebi as km
 from komorebi_nn.kernels.local import Local
 
 HANDLERS = [Local.copy, Local.pages, Local.map, Local.reduce]

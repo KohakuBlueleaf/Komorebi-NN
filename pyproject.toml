@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=77", "torch>=2.6", "komorebi-tt"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "komorebi-nn"
+version = "0.1.0"
+description = "A PyTorch device for Tenstorrent cards"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["torch>=2.6", "komorebi-tt"]
+
+[project.optional-dependencies]
+test = ["pytest", "pytest-xdist", "expecttest", "hypothesis"]
+
+# Kohaku-TT's names for torch.compile(backend=..), found by torch when it needs them.
+[project.entry-points."torch_dynamo_backends"]
+tt = "komorebi_nn.plain:as_it_is"
+ktt_tt = "komorebi_nn.plain:as_it_is"
+ktt_tt_aot = "komorebi_nn.plain:as_it_is"
+ktt_fuse = "komorebi_nn.plain:as_it_is"
+
+[project.urls]
+Repository = "https://github.com/KohakuBlueleaf/Komorebi-NN"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["komorebi_nn"]
+
+[tool.black]
+line-length = 88
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "D1", "PLC0415"]
+ignore = ["D105", "D107"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["komorebi_nn"]
+known-third-party = ["komorebi"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

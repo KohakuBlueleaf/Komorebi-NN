@@ -1,0 +1,696 @@
+#include "queue/queue.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <thread>
+
+#include "bridge/bridge.hpp"
+#include "komorebi/abi/km_abi.h"
+
+namespace knn {
+
+    namespace {
+
+        using Clock = std::chrono::steady_clock;
+
+        constexpr uint32_t kTransferCores = 16;
+        constexpr uint64_t kTransferBytes = 16 << 20;  // of one call, at most
+        constexpr double kWordSeconds = 5;  // a done push's last bytes on their way
+
+        double seconds_since(Clock::time_point from) {
+            return std::chrono::duration<double>(Clock::now() - from).count();
+        }
+
+        uint32_t load(const volatile uint8_t* at) {
+            return *reinterpret_cast<const volatile uint32_t*>(at);
+        }
+
+        // Spins, then yields, then sleeps, the longer a wait lasts.
+        class Pause {
+        public:
+            void operator()() {
+                if (++turns_ < 2000) {
+                    __builtin_ia32_pause();
+                } else if (turns_ < 4000) {
+                    std::this_thread::yield();
+                } else {
+                    std::this_thread::sleep_for(std::chrono::microseconds(50));
+                }
+            }
+
+        private:
+            uint32_t turns_ = 0;
+        };
+
+        std::string described(DType dtype, const Dims& shape) {
+            return std::string(name(dtype)) + shape.str();
+        }
+
+        // Rank `rank` of `count`'s share of `items`, as the cores divide a transfer.
+        uint64_t share(uint64_t items, uint64_t rank, uint64_t count) {
+            return items / count + (rank < items % count);
+        }
+
+    }  // namespace
+
+    CardStorage::CardStorage(std::shared_ptr<Queue> queue) :
+        banks(queue->banks()),
+        queue_(std::move(queue)),
+        fate_(std::make_shared<Fate>()) {
+        fate_->storage = this;
+    }
+
+    CardStorage::~CardStorage() {
+        queue_->release(*this);
+    }
+
+    Queue::Queue(QueueSpec spec) :
+        status_(spec.status),
+        banks_(spec.banks),
+        limit_(spec.limit),
+        next_(spec.first_call),
+        reaped_(spec.first_call - 1),
+        open_(KNQ_LINES) {
+        if (spec.cards.empty() || spec.cards.size() > KNQ_CARDS) {
+            throw Error("a queue is over 1 to 32 cards");
+        }
+        for (auto& card : spec.cards) {
+            cards_.emplace_back(std::move(card), spec.first_line);
+        }
+    }
+
+    Queue::~Queue() = default;
+
+    // ---- memory ----
+
+    std::shared_ptr<CardStorage> Queue::allocate(std::span<const uint64_t> bytes) {
+        auto storage = std::make_shared<CardStorage>(shared_from_this());
+        Lock lock(mutex_);
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            Card& card = cards_[c];
+            auto& part = storage->parts.emplace_back();
+            if (bytes[c] == 0) {
+                continue;
+            }
+            const auto address = card.arena.take(bytes[c], storage->reads_);
+            if (!address) {
+                const std::string message = (
+                    "card " + std::to_string(c) + " has no room for " +
+                    std::to_string(bytes[c] * banks_) +
+                    " bytes: " + std::to_string(card.arena.free() * banks_) +
+                    " are free, the longest run of them " +
+                    std::to_string(card.arena.largest() * banks_) + ", of " +
+                    std::to_string(card.spec.arena_bytes * banks_)
+                );
+                lock.unlock();  // the storage gives back the parts it has
+                throw OutOfMemory(message);
+            }
+            part = {*address, Arena::rounded(bytes[c])};
+            card.allocated += part.bytes;
+            card.peak = std::max(card.peak, card.allocated);
+        }
+        return storage;
+    }
+
+    void Queue::release(CardStorage& storage) {
+        Lock lock(mutex_);
+        storage.fate_->storage = nullptr;
+        Uses uses = storage.reads_;
+        uses.merge(storage.writes_);
+        for (size_t c = 0; c < storage.parts.size(); ++c) {
+            const auto& part = storage.parts[c];
+            if (part.bytes != 0) {
+                cards_[c].arena.give(part.address, part.bytes, uses);
+                cards_[c].allocated -= part.bytes;
+            }
+        }
+    }
+
+    Memory Queue::memory() {
+        Lock lock(mutex_);
+        Memory most;
+        for (const Card& card : cards_) {
+            const auto whole = [&](uint64_t bytes) {
+                return static_cast<int64_t>(bytes * banks_);
+            };
+            most.allocated = std::max(most.allocated, whole(card.allocated));
+            most.peak = std::max(most.peak, whole(card.peak));
+            most.total = std::max(most.total, whole(card.spec.arena_bytes));
+        }
+        return most;
+    }
+
+    void Queue::reset_peak() {
+        Lock lock(mutex_);
+        for (Card& card : cards_) {
+            card.peak = card.allocated;
+        }
+    }
+
+    // ---- calls ----
+
+    void Queue::require_alive() const {
+        if (!lost_.empty()) {
+            throw Error("the cards take no more calls: " + lost_);
+        }
+        if (closed_) {
+            throw Error("the device is closed");
+        }
+    }
+
+    uint64_t Queue::call(
+        const char* name,
+        std::span<const Tensor> reads,
+        std::span<const Tensor> writes,
+        std::span<const std::optional<Command>> commands,
+        bool crosses
+    ) {
+        Lock lock(mutex_);
+        return give(name, reads, writes, commands, crosses, lock);
+    }
+
+    uint64_t Queue::give(
+        const char* name,
+        std::span<const Tensor> reads,
+        std::span<const Tensor> writes,
+        std::span<const std::optional<Command>> commands,
+        bool crosses,
+        Lock& lock
+    ) {
+        for (const auto& command : commands) {
+            if (command && command->block.size() > KNQ_BLOCK_WORDS) {
+                throw Error(
+                    std::string(name) + ": a block of " +
+                    std::to_string(command->block.size()) + " words, the most is " +
+                    std::to_string(KNQ_BLOCK_WORDS)
+                );
+            }
+        }
+        require_alive();
+        reap();
+        constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
+        const auto room = [&] {  // in the list, and for the call's record
+            const uint64_t taken = next_ - 1 - reaped_;
+            uint32_t used = 0;
+            if (taken != 0) {
+                const Open& oldest = open_[(reaped_ + 1) % KNQ_LINES];
+                used = cards_[0].line - oldest.line;
+            }
+            return used + kMost <= KNQ_LINES;
+        };
+        if (!room()) {
+            until(lock, room);
+            require_alive();
+        }
+        const uint64_t number = next_++;
+        Uses after;
+        const auto storage_of = [](const Tensor& tensor) {
+            return static_cast<CardStorage*>(tensor.storage.get());
+        };
+        for (const Tensor& tensor : reads) {
+            if (tensor) {
+                after.merge(storage_of(tensor)->writes_);
+            }
+        }
+        for (const Tensor& tensor : writes) {
+            if (tensor) {
+                after.merge(storage_of(tensor)->writes_);
+                after.merge(storage_of(tensor)->reads_);
+            }
+        }
+        const bool over_cards = (
+            cards_.size() > 1 &&
+            (after.crossed > reaped_ || (crosses && after.last > reaped_))
+        );
+        const uint32_t cards = over_cards ? ~0u >> (32 - cards_.size()) : 0;
+        const uint32_t mask = after.last > reaped_ ? after.before(number) : 0;
+
+        Open& open = open_[number % KNQ_LINES];
+        open.name = name;
+        open.op = current_op();
+        open.line = cards_[0].line;
+        open.span_card = -1;
+        open.reads.clear();
+        open.writes.clear();
+        for (const Tensor& tensor : reads) {
+            if (tensor) {
+                storage_of(tensor)->reads_.add(number, crosses);
+                open.reads.push_back({
+                    storage_of(tensor)->fate_,
+                    tensor.dtype,
+                    tensor.shape
+                });
+            }
+        }
+        for (const Tensor& tensor : writes) {
+            if (tensor) {  // it waits for all before it: later calls wait for it alone
+                storage_of(tensor)->reads_ = {};
+                storage_of(tensor)->writes_ = {};
+                storage_of(tensor)->writes_.add(number, crosses);
+                open.writes.push_back({
+                    storage_of(tensor)->fate_,
+                    tensor.dtype,
+                    tensor.shape
+                });
+            }
+        }
+        // the same lines on every card, so that one count says what is free
+        uint32_t lines = 1;
+        for (const auto& command : commands) {
+            if (command) {
+                const size_t words = KNQ_E_BODY + command->block.size();
+                lines = (
+                    std::max<uint32_t>(lines, (words + KNQ_PAYLOAD - 1) / KNQ_PAYLOAD)
+                );
+            }
+        }
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            store(
+                static_cast<int>(c),
+                lines,
+                number,
+                mask,
+                cards,
+                commands[c] ? &*commands[c] : nullptr
+            );
+        }
+        return number;
+    }
+
+    void Queue::store(
+        int at,
+        uint32_t lines,
+        uint64_t call,
+        uint32_t after,
+        uint32_t cards,
+        const Command* command
+    ) {
+        Card& card = cards_[at];
+        std::array<uint32_t, 16 * (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 16>
+            words;
+        const auto put = [&](uint32_t payload, uint32_t value) {
+            words[payload / KNQ_PAYLOAD * 16 + KNQ_WORD(payload % KNQ_PAYLOAD)] = value;
+        };
+        put(KNQ_E_KIND, (command ? KNQ_COMMAND : KNQ_NOTHING) | lines << 8);
+        put(KNQ_E_NUMBER, static_cast<uint32_t>(call));
+        put(KNQ_E_AFTER, after);
+        put(KNQ_E_CARDS, cards);
+        if (command) {
+            put(
+                KNQ_E_HEADER,
+                command->handler | command->flags << 8 | command->program << 24
+            );
+            put(
+                KNQ_E_GROUP,
+                (card.spec.first_core + command->first) | command->cores << 16
+            );
+            put(KNQ_E_BLOCK, static_cast<uint32_t>(command->block.size()));
+            for (uint32_t i = 0; i < command->args.size(); ++i) {
+                put(KNQ_E_ARGUMENTS + i, command->args[i]);
+            }
+            for (uint32_t i = 0; i < command->block.size(); ++i) {
+                put(KNQ_E_BODY + i, command->block[i]);
+            }
+        }
+        for (uint32_t line = 0; line < lines; ++line) {
+            uint32_t* first = words.data() + 16 * line;
+            first[0] = first[4] = first[8] = first[12] = card.line + line;
+        }
+        card.spec.port->lines(card.line, words.data(), lines);
+        card.line += lines;
+    }
+
+    // ---- completions ----
+
+    void Queue::reap() {
+        if (closed_) {  // all are done, and the status page may be gone
+            return;
+        }
+        uint64_t done = next_ - 1;
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            const uint32_t low = load(status_ + KNQ_S_DONE(c));
+            const auto ahead = (
+                static_cast<int32_t>(low - static_cast<uint32_t>(reaped_))
+            );
+            done = std::min(done, reaped_ + static_cast<uint64_t>(std::max(ahead, 0)));
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        while (reaped_ < done) {
+            settle(reaped_ + 1);
+            ++reaped_;
+        }
+    }
+
+    // A call is done on every card: its error, or one of what it read, is its results'.
+    void Queue::settle(uint64_t call) {
+        Open& open = open_[call % KNQ_LINES];
+        std::string failure = failure_of(call, open);
+        for (const Operand& read : open.reads) {
+            if (failure.empty()) {
+                failure = read.fate->failure;
+            }
+        }
+        if (!failure.empty()) {
+            for (const Operand& write : open.writes) {
+                if (write.fate->failure.empty()) {
+                    write.fate->failure = failure;
+                    if (write.fate->storage != nullptr) {
+                        write.fate->storage->fail(failure);
+                    }
+                }
+            }
+        }
+        if (open.span_card >= 0) {
+            unstage(open.span_card, open.span);
+        }
+        open.reads.clear();
+        open.writes.clear();
+    }
+
+    std::string Queue::failure_of(uint64_t call, const Open& open) const {
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            const auto low = static_cast<uint32_t>(call);
+            const CardSpec& card = cards_[c].spec;
+            const volatile uint8_t*
+                record = (card.channel + card.records + KNQ_RECORD(low));
+            const uint32_t what = load(record + 4);
+            if (what == 0 || load(record) != low) {
+                continue;
+            }
+            std::string text = open.op != nullptr ? open.op : open.name;
+            text += "(";
+            for (size_t i = 0; i < open.reads.size(); ++i) {
+                text += i ? ", " : "";
+                text += described(open.reads[i].dtype, open.reads[i].shape);
+            }
+            text += ") -> ";
+            for (size_t i = 0; i < open.writes.size(); ++i) {
+                text += i ? ", " : "";
+                text += described(open.writes[i].dtype, open.writes[i].shape);
+            }
+            text += " failed on card " + std::to_string(c) + " in " + open.name + ": ";
+            const std::string detail = std::to_string(what >> 8);
+            const std::string word = std::to_string(load(record + 8));
+            switch (what & 0xFF) {
+                case KNQ_REFUSED:
+                    return (
+                        text + "the card refused the command (reason " + detail + ")"
+                    );
+                case KNQ_LATE:
+                    return text + "it was not done by its deadline and was given up";
+                default:
+                    return text + "the kernel reported error " + word;
+            }
+        }
+        return {};
+    }
+
+    void Queue::lose(std::string why) {
+        lost_ = std::move(why);
+        for (uint64_t call = reaped_ + 1; call < next_; ++call) {
+            for (const Operand& write : open_[call % KNQ_LINES].writes) {
+                if (write.fate->failure.empty()) {
+                    write.fate->failure = lost_;
+                    if (write.fate->storage != nullptr) {
+                        write.fate->storage->fail(lost_);
+                    }
+                }
+            }
+        }
+        reaped_ = next_ - 1;
+    }
+
+    template <class Ready>
+    void Queue::until(Lock& lock, Ready ready) {
+        Pause pause;
+        uint64_t seen = reaped_;
+        auto since = Clock::now();
+        for (uint32_t turn = 1; lost_.empty(); ++turn) {
+            reap();
+            if (ready()) {
+                return;
+            }
+            if (reaped_ != seen || reaped_ == next_ - 1) {
+                seen = reaped_;
+                since = Clock::now();
+            }
+            if (turn % 1024 == 0) {
+                for (size_t c = 0; c < cards_.size(); ++c) {
+                    const volatile uint8_t* state = status_ + KNQ_S_STATE(c);
+                    if (load(state) == KNQ_STATE_BROKEN) {
+                        lose(
+                            "card " + std::to_string(c) + "'s queue stopped (cause " +
+                            std::to_string(load(state + 4)) + ", word " +
+                            std::to_string(load(state + 8)) + ")"
+                        );
+                        return;
+                    }
+                }
+                if (seconds_since(since) > limit_) {
+                    const Open& oldest = open_[(reaped_ + 1) % KNQ_LINES];
+                    lose(
+                        std::string("no call was done for ") +
+                        std::to_string(static_cast<int>(limit_)) +
+                        " s; the oldest is " +
+                        (oldest.op != nullptr ? oldest.op : oldest.name)
+                    );
+                    return;
+                }
+            }
+            lock.unlock();
+            pause();
+            lock.lock();
+        }
+    }
+
+    uint64_t Queue::last() {
+        Lock lock(mutex_);
+        return next_ - 1;
+    }
+
+    bool Queue::done(uint64_t call) {
+        Lock lock(mutex_);
+        reap();
+        return reaped_ >= call;
+    }
+
+    void Queue::wait(uint64_t call) {
+        Lock lock(mutex_);
+        until(lock, [&] {
+            return reaped_ >= call;
+        });
+    }
+
+    std::string Queue::lost() {
+        Lock lock(mutex_);
+        return lost_;
+    }
+
+    void Queue::close() {
+        Lock lock(mutex_);
+        if (closed_) {
+            return;
+        }
+        until(lock, [&] {
+            return reaped_ == next_ - 1;
+        });
+        closed_ = true;
+        for (Card& card : cards_) {
+            if (lost_.empty()) {
+                std::array<uint32_t, 16> words{};
+                words[0] = words[4] = words[8] = words[12] = card.line;
+                words[KNQ_WORD(KNQ_E_KIND)] = KNQ_END | 1u << 8;
+                words[KNQ_WORD(KNQ_E_NUMBER)] = static_cast<uint32_t>(next_);
+                card.spec.port->lines(card.line++, words.data(), 1);
+            }
+            card.spec.port.reset();  // the card may close before the last storage goes
+        }
+    }
+
+    // ---- the host channel ----
+
+    std::optional<Queue::Staging> Queue::stage(int at, uint64_t bytes) {
+        Card& card = cards_[at];
+        auto& spans = card.spans;
+        const uint64_t begin = card.spec.staging, end = card.spec.channel_bytes;
+        uint64_t offset = begin;
+        if (!spans.empty()) {
+            const uint64_t oldest = spans.front().begin;
+            offset = spans.back().end;
+            if (spans.back().begin >= oldest) {
+                if (offset + bytes > end) {
+                    offset = begin;  // the rest of the channel is left out
+                    if (offset + bytes > oldest) {
+                        return std::nullopt;
+                    }
+                }
+            } else if (offset + bytes > oldest) {
+                return std::nullopt;
+            }
+        } else if (offset + bytes > end) {
+            return std::nullopt;
+        }
+        spans.push_back({offset, offset + bytes, false});
+        return Staging{card.span_id + spans.size() - 1, offset};
+    }
+
+    void Queue::unstage(int at, uint64_t id) {
+        Card& card = cards_[at];
+        card.spans[id - card.span_id].free = true;
+        while (!card.spans.empty() && card.spans.front().free) {
+            card.spans.pop_front();
+            ++card.span_id;
+        }
+    }
+
+    Command Queue::transfer(
+        bool to_card,
+        const Tensor& tensor,
+        int at,
+        uint64_t first,
+        uint64_t pages,
+        uint64_t offset
+    ) const {
+        const CardSpec& card = cards_[at].spec;
+        const auto page = static_cast<uint32_t>(bytes_of(tensor.dtype, kPageElements));
+        const uint32_t chunk = std::max(card.chunk / page, 1u) * page;
+        const uint64_t chunks = (pages * page + chunk - 1) / chunk;
+        Command command;
+        command.handler = to_card ? KM_HANDLER_PULL : KM_HANDLER_PUSH;
+        command.cores = static_cast<uint32_t>(
+            std::min<uint64_t>({chunks, kTransferCores, card.cores})
+        );
+        command.args[KM_TRANSFER_ADDRESS] = address(tensor, at);
+        command.args[KM_TRANSFER_PAGE] = page;
+        command.args[KM_TRANSFER_FIRST] = static_cast<uint32_t>(first);
+        command.args[KM_TRANSFER_PAGES] = static_cast<uint32_t>(pages);
+        command.args[KM_TRANSFER_OFFSET] = static_cast<uint32_t>(offset);
+        command.args[KM_TRANSFER_WORDS] = static_cast<uint32_t>(offset + pages * page);
+        command.args[KM_TRANSFER_REGION] = static_cast<uint32_t>(card.channel_bytes);
+        command.args[KM_TRANSFER_NONCE] = static_cast<uint32_t>(next_) | 1u;
+        command.args[KM_TRANSFER_BUFFER] = card.buffer;
+        command.args[KM_TRANSFER_CHUNK] = chunk;
+        return command;
+    }
+
+    void Queue::pull(const Tensor& out, int at, uint64_t pages, const Fill& fill) {
+        const auto page = static_cast<uint64_t>(bytes_of(out.dtype, kPageElements));
+        const uint64_t words = kTransferCores * KM_TRANSFER_WORD_BYTES;
+        const uint64_t most = kTransferBytes / page;
+        for (uint64_t first = 0; first < pages; first += most) {
+            const uint64_t count = std::min(most, pages - first);
+            std::optional<Staging> room;
+            {
+                Lock lock(mutex_);
+                require_alive();
+                until(lock, [&] {
+                    room = stage(at, count * page + words);
+                    return room.has_value();
+                });
+                require_alive();
+            }
+            fill(cards_[at].spec.channel + room->offset, first, count);
+            Lock lock(mutex_);
+            std::vector<std::optional<Command>> commands(cards_.size());
+            commands[at] = transfer(true, out, at, first, count, room->offset);
+            const uint64_t call = give("upload", {}, {&out, 1}, commands, false, lock);
+            open_[call % KNQ_LINES].span_card = at;
+            open_[call % KNQ_LINES].span = room->id;
+        }
+    }
+
+    void Queue::push(const Tensor& in, int at, uint64_t pages, const Use& use) {
+        struct Piece {
+            uint64_t call, first, pages;
+            Staging room;
+            Command command;
+        };
+
+        const auto page = static_cast<uint64_t>(bytes_of(in.dtype, kPageElements));
+        const uint64_t slots = kTransferCores * KM_TRANSFER_WORD_BYTES;
+        const uint64_t most = kTransferBytes / page;
+        uint8_t* channel = cards_[at].spec.channel;
+        std::deque<Piece> pieces;
+        const auto start = [&](Lock& lock, uint64_t first) {
+            const uint64_t count = std::min(most, pages - first);
+            const auto room = stage(at, count * page + slots);
+            if (!room) {
+                return false;
+            }
+            std::memset(channel + room->offset + count * page, 0, slots);
+            std::vector<std::optional<Command>> commands(cards_.size());
+            commands[at] = transfer(false, in, at, first, count, room->offset);
+            const Command command = *commands[at];
+            const uint64_t call = give("download", {&in, 1}, {}, commands, false, lock);
+            pieces.push_back({call, first, count, *room, command});
+            return true;
+        };
+        // every word a core writes after its pages, there once its pages are
+        const auto landed = [&](const Piece& piece) {
+            const volatile uint8_t*
+                word = (channel + piece.command.args[KM_TRANSFER_WORDS]);
+            const uint32_t nonce = piece.command.args[KM_TRANSFER_NONCE];
+            for (uint32_t rank = 0; rank < piece.command.cores; ++rank) {
+                const uint64_t bytes = (
+                    share(piece.pages, rank, piece.command.cores) * page
+                );
+                if (
+                    load(word) != nonce || load(word + 4) != bytes ||
+                    load(word + 8) != rank ||
+                    load(word + 12) != (KM_TRANSFER_MARK ^ nonce)
+                ) {
+                    return false;
+                }
+                word += KM_TRANSFER_WORD_BYTES;
+            }
+            return true;
+        };
+        uint64_t next = 0;
+        while (next < pages || !pieces.empty()) {
+            {
+                Lock lock(mutex_);
+                require_alive();
+                while (next < pages && pieces.size() < 4 && start(lock, next)) {
+                    next += pieces.back().pages;
+                }
+                if (pieces.empty()) {  // others hold the channel
+                    until(lock, [&] {
+                        return start(lock, next);
+                    });
+                    require_alive();
+                    next += pieces.back().pages;
+                }
+                until(lock, [&] {
+                    return reaped_ >= pieces.front().call;
+                });
+                require_alive();
+            }
+            const Piece piece = pieces.front();
+            pieces.pop_front();
+            const auto done = Clock::now();
+            Pause pause;
+            bool there = landed(piece);
+            while (!there && seconds_since(done) < kWordSeconds) {
+                pause();
+                there = landed(piece);
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (there) {
+                use(channel + piece.room.offset, piece.first, piece.pages);
+            }
+            Lock lock(mutex_);
+            unstage(at, piece.room.id);
+            if (!there) {
+                for (const Piece& left : pieces) {
+                    unstage(at, left.room.id);
+                }
+                throw Error(
+                    "a download from card " + std::to_string(at) +
+                    " did not arrive: the call is done but its last bytes are not here"
+                );
+            }
+        }
+    }
+
+}  // namespace knn

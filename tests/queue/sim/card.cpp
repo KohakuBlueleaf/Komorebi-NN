@@ -1,0 +1,261 @@
+// A simulated card's dispatcher and cores: commands in flight advance in random order,
+// each reading first and writing in two halves, so a missing wait gives wrong values.
+#include "card.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <random>
+#include <vector>
+
+extern "C" {
+#include "kmx.h"
+#include "kmx_layout.h"
+}
+#include "../../../src/komorebi_nn/native/queue/abi.h"
+#include "../kernels/calls/calls.h"
+#include "../../../src/komorebi_nn/kernels/exchange/exchange.h"
+
+// The moves' own reader on the host (tests/kernels/api.cpp).
+extern "C" void nn_banks(uint8_t* bytes, uint32_t count, uint64_t each);
+extern "C" int nn_host_run(
+    uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t bytes
+);
+
+namespace {
+    struct Job {
+        km_command_t command;
+        uint32_t handle;
+        int step = 0;
+        int slow = 0;  // turns it still sleeps; others are refused meanwhile
+        std::vector<uint8_t> out;
+        uint32_t result = 0;
+        bool late = false;
+    };
+
+    const SimCard* sim;
+    std::mt19937_64 dice;
+    std::deque<Job> jobs;
+    std::deque<kmx_event> events;
+    uint32_t next_handle;
+    alignas(64) uint8_t blocks[KNQ_REGION_BYTES];
+
+    uint8_t* page(uint32_t card, uint32_t address, uint32_t bytes, uint64_t number) {
+        return (
+            sim->dram[card] + (number % sim->banks) * sim->bank_bytes + address +
+            number / sim->banks * bytes
+        );
+    }
+
+    std::vector<uint8_t> read(
+        uint32_t card, uint32_t address, uint32_t bytes, uint64_t first, uint64_t pages
+    ) {
+        std::vector<uint8_t> out(pages * bytes);
+        for (uint64_t p = 0; p < pages; ++p) {
+            std::memcpy(&out[p * bytes], page(card, address, bytes, first + p), bytes);
+        }
+        return out;
+    }
+
+    // The bytes a command writes, from memory as it is now.
+    void look(Job& job) {
+        const km_command_t& c = job.command;
+        const uint32_t handler = c.hdr & 0xFF;
+        if (c.hdr >> 24 == 2) {  // a move, whole
+            nn_banks(sim->dram[sim->card], sim->banks, sim->bank_bytes);
+            job.late = (
+                nn_host_run(handler - 1, c.group >> 16, blocks + c.a7, c.a8) != 0
+            );
+        } else if (c.hdr >> 24 == 1) {  // the exchange
+            job.out.resize(uint64_t(c.a1) * c.a4);
+            for (uint32_t at = 0; at < c.a1; ++at) {
+                const uint32_t from = exchange_run(at, 1, c.a6, c.a7, c.a9).page;
+                std::memcpy(
+                    &job.out[uint64_t(at) * c.a4], page(c.a3, c.a2, c.a4, from), c.a4
+                );
+            }
+        } else if (handler == KM_HANDLER_PULL) {
+            job.out.assign(
+                sim->channel + c.a4, sim->channel + c.a4 + uint64_t(c.a3) * c.a1
+            );
+        } else if (handler == KM_HANDLER_PUSH) {
+            job.out = read(sim->card, c.a0, c.a1, c.a2, c.a3);
+        } else if (handler == CALL_FILL) {
+            job.out.resize(uint64_t(c.a1) * CALL_PAGE);
+            auto* words = reinterpret_cast<uint32_t*>(job.out.data());
+            std::fill(words, words + job.out.size() / 4, c.a2);
+        } else if (handler == CALL_ADD) {
+            job.out = read(sim->card, c.a2, CALL_PAGE, 0, c.a1);
+            const auto other = read(sim->card, c.a3, CALL_PAGE, 0, c.a1);
+            auto* to = reinterpret_cast<float*>(job.out.data());
+            const auto* from = reinterpret_cast<const float*>(other.data());
+            for (size_t i = 0; i < job.out.size() / 4; ++i) {
+                to[i] += from[i];
+            }
+        } else if (handler == CALL_FAIL) {
+            job.result = c.a1;
+        } else if (handler == CALL_HANG) {
+            job.late = true;
+        } else if (handler == CALL_SUM) {
+            uint32_t sum = 0, word = 0;
+            const uint8_t* block = blocks + c.a7;
+            for (uint32_t at = 0; at < c.a8; at += 4) {
+                std::memcpy(&word, block + at, 4);
+                sum += word;
+            }
+            job.out.resize(uint64_t(c.a1) * CALL_PAGE);
+            auto* words = reinterpret_cast<uint32_t*>(job.out.data());
+            std::fill(words, words + job.out.size() / 4, sum);
+        }
+    }
+
+    void write(Job& job, bool second) {
+        const km_command_t& c = job.command;
+        const uint32_t handler = c.hdr & 0xFF;
+        if (job.out.empty()) {
+            return;
+        }
+        if (handler == KM_HANDLER_PUSH) {
+            const uint64_t half = job.out.size() / 2;
+            std::memcpy(
+                sim->channel + c.a4 + (second ? half : 0),
+                job.out.data() + (second ? half : 0),
+                second ? job.out.size() - half : half
+            );
+            const uint32_t count = c.group >> 16;
+            for (uint32_t rank = 0; second && rank < count; ++rank) {
+                const uint32_t share = c.a3 / count + (rank < c.a3 % count);
+                const uint32_t words[4] = {
+                    c.a7, share * c.a1, rank, c.a7 ^ KM_TRANSFER_MARK
+                };
+                std::memcpy(sim->channel + c.a5 + rank * 64, words, 16);
+            }
+            return;
+        }
+        const bool pull = handler == KM_HANDLER_PULL;
+        const bool fetch = c.hdr >> 24 == 1;
+        const uint32_t bytes = pull ? c.a1 : fetch ? c.a4 : CALL_PAGE;
+        const uint64_t first = pull ? c.a2 : 0, pages = job.out.size() / bytes;
+        for (
+            uint64_t p = second ? pages / 2 : 0; p < (second ? pages : pages / 2); ++p
+        ) {
+            const uint64_t to = (
+                fetch ? exchange_run(p, 1, c.a5, c.a7, c.a8).page : first + p
+            );
+            std::memcpy(page(sim->card, c.a0, bytes, to), &job.out[p * bytes], bytes);
+        }
+    }
+
+    void advance() {
+        if (jobs.empty() || dice() % 4 == 0) {
+            return;
+        }
+        const size_t at = dice() % jobs.size();
+        Job& job = jobs[at];
+        if (job.slow > 0) {
+            --job.slow;
+            return;
+        }
+        const bool any_slow = std::any_of(jobs.begin(), jobs.end(), [](const Job& one) {
+            return one.slow > 0;
+        });
+        if (job.step == 0 && dice() % (any_slow ? 2 : 64) == 0) {
+            events.push_back({job.handle, KM_EVENT_REJECTED, KMX_REJECT_BUSY, 0});
+            if (any_slow || dice() % 2) {
+                events.push_back({0, KMX_EVENT_WAKE, 0, 0});
+            }
+            jobs.erase(jobs.begin() + at);
+            return;
+        }
+        if (job.step == 0) {
+            look(job);
+        } else if (job.step < 3) {
+            write(job, job.step == 2);
+        }
+        if (++job.step == 4) {
+            const uint32_t kind = job.late ? KM_EVENT_TIMEOUT : KM_EVENT_DONE;
+            const bool result = (job.command.hdr >> 8) & KM_FLAG_RESULT;
+            events.push_back({job.handle, kind, 0, result ? job.result : 77});
+            jobs.erase(jobs.begin() + at);
+        }
+    }
+}  // namespace
+
+extern "C" {
+const kmx_args* kmx_args_get(void) {
+    return reinterpret_cast<const kmx_args*>(sim->list);
+}
+
+void* kmx_region(int, uint64_t* bytes) {
+    *bytes = sizeof(blocks);
+    return blocks;
+}
+
+void kmx_flush_at(int, uint64_t, uint64_t) {
+}
+
+int kmx_block(km_command_t* command, int, uint64_t offset, uint32_t bytes) {
+    command->a7 = static_cast<uint32_t>(offset);
+    command->a8 = bytes;
+    return KMX_OK;
+}
+
+void kmx_command(
+    km_command_t* c, uint32_t program, uint32_t handler, uint32_t first, uint32_t count
+) {
+    *c = {};
+    c->hdr = handler | program << 24;
+    c->group = first | count << 16;
+}
+
+int kmx_submit(const km_command_t* command, uint32_t* handle) {
+    if (jobs.size() >= 16) {
+        return KMX_FULL;
+    }
+    *handle = ++next_handle;
+    jobs.emplace_back().command = *command;
+    jobs.back().handle = *handle;
+    jobs.back().slow = dice() % 5000 == 0 ? 20000 : 0;
+    return KMX_OK;
+}
+
+int kmx_poll(kmx_event* event) {
+    advance();
+    if (events.empty()) {
+        return KMX_NONE;
+    }
+    *event = events.front();
+    events.pop_front();
+    return KMX_OK;
+}
+
+uint64_t kmx_time(void) {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() / 20;
+}
+
+int kmx_stop_requested(void) {
+    return *sim->stop != 0;
+}
+
+void kmx_progress(uint32_t) {
+}
+
+uint32_t sim_card(const SimCard* card) {
+    sim = card;
+    dice.seed(card->seed);
+    km_command_t serve = {};
+    const auto status = reinterpret_cast<uint64_t>(card->status);
+    serve.hdr = KNQ_HANDLER_SERVE;
+    serve.a1 = static_cast<uint32_t>(status);
+    serve.a2 = static_cast<uint32_t>(status >> 32);
+    serve.a4 = card->card | card->most << 8;
+    serve.a5 = card->first_call;
+    serve.a6 = card->first_line;
+    const auto records = reinterpret_cast<uint64_t>(card->records);
+    serve.a7 = static_cast<uint32_t>(records);
+    serve.a8 = static_cast<uint32_t>(records >> 32);
+    return kmx_program(&serve);
+}
+}

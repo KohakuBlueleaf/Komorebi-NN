@@ -1,0 +1,179 @@
+---
+title: The queue
+summary: How a call becomes work the cards run by themselves - the order calls run in, the list, memory, errors, and what is left when a process dies.
+---
+
+# The queue
+
+`src/komorebi_nn/native/queue/` turns a call into an entry of a list on each card. A thread on
+the card's X280 runs the list; the host only appends to it.
+
+| File | What |
+|---|---|
+| `abi.h` | what the host and the thread share: the list's lines, the entry, the status page, the error records |
+| `thread/queue.c` | the thread |
+| `queue.hpp` `queue.cpp` | `Queue`: order, append, completions, errors, upload and download |
+| `uses.hpp` `arena.hpp` | which calls used a piece of memory; the allocator |
+| `places.hpp` | the queue made from the numbers a loaded session gives |
+| `../cards/cards.cpp` | the only file with tt-metal's types: the window onto the list, the status page. A module of its own (`_cards`), built when cards are first opened |
+| `../bridge/card/` | the Device on the cards: `memory.*` storage, transfers, exchanges; `device.*` the calls |
+| `../../session.py` `../../driver.py` | the Komorebi session under it; what is asked of the card's driver |
+
+## The order of calls
+
+Calls have one number each, the same on every card, in the order the host gave them
+(calls from several threads: the order in which they took the queue's lock).
+
+**The rule.** A call sees the values left by the calls given before it that write what it
+reads, and by no later one. For that, call *n* starts on a card only when these are done:
+
+1. every earlier call that writes a storage *n* reads or writes, or that reads a storage *n*
+   writes: on that card;
+2. the same calls on **every** card, when *n* itself reads other cards' memory, or when one
+   of them did (so a card does not overwrite what another is still reading);
+3. every earlier call that used memory now part of a storage *n* writes for the first time;
+4. call *n* - 32 and all before it, on that card.
+
+Everything else may run at the same time and end in any order, at most 8 commands a card. The
+unit is the storage: two calls that write different parts of one storage run one after
+the other.
+
+A call that reads other cards must say so (`crosses`), and it may read there only what its
+`reads` name. A call never writes another card's memory. Whoever writes a call names every
+tensor its kernels touch in `reads` or `writes`; the queue cannot see more than that.
+
+Seen from the host: `upload` has read its data when it returns, and later calls see it;
+`download` waits for the calls that write the tensor; `done(event)` is true once every call
+up to the event is done on every card.
+
+**How it is kept.** A storage has two sets, the calls that wrote it and those that read it
+since (`Uses`: the last call and a bit for each of the 31 before it). A call takes the union
+of the sets rule 1 names; that is a 32-bit mask in its entry, and the thread clears a bit when
+that call ends. A call that writes a storage has waited for all of its earlier calls, so it
+replaces both sets. A freed range of memory keeps the sets of the storages that were there,
+and a new storage starts with them (rule 3): nothing waits when memory is freed or taken.
+For rule 2 the entry names the other cards, and the thread reads their word of the status page.
+
+`tests/queue/test_queue.py` runs the thread's own code on simulated cards that end commands in
+any order, each reading its inputs at one moment and writing its output in two later ones.
+Leaving out any one of the four parts of the rule makes it fail.
+
+## From a call to the queue
+
+`CardDevice::run` (`bridge/card/device.cpp`) is the way every call takes: for each card it has
+the family's planner (`kernels/plan/`) give its commands, finds the tensors each command names
+by their bank addresses, and gives the i-th commands of all cards to the queue as one call.
+Scratch a planner asks for is a storage, freed with the call and used again only after it.
+
+A new family is three places:
+
+1. its kernels in `KERNELS` (`session.py`), in the order of `nn::plan::Kernel`: its class is
+   loaded with the rest;
+2. the Device's method, with the planner's call inside `run`;
+3. its views in `CardDevice::takes`.
+
+A call that has no kernel raises an error that names it. `random` is made by the host reference and
+uploaded. `KOMOREBI_NN_DEVICE=cards` makes `mesh()`, `device()` and the first use of `"tt"` open
+Tenstorrent cards; without it the calls run on the host reference.
+
+## The list
+
+The list is 2048 lines of 64 bytes in the X280's local memory, written by the host through a
+write-combined window, 0.25 us a line. A line carries its number in each of its four 16-byte
+parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
+words of a kernel's descriptor (at most 256 words, which the cores read as the command's
+block). A place is used again once its call is done; a host that is 2048 lines ahead waits.
+Numbers wrap at 2^32.
+
+Done calls are told in one 64-bit word a card on a page of host memory that every card maps: the
+last call before which all are done, and a bit for each of the 32 after it.
+
+## Memory
+
+Each card's memory is one tensor made before the load. An allocation is a range of bank
+bytes, a multiple of 64, the same in every bank. The smallest free range that fits is taken,
+the one unused for longest among equals. Allocations of 1 MiB or more come from the high end of a
+range, smaller ones from the low end. When there is no room, `allocate` throws `OutOfMemory` with the
+bytes asked, free, and free in one piece; nothing has changed then, so the caller can drop
+something and ask again.
+
+## Errors
+
+A call fails when its kernel reports an error (a result word that is not 0 on a command with
+`KM_FLAG_RESULT`), when it is not done by the run's deadline, or when the dispatcher refuses its
+command. The failure is the call's: its results and everything made from them carry a message
+with the operator, the tensors and the card, and other calls go on.
+
+Some failures are the card's. Then `lost()` says why, every open call's results
+carry it, and every later call raises it:
+
+- no call was done for twice the deadline and 10 s;
+- a kernel hangs without looking at its stop word while another command waits on the same
+  cores (Komorebi resets a core only when no other command is on it);
+- the thread met a line or an event that cannot be.
+
+Every wait of the host ends in one of these ways or with the calls done.
+
+## When a process dies
+
+The driver writes one word to the card when a process's file on it closes, a killed process's
+too, and before the process's memory is unmapped. The queue has it write the thread's stop
+word, so the thread ends within microseconds. The status page and the error records lie in the
+driver's own hugepage, not in the process's memory.
+
+Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
+the session's 1350, but for a file opened as one that asks for power itself (`held`). The files
+for the link routers are opened after the session and are held. The first file, which stops
+the thread, is an ordinary one opened before the session: the kernel closes a dying process's
+last file first, and when only held files are left the driver cuts the power at once.
+
+The next process that opens the card finds the X280's two clusters in a program that is
+over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
+needed. A process that is stopped and continued (Ctrl-Z) keeps its card.
+
+## Tests and costs
+
+Without a card (a tt-metal tree is needed): `pytest tests/queue`. The simulated cards run the
+thread's own code, the test's calls, the exchange, and the moves by their own reader.
+
+On cards, through whatever shares them on the machine, with `PYTHONPATH=src:tests/queue`:
+
+| Command | What |
+|---|---|
+| `python tests/queue/on_cards.py --cards 0,1 --build DIR --calls 100000` | random calls against numpy, bad ones among them |
+| `.. --calls 0 --moves 2000 --exchanges 500 --rounds 8` | the Device against the host reference, bit for bit |
+| `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
+| `KOMOREBI_NN_DEVICE=cards python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
+
+A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
+in microseconds (`--account`):
+
+| Part | one card | two cards |
+|---|---|---|
+| the thread, from an event to the next submit, taking a new entry on the way | 3.70 | 6.49 |
+| the same with no entry left to take | 1.62 | 2.68 |
+| the submit itself | 0.52 | 0.86 |
+| from there to the core's first instruction (dispatcher and launch) | 1.46 | 2.76 |
+| the kernel | 0.02 | 0.02 |
+| from its last instruction to the event in the thread's hand (completion) | 1.39 | 2.85 |
+| a whole call | 7.06 | 12.68 |
+
+A call whose descriptor is a block costs 0.13 us more for each of its words on one card and 0.23
+on two, most of it the thread copying them (`--costs`, one core, one page, in a chain):
+
+| Words of the block | one card | two cards |
+|---|---|---|
+| 1 | 14.4 | 21.8 |
+| 32 | 18.8 | 30.2 |
+| 128 | 31.2 | 52.2 |
+| 256 | 47.1 | 79.3 |
+
+A torch operator, microseconds: waited for, in a chain, and what Python and the host take
+to give it (`moves_in_torch.py`, bf16):
+
+| Operator | one card | two cards |
+|---|---|---|
+| `cat` that copies whole pages, 32 x 32 | 39.2 / 27.6 / 17.3 | 60.6 / 46.3 / 23.6 |
+| `flip(0)`, 32 x 32 | 37.3 / 32.8 / 8.6 | 62.1 / 50.6 / 15.9 |
+| `cat` that copies whole pages, 1024 x 1024 | 73.0 / 66.8 / 22.1 | 109.5 / 98.0 / 38.6 |
+| `flip(0)`, 1024 x 1024 | 94.9 / 89.9 / 8.3 | 100.7 / 81.2 / 16.6 |

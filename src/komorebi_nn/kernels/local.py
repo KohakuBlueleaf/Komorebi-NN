@@ -22,6 +22,7 @@ class Local(
 
     @km.handler
     def copy(self):
+        """A region of the output, its bytes gathered from strided runs of the input."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -73,6 +74,7 @@ class Local(
 
     @km.handler
     def pages(self):
+        """Whole pages to other places."""
         rank = self.rank
         size = self.size
         km.cxx(
