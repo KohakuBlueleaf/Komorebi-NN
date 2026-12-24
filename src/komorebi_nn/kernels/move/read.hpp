@@ -252,7 +252,7 @@ namespace nn {
     // A move whose every target page is one whole page of the source: each is read
     // straight into its slot, [first, end) in the order m, tile row, column.
     template <typename Core>
-    inline bool read_pages(
+    __attribute__((noinline)) bool read_pages(
         Core& core,
         const Move& move,
         uint32_t arena,
@@ -339,6 +339,29 @@ namespace nn {
             }
         }
         return true;
+    }
+
+    // Mover A's part of `copy`. Each handler's part is a function of its own: inlined
+    // into one, their frames add up past the CPU's stack.
+    template <typename Core>
+    __attribute__((noinline)) bool read_move(
+        Core& core,
+        const km::Block& block,
+        uint32_t arena,
+        const MoveTokens& tokens,
+        uint32_t rank,
+        uint32_t size
+    ) {
+        if (block.bytes != sizeof(Move)) {
+            return false;
+        }
+        const Move move = (
+            *reinterpret_cast<const Move*>(reinterpret_cast<uint32_t>(block.words))
+        );
+        const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
+        Lists<Core> lists(core, arena, kMoveRoom, tokens.work, tokens.drained);
+        Mover<Core> mover(core, move, arena, tokens, lists);
+        return mover.run(pages * rank / size, pages * (rank + 1) / size);
     }
 
 }  // namespace nn

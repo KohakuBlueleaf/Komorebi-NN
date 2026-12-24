@@ -180,27 +180,29 @@ namespace knn::face {
         std::map<std::string, int64_t> g_fallbacks;
         std::mutex g_fallbacks_lock;
 
-        void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
-            const std::string name = c10::toString(op.operator_name());
-            TORCH_CHECK_NOT_IMPLEMENTED(
-                g_cpu_fallback,
-                "KomorebiNNUnsupportedOperator: ",
-                name,
-                " has no kernel on tt. "
-                "Compute it on the CPU yourself (x.cpu()), or let every missing "
-                "operator run "
-                "there with KOMOREBI_NN_CPU_FALLBACK=1."
-            );
-            {
-                std::lock_guard<std::mutex> hold(g_fallbacks_lock);
-                if (g_fallbacks[name]++ == 0) {
-                    TORCH_WARN(
-                        name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)"
-                    );
-                }
+    }  // namespace
+
+    void naming::missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
+        const std::string name = c10::toString(op.operator_name());
+        TORCH_CHECK_NOT_IMPLEMENTED(
+            g_cpu_fallback,
+            "KomorebiNNUnsupportedOperator: ",
+            name,
+            " has no kernel on tt. "
+            "Compute it on the CPU yourself (x.cpu()), or let every missing "
+            "operator run "
+            "there with KOMOREBI_NN_CPU_FALLBACK=1."
+        );
+        {
+            std::lock_guard<std::mutex> hold(g_fallbacks_lock);
+            if (g_fallbacks[name]++ == 0) {
+                TORCH_WARN(name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)");
             }
-            at::native::cpu_fallback(op, stack);
         }
+        at::native::cpu_fallback(op, stack);
+    }
+
+    namespace {
 
         // ---- placement ----
 
@@ -269,7 +271,7 @@ namespace knn::face {
     }  // namespace
 
     TORCH_LIBRARY_IMPL(_, PrivateUse1, m) {
-        m.fallback(torch::CppFunction::makeFromBoxedFunction<&missing>());
+        m.fallback(torch::CppFunction::makeFromBoxedFunction<&naming::missing>());
     }
 
     PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -285,8 +287,8 @@ namespace knn::face {
             },
             free
         );
-        // the cards: what komorebi_nn.session.Cards.queue holds, the program field of
-        // the exchange, and the handlers of nn::plan::Kernel
+        // the cards: what komorebi_nn.session.Cards.queue holds, the handler of
+        // the exchange, and those of nn::plan::Kernel
         m.def(
             "open_cards",
             [](
@@ -294,14 +296,14 @@ namespace knn::face {
                 const std::vector<std::array<uint64_t, kPlaces>>& places,
                 uint32_t banks,
                 double limit,
-                uint32_t exchange,
+                uint32_t fetch,
                 std::vector<uint32_t> kernels
             ) {
                 auto queue = (
                     std::make_shared<Queue>(queue_spec(places, banks, limit))
                 );
                 open_bridge(
-                    std::make_unique<CardDevice>(queue, exchange, std::move(kernels)),
+                    std::make_unique<CardDevice>(queue, fetch, std::move(kernels)),
                     split_from
                 );
             },

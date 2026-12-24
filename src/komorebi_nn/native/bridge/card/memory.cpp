@@ -5,7 +5,6 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/expr.hpp"
-#include "kernels/exchange/exchange.h"
 
 namespace knn {
 
@@ -49,8 +48,8 @@ namespace knn {
 
     }  // namespace
 
-    CardMemory::CardMemory(std::shared_ptr<Queue> queue, uint32_t exchange) :
-        queue_(std::move(queue)), exchange_(exchange) {
+    CardMemory::CardMemory(std::shared_ptr<Queue> queue, uint32_t fetch) :
+        queue_(std::move(queue)), fetch_(fetch) {
     }
 
     // ---- tensors ----
@@ -59,16 +58,17 @@ namespace knn {
         const int rank = shape.size();
         const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 1;
         const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
-        if (block || !matrix || !is_float(dtype)) {
-            return block ? Layout::tile : Layout::row;
-        }
-        // many small matrices that would leave most of their tiles empty lie in rows
-        const auto pages = [&](Layout layout) {
-            const Tensor made{dtype, layout, Placement::same(), shape, nullptr};
-            return Pages(made, 1, 0).count();
+        const auto tiled = [](int64_t n) {
+            return (n + 31) / 32 * 32;
         };
-        const bool sparse = pages(Layout::tile) > 2 * pages(Layout::row) + 64;
-        return sparse ? Layout::row : Layout::tile;
+        // A page holds one matrix's tile: small ones, as a convolution's weight has,
+        // are padding for the most part.
+        const bool full = (
+            matrix &&
+            tiled(shape[rank - 1]) * tiled(shape[rank - 2]) <=
+                4 * shape[rank - 1] * shape[rank - 2]
+        );
+        return block || (is_float(dtype) && full) ? Layout::tile : Layout::row;
     }
 
     Tensor CardMemory::make(
@@ -225,8 +225,8 @@ namespace knn {
                 return static_cast<uint32_t>(side.runs == 1 ? run : side.step);
             };
             Command command;
-            command.handler = EXCHANGE_FETCH;
-            command.program = exchange_;
+            command.handler = fetch_ & 0xFF;
+            command.program = fetch_ >> 8;
             command.cores = static_cast<uint32_t>(
                 std::min<int64_t>({pages, kFetchCores, queue_->cores(c)})
             );

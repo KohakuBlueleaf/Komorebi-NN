@@ -20,9 +20,7 @@ namespace knn {
         // kernels: for each nn::plan::Kernel in order, its handler | program field
         // << 8.
         CardDevice(
-            std::shared_ptr<Queue> queue,
-            uint32_t exchange,
-            std::vector<uint32_t> kernels
+            std::shared_ptr<Queue> queue, uint32_t fetch, std::vector<uint32_t> kernels
         );
 
         Rates rates() const override;
@@ -88,6 +86,26 @@ namespace knn {
         void conv_weight_grad(
             const Operand&, const Operand&, const Window&, const Tensor&
         ) override;
+
+        // The kernel reads and writes tiles, and few rows lie dense (layout_of).
+        bool attends(
+            DType dtype, const Dims& q, const Dims& v, bool plain
+        ) const override {
+            const auto tiles = [&](int64_t rows, int64_t columns) {
+                return (
+                    columns % 32 == 0 && layout_of(dtype, {rows, columns}) == Layout::tile
+                );
+            };
+            return (
+                plain && dtype == DType::bf16 && tiles(q[0], q[1]) &&
+                tiles(q[0], v[1]) && tiles(v[0], q[1]) && tiles(v[0], v[1])
+            );
+        }
+
+        bool attends_backward(DType, const Dims&, const Dims&, bool) const override {
+            return false;
+        }
+
         void attention(
             const Operand&,
             const Operand&,
@@ -129,7 +147,7 @@ namespace knn {
         void run(const char* name, std::vector<Tensor> operands, const Planner& plan);
 
         // Adds card `card`'s commands of a product of `in` (a null operand: no view).
-        using ProductPlanner = std::function<void(
+        using ProductPlanner = std::function<nn::plan::Estimate(
             int card,
             const std::vector<nn::plan::View>& in,
             const nn::plan::Store& out,

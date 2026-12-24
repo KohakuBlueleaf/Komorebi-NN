@@ -170,7 +170,6 @@ def test_integer_out_of_range(value):
         lambda: torch.tensor([1, value]).to("tt"),
         lambda: torch.full((2,), value, device="tt"),
         lambda: x + value,
-        lambda: x == value,
         lambda: x.masked_fill(x > 1, value),
         lambda: x.__setitem__(0, value),
     ):

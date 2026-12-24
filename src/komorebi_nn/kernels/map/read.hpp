@@ -375,4 +375,32 @@ namespace nn {
         Again again_[kMapInputs];
     };
 
+    // Copies a command's block to its place in the arena; false: it has none.
+    inline bool keep_block(const km::Block& block, uint32_t arena) {
+        for (uint32_t i = 0; i < (block.bytes + 3) / 4 && i < kBlockBytes / 4; ++i) {
+            l1_words(arena + kBlockAt)[i] = block.words[i];
+        }
+        return block.bytes != 0 && block.bytes <= kBlockBytes;
+    }
+
+    // Mover A's part of `map`.
+    template <typename Core>
+    __attribute__((noinline)) bool read_map(
+        Core& core,
+        const km::Block& block,
+        uint32_t arena,
+        const MapTokens& tokens,
+        uint32_t rank,
+        uint32_t size
+    ) {
+        if (!keep_block(block, arena)) {
+            return false;
+        }
+        const uint32_t pages = (
+            reinterpret_cast<const MapHead*>(arena + kBlockAt)->pages
+        );
+        MapReader<Core> reader(core, arena, tokens);
+        return reader.run(pages * rank / size, pages * (rank + 1) / size);
+    }
+
 }  // namespace nn

@@ -298,4 +298,21 @@ namespace nn {
         uint32_t group_ = 0, share_ = 0;
     };
 
+    // Mover A's part of `reduce`.
+    template <typename Core>
+    __attribute__((noinline)) bool read_fold(
+        Core& core,
+        const km::Block& block,
+        uint32_t arena,
+        const MapTokens& tokens,
+        uint32_t rank,
+        uint32_t size
+    ) {
+        if (!keep_block(block, arena)) {
+            return false;
+        }
+        FoldReader<Core> reader(core, arena, tokens);
+        return reader.run(rank, size);
+    }
+
 }  // namespace nn

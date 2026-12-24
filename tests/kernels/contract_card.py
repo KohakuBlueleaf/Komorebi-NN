@@ -14,7 +14,7 @@ import numpy as np
 
 BASE = card.BASE
 HERE = Path(__file__).resolve().parent
-PRODUCT = 3  # plan.hpp's Kernel
+PRODUCT = 4  # plan.hpp's Kernel
 
 
 def library():
@@ -172,6 +172,10 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))
     m, k, n = size(), size(), size()
     batch = [int(rng.integers(1, 5)) for _ in range(rng.integers(0, 4))]
+    if rng.random() < 0.2:  # a large side: bands of unequal parts on many cores
+        large = int(rng.integers(100, 2500))
+        m, k, n = [(large, k, n), (m, large, n), (m, k, large)][rng.integers(3)]
+        batch = batch[:1]
     own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]
     left, right = own(), own() if rng.random() < 0.5 else []
     out_batch = [max(a, b) for a, b in zip(left, right or [1] * len(left), strict=True)]
@@ -198,7 +202,7 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     b_words, b = operand(right, k, n, "b")
     words, bias = [], 0
     out_type = "fp32" if dtype == "fp32" or rng.random() < 0.2 else "bf16"
-    out = card.Tensor(memory, out_type, [*out_batch, m, n], True)
+    out = card.Tensor(memory, out_type, [*out_batch, m, n], rng.random() < 0.9)
     if rng.random() < 0.4:
         held, bias = case.tensor(dtype, [n])
         words = held.words()

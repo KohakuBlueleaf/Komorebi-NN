@@ -1,0 +1,282 @@
+// The vector unit's part of an attention, on Dst's four fp32 tiles: a row's running
+// maximum, the exponential, the rescaling and the division. After Kohaku-TT's ktt_flash
+// (Apache-2.0), with another exponential.
+//
+// Addresses are 32-bit rows of Dst: tile t at 64 t; of four rows of a face the even
+// columns at + 0, the odd at + 2; the right face at + 16. The state tile holds, for
+// each four rows, v at the even columns: a score s becomes 2^(s scale + v - 639). Its
+// left odd columns take the lanes' maxima, the first right odd ones whether any v
+// moved.
+#pragma once
+
+#include <stdint.h>
+
+#if defined(TRISC_MATH) || defined(TRISC_PACK)
+
+#include "ckernel.h"
+#include "ckernel_ops.h"
+#include "cmath_common.h"
+#include "llk_math_eltwise_unary_sfpu_init.h"
+#include "sfpi.h"
+#include "sfpu/ckernel_sfpu_load_config.h"
+
+namespace nn::vec {
+
+    using namespace ckernel;
+
+    constexpr uint32_t L0 = p_sfpu::LREG0, L1 = p_sfpu::LREG1, L2 = p_sfpu::LREG2;
+    constexpr uint32_t L3 = p_sfpu::LREG3, L4 = p_sfpu::LREG4, L5 = p_sfpu::LREG5;
+    constexpr uint32_t L6 = p_sfpu::LREG6, L7 = p_sfpu::LREG7;
+    constexpr uint32_t kZero = p_sfpu::LCONST_0, kOne = p_sfpu::LCONST_1;
+    constexpr uint32_t kFloor = 11, kFactor = 12, kCube = 13,
+                       kLinear = 14;                            // constants
+    constexpr uint32_t kStay = ADDR_MOD_7, kNext = ADDR_MOD_6;  // four rows on
+    constexpr uint32_t kState = 192;                            // tile 3
+
+    // 2^(m - 1) for m in 1 .. 2 is c0 + m (c1 + c3 m m) within 9.6e-5, and in 1 .. 2.
+    constexpr float kC0 = 0.45805403f, kC1 = 0.46569932f, kC3 = 0.07629461f;
+    // u in 512 .. 768 has the power's exponent and mantissa in its own: 2^(u - 639).
+    constexpr float kLeast = 512.0f, kUnity = 639.0f;
+    constexpr float kMoves = kUnity + 16;  // v moves when a power is above 2^16
+
+    inline void load_bits(uint32_t to, uint32_t bits) {
+        TT_SFPLOADI(to, sfpi::SFPLOADI_MOD0_UPPER, bits >> 16);
+        TT_SFPLOADI(to, sfpi::SFPLOADI_MOD0_LOWER, bits & 0xFFFF);
+    }
+
+    inline void load_const(uint32_t to, float x) {
+        load_bits(to, __builtin_bit_cast(uint32_t, x));
+    }
+
+    inline void set_const(uint32_t which, uint32_t bits) {
+        load_bits(L0, bits);
+        TT_SFPCONFIG(0, which, 0);
+        TTI_SFPNOP;
+    }
+
+    // The constants, and macro 2: a load, and the maximum of L0 and what it brought.
+    inline void begin(uint32_t factor) {
+        set_const(kFloor, __builtin_bit_cast(uint32_t, kLeast));
+        set_const(kFactor, factor);
+        set_const(kCube, __builtin_bit_cast(uint32_t, kC3));
+        set_const(kLinear, __builtin_bit_cast(uint32_t, kC1));
+        TTI_SFPSWAP(0, L0, 12, 1);
+        TTI_SFPNOP;
+        set_const(4 + 2, 0x84);
+        TTI_SFPCONFIG(0, 8, 1);
+        TTI_SFPNOP;
+    }
+
+    // What the other kernels expect of the constants and the lanes.
+    inline void end() {
+        ckernel::sfpu::_restore_lconst_neg1_();
+        TTI_SFPENCC(3, 0, 0, 10);
+        TTI_SFPNOP;
+    }
+
+    inline void set_steps() {
+        addr_mod_t{.srca = {.incr = 0}, .srcb = {.incr = 0}, .dest = {.incr = 0}}.set(
+            kStay
+        );
+        addr_mod_t{.srca = {.incr = 0}, .srcb = {.incr = 0}, .dest = {.incr = 4}}.set(
+            kNext
+        );
+    }
+
+    // `part` on each four rows of a tile, Dst's counter at them.
+    template <typename Part>
+    [[gnu::always_inline]] inline void each_band(Part&& part) {
+        math::clear_dst_reg_addr();
+#pragma GCC unroll 1
+        for (uint32_t band = 0; band < 8; ++band) {
+            if (band > 0) {
+                math::inc_dst_addr<4>();
+            }
+            if (band == 4) {
+                math::inc_dst_addr<8>();
+                math::inc_dst_addr<8>();
+            }
+            part();
+        }
+        math::clear_dst_reg_addr();
+    }
+
+    // The largest of each lane over score tiles 0 .. tiles - 1, into the state tile.
+    template <uint32_t tiles>
+    inline void lane_maxima() {
+        each_band([] {
+            constexpr uint32_t offsets[4] = {0, 2, 16, 18};
+            TTI_SFPLOAD(L0, 0, kStay, 0);
+#pragma GCC unroll 12
+            for (uint32_t i = 1; i < 4 * tiles; ++i) {
+                TT_SFPLOADMACRO(
+                    (2 << 2) | (1 + (i & 1)), 0, kStay, 64 * (i / 4) + offsets[i % 4]
+                );
+                TTI_SFPNOP;
+            }
+            TTI_SFPNOP;
+            TTI_SFPSTORE(L0, 0, kStay, kState + 2);
+        });
+    }
+
+    // L0 = the largest of its eight lanes of a row, in all of them.
+    inline void row_maximum() {
+        TTI_SFPSHFT2(0, L0, L1, 3);
+        TTI_SFPSWAP(0, L0, L1, 1);
+        TTI_SFPSHFT2(0, L0, L1, 3);
+        TTI_SFPSHFT2(0, L1, L1, 3);
+        TTI_SFPSWAP(0, L0, L1, 1);
+        TTI_SFPSHFT2(0, L0, L1, 3);
+        TTI_SFPSHFT2(0, L1, L1, 3);
+        TTI_SFPSHFT2(0, L1, L1, 3);
+        TTI_SFPSHFT2(0, L1, L1, 3);
+        TTI_SFPSWAP(0, L0, L1, 1);
+    }
+
+    // The rows' v from the lanes' maxima m: 639 - m scale for the first keys; later
+    // only where a power would be too large, else v stays.
+    template <bool first>
+    inline void move_state() {
+        load_const(L7, kUnity);
+        if constexpr (!first) {
+            TTI_SFPMOV(0, kZero, L6, 0);  // the lanes that moved
+            load_const(L5, kMoves);
+        }
+        each_band([] {
+            TTI_SFPLOAD(L0, 0, kStay, kState + 2);
+            row_maximum();
+            if constexpr (first) {
+                TTI_SFPMAD(L0, kFactor, L7, L1, 1);
+            } else {
+                TTI_SFPLOAD(L1, 0, kStay, kState);
+                TTI_SFPMAD(L0, kFactor, L1, L2, 0);
+                TTI_SFPMAD(L2, kOne, L7, L3, 2);
+                TTI_SFPMOV(0, L2, L4, 0);
+                TTI_SFPGT(0, L5, L4, 8);
+                TTI_SFPOR(0, L4, L6, 0);
+                TTI_SFPAND(0, L4, L3, 0);
+                TTI_SFPMAD(L3, kOne, L1, L1, 1);
+            }
+            TTI_SFPNOP;
+            TTI_SFPSTORE(L1, 0, kStay, kState);
+            TTI_SFPSTORE(L1, 0, kStay, kState + 16);
+        });
+        if constexpr (!first) {  // 1.0 or 0 where moved() reads it
+            TTI_SFPMOV(0, L6, L0, 0);
+            TTI_SFPMOV(0, kZero, L1, 0);
+            TTI_SFPMOV(0, kZero, L2, 0);
+            TTI_SFPMOV(0, kZero, L3, 0);
+            TTI_SFPTRANSP(0, 0, 0, 0);
+            TTI_SFPOR(0, L1, L0, 0);
+            TTI_SFPOR(0, L2, L0, 0);
+            TTI_SFPOR(0, L3, L0, 0);
+            TTI_SFPLOADI(L1, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+            TTI_SFPAND(0, L1, L0, 0);
+            TTI_SFPSTORE(L0, 0, kStay, kState + 18);
+        }
+    }
+
+    // Score tile t in place as 2^(s scale + v - 639): two vectors at a time.
+    template <uint32_t t>
+    inline void power_tile() {
+        constexpr uint32_t body = 21;
+        load_replay_buf<Exec>(0, body, [] {
+            TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
+            TTI_SFPLOAD(L0, 0, kStay, 0);
+            TTI_SFPLOAD(L3, 0, kStay, 2);
+            TTI_SFPMAD(L0, kFactor, L7, L0, 0);
+            TTI_SFPMAD(L3, kFactor, L7, L3, 0);
+            TTI_SFPSWAP(0, L0, kFloor, 1);
+            TTI_SFPSWAP(0, L3, kFloor, 1);
+            TTI_SFPSHFT(9, L0, L0, 5);
+            TTI_SFPSHFT(9, L3, L3, 5);
+            TTI_SFPSETEXP(127, L0, L1, 1);
+            TTI_SFPSETEXP(127, L3, L4, 1);
+            TTI_SFPMUL(L1, L1, kZero, L2, 0);
+            TTI_SFPMUL(L4, L4, kZero, L5, 0);
+            TTI_SFPMAD(L2, kCube, kLinear, L2, 0);
+            TTI_SFPMAD(L5, kCube, kLinear, L5, 0);
+            TTI_SFPMAD(L2, L1, L6, L2, 0);
+            TTI_SFPMAD(L5, L4, L6, L5, 0);
+            TTI_SFPSETEXP(0, L2, L0, 2);
+            TTI_SFPSETEXP(0, L5, L3, 2);
+            TTI_SFPSTORE(L0, 0, kStay, 0);
+            TTI_SFPSTORE(L3, 0, kNext, 2);
+        });
+#pragma GCC unroll 1
+        for (uint32_t i = 1; i < 16; ++i) {
+            TTI_REPLAY(0, body, 0, 0);
+        }
+    }
+
+    template <uint32_t tiles>
+    inline void powers() {
+        load_const(L6, kC0);
+        math::clear_dst_reg_addr();
+        power_tile<0>();
+        if constexpr (tiles > 1) {
+            power_tile<1>();
+        }
+        if constexpr (tiles > 2) {
+            power_tile<2>();
+        }
+        math::clear_dst_reg_addr();
+    }
+
+    // Tile 0 += tile 1 times 2^(v - v before), v in tile 2, the one before in tile 3.
+    inline void rescale() {
+        each_band([] {
+            TTI_SFPLOAD(L1, 0, kStay, 128);
+            TTI_SFPLOAD(L2, 0, kStay, kState);
+            TTI_SFPMAD(L1, kOne, L2, L4, 2);
+            TTI_SFPMOV(0, kZero, L3, 0);
+            TTI_SFPGT(0, L4, L3, 8);  // where v moved: it only falls
+            load_const(L5, kUnity);
+            TTI_SFPMAD(L4, kOne, L5, L5, 0);
+            TTI_SFPNOP;  // the swap's first cycle reads L5
+            TTI_SFPSWAP(0, L5, kFloor, 1);
+            TTI_SFPSHFT(9, L5, L5, 5);
+            TTI_SFPSETEXP(127, L5, L2, 1);
+            TTI_SFPMUL(L2, L2, kZero, L4, 0);
+            TTI_SFPMAD(L4, kCube, kLinear, L4, 0);
+            load_const(L0, kC0);
+            TTI_SFPMAD(L4, L2, L0, L4, 0);
+            TTI_SFPSETEXP(0, L4, L5, 2);
+            TTI_SFPAND(0, L3, L5, 0);
+            TTI_SFPLOADI(L7, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+            TTI_SFPNOT(0, L3, L4, 0);
+            TTI_SFPAND(0, L4, L7, 0);
+            TTI_SFPOR(0, L5, L7, 0);
+#pragma GCC unroll 4
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                TT_SFPLOAD(L0, 0, kStay, at);
+                TT_SFPLOAD(L1, 0, kStay, 64 + at);
+                TTI_SFPMAD(L1, L7, L0, L0, 0);
+                TT_SFPSTORE(L0, 0, kStay, at);
+            }
+        });
+    }
+
+    // Tiles 0 .. tiles - 1 over tile 3, whose columns are all alike.
+    inline void divide(uint32_t tiles) {
+        each_band([&] {
+            TTI_SFPLOAD(L7, 0, kStay, kState);
+            TTI_SFPARECIP(0, L7, L1, 0);
+            TTI_SFPMAD(L7, L1, kOne, L2, 1);
+            TTI_SFPMAD(L1, L2, L1, L1, 0);
+            TTI_SFPMAD(L7, L1, kOne, L2, 1);
+            TTI_SFPMAD(L1, L2, L1, L7, 0);
+#pragma GCC unroll 1
+            for (uint32_t i = 0; i < 4 * tiles; ++i) {
+                const uint32_t at = (i >> 2) * 64 + (i >> 1 & 1) * 16 + (i & 1) * 2;
+                TT_SFPLOAD(L0, 0, kStay, at);
+                TTI_SFPMUL(L0, L7, kZero, L0, 0);
+                TT_SFPSTORE(L0, 0, kStay, at);
+            }
+        });
+    }
+
+}  // namespace nn::vec
+
+#endif

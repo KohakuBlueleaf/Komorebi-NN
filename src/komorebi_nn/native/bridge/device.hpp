@@ -121,6 +121,18 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
+        // Whether attention() runs for one head's q [Sq, D] and v [Sk, Dv]; `plain`:
+        // without a mask, causal, or fewer heads of k than of q. Else the face composes
+        // it of matmul and softmax.
+        virtual bool attends(DType, const Dims&, const Dims&, bool) const {
+            return true;
+        }
+
+        // The same of attention_backward(). Where it is false, no lse is asked for.
+        virtual bool attends_backward(DType, const Dims&, const Dims&, bool) const {
+            return true;
+        }
+
         // Named counts since the start, for looking at what ran: calls by name ("move",
         // "map", ..), and what the implementation wants to show.
         virtual std::vector<std::pair<std::string, int64_t>> counts() const = 0;

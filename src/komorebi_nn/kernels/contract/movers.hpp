@@ -27,16 +27,6 @@ namespace nn {
         return true;
     }
 
-    // Waits until the core's other mover has set kEnded to `word`. The movers end
-    // together: one that returns begins the next command, in memory still in use here.
-    template <typename Core>
-    inline bool ended(Core& core, uint32_t cells, uint32_t word) {
-        return core.wait([&] {
-            invalidate_l1_cache();
-            return cell(cells, kEnded) == word;
-        });
-    }
-
     // A row's strip in parts: where a panel of the grid begins, a multicast ends.
     inline Parts row_parts(const Product& p, const Strip& strip) {
         Parts parts{0, {}};
@@ -85,6 +75,39 @@ namespace nn {
         };
     }
 
+    // A Pager or a Gather as a Maker's fill: chunk `number` of this core's.
+    template <typename Fill>
+    class Chunks {
+    public:
+        static constexpr bool kPages = Fill::kPages;
+
+        Chunks(const Product& p, const Seat& here, Fill& fill) :
+            p_(p), here_(here), fill_(fill) {
+        }
+
+        uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
+            const Chunk chunk(p_, here_, number);
+            return holds(fill_, chunk) ? fill_.begin(chunk, to, place) : 0;
+        }
+
+        bool issue() {
+            return fill_.issue();
+        }
+
+        bool landed(uint32_t place) const {
+            return fill_.landed(place);
+        }
+
+        void finish(uint32_t place) {
+            fill_.finish(place);
+        }
+
+    private:
+        const Product& p_;
+        const Seat& here_;
+        Fill& fill_;
+    };
+
     // A mover's makers, lane 0 of one operand and lane 1 of the other, beside `rest`.
     template <typename Core, typename... Rest>
     inline bool make_chunks(
@@ -97,22 +120,30 @@ namespace nn {
         uint32_t arena,
         Rest&... rest
     ) {
+        const uint32_t total = chunks_of(p);
         Pager pages_b(p, p.b, false);
-        Maker<Core, Pager> maker_b(core, p, here, b, pages_b, 1 - lane_a);
+        Chunks<Pager> chunks_b(p, here, pages_b);
+        Maker<Core, Chunks<Pager>> maker_b(
+            core, b, chunks_b, 1 - lane_a, total, p.ahead
+        );
         if (p.gather) {
             const uint64_t self = core.core_noc(core.args().me, 0);
             Gather rows(p, here, arena, self, lane_a);
-            Maker<Core, Gather> maker_a(core, p, here, a, rows, lane_a);
+            Chunks<Gather> chunks_a(p, here, rows);
+            Maker<Core, Chunks<Gather>> maker_a(
+                core, a, chunks_a, lane_a, total, p.ahead
+            );
             return run_all(core, rest..., maker_b, maker_a);
         }
         Pager pages_a(p, p.a, true);
-        Maker<Core, Pager> maker_a(core, p, here, a, pages_a, lane_a);
+        Chunks<Pager> chunks_a(p, here, pages_a);
+        Maker<Core, Chunks<Pager>> maker_a(core, a, chunks_a, lane_a, total, p.ahead);
         return run_all(core, rest..., maker_b, maker_a);
     }
 
     // Mover A's part: `words` tells compute where the product's words are.
     template <typename Core>
-    inline bool bring_a(
+    __attribute__((noinline)) bool bring_a(
         Core& core,
         const Product& p,
         uint32_t at,
@@ -133,19 +164,15 @@ namespace nn {
         const Route a = route_a(p, here, arena, cells);
         const Route b = route_b(p, here, arena, cells);
         Receiver<Core> chunks(core, a, chunks_of(p), ready);
-        if (
-            !make_chunks(core, p, here, a, b, 0, arena, chunks) ||
-            !core.flushed(km::kFlushAtomics, km::kStReader) || !ended(core, cells, 1)
-        ) {
-            return false;
-        }
-        set_cell(cells, kEnded, 0);
-        return true;
+        return (
+            make_chunks(core, p, here, a, b, 0, arena, chunks) &&
+            core.flushed(km::kFlushAtomics, km::kStReader)
+        );
     }
 
     // Mover B's part.
     template <typename Core>
-    inline bool bring_b(
+    __attribute__((noinline)) bool bring_b(
         Core& core,
         const Product& p,
         uint32_t arena,
@@ -161,14 +188,10 @@ namespace nn {
         const Route b = route_b(p, here, arena, cells);
         Receiver<Core> chunks(core, b, chunks_of(p), ready);
         Results<Core> results(core, p, here, arena, cells, tokens);
-        if (
-            !make_chunks(core, p, here, a, b, 1, arena, chunks, results) ||
-            !core.flushed(km::kFlushAtomics, km::kStWriter)
-        ) {
-            return false;
-        }
-        set_cell(cells, kEnded, 1);
-        return ended(core, cells, 0);
+        return (
+            make_chunks(core, p, here, a, b, 1, arena, chunks, results) &&
+            core.flushed(km::kFlushAtomics, km::kStWriter)
+        );
     }
 
 }  // namespace nn

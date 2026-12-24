@@ -9,6 +9,7 @@
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
+#include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
@@ -23,7 +24,9 @@ namespace knn {
     namespace {
 
         [[noreturn]] void missing(const char* call) {
-            throw Error(std::string("the cards have no kernel for `") + call + "` yet");
+            throw Unsupported(
+                std::string("the cards have no kernel for `") + call + "` yet"
+            );
         }
 
         std::vector<int64_t> list(const Dims& dims) {
@@ -126,9 +129,9 @@ namespace knn {
     }  // namespace
 
     CardDevice::CardDevice(
-        std::shared_ptr<Queue> queue, uint32_t exchange, std::vector<uint32_t> kernels
+        std::shared_ptr<Queue> queue, uint32_t fetch, std::vector<uint32_t> kernels
     ) :
-        CardMemory(std::move(queue), exchange),
+        CardMemory(std::move(queue), fetch),
         kernels_(std::move(kernels)),
         tables_(cards()) {
         for (int c = 0; c < cards(); ++c) {
@@ -268,6 +271,15 @@ namespace knn {
             case Call::normalize_backward:
                 use = plan::Use::reduce;
                 break;
+            case Call::attention:
+                for (int c = 0; c < cards(); ++c) {
+                    if (
+                        operand.local(c).count() && !plan::attends(view_of(operand, c))
+                    ) {
+                        return false;
+                    }
+                }
+                return true;
             default:
                 return false;
         }
@@ -395,7 +407,9 @@ namespace knn {
                     views.push_back(in->base ? view_of(*in, c, true) : plan::View{});
                 }
                 const plan::View to = view_of(whole, c);
-                plan(c, views, to.store, fidelity, at, products_[c], commands);
+                plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
+                    return plan(c, views, tiles, fidelity, at, products_[c], commands);
+                });
             });
     }
 
@@ -408,7 +422,7 @@ namespace knn {
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* plus = bias.base ? &in[2] : nullptr;
-                plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
+                return plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
             }
         );
     }
@@ -433,7 +447,9 @@ namespace knn {
             [&](int c, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* plus = bias.base ? &in[2] : nullptr;
                 const std::vector<int64_t> sizes = list(out.views[c].sizes);
-                plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...);
+                return (
+                    plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...)
+                );
             }
         );
     }
@@ -601,14 +617,42 @@ namespace knn {
     }
 
     void CardDevice::attention(
-        const Operand&,
-        const Operand&,
-        const Operand&,
-        const Attention&,
-        const Operand&,
-        const Tensor&
+        const Operand& q,
+        const Operand& k,
+        const Operand& v,
+        const Attention& how,
+        const Operand& out,
+        const Tensor& lse
     ) {
-        missing("attention");
+        const bool plain = !how.mask && !how.causal && how.offsets_q.empty() && !lse;
+        if (!plain || q.shape[1] != k.shape[1]) {
+            throw Error(
+                "attention: a mask, causal, packed sequences, shared heads of k and v "
+                "and "
+                "the logarithm for a gradient do not run on the cards yet; compose it "
+                "under torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
+            );
+        }
+        const nn::Fidelity fidelity = (
+            precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3
+        );
+        run("attention",
+            {q.base, k.base, v.base, out.base},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                if (q.local(c).count() == 0) {
+                    return;
+                }
+                plan::plan_attention(
+                    view_of(q, c),
+                    view_of(k, c),
+                    view_of(v, c),
+                    view_of(out, c),
+                    how.scale,
+                    fidelity,
+                    at,
+                    commands
+                );
+            });
     }
 
     void CardDevice::attention_backward(

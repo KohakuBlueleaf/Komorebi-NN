@@ -6,7 +6,7 @@
 
 namespace nn {
 
-    constexpr uint32_t kArenaBytes = 720896;  // arena.py's
+    constexpr uint32_t kArenaBytes = 819200;  // local.py's
     constexpr uint32_t kPageItems = 1024;  // a page holds 1024 elements in both layouts
     constexpr uint32_t kPageShift = 10;
     constexpr uint32_t kMostLoops = 14;

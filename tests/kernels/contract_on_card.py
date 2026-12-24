@@ -11,11 +11,16 @@ from pathlib import Path
 import komorebi as km
 import numpy as np
 
-from komorebi_nn.kernels.contract.contract import Contract
-from komorebi_nn.kernels.local import Local
+from komorebi_nn.kernels.kernels import Kernels
 
-PRODUCT = 3  # plan.hpp's Kernel
-HANDLERS = [Local.copy, Local.pages, Local.map, Contract.product]
+PRODUCT = 4  # plan.hpp's Kernel
+HANDLERS = [
+    Kernels.copy,
+    Kernels.pages,
+    Kernels.map,
+    Kernels.reduce,
+    Kernels.product,
+]
 
 
 def submit(run, sizes, block, call, repeat, failed):
@@ -55,31 +60,15 @@ def main():
         marks.append(("send", time.time()))
         arena.write(image)
         us = [None] * len(calls)
-        # A call's copies before its product, the products, the copies after them: a load
-        # each, for the two classes are not one program yet.
-        product = sizes[:, 0] == PRODUCT
-        later = np.array(
-            [any(product[:i] & (calls[:i] == call)) for i, call in enumerate(calls)]
-        )
-        for made, chosen in (
-            (Local, ~product & ~later),
-            (Contract, product),
-            (Local, ~product & later),
-        ):
-            if not chosen.any():
-                continue
-            marks.append((f"load {made.__name__}", time.time()))
-            run = session.load(made(session=session, form="runtime"))
-            marks.append(("run", time.time()))
-            try:
-                if made is Contract:
-                    run.wait(run.submit(Contract.clear))
-                for i in np.flatnonzero(chosen):
-                    us[i] = submit(
-                        run, sizes[i], blocks[i], int(calls[i]), repeat, failed
-                    )
-            finally:
-                run.stop()
+        marks.append(("load", time.time()))
+        run = session.load(Kernels(session=session, form="runtime"))
+        marks.append(("run", time.time()))
+        try:
+            run.wait(run.submit(Kernels.clear))
+            for i, call in enumerate(calls):
+                us[i] = submit(run, sizes[i], blocks[i], int(call), repeat, failed)
+        finally:
+            run.stop()
         marks.append(("fetch", time.time()))
         after = session.read(arena)[0]
         marks.append(("close", time.time()))

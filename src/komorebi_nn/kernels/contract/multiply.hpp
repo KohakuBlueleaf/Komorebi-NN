@@ -20,7 +20,7 @@ namespace nn {
     struct Formats {
         uint32_t a[2], b[2];  // by Type, bf16 and fp32
         uint32_t b8, b4;
-        uint32_t sums, bf16;  // fp32 unpacked to Dst; a result in bf16
+        uint32_t sums;  // fp32 unpacked to Dst
     };
 
     struct Ready {
@@ -71,7 +71,7 @@ namespace nn {
                         ? formats.b4
                         : formats.b[p.b.type == kFp32]
             );
-            out_ = p.out.type == kFp32 ? formats.sums : formats.bf16;
+            out_ = p.out.type == kFp32 ? formats.sums : formats.a[0];
             // One chunk that needs nothing after it is packed as the result.
             straight_ = (
                 p.groups * p.pieces == 1 && here.shares == 1 && !p.biased &&
@@ -89,6 +89,7 @@ namespace nn {
                         return false;
                     }
                 }
+                bool summed = false;  // a share's first chunk can be empty
                 for (uint32_t i = 0; i < chunks; ++i, ++at) {
                     if (
                         !compute_.wait_front(ready_.a, 1) ||
@@ -97,8 +98,11 @@ namespace nn {
                         return false;
                     }
                     const Chunk chunk(p_, here_, at);
-                    if (!chunk.empty() && !multiply(chunk, at, i != 0)) {
-                        return false;
+                    if (!chunk.empty()) {
+                        if (!multiply(chunk, at, summed)) {
+                            return false;
+                        }
+                        summed = true;
                     }
                     cb_pop_front(ready_.a, 1);
                     cb_pop_front(ready_.b, 1);
@@ -152,7 +156,7 @@ namespace nn {
 
         // The chunk's a, whose tiles hold their transposes, turned back.
         bool turn(uint32_t from, uint32_t count) {
-            const uint32_t out = formats_.bf16;
+            const uint32_t out = formats_.a[0];
             reconfig_data_format_srca(a_);
             copy_init(a_, 1, 1);
             pack_reconfig_data_format(out);
@@ -473,9 +477,10 @@ namespace nn {
         bool straight_;
     };
 
-    // Copies the product's words from where mover A says they are, on all three CPUs;
-    // the token goes when each has them.
-    inline bool copy_words(km::Compute& compute, uint32_t buffer, Product& p) {
+    // Copies a command's words from where mover A says they are, on all three CPUs; the
+    // token goes when each has them.
+    template <typename Words>
+    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words& p) {
         uint32_t at = 0;
         if (!compute.wait_front(buffer, 1)) {
             return false;
@@ -489,7 +494,7 @@ namespace nn {
         MATH((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
         PACK((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
         invalidate_l1_cache();
-        p = *reinterpret_cast<const Product*>(at);
+        p = *reinterpret_cast<const Words*>(at);
         MATH((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         UNPACK((compute.handed(ckernel::ThreadId::MathThreadId)));

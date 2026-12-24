@@ -1,7 +1,4 @@
-// Matrix products, convolutions, normalisation, softmax and attention.
-#include <ATen/native/DispatchStub.h>
-#include <ATen/native/transformers/attention.h>
-#include <ATen/native/transformers/sdp_utils_cpp.h>
+// Matrix products, convolutions, normalisation, softmax and multi-head attention.
 #include <c10/core/GradMode.h>
 
 #include "face/op.hpp"
@@ -801,6 +798,16 @@ namespace knn::face {
             return out;
         }
 
+        // Softmax with 0 for a row of -inf only: a query that sees no key.
+        T safe_softmax(const T& x, int64_t dim, std::optional<at::ScalarType> dtype) {
+            T out = at::softmax(x, dim, dtype);
+            Map m(out);
+            const Value p = m.f(out);
+            m.to(out, where((m.f(x) == -INFINITY) & (p != p), 0.0, p));
+            m.run();
+            return out;
+        }
+
         T& log_softmax_out(const T& x, int64_t dim, bool, T& out) {
             fit(out, x.sizes());
             if (x.dim() == 0) {
@@ -853,118 +860,7 @@ namespace knn::face {
             return out;
         }
 
-        // ---- attention ----
-
-        int64_t sdp_choice(
-            const T& q,
-            const T& k,
-            const T& v,
-            const OptTensor& mask,
-            double dropout,
-            bool,
-            std::optional<double>,
-            bool
-        ) {
-            const bool fits = (
-                q.dim() == 4 && k.dim() == 4 && v.dim() == 4 && dropout == 0 &&
-                q.size(0) == k.size(0) && k.size(0) == v.size(0) &&
-                k.size(1) == v.size(1) && k.size(1) && q.size(1) % k.size(1) == 0 &&
-                q.numel() && k.numel() && v.numel() &&
-                !(given(mask) && (mask->requires_grad() || mask->dim() > 4))
-            );
-            return (
-                static_cast<int64_t>(
-                    fits ? at::SDPBackend::overrideable : at::SDPBackend::math
-                )
-            );
-        }
-
-        AttentionCall how(
-            const T& q, const OptTensor& mask, bool causal, std::optional<double> scale
-        ) {
-            AttentionCall call;
-            call.mask = ranked(mask, 4);
-            call.causal = causal;
-            call.scale = scale.value_or(1 / std::sqrt(static_cast<double>(q.size(-1))));
-            return call;
-        }
-
-        using Attention9 = std::tuple<T, T, T, T, c10::SymInt, c10::SymInt, T, T, T>;
-
-        Attention9 attention(
-            const T& q,
-            const T& k,
-            const T& v,
-            const OptTensor& mask,
-            double,
-            bool causal,
-            bool,
-            std::optional<double> scale
-        ) {
-            const bool train = (
-                q.requires_grad() || k.requires_grad() || v.requires_grad()
-            );
-            const auto r = (
-                bridge().attention(
-                    input(q), input(k), input(v), how(q, mask, causal, scale), train
-                )
-            );
-            const T none = blank({0}, at::kFloat);
-            return {
-                make(r.out, q.scalar_type()),
-                train ? make(r.lse, at::kFloat) : none,
-                none,
-                none,
-                q.size(2),
-                k.size(2),
-                none,
-                none,
-                none
-            };
-        }
-
-        std::tuple<T, T, T, T> attention_backward(
-            const T& grad,
-            const T& q,
-            const T& k,
-            const T& v,
-            const T& mask,
-            std::array<bool, 4>,
-            const T& out,
-            const T& lse,
-            const T&,
-            const T&,
-            c10::SymInt,
-            c10::SymInt,
-            double,
-            bool causal,
-            const T&,
-            const T&,
-            std::optional<double> scale
-        ) {
-            const AttentionCall call = how(q, mask, causal, scale);
-            Tensor sums;
-            if (lse.numel() == 0) {
-                sums = bridge().attention(input(q), input(k), input(v), call, true).lse;
-            }
-            const auto g = (
-                bridge().attention_backward(
-                    input(grad),
-                    input(q),
-                    input(k),
-                    input(v),
-                    input(out),
-                    sums ? Input(sums) : input(lse),
-                    call
-                )
-            );
-            return {
-                make(g[0], q.scalar_type()),
-                make(g[1], k.scalar_type()),
-                make(g[2], v.scalar_type()),
-                T()
-            };
-        }
+        // ---- multi-head attention ----
 
         // The projection of a multi-head attention, split into q, k and v heads.
         Three transform_qkv(const T& qkv, const T& bias, int64_t heads) {
@@ -1133,26 +1029,16 @@ namespace knn::face {
         op(m, "_native_batch_norm_legit.no_stats", &batch_norm_no_stats);
         op(m, "batch_norm_update_stats", &batch_norm_update_stats);
 
+        op(m, "_safe_softmax", &safe_softmax);
         op(m, "_softmax.out", &softmax_out);
         op(m, "_log_softmax.out", &log_softmax_out);
         op(m, "_softmax_backward_data.out", &softmax_backward_out);
         op(m, "_log_softmax_backward_data.out", &log_softmax_backward_out);
         op(m, "_masked_softmax", &masked_softmax);
 
-        op(m, "_fused_sdp_choice", &sdp_choice);
-        op(m, "_scaled_dot_product_fused_attention_overrideable", &attention);
-        op(
-            m,
-            "_scaled_dot_product_fused_attention_overrideable_backward",
-            &attention_backward
-        );
         op(m, "_transform_bias_rescale_qkv", &transform_qkv);
         op(m, "_native_multi_head_attention", &multi_head);
         op(m, "_transformer_encoder_layer_fwd", &encoder_layer);
     }
 
 }  // namespace knn::face
-
-namespace at::native {
-    REGISTER_PRIVATEUSE1_DISPATCH(_fused_sdp_choice_stub, &knn::face::sdp_choice);
-}

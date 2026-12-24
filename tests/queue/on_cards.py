@@ -326,13 +326,17 @@ def main():
         sys.exit("on_cards.py opens a card: run it through the card queue")
     cards = [int(card) for card in options.cards.split(",")]
     probe = None if mock.active() else builds.module(options.build)
+    own = options.moves or options.exchanges  # the device's kernels, not the test's
     start = time.perf_counter()
     with (
         session.Cards(
             (
                 session.families
-                if options.moves
-                else lambda _: [calls_program(n) for n in range(options.programs)]
+                if own
+                else lambda opened: [
+                    *(calls_program(n) for n in range(options.programs)),
+                    *session.families(opened),
+                ]
             ),
             cards,
             memory=options.arena << 13,
@@ -346,8 +350,8 @@ def main():
     ):
         if probe is None:
             return
-        kernels = opened.kernels() if options.moves else []
-        calls = probe.on_cards(*opened.queue, opened.field("exchange"), kernels)
+        *kernels, fetch = opened.kernels()
+        calls = probe.on_cards(*opened.queue, fetch, kernels if own else [])
         stack.callback(calls.close)
         calls.cores = [1, 2, 7, 32, 118]
         print(f"open after {time.perf_counter() - start:.1f} s", flush=True)

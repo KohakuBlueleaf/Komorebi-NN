@@ -42,6 +42,13 @@ namespace nn {
     constexpr uint32_t kTagGather = 9;
     constexpr uint32_t kTagBias = 10;
 
+    // Whether a chunk has tiles of a maker's operand: the other operand is not asked,
+    // for other cores of the strip may have tiles where the maker has none.
+    template <typename Fill>
+    inline bool holds(const Fill& fill, const Chunk& chunk) {
+        return fill.lines(chunk) * chunk.inner() != 0;
+    }
+
     // Reads chunks of whole pages, those at one place under a transaction id of their
     // own: a chunk's lines are rows of a, or columns of b.
     class Pager {
@@ -54,6 +61,11 @@ namespace nn {
             left_(left),
             bytes_(tile_bytes(pages.type)),
             tag_(left ? kTagA : kTagB) {
+        }
+
+        // The chunk's rows of a, or columns of b.
+        uint32_t lines(const Chunk& chunk) const {
+            return left_ ? chunk.block.rows.count : chunk.block.columns.count;
         }
 
         uint32_t begin(const Chunk& chunk, uint32_t to, uint32_t place) {
