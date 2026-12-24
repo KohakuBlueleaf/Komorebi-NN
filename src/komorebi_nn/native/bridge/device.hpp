@@ -142,6 +142,11 @@ namespace knn {
         virtual bool done(uint64_t event) = 0;
         virtual void wait(uint64_t event) = 0;
 
+        // Ends the device once every call is done: it takes no more. Tensors may still
+        // be freed after it.
+        virtual void close() {
+        }
+
         virtual Memory memory() = 0;
         virtual void reset_peak() = 0;
 

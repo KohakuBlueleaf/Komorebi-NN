@@ -3,6 +3,7 @@
 #include <ATen/native/Resize.h>
 #include <c10/core/CPUAllocator.h>
 #include <c10/util/accumulate.h>
+#include <torch/csrc/utils/pybind.h>
 
 #include "bridge/placing.hpp"
 
@@ -195,28 +196,16 @@ namespace knn::face {
         return g_bridge;
     }
 
-    void open_bridge(
-        const std::string& kind, int cards, int64_t split_from, int64_t memory
-    ) {
-        TORCH_CHECK_VALUE(
-            kind == "host",
-            "komorebi_nn: no device kind '",
-            kind,
-            "' is built; there is 'host'"
-        );
-        TORCH_CHECK_VALUE(cards >= 1, "komorebi_nn: ", cards, " cards asked for");
+    void open_bridge(std::unique_ptr<Device> device, int64_t split_from) {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (g_bridge && g_bridge->cards() == cards) {
-            return;
-        }
         TORCH_CHECK(
             !g_bridge,
             "komorebi_nn: tt is open with ",
             g_bridge ? g_bridge->cards() : 0,
             " cards; call komorebi_nn.close() before opening it with ",
-            cards
+            device->cards()
         );
-        g_bridge = std::make_shared<Bridge>(host_device(cards, memory), split_from);
+        g_bridge = std::make_shared<Bridge>(std::move(device), split_from);
     }
 
     void close_bridge() {
@@ -225,24 +214,15 @@ namespace knn::face {
         last.swap(g_bridge);
         if (last) {
             last->wait();
+            last->device().close();
         }
-    }
-
-    // A setting from the environment, for the device opened by itself.
-    int64_t setting(const char* name, int64_t none) {
-        const char* text = std::getenv(name);
-        return text ? std::stoll(text) : none;
     }
 
     Bridge& bridge() {
         auto open = bridge_if_open();
         if (!open) {
-            open_bridge(
-                "host",
-                static_cast<int>(setting("KOMOREBI_NN_CARDS", 1)),
-                setting("KOMOREBI_NN_SPLIT_FROM", 1 << 20),
-                setting("KOMOREBI_NN_MEMORY", int64_t{32} << 30)
-            );
+            pybind11::gil_scoped_acquire gil;
+            pybind11::module_::import("komorebi_nn.device").attr("open_default")();
             open = bridge_if_open();
         }
         return *open;

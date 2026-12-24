@@ -1,0 +1,79 @@
+"""Random moves, exact against numpy: on the host in the reader's own code, or with
+--card in one job on a card."""
+
+import argparse
+import sys
+import time
+from collections import Counter
+
+import numpy as np
+from card import BASE, CORES, Memory
+from move_cases import case_of
+
+
+def draw(args, memory):
+    """The cases that fit the memory, each with its commands."""
+    cases = []
+    for i in range(args.cases):
+        rng, start = np.random.default_rng((args.seed, i)), memory.next
+        case = case_of(rng, memory, args.most)
+        if case is not None:
+            try:
+                cases.append((case, memory.plan(case.plan, case.words, *case.more)))
+                continue
+            except MemoryError:
+                pass
+        memory.next = start
+    return cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases", type=int, default=3000)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--cores", type=int, default=CORES)
+    parser.add_argument("--banks", type=int, default=8)
+    parser.add_argument("--most", type=int, default=3000, help="elements of a tensor")
+    parser.add_argument("--megabytes", type=int, default=1024)
+    parser.add_argument("--card", action="store_true")
+    args = parser.parse_args()
+    began = time.time()
+    base = BASE if args.card else 4096
+    memory = Memory(args.megabytes, base, args.cores, args.banks)
+    cases = draw(args, memory)
+    drawn, failed = time.time(), {}
+    calls = [commands for _, commands in cases]
+    if args.card:
+        _, failed = memory.run_on_card(calls, "move")
+    else:
+        for i, commands in enumerate(calls):
+            try:
+                memory.run_on_host(commands)
+            except RuntimeError as error:
+                failed[i] = str(error)
+    ran, wrong, ways = Counter(), Counter(), Counter()
+    done = time.time()
+    for i, (case, commands) in enumerate(cases):
+        kind = case.told.split()[0]
+        ran[kind] += 1
+        for kernel, _, block in commands:
+            ways[("copy", "pages")[kernel]] += 1
+            ways["divided"] += block[15]
+            ways["keep"] += block[75]
+        same = case.out.load().tobytes() == np.ascontiguousarray(case.want).tobytes()
+        if i in failed or not same:
+            wrong[kind] += 1
+            if sum(wrong.values()) <= 12:
+                shown = [command[:2] for command in commands]
+                print(f"case {i}: {case.told}: {failed.get(i, 'differs')} {shown}")
+    ended = time.time()
+    print(
+        f"drawn {drawn - began:.1f} s, ran {done - drawn:.1f},"
+        f" compared {ended - done:.1f}"
+    )
+    print(f"ran {dict(ran)}, commands {dict(ways)}, wrong {dict(wrong)}")
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

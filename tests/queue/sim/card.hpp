@@ -1,0 +1,21 @@
+// A card off the card: what the queue's thread (queue.c, compiled as it is) runs on.
+#pragma once
+
+#include <cstdint>
+
+struct SimCard {
+    uint32_t card, cards, banks;
+    uint8_t* dram[32];    // each card's memory, bank after bank
+    uint64_t bank_bytes;  // of one bank
+    uint8_t* channel;     // the host channel's region
+    uint8_t* status;      // the status page
+    uint8_t* records;     // its error records
+    uint8_t* list;        // the thread's lines
+    uint32_t most;        // commands in flight
+    uint32_t first_call, first_line;
+    uint64_t seed;
+    volatile uint32_t* stop;
+};
+
+// Runs the thread until it returns: its result.
+extern "C" uint32_t sim_card(const SimCard* card);
