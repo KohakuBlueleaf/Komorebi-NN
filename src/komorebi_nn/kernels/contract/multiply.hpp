@@ -89,7 +89,11 @@ namespace nn {
                         return false;
                     }
                 }
-                bool summed = false;  // a share's first chunk can be empty
+                // Whether the sums hold something: a share's first chunk can be empty.
+                bool summed = p_.biased && here_.share == 0;
+                if (summed && !start_with_bias(block)) {
+                    return false;
+                }
                 for (uint32_t i = 0; i < chunks; ++i, ++at) {
                     if (
                         !compute_.wait_front(ready_.a, 1) ||
@@ -374,7 +378,7 @@ namespace nn {
         }
 
         bool finish(const ProductBlock& block) {
-            const bool shared = here_.shares > 1, biased = p_.biased;
+            const bool shared = here_.shares > 1;
             if (straight_) {
                 cb_push_back(ready_.made, 1);
                 return true;
@@ -382,7 +386,7 @@ namespace nn {
             if (!(shared ? pushed(ready_.summed) : packed())) {
                 return false;
             }
-            if ((shared || biased) && !compute_.wait_front(ready_.came, 1)) {
+            if (shared && !compute_.wait_front(ready_.came, 1)) {
                 return false;
             }
             const Band own = band(block.tiles(), here_.shares, here_.share);
@@ -396,69 +400,66 @@ namespace nn {
             }
             pack_reconfig_data_format(out_);
             pack_reconfig_l1_acc(0);
-            if (biased) {
-                add_bias(block, own);
-            } else {
-                copy(
-                    formats_.sums,
-                    arena_ + p_.at_sum + own.first * kSumBytes,
-                    out_,
-                    arena_ + p_.at_out,
-                    own.count
-                );
-            }
-            if (shared || biased) {
+            copy(
+                formats_.sums,
+                arena_ + p_.at_sum + own.first * kSumBytes,
+                out_,
+                arena_ + p_.at_out,
+                own.count
+            );
+            if (shared) {
                 cb_pop_front(ready_.came, 1);
             }
             cb_push_back(ready_.made, 1);
             return true;
         }
 
-        // The result of two tiles at a time, their bias tiles behind them in Dst.
-        void add_bias(const ProductBlock& block, const Band& own) {
+        // The block's sums begin as the bias, each column's tile in all rows.
+        bool start_with_bias(const ProductBlock& block) {
+            if (!compute_.wait_front(ready_.came, 1)) {
+                return false;
+            }
             const uint32_t bias = p_.bias.type == kFp32 ? formats_.sums : formats_.a[0];
-            const uint32_t sums = arena_ + p_.at_sum + own.first * kSumBytes;
             const uint32_t wide = block.columns.count;
-            for (uint32_t at = 0; at < own.count; at += 2) {
-                const uint32_t n = own.count - at < 2 ? 1 : 2;
+            reconfig_data_format_srca(bias);
+            copy_init(bias);
+            read_at(bias, arena_ + p_.at_bias);
+            pack_reconfig_data_format(formats_.sums);
+            pack_reconfig_l1_acc(0);
+            write_at(formats_.sums, arena_ + p_.at_sum);
+            for (uint32_t at = 0; at < wide; at += kDstTiles) {
+                const uint32_t n = wide - at < kDstTiles ? wide - at : kDstTiles;
                 tile_regs_acquire();
-                reconfig_data_format_srca(formats_.sums);
-                copy_init(formats_.sums);
-                read_at(formats_.sums, sums);
                 for (uint32_t i = 0; i < n; ++i) {
-                    copy_tile(formats_.sums, at + i, i);
+                    copy_tile(bias, at + i, i);
                 }
-                reconfig_data_format_srca(bias);
-                copy_init(bias);
-                read_at(bias, arena_ + p_.at_bias);
-                for (uint32_t i = 0; i < n; ++i) {
-                    copy_tile(bias, (own.first + at + i) % wide, 2 + i);
-                }
-                MATH((add_rows(n)));
+                MATH((spread_rows_down(n)));
                 tile_regs_commit();
                 tile_regs_wait();
-                write_at(out_, arena_ + p_.at_out);
-                for (uint32_t i = 0; i < n; ++i) {
-                    pack_tile<true>(i, out_, at + i);
+                for (uint32_t row = 0; row < block.rows.count; ++row) {
+                    for (uint32_t i = 0; i < n; ++i) {
+                        pack_tile<true>(i, formats_.sums, row * wide + at + i);
+                    }
                 }
                 tile_regs_release();
             }
+            cb_pop_front(ready_.came, 1);
+            return true;
         }
 
 #if defined(TRISC_MATH)
-        // Tiles 0 .. n - 1 of Dst plus the first four rows of tiles 2 .., in fp32.
-        static void add_rows(uint32_t n) {
+        // The first four rows of tiles 0 .. n - 1 of Dst, all alike, in all their rows.
+        static void spread_rows_down(uint32_t n) {
             _llk_math_eltwise_unary_sfpu_init_<SfpuType::unused>();
             for (uint32_t tile = 0; tile < n; ++tile) {
                 _llk_math_eltwise_sfpu_start_(tile);
                 for (uint32_t half = 0; half < 4; ++half) {  // faces 0 and 1, even, odd
                     const uint32_t at = (half >> 1) * 8 + (half & 1);
-                    const sfpi::vFloat bias = sfpi::dst_reg[64 + at];
+                    const sfpi::vFloat row = sfpi::dst_reg[at];
                     for (uint32_t face = 0; face < 2; ++face) {
 #pragma GCC unroll 4
                         for (uint32_t band = 0; band < 4; ++band) {
-                            const uint32_t to = face * 16 + band * 2 + at;
-                            sfpi::dst_reg[to] = sfpi::dst_reg[to] + bias;
+                            sfpi::dst_reg[face * 16 + band * 2 + at] = row;
                         }
                     }
                 }
