@@ -8,6 +8,13 @@
 #define CALL_FAIL 3u /* reports the error a1 */
 #define CALL_HANG 4u /* never ends by itself; a1: 1 when it looks at nothing */
 #define CALL_SUM 5u  /* a0 out: every element is the sum of the block's words */
+/* a0 its number: the reader notes its core's clock at its first instruction and last */
+#define CALL_STAMP 6u
+/* a1 not 0: the thread (times.c) reads that tile's clock, as reading a3 */
+/* a2 not 0: the reader writes {tile, its notes} to the page a2 */
+
+#define TIMES_AT 1024u /* of the status page: 16 bytes a STAMP, then two readings */
+#define TIMES_MOST 128u
 
 #define CALL_A 0
 #define CALL_B 1

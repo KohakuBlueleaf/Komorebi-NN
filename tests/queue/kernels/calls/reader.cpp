@@ -19,6 +19,22 @@ void km_program(km::Reader& reader, const km_command_t& command) {
         reader.reserve(CALL_A, 1);  // nobody takes them
         return;
     }
+    if (handler == CALL_STAMP) {
+        volatile tt_l1_ptr uint32_t* notes = km::l1(get_write_ptr(CALL_PATTERN));
+        notes[2 + 2 * command.a0] = km::wall();
+        if (command.a2 != 0) {
+            notes[0] = my_x[0] | my_y[0] << 16;
+            const km::SizedTensor out(command.a2, CALL_PAGE);
+            if (!km::write_pages(
+                reader, command, out, 0, 1, get_write_ptr(CALL_PATTERN)
+            )) {
+                return;
+            }
+            noc_async_write_barrier();
+        }
+        notes[3 + 2 * command.a0] = km::wall();
+        return;
+    }
     if (handler != CALL_ADD) {
         return;
     }

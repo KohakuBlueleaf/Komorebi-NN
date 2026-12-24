@@ -31,13 +31,13 @@ namespace knn {
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;
+        void map(const Program& program, Operands inputs, Operands outputs) override;
         void random(
             RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
         ) override;
 
         // ---- no kernels yet: an error that names the call ----
 
-        void map(const Program&, Operands, Operands) override;
         void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void softmax(const Operand&, int, bool, const Tensor&) override;
         void normalize(

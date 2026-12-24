@@ -1,6 +1,6 @@
 ---
 title: The kernels
-summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves run.
+summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves and the maps run.
 ---
 
 # The kernels
@@ -11,9 +11,11 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 
 | Folder | What |
 |---|---|
-| `common/` | the descriptors (`nn_abi.h`), the walk over a view, the tokens the CPUs of a core pass |
+| `common/` | a storage and a loop (`nn_abi.h`), the walk over a view, the lists of copies it makes, the tokens the CPUs of a core pass |
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
+| `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
+| `local.py` | the class `Local`, whose handlers run both: one build, one L1 arena |
 
 ## Storages and views
 
@@ -31,6 +33,7 @@ its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and 
 ## Planning a call
 
 ```cpp
+#include "plan/map.hpp"
 #include "plan/move.hpp"
 
 nn::plan::Card card{cores, banks, scratch};
@@ -38,11 +41,13 @@ std::vector<nn::plan::Command> commands;
 nn::plan::plan_move(from.sizes, from, to, card, commands);   // out = view, or a write
 nn::plan::plan_concat(inputs, dim, to, card, commands);
 nn::plan::plan_gather(from, dim, index, to, card, commands);
+nn::plan::plan_map(program, inputs, outputs, first, card, commands);
 ```
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
-- `kernel`: the handler to run (`Kernel::move_copy` is `Move.copy`, `move_pages` `Move.pages`);
+- `kernel`: the handler to run (`Kernel::move_copy` is `Local.copy`, `move_pages`
+  `Local.pages`, `map` `Local.map`);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -82,11 +87,65 @@ needs side by side.
 - The pack CPU copies the blocks with vector loads and stores into the pages.
 - Mover B writes the whole pages and hands their room back.
 
-When every target page is one page of the source (`Move.pages`), mover A reads it into the slot
+When every target page is one page of the source (`Local.pages`), mover A reads it into the slot
 and mover B writes it; compute has no part.
 
 A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension
 ends the command as given up.
+
+## A map
+
+`nn::plan::Program` is a list of steps on eight registers, each holding the 1,024 elements of
+one page: `{op, integer, dst, a, b, c}`. `integer` says whether the operands are 32-bit
+integers or fp32. An operand from 0x80 on is a scalar of the program. `input` brings input
+`a`, `index` the element's coordinate along dimension `a` of the whole output, counted from
+`first`. Each output names a register or a scalar. At most 8 inputs, 4 outputs and as many
+steps as fit the 1,024 bytes of a block (about 150 with one input).
+
+- An input's dimension of size 1 is broadcast. A bf16 is an fp32 in a register and is rounded
+  once, to nearest even, when it is written; a u8 is a 32-bit integer.
+- Outputs have one shape. One that is not whole pages of its storage goes through a `scratch`
+  storage and a write; the neighbours in its pages stay. An output may be the view of an input;
+  a write that adds is such a map.
+- `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
+  division and `gcd` need a register of their own: with eight values held the planner refuses.
+
+One build runs every program: math reads the steps from the block, page by page. A step is a
+loop over the 32 vectors of a tile, so reading it costs little beside running it. The
+commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
+vector unit's replay buffer, which takes them at an instruction a cycle.
+
+How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's
+pages is read as it lies, one element is read once, and any other view is composed by the walk
+of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
+mover A reads the next batch, and mover B writes the last one. Programs with more than four
+registers use the registers as one bank, others as two.
+
+### Where the results differ from float64
+
+`python tests/kernels/test_map.py --ops` prints the largest error of each operation, in units
+of 2^-24 of the result, on about 16,000 values an operand type that include the special ones.
+
+| Operations | Bound | Largest seen |
+|---|---:|---:|
+| add, sub, mul | 2 | 1.0 |
+| rem, fmod | 2 | 1.0 |
+| div, sqrt, rsqrt, recip | 4 | 2.8 |
+| exp, exp2, expm1, log, log2, log10, log1p | 16 | 2.3 |
+| pow | 32 | 8.1 |
+| atan2, sin, cos, tan, asin, acos, atan | 32 | 3.4 |
+| sinh, cosh, tanh, asinh, acosh, atanh | 32 | 3.1 |
+| erf, erfc, erfinv | 32 | 5.0 |
+| lgamma, digamma (absolute below 1) | 64 | 28.5 |
+| min, max, neg, abs, sign, floor, ceil, trunc, round, comparisons, all on integers | 0 | 0 |
+
+- A subnormal operand or result may be taken as 0. A NaN has the sign and payload the hardware
+  gives it. The product of 0 and a negative number is 0, not -0.
+- `sin`, `cos` and `tan` hold the bound for |x| < 2^19. Up to 2^22 the absolute error of `sin`
+  and `cos` is below 60 units; from there on all three give NaN.
+- `rem` and `fmod` give 0 where the quotient is 2^34 or more.
+- An integer divided by 0 has no defined value. A shift by less than 0 or more than 31 gives 0,
+  to the right the sign's bits.
 
 ## Tests
 
@@ -96,8 +155,15 @@ With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's 
 which holds the card only to send, run and fetch. The image is made for the bank address in
 `NN_TEST_BASE`; the job stops and says the right one when the card gives another.
 
+`tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
+outputs, on the host; with `--card` the same on a card; with `--steps` random programs of
+integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and
+`bench_map.py` print times.
+
 ```sh
 export PYTHONPATH=src
 python tests/kernels/test_move.py --cases 3000
 python tests/kernels/test_move.py --cases 3000 --card
+python tests/kernels/test_map.py --steps --cases 1000
+python tests/kernels/test_map.py --ops
 ```

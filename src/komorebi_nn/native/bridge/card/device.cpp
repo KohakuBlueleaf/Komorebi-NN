@@ -6,6 +6,7 @@
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
+#include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
 
 namespace knn {
@@ -44,6 +45,25 @@ namespace knn {
             return out;
         }
 
+        static_assert(
+            static_cast<int>(plan::Op::count_) == static_cast<int>(Op::count_) &&
+            nn::kScalarBit == kScalar
+        );
+
+        plan::Program program_of(const Program& from) {
+            plan::Program to;
+            for (const Step& s : from.steps) {
+                const auto op = static_cast<plan::Op>(s.op);
+                to.steps.push_back({op, s.kind == Kind::i, s.dst, s.a, s.b, s.c});
+            }
+            to.outputs = from.outputs;
+            for (const Kind kind : from.output_kinds) {
+                to.integer.push_back(kind == Kind::i);
+            }
+            to.scalars = from.scalars;
+            return to;
+        }
+
     }  // namespace
 
     CardDevice::CardDevice(
@@ -70,6 +90,9 @@ namespace knn {
                 return address(between, c);
             };
             plan(c, {queue_->cores(c), queue_->banks(), scratch}, planned[c]);
+            for (plan::Command& command : planned[c]) {  // a block is sent as words
+                command.block.resize((command.block.size() + 3) / 4 * 4);
+            }
             most = std::max(most, planned[c].size());
         }
         // the storages a command names by their bank addresses on its card
@@ -123,9 +146,9 @@ namespace knn {
         }
     }
 
-    // One card's work and the link's, measured (docs/internals/queue.md).
+    // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
     Rates CardDevice::rates() const {
-        return {5e10, 2e12, 5e10, 1e-5};
+        return {2.7e10, 2e12, 8.6e9, 3e-5};
     }
 
     bool CardDevice::takes(Call call, int, const Operand& operand) const {
@@ -163,8 +186,13 @@ namespace knn {
     }
 
     void CardDevice::write(WriteOp op, const Operand& target, const Operand& value) {
-        if (op != WriteOp::put) {
-            missing("write, added to what is there");
+        if (op == WriteOp::add) {
+            Expr sum;
+            const Value there = sum.input(target.dtype());
+            sum.output(there + sum.input(value.dtype()));
+            const Operand from[] = {target, value};
+            map(sum.lower(), from, {&target, 1});
+            return;
         }
         run("write",
             {target.base, value.base},
@@ -209,6 +237,30 @@ namespace knn {
             });
     }
 
+    void CardDevice::map(const Program& program, Operands inputs, Operands outputs) {
+        std::vector<Tensor> operands;
+        for (const Operands list : {inputs, outputs}) {
+            for (const Operand& operand : list) {
+                operands.push_back(operand.base);
+            }
+        }
+        const plan::Program steps = program_of(program);
+        run("map",
+            std::move(operands),
+            [&](int c, const plan::Card& at, Commands& commands) {
+                std::vector<plan::View> from, to;
+                for (const Operand& in : inputs) {
+                    from.push_back(view_of(in, c));
+                }
+                for (const Operand& out : outputs) {
+                    to.push_back(view_of(out, c));
+                }
+                plan::plan_map(
+                    steps, from, to, list(outputs[0].start(c)), at, commands
+                );
+            });
+    }
+
     // Made by the host reference and uploaded: no kernel draws yet.
     void CardDevice::random(
         RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
@@ -223,10 +275,6 @@ namespace knn {
     }
 
     // ---- no kernels yet ----
-
-    void CardDevice::map(const Program&, Operands, Operands) {
-        missing("map");
-    }
 
     void CardDevice::reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) {
         missing("reduce");

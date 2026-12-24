@@ -74,8 +74,10 @@ namespace knn {
     }
 
     // Random exchanges between every pair of placements: what differs, or empty.
-    // maps: with those that need the device's map (block floats, partial values).
-    inline std::string exchanges(Device& device, uint64_t seed, int count, bool maps) {
+    // Block floats and partial values need the device's map.
+    inline std::string exchanges(
+        Device& device, uint64_t seed, int count, bool blocks, bool partial
+    ) {
         const int n = device.cards();
         const auto host = host_device(n, int64_t(1) << 40);
         Dice pick(seed);
@@ -88,7 +90,7 @@ namespace knn {
                 DType::bfp8,
                 DType::bfp4
             };
-            const DType dtype = types[pick(0, maps ? 5 : 3)];
+            const DType dtype = types[pick(0, blocks ? 5 : 3)];
             const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
             Dims shape;
             const int rank = static_cast<int>(pick(block ? 2 : 0, 4));
@@ -100,8 +102,8 @@ namespace knn {
                 int64_t& largest = shape[static_cast<int>(pick(0, rank - 1))];
                 largest = (largest + 1) / 2;
             }
-            const auto placement = [&](bool partial) {
-                const int64_t kind = pick(0, partial ? 3 : 2);
+            const auto placement = [&](bool terms) {
+                const int64_t kind = pick(0, terms ? 3 : 2);
                 if (kind == 1) {
                     return Placement::one(static_cast<int>(pick(0, n - 1)));
                 }
@@ -112,7 +114,7 @@ namespace knn {
                 const auto how = static_cast<Placement::Combine>(pick(0, 2));
                 return kind == 3 ? Placement::partial(how) : Placement::same();
             };
-            const Placement from = placement(maps && dtype == DType::fp32);
+            const Placement from = placement(partial && dtype == DType::fp32);
             const Placement to = placement(false);
             const DType result = (
                 from.kind == Placement::kPartial && pick(0, 1) ? DType::bf16 : dtype

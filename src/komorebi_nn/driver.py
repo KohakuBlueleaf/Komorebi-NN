@@ -17,13 +17,6 @@ TIMEOUT = 5.0  # seconds a stopped program has to return
 # in reset (bit 4 + index: released), on Blackhole.
 TILES = {0: (8, 3), 1: (8, 9)}
 ARC, RESET = (8, 0), 0x80030014
-# The lifecycle records of a tile's four cores (x280_hart_protocol.h): the host's at
-# CONTROL, the core's own at STATE, 64 bytes a core.
-CONTROL, STATE = 0x08131800, 0x08131900
-RUN, COMMAND = 0x00, 0x10  # in CONTROL
-RAN, PHASE = 0x08, 0x10  # in STATE
-STOP, RETURN_ACK = 0x53544F50, 0x41434B21
-RUNNING, RETURNED, IDLE = 0x7E570001, 0x1D1E0002, 0x1D1E0001
 
 
 class CardLeft(RuntimeError):
@@ -32,10 +25,14 @@ class CardLeft(RuntimeError):
 
 class DriverFile:
     """The driver's file of card `card` (as this process numbers them). A context
-    manager; the file is open from here to close()."""
+    manager; the file is open from here to close(). `held`: opened after a
+    session; the driver then leaves the card's power state, and so the X280's clock."""
 
-    def __init__(self, card):
-        self.file = os.open(f"/dev/tenstorrent/{driver_number(card)}", os.O_RDWR)
+    def __init__(self, card, held=False):
+        # O_APPEND: the driver's word for a file that asks for power itself. Opening
+        # any other sets the clocks anew, the X280's to 800 MHz.
+        flags = os.O_RDWR | (os.O_APPEND if held else 0)
+        self.file = os.open(f"/dev/tenstorrent/{driver_number(card)}", flags)
 
     def _io(self, request, tile, address, value=0):
         """One 4- or 8-byte access over the NoC, by the driver."""
@@ -76,15 +73,15 @@ class DriverFile:
         self.close()
 
 
-def _records(file, tile, base, field):
-    """One field of the four cores' records."""
-    return [file.read(tile, base + 64 * core + field) for core in range(4)]
+def _records(file, tile, first):
+    """The word at `first` of each of the four cores' records, 64 bytes a core."""
+    return [file.read(tile, first + 64 * core) for core in range(4)]
 
 
-def _until(file, tile, phase, card):
-    """Waits until all four cores of `tile` are in `phase`."""
+def _until(file, tile, first, phase, card):
+    """Waits until all four cores of `tile` have `phase` in the word at `first`."""
     until = time.monotonic() + TIMEOUT
-    while (seen := _records(file, tile, STATE, PHASE)) != [phase] * 4:
+    while (seen := _records(file, tile, first)) != [phase] * 4:
         if time.monotonic() > until:
             raise CardLeft(
                 f"card {card} holds the programs of a process that is gone, and its "
@@ -94,9 +91,10 @@ def _until(file, tile, phase, card):
         time.sleep(0.001)
 
 
-def take_back(card):
+def take_back(card, words):
     """Ends what a process that is gone left running on `card`'s X280, as that process
-    would have: whether there was any. Nothing while a live process holds the card."""
+    would have: whether there was any. Nothing while a live process holds the card.
+    `words`: the names of tt-metal's x280_hart_protocol.h (native/cards)."""
     if process.card_arch(card) != "blackhole" or process.chip_holder(card) is not None:
         return False
     with DriverFile(card) as file:
@@ -104,15 +102,14 @@ def take_back(card):
         left = []
         for index, tile in TILES.items():
             if released >> 4 + index & 1:  # in reset nothing of it can be read
-                phases = _records(file, tile, STATE, PHASE)
-                same = _records(file, tile, STATE, RAN) == _records(
-                    file, tile, CONTROL, RUN
-                )
-                if set(phases) <= {RUNNING, RETURNED} and same:
+                phases = _records(file, tile, words["PHASE"])
+                ran = _records(file, tile, words["RAN"])
+                same = ran == _records(file, tile, words["RUN"])
+                if set(phases) <= {words["RUNNING"], words["RETURNED"]} and same:
                     left.append(tile)
         for tile in reversed(left):  # the thread before its dispatcher
-            for step, phase in ((STOP, RETURNED), (RETURN_ACK, IDLE)):
+            for step, phase in (("STOP", "RETURNED"), ("RETURN_ACK", "IDLE")):
                 for core in range(4):
-                    file.write(tile, CONTROL + 64 * core + COMMAND, step)
-                _until(file, tile, phase, card)
+                    file.write(tile, words["COMMAND"] + 64 * core, words[step])
+                _until(file, tile, words["PHASE"], words[phase], card)
         return bool(left)

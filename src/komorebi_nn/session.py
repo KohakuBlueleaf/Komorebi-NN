@@ -1,6 +1,7 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import functools
 import hashlib
 import importlib.util
 import os
@@ -16,15 +17,17 @@ from komorebi.device import native as metal
 from komorebi.program import thread
 
 from komorebi_nn.driver import DriverFile, take_back
-from komorebi_nn.kernels.move.move import Move
+from komorebi_nn.kernels.local import Local
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
+THREAD = HERE / "native" / "queue" / "thread" / "queue.c"
 FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
-KERNELS = [(Move, "copy"), (Move, "pages")]
+KERNELS = [(Local, "copy"), (Local, "pages"), (Local, "map")]
+SLOTS = 8  # programs a core holds; another is fetched from DRAM at its call
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
@@ -61,6 +64,7 @@ def families(opened):
     return [family(session=opened, form="runtime") for family in classes]
 
 
+@functools.cache
 def ports():
     """The module _cards (native/cards), built at the first use on a tt-metal tree."""
     source = HERE / "native" / "cards" / "cards.cpp"
@@ -97,10 +101,11 @@ class Cards:
     ):
         self.queue, self.files, self.lanes = None, [], []
         if not mock.active():
+            words = ports().hart_words()
             for card in cards:
-                take_back(card)
-            # a dying process closes its files in this order: the threads' stop words go
-            # before the session's own files, which unmap the host's memory
+                take_back(card, words)
+            # ordinary files: a dying process closes its last file first, and once those
+            # that ask for power are gone the driver takes it from a running X280
             self.files = [DriverFile(card) for card in cards]
         self.session = km.Session(cards=list(cards), log=log, **session)
         self.session.open()
@@ -131,9 +136,10 @@ class Cards:
             for program in programs:
                 program.defines["KM_ISLAND_NEAR"] = 1
         self.programs = [*programs, exchange(programs[0].compute)]
+        self.programs[0].slots(count=min(len(self.programs), SLOTS))
         self.programs[0].thread(
             cluster=CLUSTER,
-            sources=[HERE / "native" / "queue" / "thread" / "queue.c"],
+            sources=[THREAD],
             regions={"blocks": WORDS["KNQ_REGION_BYTES"]},
             handlers={"serve": WORDS["KNQ_HANDLER_SERVE"]},
         )
@@ -159,7 +165,7 @@ class Cards:
             stop = base + LAYOUT["KMX_LIM_STOP"]
             self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
             for end in native.router_ends(bus):  # a file holds one such word
-                self.files.append(DriverFile(session.cards[i]))
+                self.files.append(DriverFile(session.cards[i], held=True))
                 self.files[-1].write_at_close(end[:2], *end[2:])
             page, base, tile = lane.host()
             base += records
@@ -237,9 +243,10 @@ class Cards:
         self.lanes = []
         for file in self.files:
             file.write_at_close(None, 0, 0)
+        self.session.close()
+        for file in self.files:  # after the session: closing one sets the clocks anew
             file.close()
         self.files = []
-        self.session.close()
 
     def __enter__(self):
         return self
