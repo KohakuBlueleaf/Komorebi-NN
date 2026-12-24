@@ -22,11 +22,12 @@ from komorebi.device import mock
 HERE = Path(__file__).resolve().parent
 
 
-def calls_program():
-    """The test's kernels (kernels/calls): fill, add, fail, hang, sum."""
+def calls_program(number=0):
+    """The test's kernels (kernels/calls); `number` tells copies of them apart."""
     page = dict(format="float32", page_bytes=4096, pages=4)
     return km.Program(
-        "calls",
+        f"calls{number}",
+        defines={"CALLS_NUMBER": number},
         kernels=HERE / "kernels" / "calls",
         buffers=[
             km.Buffer(0, **page),
@@ -197,6 +198,31 @@ def account(calls, opened):
         print(f"| {name}: {middle:.2f} ({low:.2f} to {high:.2f})")
 
 
+def many(calls, programs):
+    """Calls of each of `programs` programs in turn, their results, and what a call
+    costs whose program the cores hold, and one whose program they fetch first."""
+    calls.cores = [118]
+    taken = [calls.empty(118, True) for _ in range(programs)]
+    got, wrong = np.zeros(118 * 1024, np.uint32), 0
+    for turn in range(3):
+        for number, tensor in enumerate(taken):
+            calls.program = number
+            calls.fill(tensor, 1000 * turn + number)
+        for number, tensor in enumerate(taken):
+            calls.download(tensor, 0, got.view(np.uint8))
+            wrong += not (got == 1000 * turn + number).all()
+    print(f"{programs} programs in one load: {wrong} results wrong")
+    for name, step in (("one program", 0), ("another each time", 1)):
+        began = time.perf_counter()
+        for turn in range(3000):
+            calls.program = turn * step % programs
+            calls.fill(taken[0], turn)
+        calls.wait(calls.last())
+        took = (time.perf_counter() - began) / 3000 * 1e6
+        print(f"118 cores, a page each, in a chain, {name}: {took:.2f} us a call")
+    calls.program = 0
+
+
 def rates(calls):
     """What Device::rates() says: elements a second of an fp32 add on every core, and
     a link's bytes a second and start, each card reading the next one's memory."""
@@ -278,6 +304,7 @@ def main():
     parser.add_argument("--bulk", action="store_true")
     parser.add_argument("--deadline", type=float, default=20.0)
     parser.add_argument("--in-flight", type=int, default=8)
+    parser.add_argument("--programs", type=int, default=1, help="copies of the test's")
     parser.add_argument("--rates", action="store_true", help="a card's and a link's")
     parser.add_argument("--account", action="store_true", help="of a dependent call")
     options = parser.parse_args()
@@ -290,7 +317,11 @@ def main():
     began = time.perf_counter()
     with (
         session.Cards(
-            session.families if options.moves else lambda _: [calls_program()],
+            (
+                session.families
+                if options.moves
+                else lambda _: [calls_program(n) for n in range(options.programs)]
+            ),
             cards,
             memory=options.arena << 13,
             in_flight=options.in_flight,
@@ -324,6 +355,8 @@ def main():
                 took = time.perf_counter() - began
                 did = f"{options.rounds} x {count} {name} in {took:.1f} s"
                 print(f"{did}: wrong {wrong!r}", flush=True)
+        if options.programs > 1:
+            many(calls, options.programs)
         if options.rates:
             rates(calls)
         if options.account:

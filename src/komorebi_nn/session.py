@@ -1,6 +1,7 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import functools
 import hashlib
 import importlib.util
 import os
@@ -61,6 +62,7 @@ def families(opened):
     return [family(session=opened, form="runtime") for family in classes]
 
 
+@functools.cache
 def ports():
     """The module _cards (native/cards), built at the first use on a tt-metal tree."""
     source = HERE / "native" / "cards" / "cards.cpp"
@@ -97,8 +99,9 @@ class Cards:
     ):
         self.queue, self.files, self.lanes = None, [], []
         if not mock.active():
+            words = ports().hart_words()
             for card in cards:
-                take_back(card)
+                take_back(card, words)
             # a dying process closes its files in this order: the threads' stop words go
             # before the session's own files, which unmap the host's memory
             self.files = [DriverFile(card) for card in cards]
