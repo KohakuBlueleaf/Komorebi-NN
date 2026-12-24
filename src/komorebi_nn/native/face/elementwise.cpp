@@ -339,6 +339,13 @@ namespace knn::face {
         }
 
         T& div_out(const T& self, const T& other, T& out) {
+            if (
+                other.is_cpu() && other.dim() == 0 && other.item().equal(1) &&
+                out.scalar_type() == self.scalar_type()
+            ) {
+                fit(out, self.sizes());
+                return out.copy_(self);  // shares memory until one is written
+            }
             if (!out.is_complex()) {
                 return binary(
                     self,
