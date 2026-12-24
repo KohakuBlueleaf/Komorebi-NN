@@ -75,6 +75,15 @@ namespace knn::face {
                 return 0;
             }
 
+            // Ordinary memory: an upload copies it before it returns.
+            at::Allocator* getPinnedMemoryAllocator() const override {
+                return at::getCPUAllocator();
+            }
+
+            bool isPinnedPtr(const void*) const override {
+                return false;
+            }
+
             void resizePrivateUse1Bytes(
                 const c10::Storage& storage, size_t bytes
             ) const override {

@@ -1,5 +1,5 @@
-"""Calls that scripts written for Kohaku-TT make and that need nothing special here: they
-are accepted and run the ordinary way.
+"""Calls that scripts written for Kohaku-TT make and that need nothing special here:
+they are accepted and run the ordinary way.
 """
 
 import contextlib
@@ -30,7 +30,7 @@ def capture(fn, *example_inputs, warmup=3, copy_outputs=True, **more):
 
 @dataclass(frozen=True)
 class Numerics:
-    """The settings of the products: "LoFi" is the fast one, the others full precision."""
+    """The settings of the products: "LoFi" is the fast one, the others are exact."""
 
     fidelity: str = "HiFi4"
     approx: bool = False

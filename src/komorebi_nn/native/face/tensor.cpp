@@ -482,6 +482,10 @@ namespace knn::face {
             st.base = seen(bridge().move(permuted(st.base, order)), order);
         }
         st.shared.reset();
+        const DType now = st.base.dtype();
+        if (now == DType::bfp8 || now == DType::bfp4) {
+            st.base = bridge().cast(st.base, held_as(st.dtype));
+        }
         if (
             st.dtype != element_type(t.scalar_type()) &&
             held_as(t.scalar_type()) != st.base.dtype()
@@ -498,18 +502,36 @@ namespace knn::face {
         storage_of(t).base.base = bridge().write(op, to.base, to.view, value);
     }
 
+    namespace {
+
+        // Marks that `to` will hold the memory of `from`.
+        void share(TtStorage& from, TtStorage& to) {
+            from.shared = from.shared ? from.shared : std::make_shared<bool>(true);
+            to.shared = from.shared;
+        }
+
+    }  // namespace
+
     void copy_whole(const at::Tensor& dst, const at::Tensor& src) {
         Input from = elements(src);
         if (is_dense(from) && from.base.storage == storage_of(src).base.base.storage) {
-            auto& shared = storage_of(src).shared;
-            shared = shared ? shared : std::make_shared<bool>(true);
-            storage_of(dst).shared = shared;
+            share(storage_of(src), storage_of(dst));
         } else {
             // It lies in memory as the source does.
             const Dims order = order_of(from.view);
             from = seen(bridge().move(permuted(from, order)), order);
         }
         settle(dst, from);
+    }
+
+    void copy_storage(const at::Tensor& dst, const at::Tensor& src) {
+        TtStorage &from = storage_of(src), &to = storage_of(dst);
+        share(from, to);
+        to.base = from.base;
+        to.owner = from.owner;
+        to.dtype = from.dtype;
+        to.pending = from.pending;
+        to.everywhere = from.everywhere;
     }
 
     void settle(const at::Tensor& dst, const Input& value) {

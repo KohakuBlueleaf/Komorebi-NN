@@ -19,6 +19,8 @@ namespace knn::face {
     // so an ordinary contiguous [N, C, H, W] in torch. Null until the first write: a
     // new tensor costs nothing and gets its place from its first value.
     struct TtStorage {
+        // First, so that it outlives the memory below.
+        std::shared_ptr<Bridge> owner;
         Input base;
         // Held together with the storages that share base's memory, each a copy of the
         // others with nothing written since; the first write gives a base of its own.
@@ -28,7 +30,7 @@ namespace knn::face {
         at::ScalarType dtype = at::kByte;
         // Raw bytes written into the storage (torch.load), until its first typed use.
         at::Tensor pending;
-        std::shared_ptr<Bridge> owner;
+
         // Its values are kept whole on every card (parameters).
         bool everywhere = everywhere_scope();
 
@@ -91,6 +93,8 @@ namespace knn::face {
     void settle(const at::Tensor& dst, const Input& value);
     // Makes `dst`, with nothing written yet, a copy of `src`, of its sizes and dtype.
     void copy_whole(const at::Tensor& dst, const at::Tensor& src);
+    // Makes the storage of `dst` a copy of that of `src`, of as many bytes.
+    void copy_storage(const at::Tensor& dst, const at::Tensor& src);
 
     // Resizes an out= argument as torch does.
     void fit(const at::Tensor& out, at::IntArrayRef sizes);

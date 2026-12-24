@@ -1,0 +1,65 @@
+# Changes from Kohaku-TT
+
+Komorebi-NN is written anew after Kohaku-TT. This page lists what was dropped because it worked around something, and
+what became better for a user. It is about the torch side; the kernels have their own pages.
+
+## A script moves by its import
+
+`import komorebi_nn as kohakutt` runs a script written for Kohaku-TT that uses tensors, modules, optimizers and the
+calls below.
+
+| Call | Now |
+|---|---|
+| `capture`, `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | accepted; the function runs as it is, on any shape |
+| `numerics(fidelity, approx)`, `numerics_for` | `"LoFi"` or `approx=True` is the fast product, all others the exact one |
+| `sdpa_kernel` | accepted; there is one attention kernel |
+| `mesh([0, 1])`, `shard`, `replicate`, `colwise`, `rowwise`, `place`, `placement` | as before |
+| `block_float_`, `block_float_linears`, `DecodeLoop`, `greedy_decode`, `sdpa`, `sdpa_varlen` | as before |
+| `KTT_*` environment variables | not read |
+
+Not carried over: writing kernels as torch ops, the tinygrad device, the command line tools.
+
+## Dropped
+
+- **Capture and replay.** Traces made a repeated step fast because each call was slow to start. They needed fixed
+  shapes, fixed gradient buffers and memory for every intermediate.
+- **Fusion passes.** They depended on capture.
+- **Layouts a user could see.** No tile padding of small or 1-D tensors and no format to choose. A convolution's
+  result lies channels last on the cards; torch sees the strides it has on the CPU, so `view` works where it works
+  there, and `memory_format=torch.channels_last` is never needed for speed.
+- **Switches between kernels** (about 90 environment variables). Four are left: `KOMOREBI_NN_CARDS`,
+  `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`.
+- **Gathering a strided view through an index made on the host.** Views reach a kernel as sizes and strides.
+- **Limits on `gather`.** Any dim, any size; an index out of range raises.
+
+## Better for a user
+
+- The device opens by itself: `import komorebi_nn; torch.randn(3, 4, device="tt")`. The import adds about 0.02 s to
+  torch's own.
+- All integer dtypes and bool keep their dtype and wrap at their own width. An int64 that int32 cannot hold raises and
+  names the value; int64's own least and greatest, common as mask fills, become int32's.
+- float64 and float16 are accepted, with one warning that says what is held.
+- An operator without a kernel raises, names itself and says what to do. A call that fails raises with the operator
+  and the shapes, and the device goes on.
+- Whole copies (`clone`, `deepcopy`, a `reshape` that must copy) cost nothing until one side is written.
+- Plain `torch.compile(model)` works: the graph runs as it is.
+- Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
+  split where that takes less time. Random numbers do not depend on the number of cards.
+- `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
+
+## Different from the CPU, on purpose
+
+- float16 is held as bfloat16 and float64 as float32.
+- The gradient of `ctc_loss` with respect to its input is the plain one. The CPU gives it as it is behind a
+  `log_softmax`; behind one, both agree.
+- Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
+- The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
+- Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
+
+## Not there
+
+These raise `NotImplementedError`: matrix decompositions and solvers (`torch.linalg.inv`, `solve`, `svd`, `qr`,
+`eigh`, `cholesky` and what is made of them), most of `torch.special`'s polynomials and Bessel functions,
+`histogram`, `fractional_max_pool`, `grid_sample` with `mode="bicubic"`, sparse, quantized and nested tensors, and many
+operators on complex64 beyond arithmetic, views and FFTs. `KOMOREBI_NN_CPU_FALLBACK=1` runs them on the CPU and
+`fallback_counts()` says which. `tests/operator_tables.py` has the exact list.
