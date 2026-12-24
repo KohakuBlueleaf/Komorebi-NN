@@ -59,7 +59,17 @@ namespace knn {
         const int rank = shape.size();
         const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 1;
         const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
-        return block || (is_float(dtype) && matrix) ? Layout::tile : Layout::row;
+        const auto tiled = [](int64_t n) {
+            return (n + 31) / 32 * 32;
+        };
+        // A page holds one matrix's tile: small ones, as a convolution's weight has,
+        // are padding for the most part.
+        const bool full = (
+            matrix &&
+            tiled(shape[rank - 1]) * tiled(shape[rank - 2]) <=
+                4 * shape[rank - 1] * shape[rank - 2]
+        );
+        return block || (is_float(dtype) && full) ? Layout::tile : Layout::row;
     }
 
     Tensor CardMemory::make(
