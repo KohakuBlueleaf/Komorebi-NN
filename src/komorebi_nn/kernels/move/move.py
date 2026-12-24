@@ -4,7 +4,9 @@
 import komorebi as km
 
 
-class Move(km.Program, compute={"enable_trisc2_rvv": "if_present"}):
+class Move(
+    km.Program, compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True}
+):
     """`copy`: any strided view, element by element where it must be. `pages`: a move
     of whole pages, which the movers do alone."""
 

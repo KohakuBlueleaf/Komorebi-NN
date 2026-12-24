@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "../contract/product.h"
 #include "move.hpp"
@@ -65,7 +68,7 @@ namespace nn::plan {
         if (!p.in_place) {
             place(p.at_out, uint64_t(up(block, shares)) * tile_bytes(p.out.type));
         }
-        place(p.at_bias, p.bias.address ? p.block_n * tile_bytes(p.bias.type) : 0);
+        place(p.at_bias, p.biased ? p.block_n * tile_bytes(p.bias.type) : 0);
         place(p.at_came, shares > 1 ? uint64_t(up(block, shares)) * shares * 4096 : 0);
         const uint32_t inner = p.block_t * p.block_c;
         const bool wide = p.fidelity == kVector;
@@ -282,9 +285,9 @@ namespace nn::plan {
                 p.stages_a = slots > 1 && chunks > p.cell_x * p.lanes_a ? 2 : 1;
                 p.stages_b = 1;
                 p.in_place = blocks_of(p) == 1;
-                if (!lay_out(p, card.arena, copies)) {
+                if (!lay_out(p, kArenaBytes, copies)) {
                     p.in_place = 1;
-                    if (!lay_out(p, card.arena, copies)) {
+                    if (!lay_out(p, kArenaBytes, copies)) {
                         continue;
                     }
                 }
@@ -592,6 +595,84 @@ namespace nn::plan {
         return true;
     }
 
+    // The products one card has planned, by all but their addresses: cores, blocks, and
+    // the table of copies, which stays in the card's memory.
+    class Products {
+    public:
+        // Keeps a table's words, whole pages of kTablePage bytes, in the card's memory
+        // while this lives; returns their bank address.
+        using Keep = std::function<uint32_t(const std::vector<uint32_t>& words)>;
+
+        struct Made {
+            Product product;
+            Estimate time;
+        };
+
+        explicit Products(Keep keep) : keep_(std::move(keep)) {
+        }
+
+        size_t count() const {
+            return made_.size();
+        }
+
+        void clear() {
+            made_.clear();
+        }
+
+        // The plan of `p`, whose addresses are 0, for `source` where it is not null.
+        const Made& of(Product p, const Source* source, const Card& card) {
+            std::vector<uint8_t> key = bytes_of(p);
+            if (source) {
+                const auto add = [&](int64_t value) {
+                    const auto* from = reinterpret_cast<const uint8_t*>(&value);
+                    key.insert(key.end(), from, from + sizeof(value));
+                };
+                add(source->first);
+                for (const Axis& x : source->axes) {
+                    for (
+                        const int64_t value :
+                        {
+                            x.size,
+                            x.room,
+                            x.taps,
+                            x.stride,
+                            x.dilation,
+                            x.before,
+                            x.extent,
+                            x.step
+                        }
+                    ) {
+                        add(value);
+                    }
+                }
+            }
+            const auto found = made_.find(key);
+            if (found != made_.end()) {
+                return found->second;
+            }
+            std::unique_ptr<Copies> copies;
+            if (source) {
+                copies = std::make_unique<Copies>(*source);
+            }
+            const Estimate time = choose(p, card, {}, copies.get());
+            if (time.cycles >= 1e30) {
+                throw std::runtime_error(
+                    "product: no block of it fits the arena of " +
+                    std::to_string(kArenaBytes) +
+                    " bytes; make kArenaBytes (contract/product.h) larger"
+                );
+            }
+            if (source) {
+                p.table = keep_(copies->table(p));
+            }
+            return made_.emplace(std::move(key), Made{p, time}).first->second;
+        }
+
+    private:
+        Keep keep_;
+        std::map<std::vector<uint8_t>, Made> made_;
+    };
+
     // Finishes the plan of `p`, whose operands, sizes and result are set: a's rows are
     // those of `source`, or whole pages already where it is null.
     inline Estimate plan_product(
@@ -599,17 +680,13 @@ namespace nn::plan {
         Source* source,
         Fidelity fidelity,
         const Card& card,
-        std::vector<Command>& commands,
-        const Rates& rates
+        Products& products,
+        std::vector<Command>& commands
     ) {
-        std::unique_ptr<Copies> copies;
         p.gather = 0;
         if (source) {
             source->join();
-            if (p.runs != 1 || !whole_rows(*source, p.a, p.matrix)) {
-                p.gather = 1;
-                copies = std::make_unique<Copies>(*source);
-            }
+            p.gather = p.runs != 1 || !whole_rows(*source, p.a, p.matrix);
         }
         const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
         p.fidelity = wide ? kVector : fidelity;
@@ -621,13 +698,16 @@ namespace nn::plan {
         for (size_t i = 0; i < card.panels.size() && i < kPanels; ++i) {
             p.panels[i] = card.panels[i];
         }
-        const Estimate time = choose(p, card, rates, copies.get());
-        if (time.cycles >= 1e30) {
-            throw std::runtime_error(
-                "product: no block of it fits the arena of " +
-                std::to_string(card.arena) +
-                " bytes; load the kernels with a larger arena"
-            );
+        Pages* const parts[] = {&p.a, &p.b, &p.out, &p.bias};
+        uint32_t addresses[4];
+        for (int i = 0; i < 4; ++i) {
+            addresses[i] = std::exchange(parts[i]->address, 0);
+        }
+        p.biased = addresses[3] != 0;
+        const Products::Made& made = products.of(p, p.gather ? source : nullptr, card);
+        p = made.product;
+        for (int i = 0; i < 4; ++i) {
+            parts[i]->address = addresses[i];
         }
         Command command;
         command.kernel = Kernel::contract_product;
@@ -641,23 +721,17 @@ namespace nn::plan {
         );
         command.cores = ((row + 1) * p.cell_y - 1) * p.grid_x + end;
         command.reads = {p.a.address, p.b.address};
-        if (p.bias.address) {
+        if (p.biased) {
             command.reads.push_back(p.bias.address);
         }
         command.writes = {p.out.address};
         command.exclusive = p.cell_x * p.cell_y > 1;
         if (p.gather) {
-            command.table = copies->table(p);
-            command.table_page = kTablePage;
-            command.table_address = (
-                card.scratch(command.table.size() * 4 / kTablePage, kTablePage)
-            );
-            p.table = command.table_address;
             command.reads.push_back(p.table);
         }
         command.block = bytes_of(p);
         commands.push_back(command);
-        return time;
+        return made.time;
     }
 
     // The bias of `runs` products, columns each, as pages.
@@ -685,8 +759,8 @@ namespace nn::plan {
         const Store& out,
         Fidelity fidelity,
         const Card& card,
-        std::vector<Command>& commands,
-        const Rates& rates = {}
+        Products& products,
+        std::vector<Command>& commands
     ) {
         const size_t rank = out.shape.size();
         const int64_t m = out.shape[rank - 2], n = out.shape[rank - 1];
@@ -771,7 +845,9 @@ namespace nn::plan {
             p.bias = bias_pages(*bias, 1, card, commands);
         }
         return (
-            plan_product(p, rows ? &source : nullptr, fidelity, card, commands, rates)
+            plan_product(
+                p, rows ? &source : nullptr, fidelity, card, products, commands
+            )
         );
     }
 
@@ -791,8 +867,8 @@ namespace nn::plan {
         const Store& out,
         Fidelity fidelity,
         const Card& card,
-        std::vector<Command>& commands,
-        const Rates& rates = {}
+        Products& products,
+        std::vector<Command>& commands
     ) {
         const size_t rank = x.sizes.size(), spatial = rank - 2;
         const int64_t outputs = w.sizes[0], each = w.sizes[1];
@@ -935,7 +1011,9 @@ namespace nn::plan {
             p.bias = bias_pages(*bias, groups, card, commands);
         }
         const int64_t line = source.axes.back().room, lines = rows / line;
-        const Estimate time = plan_product(p, &source, fidelity, card, commands, rates);
+        const Estimate time = (
+            plan_product(p, &source, fidelity, card, products, commands)
+        );
         if (aside) {
             const int64_t inside = pitched ? sizes[rank - 1] : line;
             const View from{

@@ -75,7 +75,7 @@ namespace {
 
     std::vector<Estimate> estimates;
     std::vector<uint32_t> panels = {0, 7};
-    uint32_t columns = 12, arena_bytes = 1085440;
+    uint32_t columns = 12;
 
     template <typename Plan>
     int planned_product(uint32_t cores, uint32_t scratch, Plan plan) {
@@ -83,8 +83,20 @@ namespace {
             Card whole = card;
             whole.columns = columns;
             whole.panels = panels;
-            whole.arena = arena_bytes;
-            estimates = {plan(whole)};
+            // each plan made anew: the tests' memory keeps no table
+            Products products([&](const std::vector<uint32_t>& table) {
+                const uint32_t bytes = nn::kTablePage;
+                const uint32_t at = card.scratch(table.size() * 4 / bytes, bytes);
+                for (size_t i = 0; i * bytes < table.size() * 4; ++i) {
+                    std::memcpy(
+                        image + nn::page_noc(at, i, bytes, 0),
+                        table.data() + i * bytes / 4,
+                        bytes
+                    );
+                }
+                return at;
+            });
+            estimates = {plan(whole, products)};
         });
     }
 
@@ -101,18 +113,12 @@ namespace {
 
 extern "C" {
 
-void nn_grid(uint32_t wide, const uint32_t* starts, int count, uint32_t bytes) {
-    columns = wide;
-    panels.assign(starts, starts + count);
-    arena_bytes = bytes;
-}
-
 int nn_plan_matmul(
     const int64_t* words, int with_bias, int fidelity, uint32_t cores, uint32_t scratch
 ) {
     const View a = view_of(words), b = view_of(words), out = view_of(words);
     const View bias = with_bias ? view_of(words) : View{};
-    return planned_product(cores, scratch, [&](const Card& card) {
+    return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return (
             plan_matmul(
                 a,
@@ -121,6 +127,7 @@ int nn_plan_matmul(
                 out.store,
                 static_cast<nn::Fidelity>(fidelity),
                 card,
+                products,
                 commands
             )
         );
@@ -146,7 +153,7 @@ int nn_plan_conv(
         {window + d, window + 2 * d},
         {window + 2 * d, window + 3 * d}
     };
-    return planned_product(cores, scratch, [&](const Card& card) {
+    return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return (
             plan_conv(
                 x,
@@ -157,6 +164,7 @@ int nn_plan_conv(
                 out.store,
                 static_cast<nn::Fidelity>(fidelity),
                 card,
+                products,
                 commands
             )
         );
@@ -170,20 +178,9 @@ void nn_estimate(double* out) {
     std::memcpy(out, cycles, sizeof(cycles));
 }
 
-// Command i's words beside nn_command's: exclusive, and its table's address and bytes
-// (copied into the memory).
-void nn_more(int i, uint32_t* out) {
-    const Command& command = commands[i];
-    out[0] = command.exclusive;
-    out[1] = command.table_address;
-    out[2] = command.table.size() * 4;
-    for (size_t at = 0; at * command.table_page < out[2]; ++at) {
-        std::memcpy(
-            image + nn::page_noc(command.table_address, at, command.table_page, 0),
-            command.table.data() + at * command.table_page / 4,
-            command.table_page
-        );
-    }
+// Whether command i has its cores alone.
+int nn_exclusive(int i) {
+    return commands[i].exclusive;
 }
 
 // Runs a product on the host card; 0: done, else 1 + the core that went wrong.
@@ -297,7 +294,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         for (uint32_t r = 0; r < 32; ++r) {
             for (uint32_t c = 0; c < 32; ++c) {
                 double value = sums[tile * 1024 + r * 32 + c];
-                if (p.bias.address) {
+                if (p.biased) {
                     value += (
                         value_at(
                             bias + (item_of(0, c) << nn::item_shift(p.bias.type)),

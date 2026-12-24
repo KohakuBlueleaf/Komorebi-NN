@@ -74,7 +74,7 @@ namespace nn {
             out_ = p.out.type == kFp32 ? formats.sums : formats.bf16;
             // One chunk that needs nothing after it is packed as the result.
             straight_ = (
-                p.groups * p.pieces == 1 && here.shares == 1 && p.bias.address == 0 &&
+                p.groups * p.pieces == 1 && here.shares == 1 && !p.biased &&
                 p.fidelity != kVector
             );
         }
@@ -370,7 +370,7 @@ namespace nn {
         }
 
         bool finish(const Block& block) {
-            const bool shared = here_.shares > 1, biased = p_.bias.address != 0;
+            const bool shared = here_.shares > 1, biased = p_.biased;
             if (straight_) {
                 cb_push_back(ready_.made, 1);
                 return true;

@@ -3,7 +3,7 @@ command. The planner (plan/contract.hpp) picks its cores and blocks by time."""
 
 import komorebi as km
 
-ARENA_WORDS = 271360  # 1,085,440 bytes, laid out by the planner
+ARENA_WORDS = 271360  # product.h's kArenaBytes, laid out by the planner
 
 CLEAR = """
     #include "../../cells.hpp"
@@ -15,7 +15,7 @@ CLEAR = """
 
 class Contract(
     km.Program,
-    compute={"fp32_dest_acc_en": True},
+    compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
     startup=km.Startup("a_bf16", "b_bf16", "sums", order="reverse"),
 ):
     """out = a b + bias, a's tiles whole pages or made of rows of its storage."""

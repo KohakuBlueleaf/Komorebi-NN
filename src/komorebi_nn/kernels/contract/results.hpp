@@ -116,7 +116,7 @@ namespace nn {
         void start() {
             block_ = Block(p_, here_, number_);
             own_ = band(block_.tiles(), here_.shares, here_.share);
-            state_ = p_.bias.address != 0 ? kBias : here_.shares > 1 ? kSummed : kMade;
+            state_ = p_.biased ? kBias : here_.shares > 1 ? kSummed : kMade;
         }
 
         void read_bias() {

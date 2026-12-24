@@ -16,6 +16,7 @@ from komorebi.device import native as metal
 from komorebi.program import thread
 
 from komorebi_nn.driver import DriverFile, take_back
+from komorebi_nn.kernels.contract.contract import Contract
 from komorebi_nn.kernels.move.move import Move
 
 HERE = Path(__file__).resolve().parent
@@ -24,7 +25,7 @@ FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its kernels here and in that list
-KERNELS = [(Move, "copy"), (Move, "pages")]
+KERNELS = [(Move, "copy"), (Move, "pages"), (Contract, "product")]
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
@@ -208,6 +209,7 @@ class Cards:
     def _place(self, i, channel, bank):
         """Island i's numbers, in the order of places.hpp's Place."""
         transfer = self.run.island(i).backend.transfer
+        nocs = self.session.island(i).nocs()
         graph = self.session.graph
         return [
             *self.lanes[i].port(),
@@ -219,6 +221,8 @@ class Cards:
             channel.size,
             transfer.address,
             transfer.chunk,
+            nocs.grid[0],
+            sum(1 << first for first, _ in nocs.panels),
         ]
 
     def _serving(self, status, count):

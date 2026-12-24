@@ -38,6 +38,8 @@ namespace knn {
         uint64_t channel_bytes = 0;           // the region, as the transfers name it
         uint64_t staging = 0;                 // from here to its end is the queue's
         uint32_t buffer = 0, chunk = 0;       // the cores' transfer buffer in L1
+        uint32_t columns = 0;                 // cores of a row of its grid
+        std::vector<uint32_t> panels;  // first columns of the multicast rectangles
     };
 
     struct QueueSpec {
@@ -86,6 +88,10 @@ namespace knn {
 
         uint32_t cores(int card) const {
             return cards_[card].spec.cores;
+        }
+
+        const CardSpec& spec(int card) const {
+            return cards_[card].spec;
         }
 
         // Memory of `bytes[c]` bytes in every bank of card c (0: none there).

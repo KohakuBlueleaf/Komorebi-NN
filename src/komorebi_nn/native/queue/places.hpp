@@ -21,6 +21,8 @@ namespace knn {
         kChannelBytes,
         kBuffer,
         kChunk,
+        kColumns,
+        kPanels,
         kPlaces
     };
 

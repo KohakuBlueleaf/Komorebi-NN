@@ -24,10 +24,6 @@ namespace nn::plan {
         std::vector<uint32_t> reads, writes;
         std::vector<uint8_t> block;
         bool exclusive = false;  // its cores wait for one another: none other on them
-        // Words to be at a bank address, in pages of table_page bytes, before it runs:
-        // a table of the plan's, in its scratch.
-        std::vector<uint32_t> table;
-        uint32_t table_address = 0, table_page = 0;
     };
 
     // A storage and how its shape's elements lie in it.
@@ -95,7 +91,6 @@ namespace nn::plan {
         std::function<uint32_t(int64_t pages, uint32_t page_bytes)> scratch;
         uint32_t columns = 0;          // cores of a grid row
         std::vector<uint32_t> panels;  // the first column of each multicast rectangle
-        uint32_t arena = 0;            // bytes of the handlers' shared arena
     };
 
     inline uint32_t log2_floor(uint64_t value) {

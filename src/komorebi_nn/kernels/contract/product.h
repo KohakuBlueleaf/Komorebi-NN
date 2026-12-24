@@ -11,8 +11,9 @@ namespace nn {
 
     constexpr uint32_t kBatchLoops = 6;
     constexpr uint32_t kPanels = 4;
-    constexpr uint32_t kMostSlots = 4;     // chunks of an operand in L1
-    constexpr uint32_t kTablePage = 2048;  // bytes of a page of the table of copies
+    constexpr uint32_t kMostSlots = 4;         // chunks of an operand in L1
+    constexpr uint32_t kArenaBytes = 1085440;  // of contract.py's arena
+    constexpr uint32_t kTablePage = 2048;      // bytes of a page of the table of copies
     constexpr uint32_t kMostTiles = 240;   // of a chunk: a transaction id counts 255
     constexpr uint32_t kSumBytes = 4096;   // a tile of sums, fp32
     constexpr uint32_t kZeroBytes = 1024;  // sixteen rows of a face, fp32
@@ -34,8 +35,9 @@ namespace nn {
     };
 
     struct Product {
-        Pages a, b, out, bias;  // bias.address 0: none
+        Pages a, b, out, bias;
         uint8_t fidelity;
+        uint8_t biased;
         uint8_t gather;  // 1: a's tiles are made of rows of its storage, by the table
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).

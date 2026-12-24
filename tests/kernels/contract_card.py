@@ -15,7 +15,6 @@ import numpy as np
 BASE = card.BASE
 HERE = Path(__file__).resolve().parent
 PRODUCT = 2  # plan.hpp's Kernel
-ARENA = 1085440  # contract.py's ARENA_WORDS, bytes
 
 
 def library():
@@ -62,8 +61,7 @@ class Memory(card.Memory):
             command, end = [out[0], out[1], bytes(block[:size])], out[2]
             if (end - self.base) * self.banks > self.image.nbytes:
                 raise MemoryError("the test's memory is full")
-            self.lib.nn_more(i, out)
-            commands.append((*command, out[0]))
+            commands.append((*command, self.lib.nn_exclusive(i)))
         self.next = end - self.base
         return commands
 
