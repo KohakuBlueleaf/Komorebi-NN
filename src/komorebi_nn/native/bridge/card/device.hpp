@@ -3,12 +3,15 @@
 #pragma once
 
 #include <functional>
+#include <initializer_list>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "bridge/card/memory.hpp"
-#include "kernels/plan/plan.hpp"
+#include "kernels/plan/contract.hpp"
 
 namespace knn {
 
@@ -31,46 +34,54 @@ namespace knn {
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;
+        void map(const Program& program, Operands inputs, Operands outputs) override;
+        void matmul(
+            const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+        ) override;
+        void conv(
+            const Operand& x,
+            const Operand& w,
+            const Operand& bias,
+            const Window& window,
+            const Operand& out
+        ) override;
         void random(
             RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
         ) override;
 
-        // ---- no kernels yet: an error that names the call ----
+        void reduce(
+            ReduceOp op,
+            const Operand& in,
+            uint32_t dims,
+            double correction,
+            const Tensor& out
+        ) override;
 
-        void map(const Program&, Operands, Operands) override;
-        void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
-        void softmax(const Operand&, int, bool, const Tensor&) override;
+        void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void normalize(
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            uint32_t,
-            double,
-            const Tensor&,
-            const Tensor&,
-            const Tensor&
+            const Operand& x,
+            const Operand& weight,
+            const Operand& bias,
+            uint32_t dims,
+            double eps,
+            const Tensor& y,
+            const Tensor& mean,
+            const Tensor& rstd
         ) override;
         void normalize_backward(
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            uint32_t,
-            const Tensor&,
-            const Tensor&,
-            const Tensor&
+            const Operand& grad,
+            const Operand& x,
+            const Operand& mean,
+            const Operand& rstd,
+            const Operand& weight,
+            uint32_t dims,
+            const Tensor& dx,
+            const Tensor& dweight,
+            const Tensor& dbias
         ) override;
-        void matmul(
-            const Operand&, const Operand&, const Operand&, const Tensor&
-        ) override;
-        void conv(
-            const Operand&,
-            const Operand&,
-            const Operand&,
-            const Window&,
-            const Operand&
-        ) override;
+
+        // ---- no kernels yet: an error that names the call ----
+
         void conv_input_grad(
             const Operand&, const Operand&, const Window&, const Operand&
         ) override;
@@ -117,7 +128,30 @@ namespace knn {
         // operands: every tensor the commands name, but for the scratch it makes.
         void run(const char* name, std::vector<Tensor> operands, const Planner& plan);
 
+        // Adds card `card`'s commands of a product of `in` (a null operand: no view).
+        using ProductPlanner = std::function<void(
+            int card,
+            const std::vector<nn::plan::View>& in,
+            const nn::plan::Store& out,
+            nn::Fidelity fidelity,
+            const nn::plan::Card& at,
+            nn::plan::Products& products,
+            Commands& commands
+        )>;
+
+        // run() for matmul and conv, whose plans and tables are kept.
+        void product(
+            const char* name,
+            std::initializer_list<const Operand*> inputs,
+            const Tensor& out,
+            const ProductPlanner& plan
+        );
+        uint32_t keep(const std::vector<uint32_t>& words, int card);
+
         std::vector<uint32_t> kernels_;
+        std::mutex products_lock_;
+        std::vector<nn::plan::Products> products_;        // of each card
+        std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address
     };
 
 }  // namespace knn

@@ -25,10 +25,14 @@ class CardLeft(RuntimeError):
 
 class DriverFile:
     """The driver's file of card `card` (as this process numbers them). A context
-    manager; the file is open from here to close()."""
+    manager; the file is open from here to close(). `held`: opened after a
+    session; the driver then leaves the card's power state, and so the X280's clock."""
 
-    def __init__(self, card):
-        self.file = os.open(f"/dev/tenstorrent/{driver_number(card)}", os.O_RDWR)
+    def __init__(self, card, held=False):
+        # O_APPEND: the driver's word for a file that asks for power itself. Opening
+        # any other sets the clocks anew, the X280's to 800 MHz.
+        flags = os.O_RDWR | (os.O_APPEND if held else 0)
+        self.file = os.open(f"/dev/tenstorrent/{driver_number(card)}", flags)
 
     def _io(self, request, tile, address, value=0):
         """One 4- or 8-byte access over the NoC, by the driver."""

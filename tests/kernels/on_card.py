@@ -10,9 +10,9 @@ from pathlib import Path
 import komorebi as km
 import numpy as np
 
-from komorebi_nn.kernels.move.move import Move
+from komorebi_nn.kernels.local import Local
 
-HANDLERS = [Move.copy, Move.pages]
+HANDLERS = [Local.copy, Local.pages, Local.map, Local.reduce]
 
 
 def main():
@@ -31,7 +31,7 @@ def main():
         marks.append(("send", time.time()))
         arena.write(image)
         marks.append(("load", time.time()))
-        run = session.load(Move(session=session, form="runtime"))
+        run = session.load(Local(session=session, form="runtime"))
         marks.append(("run", time.time()))
         try:
             for call, (kernel, cores, size), block in zip(
@@ -47,6 +47,7 @@ def main():
                     event = run.wait(handle, timeout=5.0)
                     if event.kind != "done":
                         failed[int(call)] = f"{handler.name}: {event}"
+                        print(f"call {call} failed: {event}", flush=True)
                     elif best is None or event.microseconds < best:
                         best = event.microseconds
                 us.append(best)

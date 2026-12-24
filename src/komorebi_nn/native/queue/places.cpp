@@ -48,6 +48,12 @@ namespace knn {
             card.staging = KNQ_STAGING_AT;
             card.buffer = static_cast<uint32_t>(at[kBuffer]);
             card.chunk = static_cast<uint32_t>(at[kChunk]);
+            card.columns = static_cast<uint32_t>(at[kColumns]);
+            for (uint32_t x = 0; x < card.columns; ++x) {
+                if (at[kPanels] >> x & 1) {
+                    card.panels.push_back(x);
+                }
+            }
             spec.cards.push_back(std::move(card));
         }
         return spec;

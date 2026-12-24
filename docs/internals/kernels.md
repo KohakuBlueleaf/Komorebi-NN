@@ -1,6 +1,6 @@
 ---
 title: The kernels
-summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves run.
+summary: How a call becomes commands - storages, views, the planners, the descriptor a command carries, and how the moves, maps, reductions and products run.
 ---
 
 # The kernels
@@ -11,9 +11,14 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 
 | Folder | What |
 |---|---|
-| `common/` | the descriptors (`nn_abi.h`), the walk over a view, the tokens the CPUs of a core pass |
+| `common/` | a storage and a loop (`nn_abi.h`), the walk over a view, the lists of copies it makes, the tokens the CPUs of a core pass |
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
+| `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
+| `contract/` | the class `Contract`: matrix products and convolutions |
+| `arena.py` | the L1 arena, one buffer that both classes declare alike and so share |
+| `reduce/` | sums, means, products, extremes with their places, variances of a program's values |
+| `local.py` | the class `Local`, whose handlers run moves, maps and reductions |
 
 ## Storages and views
 
@@ -31,26 +36,29 @@ its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and 
 ## Planning a call
 
 ```cpp
-#include "plan/move.hpp"
+#include "plan/reduce.hpp"  // and with it map.hpp and move.hpp
 
 nn::plan::Card card{cores, banks, scratch};
 std::vector<nn::plan::Command> commands;
 nn::plan::plan_move(from.sizes, from, to, card, commands);   // out = view, or a write
 nn::plan::plan_concat(inputs, dim, to, card, commands);
 nn::plan::plan_gather(from, dim, index, to, card, commands);
+nn::plan::plan_map(program, inputs, outputs, first, card, commands);
+nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, card, commands);
 ```
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
-- `kernel`: the handler to run (`Kernel::move_copy` is `Move.copy`, `move_pages` `Move.pages`);
+- `kernel`: the handler to run (`Kernel::move_copy` is `Local.copy`, `move_pages`
+  `Local.pages`, `map`
+  `Local.map`, `reduce` `Local.reduce`);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
   after the earlier ones that write a storage it names, or read one it writes.
 
 An empty list: the call has nothing to do. `card.scratch(pages, page_bytes)` is asked for a
-storage when a call needs one between two of its commands. `takes(use, view)` says whether a
-call reads a view as it lies.
+storage when a call needs one between two of its commands. Every view is read as it lies.
 
 Within a command a page is written by one core. A core that writes part of a page reads it
 first and keeps the rest.
@@ -82,11 +90,150 @@ needs side by side.
 - The pack CPU copies the blocks with vector loads and stores into the pages.
 - Mover B writes the whole pages and hands their room back.
 
-When every target page is one page of the source (`Move.pages`), mover A reads it into the slot
+When every target page is one page of the source (`Local.pages`), mover A reads it into the slot
 and mover B writes it; compute has no part.
 
 A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension
 ends the command as given up.
+
+## A map
+
+`nn::plan::Program` is a list of steps on eight registers, each holding the 1,024 elements of
+one page: `{op, integer, dst, a, b, c}`. `integer` says whether the operands are 32-bit
+integers or fp32. An operand from 0x80 on is a scalar of the program. `input` brings input
+`a`, `index` the element's coordinate along dimension `a` of the whole output, counted from
+`first`. Each output names a register or a scalar. At most 8 inputs, 4 outputs and as many
+steps as fit the 1,024 bytes of a block (about 150 with one input).
+
+- An input's dimension of size 1 is broadcast. A bf16 is an fp32 in a register and is rounded
+  once, to nearest even, when it is written; a u8 is a 32-bit integer.
+- Outputs have one shape. One that is not whole pages of its storage goes through a `scratch`
+  storage and a write; the neighbours in its pages stay. An output may be the view of an input;
+  a write that adds is such a map.
+- `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
+  division and `gcd` need a register of their own: with eight values held the planner refuses.
+
+One build runs every program: math reads the steps from the block, page by page. A step is a
+loop over the 32 vectors of a tile, so reading it costs little beside running it. The
+commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
+vector unit's replay buffer, which takes them at an instruction a cycle.
+
+How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's
+pages is read as it lies, one element is read once, and any other view is composed by the walk
+of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
+mover A reads the next batch, and mover B writes the last one. Programs with more than four
+registers use the registers as one bank, others as two.
+
+### Where the results differ from float64
+
+`python tests/kernels/test_map.py --ops` prints the largest error of each operation, in units
+of 2^-24 of the result, on about 16,000 values an operand type that include the special ones.
+
+| Operations | Bound | Largest seen |
+|---|---:|---:|
+| add, sub, mul | 2 | 1.0 |
+| rem, fmod | 2 | 1.0 |
+| div, sqrt, rsqrt, recip | 4 | 2.8 |
+| exp, exp2, expm1, log, log2, log10, log1p | 16 | 2.3 |
+| pow | 32 | 8.1 |
+| atan2, sin, cos, tan, asin, acos, atan | 32 | 3.4 |
+| sinh, cosh, tanh, asinh, acosh, atanh | 32 | 3.1 |
+| erf, erfc, erfinv | 32 | 5.0 |
+| lgamma, digamma (absolute below 1) | 64 | 28.5 |
+| min, max, neg, abs, sign, floor, ceil, trunc, round, comparisons, all on integers | 0 | 0 |
+
+- A subnormal operand or result may be taken as 0. A NaN has the sign and payload the hardware
+  gives it. The product of 0 and a negative number is 0, not -0.
+- `sin`, `cos` and `tan` hold the bound for |x| < 2^19. Up to 2^22 the absolute error of `sin`
+  and `cos` is below 60 units; from there on all three give NaN.
+- `rem` and `fmod` give 0 where the quotient is 2^34 or more.
+- An integer divided by 0 has no defined value. A shift by less than 0 or more than 31 gives 0,
+  to the right the sign's bits.
+
+## A product
+
+`nn::Product` (`contract/product.h`) is `out[i, j] = sum over k of a[i, k] b[k, j] + bias[j]`. A
+convolution is the same product: k runs over taps and channels, and a's rows for a tap are
+other rows of its storage, which the movers gather by a table the planner made. No line of the
+kernels asks which of the two it runs. An operand the movers cannot read this way is copied by
+a move first.
+
+- The cores of a row share a's chunks and those of a column b's: each is read or made once and
+  cast to the others. The planner cuts the work by a fitted estimate of the time.
+- bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
+  by the vector unit.
+- A CPU that ends its part begins the next command, so the two movers end a product together:
+  otherwise the next command would write over sums and results still in use. A product waits
+  until its cores are free (`KM_FLAG_EXCLUSIVE`).
+- `clear` zeroes, once after the load, the words the cores write to one another.
+
+`python tests/kernels/contract_times.py --phases 3 --no-errors`, bf16 on one P150A:
+
+| Shape | us |
+|---|---:|
+| 1024 x 1024 x 1024 | 40.6 |
+| 4096 x 4096 x 4096 | 893 |
+| 3 x 3 convolution, 512 to 512 channels, 64 x 64 | 234 |
+| 3 x 3 convolution, 320 to 320 channels, 64 x 64 | 88 |
+| 3 x 3 x 3 convolution, 256 to 256 channels, 8 x 60 x 90 | 1132 |
+
+The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
+channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
+
+## A reduction
+
+`plan_reduce` gathers the values of a program (a map's, with one output) over the dimensions
+in `dims`. `sum(x * y)` or `mean(|x - m|)` is one command, not two. `outputs[0]` is the result;
+`outputs[1]`, if given, is the place of a `max` or `min`, or the mean of a `var`. A place counts
+the reduced elements in row-major order, and is the first of equal ones.
+
+The values are made in pages, and each page belongs to one group: one page of the result, or
+one value. The planner picks the pages that are the quickest to read:
+
+| Pages | A page folds to | Chosen for |
+|---|---|---|
+| the tiles of an operand as they lie | a value a column, a row, or one | tiled operands |
+| 1,024 kept elements side by side | itself | few reduced elements, many kept |
+| tiles of kept rows, reduced columns | a value a row | middle sizes |
+| dense runs of reduced elements | one value | a row storage's last dimensions |
+
+How it runs: math gathers up to 16 pages in a register, element by element. Pack writes that
+register to L1, folds it with its vector instructions and joins it to the group's totals. Only
+the elements that exist count: the padding of an edge tile is left out there. Where there are
+more cores than groups, several share one; each writes its part and a second command joins
+them.
+
+- A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
+  the error hardly grows with the count.
+- A variance is one pass: mean and squared distance are updated value by value.
+- Largest and smallest order NaN above all numbers.
+- A reduced program has six registers and no `index` leaves.
+
+### Where the results differ from float64
+
+`python tests/kernels/test_reduce.py --cases 1500` compares with float64; n is the count of
+elements reduced to one, u is 2^-24.
+
+| Operation | Bound | Largest part of it seen |
+|---|---|---:|
+| sum, mean | (log2 n + 8) u times the sum of magnitudes | 0.71 |
+| prod | n u: roundings of equal factors all go one way | 0.53 |
+| var | 2^-18, and 4 u times mean / deviation | 0.68 |
+| max, min, argmax, argmin, all on integers | exact | 0 |
+
+A variance loses as many digits as the mean has more than the deviation: with a mean of 100
+and a deviation of 0.001 three digits are left. To keep them, subtract the mean first, in the
+program of a second reduction.
+
+## Softmax and the normalisations
+
+`plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
+that gives the mean and the variance (of the squares alone where the mean is taken as 0), then
+one map from these to the result; softmax is the largest value, the sum of the exponentials from
+it and the map; the gradient of a normalisation is two means over the normalised dimensions, a
+map, and a sum for each of the weight and the bias. Statistics are fp32. `tests/queue/norms_in_torch.py`
+runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
+gradients included, and one rounding (3.6e-03) for a bf16 result.
 
 ## Tests
 
@@ -96,8 +243,19 @@ With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's 
 which holds the card only to send, run and fetch. The image is made for the bank address in
 `NN_TEST_BASE`; the job stops and says the right one when the card gives another.
 
+`tests/kernels/test_contract.py` draws products and convolutions, compared with float64.
+
+`tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
+outputs, on the host; with `--card` the same on a card; with `--steps` random programs of
+integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and
+`bench_map.py` print times; `test_reduce.py` and `bench_reduce.py` do the same for reductions,
+on a card.
+
 ```sh
 export PYTHONPATH=src
 python tests/kernels/test_move.py --cases 3000
 python tests/kernels/test_move.py --cases 3000 --card
+python tests/kernels/test_map.py --steps --cases 1000
+python tests/kernels/test_map.py --ops
+python tests/kernels/test_reduce.py --cases 1500
 ```

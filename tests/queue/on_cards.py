@@ -158,30 +158,33 @@ def appends(calls):
         print(f"append of {name}: {np.median(took):.2f} us (worst {max(took):.2f})")
 
 
-def account(calls, opened):
-    """Where the time between two calls goes when the second waits for the first:
-    medians on card 0, in microseconds."""
+def account(calls, opened, block):
+    """Where the time between two calls goes when the second waits for the first, each
+    with `block` words: medians on card 0, in microseconds."""
     page = 1024 // 4  # of the status page in words: calls.h's TIMES_AT
     channel = opened.queue[0][0][6]
     words = np.ctypeslib.as_array((ctypes.c_uint32 * 1024).from_address(channel))
     out, got = calls.empty(1, True), np.zeros(1024, np.uint32)
     calls.cores = [1]
-    calls.stamp(out, 0, 0, 0, True)
+    calls.stamp(out, 0, 0, 0, True, block)
     calls.download(out, 0, got.view(np.uint8))
     tile = int(got[0])
     for index in range(1, 127):  # the readings of the clock before and after
-        calls.stamp(out, index, tile if index in (1, 126) else 0, index // 126, False)
-    calls.stamp(out, 127, 0, 0, True)
+        at = tile if index in (1, 126) else 0
+        calls.stamp(out, index, at, index // 126, False, block)
+    calls.stamp(out, 127, 0, 0, True, block)
     calls.download(out, 0, got.view(np.uint8))
     notes = got[2:258].reshape(128, 2)[10:120].astype(np.int64)
     times = words[page : page + 130 * 4].reshape(130, 4).astype(np.int64)
-    (at, cycle, width, _), (later, cycles, _, _) = times[128:]
+    (at, cycle, width, own), (later, cycles, _, owns) = times[128:]
     rate = (cycles - cycle) % 2**32 / ((later - at) % 2**32)  # cycles a tick
+    x280 = (owns - own) % 2**32 / ((later - at) % 2**32)
     first, last = ((notes[:, i] - cycle) / rate + at for i in (0, 1))
     before, after, taken, ticks = times[10:120].T
     print(
-        f"a core's clock: {rate * 50:.0f} MHz, read to +-{width / 100:.2f} us; "
-        f"a call after the one before it, in us:"
+        f"a core at {rate * 50:.0f} MHz, the X280 at {x280 * 50:.0f}, read to "
+        f"+-{width / 100:.2f} us; a call with a block of {block} words, after the "
+        f"one before it, in us:"
     )
     for name, spent in (
         ("whole", np.diff(before)),
@@ -258,6 +261,14 @@ def cost(calls, options):
             calls.wait(calls.last())
             took = (time.perf_counter() - began) / count * 1e6
             print(f"{cores:3} cores, nothing to do, {name}: {took:5.2f} us a call")
+    for words in (1, 32, 128, 256):
+        calls.cores, block = [1], [1] * words
+        began = time.perf_counter()
+        for _ in range(count):
+            calls.sum(spare, block)
+        calls.wait(calls.last())
+        took = (time.perf_counter() - began) / count * 1e6
+        print(f"  1 cores, 1 page, a block of {words} words, chained: {took:5.2f} us")
     for cores in (1, 118):
         for pages in (1, 118):
             calls.cores = [cores]
@@ -284,6 +295,7 @@ def cost(calls, options):
 
 
 def main():
+    """What the options name, in one load."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cards", default="0")
     parser.add_argument("--build", required=True, help="a folder for the native module")
@@ -314,7 +326,7 @@ def main():
         sys.exit("on_cards.py opens a card: run it through the card queue")
     cards = [int(card) for card in options.cards.split(",")]
     probe = None if mock.active() else builds.module(options.build)
-    began = time.perf_counter()
+    start = time.perf_counter()
     with (
         session.Cards(
             (
@@ -327,7 +339,7 @@ def main():
             in_flight=options.in_flight,
             deadline=options.deadline,
             log=lambda line: print(
-                f"[{time.perf_counter() - began:6.2f}] {line}"[:300]
+                f"[{time.perf_counter() - start:6.2f}] {line}"[:300]
             ),
         ) as opened,
         contextlib.ExitStack() as stack,
@@ -338,7 +350,7 @@ def main():
         calls = probe.on_cards(*opened.queue, opened.field("exchange"), kernels)
         stack.callback(calls.close)
         calls.cores = [1, 2, 7, 32, 118]
-        print(f"open after {time.perf_counter() - began:.1f} s", flush=True)
+        print(f"open after {time.perf_counter() - start:.1f} s", flush=True)
         if options.die:
             killed(probe, calls, options)
         with watched(calls):
@@ -349,8 +361,9 @@ def main():
             if count := getattr(options, name):
                 began = time.perf_counter()
                 run = getattr(probe, name)
+                more = (True,) if name == "exchanges" else ()  # with partial values
                 for seed in range(options.seed, options.seed + options.rounds):
-                    if wrong := run(calls, seed, count):
+                    if wrong := run(calls, seed, count, *more):
                         break
                 took = time.perf_counter() - began
                 did = f"{options.rounds} x {count} {name} in {took:.1f} s"
@@ -360,7 +373,8 @@ def main():
         if options.rates:
             rates(calls)
         if options.account:
-            account(calls, opened)
+            for words in (0, 122):  # 122: a move's descriptor
+                account(calls, opened, words)
         if options.bulk:
             bulk(calls)
         if options.hangs:

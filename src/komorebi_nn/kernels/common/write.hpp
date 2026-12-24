@@ -1,11 +1,11 @@
-// Mover B's part of a move: each slot's pages to their banks, then the slot
+// Mover B's part: each slot's pages to their banks, then the slot
 // back to mover A.
 #pragma once
 
 #include <stdint.h>
 
-#include "../common/tokens.hpp"
 #include "lists.hpp"
+#include "tokens.hpp"
 
 namespace nn {
 
@@ -20,11 +20,12 @@ namespace nn {
                 return true;
             }
             const Slot& slot = *reinterpret_cast<const Slot*>(at);
+            const uint32_t part = slot.part == 0 ? slot.bytes : slot.part;
             for (uint32_t i = 0; i < slot.count; ++i) {
                 noc_async_write(
                     slot.data + i * slot.bytes,
-                    page_noc(slot.address, slot.page + i, slot.bytes, 0),
-                    slot.bytes
+                    page_noc(slot.address, slot.page + i, slot.bytes, slot.offset),
+                    part
                 );
             }
             if (!core.flushed(km::kFlushSent, km::kStWriter) || !give(core, freed, 1)) {

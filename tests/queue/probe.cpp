@@ -203,19 +203,29 @@ namespace {
             });
         }
 
-        // a call that does nothing, timed (kernels/times.c)
+        // a call that does nothing with its block of `words`, timed (kernels/times.c)
         uint64_t stamp(
             const Tensor& out,
             uint32_t index,
             uint32_t tile,
             uint32_t reading,
-            bool save
+            bool save,
+            uint32_t words
         ) {
-            return call("stamp", CALL_STAMP, {}, out, [&](int c) {
-                return std::array<uint32_t, 10>{
-                    index, tile, save ? address(out, c) : 0, reading
-                };
-            });
+            return call(
+                "stamp",
+                CALL_STAMP,
+                {},
+                out,
+                [&](int c) {
+                    return std::array<uint32_t, 10>{
+                        index, tile, save ? address(out, c) : 0, reading
+                    };
+                },
+                0,
+                false,
+                std::vector<uint32_t>(words)
+            );
         }
 
         uint64_t sum(const Tensor& out, std::vector<uint32_t> block) {
@@ -411,13 +421,13 @@ NB_MODULE(probe, m) {
         CardDevice device(c.queue, c.exchange, c.kernels);
         return Moves(device, seed).run(count);
     });
-    m.def("exchanges", [](Calls& c, uint64_t seed, int count) {
+    m.def("exchanges", [](Calls& c, uint64_t seed, int count, bool partial) {
         nb::gil_scoped_release release;  // no kernels: the moves run on the host
         if (c.kernels.empty()) {
             ThroughHost device(c.queue, c.exchange);
-            return exchanges(device, seed, count, true);
+            return exchanges(device, seed, count, true, partial);
         }
         CardDevice device(c.queue, c.exchange, c.kernels);
-        return exchanges(device, seed, count, false);
+        return exchanges(device, seed, count, false, partial);
     });
 }

@@ -14,7 +14,13 @@
 namespace nn::plan {
 
     // The classes' handlers.
-    enum class Kernel : uint8_t { move_copy, move_pages };
+    enum class Kernel : uint8_t {
+        move_copy,
+        move_pages,
+        map,
+        reduce,
+        contract_product
+    };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
     // after the earlier commands that write one of them, or read one it writes.
@@ -23,6 +29,7 @@ namespace nn::plan {
         uint32_t cores = 1;
         std::vector<uint32_t> reads, writes;
         std::vector<uint8_t> block;
+        bool exclusive = false;  // its cores wait for one another: none other on them
     };
 
     // A storage and how its shape's elements lie in it.
@@ -70,17 +77,9 @@ namespace nn::plan {
     // map's input or the output it writes in place, a reduction's input.
     enum class Use : uint8_t { move, map, map_output, reduce };
 
-    // Whether the plan of such a call reads (or writes) the view as it lies. One it
-    // does not take is made contiguous by a move first.
-    inline bool takes(Use use, const View& view) {
-        const View whole = View::whole(view.store);
-        return (
-            use == Use::move ||
-            (
-                view.sizes == whole.sizes && view.strides == whole.strides &&
-                view.offset == 0
-            )
-        );
+    // Whether the plan of such a call reads (or writes) the view as it lies: all do.
+    inline bool takes(Use, const View&) {
+        return true;
     }
 
     // A card. `scratch` gives a storage's bank address, for values between two commands
@@ -88,6 +87,8 @@ namespace nn::plan {
     struct Card {
         uint32_t cores, banks;
         std::function<uint32_t(int64_t pages, uint32_t page_bytes)> scratch;
+        uint32_t columns = 0;          // cores of a grid row
+        std::vector<uint32_t> panels;  // the first column of each multicast rectangle
     };
 
     inline uint32_t log2_floor(uint64_t value) {

@@ -19,7 +19,9 @@ extern "C" {
 
 // The moves' own reader on the host (tests/kernels/api.cpp).
 extern "C" void nn_banks(uint8_t* bytes, uint32_t count, uint64_t each);
-extern "C" int nn_host_move(uint32_t kernel, uint32_t cores, const uint8_t* block);
+extern "C" int nn_host_run(
+    uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t bytes
+);
 
 namespace {
     struct Job {
@@ -62,7 +64,9 @@ namespace {
         const uint32_t handler = c.hdr & 0xFF;
         if (c.hdr >> 24 == 2) {  // a move, whole
             nn_banks(sim->dram[sim->card], sim->banks, sim->bank_bytes);
-            job.late = nn_host_move(handler - 1, c.group >> 16, blocks + c.a7) != 0;
+            job.late = (
+                nn_host_run(handler - 1, c.group >> 16, blocks + c.a7, c.a8) != 0
+            );
         } else if (c.hdr >> 24 == 1) {  // the exchange
             job.out.resize(uint64_t(c.a1) * c.a4);
             for (uint32_t at = 0; at < c.a1; ++at) {

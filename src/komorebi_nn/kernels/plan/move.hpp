@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string>
 
+#include "../common/walk.hpp"
 #include "plan.hpp"
 
 namespace nn::plan {
@@ -89,6 +91,34 @@ namespace nn::plan {
             static_cast<int32_t>(row % store.height()),
             static_cast<int32_t>(element % store.width())
         };
+    }
+
+    // Dense places are 32-bit element numbers: refuses a view that goes past them, by
+    // the farthest element of `sizes` and of a gather's `limit` steps of `stride`.
+    inline void refuse_far(
+        const View& view,
+        const std::vector<int64_t>& sizes,
+        const char* what,
+        int64_t limit = 1,
+        int64_t stride = 0
+    ) {
+        int64_t far = view.offset + std::max<int64_t>((limit - 1) * stride, 0);
+        std::string text;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            far += std::max<int64_t>((sizes[i] - 1) * view.strides[i], 0);
+            text += (i ? ", " : "") + std::to_string(sizes[i]);
+        }
+        if (far > INT32_MAX) {
+            std::string whole;
+            for (const int64_t size : view.store.shape) {
+                whole += (whole.empty() ? "" : ", ") + std::to_string(size);
+            }
+            throw std::invalid_argument(
+                "a move of [" + text + "] elements reaches element " +
+                std::to_string(far) + " of its " + what + ", a tensor of [" + whole +
+                "] in rows: the kernels count 2^31 of them. Split the tensor"
+            );
+        }
     }
 
     // Whether every place the steps reach from `at` is inside a row and a matrix.
@@ -258,60 +288,36 @@ namespace nn::plan {
         return true;
     }
 
-    inline void plan_move(
-        std::vector<int64_t> sizes,
-        View from,
-        View to,
-        const Card& card,
-        std::vector<Command>& commands,
-        Pick pick = {}
-    );
-
-    // A copy whose steps in the target cross one another: its shortest loop's turns one
-    // after the other, each a copy of its own.
-    inline void turn_by_turn(
-        std::vector<int64_t> sizes,
-        View from,
-        View to,
-        const Card& card,
-        std::vector<Command>& commands,
-        Pick pick
-    ) {
-        size_t d = 0;
-        for (size_t i = 0; i < sizes.size(); ++i) {
-            if (sizes[i] > 1 && (sizes[d] == 1 || sizes[i] < sizes[d])) {
-                d = i;
-            }
-        }
-        const int64_t turns = sizes[d];
-        sizes[d] = 1;
-        for (int64_t i = 0; i < turns; ++i) {
-            plan_move(sizes, from, to, card, commands, pick);
-            from.offset += from.strides[d];
-            to.offset += to.strides[d];
-            pick.view.offset += pick.limit ? pick.view.strides[d] : 0;
-        }
+    // A scratch storage's bank address.
+    inline uint32_t scratch_of(const Store& store, const Card& card) {
+        return card.scratch(pages_of(store), kPageItems << item_shift(store.type));
     }
 
-    // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
-    inline void plan_move(
-        std::vector<int64_t> sizes,
-        View from,
-        View to,
-        const Card& card,
-        std::vector<Command>& commands,
-        Pick pick
+    // What became of a copy: nothing to do, steps that cross one another in the target,
+    // or a descriptor.
+    enum class Shape : uint8_t { empty, crossing, direct };
+
+    // The descriptor of `sizes` elements of `from` (through `pick`, for a gather)
+    // written to `to`, all but the line to read.
+    inline Shape shape_move(
+        const std::vector<int64_t>& sizes, View from, View to, Pick pick, Move& move
     ) {
         std::vector<Turn> turns;
-        const View target = to;
-        const View source = from;
-        const Pick asked_pick = pick;
         if (!turns_of(sizes, from, to, pick, turns)) {
-            return;
+            return Shape::empty;
+        }
+        if (!from.store.tiles) {
+            refuse_far(from, sizes, "source", pick.limit, pick.stride);
+        }
+        if (!to.store.tiles) {
+            refuse_far(to, sizes, "target");
+        }
+        if (pick.limit) {
+            refuse_far(pick.view, sizes, "index");
         }
         cut_turns(turns, to, true);
         cut_turns(turns, from, false);
-        Move move{};
+        move = {};
         move.from = side_of(from.store);
         move.to = side_of(to.store);
         move.from.at = place_of(from.store, from.offset);
@@ -369,23 +375,8 @@ namespace nn::plan {
             }
             direct = direct && starts[a] + reach < limits[a];
         }
-        if (!direct) {  // through dense rows, where any step is along one axis
-            if (!to.store.tiles) {
-                turn_by_turn(sizes, source, target, card, commands, asked_pick);
-                return;
-            }
-            Store rows = to.store;
-            rows.tiles = false;
-            rows.address = (
-                card.scratch(pages_of(rows), kPageItems << item_shift(rows.type))
-            );
-            const View all = View::whole(rows), back = View::whole(to.store);
-            plan_move(rows.shape, back, all, card, commands);
-            View through = target;
-            through.store = rows;
-            plan_move(sizes, source, through, card, commands, asked_pick);
-            plan_move(rows.shape, all, back, card, commands);
-            return;
+        if (!direct) {
+            return Shape::crossing;
         }
         if (
             from.store.tiles &&
@@ -394,6 +385,7 @@ namespace nn::plan {
                 from_c.inside(move.from.at.c, from.store.width())
             )
         ) {
+            refuse_far(from, sizes, "source", pick.limit, pick.stride);
             move.from.divided = 1;
             move.from.at = {0, 0, static_cast<int32_t>(from.offset)};
             move.pick_step = {0, 0, static_cast<int32_t>(pick.stride)};
@@ -452,6 +444,77 @@ namespace nn::plan {
                   )
               ))
         );
+        return Shape::direct;
+    }
+
+    inline void plan_move(
+        std::vector<int64_t> sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands,
+        Pick pick = {}
+    );
+
+    // A copy whose steps in the target cross one another: its shortest loop's turns one
+    // after the other, each a copy of its own.
+    inline void turn_by_turn(
+        std::vector<int64_t> sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands,
+        Pick pick
+    ) {
+        size_t d = 0;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            if (sizes[i] > 1 && (sizes[d] == 1 || sizes[i] < sizes[d])) {
+                d = i;
+            }
+        }
+        const int64_t turns = sizes[d];
+        sizes[d] = 1;
+        for (int64_t i = 0; i < turns; ++i) {
+            plan_move(sizes, from, to, card, commands, pick);
+            from.offset += from.strides[d];
+            to.offset += to.strides[d];
+            pick.view.offset += pick.limit ? pick.view.strides[d] : 0;
+        }
+    }
+
+    // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
+    inline void plan_move(
+        std::vector<int64_t> sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands,
+        Pick pick
+    ) {
+        Move move;
+        const Shape shape = shape_move(sizes, from, to, pick, move);
+        if (shape == Shape::empty) {
+            return;
+        }
+        if (shape == Shape::crossing) {  // through dense rows, where any step is along
+                                         // one axis
+            if (!to.store.tiles) {
+                turn_by_turn(sizes, from, to, card, commands, pick);
+                return;
+            }
+            Store rows = to.store;
+            rows.tiles = false;
+            rows.address = (
+                card.scratch(pages_of(rows), kPageItems << item_shift(rows.type))
+            );
+            const View all = View::whole(rows), back = View::whole(to.store);
+            plan_move(rows.shape, back, all, card, commands);
+            View through = to;
+            through.store = rows;
+            plan_move(sizes, from, through, card, commands, pick);
+            plan_move(rows.shape, all, back, card, commands);
+            return;
+        }
         const uint64_t pages = (uint64_t(move.count_m) * move.count_tr * move.count_tc);
         const uint32_t cores = std::min<uint64_t>(card.cores, pages);
         if (pages * cores > UINT32_MAX) {

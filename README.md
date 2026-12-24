@@ -4,8 +4,9 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 [Komorebi](https://github.com/KohakuBlueleaf/Komorebi).
 
 **Early development.** The torch side runs, by default on a reference implementation of the device that computes on the
-CPU. It defines the results; it is not fast. With `KOMOREBI_NN_DEVICE=cards` the cards run it: so far the operators that
-only move elements (views, slices, `cat`, `gather`, assignment), on one card or two; any other raises and names itself.
+CPU. It defines the results; it is not fast. With `KOMOREBI_NN_DEVICE=cards` the cards run it, one or two: so far moves
+(views, slices, `cat`, `gather`, assignment), elementwise operators, `@`, `linear` and `conv1d` to `conv3d`; any other
+raises and names itself. `examples/conv_block.py` is a block of them beside its answer on the CPU.
 
 ```python
 import torch
