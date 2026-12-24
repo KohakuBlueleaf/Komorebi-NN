@@ -93,14 +93,37 @@ namespace nn {
             lists_(core, arena, kMapRoom, tokens.work, tokens.drained) {
         }
 
-        // The outputs' pages [first, end).
-        bool run(uint32_t first, uint32_t end) {
+        // The outputs' pages that core `rank` of `size` makes.
+        bool run(uint32_t rank, uint32_t size) {
             const MapHead& head = *block_.head;
             if (
                 !prepare() || !give(core_, tokens_.work, arena_ + kBlockAt | kWorkBlock)
             ) {
                 return false;
             }
+            if (head.band == 0) {
+                const uint32_t pages = head.pages;
+                return make(pages * rank / size, pages * (rank + 1) / size) && finish();
+            }
+            // the cores of one band share its tile rows
+            const uint32_t bands = (head.wide + head.band - 1) / head.band;
+            const uint32_t part = rank / bands, parts = size / bands;
+            const uint32_t from = (rank - part * bands) * head.band;
+            const uint32_t to = least(from + head.band, head.wide);
+            const uint32_t rows = head.pages / head.wide;
+            const uint32_t last = rows * (part + 1) / parts;
+            for (uint32_t row = rows * part / parts; row < last; ++row) {
+                if (!make(row * head.wide + from, row * head.wide + to)) {
+                    return false;
+                }
+            }
+            return finish();
+        }
+
+    protected:
+        // The outputs' pages [first, end).
+        bool make(uint32_t first, uint32_t end) {
+            const MapHead& head = *block_.head;
             while (first < end) {
                 Batch* const batch = next();
                 if (batch == nullptr) {
@@ -113,10 +136,9 @@ namespace nn {
                 }
                 first += batch->count;
             }
-            return finish();
+            return true;
         }
 
-    protected:
         // The next batch's room, once its last outputs are written; null: gave up.
         Batch* next() {
             if (out_ == kBatches) {
@@ -359,7 +381,7 @@ namespace nn {
                         ? repeat.period
                         : inside % repeat.period
                 );
-                return turn * (repeat.period + 1) + place;
+                return turn * (repeat.period + repeat.wraps) + place;
             }
         };
 
@@ -396,11 +418,8 @@ namespace nn {
         if (!keep_block(block, arena)) {
             return false;
         }
-        const uint32_t pages = (
-            reinterpret_cast<const MapHead*>(arena + kBlockAt)->pages
-        );
         MapReader<Core> reader(core, arena, tokens);
-        return reader.run(pages * rank / size, pages * (rank + 1) / size);
+        return reader.run(rank, size);
     }
 
 }  // namespace nn

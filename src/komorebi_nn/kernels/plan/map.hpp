@@ -481,13 +481,15 @@ namespace nn::plan {
             );
             const int64_t units = move.to.tiles ? 1 : kPageItems / part;
             const int64_t period = span.step / part, turn = period * span.size;
-            const double again = double(turn) / units / (period + 1);
+            const uint32_t wraps = turn % units != 0;
+            const double again = double(turn) / units / (period + wraps);
             if (again > most && period < UINT16_MAX && turn <= UINT32_MAX) {
                 most = again;
                 best = {
                     static_cast<uint32_t>(turn),
                     static_cast<uint16_t>(period),
                     static_cast<uint16_t>(units),
+                    wraps,
                     0
                 };
             }
@@ -547,9 +549,10 @@ namespace nn::plan {
             const View& place,
             size_t fixed,
             const Card& card,
-            std::vector<Command>& commands
+            std::vector<Command>& commands,
+            uint32_t band = 0
         ) :
-            sources(inputs.size()) {
+            sources(inputs.size()), band_(band) {
             for (size_t k = 0; k < inputs.size(); ++k) {
                 add(sizes, inputs[k], place, k);
             }
@@ -590,6 +593,7 @@ namespace nn::plan {
         };
 
         std::vector<Again> again_;
+        const uint32_t band_;  // MapHead::band
 
         static MapInput direct(const View& input, int64_t page) {
             return {
@@ -654,8 +658,17 @@ namespace nn::plan {
                 const int64_t turns = (
                     (pages * repeat.units + repeat.turn - 1) / repeat.turn
                 );
-                const int64_t near = 4 * kMostBatch * repeat.units / repeat.turn + 2;
-                const uint32_t slots = (repeat.period + 1) * std::min(turns, near);
+                // each batch in one of its own, where a core takes a band of each row
+                const int64_t near = (
+                    band_ != 0
+                        ? kBatches + 1
+                        : 4 * kMostBatch * repeat.units / repeat.turn + 2
+                );
+                const uint32_t slots = (
+                    band_ != 0 && turns == 1 && repeat.period == move.to.wide
+                        ? band_
+                        : (repeat.period + repeat.wraps) * std::min(turns, near)
+                );
                 again_.push_back({
                     k,
                     slots,
@@ -674,7 +687,8 @@ namespace nn::plan {
         const std::vector<MapOutput>& writes,
         const Lowering& lowered,
         uint32_t batch_bytes,
-        uint32_t page_bytes
+        uint32_t page_bytes,
+        uint32_t band = 0
     ) {
         const Side side = side_of(to);
         MapHead head{};
@@ -688,6 +702,7 @@ namespace nn::plan {
         head.pages = side.pages;
         head.wide = side.wide;
         head.high = side.matrix / side.wide;
+        head.band = band;
         head.batch = feed.batch(page_bytes, kBatches * batch_bytes);
         append(command.block, &head, 1);
         append(command.block, feed.reads.data(), feed.reads.size());
@@ -703,6 +718,161 @@ namespace nn::plan {
         for (const MapOutput& write : writes) {
             command.writes.push_back(write.address);
         }
+    }
+
+    inline int64_t parts_of(int64_t count, int64_t part) {
+        return (count + part - 1) / part;
+    }
+
+    // An input over all of `sizes`, its sizes of 1 broadcast.
+    inline View spread(View input, const std::vector<int64_t>& sizes) {
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            if (input.sizes[i] == 1) {
+                input.sizes[i] = sizes[i];
+                input.strides[i] = 0;
+            }
+        }
+        return input;
+    }
+
+    // What a page of an input costs, in pages read as they lie: all `most` pages of a
+    // core, or those of them that differ.
+    struct PageCost {
+        double each = 1;    // a page read or composed
+        double period = 0;  // the pages come again after so many; 0: they do not
+        double turn = 1;    // the pages the same ones serve
+        double reads = 0;   // pages of the source one is composed of
+        bool near = false;  // the next page is composed of the same ones
+    };
+
+    // The source pages that `count` steps of `step` elements reach.
+    inline double reached(const Store& store, int64_t step, double count) {
+        int64_t side = kPageItems;
+        if (store.tiles) {
+            const int64_t width = store.width(), matrix = width * store.height();
+            side = step < width ? 32 : step < matrix ? 32 * width : 1;
+        }
+        return std::min(std::max(count * step / side, 1.0), count);
+    }
+
+    inline PageCost cost_of(const View& input, const View& place) {
+        PageCost cost;
+        if (pages_from(input, place, false) >= 0) {
+            return cost;
+        }
+        View from = input, to = place;
+        Pick none;
+        std::vector<Turn> turns;
+        if (!turns_of(place.sizes, from, to, none, turns) || turns.empty()) {
+            return cost;
+        }
+        const bool tiles = place.store.tiles;
+        const Turn& near = turns.back();
+        const bool beside = near.to == 1 && (near.from == 0 || near.from == 1);
+        const int64_t most = tiles || input.store.tiles ? 16 : kPageItems;
+        const double run = beside ? std::min(near.size, most) : 1;
+        cost.each = 1 + kPageItems / run / 45;
+        const int64_t width = tiles ? place.store.width() : 1;
+        const int64_t matrix = tiles ? width * place.store.height() : 1;
+        cost.reads = 1;
+        double lanes = tiles ? 32 : kPageItems, lines = tiles ? 32 : 1;  // of a page
+        for (size_t i = turns.size(); i-- > 0;) {
+            const Turn& turn = turns[i];
+            double& left = !tiles || turn.to < width ? lanes : lines;
+            if (left <= 1 || (tiles && turn.to >= matrix)) {
+                continue;
+            }
+            const double count = std::min(left, double(turn.size));
+            const int64_t step = std::llabs(turn.from);
+            cost.reads *= reached(input.store, step, count);
+            // what follows the page in this loop, or in the next one
+            const bool more = turn.size > count || i == 0;
+            const int64_t after = more ? step * count : std::llabs(turns[i - 1].from);
+            cost.near = cost.near || reached(input.store, after, 8) < 8;
+            left = std::ceil(left / count);
+        }
+        for (const Turn& turn : turns) {
+            if (turn.from != 0) {
+                continue;
+            }
+            double period, again;  // pages from one to the next like it; how many
+            if (!tiles) {
+                period = std::max(double(turn.to) / kPageItems, 1.0);
+                again = double(turn.to) * turn.size / kPageItems / period;
+            } else if (turn.to < width) {
+                period = 1;
+                again = double(turn.to) * turn.size / 32;
+            } else if (turn.to < matrix) {
+                period = double(parts_of(width, 32));
+                again = double(turn.to / width) * turn.size / 32;
+            } else {
+                period = double(turn.to / matrix) * side_of(place.store).matrix;
+                again = turn.size;
+            }
+            if (again > 1.5 && again * period > cost.turn) {
+                cost.period = period;
+                cost.turn = again * period;
+            }
+        }
+        return cost;
+    }
+
+    // About what the pages of the busiest core cost.
+    inline double cost_of(const std::vector<PageCost>& inputs, double most) {
+        double sum = 0;
+        for (const PageCost& input : inputs) {
+            const double made = (
+                input.period == 0
+                    ? most
+                    : std::min(most, std::ceil(most / input.turn) * input.period)
+            );
+            const double fetched = input.near ? std::max(made / 8, 1.0) : made;
+            sum += made * input.each + fetched * input.reads * 0.35;
+        }
+        return sum;
+    }
+
+    // The pages side by side that a core takes of each tile row, where that is quicker
+    // than whole rows (0): fewer of a broadcast row's pages are composed on each core.
+    inline uint32_t band_of(
+        const std::vector<PageCost>& inputs, const Side& to, int64_t cores
+    ) {
+        const int64_t wide = to.wide, rows = to.pages / wide;
+        const double page = 1;  // what the program and an output cost, about
+        const int64_t most = parts_of(to.pages, cores);
+        const auto batches = [](double pages) {  // each goes round all CPUs of a core
+            return 3 * std::ceil(pages / 10);
+        };
+        double best = cost_of(inputs, double(most)) + most * page + batches(most);
+        uint32_t band = 0;
+        const bool row = std::any_of(
+            inputs.begin(), inputs.end(), [&](const PageCost& input) {
+                return input.period == wide;
+            }
+        );
+        for (int64_t bands = row ? 2 : cores + 1; bands <= cores; ++bands) {
+            const int64_t some = parts_of(wide, bands), parts = cores / bands;
+            if (bands > wide) {
+                break;
+            }
+            const double down = double(parts_of(rows, parts));
+            double cost = down * (some * page + batches(some));
+            for (const PageCost& input : inputs) {
+                double made = down * some;
+                if (input.period == wide) {  // one tile row for all
+                    made = some * std::ceil(down * wide / input.turn);
+                } else if (input.period == 1) {  // one tile column for all
+                    made = std::ceil(down * wide / std::max<double>(input.turn, wide));
+                }
+                const double fetched = input.near ? std::max(made / 8, 1.0) : made;
+                cost += made * input.each + fetched * input.reads * 0.35;
+            }
+            if (cost < 0.9 * best) {
+                best = cost / 0.9;
+                band = some;
+            }
+        }
+        return band;
     }
 
     // outputs[k] = program(inputs), an input's size of 1 broadcast. `first`: where this
@@ -770,10 +940,23 @@ namespace nn::plan {
             sizeof(MapHead) + writes.size() * sizeof(MapOutput) +
             lowered.scalars.size() * 4 + lowered.steps.size() * sizeof(MapStep)
         );
-        Feed feed(sizes, inputs, place, fixed, card, commands);
-        append_program(command, to, feed, writes, lowered, kBatchBytes, page_bytes);
+        const Side side = side_of(to);
+        uint32_t band = 0;
+        if (to.tiles && side.pages > card.cores) {
+            std::vector<PageCost> costs;
+            for (const View& input : inputs) {
+                costs.push_back(cost_of(spread(input, sizes), place));
+            }
+            band = band_of(costs, side, card.cores);
+        }
+        Feed feed(sizes, inputs, place, fixed, card, commands, band);
+        append_program(
+            command, to, feed, writes, lowered, kBatchBytes, page_bytes, band
+        );
         command.kernel = Kernel::map;
-        command.cores = std::min<uint64_t>(card.cores, side_of(to).pages);
+        const uint32_t bands = band == 0 ? 1 : parts_of(side.wide, band);
+        const uint32_t each = band == 0 ? side.pages : side.pages / side.wide;
+        command.cores = bands * std::min(card.cores / bands, each);
         commands.push_back(std::move(command));
         for (const auto& [part, output] : after) {
             plan_move(sizes, part, output, card, commands);
