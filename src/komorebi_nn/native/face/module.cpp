@@ -180,27 +180,29 @@ namespace knn::face {
         std::map<std::string, int64_t> g_fallbacks;
         std::mutex g_fallbacks_lock;
 
-        void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
-            const std::string name = c10::toString(op.operator_name());
-            TORCH_CHECK_NOT_IMPLEMENTED(
-                g_cpu_fallback,
-                "KomorebiNNUnsupportedOperator: ",
-                name,
-                " has no kernel on tt. "
-                "Compute it on the CPU yourself (x.cpu()), or let every missing "
-                "operator run "
-                "there with KOMOREBI_NN_CPU_FALLBACK=1."
-            );
-            {
-                std::lock_guard<std::mutex> hold(g_fallbacks_lock);
-                if (g_fallbacks[name]++ == 0) {
-                    TORCH_WARN(
-                        name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)"
-                    );
-                }
+    }  // namespace
+
+    void naming::missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
+        const std::string name = c10::toString(op.operator_name());
+        TORCH_CHECK_NOT_IMPLEMENTED(
+            g_cpu_fallback,
+            "KomorebiNNUnsupportedOperator: ",
+            name,
+            " has no kernel on tt. "
+            "Compute it on the CPU yourself (x.cpu()), or let every missing "
+            "operator run "
+            "there with KOMOREBI_NN_CPU_FALLBACK=1."
+        );
+        {
+            std::lock_guard<std::mutex> hold(g_fallbacks_lock);
+            if (g_fallbacks[name]++ == 0) {
+                TORCH_WARN(name, " runs on the CPU (KOMOREBI_NN_CPU_FALLBACK is set)");
             }
-            at::native::cpu_fallback(op, stack);
         }
+        at::native::cpu_fallback(op, stack);
+    }
+
+    namespace {
 
         // ---- placement ----
 
@@ -269,7 +271,7 @@ namespace knn::face {
     }  // namespace
 
     TORCH_LIBRARY_IMPL(_, PrivateUse1, m) {
-        m.fallback(torch::CppFunction::makeFromBoxedFunction<&missing>());
+        m.fallback(torch::CppFunction::makeFromBoxedFunction<&naming::missing>());
     }
 
     PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {

@@ -6,7 +6,7 @@ import threading
 
 import torch
 
-from komorebi_nn import _C, session
+from komorebi_nn import _C
 
 #: Tensors of at least this many bytes are split over the cards when they are made.
 SPLIT_FROM = 1 << 20
@@ -19,6 +19,10 @@ _open = None  # the session.Cards under the open device
 
 def _setting(name, none):
     return int(os.environ.get(name, none))
+
+
+def _device_kind():
+    return os.environ.get("KOMOREBI_NN_DEVICE", "host")
 
 
 def mesh(chips, shape=None, *, split_from=None, memory=None):
@@ -39,9 +43,12 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
     with _lock:
         if _C.cards() == len(chips):
             return torch.device("tt", 0)
-        if _C.cards() or os.environ.get("KOMOREBI_NN_DEVICE", "host") != "cards":
+        if _C.cards() or _device_kind() != "cards":
             _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
         else:
+            # Here, so that the host device needs no Komorebi to be loaded.
+            from komorebi_nn import session  # noqa: PLC0415
+
             opened = session.Cards(session.families, chips, memory)
             try:
                 field, kernels = opened.field("exchange"), opened.kernels()
@@ -55,8 +62,19 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
 
 
 def open_default():
-    """What the first use of the device opens: KOMOREBI_NN_CARDS cards, from 0 on."""
-    mesh(range(_setting("KOMOREBI_NN_CARDS", 1)))
+    """What the first use of the device opens: KOMOREBI_NN_CARDS cards, from 0 on or of
+    those TT_VISIBLE_DEVICES names."""
+    count = _setting("KOMOREBI_NN_CARDS", 1)
+    chips = list(range(count))
+    visible = os.environ.get("TT_VISIBLE_DEVICES")
+    if visible and _device_kind() == "cards":
+        chips = [int(c) for c in visible.split(",")][:count]
+        if len(chips) < count:
+            raise ValueError(
+                f"KOMOREBI_NN_CARDS asks for {count} cards and TT_VISIBLE_DEVICES "
+                f"shows only {visible}"
+            )
+    mesh(chips)
 
 
 def device(chip=0):

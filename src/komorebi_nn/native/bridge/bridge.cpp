@@ -1102,6 +1102,13 @@ namespace knn {
             static_cast<double>(bytes_of(DType::fp32, shape.count()))
         });
         ways.push_back({{kSame, kSame, kSame}, kSame});
+        if (
+            lies(a, cards_).at == kSame && lies(b, cards_).at == kSame &&
+            bytes_of(dtype, shape.count()) < split_from_
+        ) {
+            // A small result stays whole: every call that reads it would fetch it.
+            ways.erase(ways.begin(), ways.end() - 1);
+        }
         const Input inputs[] = {a, b, bias};
         const Way way = (
             choose(

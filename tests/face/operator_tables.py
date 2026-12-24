@@ -39,6 +39,9 @@ SKIP = {
     "as_strided.partial_views",  # reads its input's base, which .to() leaves behind
     "argsort",  # positions of equal values; test_order_is_of_the_values has them
     "half",  # float16 is held as bfloat16
+    "linalg.solve",  # as samplers call it: from the left, without a gradient
+    "linalg.solve_ex",
+    "linalg.tensorsolve",
     "sparse.mm.reduce",  # sparse layouts are not held on tt
     "sparse.sampled_addmm",
     "tensor_split",  # wants its indices on the CPU, whatever the device
@@ -93,17 +96,25 @@ MISSING = {
     "linalg.cholesky",
     "linalg.cholesky_ex",
     "linalg.cond",
+    "linalg.det",
     "linalg.eig",
     "linalg.eigh",
     "linalg.eigvals",
     "linalg.eigvalsh",
     "linalg.householder_product",
+    "linalg.inv",
+    "linalg.inv_ex",
     "linalg.ldl_factor",
     "linalg.ldl_factor_ex",
     "linalg.ldl_solve",
     "linalg.lstsq",
     "linalg.lstsq.grad_oriented",
+    "linalg.lu",
+    "linalg.lu_factor",
+    "linalg.lu_factor_ex",
+    "linalg.lu_solve",
     "linalg.matrix_norm",
+    "linalg.matrix_power",  # a negative power takes the inverse
     "linalg.matrix_rank",
     "linalg.matrix_rank.hermitian",
     "linalg.matrix_sqrth",
@@ -114,8 +125,15 @@ MISSING = {
     "linalg.pinv.singular",
     "linalg.polar",
     "linalg.qr",
+    "linalg.slogdet",
+    "linalg.solve_triangular",
     "linalg.svd",
     "linalg.svdvals",
+    "linalg.tensorinv",
+    "logdet",
+    "lu",
+    "lu_solve",
+    "lu_unpack",
     "matrix_exp",
     "nn.functional.fractional_max_pool2d",
     "nn.functional.fractional_max_pool3d",

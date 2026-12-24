@@ -5,6 +5,7 @@
 
 #include <sstream>
 
+#include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <torch/library.h>
 
@@ -46,6 +47,28 @@ namespace knn::face {
             const char* op, const std::string& tensors, const Error& error, bool memory
         );
 
+        // Runs `op` on the CPU where that is allowed, else raises that it is missing.
+        void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack);
+
+        // For an operator whose call the device has no kernel for.
+        template <class R, class... Args>
+        R on_cpu(const char* op, Args... args) {
+            const std::string full = op;
+            const size_t dot = full.find('.');
+            const auto handle = (
+                c10::Dispatcher::singleton().findSchemaOrThrow(
+                    ("aten::" + full.substr(0, dot)).c_str(),
+                    dot == std::string::npos ? "" : full.substr(dot + 1).c_str()
+                )
+            );
+            return c10::KernelFunction::makeFromBoxedFunction<&missing>()
+                .template call<R, Args...>(
+                    handle,
+                    c10::DispatchKeySet(c10::DispatchKey::PrivateUse1),
+                    std::forward<Args>(args)...
+                );
+        }
+
         // Sets current_op() for its lifetime.
         struct Scope {
             const char* before;
@@ -70,7 +93,9 @@ namespace knn::face {
                 return s.str();
             };
             try {
-                return f(std::forward<Args>(args)...);
+                return f(args...);
+            } catch (const Unsupported&) {
+                return naming::on_cpu<R, Args...>(op, std::forward<Args>(args)...);
             } catch (const OutOfMemory& e) {
                 naming::raise(op, shapes(), e, true);
             } catch (const Error& e) {
