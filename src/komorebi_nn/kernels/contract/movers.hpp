@@ -27,16 +27,6 @@ namespace nn {
         return true;
     }
 
-    // Waits until the core's other mover has set kEnded to `word`. The movers end
-    // together: one that returns begins the next command, in memory still in use here.
-    template <typename Core>
-    inline bool ended(Core& core, uint32_t cells, uint32_t word) {
-        return core.wait([&] {
-            invalidate_l1_cache();
-            return cell(cells, kEnded) == word;
-        });
-    }
-
     // A row's strip in parts: where a panel of the grid begins, a multicast ends.
     inline Parts row_parts(const Product& p, const Strip& strip) {
         Parts parts{0, {}};
@@ -112,7 +102,7 @@ namespace nn {
 
     // Mover A's part: `words` tells compute where the product's words are.
     template <typename Core>
-    inline bool bring_a(
+    __attribute__((noinline)) bool bring_a(
         Core& core,
         const Product& p,
         uint32_t at,
@@ -133,19 +123,15 @@ namespace nn {
         const Route a = route_a(p, here, arena, cells);
         const Route b = route_b(p, here, arena, cells);
         Receiver<Core> chunks(core, a, chunks_of(p), ready);
-        if (
-            !make_chunks(core, p, here, a, b, 0, arena, chunks) ||
-            !core.flushed(km::kFlushAtomics, km::kStReader) || !ended(core, cells, 1)
-        ) {
-            return false;
-        }
-        set_cell(cells, kEnded, 0);
-        return true;
+        return (
+            make_chunks(core, p, here, a, b, 0, arena, chunks) &&
+            core.flushed(km::kFlushAtomics, km::kStReader)
+        );
     }
 
     // Mover B's part.
     template <typename Core>
-    inline bool bring_b(
+    __attribute__((noinline)) bool bring_b(
         Core& core,
         const Product& p,
         uint32_t arena,
@@ -161,14 +147,10 @@ namespace nn {
         const Route b = route_b(p, here, arena, cells);
         Receiver<Core> chunks(core, b, chunks_of(p), ready);
         Results<Core> results(core, p, here, arena, cells, tokens);
-        if (
-            !make_chunks(core, p, here, a, b, 1, arena, chunks, results) ||
-            !core.flushed(km::kFlushAtomics, km::kStWriter)
-        ) {
-            return false;
-        }
-        set_cell(cells, kEnded, 1);
-        return ended(core, cells, 0);
+        return (
+            make_chunks(core, p, here, a, b, 1, arena, chunks, results) &&
+            core.flushed(km::kFlushAtomics, km::kStWriter)
+        );
     }
 
 }  // namespace nn

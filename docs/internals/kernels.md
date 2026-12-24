@@ -5,8 +5,8 @@ summary: How a call becomes commands - storages, views, the planners, the descri
 
 # The kernels
 
-`src/komorebi_nn/kernels/` holds a folder a family. A family is a planner on the host, one
-Komorebi class in the runtime's form, and the C++ its handlers run. Nothing is built for a
+`src/komorebi_nn/kernels/` holds a folder a family. A family is a planner on the host,
+handlers of the one class `Kernels`, in the runtime's form, and the C++ they run. Nothing is built for a
 size, a rank, a stride or a dtype: they are words of a command's descriptor.
 
 | Folder | What |
@@ -15,10 +15,29 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
-| `contract/` | the class `Contract`: matrix products and convolutions |
-| `arena.py` | the L1 arena, one buffer that both classes declare alike and so share |
+| `contract/` | matrix products and convolutions |
+| `exchange/` | pages of a tensor on any card into this one's |
 | `reduce/` | sums, means, products, extremes with their places, variances of a program's values |
-| `local.py` | the class `Local`, whose handlers run moves, maps and reductions |
+| `local.py` | the class `Local`: the arena, the common tokens, the handlers of moves, maps and reductions |
+| `kernels.py` | the class `Kernels`, which adds the others: the program the device loads |
+
+## A core's memory
+
+All handlers are one program because a core holds the code, buffers and tables of every
+program of a load at once: as three programs, each with its own slots, they took 168 KB more.
+
+- One arena, `arena`, laid out by each command itself. It is as large as the load on several
+  cards allows with some 120 KB left, the code of three more handlers. An exchange uses it
+  too: no command runs beside another on a core.
+- One set of tokens, declared once: a token has one CPU that gives and one that takes, for
+  each keeps its own pointer into the buffer. A new handler takes those that fit, and adds one
+  only for a new pair.
+- A command ends on a core when nothing of it uses the arena any more. The runtime does not see
+  to that: a CPU whose part returns begins the next command. So the last line of both movers'
+  parts is `nn::leave` (`common/leave.hpp`), which joins them. Mover B writes compute's last
+  pages, so compute is done by then.
+- Each handler's part of a mover is a function of its own that is not inlined: together their
+  frames would not fit the CPU's stack.
 
 ## Storages and views
 
@@ -49,9 +68,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
-- `kernel`: the handler to run (`Kernel::move_copy` is `Local.copy`, `move_pages`
-  `Local.pages`, `map`
-  `Local.map`, `reduce` `Local.reduce`);
+- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
+  `reduce` `reduce`, `contract_product` `product`);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -90,7 +108,7 @@ needs side by side.
 - The pack CPU copies the blocks with vector loads and stores into the pages.
 - Mover B writes the whole pages and hands their room back.
 
-When every target page is one page of the source (`Local.pages`), mover A reads it into the slot
+When every target page is one page of the source (`pages`), mover A reads it into the slot
 and mover B writes it; compute has no part.
 
 A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension
@@ -162,9 +180,9 @@ a move first.
   cast to the others. The planner cuts the work by a fitted estimate of the time.
 - bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
   by the vector unit.
-- A CPU that ends its part begins the next command, so the two movers end a product together:
-  otherwise the next command would write over sums and results still in use. A product waits
-  until its cores are free (`KM_FLAG_EXCLUSIVE`).
+- A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
+- A convolution's weight is multiplied as tiles of input by output channels, a tap after the
+  other. The bridge keeps that copy with the weight until the weight is written.
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
 `python tests/kernels/contract_times.py --phases 3 --no-errors`, bf16 on one P150A:

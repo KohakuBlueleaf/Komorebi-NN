@@ -70,7 +70,7 @@ namespace {
         } else if (c.hdr >> 24 == 1) {  // the exchange
             job.out.resize(uint64_t(c.a1) * c.a4);
             for (uint32_t at = 0; at < c.a1; ++at) {
-                const uint32_t from = exchange_run(at, 1, c.a6, c.a7, c.a9).page;
+                const uint32_t from = nn::PageRun(at, 1, c.a6, c.a7, c.a9).page;
                 std::memcpy(
                     &job.out[uint64_t(at) * c.a4], page(c.a3, c.a2, c.a4, from), c.a4
                 );
@@ -141,7 +141,7 @@ namespace {
             uint64_t p = second ? pages / 2 : 0; p < (second ? pages : pages / 2); ++p
         ) {
             const uint64_t to = (
-                fetch ? exchange_run(p, 1, c.a5, c.a7, c.a8).page : first + p
+                fetch ? nn::PageRun(p, 1, c.a5, c.a7, c.a8).page : first + p
             );
             std::memcpy(page(sim->card, c.a0, bytes, to), &job.out[p * bytes], bytes);
         }

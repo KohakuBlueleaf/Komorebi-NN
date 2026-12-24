@@ -20,9 +20,7 @@ namespace knn {
         // kernels: for each nn::plan::Kernel in order, its handler | program field
         // << 8.
         CardDevice(
-            std::shared_ptr<Queue> queue,
-            uint32_t exchange,
-            std::vector<uint32_t> kernels
+            std::shared_ptr<Queue> queue, uint32_t fetch, std::vector<uint32_t> kernels
         );
 
         Rates rates() const override;

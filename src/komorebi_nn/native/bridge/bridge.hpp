@@ -32,10 +32,10 @@
 //   scan, scatter add: accumulated in fp32, error of a sum at most (log2(n) + 8) u
 //   times the sum of the magnitudes (scan: n u). softmax, normalize, their gradients:
 //   statistics in fp32, 2^-18 relative. matmul, conv, attention and their gradients:
-//   accumulated in fp32; the error at most 2^-18 (fp32 operands) or 2^-16 (bf16
-//   operands, taken as exact) times the sum of the products' magnitudes.
-//   Precision::fast allows 2^-9 for a cheaper product. block floats: the nearest value
-//   the shared exponent allows.
+//   accumulated in fp32. fp32 operands: the error at most 2^-18 times the sum of the
+//   products' magnitudes. bf16 operands: the matrix unit cuts factors, 2^-13.6 of the
+//   result's root mean square at 1024 terms, 2^-12.2 with Precision::fast (HiFi3,
+//   HiFi2). block floats: the nearest value the shared exponent allows.
 #pragma once
 
 #include <array>
@@ -327,15 +327,20 @@ namespace knn {
         // and a new one, [N, C, ..] seen of a channels last tensor.
         Operand image(const Input& in, Placement at, Call call, int position);
         Operand new_image(DType dtype, const Dims& shape, Placement at);
+        // A convolution's weight [O, I, ..] from its kept copy [.., I, O]: tiles that a
+        // product reads in place.
+        Operand weight(const Input& in, Placement at);
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.
         Operand new_like(
             const Input& like, const Dims& shape, Placement at, Call call, int position
         );
-        // The copy kept beside `base` at a placement; null when there is none.
-        Tensor copy_of(const Tensor& base, Placement at);
+        // The copy kept beside `base` at a placement, its dims in `order` (empty: as
+        // they are); null when there is none.
+        Tensor copy_of(const Tensor& base, Placement at, const Dims& order = {});
         // `base` at another placement: that copy, made now when there is none.
         Tensor kept(const Tensor& base, Placement at);
+        void keep(const Tensor& base, const Tensor& copy, const Dims& order);
         Tensor exchanged(const Tensor& in, Placement at, DType dtype);
         // Drops the copies of a storage that is about to be written.
         void written(const Tensor& t);

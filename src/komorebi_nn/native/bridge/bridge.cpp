@@ -105,7 +105,7 @@ namespace knn {
     struct Storage::Copies {
         struct Copy {
             int64_t offset;
-            Dims shape;
+            Dims shape, order;  // empty: the copy's dims are in the tensor's order
             Tensor copy;
             uint64_t used;
         };
@@ -189,13 +189,14 @@ namespace knn {
 
     // ---- copies ----
 
-    Tensor Bridge::copy_of(const Tensor& base, Placement at) {
+    Tensor Bridge::copy_of(const Tensor& base, Placement at, const Dims& order) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         if (base.storage->copies) {
             for (auto& c : base.storage->copies->list) {
                 if (
                     c.copy.placement == at && c.offset == base.offset &&
-                    c.shape == base.shape && c.copy.dtype == base.dtype
+                    c.shape == base.shape && c.order == order &&
+                    c.copy.dtype == base.dtype
                 ) {
                     c.used = ++clock_;
                     return c.copy;
@@ -214,6 +215,11 @@ namespace knn {
             return copy;
         }
         const Tensor copy = exchanged(base, at, base.dtype);
+        keep(base, copy, {});
+        return copy;
+    }
+
+    void Bridge::keep(const Tensor& base, const Tensor& copy, const Dims& order) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         auto& copies = base.storage->copies;
         if (!copies) {
@@ -225,8 +231,7 @@ namespace knn {
             });
             with_copies_.push_back(base.storage);
         }
-        copies->list.push_back({base.offset, base.shape, copy, ++clock_});
-        return copy;
+        copies->list.push_back({base.offset, base.shape, order, copy, ++clock_});
     }
 
     void Bridge::written(const Tensor& t) {
@@ -390,6 +395,28 @@ namespace knn {
                 ? here
                 : permuted(Operand(contiguous(turned), cards_), back)
         );
+    }
+
+    Operand Bridge::weight(const Input& in, Placement at) {
+        if (!is_whole(in)) {
+            return operand(in, at, Call::conv, 1);
+        }
+        usable(in);
+        at = normal(at);
+        Dims order;
+        for (int d = 2; d < in.shape().size(); ++d) {
+            order.push_back(d);
+        }
+        order.push_back(1);
+        order.push_back(0);
+        Tensor laid = copy_of(in.base, permuted(at, order), order);
+        if (laid) {
+            ++counters_.copies_used;
+        } else {
+            laid = contiguous(permuted(located(in, at), order));
+            keep(in.base, laid, order);
+        }
+        return permuted(Operand(laid, cards_), inverse(order));
     }
 
     Operand Bridge::new_image(DType dtype, const Dims& shape, Placement at) {
@@ -1182,7 +1209,13 @@ namespace knn {
         const double work = static_cast<double>(shape.count()) * count_from(ws, 1);
         const Way way = choose(ways, inputs, work / rates_.multiplies);
         const Operand from = image(x, way.inputs[0], Call::conv, 0);
-        const Operand by = operand(w, way.inputs[1], Call::conv, 1);
+        // else the planner's copy has every group's outputs in columns of their own
+        const bool columns = groups == 1 || ws[0] / groups % 32 == 0;
+        const Operand by = (
+            columns
+                ? weight(w, way.inputs[1])
+                : operand(w, way.inputs[1], Call::conv, 1)
+        );
         const Operand plus = operand(bias, way.inputs[2], Call::conv, 2);
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, plus, window, out);
