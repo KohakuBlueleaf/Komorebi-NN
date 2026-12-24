@@ -19,6 +19,7 @@ from komorebi_nn.kernels.move.move import Move
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
+THREAD = HERE / "native" / "queue" / "thread" / "queue.c"
 FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # (class, handler) of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
@@ -132,7 +133,7 @@ class Cards:
         self.programs = [*programs, exchange(programs[0].compute)]
         self.programs[0].thread(
             cluster=CLUSTER,
-            sources=[HERE / "native" / "queue" / "thread" / "queue.c"],
+            sources=[THREAD],
             regions={"blocks": WORDS["KNQ_REGION_BYTES"]},
             handlers={"serve": WORDS["KNQ_HANDLER_SERVE"]},
         )

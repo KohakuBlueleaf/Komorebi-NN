@@ -12,7 +12,7 @@ bool km_program(km::Writer& writer, const km_command_t& command) {
         writer.result(command.a1);
         return true;
     }
-    if (handler == CALL_HANG) {
+    if (handler == CALL_HANG || handler == CALL_STAMP) {
         return true;
     }
     const km::Partition mine = (

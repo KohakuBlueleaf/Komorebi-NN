@@ -3,6 +3,7 @@ them, what a call costs. Run it through the machine's card queue."""
 
 import argparse
 import contextlib
+import ctypes
 import os
 import subprocess
 import sys
@@ -38,7 +39,7 @@ def calls_program():
             "fp32_dest_acc_en": True,
             "unpack_to_dest_mode": "UnpackToDestFp32",
         },
-        handlers={"fill": 1, "add": 2, "fail": 3, "hang": 4, "sum": 5},
+        handlers={"fill": 1, "add": 2, "fail": 3, "hang": 4, "sum": 5, "stamp": 6},
     )
 
 
@@ -156,6 +157,67 @@ def appends(calls):
         print(f"append of {name}: {np.median(took):.2f} us (worst {max(took):.2f})")
 
 
+def account(calls, opened):
+    """Where the time between two calls goes when the second waits for the first:
+    medians on card 0, in microseconds."""
+    page = 1024 // 4  # of the status page in words: calls.h's TIMES_AT
+    channel = opened.queue[0][0][6]
+    words = np.ctypeslib.as_array((ctypes.c_uint32 * 1024).from_address(channel))
+    out, got = calls.empty(1, True), np.zeros(1024, np.uint32)
+    calls.cores = [1]
+    calls.stamp(out, 0, 0, 0, True)
+    calls.download(out, 0, got.view(np.uint8))
+    tile = int(got[0])
+    for index in range(1, 127):  # the readings of the clock before and after
+        calls.stamp(out, index, tile if index in (1, 126) else 0, index // 126, False)
+    calls.stamp(out, 127, 0, 0, True)
+    calls.download(out, 0, got.view(np.uint8))
+    notes = got[2:258].reshape(128, 2)[10:120].astype(np.int64)
+    times = words[page : page + 130 * 4].reshape(130, 4).astype(np.int64)
+    (at, cycle, width, _), (later, cycles, _, _) = times[128:]
+    rate = (cycles - cycle) % 2**32 / ((later - at) % 2**32)  # cycles a tick
+    first, last = ((notes[:, i] - cycle) / rate + at for i in (0, 1))
+    before, after, taken, ticks = times[10:120].T
+    print(
+        f"a core's clock: {rate * 50:.0f} MHz, read to +-{width / 100:.2f} us; "
+        f"a call after the one before it, in us:"
+    )
+    for name, spent in (
+        ("whole", np.diff(before)),
+        # a call's end lets the thread take one more entry, until the last is taken
+        ("thread: event to submit, taking an entry", (before[1:] - taken[:-1])[:80]),
+        ("thread: event to submit, none to take", (before[1:] - taken[:-1])[90:]),
+        ("thread: the submit", after - before),
+        ("submitted to the core's first instruction", first - after),
+        ("the kernel", last - first),
+        ("the kernel's end to the event taken", taken - last),
+        ("dispatcher: its submit to its acknowledgement", ticks),
+    ):
+        low, middle, high = np.percentile(spent / 50, (10, 50, 90))
+        print(f"| {name}: {middle:.2f} ({low:.2f} to {high:.2f})")
+
+
+def rates(calls):
+    """What Device::rates() says: elements a second of an fp32 add on every core, and
+    a link's bytes a second and start, each card reading the next one's memory."""
+    calls.cores = [118]
+    for name in ("add", "fetch") if calls.cards > 1 else ("add",):
+        for pages in (1, 1024, 32768):
+            a, b = calls.empty(pages, True), calls.empty(pages, True)
+            calls.fill(a, 0)
+            calls.wait(calls.last())
+            turns = 20 if pages > 1024 else 400
+            began = time.perf_counter()
+            for _ in range(turns):
+                calls.add(b, a, a) if name == "add" else calls.fetch(b, a)
+            calls.wait(calls.last())
+            took = (time.perf_counter() - began) / turns
+            print(
+                f"{name} of {pages} pages of 4 KiB: {took * 1e6:.1f} us, "
+                f"{pages * 1024 / took:.3g} elements/s, {pages * 4096 / took:.3g} B/s"
+            )
+
+
 def cost(calls, options):
     """Microseconds of a call on the cards, by cores and pages."""
     appends(calls)
@@ -216,7 +278,11 @@ def main():
     parser.add_argument("--bulk", action="store_true")
     parser.add_argument("--deadline", type=float, default=20.0)
     parser.add_argument("--in-flight", type=int, default=8)
+    parser.add_argument("--rates", action="store_true", help="a card's and a link's")
+    parser.add_argument("--account", action="store_true", help="of a dependent call")
     options = parser.parse_args()
+    if options.account:
+        session.THREAD = HERE / "kernels" / "times.c"
     if "KQ_CARDS" not in os.environ and not mock.active():
         sys.exit("on_cards.py opens a card: run it through the card queue")
     cards = [int(card) for card in options.cards.split(",")]
@@ -258,6 +324,10 @@ def main():
                 took = time.perf_counter() - began
                 did = f"{options.rounds} x {count} {name} in {took:.1f} s"
                 print(f"{did}: wrong {wrong!r}", flush=True)
+        if options.rates:
+            rates(calls)
+        if options.account:
+            account(calls, opened)
         if options.bulk:
             bulk(calls)
         if options.hangs:

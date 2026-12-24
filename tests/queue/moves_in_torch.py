@@ -69,15 +69,21 @@ def cost(count):
                 step(x)
                 komorebi_nn.synchronize()
             alone = (time.perf_counter() - began) / count * 1e6
+            given = 0
+            for _ in range(20):  # so few that the list has room for them
+                began = time.perf_counter()
+                for _ in range(40):
+                    x = step(x)
+                given += (time.perf_counter() - began) / 800 * 1e6
+                komorebi_nn.synchronize()
             began = time.perf_counter()
             for _ in range(count):
                 x = step(x)
-            given = (time.perf_counter() - began) / count * 1e6
             komorebi_nn.synchronize()
             chain = (time.perf_counter() - began) / count * 1e6
             print(
                 f"{name} of {list(shape)} bf16: alone {alone:.1f} us, in a chain "
-                f"{chain:.1f} us, of it Python and the host {given:.1f} us"
+                f"{chain:.1f} us; Python and the host give one in {given:.1f} us"
             )
 
 
@@ -87,7 +93,7 @@ def main():
     parser.add_argument("--cards", type=int, default=1)
     parser.add_argument("--split-from", type=int, default=None, help="bytes")
     parser.add_argument("--count", type=int, default=2000, help="calls of a cost")
-    parser.add_argument("--end", default="close", help="close, leave or raise")
+    parser.add_argument("--end", default="close", help="close, leave, keep or raise")
     options = parser.parse_args()
     began = time.perf_counter()
     komorebi_nn.mesh(range(options.cards), split_from=options.split_from)
@@ -106,7 +112,9 @@ def main():
     print(komorebi_nn.counters())
     if options.end == "raise":
         raise SystemExit("ended by an exception, the device open")
-    if options.end == "close":
+    if options.end == "keep":  # a tensor that outlives the device
+        komorebi_nn.kept = x
+    if options.end in ("close", "keep"):
         komorebi_nn.close()
     if wrong:
         raise SystemExit(f"wrong: {wrong}")

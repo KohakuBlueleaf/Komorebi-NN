@@ -203,6 +203,21 @@ namespace {
             });
         }
 
+        // a call that does nothing, timed (kernels/times.c)
+        uint64_t stamp(
+            const Tensor& out,
+            uint32_t index,
+            uint32_t tile,
+            uint32_t reading,
+            bool save
+        ) {
+            return call("stamp", CALL_STAMP, {}, out, [&](int c) {
+                return std::array<uint32_t, 10>{
+                    index, tile, save ? address(out, c) : 0, reading
+                };
+            });
+        }
+
         uint64_t sum(const Tensor& out, std::vector<uint32_t> block) {
             return call(
                 "sum",
@@ -338,6 +353,7 @@ NB_MODULE(probe, m) {
         .def("fail", &Calls::fail)
         .def("hang", &Calls::hang)
         .def("sum", &Calls::sum)
+        .def("stamp", &Calls::stamp)
         .def("upload", &Calls::upload)
         .def("download", &Calls::download)
         .def(

@@ -123,9 +123,9 @@ namespace knn {
         }
     }
 
-    // One card's work and the link's, measured (docs/internals/queue.md).
+    // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
     Rates CardDevice::rates() const {
-        return {5e10, 2e12, 5e10, 1e-5};
+        return {2.7e10, 2e12, 8.6e9, 3e-5};
     }
 
     bool CardDevice::takes(Call call, int, const Operand& operand) const {
