@@ -1704,9 +1704,7 @@ namespace knn {
             for (int64_t k = 0; k < rounds.count; ++k) {
                 Input part = from;
                 part.view = every(from.view, rounds.dim, k, rounds.count);
-                sums = write(
-                    op, sums, every(view, rounds.dim, k, rounds.count), part
-                );
+                sums = write(op, sums, every(view, rounds.dim, k, rounds.count), part);
             }
             return sums;
         }
