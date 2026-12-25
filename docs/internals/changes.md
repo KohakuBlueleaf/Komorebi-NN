@@ -50,7 +50,7 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
 - `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
-  is the device's attention kernel. A call the kernel does not take (on the cards: a mask, causal, fp32, a backward)
+  is the device's attention kernel. A call the kernel does not take (on the cards: a mask, causal, fp32)
   is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
 - `safetensors` loads onto `device="tt"`.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
