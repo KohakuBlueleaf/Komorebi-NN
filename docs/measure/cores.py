@@ -1,0 +1,172 @@
+"""What each core's five CPUs and two units do in one command: the share of its time the
+matrix and the vector unit work, and what each CPU waits for. One card:
+
+    python docs/measure/cores.py CASE..     (names of CASES; none: all)
+
+The kernels are built with NN_WATCH (src/komorebi_nn/kernels/common/watch.hpp), of which
+the ordinary build has nothing; `kmr prebuild --cards 0` before it builds them off the
+card. Printed for a core that ends in the middle and for the last one to end, as shares
+of the command's time; a mover's parts wait side by side, so each has its own list."""
+
+import sys
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+import komorebi_nn
+from komorebi_nn import session
+from komorebi_nn.kernels.kernels import Kernels
+
+MAILBOX, MAILBOX_WORDS = 96, 3360  # tt-metal's words of a Blackhole core
+MARK, WORDS, MHZ = 0x4E4E5700, 512, 1350  # watch.hpp's
+CPUS = ["mover A", "mover B", "unpack", "math", "pack"]
+SLOTS = {4: "token", 5: "room", 6: "reads", 7: "writes", 8: "a", 9: "b", 10: "units"}
+WHY = ["done", "compute", "arrival", "place", "turn", "dram", "sends"]
+
+
+class Watched(
+    Kernels,
+    compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
+    defines={"NN_WATCH": 1},
+):
+    """Kernels, each core noting what it does."""
+
+
+def tensor(*shape, scale=1.0):
+    """Random bf16 on the card."""
+    return (torch.randn(*shape, dtype=torch.bfloat16) * scale).to("tt")
+
+
+def linear(rows, channels, outputs, bias=True):
+    """A linear of 2 x rows x channels."""
+    x = tensor(2, rows, channels)
+    w, b = tensor(outputs, channels, scale=channels**-0.5), tensor(outputs)
+    return lambda: F.linear(x, w, b if bias else None)
+
+
+def attention(heads, rows, keys):
+    """An attention of 2 x heads, 64 wide."""
+    q, k, v = (tensor(2, n, heads * 64) for n in (rows, keys, keys))
+    q, k, v = (x.view(2, -1, heads, 64).transpose(1, 2) for x in (q, k, v))
+    return lambda: F.scaled_dot_product_attention(q, k, v)
+
+
+def convolution(channels, outputs, size):
+    """A 3 x 3 convolution of 2 images, channels last."""
+    image = tensor(2, 4, size, size).to(memory_format=torch.channels_last)
+    x = F.conv2d(image, tensor(channels, 4, 3, 3), padding=1)
+    w = tensor(outputs, channels, 3, 3, scale=(9 * channels) ** -0.5)
+    b = tensor(outputs)
+    return lambda: F.conv2d(x, w, b, padding=1)
+
+
+def elementwise(function, rows, channels):
+    """A function of two tensors of 2 x rows x channels."""
+    x, y = tensor(2, rows, channels), tensor(2, rows, channels)
+    return lambda: function(x, y)
+
+
+CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
+    "up-1280": lambda: linear(1024, 1280, 10240),
+    "down-1280": lambda: linear(1024, 5120, 1280),
+    "square-1280": lambda: linear(1024, 1280, 1280, bias=False),
+    "up-640": lambda: linear(4096, 640, 5120),
+    "down-640": lambda: linear(4096, 2560, 640),
+    "square-640": lambda: linear(4096, 640, 640, bias=False),
+    "text-1280": lambda: linear(77, 2048, 1280, bias=False),
+    "attention-1024": lambda: attention(20, 1024, 1024),
+    "attention-4096": lambda: attention(10, 4096, 4096),
+    "attention-text": lambda: attention(20, 1024, 77),
+    "gelu": lambda: elementwise(lambda x, _: F.gelu(x), 1024, 5120),
+    "mul": lambda: elementwise(torch.mul, 1024, 5120),
+    "add": lambda: elementwise(torch.add, 1024, 1280),
+    "conv-1280": lambda: convolution(1280, 1280, 32),
+    "conv-640": lambda: convolution(640, 640, 64),
+    "conv-320": lambda: convolution(320, 320, 128),
+}
+
+
+class Notes:
+    """Reads every core's notes from its L1."""
+
+    def __init__(self, opened):
+        """`opened`: the session.Cards of the device."""
+        card = opened.run.island(0).backend.card
+        self.read = lambda *args: np.asarray(
+            card.module.read_l1(card.device, *args), np.uint32
+        )
+        self.columns, self.rows = opened.session.island(0).nocs().grid
+        self.at = None
+
+    def __call__(self):
+        """The words [core][CPU][word]."""
+        if self.at is None:  # the last word of a CPU's notes is its mark
+            words = self.read(0, 0, MAILBOX, MAILBOX_WORDS)
+            last = int(np.flatnonzero(words == MARK)[0])
+            self.at = MAILBOX + 4 * (last + 1 - WORDS)
+        cores = [
+            self.read(x, y, self.at, 5 * WORDS).reshape(5, WORDS)
+            for y in range(self.rows)
+            for x in range(self.columns)
+        ]
+        return np.stack(cores).astype(np.int64)
+
+
+def shares(words, whole):
+    """The shares of `words`, by name, that are at least a hundredth."""
+    return " ".join(f"{n} {c / whole:.2f}" for n, c in words if c > 0.01 * whole)
+
+
+def tell(name, notes):
+    """Prints a command's shares."""
+    begun = notes[:, :, 0].min()
+    whole = notes[:, :, 1].max() - begun
+    working = notes[:, 1, 1] - notes[:, 1, 0] > 0.05 * whole
+    cores, notes = np.flatnonzero(working), notes[working]
+    ends = notes[:, 1, 1] - begun
+    order = np.argsort(ends)
+    matrix, vector = (notes[:, 1, 64 + i].mean() / whole for i in range(2))
+    least, middle, most = (e / MHZ for e in (ends.min(), np.median(ends), ends.max()))
+    print(
+        f"{name}: {whole / MHZ:.1f} us on {len(cores)} cores, which end at {least:.1f} "
+        f"to {most:.1f} (median {middle:.1f}); matrix unit {matrix:.2f}, vector unit "
+        f"{vector:.2f} of the time"
+    )
+    for which, i in (("middle", order[len(order) // 2]), ("last", order[-1])):
+        units = notes[i, 1, 64:]
+        print(
+            f"  {which} core {cores[i]}: matrix unit {units[0] / whole:.2f}, "
+            f"vector unit {units[1] / whole:.2f}"
+        )
+        for cpu, words in zip(CPUS, notes[i], strict=True):
+            line = shares([(n, words[s]) for s, n in SLOTS.items()], whole)
+            for part in range(4):
+                waits = words[16 + 8 * part :][:8]
+                if waits.any():
+                    line += " | " + shares(zip(WHY, waits, strict=False), whole)
+            print(f"    {cpu:8} {(words[1] - words[0]) / whole:.2f}  {line}")
+
+
+def main():
+    """Runs the cases named."""
+    session.families = lambda opened: [
+        Watched(session=opened, form="runtime", log=opened.log)
+    ]
+    torch.manual_seed(0)
+    torch.set_grad_enabled(False)
+    torch.zeros(1, device="tt")  # opens the card
+    notes = Notes(sys.modules["komorebi_nn.device"]._open)
+    for name in sys.argv[1:] or CASES:
+        call = CASES[name]()
+        for _ in range(3):
+            komorebi_nn.synchronize()
+            out = call()
+            komorebi_nn.synchronize()
+            del out
+        tell(name, notes())
+    komorebi_nn.close()
+
+
+if __name__ == "__main__":
+    main()

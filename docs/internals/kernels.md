@@ -69,7 +69,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
-- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
+- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
   `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
   `normalize_backward` and `normalize_groups` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
@@ -116,11 +116,48 @@ at equal distances in a face are taken across them when that leaves fewer (each 
 the pieces of its neighbour in the tile row again, from one source page further. An image of
 1 x 512 x 256 x 256 enlarged twice by nearest neighbours takes 1.7 ms; it took 3.7 ms.
 
-When every target page is one page of the source (`pages`), mover A reads it into the slot
-and mover B writes it; compute has no part.
+That walk is for moves of small or odd pieces. Most permutes, transposes and changes of layout go
+by blocks (`blocks`, `plan/blocks.hpp`). A block is the least set of source pages that makes whole
+target pages and nothing else: 32 x 32 tiles' worth of a permute that brings two far dimensions
+together, one tile of a transpose. It fits a core's L1, and no page's content goes between cores.
+A block may take a half or a quarter of each source page instead: the pages are read in several
+reads, but blocks are smaller, so more cores have work and a core waits less for its first. The
+planner makes each candidate and keeps the one of the least estimated time (`BlockPlanner::time`);
+under about 1 KB a read costs its bank as much as a longer one, which is what limits the cutting.
 
-A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension
-ends the command as given up.
+The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
+mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
+rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
+command's first core and gets the old value, the number of its next blocks. There is a word for
+each slot of the command ring; the first core zeroes it when every core was told that none is left.
+
+- Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
+  block on when its reads are here and a place for what it makes is free.
+- Compute makes the target's pages of them. Runs of neighbours are copied by the pack CPU's
+  vectors: as loops of even steps the planner gives (`Nest`), or, where the steps are uneven, by
+  tables of places made once a command (35 to 60 us). Where the neighbours of one side are the
+  other's column, unpack, math and pack turn whole tiles first (`kTurnThenCopy`) or last
+  (`kCopyThenTurn`): the unpacker transposes a tile in about 40 cycles, the CPU in 5,000.
+- Mover B writes the block's pages. Whole pages that only change places go from mover A to
+  mover B with no compute between (`kWholePages`).
+
+A concat's inputs that are alike but for their place are parts of one command (`add_part`): six
+gradients of a chunk are one, not six.
+
+Where no block fits a core, or there are fewer blocks than cores, two moves by blocks over tiles
+between them often do better (`through_tiles`): an image of 320 x 104 x 152 back from channels last
+is first cut into a matrix a line, 19 tiles making 20, then permuted; 190 us, by the walk 1,050.
+The walk takes the rest.
+
+`tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks on the host, in
+random order, and holds every read, write and add against the call's storages, the plan's places
+in L1 and the shared word.
+
+A lookup whose index picks whole rows (`kPickRows`: an embedding, rows of a matrix) or whole pages
+(`kPickPages`: images, latents) reads them by the index alone, without the walk.
+
+A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension is
+told to the queue's thread, and element 0 is taken in its place.
 
 ## A map
 
@@ -216,7 +253,13 @@ kernels asks which of the two it runs. An operand the movers cannot read this wa
 a move first.
 
 - The cores of a row share a's chunks and those of a column b's: each is read or made once and
-  cast to the others. The planner cuts the work by a fitted estimate of the time.
+  cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
+  fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
+  times the best plans found.
+- What the estimate does not explain: cells side by side in a grid row, each casting its own a,
+  take 1.4 to 1.9 times as long as one of them alone, and the same plan's time varies with where
+  a large image lies. So plans of several cells (640 channels at 64 x 64, VAE convolutions of 256
+  and 512 channels) are up to 1.7 times slower than the best.
 - bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
   by the vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
@@ -316,15 +359,27 @@ How it runs: math gathers up to 16 pages in a register, element by element. Pack
 register to L1, folds it with its vector instructions and joins it to the group's totals. Only
 the elements that exist count: the padding of an edge tile is left out there.
 
-Where there are more cores than groups, several share one. Each writes its part, and one core a
-group joins them in a second command. A core joins about 160 values a microsecond, so from 16
-parts of more than 32 values on there are two rounds: 120 parts are joined by 12 cores, ten
-each, and those 12 by one.
+The pages, group after group, are cut over the cores: between groups where that is even enough,
+else page by page, so that a group may begin on one core and end on another. Such a group's
+results are dealt, a line of 32 at a time, to the cores that
+hold a piece of it. Each of them sends every owner its part of the owner's lines, straight into
+the owner's L1 at a place of the sender's own, and then adds one to a word there. An owner waits
+until that word says that all parts are in, adds them in the order of the cores and writes the
+lines to the output. The order is fixed, so the bits are the same from run to run. Nobody asks
+before writing, so such a command starts when all its cores are free (`command.exclusive`).
+
+Groups of fewer than 32 results are bundled until they fill a line. The results go to their
+places in the output where its layout takes whole lines (`FoldHome`); else they go to scratch
+pages and a move follows.
+
+`plan_tensors` takes the squares, the sizes or the largest size of up to 72 whole tensors in one
+command: each tensor is a group, and a table in the command says where its pages lie. The norms
+of a model's gradients (`clip_grad_norm_`) are that and one map for the roots.
 
 The pages and the number of cores are chosen by an estimate of the busiest core's time, in pages
 read as they lie (`cost_of` and `share`, plan/reduce.hpp). A composed page costs more the shorter
 the runs it is made of and the more pages of the source it needs; pages that come again are
-composed once; each further command and each part to join is added.
+composed once; each part to join is added.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.
@@ -440,14 +495,32 @@ The target stays where it lies when an update's elements are side by side there:
 dense target, elements along its last dim, and in tiles whole rows or columns of a row. Any
 other target is moved to rows of its own and back.
 
-Each core owns windows of at most 64 pages of the target. Mover A reads the whole index of
-the window's lines and keeps the updates that land there, so an update costs a scan on each
-core, and no two cores ever write one page. Of a long index that several windows of a core
-share, the first scan keeps the core's own updates in a list. Pack applies them in the
-order of the index, in 32 bits an element, and rounds a touched page once: the last of
-several puts to a place wins, and a sum does not depend on the number of cores. Pages no
-update lands in are neither read nor written. A place outside the target ends the command
-with an error; pages written before it was met keep their updates.
+The data go from where the index lies to the core that owns their place in the target. The target is cut into groups
+that are read and written together, a page, or for a matrix in tiles 32 tiles side by side, and a group belongs to one
+core, so no two cores write one page. Every core takes an even share of the updates, in blocks of at most 4,096: mover A
+reads a block's index and, for single elements, its source, sorts the updates by owner and tells every owner with a write
+of 16 bytes. An owner takes its part of every block out of the sender's L1, in the blocks' order, so the updates of a
+place are applied in the order of the index: the last of several puts wins, and a sum's bits are the same every run.
+Then it reads the groups that have updates, pack adds in 32 bits, and mover B writes them. A row of a matrix is read from
+the source by its owner, so it crosses the network once. A block of sums, largest or smallest whose elements crowd at
+most 8 pages is summed by its sender into pages of sums, which cross instead of the updates.
+
+A sender waits only for its two blocks to be taken, and an owner whose memory is full applies what it holds, which needs
+no other core, so nothing waits in a ring. A core leaves once every owner has taken its blocks. A place outside the
+target ends the command with an error; the other updates land.
+
+One P150A, microseconds a call (`python tests/queue/scatters_in_torch.py`, in place), and what the time goes to, by
+counters in the kernels:
+
+| call | us | what limits it |
+|---|---|---|
+| an embedding's gradient, 4,096 rows of 1,024 bf16 into 32,000 | 610 | pack's adds into the rows, then the reads of their groups |
+| 2^20 numbers into 2^24 places | 1,360 | the per-update work: senders sort, owners chain and apply; DRAM carries 134 MB and is not full |
+| 2^20 numbers into one page of them | 1,080 | the senders' partial sums, then the one owner that adds them |
+| 4,096 rows into 65 of the 32,000 | 7,140 | the vector unit of the few cores that own them, about 4 cycles an element added |
+
+Rows that many updates reach are not summed by their senders: a few hot rows, or one, are added one after another by
+their owner (4,096 rows of 1,024 into one row: 13.9 ms).
 
 `tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
 of the cross entropy with the CPU's, and prints what they cost.

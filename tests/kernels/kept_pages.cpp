@@ -1,7 +1,7 @@
 // Two promises of a reduction's plan, looked at element by element over random sizes,
 // layouts and broadcast inputs (test_kept_pages.py): the pages of an input that have
 // one number hold the same elements, for the first one composed stands for all; and
-// every core that shares a group has a page of it.
+// every core has pages, and those that share a group join it.
 //     kept_pages CASES SEED
 #include <algorithm>
 #include <cstdio>
@@ -110,16 +110,38 @@ namespace {
         return nullptr;
     }
 
-    // The pages of the group that has the fewest.
-    int64_t fewest(const Space& space) {
-        int64_t least = space.pages;
-        for (int64_t g = 0; g < space.groups && space.shape == kPeriod; ++g) {
-            const int64_t begin = g * space.period.turn;
-            const int64_t end = begin + space.period.turn;
-            const int64_t last = (end - 1) / kPageItems;
-            least = std::min(least, last + 1 - begin / int64_t(kPageItems));
+    // What is wrong with how the cores of a reduction share its pages; null: nothing.
+    const char* shared(const Space& space) {
+        FoldHead head{};
+        head.shape = space.shape;
+        head.whole = space.whole;
+        head.groups = space.groups;
+        head.pages = space.pages;
+        head.bundle = space.bundle;
+        head.values = space.values;
+        const uint32_t size = space.cores;
+        const FoldShares shares(head, size);
+        std::vector<std::vector<uint32_t>> have(parts_of(shares.pages, shares.each));
+        for (uint32_t rank = 0; rank < size; ++rank) {
+            const uint32_t first = shares.first(rank), end = shares.first(rank + 1);
+            if (first >= end) {
+                return "a core without a page";
+            }
+            for (uint32_t page = first; page < end; ++page) {
+                std::vector<uint32_t>& cores = have[shares.bundle_of(page)];
+                if (cores.empty() || cores.back() != rank) {
+                    cores.push_back(rank);
+                }
+            }
         }
-        return least;
+        for (uint32_t i = 0; i < have.size(); ++i) {
+            uint32_t from = 0, count = 0;
+            shares.holders(i, from, count);
+            if (have[i].size() != count || have[i][0] != from) {
+                return "other cores than those with its pages join a group";
+            }
+        }
+        return shares.first(size) == shares.pages ? nullptr : "pages of no core";
     }
 
 }  // namespace
@@ -182,10 +204,10 @@ int main(int count, char** words) {
         }
         const View x = View::whole(Store{0, kFp32, random() % 2 == 0, sizes});
         const Space space = space_of(axes, {x, in, in, x}, 120, false);
-        if (space.shares > 1) {
+        if (space.cores > 1) {
             ++shares.looked;
-            if (space.shares > fewest(space)) {
-                shares.add("shared", "a core without a page", sizes, given);
+            if (const char* what = shared(space)) {
+                shares.add("shared", what, sizes, given);
             }
         }
     }

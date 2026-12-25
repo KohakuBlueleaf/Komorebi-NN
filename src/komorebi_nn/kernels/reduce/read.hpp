@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "../contract/cells.hpp"
 #include "../map/read.hpp"
 #include "fold_abi.h"
 
@@ -22,8 +23,8 @@ namespace nn {
             period_(fold_.period()) {
         }
 
-        // The part of core `rank` of `size`.
-        bool run(uint32_t rank, uint32_t size) {
+        // The part of core `rank` of `size`; `cells`: the words other cores write.
+        bool run(uint32_t cells, uint32_t rank, uint32_t size) {
             if (
                 !this->prepare() ||
                 !give(
@@ -34,56 +35,158 @@ namespace nn {
             ) {
                 return false;
             }
-            const uint32_t shares = fold_.mode == kFoldPart ? fold_.shares : 1;
-            if (shares > 1) {
-                share_ = rank % shares;
-                if (!part(rank / shares, share_, shares)) {
-                    return false;
+            const FoldShares shares(fold_, size);
+            const uint32_t begin = shares.first(rank), end = shares.first(rank + 1);
+            const FoldTensor* const tensors = shares.tensors;
+            const uint32_t pages = fold_.pages;
+            group_ = tensors ? shares.tensor_of(begin) : begin / pages;
+            for (uint32_t at = begin; at < end; ++group_) {
+                const uint32_t start = tensors ? tensors[group_].start : group_ * pages;
+                const uint32_t stop = (
+                    tensors ? tensors[group_ + 1].start : start + pages
+                );
+                const uint32_t last = least(stop, end);
+                const uint32_t bundle = group_ / fold_.bundle;
+                const uint32_t whole = shares.start_of(bundle + 1);
+                tail_ = last == end || last == whole ? kBundleEnds : 0;
+                if (shares.start_of(bundle) < begin || whole > end) {
+                    tail_ |= kBundleParted;
                 }
-            } else {
-                const uint32_t end = fold_.groups * (rank + 1) / size;
-                for (uint32_t i = fold_.groups * rank / size; i < end; ++i) {
-                    if (!part(i, 0, 1)) {
+                if (tensors != nullptr) {
+                    if (!tensor(
+                        tensors[group_], at - start, last - start, stop - start
+                    )) {
                         return false;
                     }
+                    at = last;
+                    continue;
                 }
+                if (!part(at - start, last - start)) {
+                    return false;
+                }
+                at = last;
             }
-            return (batch_ == nullptr || send()) && this->finish();
+            return (
+                (batch_ == nullptr || send()) && settle() &&
+                join(shares, cells, rank) &&
+                give(this->core_, this->tokens_.work, kEnd) && this->lists_.finish()
+            );
         }
 
     private:
-        // One of `shares` equal parts of a group's pages.
-        bool part(uint32_t number, uint32_t share, uint32_t shares) {
-            // dense results of a batch are of one page
-            const bool period = periodic(fold_.shape);
-            const uint32_t values = (
-                period ? period_.values : single(fold_.shape) ? 1 : 0
-            );
-            if (
-                values != 0 && number * values % kPageItems == 0 && filled() != 0 &&
-                !send()
-            ) {
+        // Every batch's outputs are written.
+        bool settle() {
+            for (; this->out_ != 0; --this->out_) {
+                if (!this->written()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Once every core's part of the lines this one joins is here, pack joins them.
+        bool join(const FoldShares& shares, uint32_t cells, uint32_t rank) {
+            const uint32_t first = shares.bundle_of(shares.first(rank));
+            const uint32_t last = shares.bundle_of(shares.first(rank + 1) - 1);
+            uint32_t parts = 0;
+            for (uint32_t i = first; i <= last; i += last - first + (first == last)) {
+                uint32_t from = 0, count = 0;
+                shares.holders(i, from, count);
+                const uint32_t me = rank - from;
+                if (count > 1 && shares.line(me, count) != shares.line(me + 1, count)) {
+                    parts += count;
+                }
+            }
+            if (parts == 0) {
+                return true;
+            }
+            if (!this->core_.wait([&] {
+                invalidate_l1_cache();
+                return cell(cells, kParts) == parts;
+            })) {
                 return false;
             }
-            group_ = number;
-            if (period && !from_parts(fold_.mode)) {
-                return (
-                    fold_.shape == kColumns
-                        ? columns(share, shares)
-                        : turn(share, shares)
+            set_cell(cells, kParts, 0);
+            return (
+                give(
+                    this->core_,
+                    this->tokens_.work,
+                    kWorkJoin | rank << 2 | shares.size << 16
+                )
+            );
+        }
+
+        // Pages [at, last) of a tensor of `count`: neighbours of which the same lines
+        // and lanes count are gathered together.
+        bool tensor(const FoldTensor& of, uint32_t at, uint32_t last, uint32_t count) {
+            const bool dense = of.wide == 0;
+            const uint32_t wide = dense ? 1 : of.wide;
+            uint32_t down = at / wide, column = at - down * wide, chunk = 0;
+            const auto shape = [&](uint32_t row, uint32_t tile) -> uint32_t {
+                if (dense) {  // a last page that is not full has two parts, below
+                    return at + 1 == count && of.high != 1023 ? 0 : 64 << 8 | 16;
+                }
+                const uint32_t lines = (row + 1) % of.high == 0 ? of.lines + 1 : 32;
+                return lines << 8 | (tile + 1 == wide ? of.lanes + 1 : 32);
+            };
+            uint32_t now = shape(down, column);
+            while (at < last) {
+                const uint32_t page = at++;
+                if (now == 0) {
+                    return tail(page, of.high + 1);
+                }
+                if (++column == wide) {
+                    column = 0;
+                    ++down;
+                }
+                const uint32_t next = at < last ? shape(down, column) : 0;
+                const bool full = this->block_.head->batch - filled() == 1;
+                const bool ends = next != now || full;
+                const uint8_t flags = (
+                    (chunk == 0 ? kChunkBegins : 0) | (ends ? kChunkEnds : 0) |
+                    (at == last ? kGroupEnds : 0) | (dense ? kPageRuns : 0)
                 );
+                chunk = ends ? 0 : chunk + 1;
+                const uint8_t lines = now >> 8, lanes = now & 0xFF;
+                if (!add({page, 0, flags, 0, lines, lanes, 0, 0, 0})) {
+                    return false;
+                }
+                now = next;
             }
-            const uint32_t pages = fold_.pages;
-            return group(number, pages * share / shares, pages * (share + 1) / shares);
+            return true;
+        }
+
+        // A tensor's last page, dense, of which `n` elements count: whole lines of 16,
+        // then the rest.
+        bool tail(uint32_t page, uint32_t n) {
+            const uint8_t lines = n / 16, rest = n % 16;
+            const uint8_t each = kChunkBegins | kChunkEnds | kPageRuns;
+            const uint8_t last = each | kGroupEnds;
+            if (lines != 0 &&
+                !add({page, 0, rest ? each : last, 0, lines, 16, 0, 0, 0})) {
+                return false;
+            }
+            return rest == 0 || add({page, 0, last, lines, 1, rest, 0, 0, 0});
+        }
+
+        // Pages [first, last) of the group at hand.
+        bool part(uint32_t first, uint32_t last) {
+            if (fold_.shape == kColumns) {
+                return columns(first, last);
+            }
+            if (fold_.shape == kPeriod) {
+                return turn(first, last);
+            }
+            return group(group_, first, last);
         }
 
         // A turn's tiles, those of one tile column together.
-        bool columns(uint32_t share, uint32_t shares) {
+        bool columns(uint32_t at, uint32_t last) {
             const MapHead& head = *this->block_.head;
             const FoldZone& zone = zones_[0];  // the last tile's lines and lanes
             const uint32_t pages = fold_.pages, down = pages / head.wide;
-            const uint32_t first = group_ * pages, last = pages * (share + 1) / shares;
-            uint32_t at = pages * share / shares, chunk = 0;
+            const uint32_t first = group_ * pages;
+            uint32_t chunk = 0;
             uint32_t column = at / down, row = at - column * down;
             while (at < last) {
                 ++at;
@@ -109,7 +212,8 @@ namespace nn {
                     lines,
                     lanes,
                     0,
-                    lanes
+                    lanes,
+                    0
                 })) {
                     return false;
                 }
@@ -122,7 +226,7 @@ namespace nn {
         }
 
         // The pages of a turn, those that begin at one place of the step together.
-        bool turn(uint32_t share, uint32_t shares) {
+        bool turn(uint32_t at, uint32_t last) {
             const uint32_t step = period_.step, phases = period_.phases;
             const uint32_t begin = group_ * period_.turn, end = begin + period_.turn;
             const uint32_t first = begin >> kPageShift;
@@ -131,8 +235,14 @@ namespace nn {
                 const uint32_t start = page * kPageItems;
                 return start >= begin && end - start >= kPageItems;
             };
-            uint32_t at = pages * share / shares, skip = at, chunk = 0;
-            const uint32_t last = pages * (share + 1) / shares;
+            // a turn may begin on fewer pages than the most: a part of none has a page
+            // of which nothing counts
+            last = least(last, pages);
+            if (at >= last) {
+                const uint8_t all = kChunkBegins | kChunkEnds | kPhaseEnds | kGroupEnds;
+                return add({first, 0, all, 0, 0, 0, 0, 0, 0});
+            }
+            uint32_t skip = at, chunk = 0;
             for (uint32_t phase = 0; phase < phases && at < last; ++phase) {
                 const uint32_t count = (
                     phase < pages ? (pages - phase + phases - 1) / phases : 0
@@ -169,7 +279,8 @@ namespace nn {
                         0,
                         0,
                         static_cast<uint16_t>(from),
-                        static_cast<uint16_t>(to)
+                        static_cast<uint16_t>(to),
+                        0
                     })) {
                         return false;
                     }
@@ -241,6 +352,7 @@ namespace nn {
                         zone.lines,
                         zone.lanes,
                         0,
+                        0,
                         0
                     })) {
                         return false;
@@ -257,24 +369,41 @@ namespace nn {
             return batch_ == nullptr ? 0 : batch_->count;
         }
 
-        bool add(const FoldPage& page) {
+        __attribute__((noinline)) bool add(const FoldPage& page) {
             if (batch_ == nullptr) {
                 batch_ = this->next();
                 if (batch_ == nullptr) {
                     return false;
                 }
-                batch_->first = group_;
+                batch_->first = 0;
                 batch_->count = 0;
-                batch_->share = share_;
             }
-            batch_->pages[batch_->count++] = page;
+            FoldPage& at = batch_->pages[batch_->count++];
+            at = page;
+            at.group = group_;
+            at.flags |= page.flags & kGroupEnds ? tail_ : 0;
             return batch_->count < this->block_.head->batch || send();
         }
 
         // The batch's pages brought, neighbouring ones together.
-        bool send() {
+        __attribute__((noinline)) bool send() {
             Batch& batch = *batch_;
             batch_ = nullptr;
+            if (fold_.shape == kTensors) {
+                const auto* tensors = reinterpret_cast<const FoldTensor*>(&fold_ + 1);
+                const uint32_t bytes = (
+                    kPageItems << item_shift(this->block_.inputs[0].type)
+                );
+                for (uint32_t i = 0; i < batch.count; ++i) {
+                    const FoldPage& page = batch.pages[i];
+                    noc_async_read(
+                        page_noc(tensors[page.group].address, page.page, bytes, 0),
+                        batch.data + this->areas_.inputs[0] + i * bytes,
+                        bytes
+                    );
+                }
+                return this->hand(batch);
+            }
             for (uint32_t i = 0; i < batch.count;) {
                 const uint32_t first = batch.pages[i].page;
                 uint32_t n = 1;
@@ -295,7 +424,8 @@ namespace nn {
         const FoldLoop* const reduced_;
         const FoldPeriod& period_;
         Batch* batch_ = nullptr;
-        uint32_t group_ = 0, share_ = 0;
+        uint32_t group_ = 0;
+        uint8_t tail_ = 0;  // what the end of the group at hand ends beside it
     };
 
     // Mover A's part of `reduce`.
@@ -304,6 +434,7 @@ namespace nn {
         Core& core,
         const km::Block& block,
         uint32_t arena,
+        uint32_t cells,
         const MapTokens& tokens,
         uint32_t rank,
         uint32_t size
@@ -312,7 +443,7 @@ namespace nn {
             return false;
         }
         FoldReader<Core> reader(core, arena, tokens);
-        return reader.run(rank, size);
+        return reader.run(cells, rank, size);
     }
 
 }  // namespace nn

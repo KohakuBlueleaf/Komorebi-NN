@@ -1,0 +1,180 @@
+// The plans of calls that come again. A training step gives the same calls at every
+// step, on other storages: what a planner made of one is kept, all but the addresses,
+// and the next one gets it with its own.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <type_traits>
+#include <unordered_map>
+#include <vector>
+
+#include "bridge/device.hpp"
+#include "bridge/expr.hpp"
+#include "bridge/tensor.hpp"
+#include "kernels/plan/map.hpp"
+#include "kernels/plan/plan.hpp"
+
+namespace knn {
+
+    // All a plan depends on but the addresses, as words. Two calls of one key have the
+    // same plan: whatever a planner reads must be added.
+    class CallKey {
+    public:
+        CallKey() {
+            words_.reserve(192);
+        }
+
+        // Of a call whose plan is not kept.
+        static CallKey none() {
+            CallKey key;
+            key.keeps_ = false;
+            return key;
+        }
+
+        bool keeps() const {
+            return keeps_;
+        }
+
+        const std::vector<uint64_t>& words() const {
+            return words_;
+        }
+
+        template <class... Parts>
+        static CallKey of(const Parts&... parts) {
+            CallKey key;
+            (key.add(parts), ...);
+            return key;
+        }
+
+        template <class Number>
+            requires std::is_integral_v<Number> || std::is_enum_v<Number>
+        CallKey& add(Number word) {
+            words_.push_back(static_cast<uint64_t>(word));
+            return *this;
+        }
+
+        CallKey& add(double value);
+        CallKey& add(std::string_view text);
+        CallKey& add(const Dims& dims);
+        CallKey& add(const Tensor& tensor);
+        CallKey& add(const Operand& operand);
+        CallKey& add(Operands operands);
+        CallKey& add(const Program& program);
+        CallKey& add(const Draw& draw);
+        CallKey& add(const CallKey& part) {
+            words_.insert(words_.end(), part.words_.begin(), part.words_.end());
+            return *this;
+        }
+
+        // Which of `operands` are the same memory.
+        CallKey& alike(std::span<const Tensor> operands);
+
+        uint64_t hash() const;
+
+    private:
+        std::vector<uint64_t> words_;
+        bool keeps_ = true;
+    };
+
+    // A call's operands as the planners take them, on one card. `apart`: at addresses
+    // that lie shift(k) after those of storage k, by which learn() tells them.
+    class Views {
+    public:
+        Views(int cards, int card, std::span<const Tensor> operands, bool apart) :
+            card(card), cards_(cards), operands_(operands), apart_(apart) {
+        }
+
+        // factor: of a product, which reads a block float where it lies
+        nn::plan::View operator()(const Operand& operand, bool factor = false) const;
+
+        nn::plan::View operator()(const Tensor& tensor) const {
+            return (*this)(Operand(tensor, cards_));
+        }
+
+        // Null for one that is not there; it lives as long as this.
+        const nn::plan::View* maybe(const Operand& operand) {
+            return operand ? &held_.emplace_back((*this)(operand)) : nullptr;
+        }
+
+        const nn::plan::View* maybe(const Tensor& tensor) {
+            return tensor ? &held_.emplace_back((*this)(tensor)) : nullptr;
+        }
+
+        static uint32_t shift(size_t storage);
+
+        const int card;
+
+    private:
+        const int cards_;
+        const std::span<const Tensor> operands_;
+        const bool apart_;
+        std::deque<nn::plan::View> held_;
+    };
+
+    // A storage a plan asked for on one card, and where it was.
+    struct Scratch {
+        int card = 0;
+        int64_t pages = 0;
+        uint32_t page_bytes = 0;
+        uint32_t address = 0;
+    };
+
+    // Storages are numbered: the call's operands, then the scratch in its order.
+    struct KeptPlan {
+        struct Place {
+            uint32_t word, storage;
+        };
+
+        struct Part {
+            nn::plan::Command command;    // without its reads, writes and block
+            std::vector<uint32_t> block;  // the addresses in it taken off
+            std::vector<Place> places;    // where they are added
+        };
+
+        struct Step {
+            std::vector<std::optional<Part>> parts;  // one a card
+            std::vector<uint32_t> reads, writes;     // on all of them
+        };
+
+        std::vector<uint64_t> key;
+        std::vector<Scratch> scratch;
+        std::vector<Step> steps;
+    };
+
+    using CardCommands = std::vector<std::vector<nn::plan::Command>>;
+
+    // The plan `made` with its addresses told apart by `moved`, the same call planned
+    // at addresses shift(k) further. Null where a word is neither the same in both nor
+    // one storage's address: such a plan is not kept.
+    std::shared_ptr<KeptPlan> learn(
+        const CardCommands& made,
+        const CardCommands& moved,
+        std::span<const Tensor> operands,
+        std::vector<Scratch> scratch
+    );
+
+    // By their keys. A call is kept at its second time: many have a number that is
+    // another at every step, and come once.
+    class KeptPlans {
+    public:
+        std::shared_ptr<const KeptPlan> find(const CallKey& key);
+        // Whether the key has been here; it has from now on.
+        bool again(const CallKey& key);
+        void add(std::shared_ptr<const KeptPlan> plan, const CallKey& key);
+
+    private:
+        static constexpr size_t kMost = 4096;
+
+        std::mutex lock_;
+        std::unordered_map<uint64_t, std::shared_ptr<const KeptPlan>> plans_;
+        std::array<uint64_t, kMost> seen_{};
+    };
+
+}  // namespace knn

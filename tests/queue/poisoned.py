@@ -105,7 +105,7 @@ def reductions(draw):
     dtype = floats(draw)
     dims = sorted(draw.sample(range(len(sizes)), draw.randint(1, len(sizes))))
     other = [1 if draw.random() < 0.4 else n for n in sizes]
-    kinds = ("sum", "mean", "amax", "var", "norm", "composed", "composed", "argmax")
+    kinds = ("sum", "mean", "amax", "var", "norm", "norms", "argmax", *2 * ["composed"])
     kind = draw.choice(kinds)
     call = {
         "sum": lambda x, y: x.sum(dims),
@@ -113,6 +113,9 @@ def reductions(draw):
         "amax": lambda x, y: x.amax(dims),
         "var": lambda x, y: x.var(dims, correction=0),
         "norm": lambda x, y: torch.linalg.vector_norm(x, dim=dims),
+        "norms": lambda x, y: torch.stack(
+            torch._foreach_norm([x, y, x.transpose(0, -1), y[:1]])
+        ),
         "composed": lambda x, y: ((x - y) * y * x).sum(dims),
         "argmax": lambda x, y: x.argmax(dims[0]),
     }[kind]
@@ -148,15 +151,44 @@ def convolutions(draw):
 
 
 def attentions(draw):
-    heads, rows, keys = draw.choice((1, 2, 5)), *shape(draw, 2, sizes=SIZES[3:])
-    deep = draw.choice((32, 40, 64))
-    q, k, v = (values([2, heads, n, deep], BF16) for n in (rows, keys, keys))
-    call = F.scaled_dot_product_attention
-    return (
-        f"attention {list(q.shape)} {keys} keys",
-        [q, k, v],
-        lambda q, k, v: with_gradients(call, q, k, v),
+    kind = draw.choice(
+        ("", "causal", "added mask", "bool mask", "dropout", "causal dropout")
+        + ("shared heads", "long keys")
     )
+    heads, rows, keys = draw.choice((1, 2, 5)), *shape(draw, 2, sizes=SIZES[3:])
+    deep, shared = draw.choice((32, 40, 64)), heads
+    if kind == "shared heads":
+        heads, shared = 4, draw.choice((1, 2))
+    if kind == "long keys":  # their gradients are taken a range of keys a command
+        heads, shared, rows, keys, deep = 1, 1, draw.choice((33, 1500)), 1500, 64
+    q = values([2, heads, rows, deep], BF16)
+    k, v = (values([2, shared, keys, deep], BF16) for _ in "kv")
+    given, seed = [q, k, v], draw.randrange(1 << 30)
+    if kind.endswith("mask"):
+        mask = values([rows, keys], BF16)
+        if kind == "bool mask":
+            mask = mask > 0
+            mask[:, 0] = True  # a row that sees nothing is nan on the CPU
+        given.append(mask)
+
+    def attend(q, k, v, mask=None):
+        dropout = 0.2 if "dropout" in kind else 0.0
+        torch.manual_seed(seed)  # the same weights dropped with every filling
+        return F.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            mask,
+            dropout,
+            is_causal="causal" in kind,
+            enable_gqa=shared != heads,
+        )
+
+    def call(q, k, v, *mask):
+        return with_gradients(lambda *three: attend(*three, *mask), q, k, v)
+
+    what = f"attention {list(q.shape)} {keys} keys of {shared} heads {kind}"
+    return what, given, call
 
 
 def norms(draw):
@@ -329,6 +361,8 @@ def look(family, number, seed):
         for name, other in zip(FILLS, results[1:], strict=True):
             if first.shape != other.shape or not torch.equal(bits(first), bits(other)):
                 differ.append(f"result {i} with {name} {away(other, first):.0e} off")
+    if "dropout" in what:  # the CPU draws other numbers
+        return what, differ, 0.0
     right = call(*(t.double() if t.is_floating_point() else t for t in given))
     error = max(away(a, b) for a, b in zip(seen["as it is"], right, strict=True))
     return what, differ, error

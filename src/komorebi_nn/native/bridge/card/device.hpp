@@ -9,10 +9,12 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "bridge/card/memory.hpp"
+#include "bridge/card/plans.hpp"
 #include "kernels/plan/contract.hpp"
 
 namespace knn {
@@ -56,6 +58,7 @@ namespace knn {
             const Tensor& out
         ) override;
 
+        void norms(NormTerm term, Operands inputs, const Tensor& out) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void normalize(
             const Operand& x,
@@ -132,15 +135,54 @@ namespace knn {
 
     private:
         using Commands = std::vector<nn::plan::Command>;
-        // Adds card `card`'s commands of a call to `commands`.
+        // Adds one card's commands of a call to `commands`.
         using Planner = std::function<
-            void(int card, const nn::plan::Card& at, Commands& commands)>;
+            void(Views& see, const nn::plan::Card& at, Commands& commands)>;
 
         nn::Fidelity fidelity() const;
 
         // Queues the commands `plan` gives each card, their i-th ones as one call.
         // operands: every tensor the commands name, but for the scratch it makes.
-        void run(const char* name, std::vector<Tensor> operands, const Planner& plan);
+        // key: all else that `plan` reads.
+        void run(
+            const char* name,
+            std::vector<Tensor> operands,
+            CallKey key,
+            const Planner& plan
+        );
+        // run() by the plan of an earlier call.
+        void repeat(
+            const char* name,
+            std::vector<Tensor> operands,
+            const KeptPlan& kept,
+            const Planner& plan
+        );
+        CardCommands plan_all(
+            std::span<const Tensor> operands,
+            const Planner& plan,
+            bool apart,
+            const std::function<
+                uint32_t(int card, int64_t pages, uint32_t page_bytes)>& scratch
+        );
+        void keep_plan(
+            const CallKey& key,
+            std::span<const Tensor> operands,
+            const CardCommands& planned,
+            const std::vector<Scratch>& made,
+            const Planner& plan
+        );
+        // Raises where command `i` of a kept plan is not what the planner gives.
+        void check_plan(
+            const char* name,
+            const Commands& fresh,
+            size_t i,
+            const nn::plan::Command& kept,
+            std::span<const uint32_t> block
+        ) const;
+        Command command_of(
+            const nn::plan::Command& from, std::span<const uint32_t> block
+        ) const;
+        Tensor scratch(int card, int64_t pages, uint32_t page_bytes);
 
         // Adds card `card`'s commands of a product of `in` (a null operand: no view).
         using ProductPlanner = std::function<nn::plan::Estimate(
@@ -169,6 +211,8 @@ namespace knn {
         );
 
         std::vector<uint32_t> kernels_;
+        const bool check_plans_;  // KOMOREBI_NN_CHECK_PLANS: each against a new one
+        KeptPlans plans_;
         std::atomic<int64_t> poison_{-1};       // the word; negative: none
         std::atomic<int64_t> poison_only_{-1};  // the one command; negative: all
         std::atomic<int64_t> poisonable_{0};    // the commands since
