@@ -35,7 +35,7 @@ SAID = {
     "sort": ("sorts", ["topk"]),
     "scan": ("scans", ["cumsum"]),
     "attention": ("attention", []),
-    "missing": ("missing", ["svd, inv, det", "special.bessel_j0"]),
+    "missing": ("missing", ["svd, inv, det", "eigh, lstsq"]),
 }
 
 
