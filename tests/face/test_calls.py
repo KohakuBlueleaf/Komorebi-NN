@@ -111,3 +111,15 @@ def test_enlarging_is_one_move(scale, close):
     if isinstance(scale, int):
         assert after["calls"] - before["calls"] == 1
         assert after.get("uploads", 0) == before.get("uploads", 0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.complex64])
+def test_indexed_writes_into_channels_last(dtype, close):
+    x = torch.randn(2, 3, 4, 5, dtype=dtype).to(memory_format=torch.channels_last)
+    at = torch.tensor([2, 0])
+    y = x.to("tt")
+    close(y, x)
+    x[:, at] = 7.0
+    y[:, at.to("tt")] = 7.0
+    close(y, x)
+    close(torch.cat([y, y], 1), torch.cat([x, x], 1))

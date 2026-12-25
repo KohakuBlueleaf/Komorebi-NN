@@ -30,13 +30,25 @@ namespace nn::plan {
     public:
         std::vector<RowAxis> axes;  // the outer first
         int64_t first = 0;          // the storage's row at position 0 of every axis
+        int64_t matrix = 0;  // output rows padded to whole tiles together; 0: all
 
+        // With the padding.
         int64_t rows() const {
+            return matrix ? held() / matrix * padded() : held();
+        }
+
+        // Without that between matrices.
+        int64_t held() const {
             int64_t n = 1;
             for (const RowAxis& axis : axes) {
                 n *= axis.room;
             }
             return n;
+        }
+
+        // The rows from one matrix to the next.
+        int64_t padded() const {
+            return (matrix + 31) / 32 * 32;
         }
 
         int64_t taps() const {
@@ -49,6 +61,9 @@ namespace nn::plan {
 
         // Joins axes that together are one: the outer steps over the whole inner.
         void join() {
+            if (matrix % 32 == 0 || matrix == held()) {
+                matrix = 0;  // nothing is padded, or only the end
+            }
             std::vector<RowAxis> kept;
             for (const RowAxis& axis : axes) {
                 if (
@@ -76,6 +91,10 @@ namespace nn::plan {
                 kept.push_back({});
             }
             axes = kept;
+            if (matrix && axes.back().room == matrix) {
+                axes.back().room = padded();
+                matrix = 0;
+            }
         }
 
         // emit(to, from, n) for the rows begin + to .. + n of tap `tap`, to counted
@@ -101,8 +120,19 @@ namespace nn::plan {
                 n = count;
             };
             for (int64_t i = begin; i < end;) {
-                const int64_t line = i / inner.room, x = i - line * inner.room;
-                const int64_t next = std::min(end, i + inner.room - x);
+                int64_t at_row = i, last = end;  // i without the padding of matrices
+                if (matrix) {
+                    const int64_t k = i / padded(), in = i - k * padded();
+                    if (in >= matrix) {
+                        i = (k + 1) * padded();
+                        continue;
+                    }
+                    at_row = k * matrix + in;
+                    last = std::min(end, i + matrix - in);
+                }
+                const int64_t line = at_row / inner.room;
+                const int64_t x = at_row - line * inner.room;
+                const int64_t next = std::min(last, i + inner.room - x);
                 const int64_t count = std::min(next - i, inner.size - x);
                 int64_t row = first, outer = line, taps = outer_tap;
                 bool inside = true, padding = count <= 0;

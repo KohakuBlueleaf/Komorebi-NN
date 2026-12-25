@@ -69,7 +69,7 @@ namespace knn::face {
         void onto(const T& t, F write) {
             const Input to = place_of(t);
             if (to.view == View::whole(to.base.shape)) {
-                storage_of(t).base = write(to.base);
+                storage_of(t).base.base = write(to.base);  // its view stays
             } else {
                 write_into(t, WriteOp::put, write(bridge().move(to)));
             }

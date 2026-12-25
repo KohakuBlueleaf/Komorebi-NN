@@ -88,6 +88,8 @@ namespace knn::face {
     Input place_of(const at::Tensor& t);
     // Writes `value`, of t's sizes and dtype, through `t`; add: sums where t overlaps.
     void write_into(const at::Tensor& t, WriteOp op, const Input& value);
+    // Where the elements of `t` are in its storage; a complex one is two, its last dim.
+    View view_of(const at::Tensor& t);
     // `t` is its whole storage in row-major order; or in any order of its dims.
     bool covers(const at::Tensor& t);
     bool fills(const at::Tensor& t);

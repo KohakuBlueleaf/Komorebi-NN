@@ -329,7 +329,7 @@ namespace knn {
         virtual Tensor relabel(
             const Tensor& in, const Dims& shape, Placement placement
         ) = 0;
-        virtual void concat(Operands inputs, int dim, const Tensor& out) = 0;
+        virtual void concat(Operands inputs, int dim, const Operand& out) = 0;
         // out[.., i, ..] = in[.., index[.., i, ..], ..] along `dim`. index: i32, in's
         // rank; its other dims are in's, or 1 (one index for a whole row, plane, ..).
         // An index outside 0 .. n - 1 fails the call, naming the index and n.

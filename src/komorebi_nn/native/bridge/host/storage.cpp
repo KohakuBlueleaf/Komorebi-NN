@@ -252,12 +252,12 @@ namespace knn::host {
         }
     }
 
-    void HostDevice::concat(Operands inputs, int dim, const Tensor& out) {
+    void HostDevice::concat(Operands inputs, int dim, const Operand& out) {
         count("concat");
-        const int64_t w = width(out.dtype);
+        const int64_t w = width(out.dtype());
         for (int c = 0; c < cards_; ++c) {
-            const Part to(out, cards_, c);
-            int64_t first = 0;
+            const Part to(out, c);
+            int64_t first = to.first;
             for (const Operand& in : inputs) {
                 const Part from(in, c);
                 each<2>(from.shape, {to.strides, from.strides}, [&](int64_t, auto at) {

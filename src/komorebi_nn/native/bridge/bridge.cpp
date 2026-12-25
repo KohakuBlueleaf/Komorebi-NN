@@ -566,11 +566,32 @@ namespace knn {
         return permuted(Operand(laid, cards_), inverse(order));
     }
 
-    Operand Bridge::new_image(DType dtype, const Dims& shape, Placement at) {
-        const Dims last = image_order(shape.size());
-        const Tensor t = fresh(dtype, permuted(shape, last), permuted(at, last));
-        return permuted(Operand(t, cards_), inverse(last));
+    Input Bridge::fresh_image(DType dtype, const Dims& shape, Placement at) {
+        at = normal(at);
+        const auto there = pixel_rows(at, shape.size());
+        if (shape.size() < 4 || !there) {
+            return fresh(dtype, shape, at);
+        }
+        return {fresh(dtype, pixel_rows(shape), *there), View::whole(shape)};
     }
+
+    Operand Bridge::new_image(DType dtype, const Dims& shape, Placement at) {
+        const Dims last = image_order(shape.size()), back = inverse(last);
+        const Placement there = permuted(at, last);
+        const Input made = fresh_image(dtype, permuted(shape, last), there);
+        return permuted(located(made, there), back);
+    }
+
+    namespace {
+
+        // What new_image() made, as the caller gets it.
+        Input image_of(const Operand& made) {
+            const Dims last = image_order(made.shape.size());
+            const View whole = View::whole(permuted(made.shape, last));
+            return permuted(Input(made.base, whole), inverse(last));
+        }
+
+    }  // namespace
 
     Operand Bridge::new_like(
         const Input& like, const Dims& shape, Placement at, Call call, int position
@@ -739,7 +760,15 @@ namespace knn {
 
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
-        const Dims order = common_order(placed ? into : aligned, out_shape);
+        const Input* lead = leading(placed ? into : aligned, out_shape);
+        const bool image = lead && in_pixel_rows(*lead);
+        const Dims order = (
+            image
+                ? image_order(out_shape.size())
+                : lead
+                    ? order_of(lead->view)
+                    : plain_order(out_shape.size())
+        );
         const Dims back = inverse(order);
         out_shape = permuted(out_shape, order);
         for (Input& in : aligned) {
@@ -757,7 +786,7 @@ namespace knn {
         // Where it runs: where the first tensor it writes in place is, else the way of
         // least time.
         std::vector<Operand> outputs(results);
-        std::vector<Tensor> made(results);
+        std::vector<Input> made(results);
         Placement at = placement_for(dtypes[0], out_shape);
         // Outputs written through views of one tensor stay together when it moves.
         const auto moved = [&](size_t k, const Tensor& to) {
@@ -791,7 +820,8 @@ namespace knn {
                     }
                 }
                 for (int i = 0; i < out_shape.size(); ++i) {
-                    if (out_shape[i] >= cards_) {
+                    const bool pixels = image && i > 0 && i + 1 < out_shape.size();
+                    if (out_shape[i] >= cards_ && !pixels) {
                         way(Placement::split(i));
                         break;
                     }
@@ -824,8 +854,12 @@ namespace knn {
                 made[k] = outputs[k].base;
             } else {
                 after[k] = given(k) && !is_whole(into[k]);
-                made[k] = fresh(dtypes[k], out_shape, at, rows);
-                outputs[k] = Operand(made[k], cards_);
+                made[k] = (
+                    image && !given(k)
+                        ? fresh_image(dtypes[k], out_shape, at)
+                        : Input(fresh(dtypes[k], out_shape, at, rows))
+                );
+                outputs[k] = located(made[k], at);
             }
         }
         std::vector<Operand> operands;
@@ -854,12 +888,12 @@ namespace knn {
             if (after[k]) {
                 moved(k, write(WriteOp::put, into[k].base, into[k].view, made[k]));
             } else if (given(k) && is_whole(into[k])) {
-                into[k].base = made[k];
+                into[k].base = made[k].base;
             }
         }
         std::vector<Input> out;
         for (size_t k = 0; k < results; ++k) {
-            out.push_back(given(k) ? permuted(into[k], back) : seen(made[k], order));
+            out.push_back(permuted(given(k) ? into[k] : made[k], back));
         }
         return out;
     }
@@ -1388,7 +1422,7 @@ namespace knn {
         const Operand plus = operand(bias, way.inputs[2], Call::conv, 2);
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, plus, window, out);
-        return seen(out.base, image_order(shape.size()));
+        return image_of(out);
     }
 
     Input Bridge::conv_input_grad(
@@ -1419,7 +1453,7 @@ namespace knn {
         const Operand by = operand(w, way.inputs[1], Call::conv_input_grad, 1);
         const Operand out = new_image(dtype, x_shape, way.out);
         device_->conv_input_grad(from, by, window, out);
-        return seen(out.base, image_order(x_shape.size()));
+        return image_of(out);
     }
 
     Tensor Bridge::conv_weight_grad(
@@ -1646,8 +1680,7 @@ namespace knn {
         const Operand out = new_image(x.dtype(), shape, at);
         const Operand indices = new_image(DType::i32, shape, at);
         device_->max_pool(from, kernel, window, out, indices);
-        const Dims last = image_order(shape.size());
-        return {seen(out.base, last), seen(indices.base, last)};
+        return {image_of(out), image_of(indices)};
     }
 
     // ---- move ----
@@ -1706,7 +1739,9 @@ namespace knn {
                 return a.shape().count() < b.shape().count();
             }
         );
-        const Dims order = common_order({&most, 1}, most.shape());
+        const bool image = in_pixel_rows(most);
+        const Dims order = image ? image_order(shape.size())
+                                 : common_order({&most, 1}, most.shape());
         for (Input& in : parts) {
             in = permuted(in, order);
         }
@@ -1717,7 +1752,8 @@ namespace knn {
         }
         std::vector<Way> ways;
         for (int i = 0; i < shape.size(); ++i) {
-            if (i != dim && shape[i] >= cards_) {
+            const bool pixels = image && i > 0 && i + 1 < shape.size();
+            if (i != dim && shape[i] >= cards_ && !pixels) {
                 const Placement at = Placement::split(i);
                 ways.push_back({
                     std::vector<Placement>(parts.size(), at),
@@ -1734,13 +1770,15 @@ namespace knn {
                 operand(in, at, Call::concat, static_cast<int>(from.size()))
             );
         }
-        const Tensor out = (
-            fresh(dtype, shape, at, std::all_of(parts.begin(), parts.end(), in_rows))
+        const bool rows = std::all_of(parts.begin(), parts.end(), in_rows);
+        const Input made = (
+            image ? fresh_image(dtype, shape, at) : fresh(dtype, shape, at, rows)
         );
+        const Operand out = located(made, at);
         with_room([&] {
             device_->concat(from, dim, out);
         });
-        return seen(out, order);
+        return permuted(made, inverse(order));
     }
 
     Tensor Bridge::gather(const Input& in, int dim, const Input& index) {
