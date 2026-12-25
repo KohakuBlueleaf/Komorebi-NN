@@ -273,7 +273,7 @@ class Cards:
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
             self.run = session.load(
-                self.programs, deadline=deadline, wait=deadline + 5.0
+                self._placed(), deadline=deadline, wait=deadline + 5.0
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
@@ -318,6 +318,18 @@ class Cards:
         self.run.send()
         self._serving(status, count)
         self.queue = (places, banks, 2 * deadline + 10.0)
+
+    def _placed(self):
+        """What is loaded: on one card the program as one that others may take the
+        place of on its cores (kernel.py)."""
+        if len(self.programs) != 1 or len(self.session.cards) != 1:
+            return self.programs
+        from komorebi_nn import kernel  # noqa: PLC0415
+
+        own = self.programs[0]
+        own.ahead(kernel.example(self.session, own))
+        columns, rows = self.session.grid
+        return {own: (0, columns * rows)}
 
     def _room(self, most):
         """The bytes of every bank the arena takes (of `most` in all), and the banks."""
