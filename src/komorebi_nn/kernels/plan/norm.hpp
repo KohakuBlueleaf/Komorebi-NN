@@ -2,6 +2,8 @@
 // their results.
 #pragma once
 
+#include "group_grad.hpp"
+#include "group_norm.hpp"
 #include "reduce.hpp"
 #include "row_grad.hpp"
 #include "row_norm.hpp"
@@ -84,6 +86,9 @@ namespace nn::plan {
             dims == 1u << (x.sizes.size() - 1) &&
             plan_rows(x, weight, bias, eps, y, mean, rstd, card, commands)
         ) {
+            return;
+        }
+        if (plan_groups(x, weight, bias, dims, eps, y, mean, rstd, card, commands)) {
             return;
         }
         const View var = between(x.sizes, dims, rstd, card);
@@ -186,6 +191,11 @@ namespace nn::plan {
                 grad, x, mean, rstd, weight, dx, dweight, dbias, card, commands
             )
         ) {
+            return;
+        }
+        if (plan_group_gradients(
+            grad, x, mean, rstd, weight, dims, dx, dweight, dbias, card, commands
+        )) {
             return;
         }
         Steps normal;  // n in register 0
