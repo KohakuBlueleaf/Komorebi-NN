@@ -167,7 +167,23 @@ namespace knn {
         bool crosses
     ) {
         Lock lock(mutex_);
-        return give(name, reads, writes, commands, crosses, lock);
+        std::optional<Uses> after;
+        return give(name, reads, writes, commands, crosses, after, lock);
+    }
+
+    uint64_t Queue::together(
+        const char* name,
+        std::span<const Tensor> reads,
+        std::span<const Tensor> writes,
+        std::span<const std::vector<std::optional<Command>>> calls,
+        bool crosses
+    ) {
+        Lock lock(mutex_);
+        std::optional<Uses> after;
+        for (const auto& commands : calls) {
+            give(name, reads, writes, commands, crosses, after, lock);
+        }
+        return next_ - 1;
     }
 
     uint64_t Queue::give(
@@ -176,6 +192,7 @@ namespace knn {
         std::span<const Tensor> writes,
         std::span<const std::optional<Command>> commands,
         bool crosses,
+        std::optional<Uses>& after,
         Lock& lock
     ) {
         for (const auto& command : commands) {
@@ -204,27 +221,30 @@ namespace knn {
             require_alive();
         }
         const uint64_t number = next_++;
-        Uses after;
         const auto storage_of = [](const Tensor& tensor) {
             return static_cast<CardStorage*>(tensor.storage.get());
         };
-        for (const Tensor& tensor : reads) {
-            if (tensor) {
-                after.merge(storage_of(tensor)->writes_);
+        const bool first = !after;  // of those that go together
+        if (first) {
+            after.emplace();
+            for (const Tensor& tensor : reads) {
+                if (tensor) {
+                    after->merge(storage_of(tensor)->writes_);
+                }
             }
-        }
-        for (const Tensor& tensor : writes) {
-            if (tensor) {
-                after.merge(storage_of(tensor)->writes_);
-                after.merge(storage_of(tensor)->reads_);
+            for (const Tensor& tensor : writes) {
+                if (tensor) {
+                    after->merge(storage_of(tensor)->writes_);
+                    after->merge(storage_of(tensor)->reads_);
+                }
             }
         }
         const bool over_cards = (
             cards_.size() > 1 &&
-            (after.crossed > reaped_ || (crosses && after.last > reaped_))
+            (after->crossed > reaped_ || (crosses && after->last > reaped_))
         );
         const uint32_t cards = over_cards ? ~0u >> (32 - cards_.size()) : 0;
-        const uint32_t mask = after.last > reaped_ ? after.before(number) : 0;
+        const uint32_t mask = after->last > reaped_ ? after->before(number) : 0;
 
         Open& open = open_[number % KNQ_LINES];
         open.name = name;
@@ -245,8 +265,10 @@ namespace knn {
         }
         for (const Tensor& tensor : writes) {
             if (tensor) {  // it waits for all before it: later calls wait for it alone
-                storage_of(tensor)->reads_ = {};
-                storage_of(tensor)->writes_ = {};
+                if (first) {
+                    storage_of(tensor)->reads_ = {};
+                    storage_of(tensor)->writes_ = {};
+                }
                 storage_of(tensor)->writes_.add(number, crosses);
                 open.writes.push_back({
                     storage_of(tensor)->fate_,
@@ -594,7 +616,10 @@ namespace knn {
             Lock lock(mutex_);
             std::vector<std::optional<Command>> commands(cards_.size());
             commands[at] = transfer(true, out, at, first, count, room->offset);
-            const uint64_t call = give("upload", {}, {&out, 1}, commands, false, lock);
+            std::optional<Uses> after;
+            const uint64_t call = give(
+                "upload", {}, {&out, 1}, commands, false, after, lock
+            );
             open_[call % KNQ_LINES].span_card = at;
             open_[call % KNQ_LINES].span = room->id;
         }
@@ -622,7 +647,10 @@ namespace knn {
             std::vector<std::optional<Command>> commands(cards_.size());
             commands[at] = transfer(false, in, at, first, count, room->offset);
             const Command command = *commands[at];
-            const uint64_t call = give("download", {&in, 1}, {}, commands, false, lock);
+            std::optional<Uses> after;
+            const uint64_t call = give(
+                "download", {&in, 1}, {}, commands, false, after, lock
+            );
             pieces.push_back({call, first, count, *room, command});
             return true;
         };

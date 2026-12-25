@@ -102,9 +102,10 @@ once, so two cards give a bf16 result as good as one card's.
 A product, a reduction and the gradients of a weight or a bias may leave their result *open*: placed
 `partial`, each card with its own term (`placement()` says `Partial(sum)`). The first read of any
 open tensor sums the terms of all of them, in the same few commands for one tensor or a hundred:
-each card takes its share of all the pages from every card (`fetch` with a list of tensors),
-adds the shares up in fp32, rounds once and gives its share back to every card. So a training step's
-backward exchanges nothing, and the optimizer, a norm or a clip sums once.
+each card has its share of the pages from every card, adds the shares up in fp32, rounds once
+and gives its share back to every card. A large tensor is summed where it lies; the small ones are
+copied side by side first and cross as one. So a training step's backward exchanges nothing, and the
+optimizer, a norm or a clip sums once.
 
 - Adding two open tensors and scaling one by a number work on the terms and stay open: gradients
   accumulate without an exchange. Everything else is a read, also writing a part in place.
@@ -113,6 +114,24 @@ backward exchanges nothing, and the optimizer, a norm or a clip sums once.
 
 Below the face (`closed()`, `on_terms()` in `face/tensor.cpp`) only `Bridge::closed`, `has_terms` and
 `on_terms` take an open tensor.
+
+### Between two cards
+
+The link cores serve one line after another, and a line takes them 4 to 8 us whatever it carries.
+So one core names all the pages of a tensor in one put line, from DRAM to DRAM; a box of many
+short runs is packed first. It is a put and not a get: a link core that sends a long line does
+not pass its own card's request on before the end, so two cards that ask each other take turns.
+On several cards the last core does only this, and the others compute meanwhile.
+
+`tests/queue/on_cards.py --cards 0,1 --calls 0 --rates` measures it, and the planner takes its rate
+and start from there. Two p150a cards over four links, both ways at once, each call waiting
+for the one before:
+
+| Bytes each way | A call | GB/s each way |
+|---|---:|---:|
+| 4 KiB | 25.0 us | 0.16 |
+| 4 MiB | 73.7 us | 56.9 |
+| 128 MiB | 1,361.7 us | 98.6 |
 
 ## Every Core ATen operator
 

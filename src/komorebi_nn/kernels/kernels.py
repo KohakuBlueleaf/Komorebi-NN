@@ -11,7 +11,7 @@ class Kernels(
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
     """Local's moves, maps and reductions; `product`: out = a b + bias, a's tiles whole
-    pages or made of its rows; `attention`: softmax(q k^T) v; `fetch`: pages of a tensor on any card; `clear`: runs once
+    pages or made of its rows; `attention`: softmax(q k^T) v; `send`: pages of a tensor to any card; `clear`: runs once
     on every core after the load, before any product."""
 
     cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
@@ -239,13 +239,13 @@ class Kernels(
         )
 
     @km.handler
-    def fetch(self):
-        """This core's share of a run of pages of a card's tensor into this card's."""
+    def send(self):
+        """This core's share of a run of pages of this card's tensor into any card's."""
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../exchange/fetch.hpp"
-            return nn::fetch_pages(movement, command, get_write_ptr(arena), ready, freed) &&
+            #include "../../exchange/send.hpp"
+            return nn::send_pages(movement, command, get_write_ptr(arena), ready, freed) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[self.arena, self.ready, self.freed, self.left_a, self.left_b],
@@ -254,7 +254,7 @@ class Kernels(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../exchange/fetch.hpp"
+            #include "../../exchange/send.hpp"
             return nn::store_pages(movement, command, ready, freed) &&
                 nn::leave(movement, left_a, left_b);
             """,

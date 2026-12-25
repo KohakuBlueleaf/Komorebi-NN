@@ -17,8 +17,8 @@ namespace knn {
 
     class CardMemory : public Device {
     public:
-        // exchange: the program field of kernels/exchange in the load.
-        CardMemory(std::shared_ptr<Queue> queue, uint32_t fetch);
+        // send: the kernel, and the program field of kernels/exchange in the load.
+        CardMemory(std::shared_ptr<Queue> queue, uint32_t send);
 
         int cards() const override {
             return queue_->cards();
@@ -55,6 +55,13 @@ namespace knn {
         virtual Layout layout_of(DType dtype, const Dims& shape) const;
         // A new tensor in a layout given.
         Tensor make(DType dtype, Layout layout, const Dims& shape, Placement placement);
+
+        // The cores of a card that calls compute on, its first ones: of several cards
+        // the last core waits for what crosses the links.
+        uint32_t workers(int card) const {
+            return queue_->cores(card) - (cards() > 1 ? 1 : 0);
+        }
+
         // Adds to a named count (counts()).
         void count(const char* what, int64_t n = 1);
 
@@ -72,31 +79,32 @@ namespace knn {
             int64_t first = 0, pages = 0, runs = 1, step = 0;
         };
 
-        // One card's part in a call of `fetch` (exchange/fetch.hpp): from page there to
-        // here.
-        struct Fetch {
-            int from = 0;
-            Runs there, here;
+        // One card's part in a call of `send` (exchange/send.hpp): from its pages here
+        // to those there, on card `to`.
+        struct Send {
+            int to = 0;
+            Runs here, there;
         };
+
+        using Sends = std::vector<std::optional<Send>>;  // of every card
 
         std::optional<Runs> runs_of(
             const Tensor& tensor, int card, const Box& box
         ) const;
-        void fetch(
-            const Tensor& in,
-            const Tensor& out,
-            const std::vector<std::optional<Fetch>>& parts
-        );
+        // Each of `turns` one call; they run together.
+        void send(const Tensor& in, const Tensor& out, std::span<const Sends> turns);
         Operand part_of(const Tensor& tensor, const std::vector<Box>& boxes) const;
-        void round(const Tensor& in, const Tensor& out, int turn);
-        // The pages of `parts`, one tensor after another, are shared out: card c takes
-        // its share of them from card c + `turn`, side by side into `shares` (packs);
-        // or that card's share from `shares` there into the parts here.
-        void listed(
-            std::span<const Tensor> parts, const Tensor& shares, int turn, bool packs
+        // Whole pages are not sent yet but added to `direct`.
+        void round(
+            const Tensor& in, const Tensor& out, int turn, std::vector<Sends>& direct
         );
+        // On every card the pages of `parts`, one tensor after another, side by side
+        // into `whole` (packs), or from it into the parts.
+        void listed(std::span<const Tensor> parts, const Tensor& whole, bool packs);
+        // The terms of one tensor combined into `sum`, of the same pages.
+        void add_up(const Tensor& term, const Tensor& sum);
 
-        uint32_t fetch_;  // the handler, its program << 8
+        uint32_t send_;  // the handler, its program << 8
         mutable std::mutex mutex_;
         std::map<std::string, int64_t> counts_;
     };

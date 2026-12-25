@@ -29,17 +29,17 @@ reads, and by no later one. For that, call *n* starts on a card only when these 
 
 1. every earlier call that writes a storage *n* reads or writes, or that reads a storage *n*
    writes: on that card;
-2. the same calls on **every** card, when *n* itself reads other cards' memory, or when one
-   of them did (so a card does not overwrite what another is still reading);
+2. the same calls on **every** card, when *n* itself works on other cards' memory, or when one
+   of them did (so no card uses pages that another is still writing);
 3. every earlier call that used memory now part of a storage *n* writes for the first time;
 4. call *n* - 32 and all before it, on that card.
 
 Everything else may run at the same time and end in any order, at most 8 commands a card. The
 unit is the storage: two calls that write different parts of one storage run one after
-the other.
+the other, unless they are given `together`, as the parts of one exchange are.
 
-A call that reads other cards must say so (`crosses`), and it may read there only what its
-`reads` name. A call never writes another card's memory. Whoever writes a call names every
+A call that works on other cards must say so (`crosses`), and it may touch there only what
+its `reads` and `writes` name. Whoever writes a call names every
 tensor its kernels touch in `reads` or `writes`; the queue cannot see more than that.
 
 Seen from the host: `upload` has read its data when it returns, and later calls see it;

@@ -91,7 +91,7 @@ class Replay:
         out.values = [x + y for x, y in zip(a.values, b.values, strict=True)]
         out.bound, out.bad = a.bound + b.bound, out.bad or a.bad or b.bad
 
-    def fetch(self):
+    def send(self):
         """out on card c is `a` on card c + 1."""
         a = self.pick()
         if a is None:
@@ -99,7 +99,7 @@ class Replay:
         out = Pair(self.make(a.tensor.pages), a.values[1:] + a.values[:1], a.bound)
         out.bad = a.bad
         self.add(out)
-        self.queue.fetch(out.tensor, a.tensor)
+        self.queue.send(out.tensor, a.tensor)
 
     def block(self):
         """Calls with blocks, one after another and half of them of the largest size:
@@ -146,7 +146,7 @@ class Replay:
         """Until `calls` more calls are given, a failing one after each count in `bad`;
         then every tensor left is compared. Stops at 10 wrong ones."""
         first, bad = self.queue.last(), sorted(bad)
-        kinds = [self.sum, self.fill, self.fetch, self.upload, self.block]
+        kinds = [self.sum, self.fill, self.send, self.upload, self.block]
         odds = np.cumsum([0.57, 0.18, 0.15, 0.05, 0.05])
         while (given := self.queue.last() - first) < calls and len(self.wrong) < 10:
             if bad and given >= bad[0]:

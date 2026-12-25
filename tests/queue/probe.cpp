@@ -87,7 +87,7 @@ namespace {
         std::shared_ptr<Sim> sim;  // null on real cards
         std::shared_ptr<Queue> queue;
         uint32_t program = 0;           // its field
-        uint32_t exchange = 0x101;      // the handler of a fetch, its program << 8
+        uint32_t exchange = 0x101;      // the handler of a send, its program << 8
         std::vector<uint32_t> cores;    // a call's cores, one of these in turn
         std::vector<uint32_t> kernels;  // the moves', as CardDevice takes them
         size_t turn = 0;
@@ -155,20 +155,20 @@ namespace {
         }
 
         // card c's part of `out` is card c + 1's of `in`
-        uint64_t fetch(const Tensor& out, const Tensor& in) {
+        uint64_t send(const Tensor& out, const Tensor& in) {
             const int cards = queue->cards();
             return call(
-                "fetch",
+                "send",
                 exchange & 0xFF,
                 {in},
                 out,
                 [&](int c) {
-                    const int from = (c + 1) % cards;
+                    const int to = (c + cards - 1) % cards;
                     return std::array<uint32_t, 10>{
-                        address(out, c),
+                        address(in, c),
                         pages(out),
-                        address(in, from),
-                        static_cast<uint32_t>(from),
+                        address(out, to),
+                        static_cast<uint32_t>(to),
                         CALL_PAGE,
                         0,
                         0,
@@ -330,7 +330,7 @@ namespace {
             sim,
             std::make_shared<Queue>(std::move(spec)),
             0,
-            1 | 1 << 8,  // a fetch: handler 1 of program 1
+            1 | 1 << 8,  // a send: handler 1 of program 1
             {1},
             {1 | 2 << 8, 2 | 2 << 8}
         };
@@ -359,7 +359,7 @@ NB_MODULE(probe, m) {
                 return c.queue->cards();
             }
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
-        .def("fetch", &Calls::fetch)
+        .def("send", &Calls::send)
         .def("fail", &Calls::fail)
         .def("hang", &Calls::hang)
         .def("sum", &Calls::sum)

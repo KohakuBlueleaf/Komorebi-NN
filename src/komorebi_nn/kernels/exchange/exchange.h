@@ -1,19 +1,18 @@
-// The words of a `fetch`: a0 the bank address here, a1 the pages, a2 the bank address
-// on card a3, a4 the bytes of a page, a5 and a6 the first page here and there.
+// The words of a `send`: a0 the bank address here, a1 the pages, a2 the bank address on
+// card a3 they go to, a4 the bytes of a page, a5 and a6 the first page here and there.
 #pragma once
 
 #include <stdint.h>
 
 namespace nn {
 
-    // The pages are runs of a7, a run here a8 pages after the one before, there a9 (one
-    // run: a7 is a1). Or a9 names a side whose pages are those of several tensors, one
-    // after another: the command's block lists them, and the other side is one run.
+    // The pages are runs of a7, a run here a8 pages after the one before, there a9. On
+    // one card a9 may name a side that is several tensors, listed in the block.
     constexpr uint32_t kListedHere = 0xFFFFFFFE, kListedThere = 0xFFFFFFFF;
 
-    // `pages` pages of the tensor at a bank address, from page `first` on.
+    // The `pages` pages of the tensor at a bank address.
     struct Stretch {
-        uint32_t address, first, pages;
+        uint32_t address, pages;
     };
 
     // Where page `at` of a command is on one side, and how many of the `most` from it
@@ -43,7 +42,7 @@ namespace nn {
             at -= listed->pages;
         }
         const uint32_t left = listed->pages - at;
-        return {listed->address, listed->first + at, left < most ? left : most};
+        return {listed->address, at, left < most ? left : most};
     }
 
 }  // namespace nn

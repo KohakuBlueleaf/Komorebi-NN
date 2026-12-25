@@ -305,14 +305,14 @@ namespace knn::face {
                 const std::vector<std::array<uint64_t, kPlaces>>& places,
                 uint32_t banks,
                 double limit,
-                uint32_t fetch,
+                uint32_t send,
                 std::vector<uint32_t> kernels
             ) {
                 auto queue = (
                     std::make_shared<Queue>(queue_spec(places, banks, limit))
                 );
                 open_bridge(
-                    std::make_unique<CardDevice>(queue, fetch, std::move(kernels)),
+                    std::make_unique<CardDevice>(queue, send, std::move(kernels)),
                     split_from
                 );
             },

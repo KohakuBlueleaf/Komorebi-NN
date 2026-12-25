@@ -80,8 +80,8 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
                 )
             opened = session.Cards(session.families, chips, memory)
             try:
-                *kernels, fetch = opened.kernels()
-                _C.open_cards(split_from, *opened.queue, fetch, kernels)
+                *kernels, send = opened.kernels()
+                _C.open_cards(split_from, *opened.queue, send, kernels)
             except BaseException:
                 opened.close()
                 raise
