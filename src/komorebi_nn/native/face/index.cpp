@@ -106,14 +106,18 @@ namespace knn::face {
             return out;
         }
 
+        // The position an index counts to, from the end where it is negative; one that
+        // is outside the dim of size `n` stays as it is.
+        Value from_end(const Value& i, int64_t n) {
+            const auto size = static_cast<double>(n);
+            return where((i < 0) & (i >= -size), i + size, i);
+        }
+
         T take(const T& self, const T& index) {
             const T flat = self.reshape({-1});
             Map m(index.sizes());
-            const Value i = m(index);
             const Tensor at = (
-                bridge().dense(m.held(
-                    DType::i32, where(i < 0, i + static_cast<double>(flat.numel()), i)
-                ))
+                bridge().dense(m.held(DType::i32, from_end(m(index), flat.numel())))
             );
             Input in(at);
             in.view = View::whole({index.numel()});
@@ -151,19 +155,22 @@ namespace knn::face {
                 Value flat = m.i(0);
                 for (size_t k = 0; k < order.size(); ++k) {
                     const int64_t n = t.size(order[k]);
-                    const Value i = m(indices[order[k]]);
-                    Value at = where(i < 0, i + static_cast<double>(n), i);
+                    Value at = from_end(m(indices[order[k]]), n);
                     if (order.size() > 1) {
                         // Out of range in one dim must not land inside the span.
                         at = (
                             where(
-                                (at < 0) | (at >= static_cast<double>(n)), -1073741824.0, at
+                                (at < 0) | (at >= static_cast<double>(n)),
+                                static_cast<double>(kOutside - order[k]),
+                                at
                             )
                         );
                     }
-                    flat = k ? flat * static_cast<double>(n) + at : at;
-                    if (k) {
-                        flat = where(at < 0, at, flat);
+                    if (k) {  // the first that is outside stays
+                        at = where(at < 0, at, flat * static_cast<double>(n) + at);
+                        flat = where(flat < 0, flat, at);
+                    } else {
+                        flat = at;
                     }
                     span *= n;
                 }
