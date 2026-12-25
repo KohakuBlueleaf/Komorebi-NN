@@ -6,6 +6,7 @@
 #include <ATen/native/transformers/sdp_utils_cpp.h>
 
 #include "face/op.hpp"
+#include "face/random.hpp"
 
 namespace knn::face {
     namespace {
@@ -21,6 +22,12 @@ namespace knn::face {
 
         // ---- attention made of matmul, softmax and matmul ----
 
+        // Of the weights: the share dropped, and the numbers that say which.
+        struct Dropout {
+            double share = 0;
+            Draw draw{};
+        };
+
         // What runs where the device's kernel does not take a call. Scores and weights
         // are fp32; when they do not fit in memory, the queries are taken in slices.
         class Composed {
@@ -31,7 +38,8 @@ namespace knn::face {
                 const T& v,
                 const OptTensor& mask,
                 bool causal,
-                double scale
+                double scale,
+                const Dropout& dropout
             ) :
                 q_(q),
                 k_(k),
@@ -39,6 +47,7 @@ namespace knn::face {
                 mask_(given(mask) ? wide(*mask) : T()),
                 causal_(causal),
                 scale_(scale),
+                dropout_(dropout),
                 heads_(q.size(1)),
                 rows_(q.size(2)) {
                 // Query heads that share a key head are more queries of that head.
@@ -55,7 +64,11 @@ namespace knn::face {
             T forward() {
                 std::vector<T> parts;
                 in_slices(0, q_.size(2), [&](int64_t first, int64_t n) {
-                    parts.push_back(product(weights(first, n), v_, q_.scalar_type()));
+                    T p = weights(first, n);
+                    if (dropout_.share > 0) {
+                        drop(p, {p}, first);
+                    }
+                    parts.push_back(product(p, v_, q_.scalar_type()));
                 });
                 return apart(parts.size() == 1 ? parts[0] : at::cat(parts, 2));
             }
@@ -69,13 +82,18 @@ namespace knn::face {
                     const T g = grad.narrow(2, first, n), p = weights(first, n);
                     // With t = g v': dscores = p (t - sum(p t)).
                     const T t = product(g, v_.mT(), at::kFloat);
+                    T kept = p;  // the weights the values met
+                    if (dropout_.share > 0) {
+                        kept = at::empty_like(p);
+                        drop(p, {kept, t}, first);
+                    }
                     const T mean = dot(p, t);
                     Map m(t);
                     m.to(t, m.f(p) * (m.f(t) - m.f(mean)) * scale_);
                     m.run();
                     const T to_q = product(t, k_, q_.scalar_type());
                     T to_k = product(t.mT(), q_.narrow(2, first, n), at::kFloat);
-                    T to_v = product(p.mT(), g, at::kFloat);
+                    T to_v = product(kept.mT(), g, at::kFloat);
                     to_k = dk.defined() ? dk + to_k : to_k;
                     to_v = dv.defined() ? dv + to_v : to_v;
                     // All memory is had: a slice counts whole or not at all.
@@ -100,6 +118,31 @@ namespace knn::face {
                 return heads_ == k_.size(1)
                     ? t
                     : t.reshape({t.size(0), heads_, rows_, t.size(3)});
+            }
+
+            // Dropout of the queries from `first` on: to[0] = that of p, to[1] its own.
+            // The queries lead the numbering, so that a slice goes on where one ended.
+            void drop(const T& p, const std::vector<T>& to, int64_t first) const {
+                const auto turned = [](const T& t) {
+                    return t.permute({2, 0, 1, 3});
+                };
+                const T from = turned(p);
+                Map m(from);
+                Draw draw = dropout_.draw;
+                draw.offset += Bridge::random_count({
+                    first,
+                    from.size(1),
+                    from.size(2),
+                    from.size(3)
+                });
+                const double keep = 1 - dropout_.share, by = keep > 0 ? 1 / keep : 0;
+                const Value kept = m.draw(RandomKind::uniform, draw) < keep;
+                m.to(turned(to[0]), where(kept, m.f(from) * by, 0));
+                if (to.size() > 1) {
+                    const T other = turned(to[1]);
+                    m.to(other, where(kept, m.f(other) * by, 0));
+                }
+                m.run();
             }
 
             static T product(const T& a, const T& b, at::ScalarType dtype) {
@@ -187,6 +230,7 @@ namespace knn::face {
             T q_, k_, v_, mask_;
             bool causal_;
             double scale_;
+            Dropout dropout_;
             int64_t heads_, rows_;
         };
 
@@ -197,7 +241,7 @@ namespace knn::face {
             const T& k,
             const T& v,
             const OptTensor& mask,
-            double dropout,
+            double,
             bool,
             std::optional<double>,
             bool
@@ -208,7 +252,7 @@ namespace knn::face {
                     on.userEnabledFlashSDP() || on.userEnabledMemEfficientSDP() ||
                     on.userEnabledOverrideableSDP()
                 ) &&
-                q.dim() == 4 && k.dim() == 4 && v.dim() == 4 && dropout == 0 &&
+                q.dim() == 4 && k.dim() == 4 && v.dim() == 4 &&
                 q.size(0) == k.size(0) && k.size(0) == v.size(0) &&
                 k.size(1) == v.size(1) && k.size(1) && q.size(1) % k.size(1) == 0 &&
                 q.numel() && k.numel() && v.numel() &&
@@ -241,8 +285,12 @@ namespace knn::face {
             const T& q,
             const T& k,
             const T& v,
-            const AttentionCall& call
+            const AttentionCall& call,
+            double dropout
         ) {
+            if (dropout > 0) {
+                return false;
+            }
             const bool plain = !call.mask && !call.causal && q.size(1) == k.size(1);
             return (bridge().*question)(
                 held_as(q.scalar_type()),
@@ -257,18 +305,18 @@ namespace knn::face {
             const T& k,
             const T& v,
             const OptTensor& mask,
-            double,
+            double share,
             bool causal,
             bool,
             std::optional<double> scale
         ) {
             const AttentionCall call = how(q, mask, causal, scale);
             const T none = blank({0}, at::kFloat);
-            T out, sums = none;
-            if (kernel(&Bridge::attends, q, k, v, call)) {
+            T out, sums = none, seed = none, offset = none;
+            if (kernel(&Bridge::attends, q, k, v, call, share)) {
                 const bool with_sums = (
                     (q.requires_grad() || k.requires_grad() || v.requires_grad()) &&
-                    kernel(&Bridge::attends_backward, q, k, v, call)
+                    kernel(&Bridge::attends_backward, q, k, v, call, share)
                 );
                 const auto r = (
                     bridge().attention(input(q), input(k), input(v), call, with_sums)
@@ -276,9 +324,21 @@ namespace knn::face {
                 out = make(r.out, q.scalar_type());
                 sums = with_sums ? make(r.lse, at::kFloat) : none;
             } else {
-                out = Composed(q, k, v, mask, causal, call.scale).forward();
+                Dropout dropout{share};
+                if (share > 0) {
+                    // q heads that share a k head are more rows of it
+                    const int64_t rows = q.size(2) * (q.size(1) / k.size(1));
+                    dropout.draw = next_draw(
+                        {rows, q.size(0), k.size(1), k.size(2)}, std::nullopt
+                    );
+                    seed = at::scalar_tensor(static_cast<int64_t>(dropout.draw.seed));
+                    offset = (
+                        at::scalar_tensor(static_cast<int64_t>(dropout.draw.offset))
+                    );
+                }
+                out = Composed(q, k, v, mask, causal, call.scale, dropout).forward();
             }
-            return {out, sums, none, none, q.size(2), k.size(2), none, none, none};
+            return {out, sums, none, none, q.size(2), k.size(2), seed, offset, none};
         }
 
         std::tuple<T, T, T, T> attention_backward(
@@ -294,16 +354,23 @@ namespace knn::face {
             const T&,
             c10::SymInt,
             c10::SymInt,
-            double,
+            double share,
             bool causal,
-            const T&,
-            const T&,
+            const T& seed,
+            const T& offset,
             std::optional<double> scale
         ) {
             const AttentionCall call = how(q, mask, causal, scale);
-            if (!kernel(&Bridge::attends_backward, q, k, v, call)) {
+            if (!kernel(&Bridge::attends_backward, q, k, v, call, share)) {
+                Dropout dropout{share};
+                if (share > 0) {
+                    dropout.draw = {
+                        static_cast<uint64_t>(seed.item<int64_t>()),
+                        static_cast<uint64_t>(offset.item<int64_t>())
+                    };
+                }
                 const auto g = (
-                    Composed(q, k, v, mask, causal, call.scale).backward(grad)
+                    Composed(q, k, v, mask, causal, call.scale, dropout).backward(grad)
                 );
                 return {g[0], g[1], g[2], T()};
             }

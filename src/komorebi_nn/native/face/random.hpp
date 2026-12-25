@@ -4,6 +4,8 @@
 
 #include <ATen/core/Generator.h>
 
+#include "bridge/bridge.hpp"
+
 namespace knn::face {
 
     struct Generator final : c10::GeneratorImpl {
@@ -22,5 +24,8 @@ namespace knn::face {
     };
 
     const at::Generator& default_generator();
+
+    // The next numbers of `gen` (none: the default one), for elements of `shape`.
+    Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen);
 
 }  // namespace knn::face

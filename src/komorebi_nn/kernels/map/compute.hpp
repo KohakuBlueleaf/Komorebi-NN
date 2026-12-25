@@ -66,7 +66,7 @@ namespace nn {
         // The program on one page; the vector unit holds the registers after it.
         void steps(uint32_t page) {
             const MapHead& head = *block_.head;
-            PagePlace place{page * kPageItems, 0, 0, 0};
+            PagePlace place{page * kPageItems, 0, 0, 0, head.tiles != 0};
             if (head.placed && head.tiles) {
                 const uint32_t plane = head.wide * head.high;
                 place.matrix = page / plane;
