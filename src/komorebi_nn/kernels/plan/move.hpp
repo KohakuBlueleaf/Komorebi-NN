@@ -574,6 +574,37 @@ namespace nn::plan {
         return true;
     }
 
+    // What an element of a gather's index picks (PickWay): the target's columns lie
+    // side by side in the source, and the index has none of its own for them.
+    inline PickWay pick_way(const Move& move) {
+        const Side &from = move.from, &to = move.to;
+        const uint32_t before = move.loops_m + move.loops_r;
+        const Loop& columns = move.loops[before];
+        if (
+            !move.gather || !to.tiles || from.divided || from.item != to.item ||
+            move.keep || move.loops_c != 1 || columns.to != 1 || columns.pick != 0 ||
+            columns.from.m != 0 || columns.from.r != 0 || columns.from.c != 1
+        ) {
+            return kPickPieces;
+        }
+        if (!from.tiles) {
+            return kPickRows;
+        }
+        int32_t inside = move.from.at.c % 32 | move.pick_step.c;
+        for (uint32_t i = 0; i < before; ++i) {
+            inside |= move.loops[i].from.c;
+        }
+        if (inside != 0) {
+            return kPickPieces;
+        }
+        const Loop& rows = move.loops[move.loops_m];
+        const bool whole = (
+            from.at.r % 32 == 0 && move.pick_step.r == 0 && move.loops_r == 1 &&
+            rows.pick == 0 && rows.to == 1 && rows.from.m == 0 && rows.from.r == 1
+        );
+        return whole ? kPickPages : kPickRows;
+    }
+
     // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
     inline void plan_move(
         std::vector<int64_t> sizes,
@@ -625,6 +656,7 @@ namespace nn::plan {
         }
         constexpr uint64_t kAtOnce = 32;  // pages a core composes together
         move.from.line = line_of(move, std::min((pages + cores - 1) / cores, kAtOnce));
+        move.pick_way = pick_way(move);
         Command command;
         command.kernel = Kernel::move_copy;
         command.cores = cores;

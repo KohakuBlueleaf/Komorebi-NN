@@ -483,12 +483,13 @@ namespace nn {
         uint32_t slot_ = 0;  // the Slot of the pages at hand, 0 where they have none
         uint32_t data_ = 0;  // where the pages being composed begin
 
+        Axis m_, r_, c_;
+
     private:
         Self& self() {
             return static_cast<Self&>(*this);
         }
 
-        Axis m_, r_, c_;
         Runs runs_[4];  // of the page's halves: two of rows, two of columns
         int32_t on_m_ = -1, on_r_ = -1, on_c_ = -1;
         bool has_m_ = false;

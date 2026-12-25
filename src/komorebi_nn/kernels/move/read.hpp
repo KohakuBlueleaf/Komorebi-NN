@@ -111,7 +111,15 @@ namespace nn {
             while (first < end) {
                 uint32_t count = 1;
                 bool fine;
-                if (move.to.tiles) {
+                if (move.pick_way != kPickPieces) {
+                    count = (
+                        least(
+                            least(end - first, kPickPagesMost),
+                            move.count_tc - first % move.count_tc
+                        )
+                    );
+                    fine = pick(first, count);
+                } else if (move.to.tiles) {
                     const uint32_t m = first / plane, rest = first - m * plane;
                     const uint32_t tr = rest / move.count_tc;
                     const uint32_t tc = rest - tr * move.count_tc;
@@ -140,6 +148,139 @@ namespace nn {
         }
 
     private:
+        static constexpr uint32_t kPickPagesMost = 8;  // side by side, picked together
+
+        // `count` pages side by side in one tile row, page `first` of the target's on:
+        // their rows, or they themselves, lie side by side in the source too.
+        bool pick(uint32_t first, uint32_t count) {
+            const Move& move = this->move_;
+            const uint32_t row = first / move.count_tc, m = row / move.count_tr;
+            const uint32_t tr = move.first_tr + row - m * move.count_tr;
+            const uint32_t tc = move.first_tc + first - row * move.count_tc;
+            const bool rows = move.pick_way == kPickRows;
+            shut();
+            if (
+                rows &&
+                (
+                    this->lists_.space_left() < 32 * row_bytes(count) ||
+                    this->lists_.left() < 32 * 4 + 1
+                ) &&
+                !this->flush()
+            ) {
+                return false;
+            }
+            if (!open(
+                (move.first_m + m) * move.to.matrix + tr * move.to.wide + tc, count
+            )) {
+                return false;
+            }
+            Run plane, run;
+            Axis &over = this->m_, &down = this->r_;
+            over.seek(move.first_m + m, move.first_m + m + 1);
+            down.seek(tr * 32, tr * 32 + 32);
+            if (!over.next(plane)) {
+                return true;
+            }
+            const int32_t column = tc * 32 - move.to.at.c;
+            while (down.next(run)) {
+                for (int32_t i = 0; i < run.n; ++i) {
+                    int32_t value = 0;
+                    if (!picks_.value(
+                        move.pick.at.c + plane.pick + run.pick + i * run.pick_step,
+                        value
+                    )) {
+                        return false;
+                    }
+                    Place at = plus(plane.from, run.from, 1);
+                    at = plus(plus(at, run.from_step, i), move.pick_step, value);
+                    at.c += column;
+                    if (!rows) {
+                        const uint32_t page = this->source_.spot(at).page;
+                        for (uint32_t k = 0; k < count; ++k) {
+                            bring(page + k, 0, this->data_ + k * bytes_, bytes_);
+                        }
+                        return true;
+                    }
+                    pick_row(at, (run.to + i * run.to_step) & 31, tc, count);
+                }
+            }
+            return true;
+        }
+
+        // L1 for a row of so many pages: its elements, or 64 bytes for each of 16.
+        uint32_t row_bytes(uint32_t count) const {
+            return count * 128 + 64;
+        }
+
+        // Row `row` of the pages at hand, from the source's elements at `at` on.
+        void pick_row(const Place& at, uint32_t row, uint32_t tc, uint32_t count) {
+            const Side& from = this->move_.from;
+            const uint32_t item = from.item, face = 256 << item;
+            const uint32_t space = this->lists_.space();
+            const uint32_t to = (
+                this->data_ + (((row & 16) << 5 | (row & 15) << 4) << item)
+            );
+            const Spot spot = this->source_.spot(at);
+            const uint32_t in = spot.item << item, low = in & ~63u;
+            this->lists_.use_space(row_bytes(count));
+            if (from.tiles) {
+                for (uint32_t k = 0; k < count; ++k) {
+                    bring(spot.page + k, low, space + k * 128, 64);
+                    bring(spot.page + k, low + face, space + k * 128 + 64, 64);
+                }
+                add_rows(space + in - low, to, 16, count, 128 >> item);
+                add_rows(space + in - low + 64, to + face, 16, count, 128 >> item);
+                return;
+            }
+            const uint32_t columns = least(count * 32, this->move_.to.width - tc * 32);
+            const uint32_t end = in + (columns << item);
+            for (uint32_t done = low, page = spot.page; done < end; ++page) {
+                const uint32_t part = least(bytes_ - done % bytes_, end - done);
+                bring(page, done % bytes_, space + done - low, part);
+                done += part;
+            }
+            const uint32_t whole = columns / 32, rest = columns % 32;
+            for (uint32_t half = 0; half < 2; ++half) {
+                const uint32_t a = space + in - low + (half << (4 + item));
+                const uint32_t b = to + half * face;
+                if (whole != 0) {
+                    add_rows(a, b, 16, whole, 32);
+                }
+                if (rest > half * 16) {
+                    add_rows(
+                        a + (whole << (5 + item)),
+                        b + whole * bytes_,
+                        least(16, rest - half * 16),
+                        1,
+                        0
+                    );
+                }
+            }
+        }
+
+        // t runs of n neighbours, `across` elements apart, each to a page of its own.
+        void add_rows(
+            uint32_t from, uint32_t to, uint32_t n, uint32_t t, int32_t across
+        ) {
+            this->lists_.add() = {
+                from,
+                to,
+                static_cast<uint16_t>(n),
+                static_cast<uint16_t>(t),
+                1,
+                1,
+                static_cast<int16_t>(across),
+                kPageItems
+            };
+        }
+
+        // `bytes` of a page of the source, from byte `in` on.
+        void bring(uint32_t page, uint32_t in, uint32_t to, uint32_t bytes) {
+            noc_async_read_one_packet(
+                page_noc(this->move_.from.address, page, bytes_, in), to, bytes
+            );
+        }
+
         // The block; a gather's at the places its index gives: whole where one element
         // of the index serves it, else cut.
         bool picked(Rect& rect) {

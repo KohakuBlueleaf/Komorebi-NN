@@ -23,7 +23,7 @@ namespace {
     constexpr uint32_t kPacket = 16384;  // bytes of a NoC packet at most
     constexpr uint32_t kIdle = 1000000;  // turns of all CPUs without a step: stuck
 
-    // A storage of the call: page p of `bytes` is in bank p % banks.
+    // A storage of the call: page p of `bytes` is in bank p % banks. None: not told.
     struct Area {
         uint32_t address, bytes;
         uint64_t pages;
@@ -92,15 +92,20 @@ namespace {
         if (!check(bank < banks, "%s of no bank: %u", what, bank)) {
             return nullptr;
         }
+        bool fine = areas.empty();
         for (const Area& area : areas) {
             const uint64_t held = (area.pages + banks - 1 - bank) / banks * area.bytes;
-            if (
-                (write ? area.writes : area.reads) && address >= area.address &&
-                uint64_t(address) + access.bytes <= area.address + held
-            ) {
-                const uint64_t at = address - base;
-                return image + (at / 4096 * banks + bank) * 4096 + at % 4096;
-            }
+            fine = (
+                fine ||
+                (
+                    (write ? area.writes : area.reads) && address >= area.address &&
+                    uint64_t(address) + access.bytes <= area.address + held
+                )
+            );
+        }
+        if (fine) {
+            const uint64_t at = address - base;
+            return image + (at / 4096 * banks + bank) * 4096 + at % 4096;
         }
         check(
             false, "%s of %u bytes at %#x, bank %u", what, access.bytes, address, bank

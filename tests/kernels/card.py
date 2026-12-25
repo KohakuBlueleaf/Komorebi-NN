@@ -114,7 +114,7 @@ class Memory:
         self.cores, self.banks = cores, banks
         self.image = np.zeros((megabytes * 256 // banks * banks, PAGE), np.uint32)
         self.next = 0  # bytes of each bank given
-        self.areas = {}  # by a block of a move: the storages its call may touch
+        self.areas = {}  # by a command's block: the storages its call may touch
         self.asked = np.zeros(7, np.uint64)  # of the NoC, movers.cpp's Counts
 
     @staticmethod
@@ -152,8 +152,7 @@ class Memory:
         for i in range(count):
             size = self.lib.nn_command(i, out, block)
             commands.append((out[0], out[1], bytes(block[:size])))
-            if out[0] == BLOCKS:
-                self.areas[commands[-1][2]] = areas
+            self.areas[commands[-1][2]] = areas
             if out[2] != self.base + start:  # it took scratch
                 self.next = out[2] - self.base
         if self.next * self.banks > self.image.nbytes:
@@ -166,7 +165,11 @@ class Memory:
             if kernel == BLOCKS:
                 self.run_blocks(cores, block)
                 continue
+            areas = self.areas[block]
+            self.lib.nn_may_touch(self.words(areas), len(areas) // 5)
             failed = self.lib.nn_host_run(kernel, cores, block, len(block))
+            if failed < 0:
+                raise RuntimeError("an access of no storage of the call")
             if failed:
                 raise RuntimeError(f"core {failed - 1} did not end")
 

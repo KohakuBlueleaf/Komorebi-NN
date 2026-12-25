@@ -5,6 +5,7 @@
 #include <cstring>
 #include <deque>
 #include <sys/mman.h>
+#include <vector>
 
 #define tt_l1_ptr
 #define NN_HOST_CARD 1
@@ -34,6 +35,29 @@ namespace {
             return bank * bank_bytes + at;
         }
         return (at / 4096 * banks + bank) * 4096 + at % 4096;
+    }
+
+    // The storages a command may touch: address, bytes of a page, pages, read, written;
+    // none: not told. Then the arena at hand, and accesses that lay elsewhere.
+    std::vector<std::array<int64_t, 5>> may;
+    uint32_t arena_at = 0;
+    uint64_t strays = 0;
+
+    // Counts an access of the image's bytes from `at` on that is no storage's, or
+    // whose other end is not in the arena.
+    void look(uint64_t at, uint32_t l1, uint32_t bytes, bool write) {
+        const int64_t bank = at / 4096 % banks;
+        const int64_t address = base + at / 4096 / banks * 4096 + at % 4096;
+        bool fine = may.empty();
+        for (const auto& [from, page, pages, reads, writes] : may) {
+            const int64_t end = from + (pages + banks - 1 - bank) / banks * page;
+            const bool inside = address >= from && address + bytes <= end;
+            fine = fine || (inside && (write ? writes : reads));
+        }
+        const bool held = (
+            l1 >= arena_at && uint64_t(l1) + bytes <= arena_at + nn::kArenaBytes
+        );
+        strays += !fine || (arena_at != 0 && !held) || bytes == 0;
     }
 
     enum : uint32_t { kWork, kDone, kFreed, kDrained };
@@ -79,7 +103,12 @@ namespace nn {
 }  // namespace nn
 
 inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
+    look(from, to, bytes, false);
     std::memcpy(reinterpret_cast<void*>(uintptr_t(to)), image + from, bytes);
+}
+
+inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
+    noc_async_read(from, to, bytes);
 }
 
 #include "../../src/komorebi_nn/kernels/move/read.hpp"
@@ -185,8 +214,12 @@ namespace nn {
         if (written != 0) {
             const Slot& slot = *reinterpret_cast<const Slot*>(uintptr_t(written));
             for (uint32_t i = 0; i < slot.count; ++i) {
+                const uint64_t at = (
+                    page_noc(slot.address, slot.page + i, slot.bytes, 0)
+                );
+                look(at, slot.data + i * slot.bytes, slot.bytes, true);
                 std::memcpy(
-                    image + page_noc(slot.address, slot.page + i, slot.bytes, 0),
+                    image + at,
                     reinterpret_cast<const void*>(
                         uintptr_t(slot.data + i * slot.bytes)
                     ),
@@ -207,7 +240,8 @@ namespace {
     std::vector<Command> commands;
     std::string message;
     uint32_t scratch_at = 0;
-    // The storages of the last move: address, bytes of a page, pages, read, written.
+    // The storages of the last call, where it is a move: address, bytes of a page,
+    // pages, read, written.
     std::vector<std::array<int64_t, 5>> areas;
 
     // A view as int64 words: address, type, tiles, rank of the store, its shape, rank
@@ -241,7 +275,9 @@ namespace {
         scratch_at = scratch;
         const Card card{cores, banks, [](int64_t pages, uint32_t page_bytes) {
                             const uint32_t at = scratch_at;
-                            areas.push_back({at, page_bytes, pages, 1, 1});
+                            if (!areas.empty()) {
+                                areas.push_back({at, page_bytes, pages, 1, 1});
+                            }
                             scratch_at += (
                                 ((pages + banks - 1) / banks * page_bytes + 4095) /
                                 4096 * 4096
@@ -294,7 +330,7 @@ int nn_plan_move(const int64_t* words, uint32_t cores, uint32_t scratch) {
     const View from = view_of(words), to = view_of(words);
     return planned(cores, scratch, [&](const Card& card) {
         touches(from.store, true, false);
-        touches(to.store, !in_order(to), true);  // to keep its others
+        touches(to.store, !in_order(to), true);  // read to keep the rest
         plan_move(from.sizes, from, to, card, commands);
     });
 }
@@ -311,7 +347,7 @@ int nn_plan_concat(
         for (const View& view : from) {
             touches(view.store, true, false);
         }
-        touches(to.store, !in_order(to), true);  // to keep its others
+        touches(to.store, true, true);  // a page of two inputs is read again
         plan_concat(from, dim, to, card, commands);
     });
 }
@@ -321,7 +357,7 @@ int nn_plan_gather(const int64_t* words, int dim, uint32_t cores, uint32_t scrat
     return planned(cores, scratch, [&](const Card& card) {
         touches(from.store, true, false);
         touches(index.store, true, false);
-        touches(to.store, !in_order(to), true);  // to keep its others
+        touches(to.store, !in_order(to), true);  // read to keep the rest
         plan_gather(from, dim, index, to, card, commands);
     });
 }
@@ -450,6 +486,12 @@ int nn_areas(int64_t* out) {
     return areas.size();
 }
 
+// The storages the next commands may touch, as nn_areas gave them.
+void nn_may_touch(const int64_t* words, int count) {
+    may.resize(count);
+    std::memcpy(may.data(), words, count * sizeof(may[0]));
+}
+
 // The memory the calls below work on.
 void nn_memory(uint8_t* bytes, uint32_t from, uint32_t count) {
     image = bytes;
@@ -491,7 +533,8 @@ int64_t nn_pages(const int64_t* words) {
     return pages_of(view_of(words).store);
 }
 
-// Runs a command on the host card, core by core; 0: it ran to its end.
+// Runs a command on the host card, core by core; 0: it ran to its end, -1: it touched
+// what it may not.
 int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t bytes) {
     static uint8_t* const l1 = (
         static_cast<uint8_t*>(mmap(
@@ -504,6 +547,8 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         ))
     );
     const uint32_t arena = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(l1));
+    arena_at = arena;
+    strays = 0;
     for (uint32_t rank = 0; rank < cores; ++rank) {
         for (auto& queue : tokens) {
             queue.clear();
@@ -532,6 +577,6 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
             return rank + 1;
         }
     }
-    return 0;
+    return strays == 0 ? 0 : -1;
 }
 }
