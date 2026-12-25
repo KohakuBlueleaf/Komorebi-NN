@@ -536,7 +536,10 @@ namespace nn {
         const uint32_t total = turns_of(p, here) * p.blocks;
         Receiver<Core> keys(core, route, total, ready);
         KeyBlocks blocks(p, here);
-        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total, p.slots_k);
+        // Narrow heads read one block ahead, so that the first is not late; a wider
+        // head's block takes too long to read beside its products: all slots.
+        const uint32_t ahead = p.head + p.value > 4 ? p.slots_k : 1;
+        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total, ahead);
         Attended<Core> results(core, p, here, arena, made);
         return (
             run_all(core, keys, results, maker) &&

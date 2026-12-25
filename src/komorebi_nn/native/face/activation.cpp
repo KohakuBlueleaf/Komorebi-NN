@@ -426,6 +426,36 @@ namespace knn::face {
             });
         }
 
+        // Their functional forms: a loss has the dtype torch's arithmetic of input
+        // and target gives, a gradient its input's.
+        T mse(const T& x, const T& y, int64_t reduction) {
+            T out = blank({0}, at::result_type(x, y));
+            mse_out(x, y, reduction, out);
+            return out;
+        }
+
+        T smooth_l1(const T& x, const T& y, int64_t reduction, double beta) {
+            T out = blank({0}, at::result_type(x, y));
+            smooth_l1_out(x, y, reduction, beta, out);
+            return out;
+        }
+
+        T smooth_l1_backward(
+            const T& grad, const T& x, const T& y, int64_t reduction, double beta
+        ) {
+            T out = blank({0}, x.scalar_type());
+            smooth_l1_backward_out(grad, x, y, reduction, beta, out);
+            return out;
+        }
+
+        T huber_backward(
+            const T& grad, const T& x, const T& y, int64_t reduction, double delta
+        ) {
+            T out = blank({0}, x.scalar_type());
+            huber_backward_out(grad, x, y, reduction, delta, out);
+            return out;
+        }
+
         T& bce_out(
             const T& x, const T& y, const OptTensor& w, int64_t reduction, T& out
         ) {
@@ -798,13 +828,17 @@ namespace knn::face {
         });
 
         op(m, "mse_loss.out", &mse_out);
+        op(m, "mse_loss", &mse);
         op(m, "mse_loss_backward.grad_input", &mse_backward_out);
         op_new(m, "mse_loss_backward", &mse_backward_out);
         op(m, "smooth_l1_loss.out", &smooth_l1_out);
+        op(m, "smooth_l1_loss", &smooth_l1);
         op(m, "smooth_l1_loss_backward.grad_input", &smooth_l1_backward_out);
+        op(m, "smooth_l1_loss_backward", &smooth_l1_backward);
         op(m, "huber_loss.out", &huber_out);
         op_new(m, "huber_loss", &huber_out);
         op(m, "huber_loss_backward.out", &huber_backward_out);
+        op(m, "huber_loss_backward", &huber_backward);
         op(m, "binary_cross_entropy.out", &bce_out);
         op_new(m, "binary_cross_entropy", &bce_out);
         op(m, "binary_cross_entropy_backward.grad_input", &bce_backward_out);

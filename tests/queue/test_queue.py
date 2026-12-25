@@ -1,8 +1,10 @@
 """The ordering rule, the errors and the reuse of memory and of the list, on simulated
 cards whose commands end in any order (sim/). They need a tt-metal tree, no card."""
 
+import ast
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import builds
 import numpy as np
@@ -169,3 +171,27 @@ def test_moves_equal_the_host_reference(made, cards, seed):
     queue = builds.simulated(probe, library, folder, cards, 40 + seed, bank=8 << 20)
     assert probe.moves(queue, seed, 400) == ""
     assert queue.lost() == "" and queue.allocated() == 0
+
+
+def test_every_mover_waits_for_the_calls_before():
+    """A handler whose movers do not both begin with nn::enter and end with nn::leave
+    reads before its operands are written, seldom."""
+    folder = Path(__file__).resolve().parents[2] / "src/komorebi_nn/kernels"
+    apart = {"clear", "poison", "send"}  # they read no storage, or wait otherwise
+    seen = set()
+    for name in ("local.py", "kernels.py"):
+        for made in ast.walk(ast.parse((folder / name).read_text())):
+            if not isinstance(made, ast.FunctionDef):
+                continue
+            for call in ast.walk(made):
+                on = {
+                    word.arg: getattr(word.value, "value", None)
+                    for word in getattr(call, "keywords", [])
+                }.get("on", "")
+                if not str(on).startswith("mover") or made.name in apart:
+                    continue
+                source = call.args[0].value
+                assert "nn::enter(" in source, (made.name, on)
+                assert "nn::leave(" in source, (made.name, on)
+                seen.add((made.name, on))
+    assert len(seen) > 20

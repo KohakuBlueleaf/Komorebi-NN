@@ -11,8 +11,7 @@
 namespace nn {
 
     // Two words of the command's ring slot on its first core, zero between commands:
-    // the count, and the cores that ask no more. A number is sometimes lost:
-    // look_lost().
+    // the count, and the cores that ask no more. A number can be lost: look_lost().
     template <typename Core>
     class Tickets {
     public:
@@ -45,13 +44,15 @@ namespace nn {
             if (next_ == upto_) {
                 invalidate_l1_cache();
                 const uint32_t got = *l1_words(answer_);
-                if (got == kNone) {
+                if (got != kNone && got < upto_) {  // one that came late
+                    *l1_words(answer_) = kNone;
+                }
+                if (got == kNone || got < upto_ || (lost_ && !landed_)) {
                     look_lost();
                     return false;
                 }
                 next_ = lost_ ? upto_ : got;  // upto_: past the last one that came
                 upto_ = got + 1;
-                lost_ = false;
             }
             number = next_++;
             asked_ = false;
@@ -100,14 +101,14 @@ namespace nn {
             landed_ = false;
         }
 
-        // The add is acknowledged and its number does not come (Komorebi's hazards.md):
-        // this core asks again and takes all from its last to the new one, the lost one
-        // too.
+        // The add has landed and its number does not come (Komorebi's hazards.md). It may
+        // yet, in a later one's place: from now on all since the last are taken.
         void look_lost() {
             if (!landed_) {
                 landed_ = ncrisc_noc_nonposted_atomics_flushed(noc_index);
                 since_ = km::wall();
             } else if (km::wall() - since_ > kLate) {
+                // a block made twice is right: no source is written (Bridge::write, apart)
                 lost_ = true;
                 send();
             }
