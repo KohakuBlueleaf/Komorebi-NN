@@ -334,6 +334,21 @@ in one command. The matrix of scores never leaves the registers.
 - fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
+Where the time goes, at HiFi2 (`python docs/measure/cores.py attention-4096 attention-1024 --fast`,
+one P150A):
+
+- 2 x 10 heads x 4096 x 4096 x 64 takes 1.73 ms, 855 cycles of a core for a tile of scores.
+- **Pack's thread fills first.** It issues the vector unit's work and every pack, while math makes
+  the next scores in the other half of Dst: the matrix unit works 0.19 of the time.
+- The vector unit works 430 of the 855 cycles: the powers about 290 (18 instructions for four
+  rows), the lanes' maxima and v about 130. With this power an attention cannot take much less than
+  half of what it takes now.
+- Beside it: the sums packed between the steps and v's flag read, 80; the last tile of powers, the
+  state and the packer's format switches, 70; a free slot of `stepped`, 45 (64 slots in place of 16
+  changed nothing). Some 200 more, around these in pack's thread, are not located.
+- 1024 x 1024 (0.27 to 0.32 ms) has too few rows a core to hide its start: the first blocks of
+  keys land 40 to 80 us in, and later on some cores than on others.
+
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 
 - The forward keeps each row's l, the logarithm of its sum of exponentials, when a gradient may be
