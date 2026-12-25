@@ -109,6 +109,12 @@ needs side by side.
 - The pack CPU copies the blocks with vector loads and stores into the pages.
 - Mover B writes the whole pages and hands their room back.
 
+Mover A's walk is what a move of small pieces waits for, about 560 cycles a piece. So equal runs
+at equal distances in a face are taken across them when that leaves fewer (each of 8 rows twice:
+2 pieces of 8 rows, not 8 of 2), and a page whose columns are a source tile's whole columns gets
+the pieces of its neighbour in the tile row again, from one source page further. An image of
+1 x 512 x 256 x 256 enlarged twice by nearest neighbours takes 1.7 ms; it took 3.7 ms.
+
 When every target page is one page of the source (`pages`), mover A reads it into the slot
 and mover B writes it; compute has no part.
 
@@ -135,7 +141,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `silu_short`, `gelu_short` and `gelu_tanh_short` are right to 2^-11, for values that come from
   bf16 and go to bf16; the face takes them there and the full functions elsewhere. Each is
   max(x, 0) - t f(-t), t = |x|, with one exponential and one reciprocal: 2 x 1,024 x 5,120
-  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`.
+  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`; `silu_short` is recorded in the replay
+  buffer and takes 0.13 ms.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
