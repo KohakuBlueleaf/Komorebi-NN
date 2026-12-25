@@ -31,7 +31,8 @@ namespace nn::plan {
         normalize_backward,
         normalize_groups,
         normalize_groups_backward,
-        poison  // CardDevice::poison alone
+        poison,  // CardDevice::poison alone
+        scatter_images
     };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs

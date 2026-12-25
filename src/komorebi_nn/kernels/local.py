@@ -394,6 +394,77 @@ class Local(
         )
 
     @km.handler(overlay=True)
+    def scatter_images(self):
+        """One nn::ScatterImage: each core sums its updates into an image of the target,
+        then the images are summed."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scatter/image_read.hpp"
+            return nn::read_image(
+                       movement,
+                       movement.block(command),
+                       get_write_ptr(arena),
+                       work,
+                       drained,
+                       rank,
+                       size,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../scatter/image_compute.hpp"
+            nn::apply_images(compute, rank, work, done, drained, orders);
+            """,
+            takes=[self.work, self.done, self.drained, self.orders, rank],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/sums.hpp"
+            #include "../../scatter/image.h"
+            const km::Block block = movement.block(command);
+            if (block.bytes != sizeof(nn::ScatterImage)) {
+                return false;
+            }
+            const nn::Sums sums = reinterpret_cast<const nn::ScatterImage*>(
+                reinterpret_cast<uint32_t>(block.words)
+            )->sums;
+            return nn::share_sums(
+                       movement,
+                       sums,
+                       get_write_ptr(arena),
+                       get_write_ptr(cells),
+                       done,
+                       orders
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.orders,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
     def sort(self):
         """One nn::Sort, the command's block."""
         rank = self.rank
