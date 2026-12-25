@@ -160,6 +160,44 @@ namespace knn {
         return {};
     }
 
+    // Many terms combined at once, more than one command lists: what differs, or empty.
+    inline std::string combines(Device& device, uint64_t seed, int count) {
+        const int n = device.cards();
+        const auto host = host_device(n, int64_t(1) << 40);
+        Dice pick(seed);
+        const DType result = pick(0, 1) ? DType::bf16 : DType::fp32;
+        std::vector<Tensor> terms, sums, references;
+        for (int k = 0; k < count; ++k) {
+            Dims shape;
+            for (int d = static_cast<int>(pick(0, 3)); d > 0; --d) {
+                shape.push_back(pick(1, d > 2 ? 3 : 100));
+            }
+            terms.push_back(device.empty(DType::fp32, shape, Placement::partial()));
+            const Tensor term = (host->empty(DType::fp32, shape, Placement::partial()));
+            for (int c = 0; c < n; ++c) {
+                std::vector<float> data(shape.count());
+                for (float& v : data) {
+                    v = static_cast<float>(pick(-100, 100));
+                }
+                Tensor here = terms.back(), there = term;
+                here.placement = there.placement = Placement::one(c);
+                device.upload(data.data(), here);
+                host->upload(data.data(), there);
+            }
+            sums.push_back(device.empty(result, shape, Placement::same()));
+            references.push_back(host->empty(result, shape, Placement::same()));
+            host->exchange(term, references.back());
+        }
+        device.combine(terms, sums);
+        for (int k = 0; k < count; ++k) {
+            const std::string wrong = differs(device, sums[k], *host, references[k]);
+            if (!wrong.empty()) {
+                return "sum " + std::to_string(k) + sums[k].shape.str() + " " + wrong;
+            }
+        }
+        return {};
+    }
+
     // A tensor of random bits on both devices, and a view of it on every card made by
     // the same steps, none of them along the dim that is split.
     struct Seen {

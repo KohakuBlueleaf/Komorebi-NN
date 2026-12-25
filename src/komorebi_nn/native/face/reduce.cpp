@@ -42,7 +42,7 @@ namespace knn::face {
             ) {
                 in = Input(cast(self, DType::fp32));
             }
-            settle(out, bridge().reduce(op, in, dims, keep, held, correction));
+            settle(out, bridge().reduce(op, in, dims, keep, held, correction, true));
         }
 
         T reduced(

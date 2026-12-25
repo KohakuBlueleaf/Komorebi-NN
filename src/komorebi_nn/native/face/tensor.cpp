@@ -417,6 +417,71 @@ namespace knn::face {
         return on;
     }
 
+    TtStorage& closed(const at::Tensor& t) {
+        TtStorage& st = storage_of(t);
+        if (Bridge::is_open(st.base)) {
+            st.base = bridge().closed(st.base);
+        }
+        return st;
+    }
+
+    void overwritten(const at::Tensor& t) {
+        TtStorage& st = storage_of(t);
+        if (Bridge::is_open(st.base) && fills(t)) {
+            st.base = Input{};
+            st.shared.reset();
+        }
+    }
+
+    bool on_terms(
+        const at::Tensor& out,
+        const at::Tensor& a,
+        const at::Tensor* b,
+        const std::function<Value(Value, Value)>& f
+    ) {
+        std::vector<Input> from;
+        for (const at::Tensor* t : {&a, b}) {
+            if (t == nullptr) {
+                continue;
+            }
+            if (!t->is_privateuseone() || t->scalar_type() != out.scalar_type()) {
+                return false;
+            }
+            const TtStorage& st = storage_of(*t);
+            if (
+                !Bridge::is_open(st.base) || !fills(*t) || t->sizes() != a.sizes() ||
+                st.dtype != t->scalar_type()
+            ) {
+                return false;
+            }
+            const auto in = composed(st.base, view_of(*t));
+            const bool alike = (
+                in &&
+                (
+                    from.empty() ||
+                    (in->view == from[0].view && in->base.shape == from[0].base.shape)
+                )
+            );
+            if (!alike) {
+                return false;
+            }
+            from.push_back(*in);
+        }
+        const bool room = is_blank(out) || Bridge::is_open(storage_of(out).base);
+        if (out.sizes() != a.sizes() || !fills(out) || !room) {
+            return false;
+        }
+        Expr e;
+        const Value x = e.input(DType::fp32);
+        e.output(f(x, from.size() > 1 ? e.input(DType::fp32) : x));
+        const Tensor made = bridge().on_terms(e, from);
+        if (!made) {
+            return false;
+        }
+        settle(out, Input(made, from[0].view));
+        return true;
+    }
+
     Placement place_for(const at::Tensor& t, DType dtype, const Dims& shape) {
         return (
             storage_of(t).everywhere
@@ -426,7 +491,7 @@ namespace knn::face {
     }
 
     void keep_everywhere(const at::Tensor& t, bool on) {
-        TtStorage& st = storage_of(t);
+        TtStorage& st = on ? closed(t) : storage_of(t);
         st.everywhere = on;
         if (on && st.base && !(st.base.base.placement == Placement::same())) {
             st.base.base = bridge().place(st.base.base, Placement::same());
@@ -446,6 +511,7 @@ namespace knn::face {
             });
         } else if (bytes > held && st.base) {
             const auto count = static_cast<int64_t>(bytes / c10::elementSize(st.dtype));
+            st.base = bridge().closed(st.base);
             const Tensor old = bridge().dense(st.base);
             const Dims shape{count};
             const Tensor next = bridge().empty(old.dtype, shape, Placement::same());
@@ -514,7 +580,7 @@ namespace knn::face {
     }
 
     Input elements(const at::Tensor& t) {
-        TtStorage& st = storage_of(t);
+        TtStorage& st = closed(t);
         if (t.numel() == 0) {
             const View v = view_of(t);
             const DType held = held_as(t.scalar_type());
@@ -543,7 +609,7 @@ namespace knn::face {
     }
 
     Input place_of(const at::Tensor& t) {
-        TtStorage& st = storage_of(t);
+        TtStorage& st = closed(t);
         ensure_base(t);
         if (st.shared.use_count() > 1) {
             const Dims order = order_of(st.base.view);
@@ -608,7 +674,13 @@ namespace knn::face {
         }
         Bridge& b = bridge();
         const DType held = held_as(dst.scalar_type());
-        Input from = value;
+        overwritten(dst);
+        const bool stays =
+            (  // an open value, here as it is
+                value.dtype() == held && !storage_of(dst).everywhere && is_blank(dst) &&
+                fills(dst) && composed(value, View::whole(dims(dst.sizes())))
+            );
+        Input from = stays ? value : b.closed(value);
         if (value.dtype() != held) {
             Expr e;
             e.output(stored(e.input(value.dtype()), dst.scalar_type()));
