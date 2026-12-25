@@ -553,9 +553,6 @@ namespace knn {
     }
 
     Operand Bridge::weight(const Input& in, Placement at) {
-        if (!is_whole(in)) {
-            return operand(in, at, Call::conv, 1);
-        }
         usable(in);
         at = normal(at);
         Dims order;
@@ -564,6 +561,10 @@ namespace knn {
         }
         order.push_back(1);
         order.push_back(0);
+        if (!is_whole(in)) {  // for this call alone
+            const Tensor laid = contiguous(permuted(located(in, at), order));
+            return permuted(Operand(laid, cards_), inverse(order));
+        }
         Tensor laid = copy_of(in.base, permuted(at, order), order);
         if (laid) {
             ++counters_.copies_used;

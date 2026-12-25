@@ -149,6 +149,17 @@ between them often do better (`through_tiles`): an image of 320 x 104 x 152 back
 is first cut into a matrix a line, 19 tiles making 20, then permuted; 190 us, by the walk 1,050.
 The walk takes the rest.
 
+A source may be read more than once: repeated elements (an image enlarged by nearest neighbours) and
+windows that overlap are loops as any other. The gradient of a convolution's weight is made of all
+windows of the padded image at once, a view of six dims that becomes tiles [pixels, window x C]; its
+kernels, [O, I, 3, 3] in rows, become tiles [3, 3, I, O] by way of tiles [O, 9 I]. A reversed loop is
+taken where it only orders the target's matrices (a kernel turned round).
+
+Where the target's pages are not covered (an image laid into its padding, a gradient spread over a
+stride), the core reads them too, under the same tag as the block's source, and copies onto them. A
+copy has no short blocks, so this is done only where every block is full; a page that two blocks
+would share is given to one.
+
 `tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks on the host, in
 random order, and holds every read, write and add against the call's storages, the plan's places
 in L1 and the shared word.
