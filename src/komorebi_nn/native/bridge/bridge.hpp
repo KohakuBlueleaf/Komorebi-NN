@@ -197,6 +197,11 @@ namespace knn {
             DType dtype,
             bool open = false
         );
+        // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
+        // copied to lie dense after the one before it.
+        Tensor summed_matmul(
+            const Input& a, const Input& b, DType dtype, bool open = false
+        );
         // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
         // transposed convolution.
         Input conv(

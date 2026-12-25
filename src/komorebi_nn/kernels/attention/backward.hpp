@@ -1,0 +1,333 @@
+// Compute's part of an attention's gradients: P and D made a pair of tiles at a time
+// and kept in L1 as bf16, the results summed there in fp32, dk and dv transposed.
+#pragma once
+
+#include <stdint.h>
+
+#include "api/compute/transpose_dest.h"
+#include "backward.h"
+#include "compute.hpp"
+
+namespace nn {
+
+    class BackwardAttender : AttentionUnit {
+    public:
+        BackwardAttender(
+            km::Compute& compute,
+            const AttentionBackward& p,
+            uint32_t core,
+            uint32_t arena,
+            const Formats& formats,
+            const Ready& ready
+        ) :
+            AttentionUnit(compute, arena, p.fidelity, formats, ready),
+            p_(p),
+            core_(core) {
+        }
+
+        bool run() {
+            begin(p_.factor);
+            const uint32_t blocks = key_blocks(p_);
+            BackwardTurns turns(p_, core_);
+            uint32_t turn = 0, block = 0;
+            bool ok = true;
+            while (ok && turns.next()) {
+                rows_ = turns.count;
+                q_ = (
+                    arena_ + p_.at_rows +
+                    turn % p_.slots_rows * p_.block_rows * row_tiles(p_) * kBf16Tile
+                );
+                g_ = q_ + rows_ * p_.head * kBf16Tile;
+                out_ = g_ + rows_ * p_.value * kBf16Tile;
+                lse_ = (
+                    arena_ + p_.at_lse +
+                    turn % p_.slots_rows * p_.block_rows * kSumBytes
+                );
+                ++turn;
+                ok = compute_.wait_front(ready_.a, 1) && prepare();
+                for (uint32_t i = 0; ok && i < blocks; ++i) {
+                    ok = compute_.wait_front(ready_.b, 1);
+                    if (!ok) {
+                        break;
+                    }
+                    keys_ = keys_of(p_, i);
+                    k_ = (
+                        arena_ + p_.at_keys +
+                        block % p_.slots_keys * p_.block_keys * key_tiles(p_) *
+                            kBf16Tile
+                    );
+                    v_ = k_ + keys_.count * p_.head * kBf16Tile;
+                    ok = weigh() && settled();
+                    if (ok) {
+                        add_rows(i != 0);
+                        add_keys(!turns.begins);
+                    }
+                    if (blocks > 1 || turns.ends) {
+                        cb_pop_front(ready_.b, 1);
+                        ++block;
+                    }
+                }
+                cb_pop_front(ready_.a, 1);
+                ok = ok && settled() && give_rows() && (!turns.ends || give_keys());
+            }
+            end();
+            return ok;
+        }
+
+    private:
+        // `count` bf16 tiles turned, tile (row, column) to place column rows + row.
+        void turn_tiles(uint32_t from, uint32_t to, uint32_t wide) {
+            read_at(right_, from);
+            write_at(left_, to);
+            const uint32_t count = rows_ * wide;
+            for (uint32_t at = 0; at < count; at += kDstTiles) {
+                const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
+                tile_regs_acquire_math_clear();
+                for (uint32_t i = 0; i < n; ++i) {
+                    copy_tile(right_, at + i, i);
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+                for (uint32_t i = 0; i < n; ++i) {
+                    const uint32_t row = (at + i) / wide;
+                    const uint32_t column = at + i - row * wide;
+                    pack_tile<true>(i, left_, column * rows_ + row);
+                }
+                tile_regs_release_math_clear();
+            }
+        }
+
+        uint32_t turned_g() const {
+            return arena_ + p_.at_turned + rows_ * p_.head * kBf16Tile;
+        }
+
+        uint32_t state(uint32_t row) const {
+            return arena_ + p_.at_state + row * kSumBytes;
+        }
+
+        // The turn's q^T and g^T, and each row's v and m.
+        bool prepare() {
+            pack_wide(false);
+            pack_adds(false);
+            copy_init(right_, 1, 1);
+            turn_tiles(q_, arena_ + p_.at_turned, p_.head);
+            turn_tiles(g_, turned_g(), p_.value);
+            pack_wide(true);
+            for (uint32_t row = 0; row < rows_; ++row) {
+                tile_regs_acquire_math_clear();
+                copy_init(right_);
+                for (uint32_t i = 0; i < p_.value; ++i) {
+                    read_at(right_, g_ + (row * p_.value + i) * kBf16Tile);
+                    copy_tile(right_, 0, 0);
+                    read_at(right_, out_ + (row * p_.value + i) * kBf16Tile);
+                    copy_tile(right_, 0, 1);
+                    math_begin();
+                    MATH((i == 0 ? vec::add_dots<true>() : vec::add_dots<false>()));
+                    math_end();
+                    MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
+                }
+                reconfig_data_format_srca(right_, wide_);
+                copy_init(wide_);
+                load_wide(lse_ + row * kSumBytes, 3);
+                reconfig_data_format_srca(wide_, right_);
+                math_begin();
+                MATH((vec::set_rows()));
+                math_end();
+                tile_regs_commit();
+                tile_regs_wait();
+                write_at(wide_, state(row));
+                pack_tile<true>(3, wide_, 0);
+                tile_regs_release_math_clear();
+            }
+            return settled();
+        }
+
+        // P and D of the turn's rows and the block's keys, [row][key] each.
+        bool weigh() {
+            pack_wide(false);
+            pack_adds(false);
+            const bool rest = p_.rest_keys != 0 && keys_.first + keys_.count == p_.keys;
+            for (uint32_t row = 0; row < rows_; ++row) {
+                for (uint32_t key = 0; key < keys_.count; ++key) {
+                    tile_regs_acquire_math_clear();
+                    reconfig_data_format_srca(right_, wide_);
+                    copy_init(wide_);
+                    load_wide(state(row), 3);
+                    reconfig_data_format_srca(wide_, right_);
+                    if (rest && key + 1 == keys_.count) {
+                        read_at(right_, arena_ + p_.at_mask);
+                        copy_init(right_);
+                        copy_tile(right_, 0, 0);
+                    }
+                    product_begin(true, 1, 1);
+                    multiply_lines(q_, k_, row, key, p_.head, 0);
+                    multiply_lines(g_, v_, row, key, p_.value, 1);
+                    tile_regs_commit();
+                    tile_regs_wait();
+                    pack_begin();
+                    PACK((vec::powers<1>()));
+                    PACK((vec::differences(p_.scale)));
+                    pack_end();
+                    const uint32_t at = row * keys_.count + key;
+                    write_at(left_, arena_ + p_.at_p);
+                    pack_tile<true>(0, left_, at);
+                    write_at(left_, arena_ + p_.at_d);
+                    pack_tile<true>(1, left_, at);
+                    tile_regs_release_math_clear();
+                }
+            }
+            return true;
+        }
+
+        // Tile `to` of Dst += row `row` of a times row `key` of b, transposed.
+        void multiply_lines(
+            uint32_t a,
+            uint32_t b,
+            uint32_t row,
+            uint32_t key,
+            uint32_t wide,
+            uint32_t to
+        ) {
+            read_at(left_, a + row * wide * kBf16Tile);
+            read_at(right_, b + key * wide * kBf16Tile);
+            for (uint32_t i = 0; i < wide; ++i) {
+                product(i, i, to, true, 1, 1);
+            }
+        }
+
+        // One row of a product of `inner` tiles added to `columns` sums: b's tile
+        // (i, j) at i stride + j.
+        void add_line(
+            uint32_t a,
+            uint32_t b,
+            uint32_t stride,
+            uint32_t inner,
+            uint32_t columns,
+            uint32_t sums
+        ) {
+            for (uint32_t j = 0; j < columns; j += kDstTiles) {
+                const uint32_t n = columns - j < kDstTiles ? columns - j : kDstTiles;
+                tile_regs_acquire_math_clear();
+                read_at(left_, a);
+                read_at(right_, b + j * kBf16Tile);
+                product_begin(false, n, inner);
+                for (uint32_t i = 0; i < inner; ++i) {
+                    product(i, i * stride, 0, false, n, inner);
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+                write_at(wide_, sums + j * kSumBytes);
+                for (uint32_t i = 0; i < n; ++i) {
+                    pack_tile<true>(i, wide_, i);
+                }
+                tile_regs_release_math_clear();
+            }
+        }
+
+        // dq += D k.
+        void add_rows(bool more) {
+            pack_wide(true);
+            pack_adds(more);
+            for (uint32_t row = 0; row < rows_; ++row) {
+                add_line(
+                    arena_ + p_.at_d + row * keys_.count * kBf16Tile,
+                    k_,
+                    p_.head,
+                    keys_.count,
+                    p_.head,
+                    arena_ + p_.at_dq + row * p_.head * kSumBytes
+                );
+            }
+        }
+
+        // dk^T += q^T D and dv^T += g^T P, of the block's keys.
+        void add_keys(bool more) {
+            pack_wide(true);
+            pack_adds(more);
+            for (uint32_t i = 0; i < key_tiles(p_); ++i) {
+                const bool value = i >= p_.head;
+                add_line(
+                    arena_ + p_.at_turned + i * rows_ * kBf16Tile,
+                    arena_ + (value ? p_.at_p : p_.at_d),
+                    keys_.count,
+                    rows_,
+                    keys_.count,
+                    arena_ + p_.at_sums + (i * p_.keys + keys_.first) * kSumBytes
+                );
+            }
+        }
+
+        // `count` tiles of sums as the result's, turned or not.
+        bool give(uint32_t from, uint32_t count, bool turned, bool wide) {
+            if (!compute_.reserve_back(ready_.made, 1)) {  // the last one is written
+                return false;
+            }
+            pack_wide(wide);
+            pack_adds(false);
+            const uint32_t to = wide ? wide_ : left_;
+            write_at(to, arena_ + p_.at_out);
+            reconfig_data_format_srca(right_, wide_);
+            for (uint32_t at = 0; at < count; at += kDstTiles) {
+                const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
+                copy_init(wide_);
+                tile_regs_acquire_math_clear();
+                for (uint32_t i = 0; i < n; ++i) {
+                    load_wide(from + (at + i) * kSumBytes, i);
+                }
+                if (turned) {
+                    transpose_dest_init<true>();
+                    for (uint32_t i = 0; i < n; ++i) {
+                        transpose_dest<true>(i);
+                    }
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+                for (uint32_t i = 0; i < n; ++i) {
+                    pack_tile<true>(i, to, at + i);
+                }
+                tile_regs_release_math_clear();
+            }
+            reconfig_data_format_srca(wide_, right_);
+            cb_push_back(ready_.made, 1);
+            return true;
+        }
+
+        bool give_rows() {
+            return give(arena_ + p_.at_dq, rows_ * p_.head, false, false);
+        }
+
+        // Parts of a head are fp32 terms of sums still to be made.
+        bool give_keys() {
+            const uint32_t all = p_.keys * key_tiles(p_);
+            for (uint32_t at = 0; at < all; at += p_.results) {
+                const uint32_t n = all - at < p_.results ? all - at : p_.results;
+                const uint32_t from = arena_ + p_.at_sums + at * kSumBytes;
+                if (!give(from, n, true, p_.dk.type == kFp32)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        const AttentionBackward& p_;
+        const uint32_t core_;
+        uint32_t rows_ = 0;  // of the turn
+        Band keys_{0, 0};    // of the block
+        uint32_t q_ = 0, g_ = 0, out_ = 0, lse_ = 0, k_ = 0, v_ = 0;
+    };
+
+    inline bool make_backward(
+        km::Compute& compute,
+        uint32_t core,
+        uint32_t arena,
+        const Formats& formats,
+        const Ready& ready
+    ) {
+        AttentionBackward p;
+        if (!copy_words(compute, ready.words, p)) {
+            return false;
+        }
+        return BackwardAttender(compute, p, core, arena, formats, ready).run();
+    }
+
+}  // namespace nn

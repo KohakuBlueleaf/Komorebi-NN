@@ -179,6 +179,10 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]
     left, right = own(), own() if rng.random() < 0.5 else []
     out_batch = [max(a, b) for a, b in zip(left, right or [1] * len(left), strict=True)]
+    summed = rng.random() < 0.2  # over one batch dimension
+    if summed:
+        left = right = [int(rng.choice([1, 2, 7, 40, 128]))]
+        m, k, n, out_batch = min(m, 300), min(k, 100), min(n, 300), []
     dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
     said = {"matmul": [left, right, m, k, n], "dtype": dtype}
     case = Case(memory, rng, said)
@@ -208,8 +212,11 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         words = held.words()
     said["out"] = out_type
     case.out, case.view = out, None
-    case.want = a @ b + bias
-    case.scale = np.abs(a) @ np.abs(b) + np.abs(bias)
+    case.want, case.scale = a @ b, np.abs(a) @ np.abs(b)
+    if summed:
+        said["summed"] = True
+        case.want, case.scale = case.want.sum(0), case.scale.sum(0)
+    case.want, case.scale = case.want + bias, case.scale + np.abs(bias)
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
     case.commands = memory.plan(

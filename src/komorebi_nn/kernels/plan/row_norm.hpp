@@ -107,31 +107,16 @@ namespace nn::plan {
         p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostHeld);
 
         // statistics a tile row at a time: where they lie so already, there
-        const int64_t height = x.sizes[rank - 2];
         std::vector<std::pair<View, View>> after;
         const auto kept = [&](const View* view, uint32_t& address) {
             if (view == nullptr) {
                 return;
             }
-            if (
-                height % 32 == 0 && !view->store.tiles && in_order(*view) &&
-                view->store.type == kFp32
-            ) {
-                address = view->store.address;
-                return;
+            const View made = in_lines(*view, card);
+            address = made.store.address;
+            if (address != view->store.address) {
+                after.push_back({made, *view});
             }
-            const Store lines{0, kFp32, false, {int64_t(p.rows) * 32}};
-            View made = View::whole(lines);
-            made.store.address = address = scratch_of(lines, card);
-            made.sizes = view->sizes;
-            made.strides.assign(rank, 0);
-            int64_t step = (height + 31) / 32 * 32;
-            made.strides[rank - 2] = 1;
-            for (size_t i = rank - 2; i-- > 0;) {
-                made.strides[i] = step;
-                step *= view->sizes[i];
-            }
-            after.push_back({made, *view});
         };
         kept(mean, p.mean);
         kept(&rstd, p.rstd);

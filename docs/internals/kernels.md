@@ -70,7 +70,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention` `attention`);
+  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize` and `attention_backward` by their own
+  names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -237,8 +238,19 @@ in one command. The matrix of scores never leaves the registers.
 - The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
 - Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
   heads is a view.
-- A mask, causal, a gradient, fp32, heads that are not a multiple of 32 wide and fewer heads of
-  k than of q are composed by torch (`Device::attends`).
+- Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
+  before and after. Every tile is cleared past its operand's end: its padding may be infinite.
+- A mask, causal, fp32 and fewer heads of k than of q are composed by torch (`Device::attends`).
+
+`nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
+
+- The forward keeps each row's l, the logarithm of its sum of exponentials, when a gradient may be
+  asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
+- With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
+  are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
+- A head is one core's. Where there are fewer heads than cores, its query rows are shared out, and
+  a reduction adds what each core gives for dk and dv.
+- The sums of a head's keys must fit the arena (`Device::attends_backward`), else it is composed.
 
 One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which
 rounding it to bf16 is 1.7e-3:

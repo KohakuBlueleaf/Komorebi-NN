@@ -10,14 +10,17 @@
 namespace nn {
 
     constexpr uint32_t kBf16Tile = 2048;
+    constexpr uint32_t kLineBytes = 128;  // a tile row's logarithms, fp32
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
 
     struct Attention {
         Pages q, k, v, out;         // their batches: the heads, `runs` of them
         uint32_t runs, rows, keys;  // tile rows of one head's queries and keys
         uint32_t rest;              // keys of the last key tile; 0: all 32
-        uint32_t scale;             // fp32: of a score, times log2(e)
-        uint8_t head, value;        // tiles across: of q and k, of v
+        uint32_t rest_head;         // columns of q's last tile; 0: all 32
+        uint32_t lse;  // bank address of the rows' logarithms, a line a tile row; or 0
+        uint32_t scale;       // fp32: of a score, times log2(e)
+        uint8_t head, value;  // tiles across: of q and k, of v
         uint8_t fidelity;
 
         // `strips` parts of `strip` cores of a grid column, each with a band of the
@@ -33,6 +36,7 @@ namespace nn {
 
         // L1, in bytes from the arena's start.
         uint32_t at_q, at_k, at_stage, at_ones, at_mask, at_p, at_state, at_sum, at_out;
+        uint32_t at_lse, at_line;
     };
 
     static_assert(sizeof(Attention) <= kBlockBytes);
