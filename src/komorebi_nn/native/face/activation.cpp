@@ -771,10 +771,13 @@ namespace knn::face {
         backward(m, "tanh_backward.grad_input", [](Value g, Value y) {
             return g * (1.0 - y * y);
         });
-        backward(m, "silu_backward.grad_input", [](Value g, Value x) {
+        const auto silu_grad = [](Value g, Value x) {
             const Value s = sigmoid(x);
             return g * s * (x * (1.0 - s) + 1.0);
-        });
+        };
+        backward(m, "silu_backward.grad_input", silu_grad);
+        // torch has steps of its own for this form where a device has none
+        backward_new(m, "silu_backward", silu_grad);
         backward(m, "hardsigmoid_backward.grad_input", [](Value g, Value x) {
             return where((x > -3.0) & (x < 3.0), g / 6.0, 0);
         });
