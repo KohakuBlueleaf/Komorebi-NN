@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -521,13 +522,14 @@ namespace nn::plan {
         return command;
     }
 
-    // The copy as two moves by blocks, where none fits a core: tiles between them have
-    // the target's neighbours down their rows, the source's along. False: not worth it.
+    // The copy as two moves by blocks over tiles that have the target's neighbours down
+    // their rows, the source's along. False: there is none, or none in less than `least`.
     inline bool through_tiles(
         const std::vector<int64_t>& sizes,
         View from,
         View to,
         const Card& card,
+        double least,
         std::vector<Command>& commands
     ) {
         std::vector<Turn> turns;
@@ -535,6 +537,7 @@ namespace nn::plan {
         if (!turns_of(sizes, from, to, none, turns) || turns.size() < 2) {
             return false;
         }
+        cut_turns(turns, to, true);
         // the target's neighbours are the last turn; the source's go after them
         const auto along = std::find_if(
             turns.begin(), turns.end() - 1, [](const Turn& turn) {
@@ -570,7 +573,10 @@ namespace nn::plan {
         };
         std::optional<Blocks> into = plan(first, View::whole(between));
         std::optional<Blocks> out = plan(View::whole(between), second);
-        if (!into || !out) {
+        if (
+            !into || !out ||
+            BlockPlanner::time(*into, card) + BlockPlanner::time(*out, card) >= least
+        ) {
             return false;
         }
         into->to.side.address = out->from.side.address = scratch_of(between, card);
@@ -646,11 +652,15 @@ namespace nn::plan {
         const bool whole = whole_pages(move);
         if (!pick.limit) {
             const std::optional<Blocks> blocks = BlockPlanner(move, card, whole).plan();
-            if (blocks) {
-                commands.push_back(command_of(*blocks, card));
+            const double least = blocks ? BlockPlanner::time(*blocks, card) : INFINITY;
+            const bool few = !blocks || blocks->count < card.cores;
+            if (
+                !whole && few && through_tiles(sizes, from, to, card, least, commands)
+            ) {
                 return;
             }
-            if (!whole && through_tiles(sizes, from, to, card, commands)) {
+            if (blocks) {
+                commands.push_back(command_of(*blocks, card));
                 return;
             }
         }

@@ -106,22 +106,21 @@ namespace nn::plan {
                     break;
                 }
                 const std::optional<Blocks> made = with(part);
-                if (made && (!best || time(*made) < least)) {
+                if (made && (!best || time(*made, card_) < least)) {
                     best = made;
-                    least = time(*made);
+                    least = time(*made, card_);
                 }
             }
             return best;
         }
 
-    private:
         // Cycles, about: of the core that ends last, and half of what a bank needs, for
         // the two overlap in part.
-        double time(const Blocks& p) const {
+        static double time(const Blocks& p, const Card& card) {
             constexpr double kAsk = 40;          // of a core for a read
             constexpr double kBankBytes = 45.5;  // a cycle of a bank
             constexpr double kUneven = 1.25;     // the slowest core to the mean one
-            const uint32_t cores = std::min(card_.cores, p.count);
+            const uint32_t cores = std::min(card.cores, p.count);
             // and the first block's way through the core, which nothing overlaps
             const double turns = (
                 given_out(p.count, cores)
@@ -139,11 +138,12 @@ namespace nn::plan {
                                              : 1.5;  // of a core: loops or tables
             const double core = turns * (written * byte + reads * kAsk);
             const double bank = (
-                p.count * (reads * read + written / kBankBytes) / card_.banks
+                p.count * (reads * read + written / kBankBytes) / card.banks
             );
             return std::max(core, bank) + std::min(core, bank) / 2;
         }
 
+    private:
         // A loop's step on a side: places along one axis.
         struct Along {
             uint32_t axis = 0;

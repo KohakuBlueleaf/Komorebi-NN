@@ -144,8 +144,10 @@ each slot of the command ring; the first core zeroes it when every core was told
 A concat's inputs that are alike but for their place are parts of one command (`add_part`): six
 gradients of a chunk are one, not six.
 
-Where no block fits a core, two moves by blocks over tiles between them often do
-(`through_tiles`); the walk takes the rest.
+Where no block fits a core, or there are fewer blocks than cores, two moves by blocks over tiles
+between them often do better (`through_tiles`): an image of 320 x 104 x 152 back from channels last
+is first cut into a matrix a line, 19 tiles making 20, then permuted; 190 us, by the walk 1,050.
+The walk takes the rest.
 
 `tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks on the host, in
 random order, and holds every read, write and add against the call's storages, the plan's places
