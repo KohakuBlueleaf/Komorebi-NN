@@ -1,7 +1,7 @@
 """Attention with causal, a mask and dropout, forward and backward, by the device's
-kernel against the face's composed form, which a call with both a mask and causal gets:
-the same weights dropped, element for element. KOMOREBI_NN_DEVICE=cards, through the
-card queue.
+kernel: without dropout against the face's composed form, which a call with both a mask
+and causal gets; with it against float64 over the weights the kernel is seen to keep,
+whose numbers are its own. KOMOREBI_NN_DEVICE=cards, through the card queue.
 """
 
 import argparse
@@ -78,6 +78,41 @@ def run(qkv, grad, mask, causal, dropout, seed):
     return [out.detach(), *torch.autograd.grad(out, qkv, grad)]
 
 
+def kept_weights(shape, share, seed):
+    """Which weights a call of these sizes keeps, [batch, heads, rows, keys]: with q
+    zero all are alike, and with v the identity the output shows each."""
+    batch, heads, rows, keys, deep = shape[:5]
+    shared = shape[6] if len(shape) > 6 else heads
+    q = torch.zeros(batch, heads, rows, deep, dtype=torch.bfloat16, device="tt")
+    k = torch.zeros(batch, shared, keys, deep, dtype=torch.bfloat16, device="tt")
+    eye = torch.eye(keys, dtype=torch.bfloat16).expand(batch, shared, keys, keys)
+    kept = []
+    for v in eye.split(512, -1):  # v as wide as the kernel takes it
+        torch.manual_seed(seed)
+        out = torch.ops.aten._scaled_dot_product_fused_attention_overrideable(
+            q, k, v.contiguous().to("tt"), None, share, False
+        )[0]
+        kept.append(out.cpu() != 0)
+    return torch.cat(kept, -1)
+
+
+def reference(qkv, grad, mask, kept, share):
+    """The output and the gradients in float64, over the weights `kept`; `mask` hides
+    keys or is added."""
+    q, k, v = (x.double().requires_grad_() for x in qkv)
+    heads = q.shape[1] // k.shape[1]
+    scores = q @ k.repeat_interleave(heads, 1).mT / q.shape[-1] ** 0.5
+    if mask.dtype == torch.bool:
+        scores = scores.masked_fill(~mask, -torch.inf)
+    else:
+        scores = scores + mask
+    # a row that sees no key has weights of 0
+    seen = (scores > -torch.inf).any(-1, keepdim=True)
+    weights = scores.masked_fill(~seen, 0).softmax(-1) * seen
+    out = weights * kept / (1 - share) @ v.repeat_interleave(heads, 1)
+    return [out.detach(), *torch.autograd.grad(out, (q, k, v), grad.double())]
+
+
 def drops_alike(mask):
     """Whether a gradient drops the weights its output dropped, far into the generator's
     numbers. With v and its gradient the identity both show which weights were kept."""
@@ -107,8 +142,6 @@ def main():
     for shape, kind, share in itertools.product(SHAPES, MASKS, args.dropouts):
         batch, heads, rows, keys, deep, value = shape[:6]
         shared = shape[6] if len(shape) > 6 else heads
-        if shared != heads and share:  # composed numbers their weights otherwise
-            continue
         dice = torch.Generator().manual_seed(count)
         sizes = [(rows, deep), (keys, deep), (keys, value), (rows, value)]
         q, k, v, grad = (
@@ -120,8 +153,18 @@ def main():
             grad = torch.randn(batch, heads, rows, keys, generator=dice).bfloat16()
         q, k, v, grad = (x.contiguous().to("tt") for x in (q, k, v, grad))
         mask = mask_of(kind, shape, dice)
-        both = less_largest(with_causal(mask).cpu()).to("tt")
-        want = run((q, k, v), grad, both, True, share, count)
+        if share == 0:
+            both = less_largest(with_causal(mask).cpu()).to("tt")
+            want = run((q, k, v), grad, both, True, share, count)
+        else:
+            host = [x.cpu() for x in (q, k, v)]
+            want = reference(
+                host,
+                grad.cpu(),
+                less_largest(with_causal(mask).cpu()),
+                kept_weights(shape, share, count),
+                share,
+            )
         if kind == "causal":
             made = run((q, k, v), grad, None, True, share, count)
         else:

@@ -187,7 +187,7 @@ namespace nn::plan {
             w.counter[1] = uint32_t(draw.offset >> 33) + high;
             w.key[0] = low;
             w.key[1] = high;
-            w.below = std::ceil(double(float(keep)) * (1 << 24));
+            w.below = std::ceil(double(float(keep)) * (1 << 16));
         }
         return w;
     }
