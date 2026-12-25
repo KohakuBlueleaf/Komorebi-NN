@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../common/watch.hpp"
 #include "cells.hpp"
 #include "pages.hpp"
 
@@ -107,11 +108,27 @@ namespace nn {
                         return false;
                     }
                     cb_pop_front(tokens_.made, 1);
+                    NN_EVENT(kWritten, number_);
                     ++number_;
                     start();
                     return true;
             }
         }
+
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            constexpr uint32_t whys[] = {
+                watch::kDram,
+                watch::kDram,
+                watch::kCompute,
+                watch::kArrival,
+                watch::kCompute,
+                watch::kCompute,
+                watch::kSends
+            };
+            return done() ? watch::kDone : whys[state_];
+        }
+#endif
 
     private:
         void start() {

@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../common/watch.hpp"
 #include "cells.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
@@ -63,6 +64,18 @@ namespace nn {
             }
         }
 
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return (
+                done()
+                    ? watch::kDone
+                    : next_ == total_ || unread(tokens_) == room_
+                        ? watch::kCompute
+                        : watch::kArrival
+            );
+        }
+#endif
+
     private:
         bool arrive() {
             if (
@@ -72,6 +85,7 @@ namespace nn {
                 return false;
             }
             cb_push_back(tokens_, 1);
+            NN_EVENT(kCame, next_);
             ++next_;
             return true;
         }
@@ -151,6 +165,27 @@ namespace nn {
         void clear() {
         }
 
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            const uint32_t before = kValid + route_.slot(landed_ + route_.count - 1);
+            return (
+                done()
+                    ? watch::kDone
+                    : state_ == kSending
+                        ? watch::kSends
+                        : landed_ == own_
+                            ? (cast_ ? watch::kTurn : watch::kPlace)
+                            : state_ == kFilling
+                                ? watch::kDram
+                                : !free(landed_)
+                                    ? watch::kPlace
+                                    : cell(route_.cells, before) < landed_
+                                        ? watch::kTurn
+                                        : watch::kSends
+            );
+        }
+#endif
+
     private:
         // Whether every core of the strip has freed the slot of `chunk`.
         bool free(uint32_t chunk) const {
@@ -216,6 +251,7 @@ namespace nn {
                 if (!cast_) {
                     take(own_);
                 }
+                NN_EVENT(kBegun, own_);
                 bytes_ = fill_.begin(own_, place_at(own_), place(own_));
                 issuing_ = true;
                 return true;
@@ -241,6 +277,7 @@ namespace nn {
                     }
                     fill_.finish(at);
                 }
+                NN_EVENT(kLanded, landed_);
                 state_ = kFull;
                 return true;
             }
@@ -252,6 +289,7 @@ namespace nn {
             } else if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
                 return false;
             }
+            NN_EVENT(kCast, landed_);
             state_ = kFilling;
             landed_ += each_;
             return true;
