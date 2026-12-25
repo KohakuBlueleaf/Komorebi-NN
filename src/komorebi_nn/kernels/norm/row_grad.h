@@ -72,7 +72,7 @@ namespace nn {
         uint32_t g, x, dx,
             state;  // state: a mean and an rstd a row, in columns 0 and 1
         uint32_t row, seat, lines;
-        uint32_t last;  // of the core's: its columns' sums are folded
+        uint32_t first, last;  // whether it is the core's first, its last
     };
 
     // A strip holds three bands of four equal or summed rows for each of two tile

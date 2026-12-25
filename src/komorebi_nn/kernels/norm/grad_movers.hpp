@@ -46,8 +46,8 @@ namespace nn {
         const uint32_t bytes = p.page_bytes(), writes = p.writes();
         const uint32_t start = rank % p.wide;  // cores begin at different banks
         uint32_t word = 0, out = 0, seat = 0;
-        const uint32_t end = p.rows * (rank + 1) / size;
-        for (uint32_t row = p.rows * rank / size; row < end; ++row) {
+        const uint32_t begin = p.rows * rank / size, end = p.rows * (rank + 1) / size;
+        for (uint32_t row = begin; row < end; ++row) {
             if (out == p.held) {
                 for (uint32_t i = 0; i < writes; ++i) {
                     if (!take(core, freed, word)) {
@@ -104,7 +104,7 @@ namespace nn {
             }
             const uint32_t at = arena + kGradPiecesAt + seat * sizeof(GradPiece);
             *reinterpret_cast<GradPiece*>(at) = {
-                g, x, x, state, row, seat, lines, row + 1 == end
+                g, x, x, state, row, seat, lines, row == begin, row + 1 == end
             };
             if (!give(core, work, at)) {
                 return false;

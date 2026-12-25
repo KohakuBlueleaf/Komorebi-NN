@@ -174,6 +174,63 @@ namespace nn::grads {
         });
     }
 
+    // The strip of a pair of tiles from its register's page of raw weights, `row` the
+    // first of the pair's four rows of 16: each value four times below one another, by
+    // the transpose; without a page 1. The sums are 0, and the weight in the second
+    // tile's, or a last first one's, columns from `columns` on: nothing is known of
+    // what follows the weight.
+    __attribute__((noinline)) void make_strip(
+        uint32_t row, bool there, bool half, uint32_t tiles, int32_t columns
+    ) {
+        if (there) {
+            const uint32_t format = half ? kBits : kFp32, at = kStrip * kTile + row;
+            TT_SFPLOAD(0, format, ADDR_MOD_7, at);
+            TT_SFPLOAD(4, format, ADDR_MOD_7, at + 2);
+            if (half) {
+                TTI_SFPSHFT(16, 0, 0, 1);
+                TTI_SFPSHFT(16, 0, 4, 1);
+            }
+        } else {
+            TTI_SFPLOADI(0, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+            TTI_SFPLOADI(4, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+        }
+        TTI_SFPMOV(0, 0, 1, 0);
+        TTI_SFPMOV(0, 0, 2, 0);
+        TTI_SFPMOV(0, 0, 3, 0);
+        TTI_SFPMOV(0, 4, 5, 0);
+        TTI_SFPMOV(0, 4, 6, 0);
+        TTI_SFPMOV(0, 4, 7, 0);
+        TTI_SFPTRANSP(0, 0, 0, 0);
+        TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(0, 0));  // the even columns
+        TTI_SFPSTORE(1, kFp32, ADDR_MOD_7, strip_at(0, 0) + 16);
+        TTI_SFPSTORE(2, kFp32, ADDR_MOD_7, strip_at(1, 0));
+        TTI_SFPSTORE(3, kFp32, ADDR_MOD_7, strip_at(1, 0) + 16);
+        TTI_SFPSTORE(4, kFp32, ADDR_MOD_7, strip_at(0, 0) + 2);
+        TTI_SFPSTORE(5, kFp32, ADDR_MOD_7, strip_at(0, 0) + 18);
+        TTI_SFPSTORE(6, kFp32, ADDR_MOD_7, strip_at(1, 0) + 2);
+        TTI_SFPSTORE(7, kFp32, ADDR_MOD_7, strip_at(1, 0) + 18);
+        TTI_SFPLOADI(0, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+        each_columns(2, [&](auto tile, auto i) __attribute__((always_inline)) {
+            constexpr uint32_t t = decltype(tile)::value;
+            constexpr uint32_t in = rows::kColumns[decltype(i)::value];
+            TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(t, 1) + in);
+            TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(t, 2) + in);
+        });
+        if (columns < 32) {
+            constexpr int32_t firsts[4] = {0, 1, 16, 17};
+#pragma GCC unroll 0
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t to = (
+                    (strip_at(tiles - 1, 0) + rows::kColumns[i]) / kRows
+                );
+                v_if((vInt(sfpi::vConstTileId) & 14) >= columns - firsts[i]) {
+                    store(to, vFloat(0.0f));
+                }
+                v_endif;
+            }
+        }
+    }
+
     // The strip's sums of tiles 0 .. tiles - 1: a band's four rows in its first one.
     // The transpose of a vector and three of 0 has a row of it first in each.
     __attribute__((noinline)) void fold(uint32_t tiles) {
