@@ -695,13 +695,7 @@ namespace knn::face {
                 return at::empty({n, 0}, self.options().dtype(at::kLong));
             }
             const T truth = self.is_complex() ? self.ne(0) : self;
-            try {
-                return make(bridge().nonzero(input(truth)), at::kLong);
-            } catch (const Unsupported&) {
-                // The caller waits for the count on the host in any case.
-                naming::fell_back("aten::nonzero");
-                return at::nonzero(truth.cpu()).to(self.device());
-            }
+            return make(bridge().nonzero(input(truth)), at::kLong);
         }
 
         T nonzero_static(const T& self, int64_t size, int64_t fill) {

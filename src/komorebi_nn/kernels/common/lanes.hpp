@@ -29,6 +29,16 @@ namespace nn {
         return __riscv_vle32_v_u32m4(reinterpret_cast<const uint32_t*>(from), vl);
     }
 
+    inline void copy_words(const uint32_t* from, uint32_t* to, uint32_t n) {
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m4(n);
+            __riscv_vse32_v_u32m4(to, __riscv_vle32_v_u32m4(from, vl), vl);
+            from += vl;
+            to += vl;
+            n -= vl;
+        }
+    }
+
     // The page's 1024 elements of 32 bits as `type`, at its start; to nearest even.
     __attribute__((noinline)) void narrowed(uint32_t page, uint8_t type) {
         if (type == kFp32 || type == kI32) {

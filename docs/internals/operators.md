@@ -11,12 +11,8 @@ The host device runs these, and warns.
 
 | Without a kernel | Raises in |
 |---|---|
-| `_cummax_helper` | `cummax`, `mode` |
-| `_cummin_helper` | `cummin`, `nn.functional.multilabel_margin_loss` |
 | `adaptive_max_pool2d` | `nn.functional.adaptive_max_pool1d`, `nn.functional.adaptive_max_pool2d` |
 | `adaptive_max_pool3d` | `nn.functional.adaptive_max_pool3d` |
-| `cumprod` | `cumprod`, `linalg.vander`, `masked.cumprod` |
-| `cumsum` | `cumsum`, `cumulative_trapezoid`, `logcumsumexp`, `masked.cumsum`, `masked_scatter`, `multinomial`, `repeat_interleave`, `unique`, `unique_consecutive` |
 | `max_pool2d_with_indices` | `max_pool2d_with_indices_backward`, `nn.functional.max_pool1d`, `nn.functional.max_pool2d` |
 | `max_pool3d_with_indices` | `nn.functional.max_pool3d` |
 
@@ -30,8 +26,8 @@ The host device runs these, and warns.
 
 ## Their gradient
 
-`masked_select`, `prod`
+None.
 
 ## With complex64
 
-`acos`, `acosh`, `addcdiv`, `addcmul`, `all`, `any`, `argwhere`, `asin`, `asinh`, `atan`, `atanh`, `block_diag`, `cos`, `cosh`, `count_nonzero`, `cross`, `exp2`, `expm1`, `float_power`, `istft`, `ldexp`, `lerp`, `linalg.cross`, `log`, `log10`, `log1p`, `log2`, `logaddexp`, `logical_and`, `logical_not`, `logical_or`, `logical_xor`, `logsumexp`, `masked.logsumexp`, `masked.prod`, `masked.std`, `masked_fill`, `mean`, `nan_to_num`, `nn.functional.l1_loss`, `nn.functional.pad.reflect`, `nn.functional.pad.replicate`, `nn.functional.pad.replicate_negative`, `nn.functional.rms_norm`, `nn.functional.silu.complex`, `nn.functional.tanhshrink`, `nonzero`, `nonzero_static`, `pow`, `reciprocal`, `rsqrt`, `sigmoid`, `sin`, `sinc`, `sinh`, `sqrt`, `square`, `std`, `std.unbiased`, `std_mean`, `std_mean.unbiased`, `stft`, `tan`, `tanh`, `var`, `var.unbiased`, `var_mean`, `var_mean.unbiased`
+`acos`, `acosh`, `addcdiv`, `addcmul`, `all`, `any`, `argwhere`, `asin`, `asinh`, `atan`, `atanh`, `block_diag`, `cos`, `cosh`, `count_nonzero`, `cross`, `cumprod`, `cumsum`, `cumulative_trapezoid`, `exp2`, `expm1`, `float_power`, `istft`, `ldexp`, `lerp`, `linalg.cross`, `linalg.vander`, `log`, `log10`, `log1p`, `log2`, `logaddexp`, `logcumsumexp`, `logical_and`, `logical_not`, `logical_or`, `logical_xor`, `logsumexp`, `masked.cumprod`, `masked.cumsum`, `masked.logsumexp`, `masked.prod`, `masked.std`, `masked_fill`, `mean`, `nan_to_num`, `nn.functional.l1_loss`, `nn.functional.pad.reflect`, `nn.functional.pad.replicate`, `nn.functional.pad.replicate_negative`, `nn.functional.rms_norm`, `nn.functional.silu.complex`, `nn.functional.tanhshrink`, `nonzero`, `nonzero_static`, `pow`, `prod`, `reciprocal`, `rsqrt`, `sigmoid`, `sin`, `sinc`, `sinh`, `sqrt`, `square`, `std`, `std.unbiased`, `std_mean`, `std_mean.unbiased`, `stft`, `tan`, `tanh`, `var`, `var.unbiased`, `var_mean`, `var_mean.unbiased`
