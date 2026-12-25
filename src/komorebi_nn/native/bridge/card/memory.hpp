@@ -34,6 +34,9 @@ namespace knn {
         void upload(const void* data, const Tensor& out) override;
         void download(const Tensor& in, void* data) override;
         void exchange(const Tensor& in, const Tensor& out) override;
+        void combine(
+            std::span<const Tensor> terms, std::span<const Tensor> sums
+        ) override;
         Tensor relabel(
             const Tensor& in, const Dims& shape, Placement placement
         ) override;
@@ -86,7 +89,12 @@ namespace knn {
         );
         Operand part_of(const Tensor& tensor, const std::vector<Box>& boxes) const;
         void round(const Tensor& in, const Tensor& out, int turn);
-        void combine(const Tensor& in, const Tensor& out);
+        // The pages of `parts`, one tensor after another, are shared out: card c takes
+        // its share of them from card c + `turn`, side by side into `shares` (packs);
+        // or that card's share from `shares` there into the parts here.
+        void listed(
+            std::span<const Tensor> parts, const Tensor& shares, int turn, bool packs
+        );
 
         uint32_t fetch_;  // the handler, its program << 8
         mutable std::mutex mutex_;

@@ -270,7 +270,9 @@ namespace knn::face {
             const Dims sizes = dims(w_sizes);
             return (
                 make(
-                    b.conv_weight_grad(input(grad), input(x), sizes, win, groups, held),
+                    b.conv_weight_grad(
+                        input(grad), input(x), sizes, win, groups, held, true
+                    ),
                     dtype
                 )
             );

@@ -6,8 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import builds
 import numpy as np
-import pytest
 from replay import Replay
+
+import pytest
 
 
 @pytest.fixture(scope="session")
@@ -129,6 +130,8 @@ def test_exchanges_equal_the_host_reference(made, cards, seed):
     assert probe.exchanges(queue, seed, 300, False) == ""  # moved by the kernels
     queue.kernels = []
     assert probe.exchanges(queue, seed, 300, True) == ""  # and by the host, with maps
+    for count in (1, 7, 300) if cards > 1 else ():  # a command lists 85 tensors
+        assert probe.combines(queue, seed + count, count) == ""
     assert queue.lost() == "" and queue.allocated() == 0
 
 

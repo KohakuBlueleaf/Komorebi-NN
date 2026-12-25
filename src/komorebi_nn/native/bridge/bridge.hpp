@@ -98,6 +98,24 @@ namespace knn {
         // A tensor of its own with the same values, placed elsewhere.
         Tensor place(const Input& in, Placement placement);
 
+        // ---- open terms ----
+
+        // A result that is a sum over the cards may be asked for `open`: it is then
+        // placed partial, each card holding its own term, until something reads it.
+        // That sums the terms of all open results in one exchange. No other call here
+        // takes an open tensor.
+        static bool is_open(const Input& in) {
+            return in.base.placement.kind == Placement::kPartial;
+        }
+
+        // Its terms are not summed yet.
+        bool has_terms(const Input& in);
+        // `in` with its terms summed, itself when it is not open.
+        Input closed(const Input& in);
+        // `expr`, linear in its inputs, on each card's terms of open tensors of one
+        // shape and dtype: an open tensor. Null when the terms of one are summed.
+        Tensor on_terms(const Expr& expr, Inputs inputs);
+
         // ---- map ----
 
         // One call of `expr` over inputs that broadcast to one shape (`shape`: it, when
@@ -127,7 +145,8 @@ namespace knn {
             uint32_t dims,
             bool keep,
             DType dtype,
-            double correction = 1
+            double correction = 1,
+            bool open = false
         );
         Tensor softmax(const Input& in, int dim, bool log, DType dtype);
 
@@ -149,7 +168,8 @@ namespace knn {
             bool center = true
         );
 
-        // `affine`: the shape weight and bias had. dweight and dbias in its shape.
+        // `affine`: the shape weight and bias had. dweight and dbias in its shape, and
+        // both `open`.
         struct NormalizeGrads {
             Input x, weight, bias;
         };
@@ -162,14 +182,21 @@ namespace knn {
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
-            std::array<bool, 3> wanted
+            std::array<bool, 3> wanted,
+            bool open = false
         );
 
         // ---- contract ----
 
         // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
         // transposed operand is a view. bias (null: none): [n]. b may be a block float.
-        Tensor matmul(const Input& a, const Input& b, const Input& bias, DType dtype);
+        Tensor matmul(
+            const Input& a,
+            const Input& b,
+            const Input& bias,
+            DType dtype,
+            bool open = false
+        );
         // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
         // transposed convolution.
         Input conv(
@@ -194,7 +221,8 @@ namespace knn {
             const Dims& w_shape,
             const Window& window,
             int64_t groups,
-            DType dtype
+            DType dtype,
+            bool open = false
         );
 
         // Shapes as in Device::attention(). lse only when asked. out lies as q does.
@@ -403,10 +431,15 @@ namespace knn {
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
-            std::array<bool, 3> wanted
+            std::array<bool, 3> wanted,
+            bool open
         );
-        // A partial result combined and rounded to `dtype`.
-        Tensor combined(const Tensor& partial, DType dtype);
+        // A partial result combined and rounded to `dtype`; or left open as such a one.
+        Tensor combined(const Tensor& partial, DType dtype, bool open = false);
+        // An open tensor of `dtype` whose terms are `partial`. Under terms_lock_.
+        Tensor opened(const Tensor& partial, DType dtype);
+        // Sums the terms of every open tensor there still is. Under terms_lock_.
+        void close_terms();
         // One card's ceil(n / cards) of n, as a part of the work.
         double share(int64_t n) const;
 
@@ -419,6 +452,12 @@ namespace knn {
         std::mutex copies_lock_;
         std::vector<std::weak_ptr<Storage>> with_copies_;
         uint64_t clock_ = 0;
+
+        // What an open tensor holds: its terms, then their sum.
+        struct Terms;
+        std::mutex terms_lock_;
+        std::vector<std::weak_ptr<Terms>> open_;  // in the order they were made
+        int64_t open_bytes_ = 0;                  // of a card, since the last sum
     };
 
 }  // namespace knn

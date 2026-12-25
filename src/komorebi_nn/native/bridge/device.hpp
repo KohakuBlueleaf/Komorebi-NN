@@ -162,6 +162,17 @@ namespace knn {
         // dtype. Never to partial.
         virtual void exchange(const Tensor& in, const Tensor& out) = 0;
 
+        // The same for many at once: the terms of terms[k], placed partial, into
+        // sums[k], placed same. All terms are of one dtype and one Combine, all sums of
+        // one dtype.
+        virtual void combine(
+            std::span<const Tensor> terms, std::span<const Tensor> sums
+        ) {
+            for (size_t k = 0; k < terms.size(); ++k) {
+                exchange(terms[k], sums[k]);
+            }
+        }
+
         // Waits for every call given so far. Raises nothing: failures stay on storages.
         virtual void wait() = 0;
         // A mark in the order of the calls; whether every call before it is done; wait.
