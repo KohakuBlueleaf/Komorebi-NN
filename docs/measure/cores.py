@@ -21,7 +21,7 @@ from komorebi_nn.kernels.kernels import Kernels
 MAILBOX, MAILBOX_WORDS = 96, 3360  # tt-metal's words of a Blackhole core
 MARK, WORDS, MHZ = 0x4E4E5700, 512, 1350  # watch.hpp's
 CPUS = ["mover A", "mover B", "unpack", "math", "pack"]
-SLOTS = {4: "token", 5: "room", 6: "reads", 7: "writes", 8: "a", 9: "b", 10: "units"}
+SLOTS = {3: "idle", 4: "token", 5: "room", 6: "reads", 7: "writes", 8: "a", 9: "b", 10: "units"}
 WHY = ["done", "compute", "arrival", "place", "turn", "dram", "sends"]
 
 
@@ -151,7 +151,9 @@ def tell(name, notes):
 def main():
     """Runs the cases named."""
     session.families = lambda opened: [
-        Watched(session=opened, form="runtime", log=opened.log)
+        Watched(session=opened, form="runtime", log=opened.log).slots(
+            count=1, home=True, service="shared"
+        )
     ]
     torch.manual_seed(0)
     torch.set_grad_enabled(False)

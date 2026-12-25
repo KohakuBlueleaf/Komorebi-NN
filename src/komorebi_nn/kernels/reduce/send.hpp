@@ -157,6 +157,7 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
+        NN_PART();
         uint32_t at = 0;
         if (!take(core, done, at)) {  // the block is there before the first note
             return false;
@@ -166,7 +167,7 @@ namespace nn {
             const FoldNote& note = *reinterpret_cast<const FoldNote*>(at);
             sender.tell(note);
             const uint32_t frees = note.frees;
-            if (!core.flushed(km::kFlushSent, km::kStWriter)) {
+            if (!NN_TIMED(kWrites, core.flushed(km::kFlushSent, km::kStWriter))) {
                 return false;
             }
             for (uint32_t i = 0; i < frees; ++i) {
