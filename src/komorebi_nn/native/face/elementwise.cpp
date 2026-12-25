@@ -399,7 +399,7 @@ namespace knn::face {
         }
 
         T& div_mode_out(
-            const T& self, const T& other, std::optional<c10::string_view> mode, T& out
+            const T& self, const T& other, std::optional<std::string_view> mode, T& out
         ) {
             if (!mode) {
                 return div_out(self, other, out);

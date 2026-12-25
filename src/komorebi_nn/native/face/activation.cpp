@@ -70,7 +70,7 @@ namespace knn::face {
             });
         }
 
-        T& gelu_out(const T& x, c10::string_view approximate, T& out) {
+        T& gelu_out(const T& x, std::string_view approximate, T& out) {
             const bool half = in_halves(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x);
@@ -82,7 +82,7 @@ namespace knn::face {
         }
 
         T& gelu_backward_out(
-            const T& grad, const T& x, c10::string_view approximate, T& out
+            const T& grad, const T& x, std::string_view approximate, T& out
         ) {
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
