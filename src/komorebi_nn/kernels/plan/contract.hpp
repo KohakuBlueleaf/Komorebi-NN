@@ -535,6 +535,14 @@ namespace nn::plan {
             if (lanes > 1 && chunks == 1) {
                 break;
             }
+            // Casts down columns and along rows of one NoC hold each other up: an
+            // operand has both only where the other is not cast, or once.
+            if (
+                (lanes == 2 && row_bands(p) > 1 && !p.held_b) ||
+                (lanes == 3 && column_bands(p) > 1 && !p.held_a)
+            ) {
+                continue;
+            }
             // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
             // caster of a column reads by the first, one of a row by the other.
             p.swapped = (
