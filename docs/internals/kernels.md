@@ -296,8 +296,8 @@ a move first.
   take 1.4 to 1.9 times as long as one of them alone, and the same plan's time varies with where
   a large image lies. So plans of several cells (640 channels at 64 x 64, VAE convolutions of 256
   and 512 channels) are up to 1.7 times slower than the best.
-- bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
-  by the vector unit.
+- bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
+  vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles of input by output channels, a tap after the
   other. The bridge keeps that copy with the weight until the weight is written.

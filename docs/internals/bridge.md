@@ -216,7 +216,7 @@ What the torch side of Kohaku-TT calls, and what it becomes.
 | `stale` `never_computed` | `Error` at the use |
 | `synchronize` `memory_stats` `mem_info` `reset_peak_memory` `counters` `mesh_counters` `reset_mesh_counters` `mesh_size` `mesh_shape` `shard_min_bytes` | `wait`, `Device::memory`, `counters`, `cards` |
 | `open` `close` `mark_exiting` | making and dropping the `Bridge` |
-| `numerics_push` `numerics_pop` `numerics_current` `numerics_set_backward_probe` | `set_precision` |
+| `numerics_push` `numerics_pop` `numerics_current` `numerics_set_backward_probe` | `numerics::push` `numerics::pop` `numerics::current` |
 | formats: `format` `to_format` `to_nchw` `to_nhwc` `to_head_major` `convert_layout` `view_as` `stored_sizes_of` `device_sizes_of` `fold_rule` `fold_enabled` `flat_vector` `flat_from_taps` `tap_major` `head_major_rule` `head_major_reads` `reset_head_major_reads` `count_head_major_read` `layout_reader` `layout_conversions` `layout_expansions` `nhwc_propagation` `padding_max` `column_programs` | none: the device picks tile or row for each tensor |
 | traces: `trace_begin` `trace_end` `trace_abort` `trace_execute` `trace_release` `trace_placement` `trace_footprint` `trace_l1_state` `traces_alive` `tracing` `set_tracing` `capturing` `keep_in_dram` `try_fence` `unsafe_buffers` `write_epoch` `buffer_range` | none: nothing is captured |
 | TT-NN and its kernels: `cb_budget` `clear_program_cache` `compute_grid` `read_device_profiler` `launch_phases` `reset_launch_phases` `conv_weight_preps` `nhwc_conv_runs` `nhwc_conv_fallbacks` `nhwc_conv_input_moves` `nhwc_conv_last_plan` `nhwc_conv_debug_plan` `nhwc_wgrad_runs` `nhwc_wgrad_last_plan` `nhwc_wgrad_debug_plan` `nhwc_xt_rotates` | none |

@@ -34,7 +34,6 @@ def drawn(share):
 
 def main():
     """Prints a line a share of dropout."""
-    komorebi_nn._C.set_fast(True)
     for share in (0.01, 0.1, 0.5, 0.999):
         torch.manual_seed(7)
         kept = torch.stack([drawn(share) for _ in range(CALLS)]).float()

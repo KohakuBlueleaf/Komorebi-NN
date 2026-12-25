@@ -221,7 +221,6 @@ def main():
     torch.zeros(1, device="tt")  # opens the card
     notes = Notes(sys.modules["komorebi_nn.device"]._open)
     names = [a for a in sys.argv[1:] if a != "--fast"]
-    komorebi_nn._C.set_fast("--fast" in sys.argv)  # HiFi2 in place of HiFi3
     for name in names or CASES:
         call = CASES[name]()
         for _ in range(3):
