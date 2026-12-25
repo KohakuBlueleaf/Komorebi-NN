@@ -1366,6 +1366,16 @@ namespace knn {
         return out;
     }
 
+    // A product takes the bits of an integer for a number's.
+    static void only_floats(const Input& x, const Input& w) {
+        if (!is_float(x.dtype()) || !is_float(w.dtype())) {
+            throw Unsupported(
+                "a convolution or average pooling of integers does not run on tt: give "
+                "it x.float(), whole up to 2^24"
+            );
+        }
+    }
+
     Tensor Bridge::summed_matmul(
         const Input& a, const Input& b, DType dtype, bool open
     ) {
@@ -1414,6 +1424,7 @@ namespace knn {
         DType dtype
     ) {
         const Dims &xs = x.shape(), &ws = w.shape();
+        only_floats(x, w);
         require(
             xs.size() == ws.size() && xs.size() >= 3 && xs.size() <= 5,
             "conv: the input and the weight are [N, C, ..] with 1 to 3 spatial dims"
@@ -1472,6 +1483,7 @@ namespace knn {
         int64_t groups,
         DType dtype
     ) {
+        only_floats(grad, w);
         if (x_shape.count() == 0 || grad.shape().count() == 0) {
             return filled(dtype, x_shape, 0);
         }
@@ -1504,6 +1516,7 @@ namespace knn {
         DType dtype,
         bool open
     ) {
+        only_floats(grad, x);
         if (x.shape().count() == 0 || grad.shape().count() == 0) {
             return filled(dtype, w_shape, 0);
         }
