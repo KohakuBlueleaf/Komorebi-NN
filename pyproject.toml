@@ -27,7 +27,11 @@ Repository = "https://github.com/KohakuBlueleaf/Komorebi-NN"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["komorebi_nn"]
+include = ["komorebi_nn*"]
+
+# The kernels and the queue's thread are compiled where the cards are.
+[tool.setuptools.package-data]
+"*" = ["*.h", "*.hpp", "*.c"]
 
 [tool.black]
 line-length = 88
