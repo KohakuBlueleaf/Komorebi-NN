@@ -44,7 +44,8 @@ namespace nn::plan {
         // Bytes a cycle: the DRAM's, and what each mover's NoC reads and writes.
         double dram = 326, read_a = 313, read_b = 182, write_a = 132, write_b = 232;
         double gathered = 1.40;  // of a byte of a tile read by its faces
-        double issue = 70;       // a page, by the mover that asks for it
+        double issue = 130;      // a page, by the mover that asks for it and casts it
+        double wait = 7000;      // from a free place to its next part, beside its tiles
         double read = 667;       // a tile read by its faces
         double copy = 37.4;      // a run of rows copied in L1
         double clear = 678;      // a tile's padding made zero
@@ -78,6 +79,9 @@ namespace nn::plan {
 
     // Lays the blocks of `p` out in `arena` bytes; false: they do not fit.
     inline bool lay_out(Product& p, uint32_t arena, Copies* copies) {
+        if (p.in_place && p.places_a + p.places_b != 1) {
+            return false;  // the sums' place holds one result
+        }
         const uint32_t block = p.block_m * p.block_n;
         const uint32_t shares = p.split_x * p.split_y;
         const uint32_t inner = p.block_t * p.block_c;
@@ -341,6 +345,30 @@ namespace nn::plan {
         const double cast_a = a * size_a / 2048 * sends.a / p.lanes_a;
         const double cast_b = b * size_b / 2048 * sends.b / p.lanes_b;
 
+        // A place is free for the next chunk once its own is used: so many cycles a
+        // chunk for `slots` of them, or for the first.
+        const auto refill =
+            [&](
+                double tiles, double chunks, uint32_t parts, uint32_t lanes, double each
+            ) {
+                const double share = std::ceil(double(parts) / lanes) / parts;
+                return costs.wait + tiles / chunks * share * each;
+            };
+        const double streams = chunks_of(p), used = e.compute / streams;
+        const double each_a = std::max(size_a / 2048 * sends.a, costs.issue);
+        const double each_b = std::max(size_b / 2048 * sends.b, costs.issue);
+        const double refill_a = (
+            refill(a, p.held_a ? p.turns : streams, p.parts_a, p.lanes_a, each_a)
+        );
+        const double refill_b = (
+            refill(b, p.held_b ? p.turns : streams, p.parts_b, p.lanes_b, each_b)
+        );
+        const auto places = [&](bool held, uint32_t slots, double fill) {
+            return held || slots >= streams ? 0.0 : streams * (used + fill) / slots;
+        };
+        const double places_a = p.gather ? 0 : places(p.held_a, p.slots_a, refill_a);
+        const double places_b = places(p.held_b, p.slots_b, refill_b);
+
         // Compute waits for the first chunks, and the last block's writes for it.
         const double first = (
             (
@@ -348,13 +376,27 @@ namespace nn::plan {
                 p.block_n * inner * size_b * groups_b
             )
         );
-        const double begins = std::min(first, bytes_a + bytes_b) / costs.dram;
+        const double begins = std::max({
+            std::min(first, bytes_a + bytes_b) / costs.dram,
+            p.held_a ? refill_a : 0,
+            p.held_b ? refill_b : 0
+        });
         const double blocks = blocks_of(p), writes = out / costs.dram / blocks;
         const double stalls = p.in_place ? (blocks - 1) * writes : 0;
         double sum = 0;
         for (
             const double time :
-            {e.compute, e.dram - begins, noc_a, noc_b, e.movers, cast_a, cast_b}
+            {
+                e.compute,
+                e.dram - begins,
+                noc_a,
+                noc_b,
+                e.movers,
+                cast_a,
+                cast_b,
+                places_a,
+                places_b
+            }
         ) {
             sum += std::pow(std::max(time, 0.0), costs.beside);
         }
@@ -397,7 +439,7 @@ namespace nn::plan {
     }
 
     // Tiles of a part: a caster reads some beside the one it sends.
-    constexpr uint32_t kPartTiles = 10;
+    constexpr uint32_t kPartTiles = 32;
 
     // Sets how the chunks of `p` come, with `slots` of a streamed operand. False: a
     // part has too many tiles.
@@ -556,6 +598,7 @@ namespace nn::plan {
         const uint32_t blocks = blocks_of(p);
         if (blocks > 1) {
             q.places_b = std::bit_ceil(std::min(blocks, 2 * kMadeTokens));
+            q.in_place = 0;
         }
         if (q.by_a == 0 && blocks <= kMadeTokens && lay_out(q, kArenaBytes, copies)) {
             p = q;
