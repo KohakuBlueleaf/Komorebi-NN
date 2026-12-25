@@ -11,13 +11,14 @@ Unless a section says otherwise:
 
 - **The card** is one Blackhole P150A, 120 cores, in bfloat16. Its clock, read once a second, was 1,350 MHz in
   nearly every reading while it worked, 1,306 at the lowest, and 1,281 to 1,350 during the SDXL pictures.
-- **The V100** has 32 GB. It has no bfloat16 of its own and emulates it, so it was measured in float16 as well. The
-  comparisons use float16, its faster format; the bfloat16 times stand beside them.
+- **The V100** has 32 GB. It is measured in float16, its fastest format that gives right answers. It has no bfloat16 of
+  its own and emulates it: a training step of the diffusion transformer takes 227 ms (7.4 M parameters) and 665 ms (32.6 M)
+  that way, against 61 and 178 in float16.
 - **Both run the same script.** A time is a median after a warm-up, by the host's clock, and the device has finished its
   work before the clock is read.
 - **Versions**: Komorebi e05760a0a, tt-metal v0.81.1, PyTorch 2.15.0 for the card and 2.14.1 with CUDA 12.6 for the V100,
   Linux 7.0.0-56, Tenstorrent's driver 2.13.0, NVIDIA's driver 580.196.
-- **The day** is 2026-12-25. The machine has 96 CPUs and other people's work on it: its load was 60 to 125 while these
+- **The day** is 2026-12-25. The machine has 96 CPUs and other work on it: its load was 60 to 125 while these
   tables were made.
 
 A number in bold is the fastest of its row. "Not measured yet" stands where a number is missing.
@@ -33,17 +34,17 @@ python docs/measure/steps.py --device tt --cards 2
 
 Milliseconds a step.
 
-| Program | Batch | One card | Two cards | V100, fp16 | V100, bf16 | Card / V100, fp16 | TT-NN | tt-xla |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | **271.6** | not measured yet | 298.9 | 1,757 | 0.91 | not measured yet | not measured yet |
-| SDXL VAE, decoding | 1 latent | **195.6** | not measured yet | 262.3 | 1,347 | 0.75 | not measured yet | not measured yet |
-| ViT-B/16, 32 images | 32 images | 35.6 | not measured yet | **24.6** | 140.2 | 1.45 | not measured yet | not measured yet |
-| ViT-B/16, one image | 1 image | **5.8** | not measured yet | 8.5 | 15.1 | 0.68 | not measured yet | not measured yet |
-| Diffusion transformer, 7.4 M | 128 images | 97.7 | 65.9 | **60.8** | 227.0 | 1.61 | not measured yet | not measured yet |
-| Diffusion transformer, 32.6 M | 128 images | 274.1 | **176.7** | 178.3 | 664.6 | 1.54 | not measured yet | not measured yet |
-| Vision transformer, 4.8 M | 256 images | 79.6 | not measured yet | **26.0** | 106.1 | 3.06 | not measured yet | not measured yet |
-| Language model, 4.8 M | 64 x 256 characters | 162.8 | not measured yet | **26.1** | 109.0 | 6.24 | not measured yet | not measured yet |
-| ResNet-18, 11.2 M | 128 images | 184.1 | not measured yet | **18.9** | 703.8 | 9.74 | not measured yet | not measured yet |
+| Program | Batch | One card | Two cards | V100, fp16 | Card / V100 | TT-NN | tt-xla |
+|---|---|---:|---:|---:|---:|---:|---:|
+| SDXL U-Net, a step with guidance | 2 latents | **271.6** | not measured yet | 298.9 | 0.91 | not measured yet | not measured yet |
+| SDXL VAE, decoding | 1 latent | **195.6** | not measured yet | 262.3 | 0.75 | not measured yet | not measured yet |
+| ViT-B/16, 32 images | 32 images | 35.6 | not measured yet | **24.6** | 1.45 | not measured yet | not measured yet |
+| ViT-B/16, one image | 1 image | **5.8** | not measured yet | 8.5 | 0.68 | not measured yet | not measured yet |
+| Diffusion transformer, 7.4 M | 128 images | 97.7 | 65.9 | **60.8** | 1.61 | not measured yet | not measured yet |
+| Diffusion transformer, 32.6 M | 128 images | 274.1 | **176.7** | 178.3 | 1.54 | not measured yet | not measured yet |
+| Vision transformer, 4.8 M | 256 images | 79.6 | not measured yet | **26.0** | 3.06 | not measured yet | not measured yet |
+| Language model, 4.8 M | 64 x 256 characters | 162.8 | not measured yet | **26.1** | 6.24 | not measured yet | not measured yet |
+| ResNet-18, 11.2 M | 128 images | 184.1 | not measured yet | **18.9** | 9.74 | not measured yet | not measured yet |
 
 - The SDXL model is Kohaku-XL Zeta at 1024 x 1024. A step with guidance runs two latents at once. The U-Net's and the VAE's
   inputs are random numbers here; the pictures below are real ones.
@@ -53,7 +54,7 @@ Milliseconds a step.
   one for images of 32 x 32, with batch norm.
 - **Does float16 learn as well?** The 7.4 M diffusion transformer trained 600 steps on a V100, the batches of
   `docs/measure/losses.py` in both formats: the loss
-  on held-out images is 0.1661 in float16 and 0.1660 in bfloat16, and no step was skipped.
+  on held-out images, 0.1661, is the same within 0.0001, and no step was skipped.
 
 A whole picture: the prompt, 28 steps with guidance 5, the decoding and the way to the host. The second picture of a run.
 "Pixels apart" is the mean distance of a pixel from the V100's picture in float32, of 255, from the same noise.
@@ -66,7 +67,6 @@ python docs/measure/picture.py --device tt --out card.png --against float32.png
 |---|---:|---:|---:|---:|
 | one card, bf16 | 8.23 | 284.7 | 220 | 3.14 |
 | V100, fp16 | 9.08 | 300.4 | 622 | 0.83 |
-| V100, bf16 | 50.81 | 1758.9 | 1,380 | 2.97 |
 
 ## Operators
 
@@ -90,33 +90,33 @@ own time is in it. Komorebi-NN reads its operands from DRAM and writes the resul
 - **What costs us most today**: a causal mask has no kernel of its own, so torch composes that attention from other calls.
   An embedding, a permute and a softmax are also far above the least.
 
-| Operator | Komorebi-NN | The least | Share | TT-NN, in DRAM | TT-NN, fastest | V100, fp16 | V100, bf16 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| matmul 128 x 896 x 128 | 19.7 | 1.0 | 5 % | 18.7 | **17.7** | 24.5 | 98.7 |
-| matmul 32 x 4096 x 4096 | 96.1 | 68.8 | 72 % | **84.2** | **84.2** | 88.2 | 590.7 |
-| matmul 1024 x 1024 x 1024 | 43.3 | 12.7 | 29 % | 42.8 | **31.0** | 42.1 | 239.3 |
-| matmul 2048 x 2048 x 2048 | **145.0** | 77.7 | 54 % | not measured yet | not measured yet | 246.1 | 1,702 |
-| matmul 4096 x 4096 x 4096 | 882.9 | 621.4 | 70 % | **830.1** | **830.1** | 1,747 | 13,867 |
-| conv2d 3x3, 320 ch, 64 x 64 | 168.7 | 34.1 | 20 % | 99.3 | **79.8** | 202.9 | 911.8 |
-| conv2d 3x3, 512 ch, 64 x 64 | 229.6 | 87.4 | 38 % | 152.7 | **131.7** | 283.1 | 2,597 |
-| conv2d 3x3, 1280 ch, 32 x 32 | 253.4 | 136.5 | 54 % | 199.8 | **180.0** | 605.8 | 3,355 |
-| conv2d 3x3, 320 ch, 128 x 128 | 326.0 | 136.5 | 42 % | 282.5 | **249.5** | 544.1 | 3,610 |
-| attention 1 x 8 x 1024 x 64 | 116.6 | 9.7 | 8 % | 202.9 | 202.9 | **114.0** | 609.2 |
-| attention 1 x 8 x 4096 x 64 | **1,022** | 155.3 | 15 % | 2,230 | 2,230 | 1,374 | 6,956 |
-| attention 1 x 8 x 1024 x 64, causal | 3,044 | 8.5 | 0.3 % | 170.8 | 170.8 | **101.8** | 740.5 |
-| layer norm 4 x 1024 x 1280 | 87.8 | 42.3 | 48 % | 100.5 | 39.3 | **37.8** | 38.5 |
-| group norm 1 x 320 x 128 x 128 | 294.1 | 42.3 | 14 % | 1,393 | 230.6 | **182.6** | 182.6 |
-| softmax 8 x 1024 x 1024 | 598.7 | 67.7 | 11 % | 168.1 | 141.2 | **51.2** | 54.0 |
-| gelu 2 x 1024 x 5120 | 197.5 | 84.6 | 43 % | 184.7 | 183.1 | **46.1** | 46.3 |
-| add 2 x 1024 x 5120 | 149.3 | 126.9 | 85 % | 150.6 | **11.4** | 65.0 | 65.4 |
-| sum 8 x 1024 x 1024 over dim 1 | 110.7 | 33.9 | 31 % | 73.3 | 51.2 | **29.0** | 29.0 |
-| concat two 1 x 320 x 128 x 128, dim 1 | 120.6 | 84.6 | 70 % | 114.5 | **40.5** | 45.9 | 45.9 |
-| permute 2 x 320 x 128 x 128 to 0231 | 2,238 | 84.6 | 4 % | 848.1 | **149.9** | 194.2 | 194.9 |
-| transpose 4096 x 4096 | 478.4 | 135.4 | 28 % | **178.6** | **178.6** | 319.2 | 320.3 |
-| embedding 8 x 512 of 32000 x 1024 | 980.6 | 33.9 | 3 % | 53.9 | 50.3 | **24.0** | 25.4 |
-| gather 1024 of 8 x 32000, dim 1 | 116.7 | - | - | 348.2 | 188.1 | **14.0** | 11.7 |
-| sort 8 x 32000 | 748.8 | - | - | 3,163 | 2,837 | **109.6** | 107.0 |
-| topk 50 of 8 x 32000 | 335.9 | - | - | 184.0 | 179.1 | **104.9** | 102.5 |
+| Operator | Komorebi-NN | The least | Share | TT-NN, in DRAM | TT-NN, fastest | V100, fp16 |
+|---|---:|---:|---:|---:|---:|---:|
+| matmul 128 x 896 x 128 | 19.7 | 1.0 | 5 % | 18.7 | **17.7** | 24.5 |
+| matmul 32 x 4096 x 4096 | 96.1 | 68.8 | 72 % | **84.2** | **84.2** | 88.2 |
+| matmul 1024 x 1024 x 1024 | 43.3 | 12.7 | 29 % | 42.8 | **31.0** | 42.1 |
+| matmul 2048 x 2048 x 2048 | **145.0** | 77.7 | 54 % | not measured yet | not measured yet | 246.1 |
+| matmul 4096 x 4096 x 4096 | 882.9 | 621.4 | 70 % | **830.1** | **830.1** | 1,747 |
+| conv2d 3x3, 320 ch, 64 x 64 | 168.7 | 34.1 | 20 % | 99.3 | **79.8** | 202.9 |
+| conv2d 3x3, 512 ch, 64 x 64 | 229.6 | 87.4 | 38 % | 152.7 | **131.7** | 283.1 |
+| conv2d 3x3, 1280 ch, 32 x 32 | 253.4 | 136.5 | 54 % | 199.8 | **180.0** | 605.8 |
+| conv2d 3x3, 320 ch, 128 x 128 | 326.0 | 136.5 | 42 % | 282.5 | **249.5** | 544.1 |
+| attention 1 x 8 x 1024 x 64 | 116.6 | 9.7 | 8 % | 202.9 | 202.9 | **114.0** |
+| attention 1 x 8 x 4096 x 64 | **1,022** | 155.3 | 15 % | 2,230 | 2,230 | 1,374 |
+| attention 1 x 8 x 1024 x 64, causal | 3,044 | 8.5 | 0.3 % | 170.8 | 170.8 | **101.8** |
+| layer norm 4 x 1024 x 1280 | 87.8 | 42.3 | 48 % | 100.5 | 39.3 | **37.8** |
+| group norm 1 x 320 x 128 x 128 | 294.1 | 42.3 | 14 % | 1,393 | 230.6 | **182.6** |
+| softmax 8 x 1024 x 1024 | 598.7 | 67.7 | 11 % | 168.1 | 141.2 | **51.2** |
+| gelu 2 x 1024 x 5120 | 197.5 | 84.6 | 43 % | 184.7 | 183.1 | **46.1** |
+| add 2 x 1024 x 5120 | 149.3 | 126.9 | 85 % | 150.6 | **11.4** | 65.0 |
+| sum 8 x 1024 x 1024 over dim 1 | 110.7 | 33.9 | 31 % | 73.3 | 51.2 | **29.0** |
+| concat two 1 x 320 x 128 x 128, dim 1 | 120.6 | 84.6 | 70 % | 114.5 | **40.5** | 45.9 |
+| permute 2 x 320 x 128 x 128 to 0231 | 2,238 | 84.6 | 4 % | 848.1 | **149.9** | 194.2 |
+| transpose 4096 x 4096 | 478.4 | 135.4 | 28 % | **178.6** | **178.6** | 319.2 |
+| embedding 8 x 512 of 32000 x 1024 | 980.6 | 33.9 | 3 % | 53.9 | 50.3 | **24.0** |
+| gather 1024 of 8 x 32000, dim 1 | 116.7 | - | - | 348.2 | 188.1 | **14.0** |
+| sort 8 x 32000 | 748.8 | - | - | 3,163 | 2,837 | **109.6** |
+| topk 50 of 8 x 32000 | 335.9 | - | - | 184.0 | 179.1 | **104.9** |
 
 How far each answer is from float64 (the rms of the difference over the rms of the answer; bfloat16's own rounding is
 1.7e-03), and the setting TT-NN's fastest time needs:
