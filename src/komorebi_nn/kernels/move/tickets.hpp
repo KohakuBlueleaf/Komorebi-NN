@@ -10,8 +10,9 @@
 
 namespace nn {
 
-    // Two words of the command's ring slot on its first core, zero between commands: the
-    // count, and the cores that ask no more. A number is sometimes lost: look_lost().
+    // Two words of the command's ring slot on its first core, zero between commands:
+    // the count, and the cores that ask no more. A number is sometimes lost:
+    // look_lost().
     template <typename Core>
     class Tickets {
     public:
@@ -99,8 +100,9 @@ namespace nn {
             landed_ = false;
         }
 
-        // The add is acknowledged and its number does not come (Komorebi's hazards.md): this
-        // core asks again and takes all from its last to the new one, the lost one too.
+        // The add is acknowledged and its number does not come (Komorebi's hazards.md):
+        // this core asks again and takes all from its last to the new one, the lost one
+        // too.
         void look_lost() {
             if (!landed_) {
                 landed_ = ncrisc_noc_nonposted_atomics_flushed(noc_index);
