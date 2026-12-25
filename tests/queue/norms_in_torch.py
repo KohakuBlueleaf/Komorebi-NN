@@ -1,6 +1,5 @@
 """Torch's norms and softmax on tt at a model's shapes, with their gradients, against
-float64 on the CPU, and what they cost. On cards: KOMOREBI_NN_DEVICE=cards, through the
-machine's card queue."""
+float64 on the CPU, and what they cost. Without a card: KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import copy

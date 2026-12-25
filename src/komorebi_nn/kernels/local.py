@@ -13,7 +13,8 @@ class Local(
 ):
     """`copy`: any strided view, element by element where it must be. `pages`: a move
     of whole pages, which the movers do alone. `map`: a program of steps on elements.
-    `reduce`: such a program's values gathered over dimensions."""
+    `reduce`: such a program's values gathered over dimensions.
+    `normalize`: a layer or RMS norm of rows of tiles."""
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
     work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
@@ -36,7 +37,8 @@ class Local(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
-            return nn::read_move(core, block, at, {work, done, freed, drained}, rank, size) &&
+            const nn::MoveTokens tokens{work, done, freed, drained};
+            return nn::read_move(core, block, at, tokens, rank, size) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -209,6 +211,51 @@ class Local(
             nn::run_block<FoldCompute, FoldCompute>(compute, {work, 0, drained}, done);
             """,
             takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/write.hpp"
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler
+    def normalize(self):
+        """One nn::RowNorm, the command's block."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/read.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_rows(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../norm/compute.hpp"
+            nn::make_rows(compute, work, done);
+            """,
+            takes=[self.work, self.done],
         )
         km.cxx(
             """

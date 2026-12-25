@@ -161,6 +161,19 @@ namespace knn::face {
             return out;
         }
 
+        // The elements of a storage laid in row-major order; when `t` covers it, in the
+        // shape `t` lies in, so that `t` is read as it is from then on.
+        Tensor laid(const at::Tensor& t, const Input& base) {
+            const View v = view_of(t);
+            const Dims shape = permuted(v.sizes, order_of(v));
+            if (!fills(t) || shape == base.shape()) {
+                return bridge().move(base);
+            }
+            const DType held = base.dtype();
+            const Tensor out = bridge().empty(held, shape, place_for(t, held, shape));
+            return bridge().write(WriteOp::put, out, View::whole(base.shape()), base);
+        }
+
         // The view of `t` in what its storage's elements lie in; they are laid in
         // row-major order when it has none.
         Input lying(const at::Tensor& t, Input& base) {
@@ -168,7 +181,7 @@ namespace knn::face {
             if (const auto in = composed(base, v)) {
                 return *in;
             }
-            base = bridge().move(base);
+            base = laid(t, base);
             return {base.base, v};
         }
 
@@ -579,6 +592,20 @@ namespace knn::face {
         }
         Input other = reinterpreted(st, element_type(t.scalar_type()));
         return lying(t, other);
+    }
+
+    Input image(const at::Tensor& t) {
+        const Input in = input(t);
+        TtStorage& st = storage_of(t);
+        if (t.is_contiguous() || !fills(t) || st.dtype != t.scalar_type()) {
+            return in;
+        }
+        const Input own = permuted(in, order_of(view_of(t)));
+        if (own.view == View::whole(own.base.shape)) {
+            return in;
+        }
+        st.base = laid(t, st.base);
+        return elements(t);
     }
 
     Input place_of(const at::Tensor& t) {

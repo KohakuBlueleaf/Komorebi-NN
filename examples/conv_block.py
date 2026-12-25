@@ -1,5 +1,5 @@
 """A small convolutional block on tt beside the same block on the CPU: python
-conv_block.py [--cards 2]. KOMOREBI_NN_DEVICE=cards runs it on Tenstorrent cards."""
+conv_block.py [--cards 2]. KOMOREBI_NN_DEVICE=host runs it without a card."""
 
 import argparse
 import copy

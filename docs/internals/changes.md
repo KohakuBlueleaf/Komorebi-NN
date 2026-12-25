@@ -53,6 +53,7 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
   is the device's attention kernel. A call the kernel does not take (on the cards: a mask, causal, fp32, a backward)
   is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
 - `safetensors` loads onto `device="tt"`.
+- `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 
 ## Different from the CPU, on purpose

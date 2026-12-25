@@ -5,62 +5,20 @@
 #include <stdint.h>
 
 #include "../common/copy.hpp"
+#include "../common/registers.hpp"
 #include "../common/tokens.hpp"
 #include "arena.hpp"
 #include "ops.hpp"
 
 #if defined(COMPILE_FOR_TRISC)
 
-#if defined(TRISC_UNPACK)
-#include "llk_unpack_A.h"
-#include "llk_unpack_common.h"
-#elif defined(TRISC_MATH)
-#include "llk_math_common.h"
-#include "llk_math_eltwise_unary_datacopy.h"
-#include "llk_math_eltwise_unary_sfpu.h"
-#elif defined(TRISC_PACK)
-#include "llk_pack.h"
-#include "llk_pack_common.h"
-#endif
-
 namespace nn {
 
-    // How the unpacker and packer name an element: 32 or 16 bits as they are. As a
-    // Float16_b a NaN would become an infinity and -0 a 0.
-    constexpr uint32_t format_of(bool wide) {
-        return static_cast<uint32_t>(wide ? DataFormat::Int32 : DataFormat::UInt16);
-    }
-
-    constexpr uint32_t page_words(bool wide) {
-        return (wide ? 4096 : 2048) / 16;
-    }
-
     template <DstSync kSync>
-    class MapCompute {
+    class MapCompute : public Registers<kSync> {
     public:
         MapCompute(const Block& block, uint32_t held) :
             block_(block), areas_(block), held_(held) {
-#if defined(TRISC_MATH)
-            _llk_math_pack_sync_init_<kSync, true>();
-            _llk_math_eltwise_unary_datacopy_init_<DataCopyType::A2D, true>(
-                4, format_of(false)
-            );
-            _llk_math_eltwise_unary_sfpu_init_once_();
-#elif defined(TRISC_PACK)
-            _llk_pack_dest_init_<kSync, true>();
-            _llk_pack_init_<>(format_of(true), 16, 32, 4, 1, false);
-#endif
-        }
-
-        // The registers' halves are the next handler's again.
-        void leave() {
-            if constexpr (kSync != DstSync::SyncHalf) {
-#if defined(TRISC_MATH)
-                _llk_math_pack_sync_init_<DstSync::SyncHalf, true>();
-#elif defined(TRISC_PACK)
-                _llk_pack_dest_init_<DstSync::SyncHalf, true>();
-#endif
-            }
         }
 
         void run(const Batch& batch) {
@@ -76,14 +34,6 @@ namespace nn {
         }
 
     protected:
-        // Whether the formats at hand are not those of `wide` elements.
-        bool changes(bool wide) {
-            const uint8_t now = wide ? 2 : 1;
-            const bool changed = now != format_;
-            format_ = now;
-            return changed;
-        }
-
 #if defined(TRISC_UNPACK)
         void unpack(const Batch& batch, uint32_t page) {
             const MapStep* step = block_.steps;
@@ -101,24 +51,7 @@ namespace nn {
                             ? batch.composed[step->a][page]
                             : batch.data + areas_.inputs[step->a] + page * bytes
                 );
-                const uint32_t format = format_of(wide);
-                if (changes(wide)) {
-                    _llk_unpack_reconfig_data_format_srca_impl_<
-                        true,
-                        p_dim_stride_target::FACE_ROW_MAJOR>(
-                            format, format, page_words(wide)
-                        );
-                    _llk_unpack_A_init_<
-                        BroadcastType::NONE,
-                        false,
-                        EltwiseBinaryReuseDestType::NONE,
-                        true>(0, 0, ckernel::DEFAULT_TENSOR_SHAPE, format, format);
-                }
-                _llk_unpack_A_<
-                    BroadcastType::NONE,
-                    false,
-                    EltwiseBinaryReuseDestType::NONE,
-                    true>((at >> 4) - 1, format, format);
+                this->bring(at, wide);
             }
         }
 #endif
@@ -154,16 +87,7 @@ namespace nn {
                         vectors = false;
                     }
                     const bool wide = block_.inputs[step->a].type != kBf16;
-                    const uint32_t format = format_of(wide);
-                    if (changes(wide)) {
-                        _llk_math_reconfig_data_format_srca_<true>(format);
-                    }
-                    _llk_math_eltwise_unary_datacopy_<
-                        DataCopyType::A2D,
-                        kSync,
-                        true,
-                        BroadcastType::NONE,
-                        true>(step->dst, format, format);
+                    this->brought(step->dst, wide);
                     if (!wide) {
                         _llk_math_eltwise_sfpu_start_(0);
                         vectors = true;
@@ -189,16 +113,10 @@ namespace nn {
             for (uint32_t i = 0; i < block_.head->outputs; ++i) {
                 const MapOutput& output = block_.outputs[i];
                 const bool wide = output.type != kBf16;
-                if (changes(wide)) {
-                    const uint32_t format = format_of(wide);
-                    _llk_pack_reconfig_data_format_<true>(
-                        format, format, page_words(wide)
-                    );
-                }
                 const uint32_t at = (
                     batch.data + areas_.outputs[i] + page * (wide ? 4096 : 2048)
                 );
-                _llk_pack_<kSync, true>(output.from, (at >> 4) - 1);
+                this->pack_page(output.from, at, wide);
             }
             _llk_pack_dest_section_done_<kSync, true>();
         }
@@ -236,7 +154,6 @@ namespace nn {
         const Block block_;
         const Areas areas_;
         const uint32_t held_;  // the pages of the held inputs
-        uint8_t format_ = 0;   // of the last element: 1 bf16, 2 32 bits
     };
 
     // The work after the block, to its end; `Pages` is a MapCompute or a FoldCompute.

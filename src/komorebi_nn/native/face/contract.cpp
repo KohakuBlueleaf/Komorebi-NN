@@ -1,4 +1,4 @@
-// Matrix products, convolutions, normalisation, softmax and multi-head attention.
+// Matrix products, normalisation, softmax and multi-head attention.
 #include <c10/core/GradMode.h>
 
 #include "face/op.hpp"
@@ -224,148 +224,6 @@ namespace knn::face {
             }
             if (wanted[2]) {
                 db = w.dim() == 1 ? rows.sum() : rows.sum(0);
-            }
-            return {dx, dw, db};
-        }
-
-        // ---- convolutions ----
-
-        Dims window_dims(Ints v, int64_t n) {
-            Dims d = Dims::filled(static_cast<int>(n), v.empty() ? 1 : v[0]);
-            for (size_t i = 0; i < v.size() && v.size() > 1; ++i) {
-                d[static_cast<int>(i)] = v[i];
-            }
-            return d;
-        }
-
-        Window window(const T& w, Ints stride, Ints padding, Ints dilation) {
-            const int64_t n = w.dim() - 2;
-            const Dims pad = window_dims(padding, n);
-            return {window_dims(stride, n), pad, pad, window_dims(dilation, n)};
-        }
-
-        T convolution(
-            const T& x,
-            const T& w,
-            const OptTensor& bias,
-            Ints stride,
-            Ints padding,
-            Ints dilation,
-            bool transposed,
-            Ints output_padding,
-            int64_t groups
-        ) {
-            const Window win = window(w, stride, padding, dilation);
-            const auto dtype = x.scalar_type();
-            TORCH_CHECK(
-                w.scalar_type() == dtype,
-                "Input type (",
-                dtype,
-                ") and weight type (",
-                w.scalar_type(),
-                ") should be the same"
-            );
-            std::vector<int64_t> sizes{
-                x.size(0), transposed ? w.size(1) * groups : w.size(0)
-            };
-            const Dims more = window_dims(output_padding, w.dim() - 2);
-            for (int64_t i = 2; i < x.dim(); ++i) {
-                const int k = static_cast<int>(i) - 2;
-                const int64_t span = win.dilation[k] * (w.size(i) - 1) + 1;
-                const int64_t pad = 2 * win.pad_low[k];
-                sizes.push_back(
-                    transposed
-                        ? (x.size(i) - 1) * win.stride[k] + span - pad +
-                            (output_padding.empty() ? 0 : more[k])
-                        : (x.size(i) + pad - span) / win.stride[k] + 1
-                );
-            }
-            const T out = blank(sizes, dtype);
-            if (out.numel() == 0) {
-                return out;
-            }
-            const DType held = held_as(dtype);
-            if (!transposed) {
-                settle(
-                    out,
-                    bridge().conv(input(x), input(w), input(bias), win, groups, held)
-                );
-                return out;
-            }
-            const Input y = (
-                bridge().conv_input_grad(
-                    input(x),
-                    input(w),
-                    dims(sizes),
-                    win,
-                    groups,
-                    given(bias) ? DType::fp32 : held
-                )
-            );
-            if (!given(bias)) {
-                settle(out, y);
-                return out;
-            }
-            std::vector<int64_t> channel(x.dim(), 1);
-            channel[1] = -1;
-            Map m(sizes);
-            return m.result(dtype, m(y) + m.f(bias->reshape(channel)));
-        }
-
-        std::tuple<T, T, T> convolution_backward(
-            const T& grad,
-            const T& x,
-            const T& w,
-            Ints stride,
-            Ints padding,
-            Ints dilation,
-            bool transposed,
-            Ints,
-            int64_t groups,
-            Mask3 wanted
-        ) {
-            const Window win = window(w, stride, padding, dilation);
-            const DType held = held_as(x.scalar_type());
-            T dx, dw, db;
-            if (grad.numel() == 0 || x.numel() == 0) {
-                return {
-                    wanted[0] ? at::zeros_like(x) : dx,
-                    wanted[1] ? at::zeros_like(w) : dw,
-                    wanted[2] ? at::zeros({grad.size(1)}, w.options()) : db
-                };
-            }
-            Bridge& b = bridge();
-            if (wanted[0]) {
-                dx = make(
-                    transposed
-                        ? b.conv(input(grad), input(w), {}, win, groups, held)
-                        : b.conv_input_grad(
-                            input(grad), input(w), dims(x.sizes()), win, groups, held
-                        ),
-                    x.scalar_type()
-                );
-                // An output_padding of a stride or more reaches past x.
-                for (int64_t i = 2; i < x.dim(); ++i) {
-                    dx = dx.narrow(i, 0, x.size(i));
-                }
-            }
-            if (wanted[1]) {
-                const T &of = transposed ? x : grad, &with = transposed ? grad : x;
-                dw = (
-                    make(
-                        b.conv_weight_grad(
-                            input(of), input(with), dims(w.sizes()), win, groups, held, true
-                        ),
-                        w.scalar_type()
-                    )
-                );
-            }
-            if (wanted[2]) {
-                std::vector<int64_t> others{0};
-                for (int64_t i = 2; i < grad.dim(); ++i) {
-                    others.push_back(i);
-                }
-                db = grad.sum(others);
             }
             return {dx, dw, db};
         }
@@ -1011,9 +869,6 @@ namespace knn::face {
         op(m, "vdot", &vdot);
         op(m, "linear", &linear);
         op(m, "linear_backward", &linear_backward);
-
-        op(m, "convolution_overrideable", &convolution);
-        op(m, "convolution_backward_overrideable", &convolution_backward);
 
         op(m, "native_layer_norm", &native_layer_norm);
         op(m, "native_layer_norm_backward", &native_layer_norm_backward);

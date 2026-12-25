@@ -5,7 +5,7 @@ import argparse
 import sys
 
 import numpy as np
-from card import BASE, CORES, Memory
+from card import CORES, Memory, card_base
 from map_cases import of_steps, passed_through
 from map_ops import draw_ops, judge
 
@@ -55,7 +55,7 @@ def main():
     parser.add_argument("--steps", action="store_true", help="programs, on a card")
     args = parser.parse_args()
     on_card = args.card or args.ops or args.steps
-    base = BASE if on_card else 4096
+    base = card_base() if on_card else 4096
     memory = Memory(args.megabytes, base, args.cores, args.banks)
     if args.ops:
         return operations(args, memory)

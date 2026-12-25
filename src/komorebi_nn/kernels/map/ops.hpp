@@ -925,6 +925,69 @@ namespace nn {
         });
     }
 
+    // 2^z for z from -126 on, to 2^-13: z's nearest integer goes to the exponent.
+    // Prgm1 = 1.5 2^23.
+    sfpi_inline vFloat short_exp2(vFloat z) {
+        const vFloat shifted = z + sfpi::vConstFloatPrgm1;
+        const vFloat f = z - (shifted - sfpi::vConstFloatPrgm1);
+        vFloat r = 0.0551716685f;
+        r = horner(f, r, 0.242611125f, 0.693260968f, 0.999928057f);
+        return sfpi::as<vFloat>(sfpi::as<vInt>(r) + (sfpi::as<vInt>(shifted) << 23));
+    }
+
+    // 1 / x for x from 1 to 2^126, to 2^-14. Prgm0 = 2.
+    sfpi_inline vFloat short_recip(vFloat x) {
+        const vFloat y = sfpi::approx_recip(x);
+        return y * (sfpi::vConstFloatPrgm0 - x * y);
+    }
+
+    // x times a function that rises from 0 to 1, f(x) = 1 - f(-x): max(x, 0) - t f(-t)
+    // for t = |x|, taken no larger than where that (`tail`) leaves the normal numbers.
+    template <typename Tail>
+    [[gnu::always_inline]] inline void gated(
+        uint32_t dst, const Operand& a, float most, Tail tail
+    ) {
+        sfpi::vConstFloatPrgm0 = 2.0f;
+        sfpi::vConstFloatPrgm1 = 12582912.0f;
+        each([&]() __attribute__((always_inline)) {
+            const vFloat x = get<vFloat>(a);
+            const vFloat t = sfpi::min(sfpi::setsgn(x, 0), most);
+            const vFloat lost = tail(t);
+            vFloat y = sfpi::max(get<vFloat>(a), 0.0f) - lost;
+            v_if(sfpi::is_nan(x)) {
+                y = x;
+            }
+            v_endif;
+            store(dst, y);
+        });
+    }
+
+    // f(-t) = e / (1 + e), e = exp(-t).
+    __attribute__((noinline)) void silu_short(uint32_t dst, const Operand& a) {
+        gated(dst, a, 87.0f, [](vFloat t) __attribute__((always_inline)) {
+            const vFloat e = short_exp2(t * -1.44269504f);
+            return t * short_recip(e + 1.0f) * e;
+        });
+    }
+
+    // The same with exp(-(8 / pi)^(1/2) (t + 0.044715 t^3)).
+    __attribute__((noinline)) void gelu_tanh_short(uint32_t dst, const Operand& a) {
+        gated(dst, a, 10.0f, [](vFloat t) __attribute__((always_inline)) {
+            const vFloat e = short_exp2((t * t * -0.10294324f - 2.30220821f) * t);
+            return t * short_recip(e + 1.0f) * e;
+        });
+    }
+
+    // f(-t) = exp(-t^2 / 2) p(1 / (1 + 0.3 t)), p to 2.3e-4 up to t = 13.4.
+    __attribute__((noinline)) void gelu_short(uint32_t dst, const Operand& a) {
+        gated(dst, a, 13.0f, [](vFloat t) __attribute__((always_inline)) {
+            const vFloat q = short_recip(t * 0.3f + 1.0f);
+            vFloat p = 0.208844766f;
+            p = horner(q, p, 0.0355877765f, 0.137478128f, 0.118204392f) * q;
+            return p * t * short_exp2(t * t * -0.72134752f);
+        });
+    }
+
     // Two polynomials in w = -log((1 - x)(1 + x)) and its root (M. Giles, 2012).
     inline void erfinv(uint32_t dst, const Operand& a, uint32_t spare) {
         log_constants();
@@ -1609,6 +1672,15 @@ namespace nn {
                 NN_ONE(vFloat, lib::_trunc_body_(x));
             case kRound:
                 NN_ONE(vFloat, lib::_round_even_(x));
+            case kSiluShort:
+                silu_short(dst, a);
+                break;
+            case kGeluShort:
+                gelu_short(dst, a);
+                break;
+            case kGeluTanhShort:
+                gelu_tanh_short(dst, a);
+                break;
             case kAnd:
                 NN_TWO(vInt, x & y);
             case kOr:

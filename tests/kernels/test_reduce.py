@@ -1,12 +1,13 @@
-"""Random reductions on a card, over any dimensions, of any layout, dtype and view:
-sums, means, products and variances against float64, the others exact."""
+"""Random reductions over any dimensions, of any layout, dtype and view: planned on the
+host, or with --card run too: sums, means, products and variances against float64, the
+others exact."""
 
 import argparse
 import ctypes
 import sys
 
 import numpy as np
-from card import BASE, CORES, Memory, from_bf16, to_bf16
+from card import CORES, Memory, card_base, from_bf16, to_bf16
 from map_cases import Operand, Program, full_shape, target, wrap
 
 OPS = ["sum", "mean", "prod", "max", "min", "argmax", "argmin", "var"]
@@ -184,8 +185,10 @@ def main():
     parser.add_argument("--cores", type=int, default=CORES)
     parser.add_argument("--most", type=int, default=3000, help="elements of a tensor")
     parser.add_argument("--megabytes", type=int, default=1024)
+    parser.add_argument("--card", action="store_true")
     args = parser.parse_args()
-    memory = Memory(args.megabytes, BASE, args.cores, 8)
+    base = card_base() if args.card else 4096
+    memory = Memory(args.megabytes, base, args.cores, 8)
     cases, calls = [], []
     for i in range(args.cases):
         rng, start = np.random.default_rng((args.seed, i)), memory.next
@@ -195,6 +198,10 @@ def main():
             cases.append(case)
         except MemoryError:
             memory.next = start
+    commands = sum(map(len, calls))
+    if not args.card:  # a reduction needs a card's math
+        print(f"planned {len(cases)} cases, {commands} commands")
+        return False
     _, failed = memory.run_on_card(calls, "reduce")
     wrong, worst = 0, {}
     for i, case in enumerate(cases):
@@ -210,7 +217,7 @@ def main():
                 )
     print("the largest part of the error allowed:", end=" ")
     print({op: round(x, 3) for op, x in sorted(worst.items())})
-    print(f"ran {len(cases)} cases, {sum(map(len, calls))} commands, wrong {wrong}")
+    print(f"ran {len(cases)} cases, {commands} commands, wrong {wrong}")
     return bool(wrong)
 
 

@@ -28,7 +28,8 @@
 //   arithmetic (modulo 2^32), casts to a wider dtype: exact. Casts to bf16: nearest
 //   even. map, each step in fp32: add sub mul 2 u; div sqrt rsqrt recip 4 u; exp exp2
 //   expm1 log log2 log10 log1p 16 u; pow, trigonometric, hyperbolic, erf, erfc, erfinv
-//   32 u; lgamma digamma 64 u (near a zero: that times 1, absolute). sum, mean, prod,
+//   32 u; silu_short gelu_short gelu_tanh_short 2^-11; lgamma digamma 64 u (near a
+//   zero: that times 1, absolute). sum, mean, prod,
 //   scan, scatter add: accumulated in fp32, error of a sum at most (log2(n) + 8) u
 //   times the sum of the magnitudes (scan: n u). softmax, normalize, their gradients:
 //   statistics in fp32, 2^-18 relative. matmul, conv, attention and their gradients:
