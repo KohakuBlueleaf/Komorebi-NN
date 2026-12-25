@@ -60,6 +60,10 @@ namespace nn {
         kDiv,
         kPow,
         kAtan2,
+        // a gradient and a value: a times silu's or gelu's derivative at b, to
+        // a bf16's accuracy
+        kSiluGradShort,
+        kGeluGradShort,
         kSqrt,
         kRsqrt,
         kRecip,
@@ -91,7 +95,7 @@ namespace nn {
         kCeil,
         kTrunc,
         kRound,
-        // these three to a bf16's accuracy; the first two with b = 1 write the bf16
+        // these three to a bf16's accuracy
         kSiluShort,
         kGeluShort,
         kGeluTanhShort,
@@ -118,6 +122,7 @@ namespace nn {
     // One step on the registers dst, a, b, c.
     struct MapStep {
         uint8_t code, dst, a, b, c;
+        uint8_t halves;  // 1: a short step writes the bf16 itself
     };
 
     // A draw's scalars. An element's number within the draw is kFirst, its row times
@@ -143,7 +148,7 @@ namespace nn {
             code == kDrawNormal || code == kErf || code == kErfc || code == kErfinv ||
             code == kLgamma || code == kDigamma || code == kPow || code == kAsinh ||
             code == kAcosh || code == kAtanh || code == kIdiv || code == kGcd ||
-            code == kGeluShort
+            code == kGeluShort || code == kGeluGradShort
         );
     }
 

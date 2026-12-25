@@ -31,6 +31,8 @@ OPS = [
     "div",
     "pow",
     "atan2",
+    "silu_grad_short",
+    "gelu_grad_short",
     "sqrt",
     "rsqrt",
     "recip",
