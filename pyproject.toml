@@ -15,6 +15,10 @@ dependencies = ["torch>=2.6", "komorebi-tt"]
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist", "expecttest", "hypothesis"]
 
+# `import torch` loads the device by itself.
+[project.entry-points."torch.backends"]
+komorebi_nn = "komorebi_nn.plain:loaded"
+
 # Kohaku-TT's names for torch.compile(backend=..), found by torch when it needs them.
 [project.entry-points."torch_dynamo_backends"]
 tt = "komorebi_nn.plain:as_it_is"

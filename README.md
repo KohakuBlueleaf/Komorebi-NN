@@ -9,7 +9,6 @@ slow, for trying code. `examples/conv_block.py` is a block beside its answer on 
 
 ```python
 import torch
-import komorebi_nn
 
 x = torch.randn(4, 8, device="tt")
 model = torch.nn.Linear(8, 3).to("tt")
@@ -18,8 +17,8 @@ loss.backward()
 print(loss, model.weight.grad.norm())
 ```
 
-`tt` is used as any torch device: `.to("tt")`, autograd, `torch.optim` (also `fused=True`), `torch.autocast("tt")`,
-`torch.save` and `torch.load`, `torch.compile`, and `torch.tt` as the counterpart of `torch.cuda`.
+`import torch` loads the installed package. `tt` is used as any torch device: `.to("tt")`, autograd, `torch.optim`
+(also `fused=True`), `torch.autocast("tt")`, `torch.save` and `torch.load`, `torch.compile`, and `torch.tt` as the counterpart of `torch.cuda`.
 
 ## Install
 

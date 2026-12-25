@@ -116,7 +116,7 @@ namespace knn {
     constexpr int kMapInputs = 8;
     constexpr int kMapOutputs = 4;
     constexpr int kMapRegisters = 8;
-    constexpr int kMapSteps = 96;
+    constexpr int kMapSteps = 128;
     constexpr int kMapScalars = 48;
 
     // An expression as a device runs it. Two calls that differ in their scalars only

@@ -36,7 +36,6 @@ namespace knn {
     enum class ScanOp : uint8_t { sum, prod, max, min };
     enum class ScatterOp : uint8_t { put, add, mul, max, min };
     enum class WriteOp : uint8_t { put, add };
-    enum class RandomKind : uint8_t { bits, uniform, normal };
 
     // The calls takes() is asked about. map_output: an output of map() written through
     // a view, in place.
@@ -121,8 +120,8 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
-        // Whether there is a kernel for `call`; asked of the convolutions' gradients,
-        // which the face else makes of conv and matmul.
+        // Whether there is a kernel for `call`; asked of the convolutions' gradients
+        // and of scatter's sums, which the face else makes of conv and matmul.
         virtual bool runs(Call) const {
             return true;
         }
@@ -370,18 +369,6 @@ namespace knn {
         // The positions of the elements that are not 0, [n, rank] i32 in row-major
         // order. Waits, since n is a value. `in` is on every card.
         virtual Tensor nonzero(const Operand& in) = 0;
-
-        // ---- random ----
-
-        // Element e of the whole tensor, counted from `offset` with the last dim's size
-        // rounded up to even, is word e & 1 of Threefry-2x32 (20 rounds) of counter
-        // e >> 1 (low word, high word) under key `seed` (low, high). bits: the word
-        // (i32). uniform: (word >> 8) 2^-24, in [0, 1); bf16 rounds down. normal:
-        // Box-Muller of the pair, r = sqrt(-2 log(((w0 >> 8) + 1) 2^-24)) and t = 2 pi
-        // (w1 >> 8) 2^-24: r cos t where e is even, r sin t where it is odd.
-        virtual void random(
-            RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-        ) = 0;
     };
 
     // The reference: host memory, `cards` pretended cards of `bytes` each.
