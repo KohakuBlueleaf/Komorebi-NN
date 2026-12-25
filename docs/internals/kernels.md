@@ -401,7 +401,8 @@ nothing but y and the statistics is written.
 
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
-so long that one core each is slower than all cores on pieces of them.
+so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
+takes 109 us so and 96 us in pieces, one of 96 tiles 84 and 94.
 
 The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
 torch sees them through a view where a matrix has another number of rows.
@@ -409,7 +410,8 @@ torch sees them through a view where a matrix has another number of rows.
 ### Its gradients
 
 `normalize_backward` (`norm/row_grad.h`, planned by `plan/row_grad.hpp`) makes dx, dweight and dbias in one
-command, under the same conditions. A core holds a tile row of g and x with the forward's statistics.
+command, under the same conditions but the last: few long rows are quicker so too, up to the longest
+that fit the arena (one tile row of 96 tiles in bf16: 211 us, and 271 in pieces). A core holds a tile row of g and x with the forward's statistics.
 Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
 column; then it makes dx of the same pages. The columns' sums stay in L1 from row to row, the weight
 beside them. Of a matrix' last tile row with 16 rows or fewer only the upper half of a page crosses.

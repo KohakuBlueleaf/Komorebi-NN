@@ -134,14 +134,6 @@ namespace nn::plan {
         }
         p.sums.each = p.wide;
 
-        // a row is one core's: where few rows are long, all cores on pieces of them
-        // are quicker, five commands of maps and reductions
-        const double most = double((p.rows + card.cores - 1) / card.cores) * p.wide;
-        const double even = double(p.rows) * p.wide / card.cores;
-        if (most * 1.2 > 75 + 8 * even) {
-            return false;
-        }
-
         uint32_t at = kGradHeadBytes;
         const auto room = [&](uint32_t& place, uint64_t bytes) {
             place = at;
