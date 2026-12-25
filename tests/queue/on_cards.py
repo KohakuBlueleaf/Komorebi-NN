@@ -46,7 +46,7 @@ def calls_program(number=0):
 
 
 def with_calls(opened, copies):
-    """`copies` of the test's kernels beside the package's, whose `fetch` the exchange
+    """`copies` of the test's kernels beside the package's, whose `send` the exchange
     needs, all with one set of compute options."""
     made = [calls_program(n) for n in range(copies)]
     made.append(Kernels(session=opened, form="runtime", beside=made[:1]))
@@ -240,9 +240,9 @@ def many(calls, programs):
 
 def rates(calls):
     """What Device::rates() says: elements a second of an fp32 add on every core, and
-    a link's bytes a second and start, each card reading the next one's memory."""
-    calls.cores = [118]
-    for name in ("add", "fetch") if calls.cards > 1 else ("add",):
+    a link's bytes a second and start, each card writing the next one's memory."""
+    for name in ("add", "send") if calls.cards > 1 else ("add",):
+        calls.cores = [118 if name == "add" else 1]
         for pages in (1, 1024, 32768):
             a, b = calls.empty(pages, True), calls.empty(pages, True)
             calls.fill(a, 0)
@@ -250,7 +250,7 @@ def rates(calls):
             turns = 20 if pages > 1024 else 400
             began = time.perf_counter()
             for _ in range(turns):
-                calls.add(b, a, a) if name == "add" else calls.fetch(b, a)
+                calls.add(b, a, a) if name == "add" else calls.send(b, a)
             calls.wait(calls.last())
             took = (time.perf_counter() - began) / turns
             print(
@@ -362,8 +362,8 @@ def main():
     ):
         if probe is None:
             return
-        *kernels, fetch = opened.kernels()
-        calls = probe.on_cards(*opened.queue, fetch, kernels if own else [])
+        *kernels, send = opened.kernels()
+        calls = probe.on_cards(*opened.queue, send, kernels if own else [])
         stack.callback(calls.close)
         calls.cores = [1, 2, 7, 32, 118]
         print(f"open after {time.perf_counter() - start:.1f} s", flush=True)

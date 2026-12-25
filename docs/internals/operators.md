@@ -13,6 +13,7 @@ The host device runs these, and warns.
 |---|---|
 | `adaptive_max_pool2d` | `nn.functional.adaptive_max_pool1d`, `nn.functional.adaptive_max_pool2d` |
 | `adaptive_max_pool3d` | `nn.functional.adaptive_max_pool3d` |
+| `komorebi_nn.sdpa_varlen` | `komorebi_nn.sdpa_varlen` |
 | `max_pool2d_with_indices` | `max_pool2d_with_indices_backward`, `nn.functional.max_pool1d`, `nn.functional.max_pool2d` |
 | `max_pool3d_with_indices` | `nn.functional.max_pool3d` |
 
@@ -27,6 +28,10 @@ The host device runs these, and warns.
 ## Their gradient
 
 None.
+
+## With integers
+
+`nn.functional.avg_pool1d`, `nn.functional.avg_pool2d`, `nn.functional.avg_pool3d`, `nn.functional.conv1d`, `nn.functional.conv2d`, `nn.functional.conv3d`, `nn.functional.conv_transpose1d`, `nn.functional.conv_transpose2d`, `nn.functional.conv_transpose3d`, `nn.functional.local_response_norm`
 
 ## With complex64
 

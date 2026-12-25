@@ -141,9 +141,9 @@ namespace knn {
     }  // namespace
 
     CardDevice::CardDevice(
-        std::shared_ptr<Queue> queue, uint32_t fetch, std::vector<uint32_t> kernels
+        std::shared_ptr<Queue> queue, uint32_t send, std::vector<uint32_t> kernels
     ) :
-        CardMemory(std::move(queue), fetch),
+        CardMemory(std::move(queue), send),
         kernels_(std::move(kernels)),
         tables_(cards()) {
         for (int c = 0; c < cards(); ++c) {
@@ -190,7 +190,7 @@ namespace knn {
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
-                spec.cores, queue_->banks(), scratch, spec.columns, spec.panels
+                workers(c), queue_->banks(), scratch, spec.columns, spec.panels
             };
             plan(c, at, planned[c]);
             for (plan::Command& command : planned[c]) {  // a block is sent as words
@@ -256,7 +256,7 @@ namespace knn {
 
     // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
     Rates CardDevice::rates() const {
-        return {2.7e10, 5e13, 8.6e9, 3e-5};
+        return {2.7e10, 5e13, 1.0e11, 3e-5};
     }
 
     bool CardDevice::takes(Call call, int, const Operand& operand) const {

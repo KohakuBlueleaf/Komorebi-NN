@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,10 @@ namespace knn {
         // serves: until then its done word is 0, which can read as calls that are done.
         uint64_t first_call = 1;
         uint32_t first_line = 1;
+        std::string log;  // the log file a card's failure names; empty: none
+        // Called now and then while a wait goes on, the queue unlocked; what it
+        // throws ends the wait.
+        std::function<void()> waiting;
     };
 
     // What one card runs for a call: a handler of a program on `cores` of its cores.
@@ -100,13 +105,23 @@ namespace knn {
         std::shared_ptr<CardStorage> allocate(std::span<const uint64_t> bytes);
 
         // Queues a call, commands[c] on card c, or nothing there; returns its number.
-        // crosses: it reads other cards' parts of `reads`. A tensor may be null.
+        // crosses: it works on other cards' parts of them. A tensor may be null.
         uint64_t call(
             const char* name,
             std::span<const Tensor> reads,
             std::span<const Tensor> writes,
             std::span<const std::optional<Command>> commands,
             bool crosses = false
+        );
+
+        // Calls on the same tensors that do not wait for each other, only for those
+        // before the first: no two work on one page. Returns the last one's number.
+        uint64_t together(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::vector<std::optional<Command>>> calls,
+            bool crosses
         );
 
         // Fills pages [first, first + pages) of `out` on `card`: `fill` writes
@@ -183,6 +198,7 @@ namespace knn {
             std::span<const Tensor> writes,
             std::span<const std::optional<Command>> commands,
             bool crosses,
+            std::optional<Uses>& after,
             Lock& lock
         );
         void store(
@@ -207,6 +223,16 @@ namespace knn {
         void settle(uint64_t call);
         void lose(std::string why);
         std::string failure_of(uint64_t call, const Open& open) const;
+        // give() for a call that fills a staged span, given back when it throws.
+        uint64_t give_staged(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::optional<Command>> commands,
+            int at,
+            uint64_t span,
+            Lock& lock
+        );
         // Waits until `ready()` or the cards are lost, looking with the lock held.
         template <class Ready>
         void until(Lock& lock, Ready ready);
@@ -223,6 +249,8 @@ namespace knn {
         uint64_t reaped_;  // every call up to it is done and settled
         std::vector<Open> open_;
         std::string lost_;
+        std::string log_;  // "; the log: FILE" after what a card failed with, or empty
+        std::function<void()> waiting_;
         bool closed_ = false;
     };
 

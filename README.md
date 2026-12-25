@@ -7,7 +7,8 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but
 slow, for trying code; it warns where a card would raise. `examples/conv_block.py` is a block beside its answer on the CPU.
 `examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, `examples/classifier.py` a
-vision transformer that tells them apart, each in about two minutes.
+vision transformer that tells them apart, each in about two minutes. `examples/language.py` trains on the text of
+Python's manual and writes.
 
 ```python
 import torch

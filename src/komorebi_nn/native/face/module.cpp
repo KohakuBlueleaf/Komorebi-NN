@@ -4,8 +4,10 @@
 #include <ATen/detail/PrivateUse1HooksInterface.h>
 #include <ATen/native/CPUFallback.h>
 #include <c10/core/impl/DeviceGuardImplInterface.h>
+#include <sys/syscall.h>
 #include <torch/csrc/autograd/function.h>
 #include <torch/csrc/utils/pybind.h>
+#include <unistd.h>
 
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
@@ -283,7 +285,8 @@ namespace knn::face {
     }
 
     void naming::card_raises() {
-        const std::string name = c10::str("aten::", current_op());
+        const std::string op = current_op();
+        const std::string name = op.starts_with("komorebi_nn") ? op : "aten::" + op;
         if (first_without(name)) {
             TORCH_WARN(
                 name,
@@ -395,14 +398,25 @@ namespace knn::face {
                 const std::vector<std::array<uint64_t, kPlaces>>& places,
                 uint32_t banks,
                 double limit,
-                uint32_t fetch,
-                std::vector<uint32_t> kernels
+                uint32_t send,
+                std::vector<uint32_t> kernels,
+                const std::string& log
             ) {
-                auto queue = (
-                    std::make_shared<Queue>(queue_spec(places, banks, limit))
-                );
+                auto spec = queue_spec(places, banks, limit);
+                spec.log = log;
+                // Python runs a signal's handler between bytecodes only: a wait of
+                // the main thread's lets it run, and what it raises ends the wait.
+                spec.waiting = [] {
+                    if (syscall(SYS_gettid) == getpid()) {
+                        const py::gil_scoped_acquire held;
+                        if (PyErr_CheckSignals() != 0) {
+                            throw py::error_already_set();
+                        }
+                    }
+                };
+                auto queue = std::make_shared<Queue>(std::move(spec));
                 open_bridge(
-                    std::make_unique<CardDevice>(queue, fetch, std::move(kernels)),
+                    std::make_unique<CardDevice>(queue, send, std::move(kernels)),
                     split_from
                 );
             },

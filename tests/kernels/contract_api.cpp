@@ -31,7 +31,9 @@ namespace nn {
     inline void local_reads_begin(uint64_t) {
     }
 
-    inline void local_read(uint64_t self, uint32_t from, uint32_t to, uint32_t bytes) {
+    inline void local_read(
+        uint64_t self, uint32_t from, uint32_t to, uint32_t bytes, bool
+    ) {
         noc_async_read_one_packet(self + from, to, bytes);
     }
 }  // namespace nn

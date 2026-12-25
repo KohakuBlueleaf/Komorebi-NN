@@ -172,6 +172,9 @@ namespace knn {
             for (int d = static_cast<int>(pick(0, 3)); d > 0; --d) {
                 shape.push_back(pick(1, d > 2 ? 3 : 100));
             }
+            if (k == count / 2) {  // one that is added up where it lies
+                shape = {pick(700, 900), pick(800, 1000)};
+            }
             terms.push_back(device.empty(DType::fp32, shape, Placement::partial()));
             const Tensor term = (host->empty(DType::fp32, shape, Placement::partial()));
             for (int c = 0; c < n; ++c) {

@@ -74,5 +74,5 @@ on complex64. `KOMOREBI_NN_CPU_FALLBACK=1` runs a missing operator on the CPU an
 host device it counts what a card would lack. Sparse, quantized and nested tensors and the float8 dtypes are not held,
 also not with the fallback.
 
-On the cards `nonzero`, and what is made of it (`masked_select`, `x[mask]`, one-argument `where`), always runs on the CPU
-and is counted there: the caller waits for the number of results on the host in any case.
+`nonzero`, and what is made of it (`masked_select`, `x[mask]`, one-argument `where`), waits for the card: the number of
+results is a value.
