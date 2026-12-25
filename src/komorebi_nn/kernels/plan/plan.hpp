@@ -16,7 +16,7 @@ namespace nn::plan {
     // The classes' handlers.
     enum class Kernel : uint8_t {
         move_copy,
-        move_pages,
+        move_blocks,
         map,
         reduce,
         contract_product,
@@ -27,7 +27,9 @@ namespace nn::plan {
         sort,
         scan,
         nonzero,
-        pool
+        pool,
+        normalize_backward,
+        poison  // CardDevice::poison alone
     };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
@@ -92,15 +94,6 @@ namespace nn::plan {
             step *= view.sizes[i];
         }
         return view.offset == 0 && step == view.store.count();
-    }
-
-    // What a call does with an operand: a move (concat, gather and write are moves), a
-    // map's input or the output it writes in place, a reduction's input.
-    enum class Use : uint8_t { move, map, map_output, reduce };
-
-    // Whether the plan of such a call reads (or writes) the view as it lies: all do.
-    inline bool takes(Use, const View&) {
-        return true;
     }
 
     // A card. `scratch` gives a storage's bank address, for values between two commands

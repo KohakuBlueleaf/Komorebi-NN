@@ -1,10 +1,12 @@
 #include "bridge/card/device.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "bridge/bridge.hpp"
@@ -38,34 +40,6 @@ namespace knn {
             return {dims.begin(), dims.end()};
         }
 
-        bool block_float(const Operand& operand) {
-            return (
-                operand.base.dtype == DType::bfp8 || operand.base.dtype == DType::bfp4
-            );
-        }
-
-        // Card `card`'s part of an operand, as the planners take it.
-        plan::View view_of(const Operand& operand, int card, bool factor = false) {
-            const Tensor& base = operand.base;
-            if (block_float(operand) && !factor) {
-                throw Error(
-                    std::string("a view of a ") + name(base.dtype) +
-                    " tensor: a block float is moved whole"
-                );
-            }
-            const View& view = operand.views[card];
-            const int cards = static_cast<int>(operand.views.size());
-            plan::View out;
-            out.store.address = address(base, card);
-            out.store.type = static_cast<uint8_t>(base.dtype);
-            out.store.tiles = base.layout == Layout::tile;
-            out.store.shape = list(base.local(cards, card));
-            out.sizes = list(view.sizes);
-            out.strides = list(view.strides);
-            out.offset = view.offset;
-            return out;
-        }
-
         static_assert(
             static_cast<int>(plan::Op::count_) == static_cast<int>(Op::count_) &&
             nn::kScalarBit == kScalar && nn::kOutsideAt == KNQ_OUTSIDE_AT
@@ -96,24 +70,6 @@ namespace knn {
         plan::Window window_of(const Window& window) {
             return {list(window.stride), list(window.pad_low), list(window.dilation)};
         }
-
-        // The views a plan takes for one card; one that is not there is null.
-        struct CardViews {
-            int cards, card;
-            std::deque<plan::View> views;
-
-            const plan::View* operator()(const Operand& operand) {
-                if (!operand) {
-                    return nullptr;
-                }
-                views.push_back(view_of(operand, card));
-                return &views.back();
-            }
-
-            const plan::View* operator()(const Tensor& tensor) {
-                return (*this)(tensor ? Operand(tensor, cards) : Operand{});
-            }
-        };
 
         std::vector<Tensor> given(std::initializer_list<Tensor> tensors) {
             std::vector<Tensor> some;
@@ -150,6 +106,7 @@ namespace knn {
     ) :
         CardMemory(std::move(queue), send),
         kernels_(std::move(kernels)),
+        check_plans_(std::getenv("KOMOREBI_NN_CHECK_PLANS") != nullptr),
         tables_(cards()) {
         for (int c = 0; c < cards(); ++c) {
             products_.emplace_back([this, c](const std::vector<uint32_t>& words) {
@@ -176,32 +133,244 @@ namespace knn {
         return at;
     }
 
-    void CardDevice::run(
-        const char* name, std::vector<Tensor> operands, const Planner& plan
+    void CardDevice::poison(std::optional<uint32_t> word, std::optional<int64_t> only) {
+        poison_only_ = only.value_or(-1);
+        poisonable_ = 0;
+        poison_ = word ? static_cast<int64_t>(*word) : -1;
+    }
+
+    void CardDevice::fill_arenas(const std::vector<std::optional<Command>>& commands) {
+        const uint32_t kernel = kernels_.at(static_cast<size_t>(plan::Kernel::poison));
+        std::vector<std::optional<Command>> fills(commands.size());
+        for (size_t c = 0; c < commands.size(); ++c) {
+            if (commands[c]) {
+                Command& fill = fills[c].emplace();
+                fill.handler = kernel & 0xFF;
+                fill.program = kernel >> 8;
+                fill.cores = commands[c]->cores;
+                fill.args[0] = static_cast<uint32_t>(poison_.load());
+            }
+        }
+        queue_->wait(queue_->last());
+        const int64_t number = poisonable_++, only = poison_only_;
+        if (only < 0 || only == number) {
+            queue_->wait(queue_->call("poison", {}, {}, fills));
+        }
+    }
+
+    // The first of the commands that use the scratch.
+    void CardDevice::fill_scratch(
+        uint32_t address, uint64_t bytes, uint32_t page_bytes, Commands& commands
     ) {
-        count(name);
-        const int n = cards();
-        std::vector<Commands> planned(n);
-        size_t most = 0;
-        for (int c = 0; c < n; ++c) {
-            const auto scratch = [&](int64_t pages, uint32_t page_bytes) {
-                std::vector<uint64_t> bytes(n, 0);
-                bytes[c] = (pages + queue_->banks() - 1) / queue_->banks() * page_bytes;
-                Tensor between;  // seen by its address alone
-                between.shape = {pages * kPageElements};
-                between.storage = queue_->allocate(bytes);
-                operands.push_back(between);
-                return address(between, c);
+        const auto word = static_cast<uint32_t>(poison_.load());
+        const DType type = (
+            page_bytes == bytes_of(DType::fp32, kPageElements)
+                ? DType::fp32
+                : page_bytes == bytes_of(DType::bf16, kPageElements)
+                    ? DType::bf16
+                    : DType::u8
+        );
+        const plan::Store store{
+            address,
+            static_cast<uint8_t>(type),
+            false,
+            {static_cast<int64_t>(bytes / page_bytes) * kPageElements}
+        };
+        const plan::Card at{workers(0), queue_->banks(), {}, 0, {}};
+        const double value = type == DType::u8 ? 127 : std::bit_cast<float>(word);
+        fill(plan::View::whole(store), value, at, commands);
+    }
+
+    // `pages` pages of scratch in card `card`'s memory, seen by its address alone.
+    Tensor CardDevice::scratch(int card, int64_t pages, uint32_t page_bytes) {
+        std::vector<uint64_t> bytes(cards(), 0);
+        bytes[card] = (pages + queue_->banks() - 1) / queue_->banks() * page_bytes;
+        Tensor between;
+        between.shape = {pages * kPageElements};
+        between.storage = queue_->allocate(bytes);
+        return between;
+    }
+
+    CardCommands CardDevice::plan_all(
+        std::span<const Tensor> operands,
+        const Planner& plan,
+        bool apart,
+        const std::function<uint32_t(int, int64_t, uint32_t)>& scratch
+    ) {
+        const std::vector<Tensor> given(operands.begin(), operands.end());
+        CardCommands planned(cards());
+        for (int c = 0; c < cards(); ++c) {
+            const auto between = [&](int64_t pages, uint32_t page_bytes) {
+                const uint32_t to = scratch(c, pages, page_bytes);
+                if (poison_ >= 0 && poison_only_ < 0) {
+                    const uint64_t banks = queue_->banks();
+                    const uint64_t rows = (pages + banks - 1) / banks;
+                    fill_scratch(to, rows * page_bytes * banks, page_bytes, planned[c]);
+                }
+                return to;
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
-                workers(c), queue_->banks(), scratch, spec.columns, spec.panels
+                workers(c), queue_->banks(), between, spec.columns, spec.panels
             };
-            plan(c, at, planned[c]);
+            Views see(cards(), c, given, apart);
+            plan(see, at, planned[c]);
             for (plan::Command& command : planned[c]) {  // a block is sent as words
                 command.block.resize((command.block.size() + 3) / 4 * 4);
             }
-            most = std::max(most, planned[c].size());
+        }
+        return planned;
+    }
+
+    Command CardDevice::command_of(
+        const plan::Command& from, std::span<const uint32_t> block
+    ) const {
+        const uint32_t kernel = kernels_.at(static_cast<size_t>(from.kernel));
+        Command command;
+        command.handler = kernel & 0xFF;
+        command.program = kernel >> 8;
+        command.cores = from.cores;
+        command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
+        command.indexed = from.indexed;
+        command.block = block;
+        return command;
+    }
+
+    void CardDevice::keep_plan(
+        const CallKey& key,
+        std::span<const Tensor> operands,
+        const CardCommands& planned,
+        const std::vector<Scratch>& made,
+        const Planner& plan
+    ) {
+        size_t asked = 0;
+        bool alike = true;
+        const CardCommands moved = plan_all(
+            operands, plan, true, [&](int c, int64_t pages, uint32_t page_bytes) {
+                const size_t k = asked++;
+                alike = (
+                    alike && k < made.size() && made[k].card == c &&
+                    made[k].pages == pages && made[k].page_bytes == page_bytes
+                );
+                return alike ? made[k].address + Views::shift(operands.size() + k) : 0;
+            }
+        );
+        if (!alike || asked != made.size()) {
+            return;
+        }
+        if (const auto kept = learn(planned, moved, operands, made)) {
+            kept->key = key.words();
+            plans_.add(kept, key);
+        }
+    }
+
+    void CardDevice::repeat(
+        const char* name,
+        std::vector<Tensor> operands,
+        const KeptPlan& kept,
+        const Planner& plan
+    ) {
+        const size_t given = operands.size();
+        for (const Scratch& some : kept.scratch) {
+            operands.push_back(scratch(some.card, some.pages, some.page_bytes));
+        }
+        const int n = cards();
+        CardCommands fresh;
+        if (check_plans_) {
+            size_t k = given;
+            fresh = plan_all(
+                std::span(operands).first(given),
+                plan,
+                false,
+                [&](int c, int64_t, uint32_t) {
+                    return address(operands.at(k++), c);
+                }
+            );
+        }
+        std::vector<std::vector<uint32_t>> blocks(n);
+        std::vector<std::optional<Command>> commands(n);
+        std::vector<Tensor> reads, writes;
+        const auto take = [&](
+            const std::vector<uint32_t>& storages, std::vector<Tensor>& named
+        ) {
+            named.clear();
+            for (const uint32_t k : storages) {
+                named.push_back(operands[k]);
+            }
+        };
+        for (size_t i = 0; i < kept.steps.size(); ++i) {
+            const KeptPlan::Step& step = kept.steps[i];
+            for (int c = 0; c < n; ++c) {
+                commands[c].reset();
+                if (!step.parts[c]) {
+                    continue;
+                }
+                const KeptPlan::Part& part = *step.parts[c];
+                blocks[c] = part.block;
+                for (const KeptPlan::Place& place : part.places) {
+                    blocks[c][place.word] += address(operands[place.storage], c);
+                }
+                commands[c] = command_of(part.command, blocks[c]);
+                if (check_plans_) {
+                    check_plan(name, fresh[c], i, part.command, blocks[c]);
+                }
+            }
+            take(step.reads, reads);
+            take(step.writes, writes);
+            queue_->call(name, reads, writes, commands);
+        }
+    }
+
+    void CardDevice::check_plan(
+        const char* name,
+        const Commands& fresh,
+        size_t i,
+        const plan::Command& kept,
+        std::span<const uint32_t> block
+    ) const {
+        const bool same = (
+            i < fresh.size() && fresh[i].kernel == kept.kernel &&
+            fresh[i].cores == kept.cores && fresh[i].exclusive == kept.exclusive &&
+            fresh[i].indexed == kept.indexed &&
+            fresh[i].block.size() == block.size_bytes() &&
+            std::memcmp(fresh[i].block.data(), block.data(), block.size_bytes()) == 0
+        );
+        if (!same) {
+            throw Error(
+                std::string(name) + ": command " + std::to_string(i) +
+                " of its kept plan is not what the planner gives"
+            );
+        }
+    }
+
+    void CardDevice::run(
+        const char* name, std::vector<Tensor> operands, CallKey key, const Planner& plan
+    ) {
+        count(name);
+        const int n = cards();
+        const bool keeps = key.keeps() && poison_ < 0;
+        if (keeps) {
+            key.add(std::string_view(name)).add(precision.load()).alike(operands);
+            if (const auto kept = plans_.find(key)) {
+                count("kept_plans");
+                return repeat(name, std::move(operands), *kept, plan);
+            }
+        }
+        std::vector<Scratch> made;
+        const CardCommands planned = plan_all(
+            operands, plan, false, [&](int c, int64_t pages, uint32_t page_bytes) {
+                operands.push_back(scratch(c, pages, page_bytes));
+                made.push_back({c, pages, page_bytes, address(operands.back(), c)});
+                return made.back().address;
+            }
+        );
+        size_t most = 0;
+        for (const Commands& commands : planned) {
+            most = std::max(most, commands.size());
+        }
+        if (keeps && plans_.again(key)) {
+            const size_t given = operands.size() - made.size();
+            keep_plan(key, std::span(operands).first(given), planned, made, plan);
         }
         // the storages a command names by their bank addresses on its card
         const auto name_all = [&](
@@ -241,20 +410,18 @@ namespace knn {
                     continue;
                 }
                 const plan::Command& from = planned[c][i];
-                const uint32_t kernel = kernels_.at(static_cast<size_t>(from.kernel));
-                Command command;
-                command.handler = kernel & 0xFF;
-                command.program = kernel >> 8;
-                command.cores = from.cores;
-                command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
-                command.indexed = from.indexed;
-                command.block = {
-                    reinterpret_cast<const uint32_t*>(from.block.data()),
-                    from.block.size() / 4
-                };
-                commands[c] = command;
+                commands[c] = command_of(
+                    from,
+                    {
+                        reinterpret_cast<const uint32_t*>(from.block.data()),
+                        from.block.size() / 4
+                    }
+                );
                 name_all(from.reads, c, reads);
                 name_all(from.writes, c, writes);
+            }
+            if (poison_ >= 0) {
+                fill_arenas(commands);
             }
             queue_->call(name, reads, writes, commands);
         }
@@ -265,8 +432,8 @@ namespace knn {
         return {2.7e10, 5e13, 1.0e11, 3e-5};
     }
 
-    bool CardDevice::takes(Call call, int, const Operand& operand) const {
-        plan::Use use;
+    // The planners copy what their movers cannot read as it lies.
+    bool CardDevice::takes(Call call, int, const Operand&) const {
         switch (call) {
             case Call::write:
             case Call::concat:
@@ -276,35 +443,20 @@ namespace knn {
             case Call::scan:
             case Call::nonzero:
             case Call::max_pool:
-                use = plan::Use::move;
-                break;
             case Call::map:
-                use = plan::Use::map;
-                break;
             case Call::map_output:
-                use = plan::Use::map_output;
-                break;
             case Call::matmul:
             case Call::conv:
             case Call::attention:
             case Call::attention_backward:
-                return true;  // the planner copies what its movers cannot read as it
-                              // lies
             case Call::reduce:
             case Call::softmax:
             case Call::normalize:
             case Call::normalize_backward:
-                use = plan::Use::reduce;
-                break;
+                return true;
             default:
                 return false;
         }
-        for (int c = 0; c < cards(); ++c) {
-            if (operand.local(c).count() && !plan::takes(use, view_of(operand, c))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     // ---- moves ----
@@ -324,8 +476,9 @@ namespace knn {
         }
         run("write",
             {target.base, value.base},
-            [&](int c, const plan::Card& at, Commands& commands) {
-                const plan::View to = view_of(target, c), from = view_of(value, c);
+            CallKey::of(target, value),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                const plan::View to = see(target), from = see(value);
                 plan::plan_move(from.sizes, from, to, at, commands);
             });
     }
@@ -337,12 +490,13 @@ namespace knn {
         }
         run("concat",
             std::move(operands),
-            [&](int c, const plan::Card& at, Commands& commands) {
+            CallKey::of(dim, inputs, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
                 std::vector<plan::View> parts;
                 for (const Operand& in : inputs) {
-                    parts.push_back(view_of(in, c));
+                    parts.push_back(see(in));
                 }
-                plan::plan_concat(parts, dim, view_of(out, c), at, commands);
+                plan::plan_concat(parts, dim, see(out), at, commands);
             });
     }
 
@@ -352,15 +506,9 @@ namespace knn {
         const Operand whole(out, cards());
         run("gather",
             {out, in.base, index.base},
-            [&](int c, const plan::Card& at, Commands& commands) {
-                plan::plan_gather(
-                    view_of(in, c),
-                    dim,
-                    view_of(index, c),
-                    view_of(whole, c),
-                    at,
-                    commands
-                );
+            CallKey::of(dim, in, index, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                plan::plan_gather(see(in), dim, see(index), see(whole), at, commands);
             });
     }
 
@@ -371,19 +519,20 @@ namespace knn {
                 operands.push_back(operand.base);
             }
         }
-        const plan::Program steps = program_of(program);
         run("map",
             std::move(operands),
-            [&](int c, const plan::Card& at, Commands& commands) {
+            CallKey::of(program, inputs, outputs),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
                 std::vector<plan::View> from, to;
                 for (const Operand& in : inputs) {
-                    from.push_back(view_of(in, c));
+                    from.push_back(see(in));
                 }
                 for (const Operand& out : outputs) {
-                    to.push_back(view_of(out, c));
+                    to.push_back(see(out));
                 }
+                const plan::Program steps = program_of(program);
                 plan::plan_map(
-                    steps, from, to, list(outputs[0].start(c)), at, commands
+                    steps, from, to, list(outputs[0].start(see.card)), at, commands
                 );
             });
     }
@@ -413,12 +562,14 @@ namespace knn {
         }
         run(name,
             std::move(operands),
-            [&](int c, const plan::Card& at, Commands& commands) {
+            CallKey::none(),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                const int c = see.card;
                 std::vector<plan::View> views;
                 for (const Operand* in : inputs) {
-                    views.push_back(in->base ? view_of(*in, c, true) : plan::View{});
+                    views.push_back(in->base ? see(*in, true) : plan::View{});
                 }
-                const plan::View to = view_of(whole, c);
+                const plan::View to = see(whole);
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
                     return (
                         plan(c, views, tiles, fidelity(), at, products_[c], commands)
@@ -496,9 +647,10 @@ namespace knn {
         };
         run("reduce",
             {out, in.base},
-            [&](int c, const plan::Card& at, Commands& commands) {
-                const plan::View from = view_of(in, c), to = view_of(whole, c);
-                if (in.local(c).count() == 0) {
+            CallKey::of(op, dims, correction, in, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                const plan::View from = see(in), to = see(whole);
+                if (in.local(see.card).count() == 0) {
                     fill(to, neutral, at, commands);
                 } else {
                     plan::plan_reduce(
@@ -515,25 +667,27 @@ namespace knn {
         for (const Operand& in : inputs) {
             all.push_back(in.base);
         }
-        run("reduce", all, [&](int c, const plan::Card& at, Commands& commands) {
-            std::vector<plan::View> from;
-            for (const Operand& in : inputs) {
-                from.push_back(view_of(in, c));
-            }
-            const plan::View to = view_of(Operand(out, cards()), c);
-            plan::plan_tensors(
-                static_cast<plan::NormTerm>(term), from, to, at, commands
-            );
-        });
+        run("reduce",
+            all,
+            CallKey::of(term, inputs, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                std::vector<plan::View> from;
+                for (const Operand& in : inputs) {
+                    from.push_back(see(in));
+                }
+                plan::plan_tensors(
+                    static_cast<plan::NormTerm>(term), from, see(out), at, commands
+                );
+            });
     }
 
     void CardDevice::softmax(const Operand& in, int dim, bool log, const Tensor& out) {
         run("softmax",
             {out, in.base},
-            [&](int c, const plan::Card& at, Commands& commands) {
-                CardViews seen{cards(), c};
-                if (in.local(c).count() != 0) {
-                    plan::plan_softmax(*seen(in), dim, log, *seen(out), at, commands);
+            CallKey::of(dim, log, in, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (in.local(see.card).count() != 0) {
+                    plan::plan_softmax(see(in), dim, log, see(out), at, commands);
                 }
             });
     }
@@ -545,23 +699,23 @@ namespace knn {
         uint32_t dims,
         double eps,
         const Operand& y,
-        const Tensor& mean,
-        const Tensor& rstd
+        const Operand& mean,
+        const Operand& rstd
     ) {
         run("normalize",
-            given({y.base, mean, rstd, x.base, weight.base, bias.base}),
-            [&](int c, const plan::Card& at, Commands& commands) {
-                CardViews seen{cards(), c};
-                if (x.local(c).count() != 0) {
+            given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
+            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (x.local(see.card).count() != 0) {
                     plan::plan_normalize(
-                        *seen(x),
-                        seen(weight),
-                        seen(bias),
+                        see(x),
+                        see.maybe(weight),
+                        see.maybe(bias),
                         dims,
                         eps,
-                        *seen(y),
-                        seen(mean),
-                        *seen(rstd),
+                        see(y),
+                        see.maybe(mean),
+                        see(rstd),
                         at,
                         commands
                     );
@@ -591,26 +745,26 @@ namespace knn {
                 rstd.base,
                 weight.base
             }),
-            [&](int c, const plan::Card& at, Commands& commands) {
-                CardViews seen{cards(), c};
-                if (x.local(c).count() != 0) {
+            CallKey::of(dims, grad, x, mean, rstd, weight, dx, dweight, dbias),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (x.local(see.card).count() != 0) {
                     plan::plan_normalize_backward(
-                        *seen(grad),
-                        *seen(x),
-                        seen(mean),
-                        *seen(rstd),
-                        seen(weight),
+                        see(grad),
+                        see(x),
+                        see.maybe(mean),
+                        see(rstd),
+                        see.maybe(weight),
                         dims,
-                        seen(dx),
-                        seen(dweight),
-                        seen(dbias),
+                        see.maybe(dx),
+                        see.maybe(dweight),
+                        see.maybe(dbias),
                         at,
                         commands
                     );
                 } else {
                     for (const Tensor* sum : {&dweight, &dbias}) {
-                        if (*sum && sum->local(cards(), c).count() != 0) {
-                            fill(*seen(*sum), 0, at, commands);
+                        if (*sum && sum->local(cards(), see.card).count() != 0) {
+                            fill(see(*sum), 0, at, commands);
                         }
                     }
                 }
@@ -634,17 +788,55 @@ namespace knn {
     namespace {
 
         void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
-            const bool plain = !how.mask && !how.causal && how.offsets_q.empty();
-            if (!plain || q.shape[1] != k.shape[1]) {
+            const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
+            if (!plain || q.shape[1] % k.shape[1] != 0 || how.scale < kLeastScale) {
                 throw Error(
-                    "attention: a mask, causal, packed sequences and shared heads of k "
-                    "and v do not run on the cards yet; compose it under "
+                    "attention: a mask with causal, packed sequences and a scale below "
+                    "0.01 do not run on the cards yet; compose it under "
                     "torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
                 );
             }
         }
 
+        CallKey key_of(const Attention& how) {
+            return CallKey::of(how.mask, how.causal, how.scale, how.dropout, how.draw);
+        }
+
+        // One card's part of what a call asks of the weights; `mask` is kept there.
+        plan::Weighing weighing(
+            const Attention& how, const Operand& q, const Views& see, plan::View& mask
+        ) {
+            plan::Weighing out;
+            if (how.mask) {
+                mask = see(how.mask);
+                out.mask = &mask;
+            }
+            out.causal = how.causal;
+            out.dropout = how.dropout;
+            out.draw = {how.draw.seed, how.draw.offset, false, list(how.draw.steps)};
+            const Dims first = q.start(see.card);
+            for (int i = 0; i < 3; ++i) {
+                out.draw.offset += static_cast<uint64_t>(first[i] * how.draw.steps[i]);
+            }
+            return out;
+        }
+
+        std::vector<Tensor> with_mask(
+            std::vector<Tensor> operands, const Operand& mask
+        ) {
+            if (mask) {
+                operands.push_back(mask.base);
+            }
+            return operands;
+        }
+
     }  // namespace
+
+    bool CardDevice::attends(
+        DType dtype, const Dims& q, const Dims& v, bool plain
+    ) const {
+        return plain && dtype == DType::bf16 && plan::fits_attention(q[1], v[1]);
+    }
 
     bool CardDevice::attends_backward(
         DType dtype, const Dims& q, const Dims& v, bool plain
@@ -672,20 +864,22 @@ namespace knn {
             operands.push_back(lse);
         }
         run("attention",
-            operands,
-            [&](int c, const plan::Card& at, Commands& commands) {
-                if (q.local(c).count() == 0) {
+            with_mask(operands, how.mask),
+            CallKey::of(key_of(how), q, k, v, out, lse),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (q.local(see.card).count() == 0) {
                     return;
                 }
-                const plan::View sums = lse ? view_of(Operand(lse, cards()), c)
-                                            : plan::View{};
+                const plan::View sums = lse ? see(lse) : plan::View{};
+                plan::View mask;
                 plan::plan_attention(
-                    view_of(q, c),
-                    view_of(k, c),
-                    view_of(v, c),
-                    view_of(out, c),
+                    see(q),
+                    see(k),
+                    see(v),
+                    see(out),
                     lse ? &sums : nullptr,
                     how.scale,
+                    weighing(how, q, see, mask),
                     fidelity(),
                     at,
                     commands
@@ -707,33 +901,39 @@ namespace knn {
     ) {
         plain_attention(how, q, k);
         run("attention_backward",
-            {
-                grad.base,
-                q.base,
-                k.base,
-                v.base,
-                out.base,
-                lse.base,
-                dq.base,
-                dk.base,
-                dv.base
-            },
-            [&](int c, const plan::Card& at, Commands& commands) {
-                if (q.local(c).count() == 0) {
+            with_mask(
+                {
+                    grad.base,
+                    q.base,
+                    k.base,
+                    v.base,
+                    out.base,
+                    lse.base,
+                    dq.base,
+                    dk.base,
+                    dv.base
+                },
+                how.mask
+            ),
+            CallKey::of(key_of(how), grad, q, k, v, out, lse, dq, dk, dv),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (q.local(see.card).count() == 0) {
                     return;
                 }
+                plan::View mask;
                 plan::plan_attention_backward(
-                    view_of(grad, c),
-                    view_of(q, c),
-                    view_of(k, c),
-                    view_of(v, c),
-                    view_of(out, c),
-                    view_of(lse, c),
+                    see(grad),
+                    see(q),
+                    see(k),
+                    see(v),
+                    see(out),
+                    see(lse),
                     how.scale,
+                    weighing(how, q, see, mask),
                     fidelity(),
-                    view_of(dq, c),
-                    view_of(dk, c),
-                    view_of(dv, c),
+                    see(dq),
+                    see(dk),
+                    see(dv),
                     at,
                     commands
                 );
@@ -747,14 +947,15 @@ namespace knn {
         const Operand& out,
         const Operand& indices
     ) {
-        run("max_pool", {x.base, out.base, indices.base}, [&](int c, auto&... at) {
+        const CallKey key = (
+            CallKey::of(
+                kernel, window.stride, window.pad_low, window.dilation, x, out, indices
+            )
+        );
+        const std::vector<Tensor> operands{x.base, out.base, indices.base};
+        run("max_pool", operands, key, [&](Views& see, auto&... at) {
             plan::plan_pool(
-                view_of(x, c),
-                list(kernel),
-                window_of(window),
-                view_of(out, c),
-                view_of(indices, c),
-                at...
+                see(x), list(kernel), window_of(window), see(out), see(indices), at...
             );
         });
     }
@@ -773,13 +974,14 @@ namespace knn {
         const Operand whole(target, cards());
         run("scatter",
             {target, index.base, source.base},
-            [&](int c, const plan::Card& at, Commands& commands) {
+            CallKey::of(op, dim, target, index, source),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
                 plan::plan_scatter(
                     static_cast<nn::ScatterOp>(op),
-                    view_of(whole, c).store,
+                    see(whole).store,
                     dim,
-                    view_of(index, c),
-                    view_of(source, c),
+                    see(index),
+                    see(source),
                     at,
                     commands
                 );
@@ -793,16 +995,11 @@ namespace knn {
     void CardDevice::scan(
         ScanOp op, const Operand& in, int dim, const Tensor& out, const Tensor& indices
     ) {
-        run("scan", given({in.base, out, indices}), [&](int c, auto&... at) {
-            CardViews seen{cards(), c};
-            const plan::View* const places = seen(indices);
+        const CallKey key = CallKey::of(op, dim, in, out, indices);
+        run("scan", given({in.base, out, indices}), key, [&](Views& see, auto&... at) {
+            const plan::View* const places = see.maybe(indices);
             plan::plan_scan(
-                static_cast<nn::ScanOp>(op),
-                view_of(in, c),
-                dim,
-                *seen(out),
-                places,
-                at...
+                static_cast<nn::ScanOp>(op), see(in), dim, see(out), places, at...
             );
         });
     }
@@ -817,15 +1014,10 @@ namespace knn {
         const Operand values(out, cards()), places(indices, cards());
         run("sort",
             {in.base, out, indices},
-            [&](int c, const plan::Card& at, Commands& commands) {
+            CallKey::of(dim, descending, in, out, indices),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
                 plan::plan_sort(
-                    view_of(in, c),
-                    dim,
-                    descending,
-                    view_of(values, c),
-                    view_of(places, c),
-                    at,
-                    commands
+                    see(in), dim, descending, see(values), see(places), at, commands
                 );
             });
     }
@@ -838,12 +1030,12 @@ namespace knn {
         const Tensor counts = rows({plan::counts_of(in.shape.count())});
         Tensor out;
         const auto find = [&](std::vector<Tensor> operands) {
-            run("nonzero", std::move(operands), [&](int c, auto&... at) {
-                CardViews seen{cards(), c};
-                const plan::View* const places = seen(out);
+            const CallKey key = CallKey::of(in, counts, out);
+            run("nonzero", std::move(operands), key, [&](Views& see, auto&... at) {
+                const plan::View* const places = see.maybe(out);
                 plan::plan_nonzero(
-                    view_of(in, c),
-                    seen(counts)->store,
+                    see(in),
+                    see.maybe(counts)->store,
                     places ? &places->store : nullptr,
                     at...
                 );

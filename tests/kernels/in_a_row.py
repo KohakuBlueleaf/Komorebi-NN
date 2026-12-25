@@ -66,15 +66,25 @@ def attention(draw):
     keys = draw.upto(90)
     kv = [draw.normal(batch, heads, keys, deep) for _ in "kv"]
     shape = (batch, heads, draw.upto(90), deep)
+    kind = draw.of("none", "none", "causal", "added", "seen")
+    if kind in ("added", "seen"):
+        kv.append(draw.normal(draw.of(1, batch), 1, shape[2], keys))
+
+    def attend(q, k, v, mask=None):
+        mask = mask > 0 if kind == "seen" else mask
+        causal = kind == "causal"
+        return F.scaled_dot_product_attention(q, k, v, mask, is_causal=causal)
+
+    said = f"attention of {keys} keys, mask {kind}"
     if draw.of(True, False):
-        return f"attention of {keys} keys", shape, kv, F.scaled_dot_product_attention
-    return f"gradients of attention of {keys} keys", shape, kv, gradients
+        return said, shape, kv, attend
+    return f"gradients of {said}", shape, kv, lambda *of: gradients(attend, *of)
 
 
-def gradients(*qkv):
+def gradients(attend, q, k, v, *mask):
     """The gradients of attention's inputs for its output's own as one, in a row."""
-    qkv = [x.detach().requires_grad_() for x in qkv]
-    out = F.scaled_dot_product_attention(*qkv)
+    qkv = [x.detach().requires_grad_() for x in (q, k, v)]
+    out = attend(*qkv, *mask)
     made = torch.autograd.grad(out, qkv, out.detach())
     return torch.cat([x.flatten() for x in made])
 

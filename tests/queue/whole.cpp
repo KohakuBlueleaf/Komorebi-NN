@@ -3,6 +3,7 @@
 #include "bridge/card/device.cpp"
 #include "bridge/card/memory.cpp"
 #include "bridge/card/pages.cpp"
+#include "bridge/card/plans.cpp"
 #include "bridge/expr.cpp"
 #include "bridge/host/contract.cpp"
 #include "bridge/host/map.cpp"

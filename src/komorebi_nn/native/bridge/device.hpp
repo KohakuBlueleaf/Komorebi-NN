@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -124,13 +125,20 @@ namespace knn {
     // to the scores. causal: query r sees keys 0 .. r. offsets_q / offsets_k (empty:
     // none): B is 1 and the sequence dim holds sequences back to back, the k-th from
     // offsets[k] to offsets[k + 1]; a query sees the keys of its own sequence, with
-    // causal the first min(Lk, r + 1 + Lk - Lq) of them.
+    // causal the first min(Lk, r + 1 + Lk - Lq) of them. dropout: a weight is 0 where
+    // its uniform number of `draw` is not below 1 - dropout, else over that; the
+    // numbers count keys, heads, the batch, then queries.
     struct Attention {
         Operand mask;
         bool causal = false;
         double scale = 1;
         std::vector<int64_t> offsets_q, offsets_k;
+        double dropout = 0;
+        Draw draw{};
     };
+
+    // The least scale the cards' attention takes.
+    constexpr double kLeastScale = 0.01;
 
     // Bytes on the fullest card.
     // Of matmul, conv, attention and their gradients: bridge.hpp's bounds.
@@ -168,7 +176,7 @@ namespace knn {
         }
 
         // Whether attention() runs for one head's q [Sq, D] and v [Sk, Dv]; `plain`:
-        // without a mask, causal, or fewer heads of k than of q. Else the face composes
+        // not both a mask and causal, a scale of 0.01 or more. Else the face composes
         // it of matmul and softmax.
         virtual bool attends(DType, const Dims&, const Dims&, bool) const {
             return true;
@@ -230,6 +238,13 @@ namespace knn {
         virtual void reset_peak() = 0;
         // From now on the calls are timed, or no longer; the times since the last.
         virtual std::vector<Timed> time(bool on) = 0;
+        // From now on every word of the cores' working memory is `word` before each
+        // command, and of the storages between a call's commands when they are made; or
+        // the former alone, before number `only` of the commands, from 0. Each then
+        // runs by itself. Null: no longer.
+        virtual void poison(
+            std::optional<uint32_t> word, std::optional<int64_t> only
+        ) = 0;
 
         // ---- map ----
 
@@ -273,8 +288,8 @@ namespace knn {
             uint32_t dims,
             double eps,
             const Operand& y,
-            const Tensor& mean,
-            const Tensor& rstd
+            const Operand& mean,
+            const Operand& rstd
         ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,

@@ -501,6 +501,26 @@ namespace knn::face {
         return true;
     }
 
+    bool widened(const at::Tensor& out, const at::Tensor& in) {
+        const TtStorage& st = storage_of(in);
+        const bool wider = (
+            in.scalar_type() == at::kBFloat16 && held_as(out.scalar_type()) == DType::fp32
+        );
+        if (
+            !wider || !Bridge::is_open(st.base) || st.dtype != in.scalar_type() ||
+            !fills(in) || !is_blank(out) || !fills(out) || out.sizes() != in.sizes()
+        ) {
+            return false;
+        }
+        const auto from = composed(st.base, view_of(in));
+        const Tensor made = from ? bridge().widened(*from) : Tensor{};
+        if (!made) {
+            return false;
+        }
+        settle(out, Input(made, from->view));
+        return true;
+    }
+
     Placement place_for(const at::Tensor& t, DType dtype, const Dims& shape) {
         if (storage_of(t).everywhere) {
             return Placement::same();

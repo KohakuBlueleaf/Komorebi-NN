@@ -1,0 +1,533 @@
+"""Writes what the scripts of this folder measured into the README, docs/measured.md
+and docs/images/measured.py:
+
+    python docs/measure/fill.py RECORDS
+
+RECORDS holds what they printed, on one build. What is not there stays as it is:
+
+    models-*.txt    models.py; of several runs of a model, a sweep's too, the median
+    sweep-*.txt     models.py --steps 6 --batches 16,32,64,128,256,512,1024 dit
+    ops/            operators.py --out RECORDS/ops --tag=-1, and so on: the median
+    errors.txt      operators.py --check --out RECORDS/ops
+    where-*.txt     where.py
+    shares-*.txt    steps.py --width 256 --depth 6 --shares, on one card and on two
+    profile.txt     steps.py --width 256 --depth 6 --profile
+
+timeline.py writes its own part of measured.py: run that before. Afterwards draw the
+figures. A number inside a sentence is found by the sentence, in SENTENCES: one that was
+changed since stops the script. It prints the sentences whose numbers moved, for the
+words around a number ("half", "nearly") are a person's to judge."""
+
+import re
+import statistics
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+README, PAGE = REPO / "README.md", REPO / "docs/measured.md"
+NUMBERS = REPO / "docs/images/measured.py"
+sys.path.insert(0, str(NUMBERS.parent))
+
+# models.py's name: the row's name in the tables, and in the README's first one.
+MODELS = {
+    "unet": (
+        "SDXL U-Net, a step with guidance",
+        "SDXL U-Net, a step with guidance, 1024 x 1024",
+    ),
+    "vae": ("SDXL VAE, decoding", "SDXL VAE, decoding 1024 x 1024"),
+    "vit32": ("ViT-B/16, 32 images", None),
+    "vit1": ("ViT-B/16, one image", None),
+    "dit": (
+        "Diffusion transformer, 7.4 M",
+        "Training a diffusion transformer, 7.4 M parameters, a step of 128 images",
+    ),
+    "dit-large": ("Diffusion transformer, 32.6 M", "The same with 32.6 M parameters"),
+    "classifier": ("Vision transformer, 4.8 M", None),
+    "language": ("Language model, 4.8 M", None),
+    "resnet": ("ResNet-18, 11.2 M", None),
+}
+OWN_BATCH = {
+    "unet": 2, "vae": 1, "vit32": 32, "vit1": 1, "dit": 128, "dit-large": 128,
+    "classifier": 256, "language": 64, "resnet": 128,
+}  # fmt: skip
+WHERE = {
+    "unet": "SDXL U-Net",
+    "vae": "SDXL VAE",
+    "vit32": "ViT-B/16, 32 images",
+    "dit": "diffusion, training",
+}
+NONE = ("", "-", "–", "not measured yet")
+
+
+def said(value):
+    """A time as the tables have it."""
+    return f"{value:,.1f}" if value < 1000 else f"{value:,.0f}"
+
+
+def number(cell):
+    """A cell's number, or None."""
+    cell = cell.replace("**", "").replace("&nbsp;", " ").replace(",", "")
+    cell = re.sub(r" (ms|s|%)$", "", cell.strip())
+    return None if cell in NONE else float(cell)
+
+
+class Page:
+    """A text whose tables and sentences are filled."""
+
+    def __init__(self, path):
+        self.path, self.text = path, path.read_text()
+
+    def rows(self, header):
+        """(the line's place, its cells) of each row under the line `header` begins."""
+        lines = self.text.split("\n")
+        found = [i for i, line in enumerate(lines) if line.startswith(header)]
+        if len(found) != 1:
+            raise SystemExit(f"{self.path.name}: {len(found)} tables begin {header!r}")
+        at, names = found[0], [c.strip() for c in lines[found[0]].split("|")[1:-1]]
+        out = []
+        for i in range(at + 2, len(lines)):
+            if not lines[i].startswith("|"):
+                break
+            cells = [c.strip() for c in lines[i].split("|")[1:-1]]
+            out.append((i, dict(zip(names, cells, strict=True))))
+        return out
+
+    def put(self, header, key, new, fastest=()):
+        """Puts `new` into the row whose first cells are `key`; the least of the
+        columns `fastest` is bold."""
+        mine = [
+            (i, row)
+            for i, row in self.rows(header)
+            if tuple(row.values())[: len(key)] == key
+        ]
+        if len(mine) != 1:
+            raise SystemExit(f"{self.path.name}, {header!r}: {len(mine)} rows of {key}")
+        at, row = mine[0]
+        row.update(new)
+        times = [number(row[c]) for c in fastest]
+        for column, value in zip(fastest, times, strict=True):
+            if value is not None:
+                cell = row[column].replace("**", "")
+                best = value == min(t for t in times if t is not None)
+                row[column] = f"**{cell}**" if best else cell
+        lines = self.text.split("\n")
+        lines[at] = "| " + " | ".join(row.values()) + " |"
+        self.text = "\n".join(re.sub(r"\|  (?=\|)", "| ", line) for line in lines)
+        return row
+
+    def fill(self, sentence, values):
+        """Puts `values` into the text's one place that reads as `sentence`."""
+        parts = re.split(r"\{(\w+)(?::([^}]*))?\}", sentence)
+        pattern = ""
+        for i, part in enumerate(parts):
+            if i % 3 == 0:
+                pattern += r"\s+".join(map(re.escape, re.split(r"\s+", part)))
+            elif i % 3 == 1:
+                pattern += r"([\d.,]*\d)"
+        found = list(re.finditer(pattern, self.text))
+        if len(found) != 1:
+            raise SystemExit(f"{self.path.name}: {len(found)} times: {sentence}")
+        if any(name not in values for name in parts[1::3]):
+            return
+        whole, out, at = found[0], "", found[0].start()
+        for i, (name, form) in enumerate(zip(parts[1::3], parts[2::3], strict=True)):
+            out += self.text[at : whole.start(i + 1)] + format(values[name], form or "")
+            at = whole.end(i + 1)
+        out += self.text[at : whole.end()]
+        if out != whole.group():
+            print(f"{self.path.name}: {' '.join(out.split())}")
+        self.text = self.text[: whole.start()] + out + self.text[whole.end() :]
+
+
+def read_models(folder, pattern):
+    """{(model, cards, batch): (the runs' medians, the most memory in MiB)}."""
+    runs = {}
+    for file in sorted(folder.glob(pattern)):
+        for line in file.read_text().splitlines():
+            cells = line.split("\t")
+            if len(cells) == 11 and cells[1] == "tt":
+                if cells[10] != "finite":
+                    raise SystemExit(f"{file.name}: {line}")
+                key = cells[0], int(cells[2]), int(cells[4])
+                times, memory = runs.setdefault(key, ([], []))
+                times.append(float(cells[5]))
+                memory.append(int(cells[9]))
+    return {key: (times, max(memory)) for key, (times, memory) in runs.items()}
+
+
+def fill_models(readme, page, folder):
+    """The tables of whole models, of memory and of batches; {(model, cards, batch):
+    ms}."""
+    runs, sweeps = (read_models(folder, f"{of}-*.txt") for of in ("models", "sweep"))
+    for key in runs.keys() & sweeps.keys():  # one time for one thing
+        runs[key][0].extend(sweeps[key][0])
+        sweeps[key] = runs[key]
+    for name, (row, first) in MODELS.items():
+        new = {}
+        for cards, column in ((1, "One card"), (2, "Two cards")):
+            if (name, cards, OWN_BATCH[name]) in runs:
+                times, memory = runs[name, cards, OWN_BATCH[name]]
+                new[column] = statistics.median(times)
+                if cards == 1:
+                    cell = {"One card, MiB": f"{memory:,}"}
+                    page.put("| Program | Batch | One card, MiB", (row,), cell)
+        if not new:
+            continue
+        cells = {column: said(ms) for column, ms in new.items()}
+        for doc, header, v100 in (
+            (readme, "| Program, ms a step |", "V100"),
+            (page, "| Program | Batch | One card | Two cards |", "V100, fp16"),
+        ):
+            there = doc.put(header, (row,), cells, ("One card", "Two cards", v100))
+            share = number(there["One card"]) / number(there[v100])
+            doc.put(header, (row,), {"Card / V100": f"{share:.2f}"})
+        if first:
+            cells = {c: f"{number(ms):.0f}&nbsp;ms" for c, ms in cells.items()}
+            times = ("One card", "Two cards", "V100")
+            readme.put("| Program | One card |", (first,), cells, times)
+    header = "| Program | Batch | One card | V100, fp16 | Card / V100 |"
+    for (name, _, size), (times, _) in sweeps.items():
+        key, ms = (MODELS[name][0], str(size)), statistics.median(times)
+        mine = [r for _, r in page.rows(header) if tuple(r.values())[:2] == key]
+        share = round(ms, 1) / number(mine[0]["V100, fp16"])
+        cells = {"One card": said(ms), "Card / V100": f"{share:.2f}"}
+        page.put(header, key, cells)
+    return {key: times for key, (times, _) in runs.items()}
+
+
+def fill_operators(readme, page, folder):
+    """The tables of single operators."""
+    times, least = {}, {}
+    for file in sorted((folder / "ops").glob("tt-bfloat16-*.txt")):
+        for line in file.read_text().splitlines():
+            name, layout, us, _, bound = line.split("\t")
+            times.setdefault(name, {}).setdefault(layout, []).append(float(us))
+            least[name] = float(bound)
+    for name, layouts in times.items():
+        each = {layout: statistics.median(runs) for layout, runs in layouts.items()}
+        us = min(each.values())
+        part = 100 * least[name] / us
+        cells = {"Komorebi-NN": said(us)}
+        rivals = ("Komorebi-NN", "TT-NN, in DRAM", "TT-NN, fastest")
+        readme.put("| Operator, µs", (name,), cells, (*rivals, "V100, fp16"))
+        cells["The least"] = said(least[name])
+        cells["Share"] = f"{part:.0f} %" if part > 1 else f"{part:.1f} %"
+        header = "| Operator | Komorebi-NN | The least"
+        page.put(header, (name,), cells, (*rivals, "V100, fp16"))
+        if "channels_last" in each:
+            cells = {
+                "Komorebi-NN, as made": said(each["as made"]),
+                "channels_last": said(each["channels_last"]),
+            }
+            fill_layout(page, name, cells)
+    if (folder / "errors.txt").exists():
+        for line in (folder / "errors.txt").read_text().splitlines()[1:]:
+            name, *errors = line.split("\t")
+            if errors:
+                cell = {"Error: Komorebi-NN": errors[-1]}
+                page.put("| Operator | TT-NN's fastest", (name,), cell)
+
+
+def fill_layout(page, name, cells):
+    """The row of an image's two layouts; both devices' columns are named alike."""
+    lines = page.text.split("\n")
+    at = lines.index(
+        "| Operator | Komorebi-NN, as made | channels_last | V100, fp16, as made |"
+        " channels_last |"
+    )
+    row = next(i for i in range(at, len(lines)) if lines[i].startswith(f"| {name} |"))
+    old = lines[row].split(" | ")
+    lines[row] = " | ".join([old[0], *cells.values(), *old[3:]])
+    page.text = "\n".join(lines)
+
+
+def fill_where(readme, page, folder):
+    """A step's time by family, and its longest calls."""
+    for name, row in WHERE.items():
+        if not (folder / f"where-{name}.txt").exists():
+            continue
+        text = (folder / f"where-{name}.txt").read_text()
+        top, calls = (part.splitlines() for part in text.strip().split("\n\n"))
+        found = {line.split("\t")[0]: line.split("\t")[1:] for line in top}
+        step, commands = found.pop("step")
+        cells = {"Step": f"{float(step):.1f}", "Commands": commands}
+        columns = page.rows("| Program | Step | Commands |")[0][1]
+        for family in list(columns)[3:]:
+            ms = float(found.pop(family, ["0"])[0])
+            cells[family] = f"{ms:.1f}" if ms else "0"
+        if found:
+            raise SystemExit(f"where-{name}.txt: no column for {list(found)}")
+        page.put("| Program | Step | Commands |", (row,), cells)
+        cells.pop("scatter")
+        readme.put("| ms | Step |", (row,), cells)
+        rows = []
+        for line in calls[:10]:
+            ms, often, family, call = line.split("\t")
+            rows.append(f"| {float(ms):.1f} | {often} | {family} | {call} |")
+        place = list(WHERE).index(name)
+        header = "| ms | Commands | Family | Call |\n|---:|---:|---|---|\n"
+        begins = [m.end() for m in re.finditer(re.escape(header), page.text)]
+        end = re.compile(r"(\|.*\n)*").match(page.text, begins[place]).end()
+        rows = "\n".join(rows) + "\n"
+        page.text = page.text[: begins[place]] + rows + page.text[end:]
+
+
+def fill_profile(readme, folder):
+    """The README's lines of a printed profile: the first five, and the two of idle."""
+    if not (folder / "profile.txt").exists():
+        return
+    lines = (folder / "profile.txt").read_text().splitlines()
+    at = next(i for i, line in enumerate(lines) if ", a step of 20, on 1 card" in line)
+    whole = lines[at:]
+    ends = [line for line in whole if line.startswith("idle")]
+    shown = "\n".join([*whole[:7], "...", *ends])
+    readme.text, count = re.subn(
+        r"(?<=```\n)[\d.]+ ms, a step of 20, on 1 card\n.*?(?=\n```)",
+        lambda _: shown,
+        readme.text,
+        flags=re.S,
+    )
+    if count != 1:
+        raise SystemExit(f"README.md shows {count} profiles")
+
+
+def read_shares(folder):
+    """{(cards, images): (on the images, on the parameters, exchanges, Python, rest)}"""
+    out = {}
+    for file in folder.glob("shares-*.txt"):
+        for line in file.read_text().splitlines():
+            if line.startswith("shares\t"):
+                _, images, cards, *parts = line.split("\t")
+                times = tuple(float(part.split()[1]) for part in parts)
+                out[int(cards), int(images)] = times
+    return out
+
+
+def write_numbers(page, runs, shares):
+    """The part of docs/images/measured.py that this script writes; its values."""
+    import measured  # noqa: PLC0415
+
+    models = {
+        row["Program"]: tuple(
+            number(row[c]) for c in ("One card", "Two cards", "V100, fp16")
+        )
+        for _, row in page.rows("| Program | Batch | One card | Two cards |")
+    }
+    operators = {
+        row["Operator"]: tuple(
+            number(row[c]) for c in ("Komorebi-NN", "TT-NN, fastest", "V100, fp16")
+        )
+        for _, row in page.rows("| Operator | Komorebi-NN | The least")
+    }
+    gain, spread = measured.GAIN, measured.SMALL_SPREAD
+    if ("dit", 2, 32) in runs:
+        sweep = {
+            int(row["Batch"]): number(row["One card"])
+            for _, row in page.rows("| Program | Batch | One card | V100, fp16 | Card")
+            if row["Program"] == MODELS["dit"][0]
+        }
+        gain = [
+            ("language.py", "64 texts", *models[MODELS["language"][0]][:2]),
+            ("classifier.py", "256 images", *models[MODELS["classifier"][0]][:2]),
+            ("diffusion.py", "128 images", *models[MODELS["dit"][0]][:2]),
+        ]
+        for images in (32, 512):
+            two = round(statistics.median(runs["dit", 2, images]), 1)
+            gain.append(("diffusion.py", f"{images} images", sweep[images], two))
+        gain.sort(key=lambda row: row[3] / row[2])
+        small = runs["dit", 2, 32]
+        spread = len(small), round(min(small)), round(max(small))
+    split, four = measured.SHARED_OUT, measured.FOUR_IMAGES
+    if shares:
+        split = [(n, shares[1, n], shares[2, n]) for n in (128, 512)]
+        four = shares[2, 4]
+    text = "# One card, two, a V100 in fp16: ms a step.\nMODELS_MS = {\n"
+    text += "".join(f'    "{name}": {times},\n' for name, times in models.items())
+    text += "}\n# Ours, TT-NN's fastest, a V100 in fp16: us a call.\nOPERATORS_US = {\n"
+    text += "".join(f'    "{name}": {times},\n' for name, times in operators.items())
+    text += (
+        "}\n# A step's ms on one card and on two: (images, each the work on the images,"
+    )
+    text += (
+        "\n# the norm of the gradients with AdamW and the average, the exchanges, the"
+    )
+    text += (
+        "\n# wait for Python, the rest); then 4 images on two cards.\nSHARED_OUT = [\n"
+    )
+    text += "".join(f"    {row},\n" for row in split)
+    text += f"]\nFOUR_IMAGES = {four}\n"
+    text += (
+        "# (program, images or texts, ms on one card, on two); runs with 32 images on\n"
+    )
+    text += "# two cards: how many, the least, the most.\nGAIN = [\n"
+    text += "".join(f"    {row},\n" for row in gain).replace("'", '"')
+    text += f"]\nSMALL_SPREAD = {spread}\n"
+    whole = NUMBERS.read_text()
+    whole, count = re.subn(
+        r"(?<=# filled begins\n).*?(?=# filled ends\n)",
+        lambda _: text,
+        whole,
+        flags=re.S,
+    )
+    if count != 1:
+        raise SystemExit("docs/images/measured.py has no place for them")
+    NUMBERS.write_text(whole)
+    return models, operators, gain, split, four
+
+
+# Pieces of the README's text, each there once, with the names of their numbers.
+SENTENCES = (
+    # the teaser
+    "Below, one training step of {step:.0f} ms on three lines",
+    "on a V100 in float16: {dit1:.0f}, {dit2:.0f} and {dit0:.0f} ms.",
+    # what happens to a line
+    "A step of that training makes {calls:,} calls to the device",
+    "of the {step:.0f} ms of a step, the card waits for Python less than one.",
+    "but of the step's {calls:,} calls only about a hundred are products.",
+    # Python runs ahead
+    "A step strings {calls:,} such calls together,",
+    "one training step of {calls:,} calls over {step:.0f} milliseconds on four lines:"
+    " Python, which gives the forward pass in {forward:.1f} milliseconds;",
+    "stays full with about {ahead} calls;",
+    "which end the forward pass after {forward_ran:.0f} milliseconds; and the memory,"
+    " at most {peak:.1f} gigabytes,",
+    "the same step by family, maps {map:.0f} milliseconds, moves {move:.0f},"
+    " reductions {reduce:.0f}, products {product:.0f}, attention {attention:.0f},"
+    " norms {normalize:.1f};",
+    "which is {add:.1f} times as fast at an addition, {gelu:.1f} at gelu, {sum:.1f} at"
+    " a sum and {transpose:.1f} at a transpose,",
+    "times as fast at a large product and {attends:.1f} at an attention.",
+    "31 calls of the forward pass, given within {gave:.1f} milliseconds and run over"
+    " {closer:.0f};",
+    "in all the cores wait {late:.2f} ms for Python.",
+    # two cards
+    "with 512 images the work on the images falls from {work512_1:.0f} to"
+    " {work512_2:.0f} milliseconds, with 128 from {work128_1:.0f} to {work128_2:.0f},",
+    "a step of 4 images on two cards takes {four:.0f} milliseconds, of which the cards"
+    " wait {four_late:.0f} for Python.",
+    "two cards against one: {gain512:.2f} times as fast with 512 images, {gain_c:.2f}"
+    " for the classifier, {gain128:.2f} with 128 images, {gain_l:.2f} for the language"
+    " model, {gain32:.2f} with 32.",
+    "A large batch is {gain512:.2f} times as fast on two cards;",
+    "With 512 of them a step falls from {ms512_1:.0f} to {ms512_2:.0f} ms,"
+    " {gain512:.2f} times as fast:",
+    "a step of 4 images took {four:.0f} ms on two cards, and for {four_late:.0f} of"
+    " them the cards waited",
+    "With 32 images one card needs {ms32_1:.0f} ms, and three runs on two cards took"
+    " {ms32_least} to {ms32_most},",
+    "With 128 images it is {dit1:.0f} against {dit2:.0f} ms.",
+    # results
+    "the SDXL U-Net takes {unet1:.0f} ms on one card and {unet0:.0f} on a V100, the"
+    " VAE {vae1:.0f} and {vae0:.0f}, ViT-B/16 on 32 images {vit321:.1f} and"
+    " {vit320:.1f}, on one image {vit11:.1f} and {vit10:.1f}.",
+    "7.4 M parameters {dit1:.1f} ms on one card, {dit2:.1f} on two, {dit0:.1f} on the"
+    " V100; of 32.6 M {dit_large1:.0f}, {dit_large2:.0f} and {dit_large0:.0f}; a vision"
+    " transformer {classifier1:.1f}, {classifier2:.1f} and {classifier0:.1f}, a"
+    " language model {language1:.1f}, {language2:.1f} and {language0:.1f}, ResNet-18"
+    " {resnet1:.0f} and {resnet0:.1f}.",
+    "such as {square1:.0f} against {square0:,.0f} microseconds for a product of 4096",
+    "ahead in attention, {long1:,.0f} against {long2:,.0f} for 4,096 tokens and"
+    " {causal1:.0f} against {causal2:.0f} for 1,024 with a causal mask,",
+    "A training step of the diffusion transformer, {where:.1f} ms: maps {w_map:.0f},"
+    " moves {w_move:.0f}, reductions {w_reduce:.0f}, products {w_product:.0f},"
+    " attention {w_attention:.1f}, norms {w_normalize:.1f}.",
+    "7.4 M parameters: one card from {dit_16:,.0f} to {dit_1024:,.0f}, the V100",
+    "of 4.8 M: one card from {classifier_16:,.0f} to {classifier_1024:,.0f}, the V100",
+)
+PAGE_SENTENCES = (
+    "that way, against {dit0:.0f} and {dit_large0:.0f} in float16.",
+    "of the diffusion transformer of 7.4 M from {dit_least:.1f} to {dit_most:.1f}, of"
+    " 32.6 M from {dit_large_least:.1f} to {dit_large_most:.1f}, of the vision"
+    " transformer from {classifier_least:.1f} to {classifier_most:.1f}, of the language"
+    " model from {language_least:.1f} to {language_most:.1f}.",
+)
+
+
+def values_of(page, runs, shares, filled):
+    """Every number the sentences name."""
+    import measured  # noqa: PLC0415
+
+    models, operators, gain, split, four = filled
+    out = {
+        "step": measured.STEP_MS,
+        "calls": measured.STEP_CALLS,
+        "forward": measured.STAGES[0][2] - measured.STAGES[0][1],
+        "forward_ran": measured.STAGES[0][4] - measured.STAGES[0][3],
+        "ahead": measured.LIST_CALLS,
+        "peak": max(measured.TAKEN_MB) / 1e3,
+        "late": measured.WAITED_FOR_PYTHON_MS,
+        "gave": measured.CLOSER[-1][2] / 1e3,
+        "closer": max(call[4] for call in measured.CLOSER) / 1e3,
+        "four": sum(four),
+        "four_late": four[3],
+    }
+    out |= {family: ms for family, ms, _ in measured.SPENT}
+    for name, _, _, row in measured.ONE_CALL:
+        ours, _, v100 = operators[row]
+        key = "attends" if name == "attention" else name
+        if key != "product":
+            out[key] = max(ours / v100, v100 / ours)
+    for name, (row, _) in MODELS.items():
+        key = name.replace("-", "_")
+        one, two, v100 = models[row]
+        out |= {f"{key}1": one, f"{key}0": v100}
+        if two is not None:
+            out[f"{key}2"] = two
+            times = runs.get((name, 2, OWN_BATCH[name]))
+            if times:
+                out |= {f"{key}_least": min(times), f"{key}_most": max(times)}
+    for key, row in (
+        ("square", "matmul 4096 x 4096 x 4096"),
+        ("long", "attention 1 x 8 x 4096 x 64"),
+        ("causal", "attention 1 x 8 x 1024 x 64, causal"),
+    ):
+        ours, ttnn, v100 = operators[row]
+        out |= {f"{key}1": ours, f"{key}2": ttnn, f"{key}0": v100}
+    for images, one, two in split:
+        out |= {f"work{images}_1": one[0], f"work{images}_2": two[0]}
+    for program, size, one, two in gain:
+        images = size.split()[0]
+        key = images if program == "diffusion.py" else f"_{program[0]}"
+        out[f"gain{key}"] = one / two
+        if program == "diffusion.py":
+            out |= {f"ms{images}_1": one, f"ms{images}_2": two}
+    if ("dit", 2, 32) in runs:
+        small = runs["dit", 2, 32]
+        out |= {"ms32_least": round(min(small)), "ms32_most": round(max(small))}
+    for _, row in page.rows("| Program | Step | Commands |"):
+        if row["Program"] == WHERE["dit"]:
+            out |= {f"w_{f}": number(ms) for f, ms in list(row.items())[3:]}
+            out["where"] = number(row["Step"])
+    header = "| Program | Batch | One card | V100, fp16 | Card / V100 |"
+    for _, row in page.rows(header):
+        name = next(n for n, (long, _) in MODELS.items() if long == row["Program"])
+        size = int(row["Batch"])
+        out[f"{name}_{size}"] = size / number(row["One card"]) * 1e3
+    return out
+
+
+def main():
+    """Fills in what RECORDS holds."""
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    folder = Path(sys.argv[1])
+    readme, page = Page(README), Page(PAGE)
+    runs = fill_models(readme, page, folder)
+    fill_operators(readme, page, folder)
+    fill_where(readme, page, folder)
+    fill_profile(readme, folder)
+    shares = read_shares(folder)
+    filled = write_numbers(page, runs, shares)
+    values = values_of(page, runs, shares, filled)
+    for doc, sentences in ((readme, SENTENCES), (page, PAGE_SENTENCES)):
+        for sentence in sentences:
+            doc.fill(sentence, values)
+    for doc in (readme, page):
+        doc.path.write_text(doc.text)
+        for i, line in enumerate(doc.text.split("\n"), 1):
+            if len(line) > 120 and not re.match(r"\||  <img", line):
+                print(f"{doc.path.name}:{i} has {len(line)} characters")
+
+
+if __name__ == "__main__":
+    main()

@@ -273,14 +273,25 @@ namespace knn::face {
 
         using Three = std::tuple<T, T, T>;
 
+        // A statistic that may lie in a larger storage, without a copy: a view of it.
+        T statistic(const Input& in) {
+            const T whole = make(Input(in.base), at::kFloat);
+            const View& v = in.view;
+            if (v == View::whole(in.base.shape)) {
+                return whole;
+            }
+            return (whole.as_strided(sizes_of(v.sizes), sizes_of(v.strides), v.offset));
+        }
+
         // y, mean and the variance in the place torch has 1 / std: only the backward
-        // below reads it.
+        // below reads it. Without `center` the mean is 0 and none is given.
         Three normalized(
             const T& x,
             uint32_t over,
             const OptTensor& w,
             const OptTensor& b,
-            double eps
+            double eps,
+            bool center = true
         ) {
             const auto float_type = at::kFloat;
             if (x.numel() == 0) {
@@ -294,13 +305,13 @@ namespace knn::face {
             const int rank = static_cast<int>(x.dim());
             const auto r = (
                 bridge().normalize(
-                    input(x), over, ranked(w, rank), ranked(b, rank), eps
+                    input(x), over, ranked(w, rank), ranked(b, rank), eps, center
                 )
             );
             return {
                 make(r.y, x.scalar_type()),
-                make(r.mean, float_type),
-                make(r.rstd, float_type)
+                center ? statistic(r.mean) : T(),
+                statistic(r.rstd)
             };
         }
 
@@ -325,18 +336,16 @@ namespace knn::face {
                     wanted[2] ? z() : T()
                 };
             }
-            const auto g = (
-                bridge().normalize_backward(
-                    input(grad),
-                    input(x),
-                    cast(mean, DType::fp32),
-                    cast(rstd, DType::fp32),
-                    over,
-                    ranked(w, static_cast<int>(x.dim())),
-                    dims(affine),
-                    wanted,
-                    true
-                )
+            const auto g = bridge().normalize_backward(
+                input(grad),
+                input(x),
+                mean.defined() ? cast(mean, DType::fp32) : Input{},
+                cast(rstd, DType::fp32),
+                over,
+                ranked(w, static_cast<int>(x.dim())),
+                dims(affine),
+                wanted,
+                true
             );
             return {
                 wanted[0] ? make(g.x, x.scalar_type()) : T(),
@@ -392,6 +401,52 @@ namespace knn::face {
                     grad, x, mean, rstd, last(x, shape.size()), w, shape, wanted
                 )
             );
+        }
+
+        // torch's own form is a chain of calls; this one's gradient is the pair's.
+        T rms_norm(
+            const T& x, Ints shape, const OptTensor& w, std::optional<double> eps
+        ) {
+            return std::get<0>(at::_fused_rms_norm(x, shape, w, eps));
+        }
+
+        std::tuple<T, T> fused_rms_norm(
+            const T& x, Ints shape, const OptTensor& w, std::optional<double> eps
+        ) {
+            TORCH_CHECK(
+                x.dim() >= static_cast<int64_t>(shape.size()) &&
+                    x.sizes().slice(x.dim() - shape.size()) == shape,
+                "rms_norm: the last dims of an input of size ",
+                x.sizes(),
+                " are not normalized_shape ",
+                shape
+            );
+            const double least = eps.value_or(std::numeric_limits<float>::epsilon());
+            const auto [y, none, rstd] = (
+                normalized(x, last(x, shape.size()), w, std::nullopt, least, false)
+            );
+            return {y, rstd};
+        }
+
+        std::tuple<T, T> fused_rms_norm_backward(
+            const T& grad,
+            const T& x,
+            Ints shape,
+            const T& rstd,
+            const OptTensor& w,
+            std::array<bool, 2> wanted
+        ) {
+            const auto [dx, dw, none] = normalized_backward(
+                grad,
+                x,
+                T(),
+                rstd,
+                last(x, shape.size()),
+                w,
+                shape,
+                {wanted[0], wanted[1] && given(w), false}
+            );
+            return {dx, dw};
         }
 
         Three native_group_norm(
@@ -895,6 +950,8 @@ namespace knn::face {
 
         op(m, "native_layer_norm", &native_layer_norm);
         op(m, "native_layer_norm_backward", &native_layer_norm_backward);
+        op(m, "_fused_rms_norm", &fused_rms_norm);
+        op(m, "_fused_rms_norm_backward", &fused_rms_norm_backward);
         op(m, "native_group_norm", &native_group_norm);
         op(m, "native_group_norm_backward", &native_group_norm_backward);
         op(m, "native_batch_norm", &native_batch_norm);
@@ -915,6 +972,10 @@ namespace knn::face {
         op(m, "_transform_bias_rescale_qkv", &transform_qkv);
         op(m, "_native_multi_head_attention", &multi_head);
         op(m, "_transformer_encoder_layer_fwd", &encoder_layer);
+    }
+
+    KNN_COMPOSED(m) {
+        op(m, "rms_norm", &rms_norm);
     }
 
 }  // namespace knn::face

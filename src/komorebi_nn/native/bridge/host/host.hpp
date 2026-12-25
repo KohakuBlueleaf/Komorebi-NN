@@ -2,9 +2,11 @@
 // each call done when it returns. Plain loops: sums in float64, a map's steps in fp32.
 #pragma once
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -51,6 +53,7 @@ namespace knn::host {
         Memory memory() override;
         void reset_peak() override;
         std::vector<Timed> time(bool on) override;
+        void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
         Rates rates() const override;
 
@@ -76,8 +79,8 @@ namespace knn::host {
             uint32_t,
             double,
             const Operand&,
-            const Tensor&,
-            const Tensor&
+            const Operand&,
+            const Operand&
         ) override;
         void normalize_backward(
             const Operand&,
@@ -336,5 +339,8 @@ namespace knn::host {
                 : a * b
         );
     }
+
+    // Threefry-2x32 of 13 rounds: the two words of a counter's pair of numbers.
+    std::array<uint32_t, 2> threefry(uint64_t counter, uint64_t seed);
 
 }  // namespace knn::host

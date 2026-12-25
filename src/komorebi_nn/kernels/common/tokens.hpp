@@ -5,14 +5,7 @@
 #include <stdint.h>
 
 #include "nn_abi.h"
-
-// A family's entry on the compute CPUs. Pack's stack is short: there each has a frame
-// of its own, so that a command pays for its own objects only.
-#if defined(TRISC_PACK)
-#define NN_ENTRY __attribute__((noinline))
-#else
-#define NN_ENTRY inline
-#endif
+#include "watch.hpp"
 
 namespace nn {
 
@@ -76,6 +69,7 @@ namespace nn {
     inline bool give(Core& core, uint32_t buffer, uint32_t word) {
         core.produce(buffer);
         const uint32_t pages = get_local_cb_interface(buffer).fifo_num_pages;
+        NN_SPAN(kRoom);
         if (!core.wait([&] {
             return unread(buffer) < pages;
         })) {
@@ -91,6 +85,7 @@ namespace nn {
     template <typename Core>
     inline bool await(Core& core, uint32_t buffer, uint32_t count) {
         core.consume(buffer);
+        NN_SPAN(kToken);
         return core.wait([&] {
             return unread(buffer) >= count;
         });
@@ -119,6 +114,7 @@ namespace nn {
     // Unpack's next token, told to math and pack: its word on all three; false: gave
     // up.
     inline bool take(km::Compute& compute, uint32_t buffer, uint32_t& word) {
+        NN_SPAN(kToken);
         if (!compute.wait_front<false>(buffer, 1)) {
             return false;
         }
@@ -139,6 +135,7 @@ namespace nn {
 #if defined(TRISC_PACK)
     // Pack pushes a token, one word; false: gave up.
     inline bool give(km::Compute& compute, uint32_t buffer, uint32_t word) {
+        NN_SPAN(kRoom);
         if (!compute.reserve_back(buffer, 1)) {
             return false;
         }

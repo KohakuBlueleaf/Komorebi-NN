@@ -162,8 +162,8 @@ namespace knn::host {
         uint32_t dims,
         double eps,
         const Operand& y,
-        const Tensor& mean,
-        const Tensor& rstd
+        const Operand& mean,
+        const Operand& rstd
     ) {
         count("normalize");
         for (int c = 0; c < cards_; ++c) {
@@ -198,9 +198,9 @@ namespace knn::host {
                 );
             });
             store(y, c, x);
-            store(rstd, cards_, c, v);
+            store(rstd, c, v);
             if (mean) {
-                store(mean, cards_, c, m);
+                store(mean, c, m);
             }
         }
     }

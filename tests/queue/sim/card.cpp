@@ -22,6 +22,19 @@ extern "C" void nn_banks(uint8_t* bytes, uint32_t count, uint64_t each);
 extern "C" int nn_host_run(
     uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t bytes
 );
+// The moves by blocks, all cores at once (tests/kernels/movers.cpp).
+extern "C" void nn_blocks_banks(uint64_t each);
+extern "C" const char* nn_run_blocks(
+    uint8_t* bytes,
+    uint32_t from,
+    uint32_t bank_count,
+    const int64_t* more,
+    int area_count,
+    uint32_t cores,
+    const uint8_t* block,
+    uint32_t size,
+    uint64_t* totals
+);
 
 namespace {
     struct Job {
@@ -68,10 +81,21 @@ namespace {
         const km_command_t& c = job.command;
         const uint32_t handler = c.hdr & 0xFF;
         if (c.hdr >> 24 == 2) {  // a move, whole
-            nn_banks(sim->dram[sim->card], sim->banks, sim->bank_bytes);
-            job.late = (
-                nn_host_run(handler - 1, c.group >> 16, blocks + c.a7, c.a8) != 0
-            );
+            uint8_t* const dram = sim->dram[sim->card];
+            const uint8_t* const block = blocks + c.a7;
+            const uint32_t cores = c.group >> 16;
+            if (handler == 2) {  // by blocks
+                uint64_t totals[8];
+                nn_blocks_banks(sim->bank_bytes);
+                job.late = (
+                    nn_run_blocks(
+                        dram, 0, sim->banks, nullptr, 0, cores, block, c.a8, totals
+                    ) != nullptr
+                );
+            } else {
+                nn_banks(dram, sim->banks, sim->bank_bytes);
+                job.late = nn_host_run(handler - 1, cores, block, c.a8) != 0;
+            }
         } else if (c.hdr >> 24 == 1) {  // the exchange
             job.out.resize(uint64_t(c.a1) * c.a4);
             for (uint32_t at = 0; at < c.a1; ++at) {

@@ -19,6 +19,8 @@ namespace nn {
         kArrived = 2 * kSide,    // sums of the block that have come
         kEmptied,                // cores whose place for this core's sums is free
         kParts,                  // of a reduction: parts of bundles that have come
+        kSumsAcross,             // norm/sums.h: a bit for each core whose part has come
+        kSumsDown,               // and for each group whose piece has
         kCells
     };
 

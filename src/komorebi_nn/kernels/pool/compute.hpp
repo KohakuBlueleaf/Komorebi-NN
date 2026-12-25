@@ -180,7 +180,7 @@ namespace nn {
     }
 #endif
 
-    NN_ENTRY void pool_windows(
+    inline void pool_windows(
         km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
     ) {
         uint32_t arena = 0, at = 0;

@@ -11,6 +11,7 @@ namespace nn {
 
     template <typename Core>
     inline bool write_slots(Core& core, uint32_t done, uint32_t freed) {
+        NN_PART();
         for (;;) {
             uint32_t at = 0;
             if (!take(core, done, at)) {
@@ -28,7 +29,11 @@ namespace nn {
                     part
                 );
             }
-            if (!core.flushed(km::kFlushSent, km::kStWriter) || !give(core, freed, 1)) {
+            NN_EVENT(kWritten, slot.page);
+            if (
+                !NN_TIMED(kWrites, core.flushed(km::kFlushSent, km::kStWriter)) ||
+                !give(core, freed, 1)
+            ) {
                 return false;
             }
         }

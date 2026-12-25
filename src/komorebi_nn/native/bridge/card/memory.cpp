@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <string_view>
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
@@ -614,7 +615,12 @@ namespace knn {
 
     void CardMemory::count(const char* what, int64_t n) {
         std::lock_guard<std::mutex> hold(mutex_);
-        counts_[what] += n;
+        const auto found = counts_.find(std::string_view(what));
+        if (found != counts_.end()) {
+            found->second += n;
+        } else {
+            counts_.emplace(what, n);
+        }
     }
 
     std::vector<Timed> CardMemory::time(bool on) {

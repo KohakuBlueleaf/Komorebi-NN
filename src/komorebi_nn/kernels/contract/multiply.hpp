@@ -11,6 +11,7 @@
 #include "api/compute/reconfig_data_format.h"
 #include "api/compute/tile_move_copy.h"
 #include "../common/tokens.hpp"
+#include "../common/watch.hpp"
 #include "product.h"
 #include "vector.hpp"
 
@@ -85,7 +86,7 @@ namespace nn {
             for (uint32_t number = 0; number < blocks; ++number) {
                 const ProductBlock block(p_, here_, number);
                 if (p_.in_place || straight_) {  // the last result is written
-                    if (!compute_.reserve_back(ready_.made, 1)) {
+                    if (!NN_TIMED(kRoom, compute_.reserve_back(ready_.made, 1))) {
                         return false;
                     }
                 }
@@ -96,11 +97,12 @@ namespace nn {
                 }
                 for (uint32_t i = 0; i < chunks; ++i, ++at) {
                     if (
-                        !compute_.wait_front(ready_.a, 1) ||
-                        !compute_.wait_front(ready_.b, 1)
+                        !NN_TIMED(kChunkA, compute_.wait_front(ready_.a, 1)) ||
+                        !NN_TIMED(kChunkB, compute_.wait_front(ready_.b, 1))
                     ) {
                         return false;
                     }
+                    NN_EVENT(kStarts, at);
                     const Chunk chunk(p_, here_, at);
                     if (!chunk.empty()) {
                         if (!multiply(chunk, at, summed)) {
@@ -114,6 +116,7 @@ namespace nn {
                 if (!finish(block)) {
                     return false;
                 }
+                NN_EVENT(kEnds, number);
             }
             return true;
         }
@@ -129,6 +132,7 @@ namespace nn {
 
         // Tells unpack that pack has written what it reads next.
         bool packed() {
+            NN_SPAN(kUnits);
             if (!pushed(ready_.packed) || !compute_.wait_front(ready_.packed, 1)) {
                 return false;
             }
@@ -384,7 +388,7 @@ namespace nn {
             if (!(shared ? pushed(ready_.summed) : packed())) {
                 return false;
             }
-            if (shared && !compute_.wait_front(ready_.came, 1)) {
+            if (shared && !NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
                 return false;
             }
             const Band own = band(block.tiles(), here_.shares, here_.share);
@@ -393,7 +397,9 @@ namespace nn {
             if (shared && !add(own)) {
                 return false;
             }
-            if (!p_.in_place && !compute_.reserve_back(ready_.made, 1)) {
+            if (
+                !p_.in_place && !NN_TIMED(kRoom, compute_.reserve_back(ready_.made, 1))
+            ) {
                 return false;
             }
             pack_reconfig_data_format(out_);
@@ -414,7 +420,7 @@ namespace nn {
 
         // The block's sums begin as the bias, each column's tile in all rows.
         bool start_with_bias(const ProductBlock& block) {
-            if (!compute_.wait_front(ready_.came, 1)) {
+            if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
                 return false;
             }
             const uint32_t bias = p_.bias.type == kFp32 ? formats_.sums : formats_.a[0];
@@ -503,13 +509,14 @@ namespace nn {
     }
 
     // `core`: this core's number on its card.
-    NN_ENTRY bool make_product(
+    __attribute__((noinline)) inline bool make_product(
         km::Compute& compute,
         uint32_t core,
         uint32_t arena,
         const Formats& formats,
         const Ready& ready
     ) {
+        NN_PART();
         Product p;
         if (!copy_words(compute, ready.words, p)) {
             return false;
