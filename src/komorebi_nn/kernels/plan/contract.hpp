@@ -495,6 +495,10 @@ namespace nn::plan {
         int64_t rows = view.sizes[rank - 2], columns = view.sizes[rank - 1];
         const int64_t in = view.offset % plane;
         const int64_t row = in / width, column = in % width;
+        // Rows go on in the next matrix where they fill their tiles.
+        const auto within = [&](int64_t end) {
+            return height % 32 == 0 || end <= height;
+        };
         // A dimension of size 1 has any stride: the other says how the tiles lie.
         const bool plain = (rows == 1 || down == width) && (columns == 1 || along == 1);
         const bool turned = (
@@ -504,7 +508,7 @@ namespace nn::plan {
             std::swap(rows, columns);
         }
         if (
-            (!plain && !turned) || row % 32 || column % 32 || row + rows > height ||
+            (!plain && !turned) || row % 32 || column % 32 || !within(row + rows) ||
             column + columns > width
         ) {
             return false;
@@ -530,7 +534,7 @@ namespace nn::plan {
                 pages.steps[i] = step / 32;
             } else if (
                 step % (32 * width) == 0 && step > 0 &&
-                row + rows + reach / width <= height
+                within(row + rows + reach / width)
             ) {
                 pages.steps[i] = step / (32 * width) * wide;
             } else {

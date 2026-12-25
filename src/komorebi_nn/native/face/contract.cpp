@@ -226,7 +226,7 @@ namespace knn::face {
             const int64_t n = one.size(0) ? g.numel() / one.size(0) : 0;
             T dx, dw, db;
             if (wanted[0]) {
-                dx = at::matmul(g, one);
+                dx = face::linear(g, one.t(), {});
             }
             const T gs = matrices_of(g), xs = gs.defined() ? matrices_of(x) : T();
             if (wanted[1] && xs.defined()) {

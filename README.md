@@ -47,14 +47,16 @@ The first use of a card builds what runs on it: Komorebi-NN's card module, Komor
 takes a minute or two, once for an install and a tt-metal tree, and a line on stderr says each step. Later starts take a
 few seconds and print nothing.
 
-The build can be done before a card is taken (on a shared machine, or so that a job does not wait):
+The build can be done before a card is taken (on a shared machine, or so that a job does not wait), with no script:
 
 ```
-kmr prebuild --cards 0 your_script.py
+python -m komorebi_nn.prebuild
 ```
 
-It builds on a pretended card and runs the script once, its tensors computed on the CPU, so give it a short one. Name
-the cards the script will use (`--cards 0,1` for two).
+It builds, on pretended cards, everything a session loads: for one card and, on a machine with two, for the two
+(`--cards 0` or `--cards 0,1` for one of these). Where that is done already it says so in a few seconds. `kmr prebuild
+--cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first use of a card and
+ends the script there.
 
 What is built is kept in two folders, and a later run finds it when it looks in the same ones:
 
@@ -105,5 +107,8 @@ The tests of the queue build against tt-metal's headers: `komorebi-runtime`, or 
 
 `tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on one
 pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
+
+Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py`
+says how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.
 
 Inside: [the bridge](docs/internals/bridge.md) between the torch side and a device.

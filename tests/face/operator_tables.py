@@ -171,4 +171,15 @@ MISSING = {
     "to_sparse",
     "torch.ops.aten._scaled_dot_product_flash_attention_for_cpu",
     "triangular_solve",
+    # of integers
+    "nn.functional.avg_pool1d",
+    "nn.functional.avg_pool2d",
+    "nn.functional.avg_pool3d",
+    "nn.functional.conv1d",
+    "nn.functional.conv2d",
+    "nn.functional.conv3d",
+    "nn.functional.conv_transpose1d",
+    "nn.functional.conv_transpose2d",
+    "nn.functional.conv_transpose3d",
+    "nn.functional.local_response_norm",
 }
