@@ -135,9 +135,12 @@ view in its `Input`. `into` names a map writing in place.
 | scan, gather and map | `masked_scatter` |
 | sort | `sort` `topk` |
 | nonzero | `nonzero` |
-| random | `rand` `randn` |
+| random (a map of the elements' coordinates) | `rand` `randn` |
 | random and map | `native_dropout` |
 | random and sort | `randperm` |
+
+Without a kernel for scatter (`Device::runs`), a sum of floats along an index, an embedding's gradient among
+them, is a matmul with a matrix of zeros and ones, one row for each place of the result.
 
 ## The old bridge's calls
 

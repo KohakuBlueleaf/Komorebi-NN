@@ -579,6 +579,19 @@ namespace knn::face {
             return out;
         }
 
+        // `source`'s slices added at `index`, where scatter has no kernel: a product
+        // with the matrix that has a one in each slice's row.
+        void add_by_product(const T& to, int d, const T& index, const T& source) {
+            const T rows = at::arange(to.size(d), index.options().dtype(at::kInt));
+            const T at = rows.index_select(0, index.reshape({-1}));  // checks the range
+            const T marks = rows.unsqueeze(1).eq(at).to(source.scalar_type());
+            const T slices = source.movedim(d, 0);
+            auto sizes = slices.sizes().vec();
+            const T sums = marks.matmul(slices.reshape({sizes[0], -1}));
+            sizes[0] = to.size(d);
+            to.add_(sums.view(sizes).movedim(0, d));
+        }
+
         T& index_write(
             const T& self,
             int64_t dim,
@@ -607,7 +620,14 @@ namespace knn::face {
                     " indices along ",
                     d
                 );
-                scatter_onto(to, d, for_slices(index, to, d), line(source), op);
+                if (
+                    op == ScatterOp::add && to.is_floating_point() &&
+                    !bridge().device().runs(Call::scatter)
+                ) {
+                    add_by_product(to, d, index, line(source).to(to.scalar_type()));
+                } else {
+                    scatter_onto(to, d, for_slices(index, to, d), line(source), op);
+                }
             }
             return out;
         }
