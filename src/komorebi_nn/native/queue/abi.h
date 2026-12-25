@@ -18,7 +18,7 @@
 #define KNQ_WORD(p) ((p) + (p) / 3u + 1u) /* payload word p's place in its line */
 
 /* An entry: one line or more. Payload words of the whole entry, in order. */
-#define KNQ_E_KIND 0u   /* KNQ_* kind | lines << 8 */
+#define KNQ_E_KIND 0u   /* KNQ_* kind | KNQ_INDEXED | KNQ_TIMED | lines << 8 */
 #define KNQ_E_NUMBER 1u /* the call's number */
 /* bit k % 32 for each call k of the 31 before that this one waits for */
 #define KNQ_E_AFTER 2u
@@ -36,6 +36,8 @@
 #define KNQ_NOTHING 1u
 #define KNQ_COMMAND 2u /* with KM_FLAG_RESULT its result is 0 or the kernel's error */
 #define KNQ_END 3u     /* the thread returns once every call before it is done */
+#define KNQ_INDEXED 0x40u /* with KNQ_COMMAND: it tells an index outside its dim */
+#define KNQ_TIMED 0x80u   /* with KNQ_COMMAND: its times are told (KNQ_TIMES) */
 
 /* The status page: 4 KiB of host memory that every card's thread maps. */
 /* a 64-bit word: calls up to its low half are done, */
@@ -44,16 +46,23 @@
 #define KNQ_S_STATE(c) (512u + 16u * (c)) /* KNQ_STATE_*, then a detail and a word */
 #define KNQ_STATUS_BYTES 4096u
 
-/* In a card's host channel: its error records, and the queue's staging to the end. */
+/* In a card's host channel: its error records, the calls' times behind them, and the
+ * queue's staging to the end. */
 #define KNQ_RECORDS_AT 4096u
-#define KNQ_STAGING_AT 65536u
+#define KNQ_STAGING_AT 131072u
 
-/* A card's error records: call n's is n, what | detail << 8, a word, n again. */
+/* A card's error records: call n's is n, what | detail << 8, a word, one more. */
 #define KNQ_RECORD(n) ((n) % KNQ_LINES * 16u)
 #define KNQ_RECORDS_BYTES (KNQ_LINES * 16u)
 #define KNQ_REFUSED 1u  /* the dispatcher refused the command: detail its reason */
 #define KNQ_LATE 2u     /* not done by its deadline, given up: detail the event's */
 #define KNQ_REPORTED 3u /* the kernel's own error: the word it reported */
+#define KNQ_OUTSIDE 4u  /* an index outside its dim: the index, then the dim's size */
+
+/* A timed call's, 0 before: when the thread took its entry, submitted it and had its
+ * event, in ticks | 1, and n. They can come after the call is told done. */
+#define KNQ_TIMES(n) (KNQ_RECORDS_BYTES + (n) % KNQ_LINES * 16u)
+#define KNQ_TICKS_PER_SECOND 50000000u
 
 /* States of a card's thread. */
 #define KNQ_STATE_SERVING 1u
@@ -74,6 +83,9 @@
 #define KNQ_REGION_BLOCKS 0   /* the thread's region: KNQ_WINDOW blocks */
 #define KNQ_PLACE_BYTES 1088u /* a block's, copied by whole lines, in 64-byte steps */
 #define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_PLACE_BYTES)
+/* In the place of an indexed call's block, behind the largest: the size of the dim
+ * (0: none was outside) and an index outside it, from any of its cores. */
+#define KNQ_OUTSIDE_AT 1024u
 
 /* How the host stores `count` lines of 16 words, the first number `first`: `window` is
  * whatever the function's maker gave with it. All are on their way when it returns. */

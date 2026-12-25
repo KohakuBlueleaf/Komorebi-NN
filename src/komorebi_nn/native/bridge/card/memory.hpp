@@ -48,6 +48,7 @@ namespace knn {
         void wait(uint64_t event) override;
         Memory memory() override;
         void reset_peak() override;
+        std::vector<Timed> time(bool on) override;
         std::vector<std::pair<std::string, int64_t>> counts() const override;
 
     protected:

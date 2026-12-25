@@ -68,7 +68,7 @@ namespace knn {
 
         static_assert(
             static_cast<int>(plan::Op::count_) == static_cast<int>(Op::count_) &&
-            nn::kScalarBit == kScalar
+            nn::kScalarBit == kScalar && nn::kOutsideAt == KNQ_OUTSIDE_AT
         );
 
         plan::Program program_of(const Program& from) {
@@ -247,6 +247,7 @@ namespace knn {
                 command.program = kernel >> 8;
                 command.cores = from.cores;
                 command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
+                command.indexed = from.indexed;
                 command.block = {
                     reinterpret_cast<const uint32_t*>(from.block.data()),
                     from.block.size() / 4
