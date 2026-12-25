@@ -203,10 +203,10 @@ namespace nn::plan {
         const uint64_t block = uint64_t(block_tiles(p, p.block_keys)) * kBf16Tile;
         place(p.at_ones, kBf16Tile);
         place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
-        place(p.at_p, 2 * kStep * kBf16Tile);
-        place(p.at_kept, p.weights.drops ? 2 * kStep * kBf16Tile : 0);
+        place(p.at_p, 4 * uint64_t(p.block_keys) * kBf16Tile);
+        place(p.at_kept, p.weights.drops ? 4 * uint64_t(p.block_keys) * kBf16Tile : 0);
         place(p.at_masks, mask_bytes(p));
-        place(p.at_state, 2 * rows * kSumBytes);
+        place(p.at_state, kStates * rows * kSumBytes);
         place(p.at_sum, rows * (p.value + 1) * kSumBytes);
         place(p.at_out, rows * p.value * kBf16Tile);
         place(p.at_q, p.slots_q * rows * p.head * kBf16Tile);
