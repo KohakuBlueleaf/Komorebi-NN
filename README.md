@@ -314,7 +314,8 @@ idle: between calls                                                         1.38
 program. If that line is large, a faster kernel would not help; a larger batch does, or fewer places where Python asks
 for a value.
 
-So one card is kept busy but for about a millisecond a step. To go faster, there must be more of it.
+So this step loses about a millisecond to Python, and the rest is the card's own work. To go faster, there must be more
+of it.
 
 ## Two cards are one device
 
