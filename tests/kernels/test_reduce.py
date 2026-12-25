@@ -12,6 +12,15 @@ from map_cases import Operand, Program, full_shape, target, wrap
 
 OPS = ["sum", "mean", "prod", "max", "min", "argmax", "argmin", "var"]
 U = 2.0**-24
+# groups that begin and end inside a page, so that neighbours share them
+TURNS = [
+    [7, 1, 300],
+    [7, 33, 300],
+    [3, 300, 7],
+    [300, 7, 33],
+    [5, 2000, 3],
+    [2, 77, 1, 320],
+]
 
 
 class Case:
@@ -46,8 +55,8 @@ def values_of(rng, op, dtype, count):
     return draw
 
 
-def one(rng, memory, most):
-    sizes = full_shape(rng, most)
+def one(rng, memory, most, sizes=None):
+    sizes = sizes or full_shape(rng, most)
     if not sizes:
         sizes = [1]
     rank, op = len(sizes), str(rng.choice(OPS))
@@ -184,6 +193,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--cores", type=int, default=CORES)
     parser.add_argument("--most", type=int, default=3000, help="elements of a tensor")
+    parser.add_argument("--turns", type=int, default=60, help="cases of TURNS, first")
     parser.add_argument("--megabytes", type=int, default=1024)
     parser.add_argument("--card", action="store_true")
     args = parser.parse_args()
@@ -193,7 +203,8 @@ def main():
     for i in range(args.cases):
         rng, start = np.random.default_rng((args.seed, i)), memory.next
         try:
-            case = one(rng, memory, args.most)
+            named = TURNS[i % len(TURNS)] if i < args.turns else None
+            case = one(rng, memory, args.most, named)
             calls.append(memory.plan("nn_plan_reduce", case.words, *case.more))
             cases.append(case)
         except MemoryError:

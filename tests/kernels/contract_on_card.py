@@ -61,7 +61,8 @@ def main():
         arena.write(image)
         us = [None] * len(calls)
         marks.append(("load", time.time()))
-        run = session.load(Kernels(session=session, form="runtime"))
+        made = Kernels(session=session, form="runtime")
+        run = session.load([made.slots(count=1, home=True, service="shared")])
         marks.append(("run", time.time()))
         try:
             run.wait(run.submit(Kernels.clear))
