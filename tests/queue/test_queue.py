@@ -106,9 +106,9 @@ def test_no_room_says_what_is_there(made):
 
 
 def test_cards_that_stop_are_named(made):
-    """No call done within the limit: what waits ends, later calls raise the cause."""
+    """A card's thread ended: what waits ends, later calls raise the cause."""
     probe, library, folder = made
-    queue = builds.simulated(probe, library, folder, 1, 25, limit=0.5)
+    queue = builds.simulated(probe, library, folder, 1, 25)
     tensor = queue.empty(1, True)
     queue.fill(tensor, 0)
     queue.wait(queue.last())
@@ -116,8 +116,8 @@ def test_cards_that_stop_are_named(made):
     time.sleep(0.2)
     queue.fill(tensor, 0)
     queue.wait(queue.last())
-    assert "no call was done for" in queue.lost()
-    assert "no call was done for" in tensor.failure()
+    assert "card 0's queue ended" in queue.lost()
+    assert "card 0's queue ended" in tensor.failure()
     with pytest.raises(probe.Error, match="take no more calls"):
         queue.fill(tensor, 0)
 
