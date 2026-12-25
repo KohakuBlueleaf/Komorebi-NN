@@ -6,6 +6,7 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 **Early development.** `tt` is the machine's Tenstorrent card, or two of them: the first use opens it. An operator with no
 kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but
 slow, for trying code. `examples/conv_block.py` is a block beside its answer on the CPU.
+`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, in about two minutes.
 
 ```python
 import torch
