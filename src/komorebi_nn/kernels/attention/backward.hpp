@@ -18,11 +18,14 @@ namespace nn {
             const BackwardSeat& here,
             uint32_t arena,
             const Formats& formats,
-            const Ready& ready
+            const Ready& ready,
+            uint32_t given
         ) :
             AttentionUnit(compute, arena, p.fidelity, formats, ready),
             p_(p),
             here_(here) {
+            // the buffer whose tokens count the places
+            results_ = p.places == 2 ? given : ready.made;
         }
 
         bool run() {
@@ -472,13 +475,15 @@ namespace nn {
         __attribute__((noipa)) bool give(
             uint32_t from, uint32_t count, bool turned, bool wide
         ) {
-            if (!compute_.reserve_back(ready_.made, 1)) {  // the last one is written
+            // a place of its own: once an earlier result is written
+            if (!compute_.reserve_back(results_, 1)) {
                 return false;
             }
             pack_wide(wide);
             pack_adds(false);
             const uint32_t to = wide ? wide_ : left_;
-            write_at(to, arena_ + p_.at_out);
+            const uint32_t place = given_++ % p_.places;
+            write_at(to, arena_ + p_.at_out + place * result_bytes(p_));
             unpack_wide(true);
             for (uint32_t at = 0; at < count; at += kDstTiles) {
                 const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
@@ -499,7 +504,7 @@ namespace nn {
                 tile_regs_release_math_clear();
             }
             unpack_wide(false);
-            cb_push_back(ready_.made, 1);
+            cb_push_back(results_, 1);
             return true;
         }
 
@@ -573,6 +578,8 @@ namespace nn {
         const Weights& w_ = p_.weights;
         const BackwardSeat& here_;
         uint32_t rows_ = 0, first_ = 0, head_ = 0;  // of the turn; its head's number
+        uint32_t given_ = 0;                        // results so far
+        uint32_t results_ = 0;                      // a token a place of them
         Band keys_{0, 0};                           // of the block
         uint32_t masks_ = 0;
         uint32_t q_ = 0, g_ = 0, out_ = 0, lse_ = 0, k_ = 0, v_ = 0;
@@ -583,7 +590,8 @@ namespace nn {
         uint32_t core,
         uint32_t arena,
         const Formats& formats,
-        const Ready& ready
+        const Ready& ready,
+        uint32_t given
     ) {
         NN_PART();
         AttentionBackward p;
@@ -592,7 +600,8 @@ namespace nn {
         }
         const BackwardSeat here(p, core);
         return (
-            !here.in || BackwardAttender(compute, p, here, arena, formats, ready).run()
+            !here.in ||
+            BackwardAttender(compute, p, here, arena, formats, ready, given).run()
         );
     }
 

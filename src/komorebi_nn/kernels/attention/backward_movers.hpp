@@ -472,7 +472,7 @@ namespace nn {
         }
 
         void write_rows() {
-            from_ = arena_ + p_.at_out;
+            from_ = next_result();
             for (uint32_t i = 0; i < turns_.count; ++i) {
                 for (uint32_t j = 0; j < p_.head; ++j) {
                     write(p_.dq, turns_.run, turns_.first + i, j);
@@ -480,9 +480,15 @@ namespace nn {
             }
         }
 
+        // Where the next result lies, in the order compute makes them.
+        uint32_t next_result() {
+            const uint32_t place = written_++ % p_.places;
+            return arena_ + p_.at_out + place * result_bytes(p_);
+        }
+
         // Tiles at_ on of dk's [head][keys] and dv's [value][keys].
         void write_keys() {
-            from_ = arena_ + p_.at_out;
+            from_ = next_result();
             const uint32_t end = own_.first + own_.count;
             for (uint32_t i = 0; i < p_.results && at_ + i < end; ++i) {
                 const uint32_t column = (at_ + i) / p_.keys;
@@ -504,7 +510,7 @@ namespace nn {
         const Band own_;  // the tiles of a head's sums this core writes
         const uint32_t rounds_;
         BackwardTurns turns_;
-        uint32_t at_ = 0, round_ = 0, from_ = 0;
+        uint32_t at_ = 0, round_ = 0, from_ = 0, written_ = 0;
         State state_ = kRows;
         bool more_ = false;
     };
@@ -581,6 +587,7 @@ namespace nn {
         uint32_t cells,
         uint32_t ready,
         uint32_t made,
+        uint32_t given,
         uint32_t summed,
         uint32_t came
     ) {
@@ -594,7 +601,9 @@ namespace nn {
         Receiver<Core> keys(core, route, total, ready);
         BackwardKeys blocks(p, here);
         Maker<Core, BackwardKeys> maker(core, route, blocks, 0, total, p.slots_keys);
-        BackwardResults<Core> results(core, p, here, arena, cells, made, summed, came);
+        BackwardResults<Core> results(
+            core, p, here, arena, cells, p.places == 2 ? given : made, summed, came
+        );
         return (
             run_all(core, keys, results, maker) &&
             core.flushed(km::kFlushWrites, km::kStWriter) &&  // the results are there
