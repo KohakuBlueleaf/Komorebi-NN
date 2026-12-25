@@ -78,8 +78,8 @@ namespace knn::host {
             uint32_t,
             double,
             const Operand&,
-            const Tensor&,
-            const Tensor&
+            const Operand&,
+            const Operand&
         ) override;
         void normalize_backward(
             const Operand&,

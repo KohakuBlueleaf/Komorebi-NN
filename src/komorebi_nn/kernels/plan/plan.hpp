@@ -28,6 +28,7 @@ namespace nn::plan {
         scan,
         nonzero,
         pool,
+        normalize_backward,
         poison  // CardDevice::poison alone
     };
 

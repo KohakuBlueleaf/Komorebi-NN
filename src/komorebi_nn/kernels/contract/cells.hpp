@@ -18,6 +18,8 @@ namespace nn {
         kSide = kSend + 2,       // of one operand; b's follow a's
         kArrived = 2 * kSide,    // sums of the block that have come
         kEmptied,                // cores whose place for this core's sums is free
+        kSumsAcross,             // norm/sums.h: a bit for each core whose part has come
+        kSumsDown,               // and for each group whose piece has
         kCells
     };
 

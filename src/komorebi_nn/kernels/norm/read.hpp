@@ -9,12 +9,12 @@
 
 namespace nn {
 
-    template <typename Core>
-    inline void read_affine(
-        const RowNorm& p, uint32_t address, uint32_t first, uint8_t type, uint32_t to
+    // `count` pages of a dense storage from page `first` on.
+    inline void read_dense(
+        uint32_t address, uint32_t first, uint32_t count, uint8_t type, uint32_t to
     ) {
         const uint32_t bytes = kPageItems << item_shift(type);
-        for (uint32_t i = 0; i < p.affine_pages(); ++i) {
+        for (uint32_t i = 0; i < count; ++i) {
             noc_async_read(
                 page_noc(address, first + i, bytes, 0), to + i * bytes, bytes
             );
@@ -41,11 +41,13 @@ namespace nn {
         const RowNorm& p = *reinterpret_cast<const RowNorm*>(arena);
         const uint32_t affine = arena + p.at_affine;
         if (p.flags & kWeighted) {
-            read_affine<Core>(p, p.weight, p.weight_page, p.weight_type, affine);
+            read_dense(
+                p.weight, p.weight_page, p.affine_pages(), p.weight_type, affine
+            );
         }
         if (p.flags & kBiased) {
             const uint32_t to = affine + p.affine_pages() * 4096;
-            read_affine<Core>(p, p.bias, p.bias_page, p.bias_type, to);
+            read_dense(p.bias, p.bias_page, p.affine_pages(), p.bias_type, to);
         }
         if (!core.flushed(km::kFlushReads, km::kStReader) || !give(core, work, arena)) {
             return false;

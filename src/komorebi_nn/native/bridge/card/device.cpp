@@ -584,11 +584,11 @@ namespace knn {
         uint32_t dims,
         double eps,
         const Operand& y,
-        const Tensor& mean,
-        const Tensor& rstd
+        const Operand& mean,
+        const Operand& rstd
     ) {
         run("normalize",
-            given({y.base, mean, rstd, x.base, weight.base, bias.base}),
+            given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
             [&](int c, const plan::Card& at, Commands& commands) {
                 CardViews seen{cards(), c};
                 if (x.local(c).count() != 0) {

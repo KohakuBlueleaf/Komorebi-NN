@@ -281,8 +281,8 @@ namespace knn {
             uint32_t dims,
             double eps,
             const Operand& y,
-            const Tensor& mean,
-            const Tensor& rstd
+            const Operand& mean,
+            const Operand& rstd
         ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,

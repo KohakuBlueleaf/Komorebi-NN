@@ -70,8 +70,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize` and `attention_backward` by their own
-  names);
+  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward` and
+  `normalize_backward` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -353,6 +353,36 @@ nothing but y and the statistics is written.
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them.
+
+The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
+torch sees them through a view where a matrix has another number of rows.
+
+### Its gradients
+
+`normalize_backward` (`norm/row_grad.h`, planned by `plan/row_grad.hpp`) makes dx, dweight and dbias in one
+command, under the same conditions. A core holds a tile row of g and x with the forward's statistics.
+Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
+column; then it makes dx of the same pages. The columns' sums stay in L1 from row to row, the weight
+beside them. Of a matrix' last tile row with 16 rows or fewer only the upper half of a page crosses.
+
+A core without rows left sends its columns' sums on (`norm/sums.h`): to each core of its line of the grid
+a part, and what a core has added up of its part in pieces to the cores of its column. So each core adds
+about as many values as the result has, whatever the number of cores, and writes a piece of the
+result. Parts are added in the order of their senders, so the bits are the same every time.
+
+`aten::rms_norm` is torch's `_fused_rms_norm` here, whose gradient is this kernel without a mean.
+
+One P150A, microseconds a call in a chain; before, the gradients were reductions and maps
+of several commands:
+
+| Shape | dtype | forward | gradients |
+|---|---|---:|---:|
+| 128 x 65 x 256 | fp32 | 76 | 127 |
+| 128 x 65 x 256 | bf16 | 40 | 88 |
+| 4 x 1,024 x 1,280 | bf16 | 63 | 191 |
+
+Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
+dweight and dbias; in bf16 the results are within one rounding.
 
 ## A scatter
 
