@@ -779,23 +779,28 @@ namespace knn::face {
                 pick(x, uploaded(at, x), out);
                 return out;
             }
-            // One copy, in the order x lies in.
+            // One copy, in the order x lies in, into a tensor that is an image from the
+            // start: with the channels last a row a pixel.
             const Dims order = order_of(input(x).view), back = inverse(order);
             const Sizes wide = apart(x.sizes(), times, order);
-            Sizes one = wide, joined;
+            Sizes one = wide, joined, lies;
+            const bool pixels = order.size() > 2 && order[order.size() - 1] == 1;
             for (size_t i = 0; i < wide.size(); i += 2) {
                 one[i + 1] = 1;
                 joined.push_back(wide[i] * wide[i + 1]);
+                if (pixels && i > 2 && i + 2 < wide.size()) {
+                    lies.back() *= joined.back();
+                } else {
+                    lies.push_back(joined.back());
+                }
             }
-            const T t = (
-                x.permute(sizes_of(order))
-                               .reshape(one)
-                               .expand(wide)
-                               .reshape(joined)
-                .permute(sizes_of(back))
-            );
+            const T made = at::empty(lies, x.options());
+            const T shown = x.permute(sizes_of(order)).reshape(one).expand(wide);
+            place_of(made);  // stored as `lies`, not as the view that is written
+            write_into(made.view(wide), WriteOp::put, input(shown));
+            const T t = made.view(joined).permute(sizes_of(back));
             fit(out, t.sizes());
-            t.is_alias_of(x) ? void(out.copy_(t)) : settle(out, input(t));
+            settle(out, input(t));
             return out;
         }
 

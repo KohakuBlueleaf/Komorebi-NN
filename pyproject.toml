@@ -31,7 +31,7 @@ include = ["komorebi_nn*"]
 
 # The kernels and the queue's thread are compiled where the cards are.
 [tool.setuptools.package-data]
-"*" = ["*.h", "*.hpp", "*.c"]
+"*" = ["*.h", "*.hpp", "*.c", "*.cpp"]
 
 [tool.black]
 line-length = 88
