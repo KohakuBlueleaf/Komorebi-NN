@@ -4,6 +4,7 @@
 #include <ATen/detail/PrivateUse1HooksInterface.h>
 #include <ATen/native/CPUFallback.h>
 #include <c10/core/impl/DeviceGuardImplInterface.h>
+#include <torch/csrc/autograd/function.h>
 #include <torch/csrc/utils/pybind.h>
 
 #include <set>
@@ -17,11 +18,24 @@
 
 namespace knn::face {
 
+    std::string naming::in_backward() {
+        const auto node = torch::autograd::get_current_node();
+        return (
+            node ? c10::str(
+                " (in the backward, for ",
+                node->name(),
+                "; torch.autograd.set_detect_anomaly(True) shows its forward "
+                "call)"
+            )
+                 : ""
+        );
+    }
+
     void naming::raise(
         const char* op, const std::string& tensors, const Error& error, bool memory
     ) {
         const std::string text = (
-            c10::str("aten::", op, "(", tensors, "): ", error.what())
+            c10::str("aten::", op, "(", tensors, ")", in_backward(), ": ", error.what())
         );
         if (memory) {
             TORCH_CHECK_WITH(OutOfMemoryError, false, text);
@@ -190,10 +204,10 @@ namespace knn::face {
             g_cpu_fallback,
             "KomorebiNNUnsupportedOperator: ",
             name,
-            " has no kernel on tt. "
-            "Compute it on the CPU yourself (x.cpu()), or let every missing "
-            "operator run "
-            "there with KOMOREBI_NN_CPU_FALLBACK=1."
+            " has no kernel on tt",
+            in_backward(),
+            ". Compute it on the CPU yourself (x.cpu()), or let every missing operator "
+            "run there with KOMOREBI_NN_CPU_FALLBACK=1."
         );
         fell_back(name);
         at::native::cpu_fallback(op, stack);
@@ -204,7 +218,9 @@ namespace knn::face {
         if (g_fallbacks[name]++ == 0) {
             TORCH_WARN(
                 name,
-                " runs on the CPU, as the device has no kernel for it; "
+                " runs on the CPU, as the device has no kernel for it",
+                in_backward(),
+                "; "
                 "komorebi_nn.fallback_counts() counts the calls"
             );
         }
@@ -218,9 +234,10 @@ namespace knn::face {
         if (told.insert(name).second) {
             TORCH_WARN(
                 name,
-                " has no kernel on a card: it runs here, on the host device, and "
-                "raises "
-                "there unless KOMOREBI_NN_CPU_FALLBACK=1"
+                " has no kernel on a card",
+                in_backward(),
+                ": it runs here, on the host device, and raises there unless "
+                "KOMOREBI_NN_CPU_FALLBACK=1"
             );
         }
     }
