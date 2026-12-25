@@ -204,7 +204,7 @@ namespace nn {
     }
 
     // A lane's caster: sends the parts that are with it to the group's other cores, a
-    // broadcast for each run of those that touch. No broadcast may meet another on its
+    // broadcast for each run of those that touch. No other caster's may meet it on its
     // way: the caster is the core where its NoC enters the group.
     template <typename Core>
     class Caster {
@@ -216,6 +216,7 @@ namespace nn {
                 route.caster(lane) != core.args().me
             ) {
                 next_ = total_;
+                landed_ = true;
                 return;
             }
             each_run(
@@ -228,8 +229,9 @@ namespace nn {
             );
         }
 
+        // At the end every cast is acknowledged: the next command's meet none of them.
         bool done() const {
-            return next_ >= total_;
+            return landed_;
         }
 
         void clear() {
@@ -249,8 +251,12 @@ namespace nn {
                 goes = true;
             }
             if (state_ == kNone) {
-                if (done()) {
-                    return goes;
+                if (next_ >= total_) {
+                    if (landed_ || !casts_landed()) {
+                        return goes;
+                    }
+                    landed_ = true;
+                    return true;
                 }
                 valid_ = kValid + route_.place(next_);
                 if (cell(route_.cells, valid_) != (kHanded | (next_ + 1))) {
@@ -285,30 +291,20 @@ namespace nn {
         static constexpr uint32_t kMostRuns = 30;
         static constexpr uint32_t kPacket = NOC_MAX_BURST_SIZE;
 
-        // Gives the NoC the part and its word, run after run. A broadcast goes when the
-        // last one is acknowledged, a core's own packets as the NoC takes them: the
-        // mover asks for pages meanwhile.
+        // Gives the NoC the part's packets, then its word, run after run, as it takes
+        // them: the mover asks for pages meanwhile.
         bool send() {
             bool goes = false;
-            while (state_ == kData) {
+            while (state_ == kData && noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
                 const Run& run = run_[run_at_];
-                if (!run.one) {
-                    if (!casts_landed()) {
-                        return goes;
-                    }
-                    broadcast(run);
-                } else if (!noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
-                    return goes;
-                } else if (at_ < bytes_.count) {
-                    const uint32_t from = bytes_.first + at_;
-                    noc_async_write(from, run.noc + from, packet(at_));
-                    at_ += kPacket;
-                    goes = true;
-                    continue;
-                } else {
-                    noc_async_write(word_, run.noc + valid_at(), 4);
-                }
                 goes = true;
+                if (at_ < bytes_.count) {
+                    const uint32_t from = bytes_.first + at_;
+                    write(run, from, from, packet(at_));
+                    at_ += kPacket;
+                    continue;
+                }
+                write(run, word_, valid_at(), 4);
                 at_ = 0;
                 if (++run_at_ == runs_) {
                     state_ = kWord;
@@ -317,16 +313,12 @@ namespace nn {
             return goes;
         }
 
-        // The part's packets and its word to a rectangle, one linked transaction: this
-        // NoC may be asked for nothing else before its last request.
-        void broadcast(const Run& run) {
-            for (uint32_t at = 0; at < bytes_.count; at += kPacket) {
-                const uint32_t from = bytes_.first + at;
-                noc_async_write_multicast(
-                    from, run.noc + from, packet(at), run.others, true
-                );
+        static void write(const Run& run, uint32_t from, uint32_t to, uint32_t bytes) {
+            if (run.one) {
+                noc_async_write(from, run.noc + to, bytes);
+            } else {
+                broadcast(from, run.noc + to, bytes, run.others);
             }
-            noc_async_write_multicast(word_, run.noc + valid_at(), 4, run.others);
         }
 
         uint32_t packet(uint32_t at) const {
@@ -359,6 +351,7 @@ namespace nn {
         const Route& route_;
         const uint32_t lane_, total_;
         uint32_t next_, valid_ = 0, runs_ = 0;
+        bool landed_ = false;
 
         enum State : uint32_t { kNone, kData, kWord } state_ = kNone;
 

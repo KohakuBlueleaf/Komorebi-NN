@@ -76,6 +76,25 @@ namespace nn {
         );
     }
 
+    // One packet to the `others` cores of rect_noc's. It reserves no path: a
+    // reservation refused on the way can stop the NoC. A core's packets to all its
+    // rectangles queue behind one another on one channel, so they arrive in order, and
+    // none waits in a circle while no other core's broadcast crosses their way.
+    inline void broadcast(uint32_t from, uint64_t to, uint32_t bytes, uint32_t others) {
+        ncrisc_noc_fast_write_any_len<noc_mode>(
+            noc_index,
+            write_cmd_buf,
+            from,
+            to,
+            bytes,
+            NOC_MULTICAST_WRITE_VC,
+            true,   // a broadcast
+            false,  // not linked
+            others,
+            false  // no path reserved
+        );
+    }
+
 }  // namespace nn
 
 #endif

@@ -324,20 +324,22 @@ channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps o
 The chip's documentation (tt-isa-documentation, `BlackholeA0/NoC/MemoryMap.md`,
 `NOC_CMD_PATH_RESERVE`) says of a broadcast that finds a router's channel held by another one,
 two or more hops from where it began, that it "can lose a flit and hang the NoC". Short of that,
-it is tried again after a random wait, which costs tens of microseconds. So no two broadcasts of
-a command that can be on their way together may pass one router of one NoC:
+it is tried again after a random wait, which costs tens of microseconds. A broadcast that reserves
+no path is safe from this, but may wait in a circle with others that cross it. So no broadcasts of
+two cores that can be on their way together may pass one router of one NoC:
 
 - **One caster for a group of cores on each NoC, the core where that NoC enters the group**
   (`Group::caster`): the first on NoC 0, which runs right and down, the last on NoC 1, which runs
   left and up. A NoC runs one way round: a caster inside its group would send round the whole
   row or column, through every other group there.
 - **One operand to a NoC** where both are cast: a row's way and a column's cross.
-- **A part and its word are one linked transaction**, and the next broadcast goes when the last
-  one is acknowledged: a core's own earlier one can hold the channel too. Inside a linked
-  transaction the mover asks that NoC for nothing else, or it would never start a request again.
+- **No path is reserved** (`broadcast` of `contract/cells.hpp`), so none is refused. A core's own
+  packets, to one rectangle or several, take one channel and queue behind one another: the word
+  after a part arrives after it, and no packet waits in a circle. A part is sent only to places
+  known to be free, so none waits for a receiver.
 
 The commands of two calls cannot meet: a product and an attention run alone on their cores, and
-end when every core has the last word.
+end when every cast is acknowledged.
 
 `tests/kernels/routes.hpp` follows the ways of a product's broadcasts through the routers, and
 `test_contract.py` refuses a plan in which two casters' ways meet.
