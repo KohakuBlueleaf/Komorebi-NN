@@ -17,7 +17,7 @@ the card's X280 runs the list; the host only appends to it.
 | `places.hpp` | the queue made from the numbers a loaded session gives |
 | `../cards/cards.cpp` | the only file with tt-metal's types: the window onto the list, the status page. A module of its own (`_cards`), built when cards are first opened |
 | `../bridge/card/` | the Device on the cards: `memory.*` storage, transfers, exchanges; `device.*` the calls |
-| `../../session.py` `../../driver.py` | the Komorebi session under it; what is asked of the card's driver |
+| `../../session.py` | the Komorebi session under it; what is asked of the card's driver |
 
 ## The order of calls
 
@@ -122,15 +122,15 @@ word, so the thread ends within microseconds. The status page and the error reco
 driver's own hugepage, not in the process's memory.
 
 Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
-the session's 1350, but for a file opened as one that asks for power itself (`held`). The files
-for the link routers are opened after the session and are held. The first file, which stops
+the session's 1350, but for a file opened as one that asks for power itself (`held`). Komorebi's
+files for a mesh's link routers are opened after the mesh and are held. The first file, which stops
 the thread, is an ordinary one opened before the session: the kernel closes a dying process's
 last file first, and when only held files are left the driver cuts the power at once.
 So a card that another process holds is refused before any file is opened (`refuse_held`): an
 opening beside a running process would leave that one's X280 at 800 MHz until it ends.
 
 The next process that opens the card finds the X280's two clusters in a program that is
-over, ends them by the runtime's own protocol (`driver.take_back`) and starts as usual; no reset is
+over, ends them by the runtime's own protocol (Komorebi's open does) and starts as usual; no reset is
 needed. A process that is stopped and continued (Ctrl-Z) keeps its card.
 
 ## Tests and costs

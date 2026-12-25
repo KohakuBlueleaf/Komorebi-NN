@@ -52,6 +52,8 @@ namespace knn::face {
     void check_fits(int64_t v);
     // Raises NotImplementedError for `what`.
     [[noreturn]] void unsupported(const std::string& what);
+    // Raises for a device other than tt:0.
+    void only_device(c10::DeviceIndex index);
 
     // How a torch dtype is held on the cards; raises for one that is not.
     DType held_as(at::ScalarType dtype);

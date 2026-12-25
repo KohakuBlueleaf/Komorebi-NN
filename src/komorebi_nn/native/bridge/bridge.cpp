@@ -1376,6 +1376,45 @@ namespace knn {
         }
     }
 
+    Tensor Bridge::summed_matmul(
+        const Input& a, const Input& b, DType dtype, bool open
+    ) {
+        const Dims &as = a.shape(), &bs = b.shape();
+        if (as.size() != 3 || bs.size() != 3 || as[0] != bs[0] || as[2] != bs[1]) {
+            refuse(
+                "summed_matmul: a is [t, m, k] and b [t, k, n], not " + as.str() +
+                " and " + bs.str()
+            );
+        }
+        const Dims shape{as[1], bs[2]};
+        if (shape.count() == 0 || as[0] == 0 || as[2] == 0) {
+            return filled(dtype, shape, 0);
+        }
+        const Placement s0 = Placement::split(0), s1 = Placement::split(1);
+        const Placement s2 = Placement::split(2);
+        const auto sum = static_cast<double>(bytes_of(DType::fp32, shape.count()));
+        const std::vector<Way> ways{
+            {{s0, s0}, Placement::partial(), share(as[0]), sum, open},
+            {{s1, kSame}, s0, share(as[1])},
+            {{kSame, s2}, s1, share(bs[2])},
+            {{kSame, kSame}, kSame}
+        };
+        const Input inputs[] = {a, b};
+        const Way way = (
+            choose(
+                ways,
+                inputs,
+                static_cast<double>(shape.count()) * as[0] * as[2] / rates_.multiplies
+            )
+        );
+        const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
+        const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
+        const bool partial = way.out.kind == Placement::kPartial;
+        const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
+        device_->matmul(from_a, from_b, {}, out);
+        return partial ? combined(out, dtype, open) : out;
+    }
+
     Input Bridge::conv(
         const Input& x,
         const Input& w,
@@ -1648,11 +1687,20 @@ namespace knn {
         }
         const Attention a{from[6], how.causal, how.scale, how.offsets_q, how.offsets_k};
         const Call call = Call::attention_backward;
-        const Operand grads[] = {
-            new_like(q, q.shape(), way.out, call, 7),
-            new_like(k, k.shape(), way.out, call, 8),
-            new_like(v, v.shape(), way.out, call, 9)
-        };
+        Operand grads[3];
+        Input made[3];
+        for (int n = 0; n < 3; ++n) {
+            const Input& of = inputs[1 + n];
+            Input heads = joined_heads(of, of.shape(), way.out);
+            const Operand joined = heads ? located(heads, way.out) : Operand{};
+            if (heads && device_->takes(call, 7 + n, joined)) {
+                grads[n] = joined;
+                made[n] = heads;
+            } else {
+                grads[n] = new_like(of, of.shape(), way.out, call, 7 + n);
+                made[n] = result(grads[n], of);
+            }
+        }
         device_->attention_backward(
             from[0],
             from[1],
@@ -1665,7 +1713,7 @@ namespace knn {
             grads[1],
             grads[2]
         );
-        return {result(grads[0], q), result(grads[1], k), result(grads[2], v)};
+        return {made[0], made[1], made[2]};
     }
 
     std::pair<Input, Input> Bridge::max_pool(

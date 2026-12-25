@@ -38,7 +38,8 @@ def set_device(device):
     index = device if isinstance(device, int) else torch.device(device).index
     if index not in (0, None):
         raise ValueError(
-            f"tt has one device, tt:0 (its cards work as one); got {device}"
+            f"tt has one device, tt:0; got {device}. Several cards work as that one: "
+            "open them with komorebi_nn.mesh([0, 1])"
         )
 
 

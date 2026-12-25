@@ -69,7 +69,6 @@ namespace knn {
         switch (call) {
             case Call::conv_input_grad:
             case Call::conv_weight_grad:
-            case Call::attention_backward:
             case Call::max_pool:
             case Call::scan:
             case Call::sort:
@@ -266,7 +265,8 @@ namespace knn {
         // out [.., m, n] = a [.., m, k] b [.., k, n] + bias. A transposed operand is a
         // view with its last two strides swapped. a and out have one rank; b has it, or
         // is [k, n] for every matrix of a. Leading dims broadcast. bias (null: none):
-        // [n]. b may be a block float.
+        // [n]. b may be a block float. Or a [t, m, k] and b [t, k, n], out [m, n]: the
+        // sum of the t products.
         virtual void matmul(
             const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
         ) = 0;
