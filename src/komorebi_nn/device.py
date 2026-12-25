@@ -94,7 +94,8 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
                 raise SystemExit(0)
             try:
                 *kernels, send = opened.kernels()
-                _C.open_cards(split_from, *opened.queue, send, kernels)
+                log = str(opened.log.path)  # a card's failure names it
+                _C.open_cards(split_from, *opened.queue, send, kernels, log)
             except BaseException:
                 opened.close()
                 raise

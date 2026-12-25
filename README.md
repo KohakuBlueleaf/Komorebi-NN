@@ -82,7 +82,9 @@ draws eight pictures of each class into `diffusion/`, in about two minutes. `--d
 python examples/diffusion.py
 ```
 
-[classifier.py](examples/classifier.py) trains a vision transformer on the same images. In your own script:
+[classifier.py](examples/classifier.py) trains a vision transformer on the same images. [language.py](examples/language.py)
+trains on the text of Python's manual and writes; its sampling needs `KOMOREBI_NN_CPU_FALLBACK=1`, since the cards have no
+`cumsum` yet. In your own script:
 
 ```python
 with torch.autocast("tt", dtype=torch.bfloat16):  # products in bf16, the matrix unit's format
@@ -210,7 +212,7 @@ the first call, a step, a new shape and the error of each side, and the rows Kom
 
 ## What it does not do yet
 
-- **Without a kernel on the cards**: `sort`, `topk`, `cumsum`, `cumprod` and max pooling, with what is made of them. On
+- **Without a kernel on the cards**: `cumsum`, `cumprod` and max pooling, with what is made of them. On
   no device: matrix decompositions, most special polynomials, many operators on complex numbers. Each raises
   and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs it on the CPU instead. The whole list is in
   [operators](docs/internals/operators.md).
@@ -228,7 +230,7 @@ arithmetic wraps at 32 bits. The rest, and what changed from Kohaku-TT, is in [c
 
 | Folder | What |
 |---|---|
-| [examples](examples) | a network, a convolution block, a classifier and a diffusion model to run |
+| [examples](examples) | a network, a convolution block, a classifier, a language model and a diffusion model to run |
 | [src/komorebi_nn/native](src/komorebi_nn/native) | the torch side, the [bridge](docs/internals/bridge.md) below it, and the [queue](docs/internals/queue.md) |
 | [src/komorebi_nn/kernels](src/komorebi_nn/kernels) | the [kernels](docs/internals/kernels.md), a folder a family, and their planners |
 | [tests](tests) | the operators, models, kernels and the queue |

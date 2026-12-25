@@ -68,7 +68,7 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 ## Not there
 
 [operators.md](operators.md) lists what raises `NotImplementedError`, written by a script that tries torch's own table of
-operators: on the cards the operators made of `sort`, `topk`, `cumsum` and max pooling; everywhere matrix
+operators: on the cards the operators made of `cumsum`, `cumprod` and max pooling; everywhere matrix
 decompositions and solvers but `torch.linalg.solve` (without a gradient), most special polynomials and many operators
 on complex64. `KOMOREBI_NN_CPU_FALLBACK=1` runs a missing operator on the CPU and `fallback_counts()` says which; on the
 host device it counts what a card would lack. Sparse, quantized and nested tensors and the float8 dtypes are not held,

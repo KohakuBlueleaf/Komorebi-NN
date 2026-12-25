@@ -40,6 +40,7 @@ KERNELS = [
     "normalize",
     "scatter",
     "attention_backward",
+    "sort",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 ARENA_PAGE = 64 << 10

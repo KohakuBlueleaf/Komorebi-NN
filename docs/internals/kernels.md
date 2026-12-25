@@ -362,6 +362,24 @@ with an error; pages written before it was met keep their updates.
 `tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
 of the cross entropy with the CPU's, and prints what they cost.
 
+## A sort
+
+`plan_sort` (`plan/sort.hpp`) sorts along one dimension; a topk is a sort that keeps the
+first elements. The dimension becomes the last of dense rows, and a value a 32-bit key whose
+order as an unsigned number is the order asked for: descending turns every bit, -0 is 0, NaN
+is the largest. A key travels with its element's place.
+
+A core sorts a run of a line, at most 24576 elements, on its pack CPU, digit by digit of 8
+bits from the lowest: four passes for 32 bits, two for a bf16, one for a u8. Short lines go
+several to a core. While a line has several runs, a command merges them two and two: each
+core makes a range of output pages, finds where the range begins in both runs by a search
+through their banks, and then for each page a search in L1 says how many keys come from
+which. Every run and every merge is cut at the elements asked for. Equal keys keep their
+order throughout: digits are placed in order, and a merge takes the first run's first.
+
+`tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
+cost.
+
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction

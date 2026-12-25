@@ -2,6 +2,8 @@
 #include "face/random.hpp"
 
 #include <ATen/ExpandUtils.h>
+#include <ATen/ops/dropout_native.h>
+#include <torch/csrc/autograd/custom_function.h>
 
 #include "face/op.hpp"
 
@@ -343,6 +345,61 @@ namespace knn::face {
             return {y, mask};
         }
 
+        // The share dropped of `x` by the numbers of `draw`, the others scaled up. It
+        // is linear, so its gradient is the same of the gradient: no mask is kept.
+        struct Dropped : torch::autograd::Function<Dropped> {
+            static T forward(
+                torch::autograd::AutogradContext* ctx,
+                const T& x,
+                double share,
+                int64_t seed,
+                int64_t offset
+            ) {
+                ctx->saved_data["share"] = share;
+                ctx->saved_data["seed"] = seed;
+                ctx->saved_data["offset"] = offset;
+                const double keep = 1 - share;
+                Map m(x.sizes());
+                const Draw how{
+                    static_cast<uint64_t>(seed), static_cast<uint64_t>(offset)
+                };
+                const Value kept = m.draw(RandomKind::uniform, how) < keep;
+                return m.result(x.scalar_type(), where(kept, m.f(x) * (1 / keep), 0));
+            }
+
+            static std::vector<T> backward(
+                torch::autograd::AutogradContext* ctx, const std::vector<T>& grads
+            ) {
+                auto& kept = ctx->saved_data;
+                return {
+                    apply(
+                        grads[0],
+                        kept["share"].toDouble(),
+                        kept["seed"].toInt(),
+                        kept["offset"].toInt()
+                    ),
+                    T(),
+                    T(),
+                    T()
+                };
+            }
+        };
+
+        T dropout(const T& x, double p, bool train) {
+            if (!train || p <= 0 || p >= 1 || !x.is_floating_point() || !x.numel()) {
+                return at::native::dropout(x, p, train);
+            }
+            const Draw how = next_draw(dims(x.sizes()), std::nullopt);
+            return (
+                Dropped::apply(
+                    x,
+                    p,
+                    static_cast<int64_t>(how.seed),
+                    static_cast<int64_t>(how.offset)
+                )
+            );
+        }
+
         // Slopes below 0 drawn in training, their mean otherwise; `noise` keeps them.
         T& rrelu_(
             T& x,
@@ -383,6 +440,10 @@ namespace knn::face {
         }
 
     }  // namespace
+
+    TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m) {
+        op(m, "dropout", &dropout);
+    }
 
     KNN_OPS(m) {
         op(m, "normal_", &normal_);

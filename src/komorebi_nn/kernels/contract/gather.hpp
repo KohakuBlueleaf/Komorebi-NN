@@ -13,8 +13,8 @@
 namespace nn {
 
 #if !defined(NN_HOST_CARD)
-    // Reads of this core's own L1 write four registers each, the core's coordinates
-    // once.
+    // Reads of this core's own L1 write three registers each; the core's coordinates
+    // are told once, and the length where it changes.
     inline void local_reads_begin(uint64_t self) {
         while (!noc_cmd_buf_ready(noc_index, read_cmd_buf)) {
             ;
@@ -27,13 +27,17 @@ namespace nn {
         );
     }
 
-    inline void local_read(uint64_t, uint32_t from, uint32_t to, uint32_t bytes) {
+    inline void local_read(
+        uint64_t, uint32_t from, uint32_t to, uint32_t bytes, bool told
+    ) {
         while (!noc_cmd_buf_ready(noc_index, read_cmd_buf)) {
             ;
         }
+        if (!told) {
+            NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_AT_LEN_BE, bytes);
+        }
         NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_RET_ADDR_LO, to);
         NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_TARG_ADDR_LO, from);
-        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_AT_LEN_BE, bytes);
         NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_CMD_CTRL, NOC_CTRL_SEND_REQ);
         noc_reads_num_issued[noc_index] += 1;
     }
@@ -51,12 +55,14 @@ namespace nn {
             noc_async_read_set_trid(0);
         }
 
-        void copy(uint32_t from, uint32_t to, uint32_t bytes) const {
-            local_read(self_, from, to, bytes);
+        void copy(uint32_t from, uint32_t to, uint32_t bytes) {
+            local_read(self_, from, to, bytes, bytes == told_);
+            told_ = bytes;
         }
 
     private:
         const uint64_t self_;
+        uint32_t told_ = 0;  // the length the read's register holds
     };
 
     class Gather {
@@ -198,7 +204,7 @@ namespace nn {
             const uint32_t* run_at = (
                 reinterpret_cast<const uint32_t*>(uintptr_t(runs_))
             );
-            const L1Copies copies(self_, kTagGather);
+            L1Copies copies(self_, kTagGather);
             for (uint32_t i = 0; i < kTilesAStep && left_ != 0; ++i, --left_) {
                 for (bool last = false; !last;) {  // a tile of each channel, the same
                                                    // runs
