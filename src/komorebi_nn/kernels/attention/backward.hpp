@@ -316,7 +316,7 @@ namespace nn {
         uint32_t q_ = 0, g_ = 0, out_ = 0, lse_ = 0, k_ = 0, v_ = 0;
     };
 
-    __attribute__((noinline)) bool make_backward(
+    NN_ENTRY bool make_backward(
         km::Compute& compute,
         uint32_t core,
         uint32_t arena,

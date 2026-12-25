@@ -138,9 +138,8 @@ namespace nn {
         return op == kFoldSpread ? 3 : op == kFoldPlace ? 2 : 1;
     }
 
-    // Who folds what: all pages in order, an even share for each of `size` cores
-    // (`whole`: of the bundles). Those with pages of one bundle also join it, each some
-    // lines.
+    // Who folds what: an even share of the pages, or with `whole` of the bundles, for
+    // each of `size` cores. Those with pages of one bundle join it, each some lines.
     struct FoldShares {
         uint32_t pages, each, lines, size;  // all pages; of a bundle its pages, lines
 
@@ -176,7 +175,7 @@ namespace nn {
         }
 
         // The first page of a bundle, or the end.
-        uint32_t start_of(uint32_t number) const {
+        __attribute__((noinline)) uint32_t start_of(uint32_t number) const {
             if (tensors != nullptr) {
                 const uint32_t group = number * bundle;
                 return tensors[group < groups ? group : groups].start;
@@ -194,7 +193,7 @@ namespace nn {
             return group;
         }
 
-        uint32_t bundle_of(uint32_t page) const {
+        __attribute__((noinline)) uint32_t bundle_of(uint32_t page) const {
             return tensors != nullptr ? tensor_of(page) / bundle : page / each;
         }
 
@@ -203,7 +202,9 @@ namespace nn {
         }
 
         // The cores with pages of a bundle.
-        void holders(uint32_t number, uint32_t& from, uint32_t& count) const {
+        __attribute__((noinline)) void holders(
+            uint32_t number, uint32_t& from, uint32_t& count
+        ) const {
             from = holder(start_of(number));
             count = holder(start_of(number + 1) - 1) + 1 - from;
         }

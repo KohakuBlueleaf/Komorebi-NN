@@ -228,7 +228,7 @@ namespace nn {
     }
 #endif
 
-    __attribute__((noinline)) void scan_lines(
+    NN_ENTRY void scan_lines(
         km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
     ) {
         uint32_t arena = 0, at = 0;

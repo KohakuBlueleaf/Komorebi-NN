@@ -369,7 +369,7 @@ namespace nn {
             return batch_ == nullptr ? 0 : batch_->count;
         }
 
-        bool add(const FoldPage& page) {
+        __attribute__((noinline)) bool add(const FoldPage& page) {
             if (batch_ == nullptr) {
                 batch_ = this->next();
                 if (batch_ == nullptr) {
@@ -386,7 +386,7 @@ namespace nn {
         }
 
         // The batch's pages brought, neighbouring ones together.
-        bool send() {
+        __attribute__((noinline)) bool send() {
             Batch& batch = *batch_;
             batch_ = nullptr;
             if (fold_.shape == kTensors) {

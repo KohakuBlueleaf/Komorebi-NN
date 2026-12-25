@@ -307,9 +307,7 @@ namespace nn {
     }
 #endif
 
-    __attribute__((noinline)) void sort_runs(
-        km::Compute& compute, uint32_t work, uint32_t done
-    ) {
+    NN_ENTRY void sort_runs(km::Compute& compute, uint32_t work, uint32_t done) {
         uint32_t arena = 0, at = 0;
         if (!take(compute, work, arena)) {
             return;

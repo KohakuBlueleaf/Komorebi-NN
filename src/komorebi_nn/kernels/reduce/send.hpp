@@ -42,6 +42,27 @@ namespace nn {
         }
 
     private:
+        // n elements from `from` to element `inside` of an output's page.
+        __attribute__((noinline)) void put(
+            uint32_t from,
+            const MapOutput& output,
+            uint32_t page,
+            uint32_t inside,
+            uint32_t n
+        ) {
+            const uint32_t shift = item_shift(output.type);
+            noc_async_write(
+                from,
+                page_noc(
+                    output.address,
+                    output.first + page,
+                    kPageItems << shift,
+                    inside << shift
+                ),
+                n << shift
+            );
+        }
+
         // Lines side by side, or a page each.
         void lines(
             const MapOutput& output,
@@ -49,23 +70,14 @@ namespace nn {
             const FoldNote& note,
             uint32_t from
         ) {
-            const uint32_t shift = item_shift(output.type), bytes = kPageItems << shift;
+            const uint32_t shift = item_shift(output.type);
             const uint32_t each = home.to == kTileColumns ? kPageItems : 32;
             uint32_t at = note.first * each;
             const uint32_t end = at + note.count * each;
             while (at < end) {
                 const uint32_t inside = at & (kPageItems - 1);
                 const uint32_t n = least(kPageItems - inside, end - at);
-                noc_async_write(
-                    from,
-                    page_noc(
-                        output.address,
-                        output.first + (at >> kPageShift),
-                        bytes,
-                        inside << shift
-                    ),
-                    n << shift
-                );
+                put(from, output, at >> kPageShift, inside, n);
                 from += n << shift;
                 at += n;
             }
@@ -78,7 +90,7 @@ namespace nn {
             const FoldNote& note,
             uint32_t from
         ) {
-            const uint32_t shift = item_shift(output.type), bytes = kPageItems << shift;
+            const uint32_t shift = item_shift(output.type);
             const uint32_t tall = (home.rows + 31) / 32;
             for (uint32_t i = 0; i < note.count; ++i) {
                 const uint32_t line = note.first + i, down = line / home.wide;
@@ -90,13 +102,7 @@ namespace nn {
                 );
                 const uint32_t inside = ((row & 16) << 5) + ((row & 15) << 4);
                 for (uint32_t half = 0; half < 2; ++half, from += 16 << shift) {
-                    noc_async_write(
-                        from,
-                        page_noc(
-                            output.address, page, bytes, (inside + half * 256) << shift
-                        ),
-                        16 << shift
-                    );
+                    put(from, output, page - output.first, inside + half * 256, 16);
                 }
             }
         }

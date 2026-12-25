@@ -337,7 +337,9 @@ namespace nn {
         }
 
         // The totals as every output has them, from value `first` of those at `to` on.
-        void results(const uint32_t* to, uint32_t first) const {
+        __attribute__((noinline)) void results(
+            const uint32_t* to, uint32_t first
+        ) const {
             for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
                 const MapOutput& output = this->block_.outputs[i];
                 totals_.result(

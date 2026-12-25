@@ -100,7 +100,9 @@ namespace nn {
         }
 
         // Values with a field each, of `count` elements.
-        void join(const int32_t* a, const int32_t* b, uint32_t count) {
+        __attribute__((noinline)) void join(
+            const int32_t* a, const int32_t* b, uint32_t count
+        ) {
             const uint32_t end = lanes();
             if (count_ == 0) {
                 for (uint32_t at = 0, n; at < end; at += n) {
@@ -173,7 +175,9 @@ namespace nn {
 
         // The values as elements of `type`: side by side at `to`, or, for
         // kTileColumns, down the first column of a tile.
-        void result(uint8_t kind, uint8_t type, uint32_t to, bool down) const {
+        __attribute__((noinline)) void result(
+            uint8_t kind, uint8_t type, uint32_t to, bool down
+        ) const {
             const uint32_t end = lanes();
             for (uint32_t at = 0, n; at < end; at += n) {
                 n = __riscv_vsetvl_e32m4(least(end - at, 16));

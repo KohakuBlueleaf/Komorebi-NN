@@ -6,6 +6,14 @@
 
 #include "nn_abi.h"
 
+// A family's entry on the compute CPUs. Pack's stack is short: there each has a frame
+// of its own, so that a command pays for its own objects only.
+#if defined(TRISC_PACK)
+#define NN_ENTRY __attribute__((noinline))
+#else
+#define NN_ENTRY inline
+#endif
+
 namespace nn {
 
     constexpr uint32_t kEnd = 0;  // a token's word where no more follow

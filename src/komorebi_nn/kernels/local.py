@@ -236,8 +236,7 @@ class Local(
             #include "../../common/leave.hpp"
             #include "../../reduce/send.hpp"
             const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
-            km::Writer& core = movement;
-            return nn::send_folds(core, at, words, done, freed, rank, size) &&
+            return nn::send_folds(movement, at, words, done, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[

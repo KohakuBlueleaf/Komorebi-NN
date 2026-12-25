@@ -96,7 +96,7 @@ namespace nn {
         const uint8_t* sources;
         const MapStep* steps;
 
-        explicit Block(uint32_t at) :
+        __attribute__((noinline)) explicit Block(uint32_t at) :
             head(reinterpret_cast<const MapHead*>(at)),
             inputs(reinterpret_cast<const MapInput*>(head + 1)),
             outputs(reinterpret_cast<const MapOutput*>(inputs + head->inputs)),
@@ -130,19 +130,22 @@ namespace nn {
         uint32_t inputs[kMapInputs], outputs[kMapOutputs];
         uint32_t end;  // the bytes of a batch
 
-        explicit Areas(const Block& block) {
+        __attribute__((noinline)) explicit Areas(const Block& block) {
             const uint32_t batch = block.head->batch;
+            const uint32_t made = block.head->made;
             uint32_t at = 0;
+#pragma GCC unroll 1
             for (uint32_t i = 0; i < block.head->inputs; ++i) {
                 inputs[i] = at;
                 if (block.inputs[i].reading != kHeld) {
                     at += batch * (kPageItems << l1_shift(block.inputs[i].type));
                 }
             }
+#pragma GCC unroll 1
             for (uint32_t i = 0; i < block.head->outputs; ++i) {
                 outputs[i] = at;
                 const uint32_t page = kPageItems << l1_shift(block.outputs[i].type);
-                at += batch * (block.head->made ? block.head->made : page);
+                at += batch * (made ? made : page);
             }
             end = at;
         }
