@@ -372,6 +372,7 @@ namespace knn::host {
         const Operand& indices
     ) {
         count("max_pool");
+        tell(Call::max_pool);
         for (int c = 0; c < cards_; ++c) {
             const Dims& xs = x_in.local(c);
             const Dims& shape = out.local(c);

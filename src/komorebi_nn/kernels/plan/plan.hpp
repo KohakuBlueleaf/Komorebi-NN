@@ -22,6 +22,7 @@ namespace nn::plan {
         contract_product,
         attention,
         normalize,
+        scatter,
         attention_backward
     };
 

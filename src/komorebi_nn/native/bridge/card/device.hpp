@@ -43,9 +43,6 @@ namespace knn {
             const Window& window,
             const Operand& out
         ) override;
-        void random(
-            RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-        ) override;
 
         void reduce(
             ReduceOp op,
@@ -88,7 +85,7 @@ namespace knn {
         ) override;
 
         bool runs(Call call) const override {
-            return call != Call::conv_input_grad && call != Call::conv_weight_grad;
+            return on_cards(call);
         }
 
         bool attends(DType dtype, const Dims&, const Dims&, bool plain) const override {

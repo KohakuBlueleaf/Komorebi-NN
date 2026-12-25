@@ -95,3 +95,7 @@ class sdpa_kernel(contextlib.ContextDecorator):
 def as_it_is(graph, example_inputs, **options):
     """The torch.compile backend "tt": runs the traced module as it is."""
     return graph
+
+
+def loaded():
+    """What torch calls once it has imported this package for its device."""

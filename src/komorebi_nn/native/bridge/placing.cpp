@@ -1,6 +1,7 @@
 #include "bridge/placing.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace knn {
     namespace {
@@ -371,6 +372,40 @@ namespace knn {
             }
         }
         return true;
+    }
+
+    Rounds rounds_of(const View& view) {
+        std::vector<int> dims;
+        for (int i = 0; i < view.sizes.size(); ++i) {
+            if (view.sizes[i] > 1) {
+                dims.push_back(i);
+            }
+        }
+        const auto step = [&](int i) {
+            return std::abs(view.strides[i]);
+        };
+        std::sort(dims.begin(), dims.end(), [&](int a, int b) {
+            return step(a) < step(b);
+        });
+        int64_t reach = 0;  // from the first to the last element of the dims before
+        for (const int i : dims) {
+            if (step(i) == 0) {
+                return {i, view.sizes[i]};
+            }
+            if (step(i) <= reach) {
+                return {i, std::min(reach / step(i) + 1, view.sizes[i])};
+            }
+            reach += (view.sizes[i] - 1) * step(i);
+        }
+        return {};
+    }
+
+    View every(const View& view, int dim, int64_t first, int64_t step) {
+        View out = view;
+        out.sizes[dim] = (view.sizes[dim] - first + step - 1) / step;
+        out.strides[dim] *= step;
+        out.offset += first * view.strides[dim];
+        return out;
     }
 
     bool is_whole(const Input& in) {

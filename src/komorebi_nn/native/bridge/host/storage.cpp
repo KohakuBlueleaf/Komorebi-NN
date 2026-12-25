@@ -2,8 +2,10 @@
 
 namespace knn {
 
-    std::unique_ptr<Device> host_device(int cards, int64_t bytes) {
-        return std::make_unique<host::HostDevice>(cards, bytes);
+    std::unique_ptr<Device> host_device(
+        int cards, int64_t bytes, std::function<void()> card_raises
+    ) {
+        return std::make_unique<host::HostDevice>(cards, bytes, std::move(card_raises));
     }
 
 }  // namespace knn

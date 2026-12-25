@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -36,7 +37,6 @@ namespace knn {
     enum class ScanOp : uint8_t { sum, prod, max, min };
     enum class ScatterOp : uint8_t { put, add, mul, max, min };
     enum class WriteOp : uint8_t { put, add };
-    enum class RandomKind : uint8_t { bits, uniform, normal };
 
     // The calls takes() is asked about. map_output: an output of map() written through
     // a view, in place.
@@ -62,6 +62,22 @@ namespace knn {
         sort,
         nonzero
     };
+
+    // Whether the cards have a kernel for `call`: the one list, also for the host
+    // device, which has them all and tells where a card would raise.
+    constexpr bool on_cards(Call call) {
+        switch (call) {
+            case Call::conv_input_grad:
+            case Call::conv_weight_grad:
+            case Call::max_pool:
+            case Call::scan:
+            case Call::sort:
+            case Call::nonzero:
+                return false;
+            default:
+                return true;
+        }
+    }
 
     // How fast one card works, for choosing where a call runs. Estimates: a way of
     // running a call takes its busiest card's work over the rate, plus for each
@@ -322,8 +338,7 @@ namespace knn {
         // out = the elements of `in`, any view.
         virtual void move(const Operand& in, const Tensor& out) = 0;
         // Writes `value` through `target`, any view, in place; what the view leaves out
-        // keeps its value, inside a page too. add: elements that share a place are
-        // summed. put: the view does not overlap itself.
+        // keeps its value, inside a page too. The view does not overlap itself.
         virtual void write(WriteOp op, const Operand& target, const Operand& value) = 0;
         // `in` itself in another shape of the same count, sharing its storage, when
         // each card's part holds its elements in the same places so (row: always); else
@@ -371,21 +386,12 @@ namespace knn {
         // The positions of the elements that are not 0, [n, rank] i32 in row-major
         // order. Waits, since n is a value. `in` is on every card.
         virtual Tensor nonzero(const Operand& in) = 0;
-
-        // ---- random ----
-
-        // Element e of the whole tensor, counted from `offset` with the last dim's size
-        // rounded up to even, is word e & 1 of Threefry-2x32 (20 rounds) of counter
-        // e >> 1 (low word, high word) under key `seed` (low, high). bits: the word
-        // (i32). uniform: (word >> 8) 2^-24, in [0, 1); bf16 rounds down. normal:
-        // Box-Muller of the pair, r = sqrt(-2 log(((w0 >> 8) + 1) 2^-24)) and t = 2 pi
-        // (w1 >> 8) 2^-24: r cos t where e is even, r sin t where it is odd.
-        virtual void random(
-            RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-        ) = 0;
     };
 
     // The reference: host memory, `cards` pretended cards of `bytes` each.
-    std::unique_ptr<Device> host_device(int cards, int64_t bytes);
+    // `card_raises` is called before a call that raises on a card.
+    std::unique_ptr<Device> host_device(
+        int cards, int64_t bytes, std::function<void()> card_raises = {}
+    );
 
 }  // namespace knn

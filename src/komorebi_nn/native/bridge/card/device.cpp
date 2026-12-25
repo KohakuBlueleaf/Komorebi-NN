@@ -15,6 +15,7 @@
 #include "kernels/plan/move.hpp"
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/reduce.hpp"
+#include "kernels/plan/scatter.hpp"
 #include "komorebi/abi/km_abi.h"
 
 namespace knn {
@@ -253,6 +254,7 @@ namespace knn {
             case Call::write:
             case Call::concat:
             case Call::gather:
+            case Call::scatter:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -443,19 +445,6 @@ namespace knn {
                 );
             }
         );
-    }
-
-    // Made by the host reference and uploaded: no kernel draws yet.
-    void CardDevice::random(
-        RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-    ) {
-        count("random");
-        const auto host = host_device(1, int64_t(1) << 40);
-        const Tensor made = host->empty(out.dtype, out.shape, Placement::same());
-        host->random(kind, seed, offset, made);
-        std::vector<uint8_t> data(out.count() * 4);  // an element is 4 bytes or fewer
-        host->download(made, data.data());
-        upload(data.data(), out);
     }
 
     // ---- reductions ----
@@ -722,10 +711,31 @@ namespace knn {
         missing("max_pool");
     }
 
+    static_assert(
+        static_cast<int>(nn::ScatterOp::kSmallest) == static_cast<int>(ScatterOp::min)
+    );
+
     void CardDevice::scatter(
-        ScatterOp, const Tensor&, const Operand&, const Operand&, int
+        ScatterOp op,
+        const Tensor& target,
+        const Operand& index,
+        const Operand& source,
+        int dim
     ) {
-        missing("scatter");
+        const Operand whole(target, cards());
+        run("scatter",
+            {target, index.base, source.base},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                plan::plan_scatter(
+                    static_cast<nn::ScatterOp>(op),
+                    view_of(whole, c).store,
+                    dim,
+                    view_of(index, c),
+                    view_of(source, c),
+                    at,
+                    commands
+                );
+            });
     }
 
     void CardDevice::scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) {

@@ -84,4 +84,17 @@ namespace knn {
     bool overlap(const View& a, const View& b);
     bool same_places(const View& a, const View& b);
 
+    // Rounds in which each element of a view's base is met once at most: `count` of
+    // them, round k every count-th index of `dim` from k on. Of the first dim that may
+    // meet an element again; the rest is asked of the rounds. count 1: the view has no
+    // such dim.
+    struct Rounds {
+        int dim = 0;
+        int64_t count = 1;
+    };
+
+    Rounds rounds_of(const View& view);
+    // Every `step`-th index of `dim` from `first` on.
+    View every(const View& view, int dim, int64_t first, int64_t step);
+
 }  // namespace knn

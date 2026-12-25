@@ -72,8 +72,7 @@ A new family is three places:
 2. the Device's method, with the planner's call inside `run`;
 3. its views in `CardDevice::takes`.
 
-A call that has no kernel raises an error that names it. `random` is made by the host reference and
-uploaded. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
+A call that has no kernel raises an error that names it. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
 `KOMOREBI_NN_DEVICE=host` the calls run on the host reference.
 
 ## The list
@@ -148,6 +147,7 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `.. --calls 0 --costs 5000`, `--account`, `--rates`, `--bulk`, `--programs 60` | the numbers below |
 | `python tests/queue/moves_in_torch.py --cards 2 --split-from 4096` | fifteen torch operators against the CPU, and what one costs |
 | `python tests/queue/reductions_in_torch.py --cards 2` | torch's reductions at a model's shapes against the CPU, and what one costs |
+| `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
