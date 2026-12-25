@@ -48,6 +48,56 @@ namespace knn::face {
 
         // ---- hooks and guard ----
 
+        // What pin_memory() gives: ordinary memory, since an upload copies it before it
+        // returns, that is_pinned() knows.
+        struct Pinned final : c10::Allocator {
+            static std::map<uintptr_t, size_t>& blocks() {
+                static auto* all = new std::map<uintptr_t, size_t>;  // by address
+                return *all;
+            }
+
+            static std::mutex& lock() {
+                static auto* one = new std::mutex;
+                return *one;
+            }
+
+            static bool holds(const void* data) {
+                const auto at = reinterpret_cast<uintptr_t>(data);
+                std::lock_guard<std::mutex> hold(lock());
+                const auto next = blocks().upper_bound(at);
+                if (next == blocks().begin()) {
+                    return false;
+                }
+                const auto& [first, bytes] = *std::prev(next);
+                return at < first + bytes;
+            }
+
+            static void free(void* data) {
+                {
+                    std::lock_guard<std::mutex> hold(lock());
+                    blocks().erase(reinterpret_cast<uintptr_t>(data));
+                }
+                at::getCPUAllocator()->raw_deallocate(data);
+            }
+
+            at::DataPtr allocate(size_t bytes) override {
+                void* data = at::getCPUAllocator()->raw_allocate(bytes);
+                if (data) {
+                    std::lock_guard<std::mutex> hold(lock());
+                    blocks()[reinterpret_cast<uintptr_t>(data)] = bytes;
+                }
+                return {data, data, &free, at::kCPU};
+            }
+
+            at::DeleterFnPtr raw_deleter() const override {
+                return &free;
+            }
+
+            void copy_data(void* to, const void* from, size_t bytes) const override {
+                default_copy_data(to, from, bytes);
+            }
+        };
+
         struct Hooks final : at::PrivateUse1HooksInterface {
             bool isBuilt() const override {
                 return true;
@@ -93,13 +143,13 @@ namespace knn::face {
                 return 0;
             }
 
-            // Ordinary memory: an upload copies it before it returns.
             at::Allocator* getPinnedMemoryAllocator() const override {
-                return at::getCPUAllocator();
+                static Pinned pinned;
+                return &pinned;
             }
 
-            bool isPinnedPtr(const void*) const override {
-                return false;
+            bool isPinnedPtr(const void* data) const override {
+                return Pinned::holds(data);
             }
 
             void resizePrivateUse1Bytes(

@@ -1,6 +1,7 @@
 """torch.tt, the counterpart of torch.cuda. The cards in use are one device, tt:0."""
 
 import contextlib
+from dataclasses import dataclass
 
 import torch
 
@@ -122,6 +123,29 @@ def mem_get_info(device=None):
     """(free, total) bytes over all cards."""
     stats = memory_stats()
     return stats["free"], stats["total"]
+
+
+@dataclass(frozen=True)
+class DeviceProperties:
+    """What get_device_properties() tells: `total_memory` in bytes, over all `cards`."""
+
+    name: str
+    total_memory: int
+    cards: int
+
+
+def get_device_properties(device=None):
+    """The name, the memory and the number of the cards in use."""
+    total = memory_stats()["total"]  # opens the cards when none is
+    return DeviceProperties(device_name(), total, _C.cards())
+
+
+def memory_summary(device=None, abbreviated=False):
+    """The memory of the cards in use, as text."""
+    stats = memory_stats(per_chip=True)
+    lines = [f"{device_name()}, {_C.cards()} card(s); MiB on the fullest card"]
+    lines += [f"{name:>10} {held / 2**20:12,.1f}" for name, held in stats.items()]
+    return "\n".join(lines)
 
 
 def reset_peak_memory_stats(device=None):
