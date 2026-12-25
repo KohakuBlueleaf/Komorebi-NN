@@ -481,6 +481,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | Known to be wrong | the gradient of `nn.LayerNorm`'s weight in float32 on some shapes, seen on `[7, 1, 300]`: being repaired |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
+| Less exact | the gradients of attention for queries and keys when its scores are large: 1 % off at scores around 30, 4 % around 300 |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
 | Slow so far | attention with a causal or other mask, the gradients of attention with 4,096 keys, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling |
 | Cards | one or two Blackhole P150A |
