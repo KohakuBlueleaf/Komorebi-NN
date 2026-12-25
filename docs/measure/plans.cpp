@@ -58,7 +58,7 @@ int main() {
     const View y = heads(out, 1, 0);
 
     std::vector<Command> commands;
-    plan_attention(q, k, v, y, &lse, scale, kHiFi3, card, commands);
+    plan_attention(q, k, v, y, &lse, scale, {}, kHiFi3, card, commands);
     for (const Command& command : commands) {
         if (command.kernel == Kernel::attention) {
             const Attention p = block_of<Attention>(command);
@@ -76,7 +76,7 @@ int main() {
         return View::whole(store(kBf16, {kImages, kHeads, kTokens, kWidth / kHeads}));
     };
     plan_attention_backward(
-        g, q, k, v, y, lse, scale, kHiFi3, whole(), whole(), whole(), card, commands
+        g, q, k, v, y, lse, scale, {}, kHiFi3, whole(), whole(), whole(), card, commands
     );
     for (const Command& command : commands) {
         if (command.kernel == Kernel::attention_backward) {

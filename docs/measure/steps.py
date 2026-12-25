@@ -5,11 +5,13 @@
     python docs/measure/steps.py --device cuda
     python docs/measure/steps.py --device tt --steps 6 --batch 32 64 128 256 512
     python docs/measure/steps.py --width 256 --depth 6 --profile [--cards 2]
+    python docs/measure/steps.py --width 256 --depth 6 --shares [--batch 4] [--cards 2]
 
 Each model runs the example's own step on images that are ready. The time is the median
 of --steps steps after half as many, each waited for, and that of as many given in a
 row. Then the parts of a step, each waited for. --profile: komorebi_nn.profile() over
-the steps in a row, and nothing else."""
+the steps in a row, and nothing else. --shares: of the same, what belongs to the images,
+to the parameters, to neither."""
 
 import argparse
 import collections
@@ -26,6 +28,23 @@ from torch import nn
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
 from diffusion import CLASSES, DiT, flow_loss, update  # noqa: E402
 
+# What a step does once for the parameters, whatever the batch: the operators of the
+# gradients' norm, of AdamW and of the averaged weights.
+OF_PARAMETERS = ("_foreach_norm", "linalg_vector_norm", "_fused_adamw_", "lerp")
+
+
+def shares(profile, count, cards):
+    """A line: the first card's time by what the work belongs to, ms a step."""
+    mine, seconds, late, _ = profile.shares(profile.cards()[0])
+    of = {"images": 0.0, "parameters": 0.0, "exchanges": 0.0}
+    for command, spent in zip(mine, seconds, strict=True):
+        kind = "parameters" if command.operator in OF_PARAMETERS else "images"
+        of["exchanges" if command.kernel == "exchange" else kind] += spent
+    of["python"] = late
+    of["rest"] = profile.seconds - sum(of.values())
+    parts = [f"{name} {s * 1e3 / profile.steps:.1f}" for name, s in of.items()]
+    return "\t".join(["shares", str(count), str(cards), *parts])
+
 
 def main():
     """Prints a line for each model."""
@@ -37,6 +56,7 @@ def main():
     parser.add_argument("--width", type=int, nargs="+", default=[256, 384])
     parser.add_argument("--depth", type=int, nargs="+", default=[6, 12])
     parser.add_argument("--profile", action="store_true", help="what the cards do")
+    parser.add_argument("--shares", action="store_true", help="and what for")
     args = parser.parse_args()
     models = list(zip(args.width, args.depth, strict=True))
     device = args.device
@@ -76,11 +96,11 @@ def main():
         for _ in range(args.steps // 2):
             step(go_on)
         wait()
-        if args.profile:
+        if args.profile or args.shares:
             with komorebi_nn.profile(steps=args.steps) as p:
                 for _ in range(args.steps):
                     step(go_on)
-            print(p, flush=True)
+            print(shares(p, count, args.cards) if args.shares else p, flush=True)
             continue
         each = []
         for _ in range(args.steps):
