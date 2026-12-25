@@ -69,8 +69,11 @@ WORDS = _words(HERE / "native" / "queue" / "abi.h")
 
 
 def families(opened):
-    """The program behind the device's calls, for the Komorebi session `opened`."""
-    return [Kernels(session=opened, form="runtime", log=opened.log)]
+    """The program behind the device's calls, for the Komorebi session `opened`: the
+    families of nearly every call stay in a core's memory, the rare ones
+    (`overlay=True`) take turns in one place beside them."""
+    made = Kernels(session=opened, form="runtime", log=opened.log)
+    return [made.slots(count=1, home=True, service="shared")]
 
 
 def ports_file():

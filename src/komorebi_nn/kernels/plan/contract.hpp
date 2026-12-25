@@ -25,6 +25,8 @@ namespace nn::plan {
         double issue = 70;                      // a page read by a mover
         double dram = 360;                      // bytes a cycle, all banks together
         double start = 9500;                    // a command, its first read and its end
+        double exchange = 5000;                 // a round of sums between cores
+        double share = 230;                     // a tile of sums, from core to core
     };
 
     // What the parts of a product take, in a core's clock cycles, fitted to the times

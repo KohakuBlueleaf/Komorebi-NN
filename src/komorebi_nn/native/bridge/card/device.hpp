@@ -58,6 +58,7 @@ namespace knn {
             const Tensor& out
         ) override;
 
+        void norms(NormTerm term, Operands inputs, const Tensor& out) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void normalize(
             const Operand& x,

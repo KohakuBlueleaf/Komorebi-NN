@@ -248,8 +248,10 @@ namespace knn {
         const CardCommands moved = plan_all(
             operands, plan, true, [&](int c, int64_t pages, uint32_t page_bytes) {
                 const size_t k = asked++;
-                alike = alike && k < made.size() && made[k].card == c &&
-                    made[k].pages == pages && made[k].page_bytes == page_bytes;
+                alike = (
+                    alike && k < made.size() && made[k].card == c &&
+                    made[k].pages == pages && made[k].page_bytes == page_bytes
+                );
                 return alike ? made[k].address + Views::shift(operands.size() + k) : 0;
             }
         );
@@ -280,7 +282,9 @@ namespace knn {
                 std::span(operands).first(given),
                 plan,
                 false,
-                [&](int c, int64_t, uint32_t) { return address(operands.at(k++), c); }
+                [&](int c, int64_t, uint32_t) {
+                    return address(operands.at(k++), c);
+                }
             );
         }
         std::vector<std::vector<uint32_t>> blocks(n);
@@ -406,10 +410,13 @@ namespace knn {
                     continue;
                 }
                 const plan::Command& from = planned[c][i];
-                commands[c] = command_of(from, {
-                    reinterpret_cast<const uint32_t*>(from.block.data()),
-                    from.block.size() / 4
-                });
+                commands[c] = command_of(
+                    from,
+                    {
+                        reinterpret_cast<const uint32_t*>(from.block.data()),
+                        from.block.size() / 4
+                    }
+                );
                 name_all(from.reads, c, reads);
                 name_all(from.writes, c, writes);
             }
@@ -501,14 +508,7 @@ namespace knn {
             {out, in.base, index.base},
             CallKey::of(dim, in, index, out),
             [&](Views& see, const plan::Card& at, Commands& commands) {
-                plan::plan_gather(
-                    see(in),
-                    dim,
-                    see(index),
-                    see(whole),
-                    at,
-                    commands
-                );
+                plan::plan_gather(see(in), dim, see(index), see(whole), at, commands);
             });
     }
 
@@ -657,6 +657,27 @@ namespace knn {
                         how, steps, {from}, from.sizes, {to}, at, commands
                     );
                 }
+            });
+    }
+
+    static_assert(Device::kMostNorms == plan::kMostTensors);
+
+    void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
+        std::vector<Tensor> all{out};
+        for (const Operand& in : inputs) {
+            all.push_back(in.base);
+        }
+        run("reduce",
+            all,
+            CallKey::of(term, inputs, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                std::vector<plan::View> from;
+                for (const Operand& in : inputs) {
+                    from.push_back(see(in));
+                }
+                plan::plan_tensors(
+                    static_cast<plan::NormTerm>(term), from, see(out), at, commands
+                );
             });
     }
 
@@ -926,18 +947,15 @@ namespace knn {
         const Operand& out,
         const Operand& indices
     ) {
-        const CallKey key = CallKey::of(
-            kernel, window.stride, window.pad_low, window.dilation, x, out, indices
+        const CallKey key = (
+            CallKey::of(
+                kernel, window.stride, window.pad_low, window.dilation, x, out, indices
+            )
         );
         const std::vector<Tensor> operands{x.base, out.base, indices.base};
         run("max_pool", operands, key, [&](Views& see, auto&... at) {
             plan::plan_pool(
-                see(x),
-                list(kernel),
-                window_of(window),
-                see(out),
-                see(indices),
-                at...
+                see(x), list(kernel), window_of(window), see(out), see(indices), at...
             );
         });
     }
@@ -981,12 +999,7 @@ namespace knn {
         run("scan", given({in.base, out, indices}), key, [&](Views& see, auto&... at) {
             const plan::View* const places = see.maybe(indices);
             plan::plan_scan(
-                static_cast<nn::ScanOp>(op),
-                see(in),
-                dim,
-                see(out),
-                places,
-                at...
+                static_cast<nn::ScanOp>(op), see(in), dim, see(out), places, at...
             );
         });
     }
@@ -1004,13 +1017,7 @@ namespace knn {
             CallKey::of(dim, descending, in, out, indices),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 plan::plan_sort(
-                    see(in),
-                    dim,
-                    descending,
-                    see(values),
-                    see(places),
-                    at,
-                    commands
+                    see(in), dim, descending, see(values), see(places), at, commands
                 );
             });
     }

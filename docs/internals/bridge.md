@@ -153,6 +153,7 @@ view in its `Input`. `into` names a map writing in place.
 | map (cast), exchange, upload, download | `_to_copy` `_local_scalar_dense` `copy` |
 | empty | `empty.memory_format` `empty_strided` `resize_` |
 | reduce | `amax` `amin` `any` `any.dim` `any.dims` `argmax` `argmin` `max.dim` (with gather) `mean` `mean.dim` `min.dim` (with gather) `prod` `prod.dim_int` `sum.dim_IntList` `var.correction` `var.dim` |
+| norms (a reduction of many tensors) and map | `_foreach_norm.Scalar` `linalg_vector_norm.out` of a whole tensor |
 | softmax | `_softmax` `_log_softmax` |
 | normalize, normalize_backward | `_native_batch_norm_legit` `_native_batch_norm_legit.no_stats` `native_group_norm` `native_group_norm_backward` `native_layer_norm` `native_layer_norm_backward` |
 | map with given statistics | `_native_batch_norm_legit_no_training` |

@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <optional>
@@ -558,19 +559,27 @@ namespace {
         yield();
     }
 
+    constexpr size_t kTileBytes = (
+        kArenaBytes + kWords * 4 + kBuffers * kBufferBytes + sizeof(Blocks)
+    );
+
     // A core as a command finds it: whatever the last one left, but no token.
     void begin(Tile& tile) {
         if (tile.arena == 0) {
             void* const at = (
                 mmap(
                     nullptr,
-                    kArenaBytes + kWords * 4 + kBuffers * kBufferBytes + sizeof(Blocks),
+                    kTileBytes,
                     PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
                     -1,
                     0
                 )
             );
+            if (at == MAP_FAILED) {
+                std::perror("a simulated core's L1");
+                std::abort();
+            }
             tile.arena = reinterpret_cast<uintptr_t>(at);
             tile.words = tile.arena + kArenaBytes;
         }
@@ -611,6 +620,16 @@ extern "C" {
 // The next calls' memory holds bank after bank, `each` bytes of one; 0: 4096 in turn.
 void nn_blocks_banks(uint64_t each) {
     bank_bytes = each;
+}
+
+// Gives the cores' L1 back: it lies below 2 GB, where only a few cards' fit.
+void nn_blocks_close() {
+    for (Tile& tile : tiles) {
+        if (tile.arena != 0) {
+            munmap(reinterpret_cast<void*>(uintptr_t(tile.arena)), kTileBytes);
+            tile.arena = 0;
+        }
+    }
 }
 
 // Runs a move by blocks; the first fault, or null. more: the storages the call may

@@ -24,25 +24,40 @@ class Local(
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
     ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
+    cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
-    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)  # move/tickets.hpp
+    # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
+    # every handler. scatter's jobs for pack, from mover B:
+    orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
+    # Words other cores write, which `clear` sets to zero once: scatter/scatter.h and
+    # move/tickets.hpp.
+    mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
+    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
-    @km.handler
+    @km.handler(overlay=True)
     def clear(self):
         """The words other cores write set to zero, once after the load."""
         km.cxx(
             """
             #include "../../common/tokens.hpp"
+            #include "../../contract/cells.hpp"
+            #include "../../scatter/scatter.h"
+            for (uint32_t i = 0; i < nn::kCells; ++i) {
+                nn::set_cell(get_write_ptr(cells), i, 0);
+            }
             for (uint32_t i = 0; i < 64; ++i) {
                 nn::l1_words(get_write_ptr(tickets))[i] = 0;
             }
+            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
+                nn::l1_words(get_write_ptr(mail))[i] = 0;
+            }
             """,
-            takes=[self.tickets],
+            takes=[self.cells, self.tickets, self.mail],
             on="mover_a",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def copy(self):
         """A region of the output, its bytes gathered from strided runs of the input."""
         rank = self.rank
@@ -217,11 +232,14 @@ class Local(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
-            return nn::read_fold(core, block, at, {work, freed, drained}, rank, size) &&
+            const nn::MapTokens tokens{work, freed, drained};
+            const uint32_t words = get_write_ptr(cells);
+            return nn::read_fold(core, block, at, words, tokens, rank, size) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.work,
                 self.freed,
                 self.drained,
@@ -243,13 +261,21 @@ class Local(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return nn::leave(movement, left_a, left_b);
+            #include "../../reduce/send.hpp"
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            return nn::send_folds(movement, at, words, done, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed, self.left_a, self.left_b],
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_b",
         )
 
@@ -298,29 +324,33 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def scatter(self):
-        """One nn::Scatter, the command's block."""
+        """One nn::Scatter, the command's block: mover A sends, mover B takes in."""
         rank = self.rank
-        size = self.size
         km.cxx(
             """
             #include "../../common/leave.hpp"
             #include "../../scatter/read.hpp"
-            const km::Block block = movement.block(command);
-            const uint32_t at = get_write_ptr(arena);
-            const uint64_t outside = nn::outside_noc(command);
-            return nn::read_scatter(
-                       movement, block, at, work, drained, freed, rank, size, outside)
-                && nn::leave(movement, left_a, left_b);
+            return nn::send_scatter(
+                       movement,
+                       movement.block(command),
+                       command.sequence,
+                       movement.args().me - rank,
+                       get_write_ptr(arena),
+                       get_write_ptr(mail),
+                       ready,
+                       drained,
+                       rank,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
-                self.work,
+                self.mail,
+                self.ready,
                 self.drained,
-                self.freed,
                 rank,
-                size,
                 self.left_a,
                 self.left_b,
             ],
@@ -329,24 +359,41 @@ class Local(
         km.cxx(
             """
             #include "../../scatter/compute.hpp"
-            nn::apply_updates(compute, work, done, drained);
+            nn::apply_scatter(compute, orders, done, drained);
             """,
-            takes=[self.work, self.done, self.drained],
+            takes=[self.orders, self.done, self.drained],
         )
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return nn::leave(movement, left_a, left_b);
+            #include "../../scatter/write.hpp"
+            return nn::own_scatter(
+                       movement,
+                       movement.block(command),
+                       command.sequence,
+                       movement.args().me - rank,
+                       get_write_ptr(arena),
+                       get_write_ptr(mail),
+                       ready,
+                       orders,
+                       done,
+                       rank
+                   ) && nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed, self.left_a, self.left_b],
+            takes=[
+                self.arena,
+                self.mail,
+                self.ready,
+                self.orders,
+                self.done,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def sort(self):
         """One nn::Sort, the command's block."""
         rank = self.rank
@@ -391,7 +438,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def scan(self):
         """One nn::Scan, the command's block."""
         rank = self.rank
@@ -437,7 +484,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def nonzero(self):
         """One nn::Nonzero, the command's block."""
         rank = self.rank
@@ -482,7 +529,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def pool(self):
         """One nn::Pool, the command's block."""
         rank = self.rank
@@ -528,7 +575,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def poison(self):
         """The whole arena set to the command's first word."""
         km.cxx(
