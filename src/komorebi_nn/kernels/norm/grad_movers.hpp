@@ -110,11 +110,12 @@ namespace nn {
             }
             invalidate_l1_cache();
             const uint32_t state = arena + p.at_state + seat * kStateBytes;
-            for (uint32_t i = 0; i < lines; ++i) {
+            // a band's rows past the last are 0: math adds up whole bands
+            for (uint32_t i = 0; i < ((lines + 3) & ~3u); ++i) {
                 volatile tt_l1_ptr uint32_t*
                     to = (l1_words(state) + (i >> 4) * 512 + (i & 15) * 16);
-                to[0] = mean == 0 ? 0 : l1_words(mean)[i];
-                to[1] = l1_words(rstd)[i];
+                to[0] = mean == 0 || i >= lines ? 0 : l1_words(mean)[i];
+                to[1] = i >= lines ? 0 : l1_words(rstd)[i];
             }
             const uint32_t at = arena + kGradPiecesAt + seat * sizeof(GradPiece);
             *reinterpret_cast<GradPiece*>(at) = {g, x, x, state, row, seat, lines, 0};

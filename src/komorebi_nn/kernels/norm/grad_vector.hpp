@@ -1,5 +1,5 @@
 // The vector unit's part of a normalisation's gradients. A vector is 8 columns, even or
-// odd, of 4 rows (a band); of a band's four vectors, the counter steps through all.
+// odd, of 4 rows (a band); the counter steps down the bands of one vector of columns.
 #pragma once
 
 #include <stdint.h>
@@ -11,9 +11,8 @@
 
 namespace nn::grads {
 
-    // Registers: two tiles of x, two of g, a pair's sums over the row, its strip, and
-    // the row's state.
-    constexpr uint32_t kX = 0, kG = 2, kPart = 5, kStrip = 6, kState = 7;
+    // Registers: two tiles of x, two of g, the pair's strip, the row's state.
+    constexpr uint32_t kX = 0, kG = 2, kStrip = 6, kState = 7;
     constexpr uint32_t kTile = 64;  // rows of a register
     constexpr uint32_t kFp32 = sfpi::SFPLOAD_MOD0_FMT_FP32;
     constexpr uint32_t kBits = sfpi::SFPLOAD_MOD0_FMT_INT32;
@@ -23,17 +22,20 @@ namespace nn::grads {
     // them in dx, -mean(G) and r r mean(G d).
     constexpr uint32_t kMean = 0, kRstd = 2, kFirst = 16, kSecond = 18;
 
-    // `body`, `length` raw instructions, for each vector of a band.
-    template <typename Body>
-    [[gnu::always_inline]] inline void across_band(uint32_t length, Body body) {
-        TT_REPLAY(0, length, 1, 1);
+    // `body`, `length` raw instructions, for the first `bands` bands of one vector of
+    // columns; its last load or store steps to the next band.
+    template <uint32_t length, typename Body>
+    [[gnu::always_inline]] inline void down(uint32_t bands, Body body) {
+        TTI_REPLAY(0, length, 1, 1);
         body();
-        TTI_INCRWC(0, 2, 0, 0);
-        TT_REPLAY(0, length, 0, 0);
-        TTI_INCRWC(0, 14, 0, 0);
-        TT_REPLAY(0, length, 0, 0);
-        TTI_INCRWC(0, 2, 0, 0);
-        TT_REPLAY(0, length, 0, 0);
+#pragma GCC unroll 0
+        for (uint32_t band = 1; band < bands; ++band) {
+            if (band == 4) {
+                TTI_INCRWC(0, 8, 0, 0);
+                TTI_INCRWC(0, 8, 0, 0);
+            }
+            TTI_REPLAY(0, length, 0, 0);
+        }
         ckernel::math::clear_dst_reg_addr();
     }
 
@@ -89,96 +91,87 @@ namespace nn::grads {
         }
     }
 
-    [[gnu::always_inline]] inline void load_element(
-        uint32_t to, uint32_t at, bool half
-    ) {
-        TT_SFPLOAD(to, (half ? kBits : kFp32), ADDR_MOD_7, at);
-        if (half) {
-            TT_SFPSHFT(16, 0, to, 1);
+    template <bool half, uint32_t to, uint32_t at>
+    [[gnu::always_inline]] inline void load_element() {
+        TTI_SFPLOAD(to, (half ? kBits : kFp32), ADDR_MOD_7, at);
+        if constexpr (half) {
+            TTI_SFPSHFT(16, 0, to, 1);
         }
     }
 
-    [[gnu::always_inline]] inline void load_state(uint32_t row) {
-        constexpr uint32_t state = kState * kTile;
-        TT_SFPLOAD(4, kFp32, ADDR_MOD_7, state + row + kMean);
-        TT_SFPLOAD(5, kFp32, ADDR_MOD_7, state + row + kRstd);
-        TT_SFPLOAD(6, kFp32, ADDR_MOD_7, state + row + kFirst);
-        TT_SFPLOAD(7, kFp32, ADDR_MOD_7, state + row + kSecond);
+    // A band of a pair's tile `tile` in the strip.
+    constexpr uint32_t strip_at(uint32_t tile, uint32_t which) {
+        return kStrip * kTile + band_row(tile * kStripBands + which);
     }
 
-    // Bands of a pair's tile `tile` in the strip and in the sums over the row.
-    constexpr uint32_t strip_at(uint32_t reg, uint32_t tile, uint32_t which) {
-        return reg * kTile + band_row(tile * kStripBands + which);
-    }
+    constexpr uint32_t kStateAt = kState * kTile;
 
-    // Tiles 0 .. tiles - 1 of x and g into the row's sums and the columns'.
-    template <bool half>
-    __attribute__((noinline)) void add(uint32_t tiles, uint32_t bands, uint8_t flags) {
-        const bool weighted = flags & kGradWeighted, dx = flags & kGradX;
-        const bool to_weight = flags & kGradWeight, to_bias = flags & kGradBias;
-#pragma GCC unroll 0
-        for (uint32_t tile = 0; tile < tiles; ++tile) {
-            across_band(2, [&]() __attribute__((always_inline)) {
-                TT_SFPSTORE(kZero, kFp32, ADDR_MOD_7, strip_at(kPart, tile, 1));
-                TT_SFPSTORE(kZero, kFp32, ADDR_MOD_7, strip_at(kPart, tile, 2));
-            });
+    // Vector `i` of columns of tile `tile`: into the rows' sums and, with `summed`,
+    // the columns', which stay in L3 and L4 and join the strip's at the end.
+    template <bool half, bool summed, uint32_t tile, uint32_t i>
+    [[gnu::always_inline]] inline void add_columns(uint32_t bands) {
+        constexpr uint32_t in = rows::kColumns[i];
+        if constexpr (summed) {
+            TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, strip_at(tile, 0) + in);
+            TTI_SFPLOADI(3, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPLOADI(4, sfpi::SFPLOADI_MOD0_FLOATB, 0);
         }
-        const uint32_t length = (
-            3 + 2 * half + (dx ? 2 + 2 * weighted : 0) + 3 * to_bias + 4 * to_weight
-        );
-#pragma GCC unroll 0
-        for (uint32_t band = 0; band < bands; ++band) {
-            const uint32_t row = band_row(band);
-            load_state(row);
-#pragma GCC unroll 0
-            for (uint32_t tile = 0; tile < tiles; ++tile) {
-                across_band(length, [&]() __attribute__((always_inline)) {
-                    load_element(0, (kX + tile) * kTile + row, half);
-                    load_element(1, (kG + tile) * kTile + row, half);
-                    TTI_SFPMAD(0, kOne, 4, 0, 2);  // d
-                    if (dx) {
-                        if (weighted) {
-                            TT_SFPLOAD(2, kFp32, ADDR_MOD_7, strip_at(kStrip, tile, 0));
-                            TTI_SFPMAD(1, 2, kZero, 2, 0);  // G
-                            TTI_SFPMAD(2, kOne, 6, 6, 0);
-                            TTI_SFPMAD(2, 0, 7, 7, 0);
-                        } else {
-                            TTI_SFPMAD(1, kOne, 6, 6, 0);
-                            TTI_SFPMAD(1, 0, 7, 7, 0);
-                        }
-                    }
-                    if (to_bias) {
-                        const uint32_t at = strip_at(kPart, tile, 2);
-                        TT_SFPLOAD(3, kFp32, ADDR_MOD_7, at);
-                        TTI_SFPMAD(1, kOne, 3, 3, 0);
-                        TT_SFPSTORE(3, kFp32, ADDR_MOD_7, at);
-                    }
-                    if (to_weight) {
-                        const uint32_t at = strip_at(kPart, tile, 1);
-                        TTI_SFPMAD(1, 5, kZero, 1, 0);
-                        TT_SFPLOAD(3, kFp32, ADDR_MOD_7, at);
-                        TTI_SFPMAD(1, 0, 3, 3, 0);
-                        TT_SFPSTORE(3, kFp32, ADDR_MOD_7, at);
-                    }
-                });
+        constexpr uint32_t length = 10 + 2 * half + (summed ? 5 : 0);
+        down<length>(bands, [&]() __attribute__((always_inline)) {
+            load_element<half, 0, (kX + tile) * kTile + in>();
+            load_element<half, 1, (kG + tile) * kTile + in>();
+            TTI_SFPLOAD(5, kFp32, ADDR_MOD_7, kStateAt + kMean);
+            TTI_SFPMAD(0, kOne, 5, 0, 2);  // d
+            constexpr uint32_t weighted = summed ? 6 : 1;
+            if constexpr (summed) {
+                TTI_SFPMAD(1, 2, kZero, 6, 0);  // G
             }
-            TT_SFPSTORE(6, kFp32, ADDR_MOD_7, kState * kTile + row + kFirst);
-            TT_SFPSTORE(7, kFp32, ADDR_MOD_7, kState * kTile + row + kSecond);
-        }
-        // the columns' sums over the row join the running ones
-#pragma GCC unroll 0
-        for (uint32_t which = 0; which < tiles * 2; ++which) {
-            const uint32_t tile = which >> 1, band = 1 + (which & 1);
-            if (!(band == 1 ? to_weight : to_bias)) {
-                continue;
+            TTI_SFPLOAD(5, kFp32, ADDR_MOD_7, kStateAt + kFirst);
+            TTI_SFPLOAD(7, kFp32, ADDR_MOD_7, kStateAt + kSecond);
+            TTI_SFPMAD(weighted, kOne, 5, 5, 0);
+            TTI_SFPMAD(weighted, 0, 7, 7, 0);
+            TTI_SFPSTORE(5, kFp32, ADDR_MOD_7, kStateAt + kFirst);
+            if constexpr (summed) {
+                TTI_SFPSTORE(7, kFp32, ADDR_MOD_7, kStateAt + kSecond);
+                TTI_SFPMAD(1, kOne, 4, 4, 0);
+                TTI_SFPLOAD(5, kFp32, rows::kNextBand, kStateAt + kRstd);
+                TTI_SFPMAD(1, 5, kZero, 1, 0);
+                TTI_SFPMAD(1, 0, 3, 3, 0);
+            } else {
+                TTI_SFPSTORE(7, kFp32, rows::kNextBand, kStateAt + kSecond);
             }
-            across_band(4, [&]() __attribute__((always_inline)) {
-                TT_SFPLOAD(0, kFp32, ADDR_MOD_7, strip_at(kPart, tile, band));
-                TT_SFPLOAD(1, kFp32, ADDR_MOD_7, strip_at(kStrip, tile, band));
-                TTI_SFPMAD(0, kOne, 1, 0, 0);
-                TT_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(kStrip, tile, band));
-            });
+        });
+        if constexpr (summed) {
+            TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, strip_at(tile, 1) + in);
+            TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, strip_at(tile, 2) + in);
+            TTI_SFPMAD(3, kOne, 0, 3, 0);
+            TTI_SFPMAD(4, kOne, 1, 4, 0);
+            TTI_SFPSTORE(3, kFp32, ADDR_MOD_7, strip_at(tile, 1) + in);
+            TTI_SFPSTORE(4, kFp32, ADDR_MOD_7, strip_at(tile, 2) + in);
         }
+    }
+
+    // `one` for each vector of columns of tiles 0 .. tiles - 1.
+    template <typename One>
+    [[gnu::always_inline]] inline void each_columns(uint32_t tiles, One one) {
+        const auto four = [&](auto tile) __attribute__((always_inline)) {
+            one(tile, std::integral_constant<uint32_t, 0>{});
+            one(tile, std::integral_constant<uint32_t, 1>{});
+            one(tile, std::integral_constant<uint32_t, 2>{});
+            one(tile, std::integral_constant<uint32_t, 3>{});
+        };
+        four(std::integral_constant<uint32_t, 0>{});
+        if (tiles > 1) {
+            four(std::integral_constant<uint32_t, 1>{});
+        }
+    }
+
+    // `summed`: with the strip, whose weight is 1 where there is none.
+    template <bool half, bool summed>
+    __attribute__((noinline)) void add(uint32_t tiles, uint32_t bands) {
+        each_columns(tiles, [&](auto tile, auto i) __attribute__((always_inline)) {
+            add_columns<half, summed, decltype(tile)::value, decltype(i)::value>(bands);
+        });
     }
 
     // The row's sums made what dx takes.
@@ -195,44 +188,46 @@ namespace nn::grads {
         });
     }
 
+    template <bool half, uint32_t tile, uint32_t i>
+    [[gnu::always_inline]] inline void apply_columns(uint32_t bands, bool weighted) {
+        constexpr uint32_t in = rows::kColumns[i], x = (kX + tile) * kTile + in;
+        if (weighted) {
+            TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, strip_at(tile, 0) + in);
+        }
+        constexpr uint32_t length = 11 + 4 * half;
+        down<length>(bands, [&]() __attribute__((always_inline)) {
+            load_element<half, 0, x>();
+            load_element<half, 1, (kG + tile) * kTile + in>();
+            TTI_SFPLOAD(4, kFp32, ADDR_MOD_7, kStateAt + kMean);
+            TTI_SFPMAD(0, kOne, 4, 0, 2);  // d
+            TTI_SFPLOAD(5, kFp32, ADDR_MOD_7, kStateAt + kFirst);
+            TTI_SFPMAD(1, 2, 5, 1, 0);
+            TTI_SFPLOAD(6, kFp32, ADDR_MOD_7, kStateAt + kSecond);
+            TTI_SFPMAD(0, 6, 1, 1, 1);
+            TTI_SFPLOAD(7, kFp32, ADDR_MOD_7, kStateAt + kRstd);
+            TTI_SFPMAD(1, 7, kZero, 1, 0);
+            if constexpr (half) {
+                TTI_SFPNOP;  // the sum does not wait for the product by itself
+                TTI_SFPIADD(0, 3, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+                TTI_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_HI16, rows::kNextBand, x);
+            } else {
+                TTI_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_FP32, rows::kNextBand, x);
+            }
+        });
+    }
+
     // dx in x's place, a bf16 as the packer takes it, rounded to nearest.
     template <bool half>
     __attribute__((noinline)) void apply(
         uint32_t tiles, uint32_t bands, bool weighted
     ) {
-        if constexpr (half) {
-            TTI_SFPLOADI(3, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);
-        }
-        const uint32_t length = 7 + 4 * half + weighted;
-#pragma GCC unroll 0
-        for (uint32_t band = 0; band < bands; ++band) {
-            const uint32_t row = band_row(band);
-            load_state(row);
-#pragma GCC unroll 0
-            for (uint32_t tile = 0; tile < tiles; ++tile) {
-                const uint32_t x = (kX + tile) * kTile + row;
-                across_band(length, [&]() __attribute__((always_inline)) {
-                    load_element(0, x, half);
-                    load_element(1, (kG + tile) * kTile + row, half);
-                    TTI_SFPMAD(0, kOne, 4, 0, 2);  // d
-                    if (weighted) {
-                        TT_SFPLOAD(2, kFp32, ADDR_MOD_7, strip_at(kStrip, tile, 0));
-                        TTI_SFPMAD(1, 2, 6, 1, 0);
-                    } else {
-                        TTI_SFPMAD(1, kOne, 6, 1, 0);
-                    }
-                    TTI_SFPMAD(0, 7, 1, 1, 1);
-                    TTI_SFPMAD(1, 5, kZero, 1, 0);
-                    if constexpr (half) {
-                        TTI_SFPNOP;  // the sum does not wait for the product by itself
-                        TTI_SFPIADD(0, 3, 1, sfpi::SFPIADD_MOD1_CC_NONE);
-                        TT_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_HI16, ADDR_MOD_7, x);
-                    } else {
-                        TT_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, x);
-                    }
-                });
-            }
-        }
+        TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);  // 1, for no weight
+        TTI_SFPLOADI(3, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);
+        each_columns(tiles, [&](auto tile, auto i) __attribute__((always_inline)) {
+            apply_columns<half, decltype(tile)::value, decltype(i)::value>(
+                bands, weighted
+            );
+        });
     }
 
 }  // namespace nn::grads

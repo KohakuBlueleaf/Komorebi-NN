@@ -102,6 +102,9 @@ namespace nn {
             bytes_(p.page_bytes()),
             ragged_(p.width % 32),
             wide_(p.type != kBf16) {
+#if defined(TRISC_MATH)
+            rows::set_steps();
+#endif
         }
 
         // `made(first, tiles)` on pack after each pair of dx's pages; false: gave up.
@@ -110,6 +113,7 @@ namespace nn {
             strips_whole(compute);
             const uint32_t bands = (piece.lines + 3) / 4;
             const bool summed = p_.summed(), dx = p_.flags & kGradX;
+            const bool strip = summed || p_.flags & kGradWeighted;
             MATH((_llk_math_wait_for_dest_available_<kSync>()));
             wait_vectors();
             UNPACK((bring(piece.state, true)));
@@ -121,7 +125,7 @@ namespace nn {
                 if (summed && first != 0) {
                     MATH((_llk_math_wait_for_dest_available_<kSync>()));
                 }
-                bring_pair(piece, first, tiles, summed || p_.flags & kGradWeighted);
+                bring_pair(piece, first, tiles, strip);
 #if defined(TRISC_MATH)
                 for (uint32_t i = 0; i < tiles; ++i) {
                     const bool last = ragged_ != 0 && first + i + 1 == p_.wide;
@@ -129,8 +133,13 @@ namespace nn {
                         grads::trim(i, last ? ragged_ : 32, piece.lines);
                     }
                 }
-                wide_ ? grads::add<false>(tiles, bands, p_.flags)
-                      : grads::add<true>(tiles, bands, p_.flags);
+                if (strip) {
+                    wide_ ? grads::add<false, true>(tiles, bands)
+                          : grads::add<true, true>(tiles, bands);
+                } else {
+                    wide_ ? grads::add<false, false>(tiles, bands)
+                          : grads::add<true, false>(tiles, bands);
+                }
 #endif
                 if (summed) {
                     MATH((_llk_math_dest_section_done_<kSync, true>()));
