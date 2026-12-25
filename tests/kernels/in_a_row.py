@@ -1,4 +1,4 @@
-"""Products, convolutions and attention on a card, each straight after other commands:
+"""Products, convolutions, attention, reductions on a card, each straight after others:
 every result must be, bit for bit, the one the call gives on an idle card, and that one
 near the CPU's. The plans' host checks run one mover at a time and miss such faults.
 Through the machine's card queue; one case again: --seed SEED --cases 1."""
@@ -89,7 +89,28 @@ def gradients(attend, q, k, v, *mask):
     return torch.cat([x.flatten() for x in made])
 
 
-KINDS = {"product": product, "conv": convolution, "attention": attention}
+def reduction(draw):
+    """The same of a reduction: few groups are shared by cores, many are not."""
+    shape = tuple(draw.of(1, draw.upto(9), draw.upto(200)) for _ in "abc")
+    dims = draw.of((0,), (1,), (2,), (0, 1), (1, 2), (0, 2), (0, 1, 2))
+    name = draw.of("sum", "mean", "amax", "var", "norms")
+
+    def call(x):
+        if name == "norms":
+            return torch.stack(torch._foreach_norm([x, x * 2, x[:1]]))
+        if name == "var":
+            return x.var(dims, correction=0)
+        return getattr(x.abs(), name)(dims)  # signed terms cancel
+
+    return f"{name} over {dims}", shape, [], call
+
+
+KINDS = {
+    "product": product,
+    "conv": convolution,
+    "attention": attention,
+    "reduction": reduction,
+}
 
 
 def norm(x):

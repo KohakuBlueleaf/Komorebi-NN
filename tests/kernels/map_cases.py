@@ -10,6 +10,9 @@ from move_cases import shape_of
 OPS = [
     "input",
     "index",
+    "draw_bits",
+    "draw_uniform",
+    "draw_normal",
     "add",
     "sub",
     "mul",

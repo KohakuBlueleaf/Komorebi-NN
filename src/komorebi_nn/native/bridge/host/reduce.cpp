@@ -111,6 +111,26 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
+        count("reduce");
+        for (int c = 0; c < cards_; ++c) {
+            std::vector<double> terms;
+            for (const Operand& in : inputs) {
+                double sum = 0;
+                for (const double x : read(in, c)) {
+                    const double size = std::abs(x);
+                    if (term == NormTerm::largest) {
+                        sum = beats(size, sum, true) ? size : sum;
+                    } else {
+                        sum += term == NormTerm::square ? x * x : size;
+                    }
+                }
+                terms.push_back(sum);
+            }
+            store(out, cards_, c, terms);
+        }
+    }
+
     void HostDevice::softmax(const Operand& in, int dim, bool log, const Tensor& out) {
         count("softmax");
         for (int c = 0; c < cards_; ++c) {

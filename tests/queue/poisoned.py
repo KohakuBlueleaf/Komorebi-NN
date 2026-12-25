@@ -105,7 +105,7 @@ def reductions(draw):
     dtype = floats(draw)
     dims = sorted(draw.sample(range(len(sizes)), draw.randint(1, len(sizes))))
     other = [1 if draw.random() < 0.4 else n for n in sizes]
-    kinds = ("sum", "mean", "amax", "var", "norm", "composed", "composed", "argmax")
+    kinds = ("sum", "mean", "amax", "var", "norm", "norms", "argmax", *2 * ["composed"])
     kind = draw.choice(kinds)
     call = {
         "sum": lambda x, y: x.sum(dims),
@@ -113,6 +113,9 @@ def reductions(draw):
         "amax": lambda x, y: x.amax(dims),
         "var": lambda x, y: x.var(dims, correction=0),
         "norm": lambda x, y: torch.linalg.vector_norm(x, dim=dims),
+        "norms": lambda x, y: torch.stack(
+            torch._foreach_norm([x, y, x.transpose(0, -1), y[:1]])
+        ),
         "composed": lambda x, y: ((x - y) * y * x).sum(dims),
         "argmax": lambda x, y: x.argmax(dims[0]),
     }[kind]

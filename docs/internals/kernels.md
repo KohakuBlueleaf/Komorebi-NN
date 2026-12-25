@@ -359,15 +359,27 @@ How it runs: math gathers up to 16 pages in a register, element by element. Pack
 register to L1, folds it with its vector instructions and joins it to the group's totals. Only
 the elements that exist count: the padding of an edge tile is left out there.
 
-Where there are more cores than groups, several share one. Each writes its part, and one core a
-group joins them in a second command. A core joins about 160 values a microsecond, so from 16
-parts of more than 32 values on there are two rounds: 120 parts are joined by 12 cores, ten
-each, and those 12 by one.
+The pages, group after group, are cut over the cores: between groups where that is even enough,
+else page by page, so that a group may begin on one core and end on another. Such a group's
+results are dealt, a line of 32 at a time, to the cores that
+hold a piece of it. Each of them sends every owner its part of the owner's lines, straight into
+the owner's L1 at a place of the sender's own, and then adds one to a word there. An owner waits
+until that word says that all parts are in, adds them in the order of the cores and writes the
+lines to the output. The order is fixed, so the bits are the same from run to run. Nobody asks
+before writing, so such a command starts when all its cores are free (`command.exclusive`).
+
+Groups of fewer than 32 results are bundled until they fill a line. The results go to their
+places in the output where its layout takes whole lines (`FoldHome`); else they go to scratch
+pages and a move follows.
+
+`plan_tensors` takes the squares, the sizes or the largest size of up to 72 whole tensors in one
+command: each tensor is a group, and a table in the command says where its pages lie. The norms
+of a model's gradients (`clip_grad_norm_`) are that and one map for the roots.
 
 The pages and the number of cores are chosen by an estimate of the busiest core's time, in pages
 read as they lie (`cost_of` and `share`, plan/reduce.hpp). A composed page costs more the shorter
 the runs it is made of and the more pages of the source it needs; pages that come again are
-composed once; each further command and each part to join is added.
+composed once; each part to join is added.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.

@@ -899,7 +899,8 @@ namespace nn::plan {
         const Lowering& lowered,
         uint32_t batch_bytes,
         uint32_t page_bytes,
-        uint32_t band = 0
+        uint32_t band = 0,
+        uint32_t made = 0
     ) {
         const Side side = side_of(to);
         MapHead head{};
@@ -914,6 +915,7 @@ namespace nn::plan {
         head.wide = side.wide;
         head.high = side.matrix / side.wide;
         head.band = band;
+        head.made = made;
         head.batch = feed.batch(page_bytes, kBatches * batch_bytes);
         append(command.block, &head, 1);
         append(command.block, feed.reads.data(), feed.reads.size());
