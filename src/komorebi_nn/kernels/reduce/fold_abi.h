@@ -95,7 +95,8 @@ namespace nn {
     struct FoldHead {
         uint8_t op, shape, key;
         uint8_t value;  // the register the program leaves
-        uint8_t zones, kept, reduced, pad;
+        uint8_t zones, kept, reduced;
+        uint8_t whole;  // 1: the cores' shares end between bundles
         uint32_t groups;
         uint32_t pages;     // of a group
         uint32_t bundle;    // neighbouring groups whose values make whole lines
@@ -137,13 +138,15 @@ namespace nn {
         return op == kFoldSpread ? 3 : op == kFoldPlace ? 2 : 1;
     }
 
-    // Who folds what: all pages in order, an even share for each of `size` cores. Those
-    // that have pages of one bundle also join it, each some of its lines.
+    // Who folds what: all pages in order, an even share for each of `size` cores
+    // (`whole`: of the bundles). Those with pages of one bundle also join it, each some
+    // lines.
     struct FoldShares {
         uint32_t pages, each, lines, size;  // all pages; of a bundle its pages, lines
 
         const FoldTensor* tensors;  // kTensors
         uint32_t bundle, groups;
+        uint32_t unit, units;  // what is dealt: a page or a bundle
 
         FoldShares(const FoldHead& fold, uint32_t size) :
             FoldShares(
@@ -162,11 +165,14 @@ namespace nn {
             size(size),
             tensors(tensors),
             bundle(fold.bundle),
-            groups(fold.groups) {
+            groups(fold.groups),
+            unit(fold.whole ? each : 1),
+            units((pages + unit - 1) / unit) {
         }
 
         uint32_t first(uint32_t rank) const {
-            return pages * rank / size;
+            const uint32_t first = units * rank / size * unit;
+            return first < pages ? first : pages;
         }
 
         // The first page of a bundle, or the end.
@@ -193,7 +199,7 @@ namespace nn {
         }
 
         uint32_t holder(uint32_t page) const {
-            return ((page + 1) * size - 1) / pages;
+            return ((page / unit + 1) * size - 1) / units;
         }
 
         // The cores with pages of a bundle.

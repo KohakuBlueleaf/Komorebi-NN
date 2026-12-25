@@ -281,7 +281,7 @@ namespace nn {
 
         // Parts of n lines side by side, one from each of `count` cores.
         void join_parts(uint32_t at, uint32_t count, uint32_t n, const FoldNote& note) {
-            const uint32_t values = n * 32, field = n * kFoldLine;
+            const uint32_t values = least(n * 32, fold_.values), field = n * kFoldLine;
             const uint32_t part = field * fields_of(fold_.op);
             if (totals_.spread()) {
                 Joined& all = periods_.spare();

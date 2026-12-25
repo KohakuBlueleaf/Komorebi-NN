@@ -61,6 +61,7 @@ namespace nn::plan {
         int64_t groups = 0, pages = 0;   // of a group
         int64_t bundle = 1, values = 0;  // fold_abi.h: groups, and values of them
         int64_t cores = 1;
+        bool whole = true;  // each core has whole bundles
         std::vector<FoldLoop> kept, reduced;
         std::vector<FoldZone> zones;
         uint32_t line_place = 0, lane_place = 0, row_place = 0, column_place = 0;
@@ -355,7 +356,7 @@ namespace nn::plan {
     inline void share(
         Space& space, const std::vector<PageCost>& inputs, int64_t cores
     ) {
-        constexpr double kParts = 2, kPart = 0.15;  // sending them; a line of one
+        constexpr double kParts = 2, kPart = 0.6;  // sending them; a line of one
         const int64_t each = (
             space.shape == kEach
                 ? kPageItems
@@ -369,19 +370,20 @@ namespace nn::plan {
         space.values = each * space.bundle;
         const int64_t pages = space.groups * space.pages;
         space.cost = INFINITY;
-        for (const int64_t groups : {space.groups, pages}) {
-            const int64_t some = std::min(cores, groups);
-            const int64_t unit = space.bundle * space.pages;
-            const bool parted = pages % some != 0 || pages / some % unit != 0;
-            const int64_t share = parts_of(pages, some);
+        const int64_t unit = space.bundle * space.pages;
+        for (const bool whole : {true, false}) {
+            const int64_t units = whole ? parts_of(pages, unit) : pages;
+            const int64_t some = std::min(cores, units);
+            const int64_t share = parts_of(units, some) * (whole ? unit : 1);
             const int64_t senders = std::min(some, parts_of(unit, share) + 1);
             const double lines = std::max(senders, parts_of(space.values, 32));
             const double cost = (
-                cost_of(inputs, double(share)) + (parted ? kParts + kPart * lines : 0)
+                cost_of(inputs, double(share)) + (whole ? 0 : kParts + kPart * lines)
             );
             if (cost < space.cost) {
                 space.cost = cost;
                 space.cores = some;
+                space.whole = whole;
             }
         }
     }
@@ -554,6 +556,7 @@ namespace nn::plan {
         head.column_place = space.column_place;
         head.bundle = space.bundle;
         head.values = space.values;
+        head.whole = space.whole;
         head.lines = (
             space.width == 0 && !space.result.store.tiles
                 ? parts_of(axes.out, 32)
@@ -627,10 +630,23 @@ namespace nn::plan {
         Command command;
         uint32_t bytes = 0;
         for (const MapOutput& write : results) {
-            bytes += kPageItems << item_shift(write.type);
+            bytes += kPageItems << l1_shift(write.type);
         }
+        // of a page less than a line of results comes, but where a line takes a page
+        const bool few = (
+            space.shape != kEach && !periodic(space.shape) &&
+            head.homes[0].to != kTileColumns && head.homes[1].to != kTileColumns
+        );
         append_program(
-            command, space.place.store, feed, results, lowered, kFoldBatchBytes, bytes
+            command,
+            space.place.store,
+            feed,
+            results,
+            lowered,
+            kFoldBatchBytes,
+            few ? results.size() * kFoldLine : bytes,
+            0,
+            few ? kFoldLine : 0
         );
         command.block.resize((command.block.size() + 3) / 4 * 4);
         append(command.block, &head, 1);
@@ -749,7 +765,15 @@ namespace nn::plan {
             place.shape, {View::whole(place)}, View::whole(place), 0, card, commands
         );
         append_program(
-            command, place, feed, results, lowered, kFoldBatchBytes, kPageItems * 4
+            command,
+            place,
+            feed,
+            results,
+            lowered,
+            kFoldBatchBytes,
+            kFoldLine,
+            0,
+            kFoldLine
         );
         command.block.resize((command.block.size() + 3) / 4 * 4);
         append(command.block, &head, 1);

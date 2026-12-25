@@ -141,7 +141,8 @@ namespace nn {
             }
             for (uint32_t i = 0; i < block.head->outputs; ++i) {
                 outputs[i] = at;
-                at += batch * (kPageItems << l1_shift(block.outputs[i].type));
+                const uint32_t page = kPageItems << l1_shift(block.outputs[i].type);
+                at += batch * (block.head->made ? block.head->made : page);
             }
             end = at;
         }

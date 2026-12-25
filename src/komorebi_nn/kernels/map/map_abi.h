@@ -31,6 +31,7 @@ namespace nn {
         uint32_t wide;   // tiles of one tile row (tiles)
         uint32_t high;   // tile rows of one matrix (tiles)
         uint32_t band;   // pages a core takes of each tile row; 0: whole rows
+        uint32_t made;   // bytes of L1 for an output of each page; 0: all its elements
     };
 
     // How an input's elements come to the outputs' places.

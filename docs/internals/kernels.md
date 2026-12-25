@@ -290,8 +290,9 @@ How it runs: math gathers up to 16 pages in a register, element by element. Pack
 register to L1, folds it with its vector instructions and joins it to the group's totals. Only
 the elements that exist count: the padding of an edge tile is left out there.
 
-All pages, group after group, are cut evenly over the cores, so a group may begin on one core
-and end on another. Such a group's results are dealt, a line of 32 at a time, to the cores that
+The pages, group after group, are cut over the cores: between groups where that is even enough,
+else page by page, so that a group may begin on one core and end on another. Such a group's
+results are dealt, a line of 32 at a time, to the cores that
 hold a piece of it. Each of them sends every owner its part of the owner's lines, straight into
 the owner's L1 at a place of the sender's own, and then adds one to a word there. An owner waits
 until that word says that all parts are in, adds them in the order of the cores and writes the
