@@ -74,7 +74,8 @@ namespace {
         std::vector<Access> tagged[16], sent;
         uint32_t tag = 0;
         bool added = false;  // an add whose answer is not here yet
-        bool lost = false;   // and never comes
+        bool lost = false;   // and never comes, or late
+        std::vector<uint32_t> late;
         uint32_t answer = 0, answer_at = 0;
         Zone source, target, copy_from, copy_to;
     };
@@ -402,6 +403,10 @@ inline void noc_fast_atomic_increment(
         here->added = true;
         here->answer = value++;
         here->answer_at = answer_at;
+        if (!here->late.empty() && dice() % 2 == 0) {  // it comes in this one's place
+            word_at(answer_at) = here->late.back();
+            here->late.pop_back();
+        }
         here->lost = dice() % 8 == 0;  // on a card one in some 10^7
         any_lost = any_lost || here->lost;
     }
@@ -620,6 +625,7 @@ namespace {
             under_way.clear();
         }
         tile.sent.clear();
+        tile.late.clear();
         tile.tag = 0;
         tile.added = false;
     }
@@ -748,6 +754,8 @@ const char* nn_run_blocks(
         if (here->added && dice() % 4 == 0) {
             if (!here->lost) {
                 word_at(here->answer_at) = here->answer;
+            } else if (dice() % 2 == 0) {
+                here->late.push_back(here->answer);
             }
             here->added = false;
         }
