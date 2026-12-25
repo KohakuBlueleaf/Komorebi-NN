@@ -26,7 +26,9 @@ STAGING = "#define KNQ_STAGING_AT 65536u"
 NOTES, NOTES_AT, TICKS = 32768, 65536, 50.0  # ticks of the card's clock a microsecond
 STAGES = ("forward", "backward", "clip", "update")
 STEPS = 6
+TIMES = 121  # of the two curves over the step
 FIRST, CALLS = 62, 31  # of the step, for the figure's closer look
+SHOWN = 12, 22  # of those, with what they wait for
 LETTERS = {
     "copy": "v",
     "pages": "v",
@@ -130,7 +132,7 @@ def run(folder):
         update(ema, model, 0.999)
         marks.append([*at, noting.clock_us()])
 
-    names = []
+    names, held = [], []
 
     class Named(TorchDispatchMode):
         """Names each call by the torch operator that gave it."""
@@ -141,6 +143,7 @@ def run(folder):
             out = func(*args, **(kwargs or {}))
             komorebi_nn.synchronize()
             names.extend([func.overloadpacket.__name__] * (done.value - before))
+            held.extend([torch.tt.memory_allocated()] * (done.value - before))
             return out
 
     for _ in range(6):
@@ -171,10 +174,13 @@ def run(folder):
             ("call", ctypes.c_uint32),
             ("lines", ctypes.c_uint32),
             ("behind", ctypes.c_uint32),
+            ("after", ctypes.c_uint32),
+            ("group", ctypes.c_uint32),
             ("at", ctypes.c_double),
         )
     }
-    np.savez(folder / "timeline.npz", rows=rows, marks=marks, steps=last - first, **at)
+    whole = {"rows": rows, "marks": marks, "steps": last - first, "held": held}
+    np.savez(folder / "timeline.npz", **whole, **at)
     (folder / "timeline.json").write_text(json.dumps([names, kinds]))
     komorebi_nn.close()
 
@@ -226,6 +232,22 @@ def write(folder):
     gone = np.searchsorted(np.maximum.accumulate(ended), given)
     held = lines - np.where(gone > 0, lines[np.maximum(gone - 1, 0)], 0)
     look = range(FIRST, FIRST + CALLS)
+    number, after = kept["call"][mine].astype(np.int64), kept["after"][mine]
+    waits = [  # the calls that a call waits for: bit k % 32 is call k's
+        [d for d in range(1, 32) if int(after[i]) >> int((number[i] - d) % 32) & 1]
+        for i in range(calls)
+    ]
+    for i, some in enumerate(waits):
+        for d in some:
+            assert i < d or begun[i] >= ended[i - d]  # none starts too early
+    cores = kept["group"][mine] >> 16
+    # at equal times: calls given and not done, and the memory Python has taken, MB
+    ticks = np.linspace(0, whole, TIMES) + zero
+    done = np.sort(ended)
+    ahead = [int((given <= t).sum() - (done <= t).sum()) for t in ticks]
+    taken = [
+        round(float(kept["held"][max((given <= t).sum() - 1, 0)]) / 1e6) for t in ticks
+    ]
     start = given[FIRST]
     text = f"STEP_MS = {whole / 1e3:.1f}\nSTEP = (\n"
     text += "".join(f'    "{band[i : i + 60]}"\n' for i in range(0, cuts, 60)) + ")\n"
@@ -240,16 +262,21 @@ def write(folder):
         text += (
             f'    ("{names[i]}", "{letter[i]}", {times[0]}, {times[1]}, {times[2]}),\n'
         )
+    text += "]\nWAITS = [\n"
+    for i in range(FIRST + SHOWN[0], FIRST + SHOWN[1]):
+        lines_of = int(kept["lines"][:steps][mine][i])
+        text += f"    ({i}, {lines_of}, {int(cores[i])}, {waits[i]}),\n"
+    text += f"]\nAHEAD = {ahead}\nTAKEN_MB = {taken}\n"
     page = REPO / "docs/images/measured.py"
     page.write_text(
         re.sub(
             r"(?<=# timeline begins\n).*?(?=# timeline ends\n)",
-            lambda _: text + "]\n",
+            lambda _: text,
             page.read_text(),
             flags=re.S,
         )
     )
-    print(text + "]")
+    print(text)
     print("steps, ms:", [round(span / 1e3, 1) for span in spans])
 
 

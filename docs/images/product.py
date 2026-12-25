@@ -325,8 +325,8 @@ def panel_core(s, y):
         "bias": ("g", "", ""),
         "stage a": (A, "a, to cast", "2 chunks"),
         "stage b": (B, "b, to cast", "2 chunks"),
-        "a": (A, "a, come", "3 chunks"),
-        "b": (B, "b, come", "3 chunks"),
+        "a": (A, "a, arrived", "3 chunks"),
+        "b": (B, "b, arrived", "3 chunks"),
     }
     place = {}
     for (name, at), (_, after) in zip(spots, spots[1:], strict=False):
@@ -516,13 +516,12 @@ def panel_plot(s, y):
         hue = OUT if shape == "" else K
         px, py = at(work, us)
         s.line(
-            px, at(work, work / speed)[1], px, py + 8, c[hue][0], 1.2, "2 3", head=False
+            px, at(work, work / speed)[1], px, py + 4, c[hue][0], 1.2, "2 3", head=False
         )
-        s.add(
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="7.5" fill="{c[hue][0]}" '
-            f'stroke="{c["box"]}" stroke-width="1.5"/>',
-            2,
-        )
+        s.add(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="{c[hue][0]}"/>', 2)
+        # its number beside it: the two longest lie close together
+        px, py = px + (15 if k == 4 else -15), py - (4 if k == 4 else 8)
+        s.add(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="8" fill="{c[hue][0]}"/>', 2)
         s.add(
             f'<text x="{px:.1f}" y="{py + 4:.1f}" font-size="11.5" font-weight="700"'
             ' font-family="sans-serif" text-anchor="middle"'

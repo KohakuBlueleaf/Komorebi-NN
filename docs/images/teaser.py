@@ -299,16 +299,16 @@ def step(s, x, y, w):
 
 
 def bars(s, x, y, w):
-    """A larger model's step on one card, two and a V100."""
+    """A larger model's step on one card, two and a V100, in both its formats."""
     c = s.c
     s.text(x, y, "one step, 32.6 M parameters", 14.5, None, True)
-    longest = max(seconds for _, seconds in measured.TRAINING)
-    for i, (name, seconds) in enumerate(measured.TRAINING):
-        ry, hue = y + 11 + 25 * i, "apg"[i]
+    longest = max(ms for _, ms in measured.TRAINING)
+    for i, (name, ms) in enumerate(measured.TRAINING):
+        ry, hue = y + 9 + 21 * i, "apgg"[i]
         s.text(x, ry + 14, name, 13, None, True)
-        wide = (w - 76 - 58) * seconds / longest
-        s.rect(x + 76, ry, wide, 19, c[hue][0], rx=2)
-        s.text(x + 82 + wide, ry + 14, f"{1000 * seconds:.0f} ms", 13, None, True)
+        wide = (w - 112 - 58) * ms / longest
+        s.rect(x + 112, ry, wide, 17, c[hue][0], rx=2)
+        s.text(x + 118 + wide, ry + 14, f"{ms:.0f} ms", 13, None, True)
 
 
 def middle_column(s, x, w):
@@ -337,7 +337,7 @@ def losses(s, x, y, w):
     """The loss of 3,000 steps."""
     c, curve = s.c, measured.TEASER_LOSS
     high, low, top = 78, 0.14, 0.32
-    s.text(x, y + 12, "loss, 3,000 steps", 13, None, True)
+    s.text(x, y + 12, "loss", 13, None, True)
     left, base = x + 30, y + 24 + high
     scale = high / (top - low)
     for v in (0.15, 0.2, 0.25, 0.3):
@@ -351,8 +351,12 @@ def losses(s, x, y, w):
     ]
     d = " L".join(f"{px:.1f},{py:.1f}" for px, py in points)
     s.add(f'<path d="M{d}" fill="none" stroke="{c["g"][0]}" stroke-width="3"/>', 2)
-    s.text(x + w, y + 44, "V100", 12, c["g"][0], True, anchor="end")
-    s.text(x + w, y + 60, "card: not measured yet", 12, c["a"][0], anchor="end")
+    s.text(x + w, base - high + 20, "to step 3,000", 11, c["mute"], anchor="end")
+    # the two curves' names, clear of the grid's lines
+    for k, (said, hue) in enumerate((("V100", "g"), ("card: open", "a"))):
+        near = x + w - 90 * (1 - k) - width(said, 12, True)
+        s.rect(near - 18, y + 5, 12, 5, c[hue][0], rx=2)
+        s.text(near, y + 12, said, 12, c[hue][0], True)
     return base + 8
 
 

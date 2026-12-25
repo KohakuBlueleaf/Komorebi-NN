@@ -899,10 +899,10 @@
 <text x="569.4" y="1186.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">b, to cast</text>
 <text x="569.4" y="1202.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9198a1" text-anchor="middle" xml:space="preserve">2 chunks</text>
 <rect x="600.7" y="1169.0" width="104.0" height="40.0" rx="3" fill="#525f12" stroke="#b3cc3c" stroke-width="1"/>
-<text x="653.4" y="1186.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">a, come</text>
+<text x="653.4" y="1186.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">a, arrived</text>
 <text x="653.4" y="1202.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9198a1" text-anchor="middle" xml:space="preserve">3 chunks</text>
 <rect x="706.2" y="1169.0" width="92.3" height="40.0" rx="3" fill="#7d1f32" stroke="#ff6b81" stroke-width="1"/>
-<text x="753.1" y="1186.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">b, come</text>
+<text x="753.1" y="1186.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">b, arrived</text>
 <text x="753.1" y="1202.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9198a1" text-anchor="middle" xml:space="preserve">3 chunks</text>
 <text x="30.0" y="1225.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">its memory for this product, 807 KB, to scale; the bias is the narrow piece</text>
 <rect x="30.0" y="1041.0" width="246.0" height="62.0" rx="5" fill="#0d1117" stroke="#f0883e" stroke-width="1.6"/>
@@ -1031,21 +1031,26 @@
 <line x1="80.0" y1="1550.3" x2="500.0" y2="1550.3" stroke="#3d444d" stroke-width="1"/>
 <line x1="80.0" y1="1465.1" x2="500.0" y2="1465.1" stroke="#3d444d" stroke-width="1"/>
 <line x1="81.6" y1="1655.5" x2="498.4" y2="1461.0" stroke="#6e7681" stroke-width="2" stroke-dasharray="6 4"/>
-<line x1="122.2" y1="1636.5" x2="122.2" y2="1591.6" stroke="#f0883e" stroke-width="1.2" stroke-dasharray="2 3"/>
-<circle cx="122.2" cy="1583.6" r="7.5" fill="#f0883e" stroke="#161b22" stroke-width="1.5"/>
-<text x="122.2" y="1587.6" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">1</text>
-<line x1="452.0" y1="1482.7" x2="452.0" y2="1477.3" stroke="#f0883e" stroke-width="1.2" stroke-dasharray="2 3"/>
-<circle cx="452.0" cy="1469.3" r="7.5" fill="#f0883e" stroke="#161b22" stroke-width="1.5"/>
-<text x="452.0" y="1473.3" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">2</text>
-<line x1="221.9" y1="1590.0" x2="221.9" y2="1563.0" stroke="#cdd5dd" stroke-width="1.2" stroke-dasharray="2 3"/>
-<circle cx="221.9" cy="1555.0" r="7.5" fill="#cdd5dd" stroke="#161b22" stroke-width="1.5"/>
-<text x="221.9" y="1559.0" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">3</text>
-<line x1="296.4" y1="1555.2" x2="296.4" y2="1526.8" stroke="#cdd5dd" stroke-width="1.2" stroke-dasharray="2 3"/>
-<circle cx="296.4" cy="1518.8" r="7.5" fill="#cdd5dd" stroke="#161b22" stroke-width="1.5"/>
-<text x="296.4" y="1522.8" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">4</text>
-<line x1="460.4" y1="1478.7" x2="460.4" y2="1468.5" stroke="#cdd5dd" stroke-width="1.2" stroke-dasharray="2 3"/>
-<circle cx="460.4" cy="1460.5" r="7.5" fill="#cdd5dd" stroke="#161b22" stroke-width="1.5"/>
-<text x="460.4" y="1464.5" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">5</text>
+<line x1="122.2" y1="1636.5" x2="122.2" y2="1587.6" stroke="#f0883e" stroke-width="1.2" stroke-dasharray="2 3"/>
+<circle cx="122.2" cy="1583.6" r="4" fill="#f0883e"/>
+<circle cx="107.2" cy="1575.6" r="8" fill="#f0883e"/>
+<text x="107.2" y="1579.6" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">1</text>
+<line x1="452.0" y1="1482.7" x2="452.0" y2="1473.3" stroke="#f0883e" stroke-width="1.2" stroke-dasharray="2 3"/>
+<circle cx="452.0" cy="1469.3" r="4" fill="#f0883e"/>
+<circle cx="437.0" cy="1461.3" r="8" fill="#f0883e"/>
+<text x="437.0" y="1465.3" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">2</text>
+<line x1="221.9" y1="1590.0" x2="221.9" y2="1559.0" stroke="#cdd5dd" stroke-width="1.2" stroke-dasharray="2 3"/>
+<circle cx="221.9" cy="1555.0" r="4" fill="#cdd5dd"/>
+<circle cx="206.9" cy="1547.0" r="8" fill="#cdd5dd"/>
+<text x="206.9" y="1551.0" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">3</text>
+<line x1="296.4" y1="1555.2" x2="296.4" y2="1522.8" stroke="#cdd5dd" stroke-width="1.2" stroke-dasharray="2 3"/>
+<circle cx="296.4" cy="1518.8" r="4" fill="#cdd5dd"/>
+<circle cx="281.4" cy="1510.8" r="8" fill="#cdd5dd"/>
+<text x="281.4" y="1514.8" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">4</text>
+<line x1="460.4" y1="1478.7" x2="460.4" y2="1464.5" stroke="#cdd5dd" stroke-width="1.2" stroke-dasharray="2 3"/>
+<circle cx="460.4" cy="1460.5" r="4" fill="#cdd5dd"/>
+<circle cx="475.4" cy="1456.5" r="8" fill="#cdd5dd"/>
+<text x="475.4" y="1460.5" font-size="11.5" font-weight="700" font-family="sans-serif" text-anchor="middle" fill="#0d1117">5</text>
 <line x1="20.0" y1="1755.0" x2="42.0" y2="1755.0" stroke="#d29922" stroke-width="2.2" marker-end="url(#hy)"/>
 <line x1="168.8" y1="1755.0" x2="190.8" y2="1755.0" stroke="#b3cc3c" stroke-width="2.2" marker-end="url(#hl)"/>
 <line x1="382.2" y1="1755.0" x2="404.2" y2="1755.0" stroke="#ff6b81" stroke-width="2.2" marker-end="url(#he)"/>
