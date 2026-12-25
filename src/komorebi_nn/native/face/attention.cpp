@@ -279,19 +279,29 @@ namespace knn::face {
 
         using Attention9 = std::tuple<T, T, T, T, c10::SymInt, c10::SymInt, T, T, T>;
 
+        // The numbers of a call's dropout as its gradient is given them.
+        Draw draw_of(double share, const T& seed, const T& offset) {
+            if (share == 0) {
+                return {};
+            }
+            return {
+                static_cast<uint64_t>(seed.item<int64_t>()),
+                static_cast<uint64_t>(offset.item<int64_t>())
+            };
+        }
+
         // Asks `question`, Bridge::attends or attends_backward, about one call.
         bool kernel(
             bool (Bridge::*question)(DType, const Dims&, const Dims&, bool) const,
             const T& q,
             const T& k,
             const T& v,
-            const AttentionCall& call,
-            double dropout
+            const AttentionCall& call
         ) {
-            if (dropout > 0) {
-                return false;
-            }
-            const bool plain = !call.mask && !call.causal && q.size(1) == k.size(1);
+            const bool plain = (
+                !(call.mask && call.causal) && q.size(1) == k.size(1) &&
+                call.scale >= kLeastScale
+            );
             return (bridge().*question)(
                 held_as(q.scalar_type()),
                 {q.size(2), q.size(3)},
@@ -310,13 +320,28 @@ namespace knn::face {
             bool,
             std::optional<double> scale
         ) {
-            const AttentionCall call = how(q, mask, causal, scale);
+            AttentionCall call = how(q, mask, causal, scale);
             const T none = blank({0}, at::kFloat);
             T out, sums = none, seed = none, offset = none;
-            if (kernel(&Bridge::attends, q, k, v, call, share)) {
+            if (share > 0) {
+                // q heads that share a k head are more rows of it
+                const int64_t rows = q.size(2) * (q.size(1) / k.size(1));
+                call.dropout = share;
+                call.draw = next_draw(
+                    {rows, q.size(0), k.size(1), k.size(2)}, std::nullopt
+                );
+                // int64: a scalar tensor is float32 unless told, which rounds them
+                seed = (
+                    at::scalar_tensor(static_cast<int64_t>(call.draw.seed), at::kLong)
+                );
+                offset = (
+                    at::scalar_tensor(static_cast<int64_t>(call.draw.offset), at::kLong)
+                );
+            }
+            if (kernel(&Bridge::attends, q, k, v, call)) {
                 const bool with_sums = (
                     (q.requires_grad() || k.requires_grad() || v.requires_grad()) &&
-                    kernel(&Bridge::attends_backward, q, k, v, call, share)
+                    kernel(&Bridge::attends_backward, q, k, v, call)
                 );
                 const auto r = (
                     bridge().attention(input(q), input(k), input(v), call, with_sums)
@@ -324,18 +349,7 @@ namespace knn::face {
                 out = make(r.out, q.scalar_type());
                 sums = with_sums ? make(r.lse, at::kFloat) : none;
             } else {
-                Dropout dropout{share};
-                if (share > 0) {
-                    // q heads that share a k head are more rows of it
-                    const int64_t rows = q.size(2) * (q.size(1) / k.size(1));
-                    dropout.draw = next_draw(
-                        {rows, q.size(0), k.size(1), k.size(2)}, std::nullopt
-                    );
-                    seed = at::scalar_tensor(static_cast<int64_t>(dropout.draw.seed));
-                    offset = (
-                        at::scalar_tensor(static_cast<int64_t>(dropout.draw.offset))
-                    );
-                }
+                const Dropout dropout{share, call.draw};
                 out = Composed(q, k, v, mask, causal, call.scale, dropout).forward();
             }
             return {out, sums, none, none, q.size(2), k.size(2), seed, offset, none};
@@ -360,15 +374,11 @@ namespace knn::face {
             const T& offset,
             std::optional<double> scale
         ) {
-            const AttentionCall call = how(q, mask, causal, scale);
-            if (!kernel(&Bridge::attends_backward, q, k, v, call, share)) {
-                Dropout dropout{share};
-                if (share > 0) {
-                    dropout.draw = {
-                        static_cast<uint64_t>(seed.item<int64_t>()),
-                        static_cast<uint64_t>(offset.item<int64_t>())
-                    };
-                }
+            AttentionCall call = how(q, mask, causal, scale);
+            call.dropout = share;
+            call.draw = draw_of(share, seed, offset);
+            if (!kernel(&Bridge::attends_backward, q, k, v, call)) {
+                const Dropout dropout{share, call.draw};
                 const auto g = (
                     Composed(q, k, v, mask, causal, call.scale, dropout).backward(grad)
                 );

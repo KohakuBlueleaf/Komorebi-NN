@@ -150,6 +150,38 @@ namespace nn {
             }
         }
 
+        // -1e30 into Dst tile `to`, where a row's last key tile needs any.
+        void load_last(uint32_t which, uint32_t masks, uint32_t to) {
+            if (which != kLastKeys) {
+                read_at(right_, masks + which * kBf16Tile);
+                copy_init(right_);
+                copy_tile(right_, 0, to);
+            }
+        }
+
+        // `count` tiles of a mask of either type; unpack's format is bf16's.
+        void load_masks(uint32_t type, uint32_t from, uint32_t count) {
+            const bool wide = type == kFp32;
+            const uint32_t buffer = wide ? wide_ : right_;
+            if (wide) {
+                reconfig_data_format_srca(right_, wide_);
+            }
+            copy_init(buffer);
+            read_at(buffer, from);
+            for (uint32_t i = 0; i < count; ++i) {
+                copy_tile(buffer, i, i);
+            }
+            if (wide) {
+                reconfig_data_format_srca(wide_, right_);
+            }
+        }
+
+        // Pack's vector unit once the packer has read what it is to change.
+        void pack_begin_again() {
+            PACK((TTI_STALLWAIT(p_stall::STALL_SFPU, p_stall::PACK)));
+            pack_begin();
+        }
+
         void load_wide(uint32_t from, uint32_t to) {
             read_at(wide_, from);
             copy_tile(wide_, 0, to);
@@ -204,16 +236,23 @@ namespace nn {
                     arena_ + p_.at_q +
                     turn % p_.slots_q * p_.block_rows * p_.head * kBf16Tile
                 );
-                uint32_t step = 0;
+                first_ = turns.first;
+                head_ = w_.head_number(turns.run);
                 for (uint32_t i = 0; ok && i < p_.blocks; ++i, ++block) {
-                    ok = compute_.wait_front(ready_.b, 1);
+                    ok = (
+                        compute_.wait_front(ready_.b, 1) &&
+                        (!w_.masked || compute_.wait_front(ready_.words, 1))
+                    );
                     if (ok) {
-                        ok = attend(turns.count, i, block, step);
+                        ok = attend(turns.count, i, block);
                         cb_pop_front(ready_.b, 1);
+                        if (w_.masked) {
+                            cb_pop_front(ready_.words, 1);
+                        }
                     }
                 }
                 cb_pop_front(ready_.a, 1);
-                ok = ok && divide(turns.count, step);
+                ok = ok && divide(turns.count);
             }
             end();
             return ok;
@@ -223,8 +262,17 @@ namespace nn {
         struct Keys {
             uint32_t row, step;     // the query row of the turn; of its steps
             uint32_t first, count;  // key tiles of the block
-            bool masked;            // the last has keys that do not exist
+            uint32_t last;          // a LastKeys, of the last of them
         };
+
+        // The tile row, of its head, of a row of the turn, and the keys it sees any of.
+        uint32_t place(uint32_t row) const {
+            return first_ + row * p_.strip;
+        }
+
+        uint32_t seen(uint32_t row) const {
+            return w_.seen(place(row), p_.keys);
+        }
 
         // A row's state after step `step`: the one before stays until the next.
         uint32_t state(uint32_t row, uint32_t step) const {
@@ -239,31 +287,78 @@ namespace nn {
             return arena_ + p_.at_p + (row & 1) * kStep * kBf16Tile;
         }
 
-        bool attend(uint32_t rows, uint32_t number, uint32_t block, uint32_t& step) {
+        // The weights the values meet.
+        uint32_t kept(uint32_t row) const {
+            return (
+                w_.drops
+                    ? arena_ + p_.at_kept + (row & 1) * kStep * kBf16Tile
+                    : powers(row)
+            );
+        }
+
+        bool attend(uint32_t rows, uint32_t number, uint32_t block) {
             const Band keys = key_block(p_, number);
+            begin_ = keys.first;
+            masks_ = w_.masked ? arena_ + mask_slot(p_, block) : 0;
             k_ = (
                 arena_ + p_.at_k +
                 block % p_.slots_k * block_tiles(p_, p_.block_keys) * kBf16Tile
             );
             tiles_ = keys.count;
-            for (uint32_t at = 0; at < keys.count; at += kStep, ++step) {
-                const uint32_t n = keys.count - at < kStep ? keys.count - at : kStep;
-                const bool masked = p_.rest != 0 && keys.first + at + n == p_.keys;
+            for (uint32_t at = 0; at < keys.count; at += kStep) {
+                const uint32_t from = keys.first + at, step = from / kStep;
                 // Two rows at a time: math makes one's scores while pack does the
                 // other's powers.
                 for (uint32_t row = 0; row < rows; row += 2) {
-                    const Keys one{row, step, at, n, masked};
-                    const Keys two{row + 1, step, at, n, masked};
-                    const bool both = row + 1 < rows;
-                    if (
-                        !score(one) || (both && !score(two)) || !add(one) ||
-                        (both && !add(two))
-                    ) {
-                        return false;
+                    Keys some[2];
+                    uint32_t count = 0;
+                    for (uint32_t i = row; i < rows && i < row + 2; ++i) {
+                        uint32_t end = keys.first + keys.count;
+                        end = seen(i) < end ? seen(i) : end;
+                        if (from < end) {
+                            const uint32_t n = end - from < kStep ? end - from : kStep;
+                            some[count++] = {
+                                i,
+                                step,
+                                at,
+                                n,
+                                last_keys(w_, place(i), from + n - 1, p_.keys, p_.rest)
+                            };
+                        }
+                    }
+                    for (uint32_t i = 0; i < count; ++i) {
+                        if (!score(some[i])) {
+                            return false;
+                        }
+                    }
+                    for (uint32_t i = 0; i < count; ++i) {
+                        if (!add(some[i])) {
+                            return false;
+                        }
                     }
                 }
             }
             return true;
+        }
+
+        template <bool bounded>
+        void make_powers(uint32_t tiles) {
+            PACK(
+                (
+                    tiles == 3
+                        ? vec::powers<3, bounded>()
+                        : tiles == 2
+                            ? vec::powers<2, bounded>()
+                            : vec::powers<1, bounded>()
+                )
+            );
+        }
+
+        void pack_powers(uint32_t to, uint32_t count) {
+            write_at(left_, to);
+            for (uint32_t i = 0; i < count; ++i) {
+                pack_tile<true>(i, left_, i);
+            }
         }
 
         // The row's scores for the keys, its state, and the powers in L1.
@@ -275,10 +370,14 @@ namespace nn {
                 state(keys.row, keys.step + 1), 3
             );  // the first step makes its own
             reconfig_data_format_srca(wide_, right_);
-            if (keys.masked) {
-                read_at(right_, arena_ + p_.at_mask);
-                copy_init(right_);
-                copy_tile(right_, 0, keys.count - 1);
+            load_last(keys.last, arena_ + p_.at_mask, keys.count - 1);
+            if (w_.masked) {
+                const uint32_t row = w_.mask_rows(keys.row + 1) - 1;
+                load_masks(
+                    w_.mask.type,
+                    masks_ + (row * tiles_ + keys.first) * tile_bytes(w_.mask.type),
+                    keys.count
+                );
             }
             read_at(left_, q_ + keys.row * p_.head * kBf16Tile);
             read_at(right_, k_ + keys.first * kBf16Tile);
@@ -305,21 +404,22 @@ namespace nn {
             tile_regs_wait();
             pack_begin();
             PACK((keys.step == 0 ? vec::move_state<true>() : vec::move_state<false>()));
-            PACK(
-                (
-                    keys.count == 3
-                        ? vec::powers<3>()
-                        : keys.count == 2
-                            ? vec::powers<2>()
-                            : vec::powers<1>()
-                )
-            );
+            w_.masked ? make_powers<true>(keys.count) : make_powers<false>(keys.count);
             pack_end();
             pack_wide(false);
             pack_adds(false);
-            write_at(left_, powers(keys.row));
-            for (uint32_t i = 0; i < keys.count; ++i) {
-                pack_tile<true>(i, left_, i);
+            pack_powers(powers(keys.row), keys.count);
+            if (w_.drops) {
+                pack_begin_again();
+                for (uint32_t i = 0; i < keys.count; ++i) {
+                    PACK((vec::drop(
+                        i,
+                        w_.number(head_, place(keys.row), begin_ + keys.first + i),
+                        w_
+                    )));
+                }
+                pack_end();
+                pack_powers(kept(keys.row), keys.count);
             }
             pack_wide(true);
             write_at(wide_, state(keys.row, keys.step));
@@ -346,8 +446,8 @@ namespace nn {
         void multiply(const Keys& keys, uint32_t first, uint32_t count) {
             const uint32_t left = first >= p_.value ? 0 : p_.value - first;
             const uint32_t values = count < left ? count : left;
-            read_at(left_, powers(keys.row));
             if (values != 0) {
+                read_at(left_, kept(keys.row));
                 const uint32_t tile = tiles_ * p_.head + keys.first * p_.value + first;
                 read_at(right_, k_ + tile * kBf16Tile);
                 product_begin(false, values, keys.count);
@@ -356,6 +456,7 @@ namespace nn {
                 }
             }
             if (values != count) {
+                read_at(left_, powers(keys.row));
                 read_at(right_, arena_ + p_.at_ones);
                 product_begin(false, 1, keys.count);
                 for (uint32_t i = 0; i < keys.count; ++i) {
@@ -403,7 +504,7 @@ namespace nn {
         }
 
         // The turn's result: each row's sums of P V over that of P.
-        bool divide(uint32_t rows, uint32_t steps) {
+        bool divide(uint32_t rows) {
             if (!settled() || !compute_.reserve_back(ready_.made, 1)) {
                 return false;  // the last turn's result is written
             }
@@ -412,18 +513,22 @@ namespace nn {
             write_at(left_, arena_ + p_.at_out);
             reconfig_data_format_srca(right_, wide_);
             copy_init(wide_);
+            const uint32_t most = w_.masked ? kStep - 1 : kStep;  // v's place in Dst
             for (uint32_t row = 0; row < rows; ++row) {
-                for (uint32_t j = 0; j < p_.value; j += kStep) {
-                    const uint32_t n = p_.value - j < kStep ? p_.value - j : kStep;
+                for (uint32_t j = 0; j < p_.value; j += most) {
+                    const uint32_t n = p_.value - j < most ? p_.value - j : most;
                     tile_regs_acquire_math_clear();
                     for (uint32_t i = 0; i < n; ++i) {
                         load_wide(sum(row, j + i), i);
+                    }
+                    if (w_.masked) {
+                        load_wide(last_state(row), 2);
                     }
                     load_wide(sum(row, p_.value), 3);
                     tile_regs_commit();
                     tile_regs_wait();
                     pack_begin();
-                    PACK((vec::divide(n)));
+                    PACK((vec::divide(n, w_.times, w_.masked)));
                     pack_end();
                     for (uint32_t i = 0; i < n; ++i) {
                         pack_tile<true>(i, left_, row * p_.value + j + i);
@@ -434,7 +539,7 @@ namespace nn {
             for (uint32_t row = 0; p_.lse != 0 && row < rows; ++row) {
                 tile_regs_acquire_math_clear();
                 load_wide(sum(row, p_.value), 0);
-                load_wide(state(row, steps + 1), 1);
+                load_wide(last_state(row), 1);
                 tile_regs_commit();
                 tile_regs_wait();
                 pack_begin();
@@ -450,12 +555,21 @@ namespace nn {
             return true;
         }
 
+        // The state after the last keys the row sees.
+        uint32_t last_state(uint32_t row) const {
+            return state(row, (seen(row) - 1) / kStep);
+        }
+
         const Attention& p_;
+        const Weights& w_ = p_.weights;
         const AttentionSeat& here_;
-        uint32_t q_ = 0, k_ = 0, tiles_ = 0;  // the turn's queries, the block's keys
+        uint32_t q_ = 0, first_ = 0, head_ = 0;  // the turn's queries, their first tile
+                                                 // row, their head's first number
+        uint32_t k_ = 0, tiles_ = 0, begin_ = 0;  // the block's keys, their first
+        uint32_t masks_ = 0;
     };
 
-    inline bool make_attention(
+    __attribute__((noinline)) inline bool make_attention(
         km::Compute& compute,
         uint32_t core,
         uint32_t arena,

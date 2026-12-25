@@ -198,6 +198,7 @@ namespace knn::host {
             std::vector<double> q, k, mask;
             Dims mask_steps;
             bool keeps = false;  // the mask is of keys to keep, not added
+            uint64_t first = 0;  // the number of the card's first weight
 
             Scores(
                 const Operand& q_in, const Operand& k_in, const Attention& a, int card
@@ -215,6 +216,10 @@ namespace knn::host {
                     );
                     keeps = !is_float(a.mask.dtype());
                 }
+                for (int i = 0; a.dropout > 0 && i < 3; ++i) {
+                    first += q_in.start(card)[i] * a.draw.steps[i];
+                }
+                first += a.draw.offset;
             }
 
             int64_t key_head(int64_t h) const {
@@ -237,25 +242,50 @@ namespace knn::host {
                 );
             }
 
+            // The weights of a query that its values meet, of `p`.
+            std::vector<double> kept(
+                int64_t b, int64_t h, int64_t r, const std::vector<double>& p
+            ) const {
+                std::vector<double> out = p;
+                const float keep = static_cast<float>(1 - how.dropout);
+                const Dims& steps = how.draw.steps;
+                for (size_t j = 0; how.dropout > 0 && j < p.size(); ++j) {
+                    const uint64_t n = (
+                        first + b * steps[0] + h * steps[1] + r * steps[2] + j
+                    );
+                    const uint32_t word = threefry(n >> 1, how.draw.seed)[n & 1];
+                    out[j] = (
+                        (word >> 8) * 0x1p-24 < keep ? p[j] / (1 - how.dropout) : 0
+                    );
+                }
+                return out;
+            }
+
             // Fills `p` with the softmax of query (b, h, r); the log of its sum.
             double weights(
                 int64_t b, int64_t h, int64_t r, std::vector<double>& p
             ) const {
                 const double* pq = q.data() + (((b * qs[1] + h) * qs[2]) + r) * d;
                 const double* pk = k.data() + (b * ks[1] + key_head(h)) * ks[2] * d;
+                const auto masked = [&](int64_t j) {
+                    const double m = (
+                        mask
+                            [
+                                b * mask_steps[0] + h * mask_steps[1] +
+                                r * mask_steps[2] + j * mask_steps[3]
+                            ]
+                    );
+                    return keeps ? (m != 0 ? 0 : -INFINITY) : m;
+                };
+                // The mask's largest is taken from it: a score keeps its digits.
+                double most = -std::numeric_limits<double>::max();
+                for (int64_t j = 0; !mask.empty() && j < ks[2]; ++j) {
+                    most = std::max(most, sees(r, j) ? masked(j) : -INFINITY);
+                }
                 double top = -INFINITY;
                 for (int64_t j = 0; j < ks[2]; ++j) {
                     double s = sees(r, j) ? 0 : -INFINITY;
-                    if (!mask.empty()) {
-                        const double m = (
-                            mask
-                                [
-                                    b * mask_steps[0] + h * mask_steps[1] +
-                                    r * mask_steps[2] + j * mask_steps[3]
-                                ]
-                        );
-                        s += keeps ? (m != 0 ? 0 : -INFINITY) : m;
-                    }
+                    s += mask.empty() ? 0 : masked(j) - most;
                     for (int64_t e = 0; s != -INFINITY && e < d; ++e) {
                         s += pq[e] * pk[j * d + e] * how.scale;
                     }
@@ -300,6 +330,7 @@ namespace knn::host {
                     const int64_t r = row % s.qs[2], h = row / s.qs[2] % s.qs[1];
                     const int64_t b = row / (s.qs[1] * s.qs[2]);
                     rows[row] = s.weights(b, h, r, p);
+                    p = s.kept(b, h, r, p);
                     const double* pv = (
                         v.data() + (b * s.ks[1] + s.key_head(h)) * sk * dv
                     );
@@ -345,14 +376,17 @@ namespace knn::host {
                     s.weights(b, h, r, p);
                     const int64_t keys = (b * s.ks[1] + s.key_head(h)) * sk;
                     const double* pg = g.data() + row * wide;
-                    // With t = g . v_j: dscore_j = p_j (t_j - sum of p t).
+                    // With t = g . v_j over what dropout keeps: dscore_j = p_j (t_j -
+                    // sum of p t).
+                    const std::vector<double> kept = s.kept(b, h, r, p);
                     double mean = 0;
                     for (int64_t j = 0; j < sk; ++j) {
                         gs[j] = 0;
                         for (int64_t e = 0; e < wide; ++e) {
                             gs[j] += pg[e] * v[(keys + j) * wide + e];
-                            gv[(keys + j) * wide + e] += p[j] * pg[e];
+                            gv[(keys + j) * wide + e] += kept[j] * pg[e];
                         }
+                        gs[j] = p[j] > 0 ? gs[j] * kept[j] / p[j] : 0;
                         mean += p[j] * gs[j];
                     }
                     for (int64_t j = 0; j < sk; ++j) {

@@ -28,6 +28,165 @@ namespace nn {
         }
     }
 
+    // Makes the tiles that hide a row's last keys, by LastKeys.
+    inline void fill_last_keys(uint32_t at, uint32_t rest, bool causal) {
+        fill_tile(at, rest == 0 ? 0 : 0xF149F149, rest);
+        if (!causal) {
+            return;
+        }
+        fill_tile(at + kLaterKeys * kBf16Tile, 0, 0);
+        fill_tile(at + kRestAndLater * kBf16Tile, rest == 0 ? 0 : 0xF149F149, rest);
+        for (const uint32_t which : {kLaterKeys, kRestAndLater}) {
+            const auto tile = (
+                reinterpret_cast<volatile tt_l1_ptr uint16_t*>(at + which * kBf16Tile)
+            );
+            for (uint32_t row = 0; row < 32; ++row) {
+                for (uint32_t key = row + 1; key < 32; ++key) {
+                    const uint32_t face = (row >> 4) * 2 + (key >> 4);
+                    tile[face * 256 + (row & 15) * 16 + (key & 15)] = 0xF149;
+                }
+            }
+        }
+    }
+
+    // -1e30 in a mask tile's columns from `rest` on, 0 in its rows from `rows` on.
+    inline void finish_mask(uint32_t at, uint8_t type, uint32_t rest, uint32_t rows) {
+        for (uint32_t i = 0; rest != 0 && i < 32; ++i) {
+            for (uint32_t key = rest; key < 32; ++key) {
+                const uint32_t element = (
+                    ((i >> 4) * 2 + (key >> 4)) * 256 + (i & 15) * 16 + (key & 15)
+                );
+                if (type == kFp32) {
+                    l1_words(at)[element] = 0xF149F2CA;
+                } else {
+                    reinterpret_cast<volatile tt_l1_ptr uint16_t*>(
+                        at
+                    )[element] = 0xF149;
+                }
+            }
+        }
+        if (rows != 0) {
+            clear_tile(at, item_shift(type), rows, true);
+        }
+    }
+
+    // Reads the mask's tiles of each turn's rows and each block of keys, for an
+    // attention or its gradients; the turn's rows lie `stride` apart.
+    template <typename Core, typename Shape, typename Turn>
+    class MaskBlocks {
+    public:
+        MaskBlocks(
+            Core& core,
+            const Shape& p,
+            const Turn& turns,
+            uint32_t stride,
+            uint32_t rest_keys,
+            uint32_t rest_rows,
+            uint32_t arena,
+            uint32_t ready
+        ) :
+            p_(p),
+            mask_(p.weights.mask),
+            turns_(turns),
+            stride_(stride),
+            rest_keys_(rest_keys),
+            rest_rows_(rest_rows),
+            arena_(arena),
+            ready_(ready),
+            blocks_((p.keys + p.block_keys - 1) / p.block_keys) {
+            core.produce(ready);
+            more_ = p.weights.masked && turns_.next();
+        }
+
+        bool done() const {
+            return !more_;
+        }
+
+        void clear() {
+        }
+
+        bool step() {
+            if (!more_) {
+                return false;
+            }
+            if (!reading_) {
+                if (unread(ready_) == kMaskSlots) {
+                    return false;
+                }
+                reading_ = true;
+                at_ = 0;
+                keys_ = key_block(p_, block_);
+                rows_ = p_.weights.mask_rows(turns_.count);
+            }
+            const uint32_t pages = rows_ * keys_.count;
+            if (at_ < pages) {
+                noc_async_read_set_trid(kTagGather);
+                for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
+                    read_tile(at_);
+                }
+                noc_async_read_set_trid(0);
+                return true;
+            }
+            if (!ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagGather)) {
+                return false;
+            }
+            finish();
+            cb_push_back(ready_, 1);
+            ++given_;
+            reading_ = false;
+            if (++block_ == blocks_) {
+                block_ = 0;
+                more_ = turns_.next();
+            }
+            return true;
+        }
+
+    private:
+        uint32_t tile(uint32_t at) const {
+            return arena_ + mask_slot(p_, given_) + at * tile_bytes(mask_.type);
+        }
+
+        void read_tile(uint32_t at) {
+            const uint32_t row = at / keys_.count, key = at - row * keys_.count;
+            const uint32_t page = (
+                batch_page(mask_, turns_.run) +
+                static_cast<int32_t>(turns_.first + row * stride_) * mask_.row +
+                static_cast<int32_t>(keys_.first + key) * mask_.column
+            );
+            const uint32_t bytes = tile_bytes(mask_.type);
+            noc_async_read_one_packet(
+                page_noc(mask_.address, page, bytes, 0), tile(at), bytes
+            );
+        }
+
+        void finish() {
+            const bool ends = keys_.first + keys_.count == p_.keys;
+            const uint32_t rest = ends ? rest_keys_ : 0;
+            for (uint32_t row = 0; row < rows_; ++row) {
+                const bool last = (
+                    mask_.row != 0 && turns_.first + row * stride_ + 1 == p_.rows
+                );
+                const uint32_t rows = last ? rest_rows_ : 0;
+                for (uint32_t key = 0; key < keys_.count; ++key) {
+                    const uint32_t past = key + 1 == keys_.count ? rest : 0;
+                    if (past != 0 || rows != 0) {
+                        finish_mask(
+                            tile(row * keys_.count + key), mask_.type, past, rows
+                        );
+                    }
+                }
+            }
+        }
+
+        const Shape& p_;
+        const HeadPages& mask_;
+        Turn turns_;
+        const uint32_t stride_, rest_keys_, rest_rows_, arena_, ready_, blocks_;
+        Band keys_{0, 0};
+        uint32_t rows_ = 0, block_ = 0, given_ = 0, at_ = 0;
+        bool more_ = false, reading_ = false;
+    };
+
     // Reads the queries of each turn into the next free slot.
     template <typename Core>
     class Queries {
@@ -137,7 +296,7 @@ namespace nn {
             noc_async_read_set_trid(kTagB + place_);
             for (uint32_t i = 0; i < 8 && at_ < tiles; ++i, ++at_) {
                 const bool value = at_ >= of_k;
-                const Pages& from = value ? p_.v : p_.k;
+                const HeadPages& from = value ? p_.v : p_.k;
                 const uint32_t n = value ? at_ - of_k : at_;
                 const uint32_t wide = value ? p_.value : keys.count;
                 const uint32_t line = n / wide, in = n - line * wide;
@@ -320,7 +479,7 @@ namespace nn {
         const AttentionSeat here(p, core.args().me);
         if (here.in) {
             fill_tile(arena + p.at_ones, 0x3F803F80, 0);
-            fill_tile(arena + p.at_mask, p.rest == 0 ? 0 : 0xF149F149, p.rest);
+            fill_last_keys(arena + p.at_mask, p.rest, p.weights.causal);
         }
         if (!give(core, words, at) || !core.wait([&] {
             return unread(words) == 0;
@@ -333,10 +492,13 @@ namespace nn {
         const Route route = route_k(p, here, arena, cells);
         const uint32_t total = turns_of(p, here) * p.blocks;
         Queries<Core> queries(core, p, here, arena, ready);
+        MaskBlocks<Core, Attention, Turns> masks(
+            core, p, Turns(p, here), p.strip, p.rest, 0, arena, words
+        );
         KeyBlocks blocks(p, here);
         Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total, p.slots_k);
         return (
-            run_all(core, queries, maker) &&
+            run_all(core, queries, masks, maker) &&
             core.flushed(km::kFlushAtomics, km::kStReader)
         );
     }

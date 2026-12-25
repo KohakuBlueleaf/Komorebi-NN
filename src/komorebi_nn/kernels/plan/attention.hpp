@@ -11,21 +11,38 @@
 #include "../attention/attention.h"
 #include "../attention/backward.h"
 #include "contract.hpp"
+#include "map.hpp"
 #include "reduce.hpp"
 
 namespace nn::plan {
 
-    // The matrices of a view [.., rows, columns] as whole bf16 tiles, those that lie so
-    // already or a copy's.
-    inline Pages heads_of(
+    // `pages`, whose batch is of two dimensions, as an attention holds them.
+    inline HeadPages head_pages(Pages pages) {
+        join(pages);
+        HeadPages to{};
+        to.address = pages.address;
+        to.first = pages.first;
+        to.row = pages.row;
+        to.column = pages.column;
+        to.type = pages.type;
+        to.loops = pages.loops;
+        for (uint32_t i = 0; i < pages.loops; ++i) {
+            to.sizes[i] = pages.sizes[i];
+            to.steps[i] = pages.steps[i];
+        }
+        return to;
+    }
+
+    // The matrices of a view [B, H, rows, columns] as whole bf16 tiles, those that lie
+    // so already or a copy's.
+    inline HeadPages heads_of(
         const View& view, const Card& card, std::vector<Command>& commands
     ) {
         Pages pages{};
         if (!whole_pages(view, pages) || pages.turned) {
             whole_pages(View::whole(kept(view, card, commands)), pages);
         }
-        join(pages);
-        return pages;
+        return head_pages(pages);
     }
 
     // Where a result is made: in the view, where its tiles hold nothing else, or in
@@ -35,7 +52,7 @@ namespace nn::plan {
         explicit Results(const Card& card) : card_(card) {
         }
 
-        Pages place(const View& view) {
+        HeadPages place(const View& view) {
             Pages pages{};
             const size_t rank = view.sizes.size();
             const auto alone = [](int64_t size, int64_t all) {
@@ -51,8 +68,7 @@ namespace nn::plan {
                 after_.push_back({View::whole(store), view});
                 whole_pages(View::whole(store), pages);
             }
-            join(pages);
-            return pages;
+            return head_pages(pages);
         }
 
         uint32_t lines(const View& view) {
@@ -74,6 +90,108 @@ namespace nn::plan {
         std::vector<std::pair<View, View>> after_;
     };
 
+    // What a call asks of the weights of scores [B, H, Sq, Sk].
+    struct Weighing {
+        const View* mask = nullptr;  // u8: 1 where a key is seen; else added
+        bool causal = false;
+        double dropout = 0;
+        Draw draw{};  // its steps along the four dimensions
+    };
+
+    // `mask` as Weights holds it. Each row's largest value is taken from one that is
+    // added, so that a row of -1e9 alone keeps its scores' digits; below -1e28 hides.
+    inline HeadPages mask_pages(
+        const View& mask,
+        const std::vector<int64_t>& scores,
+        double scale,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        constexpr uint8_t s = kScalarBit;
+        const bool keeps = mask.store.type == kU8;
+        const bool alike = mask.sizes[2] == 1;  // rows; a tile holds 32 of them
+        Program program;
+        program.outputs = {0};
+        program.integer = {false};
+        program.steps.push_back({Op::input, keeps, 0, 0});
+        std::vector<View> inputs{mask};
+        if (keeps) {
+            program.scalars = {0, -1e30};
+            program.steps.push_back({Op::where, false, 0, 0, s, s + 1});
+        } else {
+            Program same = program;
+            Store most{0, kFp32, true, mask.sizes};
+            most.shape[3] = 1;
+            most.address = scratch_of(most, card);
+            inputs.push_back(View::whole(most));
+            plan_reduce(
+                {ReduceOp::max, 1u << 3},
+                same,
+                {mask},
+                mask.sizes,
+                {inputs[1]},
+                card,
+                commands
+            );
+            program.scalars = {-1e28, 1 / scale, -1e30};
+            program.steps.push_back({Op::input, false, 1, 1});
+            program.steps.push_back({Op::sub, false, 0, 0, 1});
+            program.steps.push_back({Op::lt, false, 1, s, 0});  // of a NaN too: 0
+            program.steps.push_back({Op::mul, false, 0, 0, s + 1});
+            program.steps.push_back({Op::where, false, 0, 1, 0, s + 2});
+        }
+        Store store{0, keeps ? kBf16 : kFp32, true, {}};
+        store.shape = {mask.sizes[0], mask.sizes[1], alike ? 32 : scores[2], scores[3]};
+        store.address = scratch_of(store, card);
+        plan_map(program, inputs, {View::whole(store)}, {}, card, commands);
+        Pages pages{};
+        pages.address = store.address;
+        pages.type = store.type;
+        const int32_t wide = up(scores[3], 32), plane = wide * up(store.shape[2], 32);
+        pages.row = alike ? 0 : wide;
+        pages.column = 1;
+        pages.loops = 2;
+        pages.sizes[0] = scores[0];
+        pages.sizes[1] = scores[1];
+        pages.steps[0] = mask.sizes[0] == 1 ? 0 : plane * mask.sizes[1];
+        pages.steps[1] = mask.sizes[1] == 1 ? 0 : plane;
+        return head_pages(pages);
+    }
+
+    inline Weights weights_of(
+        const Weighing& how,
+        const std::vector<int64_t>& scores,
+        double scale,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        Weights w{};
+        w.heads = scores[1];
+        w.causal = how.causal;
+        if (how.mask != nullptr) {
+            w.masked = 1;
+            w.mask = mask_pages(*how.mask, scores, scale, card, commands);
+        }
+        const double keep = 1 - how.dropout;
+        const float times = how.dropout > 0 && keep > 0 ? 1 / keep : keep > 0;
+        std::memcpy(&w.times, &times, sizeof(times));
+        if (how.dropout > 0) {
+            const Draw& draw = how.draw;
+            const uint32_t low = uint32_t(draw.seed), high = uint32_t(draw.seed >> 32);
+            w.drops = 1;
+            w.batch_step = draw.steps[0];
+            w.head_step = draw.steps[1];
+            w.row_step = draw.steps[2];
+            // the offset is even: a draw begins at a pair
+            w.counter[0] = uint32_t(draw.offset >> 1) + low;
+            w.counter[1] = uint32_t(draw.offset >> 33) + high;
+            w.key[0] = low;
+            w.key[1] = high;
+            w.below = std::ceil(double(float(keep)) * (1 << 24));
+        }
+        return w;
+    }
+
     // Lays `p` out in `arena` bytes; false: it does not fit.
     inline bool lay_out(Attention& p, uint32_t arena) {
         uint64_t at = 0;
@@ -84,8 +202,10 @@ namespace nn::plan {
         const uint64_t rows = p.block_rows;
         const uint64_t block = uint64_t(block_tiles(p, p.block_keys)) * kBf16Tile;
         place(p.at_ones, kBf16Tile);
-        place(p.at_mask, kBf16Tile);
+        place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
         place(p.at_p, 2 * kStep * kBf16Tile);
+        place(p.at_kept, p.weights.drops ? 2 * kStep * kBf16Tile : 0);
+        place(p.at_masks, mask_bytes(p));
         place(p.at_state, 2 * rows * kSumBytes);
         place(p.at_sum, rows * (p.value + 1) * kSumBytes);
         place(p.at_out, rows * p.value * kBf16Tile);
@@ -95,6 +215,17 @@ namespace nn::plan {
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
         return at <= arena;
+    }
+
+    // The cycles a weight's tile takes more, with dropout and a mask; of its products,
+    // how much of them a causal attention has.
+    inline double weight_cycles(const Weights& w, const Rates& rates) {
+        return (w.drops ? 3000 : 0) + (w.masked ? 200 + 2 * rates.issue : 0);
+    }
+
+    inline double seen_share(const Weights& w, double rows, double keys) {
+        const double beside = std::min(rows, keys);
+        return w.causal ? 1 - (beside - 1) * beside / 2 / (rows * keys) : 1;
     }
 
     // The largest blocks that fit: keys to 12 tiles, rows to `most`; false: none do.
@@ -126,8 +257,14 @@ namespace nn::plan {
         const uint32_t turn = std::min<uint32_t>(p.rows, p.block_rows * p.strip);
         const double turns = std::ceil(rows / turn) + (turn < p.rows ? 0 : 1);
         // A score tile: its products, the exponential, what goes to L1 and back.
-        const double tile = rates.phases[p.fidelity] * (wide + 1) + 480;
-        const double compute = std::ceil(rows / p.strip) * p.keys * tile;
+        const double tile = (
+            rates.phases[p.fidelity] * (wide + 1) + 480 +
+            weight_cycles(p.weights, rates)
+        );
+        const double compute = (
+            std::ceil(rows / p.strip) * p.keys * tile *
+            seen_share(p.weights, p.rows, p.keys)
+        );
         const double cast = turns * p.keys * wide * (p.strip > 1 ? 2 : 1) * rates.cast;
         const double dram = (p.strips * turns * p.keys * wide * kBf16Tile / rates.dram);
         return (
@@ -144,6 +281,7 @@ namespace nn::plan {
         const View& out,
         const View* lse,
         double scale,
+        const Weighing& how,
         Fidelity fidelity,
         const Card& card,
         std::vector<Command>& commands
@@ -159,10 +297,9 @@ namespace nn::plan {
         const int64_t keys = k.sizes[rank - 2];
         const int64_t head = up(q.sizes[rank - 1], 32);
         const int64_t value = up(v.sizes[rank - 1], 32);
-        p.runs = 1;
-        for (size_t i = 0; i + 2 < rank; ++i) {
-            p.runs *= q.sizes[i];
-        }
+        const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
+        p.weights = weights_of(how, scores, scale, card, commands);
+        p.runs = q.sizes[0] * q.sizes[1];
         p.rows = up(q.sizes[rank - 2], 32);
         p.keys = up(keys, 32);
         p.rest = keys % 32;
@@ -206,6 +343,9 @@ namespace nn::plan {
         const uint32_t last = down > 1 ? card.columns : best.strips;
         command.cores = (down * best.strip - 1) * card.columns + last;
         command.reads = {p.q.address, p.k.address, p.v.address};
+        if (p.weights.masked) {
+            command.reads.push_back(p.weights.mask.address);
+        }
         command.writes = {p.out.address};
         if (p.lse != 0) {
             command.writes.push_back(p.lse);
@@ -226,8 +366,9 @@ namespace nn::plan {
         };
         const uint64_t rows = p.block_rows, tiles = row_tiles(p), keys = key_tiles(p);
         const uint64_t pairs = rows * p.block_keys * kBf16Tile;
-        place(p.at_mask, kBf16Tile);
+        place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
         place(p.at_blank, kSumBytes);
+        place(p.at_masks, mask_bytes(p));
         place(p.at_lse, p.slots_rows * rows * kSumBytes);
         place(p.at_rows, p.slots_rows * rows * tiles * kBf16Tile);
         place(p.at_turned, rows * keys * kBf16Tile);
@@ -285,11 +426,14 @@ namespace nn::plan {
         return head <= 64 * 32 && value <= 64 * 32;
     }
 
-    // Whether the gradients of heads of these sizes fit a core.
+    // Whether the gradients of heads of these sizes fit a core, with any mask.
     inline bool fits_backward(int64_t rows, int64_t keys, int64_t head, int64_t value) {
         AttentionBackward p{};
         p.parts = 1;
         p.dk.type = kFp32;
+        p.weights.causal = p.weights.masked = 1;
+        p.weights.mask.type = kFp32;
+        p.weights.mask.row = 1;
         return set_head(p, rows, keys, head, value) && best_blocks(p);
     }
 
@@ -302,6 +446,7 @@ namespace nn::plan {
         const View& out,
         const View& lse,
         double scale,
+        const Weighing& how,
         Fidelity fidelity,
         const View& dq,
         const View& dk,
@@ -320,10 +465,11 @@ namespace nn::plan {
                 v.sizes[rank - 1]
             )
         );
-        p.runs = 1;
-        for (size_t i = 0; i + 2 < rank; ++i) {
-            p.runs *= q.sizes[i];
-        }
+        p.runs = q.sizes[0] * q.sizes[1];
+        const std::vector<int64_t> scores{
+            q.sizes[0], q.sizes[1], q.sizes[2], k.sizes[2]
+        };
+        p.weights = weights_of(how, scores, scale, card, commands);
         p.fidelity = fidelity;
         const float times = static_cast<float>(scale);
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
@@ -333,7 +479,13 @@ namespace nn::plan {
         // Parts of a head cost the sum of what they give for its keys.
         const Rates rates;
         const double sums = double(p.keys) * key_tiles(p) * kSumBytes * p.runs;
-        const double pair = rates.phases[fidelity] * (3 * p.head + 2 * p.value) + 1500;
+        const double pair = (
+            (
+                rates.phases[fidelity] * (3 * p.head + 2 * p.value) + 1500 +
+                weight_cycles(p.weights, rates)
+            ) *
+            seen_share(p.weights, p.rows, p.keys)
+        );
         double least = 1e30;
         p.parts = 1;
         for (uint32_t parts = 1; parts <= std::min(p.rows, card.cores); ++parts) {
@@ -387,7 +539,7 @@ namespace nn::plan {
             pages.loops = 1;
             pages.sizes[0] = p.parts * p.runs;
             pages.steps[0] = pages.row * p.keys;
-            return pages;
+            return head_pages(pages);
         };
         p.dk = place(dk);
         p.dv = place(dv);
@@ -398,6 +550,9 @@ namespace nn::plan {
         command.reads = {
             p.g.address, p.q.address, p.k.address, p.v.address, p.out.address, p.lse
         };
+        if (p.weights.masked) {
+            command.reads.push_back(p.weights.mask.address);
+        }
         command.writes = {p.dq.address, p.dk.address, p.dv.address};
         command.block = bytes_of(p);
         commands.push_back(command);

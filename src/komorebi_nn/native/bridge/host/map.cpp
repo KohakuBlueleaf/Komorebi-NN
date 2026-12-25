@@ -4,6 +4,26 @@
 #include "bridge/host/host.hpp"
 
 namespace knn::host {
+    // Threefry-2x32, 13 rounds.
+    std::array<uint32_t, 2> threefry(uint64_t counter, uint64_t seed) {
+        constexpr int turns[] = {13, 15, 26, 6, 17, 29, 16, 24};
+        const uint32_t k0 = static_cast<uint32_t>(seed);
+        const uint32_t k1 = static_cast<uint32_t>(seed >> 32);
+        const uint32_t key[] = {k0, k1, 0x1BD11BDAu ^ k0 ^ k1};
+        uint32_t a = static_cast<uint32_t>(counter) + key[0];
+        uint32_t b = static_cast<uint32_t>(counter >> 32) + key[1];
+        for (uint32_t round = 0; round < 13; ++round) {
+            a += b;
+            b = std::rotl(b, turns[round % 8]) ^ a;
+            if (round % 4 == 3) {
+                const uint32_t s = round / 4 + 1;
+                a += key[s % 3];
+                b += key[(s + 1) % 3] + s;
+            }
+        }
+        return {a, b};
+    }
+
     namespace {
 
         constexpr int kLanes = 256;
@@ -247,26 +267,6 @@ namespace knn::host {
                         ? INT32_MIN
                         : static_cast<int32_t>(v)
             );
-        }
-
-        // Threefry-2x32, 13 rounds.
-        std::array<uint32_t, 2> threefry(uint64_t counter, uint64_t seed) {
-            constexpr int turns[] = {13, 15, 26, 6, 17, 29, 16, 24};
-            const uint32_t k0 = static_cast<uint32_t>(seed);
-            const uint32_t k1 = static_cast<uint32_t>(seed >> 32);
-            const uint32_t key[] = {k0, k1, 0x1BD11BDAu ^ k0 ^ k1};
-            uint32_t a = static_cast<uint32_t>(counter) + key[0];
-            uint32_t b = static_cast<uint32_t>(counter >> 32) + key[1];
-            for (uint32_t round = 0; round < 13; ++round) {
-                a += b;
-                b = std::rotl(b, turns[round % 8]) ^ a;
-                if (round % 4 == 3) {
-                    const uint32_t s = round / 4 + 1;
-                    a += key[s % 3];
-                    b += key[(s + 1) % 3] + s;
-                }
-            }
-            return {a, b};
         }
 
         // Element e of a draw.
