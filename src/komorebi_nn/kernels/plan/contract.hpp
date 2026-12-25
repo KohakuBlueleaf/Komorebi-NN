@@ -134,23 +134,27 @@ namespace nn::plan {
         return cycles;
     }
 
+    // Tiles of a and of b all cores together read from the DRAM: one cast over a strip
+    // once a strip, else by each core that needs it.
+    inline std::pair<double, double> reads_of(const Product& p) {
+        const double k = double(p.channels) * p.taps;
+        const double times_a = p.split_x == 1 ? 1 : p.cell_x / p.split_x;
+        const double times_b = p.split_y == 1 ? 1 : p.cell_y / p.split_y;
+        const double cells = p.runs == 1 ? p.cells : p.runs;
+        return {
+            k * p.runs * p.rows * p.across * times_a,
+            k * cells * p.columns * p.down * times_b
+        };
+    }
+
     // What no way to bring the chunks of `p` is shorter than: compute, and the DRAM
     // without the rows a gather reads.
     inline double least_of(const Product& p, const Rates& rates) {
-        const double m = up(p.rows, row_bands(p));
-        const double n = up(p.columns, p.cell_x / p.split_x);
-        const double k = double(up(p.channels, p.split_x * p.split_y)) * p.taps;
-        const double cores = uint32_t(p.cells) * p.cell_x * p.cell_y;
-        const bool cast_a = p.split_x == 1 && p.cell_x > 1;
-        const bool cast_b = p.split_y == 1 && p.cell_y > 1;
-        const double strips = cores / (cast_a ? double(p.cell_x) : 1);
-        const double times_b = cast_b ? double(p.cells) * p.cell_x : cores;
-        const double a = p.gather ? 0 : m * k * p.turns * p.across * strips;
-        const double b = n * k * p.turns * p.down * times_b;
+        const auto [a, b] = reads_of(p);
         const double out = double(p.runs) * p.rows * p.columns;
         const double dram = (
             (
-                a * tile_bytes(p.a.type) + b * tile_bytes(p.b.type) +
+                (p.gather ? 0 : a * tile_bytes(p.a.type)) + b * tile_bytes(p.b.type) +
                 out * tile_bytes(p.out.type)
             ) /
             rates.dram
@@ -193,12 +197,11 @@ namespace nn::plan {
                     p.across
                 : tiles_a
         );
-        const double times_b = cast_b ? double(p.cells) * p.cell_x : double(cores);
+        const auto [whole_a, whole_b] = reads_of(p);
+        const double bytes_a = (p.gather ? read * strips : whole_a) * size_a;
+        const double bytes_b = whole_b * size_b;
         const double out = double(p.runs) * p.rows * p.columns;
-        e.dram = (
-            (read * strips * size_a + tiles_b * times_b * size_b + out * size_out) /
-            rates.dram
-        );
+        e.dram = (bytes_a + bytes_b + out * size_out) / rates.dram;
 
         // A strip's cores, and a core's movers where both make chunks, read and make
         // side by side; what a mover has to do, the busier of the two sets the time.
@@ -229,8 +232,6 @@ namespace nn::plan {
         const double mover_b = work_b + (p.lanes_a > 1 ? work_a : 0) + results;
         // A NoC brings less than the DRAM gives; lane 0 of a and lane 1 of b are on
         // one.
-        const double bytes_a = read * strips * size_a;
-        const double bytes_b = tiles_b * times_b * size_b;
         const double noc_0 = bytes_a / p.lanes_a + (p.lanes_b > 1 ? bytes_b / 2 : 0);
         const double noc_1 = bytes_b / p.lanes_b + (p.lanes_a > 1 ? bytes_a / 2 : 0);
         e.dram = std::max(e.dram, std::max(noc_0, noc_1) / rates.noc);
@@ -300,7 +301,6 @@ namespace nn::plan {
         Product& p, const Card& card, const Rates& rates, Copies* copies
     ) {
         const bool cast_a = p.split_x == 1 && p.cell_x > 1;
-        const bool cast_b = p.split_y == 1 && p.cell_y > 1;
         const uint32_t chunks = chunks_of(p);
         Product best = p;
         Estimate time;
@@ -315,17 +315,9 @@ namespace nn::plan {
             for (const uint32_t slots : {4u, 3u, 2u, 1u}) {  // 1: two slots and one
                                                              // stage
                 const uint32_t held = std::max(slots, 2u);
-                p.slots_a = (
-                    std::min(
-                        cast_a
-                            ? 2u
-                            : p.gather
-                                ? p.lanes_a + 1u
-                                : held,
-                        chunks
-                    )
-                );
-                p.slots_b = std::min(cast_b ? 2u : held, chunks);
+                const uint32_t made = p.gather ? p.lanes_a + 1u : held;
+                p.slots_a = std::min(cast_a ? held : made, chunks);
+                p.slots_b = std::min(held, chunks);
                 p.stages_a = slots > 1 && chunks > p.cell_x * p.lanes_a ? 2 : 1;
                 p.stages_b = 1;
                 p.in_place = blocks_of(p) == 1;
