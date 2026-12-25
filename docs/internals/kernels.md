@@ -70,8 +70,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward` and
-  `normalize_backward` by their own names);
+  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
+  `normalize_backward` and `normalize_groups` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -466,6 +466,38 @@ of several commands:
 
 Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
 dweight and dbias; in bf16 the results are within one rounding.
+
+### Over groups of columns
+
+`normalize_groups` (`norm/group_norm.h`, planned by `plan/group_norm.hpp`) is `torch.nn.GroupNorm` on images
+whose channels are the tiles' columns, as a convolution leaves them. The smallest piece is a cell: the
+fewest tile columns that hold whole groups. The tiles of all images are shared out evenly, each core's
+below one another in a tile column, and a core reads its tiles once and keeps them:
+
+1. The vector unit adds up four tiles at a time as they land, by column: distances from a value near the
+   column's, and their squares. Pack joins the columns of a group: elements, mean, squared distances.
+2. Cores that share a cell send each other these three (`common/team.h`): each to its line of the team,
+   then each line's sum to the other lines. All join them in the same order and get the same bits.
+3. Pack makes one factor and one addend a column of the statistics, the weight and the bias, and the vector
+   unit makes y of the tiles in L1. Of a run that does not fit, the rest is read a second time.
+
+A team's cores stand below one another in the grid, because DRAM serves the grid's lines one after the
+other: so no cell waits for the last line alone. The statistics lie dense, an image's from a multiple of
+four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+
+One P150A, microseconds a call in a chain, 32 groups, weight and bias; before, four commands or more:
+
+| Shape | bf16 before | bf16 | fp32 before | fp32 |
+|---|---:|---:|---:|---:|
+| 1 x 320 x 128 x 128 | 260 | 86 | 316 | 147 |
+| 1 x 640 x 64 x 64 | 201 | 52 | 228 | 83 |
+| 1 x 1,280 x 32 x 32 | 150 | 31 | 172 | 47 |
+| 1 x 960 x 128 x 128 | 484 | 216 | 690 | 387 |
+| 1 x 512 x 128 x 128 | 334 | 128 | 417 | 237 |
+| 1 x 128 x 512 x 512 | 807 | 463 | 1,374 | 983 |
+
+y is as near to float64 as the CPU's own, to one rounding in bf16; the statistics are fp32's whatever
+x is.
 
 ## A scatter
 

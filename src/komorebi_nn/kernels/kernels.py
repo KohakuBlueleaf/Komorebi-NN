@@ -13,8 +13,9 @@ class Kernels(
 ):
     """Local's moves, maps and reductions; `product`: out = a b + bias, a's tiles whole
     pages or made of its rows; `attention`: softmax(q k^T) v; `attention_backward`: its
-    gradients; `normalize_backward`: a normalisation's; `send`: pages of a tensor to any
-    card; `clear`: runs once on every core after the load, before any other."""
+    gradients; `normalize_backward`: a normalisation's; `normalize_groups`: one of groups
+    of columns, `normalize_groups_backward` its gradients; `send`: pages of a tensor to
+    any card; `clear`: runs once on every core after the load, before any other."""
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
@@ -391,6 +392,128 @@ class Kernels(
                 self.done,
                 self.freed,
                 self.ready_b,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def normalize_groups(self):
+        """One nn::GroupNorm, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/group_movers.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_groups<nn::GroupNorm>(
+                movement, block, at, work, drained, freed, rank
+            ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../norm/group_compute.hpp"
+            nn::make_groups(compute, rank, {work, done, drained, ready_b});
+            """,
+            takes=[self.work, self.done, self.drained, self.ready_b, rank],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/group_movers.hpp"
+            const km::Block block = movement.block(command);
+            return nn::write_groups<nn::GroupNorm>(
+                movement,
+                block,
+                get_write_ptr(arena),
+                get_write_ptr(cells),
+                rank,
+                done,
+                freed,
+                ready_b
+            ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.freed,
+                self.ready_b,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def normalize_groups_backward(self):
+        """One nn::GroupGrad, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/group_movers.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_groups<nn::GroupGrad>(
+                movement, block, at, work, drained, freed, rank
+            ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../norm/group_grad_compute.hpp"
+            nn::make_group_gradients(compute, rank, {work, done, drained, ready_b});
+            """,
+            takes=[self.work, self.done, self.drained, self.ready_b, rank],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/group_movers.hpp"
+            const km::Block block = movement.block(command);
+            return nn::write_groups<nn::GroupGrad>(
+                movement,
+                block,
+                get_write_ptr(arena),
+                get_write_ptr(cells),
+                rank,
+                done,
+                freed,
+                ready_b
+            ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.freed,
+                self.ready_b,
+                rank,
                 self.left_a,
                 self.left_b,
             ],

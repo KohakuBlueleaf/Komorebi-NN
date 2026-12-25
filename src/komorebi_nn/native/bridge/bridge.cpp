@@ -1067,6 +1067,15 @@ namespace knn {
 
     namespace {
 
+        // Whether a normalisation may be one over the rows and groups of columns of
+        // images.
+        bool grouped(const Dims& shape, uint32_t dims) {
+            return (
+                shape.size() == 4 &&
+                (dims == 0b1010 || dims == 0b0110 || dims == 0b1100)
+            );
+        }
+
         // The ways of a normalisation over `dims`: split along another dim; or, where x
         // is split along one of them already, in steps with the statistics combined.
         std::vector<Way> normalize_ways(
@@ -1218,6 +1227,13 @@ namespace knn {
         ) {
             lines[rows] = (stats[rows] + 31) / 32 * 32;
         }
+        // an image's, of groups of columns, begin at every fourth: DRAM takes 16 bytes
+        if (grouped(shape, dims)) {
+            const int groups = dims == 0b1010 ? 2 : dims == 0b0110 ? 3 : 1;
+            if (at.kind != Placement::kSplit || at.at != groups) {
+                lines[groups] = (stats[groups] + 3) / 4 * 4;
+            }  // else a card would have other groups' than of x
+        }
         const auto statistic = [&] {
             return Input(fresh(f, lines, at), View{stats, lines.strides(), 0});
         };
@@ -1315,10 +1331,12 @@ namespace knn {
         }
         const Call call = Call::normalize_backward;
         const bool terms = split && (summed >> at.at & 1);
+        // of groups of columns they are a line to the caller, a value a channel
+        const bool line = grouped(shape, dims) && (summed & dims) != 0;
         auto grad_out = [&](bool asked) {
             return !asked ? Tensor{}
                 : terms   ? fresh(f, affine, Placement::partial())
-                          : fresh(like, affine, beside(affine, at));
+                          : fresh(like, affine, beside(affine, at), line);
         };
         auto read = [&](const Input& in, int position) {
             return in ? operand(in, beside(in.shape(), at), call, position) : Operand{};
