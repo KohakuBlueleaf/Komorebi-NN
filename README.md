@@ -15,16 +15,17 @@ early development.
   <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 98 ms on three lines, Python, X280 1 and the cores, and the step of a larger model: 275 ms on one card, 176 on two, 178 on a V100 in float16. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, the right answers of a classifier after each epoch on both, and six measured numbers, each beside its fastest rival: four where the card is ahead and two, a large matrix product and a training step, where it is behind.">
 </picture>
 
-*Left, lines of the examples and of a kernel. Middle, the card while it runs one of them, the linear layer of the
-attention: the cores, banks and arrows are those of the real plan. Right, what came out of it.*
+*Left, lines of ordinary PyTorch and of a kernel. Middle, the card while it runs one of them, the linear layer of the
+attention, without Python's help: the cores, banks and arrows are those of the real plan. Right, what came out of it,
+with the times where a V100 or TT-NN is faster in red.*
 
 | Program | One card | Two cards | V100 |
 |---|---:|---:|---:|
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **272 ms** | | 299 ms |
-| SDXL VAE, decoding 1024 x 1024 | **196 ms** | | 262 ms |
-| An SDXL picture, 28 steps, from the prompt to the host | **8.2 s** | | 9.1 s |
-| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98 ms | 66 ms | **61 ms** |
-| The same with 32.6 M parameters | 274 ms | **177 ms** | 178 ms |
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **272&nbsp;ms** | | 299&nbsp;ms |
+| SDXL VAE, decoding 1024 x 1024 | **196&nbsp;ms** | | 262&nbsp;ms |
+| An SDXL picture, 28 steps, from the prompt to the host | **8.2&nbsp;s** | | 9.1&nbsp;s |
+| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98&nbsp;ms | 66&nbsp;ms | **61&nbsp;ms** |
+| The same with 32.6 M parameters | 274&nbsp;ms | **177&nbsp;ms** | 178&nbsp;ms |
 
 **Pictures are made faster on one card than on a V100. Training is not, today:** a step of these on one card takes about
 one and a half times as long, and two cards are about even with a V100; small models lose by more. [Where the time of a
@@ -222,9 +223,9 @@ The other families are simpler, and most of torch is made of them:
   <img src="docs/images/families-light.svg" width="880" alt="Two panels. First: torch's own table of 663 operators as areas: 580 run. Maps 204, reductions 96, views that need no kernel 93, products 59, moves 38, scatters 27, random numbers 18, norms 16, scans 16, sorts 13; hatched, 83 that are missing, such as svd, inv and det. Second: eight small pieces of the card, one for each family, with the cores the planner lights for one call and arrows for what they read and write: maps, reductions, norms, moves, scatters, sorts, exchanges between cards, and views, which make no call; each with its measured time.">
 </picture>
 
-*Above, each operator of PyTorch's own test table under the family that does its main work; the hatched part has no
-kernel and raises an error that names it. Below, one call of each family: which cores work, who reads what, and how long
-it takes.*
+*Above, PyTorch's own test table: 580 of its 663 operators run, each under the family that does its main work; the
+hatched part has no kernel and raises an error that names it. Below, one call of each family: which cores work, who
+reads what, and how long it takes.*
 
 **Maps** make up a third of the table and more than half of the step's calls: arithmetic, casts, comparisons, random
 numbers, the optimizer. A map's formula travels with the call as a short list of steps that the vector unit reads. So
