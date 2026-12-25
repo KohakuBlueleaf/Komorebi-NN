@@ -234,7 +234,7 @@ namespace knn {
         );
 
         struct Before {
-            uint32_t turns = 0;  // bit d: the d-th command before it, less those these imply
+            uint32_t turns = 0;  // bit d: the d-th command before it
             uint32_t behind = 0;  // these, and those they waited for themselves
         };
 
