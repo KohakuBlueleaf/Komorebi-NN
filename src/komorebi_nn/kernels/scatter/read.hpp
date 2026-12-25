@@ -69,6 +69,11 @@ namespace nn {
         uint32_t first_ = 0, held_ = 0;
     };
 
+    // Source elements an update has where the sender reads them.
+    inline uint32_t source_runs(const Scatter& call) {
+        return call.place == kAtElement ? call.run : 1;
+    }
+
     template <typename Core>
     class ScatterSender {
     public:
@@ -109,7 +114,8 @@ namespace nn {
                 arena + call.at_read + call.window * 4096,
                 call.window,
                 item_shift(call.type),
-                call.source_first + (call.constant ? 1 : call.lines * call.per)
+                call.source_first +
+                    (call.constant ? 1 : call.lines * call.per * source_runs(call))
             ) {
             const uint32_t made = call.block * call.pieces;
             keys_ = (
@@ -179,11 +185,14 @@ namespace nn {
         __attribute__((noinline)) bool collect(uint32_t first, uint32_t n) {
             for (uint32_t o = 0; o < call_.owners; ++o) {
                 counts_[o] = 0;
+                hot_of_[o] = 0;
             }
-            if (call_.place == kAtElement || call_.place == kAtColumn) {
-                return collect_elements(first, n);
-            }
-            return collect_runs(first, n);
+            const bool element = call_.place == kAtElement || call_.place == kAtColumn;
+            return (
+                element && call_.parts == 1
+                    ? collect_elements(first, n)
+                    : collect_runs(first, n)
+            );
         }
 
         // An element's units, in stretches that lie in one line and in the windows.
@@ -330,6 +339,15 @@ namespace nn {
                 const uint32_t x = *l1_words(at);
                 if (x >= call_.size) {
                     outside(x);
+                } else if (call_.place == kAtElement) {  // one of a short run
+                    const uint32_t pos = (l * call_.size + x) * call_.run + part;
+                    if (!element_of(
+                        u * call_.run + part,
+                        pos >> kPageShift,
+                        pos & (kPageItems - 1)
+                    )) {
+                        return false;
+                    }
                 } else if (call_.place == kAtRow) {
                     const uint32_t group = (l * tile_rows + (x >> 5)) * call_.parts;
                     add(
@@ -360,6 +378,25 @@ namespace nn {
             return true;
         }
 
+        // An update of one element, its value the source's element `j` in 32 bits.
+        bool element_of(uint32_t j, uint32_t group, uint32_t place) {
+            const uint32_t item = item_shift(call_.type);
+            uint32_t at = 0;
+            if (!source_.at(call_.source_first + j, at)) {
+                return false;
+            }
+            add(
+                group,
+                place,
+                item == 2
+                    ? *l1_words(at)
+                    : item == 1
+                        ? uint32_t(*reinterpret_cast<volatile uint16_t*>(at)) << 16
+                        : uint32_t(*reinterpret_cast<volatile uint8_t*>(at))
+            );
+            return true;
+        }
+
         void add(uint32_t group, uint32_t place, uint32_t word) {
             const uint32_t g = group - call_.first_group;
             if (g < call_.groups) {
@@ -384,13 +421,174 @@ namespace nn {
         }
 
         // The entries, counted by owner and placed; each owner's begin on 16 bytes.
+        // ---- rows that many of a block's units reach ----
+
+        struct Seen {
+            uint32_t key, count;  // count: kSummed | the sum's place, once chosen
+        };
+
+        // Where `key` is in the table, or the free place it takes; kHotTable: none.
+        uint32_t seen_at(const Seen* table, uint32_t key) const {
+            uint32_t at = (key * 0x9E3779B1u) >> 24;
+            for (uint32_t tried = 0; tried < 4; ++tried, ++at) {
+                const Seen& one = table[at % kHotTable];
+                if (one.count == 0 || one.key == key) {
+                    return at % kHotTable;
+                }
+            }
+            return kHotTable;
+        }
+
+        // The elements of a unit of the group of `key`.
+        uint32_t length_of(uint32_t key) const {
+            if (call_.place != kAtRow) {
+                return call_.run < kPageItems ? call_.run : kPageItems;
+            }
+            const uint32_t group = call_.first_group + (key >> kPageShift);
+            const uint32_t left = call_.run - group % call_.parts * kPageItems;
+            return left < kPageItems ? left : kPageItems;
+        }
+
+        // Their units are summed here: each such row goes on as one entry, its sum
+        // behind the block's entries.
+        __attribute__((noinline)) bool sum_hot(uint32_t held) {
+            Seen* table = reinterpret_cast<Seen*>(uintptr_t(arena_ + call_.at_hot));
+            for (uint32_t j = 0; j < kHotTable; ++j) {
+                table[j] = {0, 0};
+            }
+            uint32_t* keys = reinterpret_cast<uint32_t*>(uintptr_t(keys_));
+            uint32_t* values = reinterpret_cast<uint32_t*>(uintptr_t(values_));
+            uint8_t* whose = reinterpret_cast<uint8_t*>(uintptr_t(whose_));
+            invalidate_l1_cache();
+            for (uint32_t k = 0; k < count_; ++k) {
+                const uint32_t at = seen_at(table, keys[k]);
+                if (at != kHotTable) {
+                    table[at] = {keys[k], table[at].count + 1};
+                }
+            }
+            // the rows with the most units
+            uint32_t chosen[kHotRows];
+            uint32_t n = 0;
+            for (uint32_t j = 0; j < kHotTable; ++j) {
+                if (table[j].count < kHotCount) {
+                    continue;
+                }
+                uint32_t i = n;
+                for (; i != 0 && table[chosen[i - 1]].count < table[j].count; --i) {
+                    if (i < kHotRows) {
+                        chosen[i] = chosen[i - 1];
+                    }
+                }
+                if (i < kHotRows) {
+                    chosen[i] = j;
+                    n += n < kHotRows;
+                }
+            }
+            if (n == 0) {
+                return true;
+            }
+            for (uint32_t i = 0; i < n; ++i) {
+                table[chosen[i]].count = kSummed | i;
+            }
+
+            RowSumJob* job = (
+                reinterpret_cast<RowSumJob*>(
+                    uintptr_t(arena_ + call_.at_hot + kHotTableBytes)
+                )
+            );
+            const uint32_t stage = arena_ + call_.at_hot + kHotTableBytes + kJobBytes;
+            const uint32_t item = item_shift(call_.type), bytes = kPageItems << item;
+            const uint32_t longest = call_.run < kPageItems ? call_.run : kPageItems;
+            const uint32_t row_bytes = ((longest << item) + 127) & ~63u;
+            const uint32_t most = least(kRowsAtOnce, kStageBytes / row_bytes);
+            job->rows = 1;
+            job->fresh = n;
+            job->wide = 0;
+            job->sums = outbox(held) + call_.sums_at;
+            job->stride = call_.partial_bytes;
+            uint32_t kept = 0, staged = 0;
+            for (uint32_t k = 0; k < count_; ++k) {
+                const uint32_t key = keys[k], at = seen_at(table, key);
+                if (at == kHotTable || !(table[at].count & kSummed)) {
+                    keys[kept] = key;
+                    values[kept] = values[k];
+                    whose[kept] = whose[k];
+                    ++kept;
+                    continue;
+                }
+                --counts_[whose[k]];
+                uint32_t from = values[k];
+                const uint32_t length = length_of(key), skew = (from << item) & 63;
+                uint32_t to = stage + staged * row_bytes + skew;
+                job->row[staged] = {to, table[at].count & ~kSummed, length};
+                for (uint32_t left = length; left != 0;) {
+                    const uint32_t in = from & (kPageItems - 1);
+                    const uint32_t part = least(left, kPageItems - in);
+                    noc_async_read(
+                        page_noc(call_.source, from >> kPageShift, bytes, in << item),
+                        to,
+                        part << item
+                    );
+                    to += part << item;
+                    from += part;
+                    left -= part;
+                }
+                if (++staged == most) {
+                    if (!run_pack(job, staged)) {
+                        return false;
+                    }
+                    job->fresh = 0;
+                    staged = 0;
+                }
+            }
+            if (staged != 0 && !run_pack(job, staged)) {
+                return false;
+            }
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t key = table[chosen[i]].key, g = key >> kPageShift;
+                const uint32_t owner = g - number_of(g) * call_.owners;
+                keys[kept] = key | kSummed;
+                values[kept] = call_.sums_at + i * call_.partial_bytes;
+                whose[kept] = owner;
+                ++counts_[owner];
+                ++hot_of_[owner];
+                ++kept;
+            }
+            count_ = kept;
+            return true;
+        }
+
+        // The staged rows added by pack; their place is free again when it has.
+        bool run_pack(RowSumJob* job, uint32_t count) {
+            job->count = count;
+            if (!core_.flushed(km::kFlushReads, km::kStReader)) {
+                return false;
+            }
+            invalidate_l1_cache();
+            uint32_t word = 0;
+            return (
+                give(
+                    core_,
+                    ready_,
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(job)) | kSumJob
+                ) &&
+                take(core_, drained_, word)
+            );
+        }
+
+        static constexpr uint32_t kHotTableBytes = kHotTable * sizeof(Seen);
+        static constexpr uint32_t kJobBytes = (sizeof(RowSumJob) + 63) / 64 * 64;
+
         __attribute__((noinline)) bool sort(uint32_t b, uint32_t held) {
+            if (call_.hot && count_ >= kHotCount && !sum_hot(held)) {
+                return false;
+            }
             const uint32_t owners = call_.owners;
             Notice* notice = reinterpret_cast<Notice*>(notices_);
             uint32_t start = 0;
             for (uint32_t o = 0; o < owners; ++o) {
                 const uint32_t mine = counts_[o];
-                notice[o] = {sequence_, b + 1, start, mine};
+                notice[o] = {sequence_, b + 1, start, mine | hot_of_[o] << 20u};
                 counts_[o] = start;
                 start = (start + mine + 1) & ~1u;
             }
@@ -401,15 +599,16 @@ namespace nn {
             const uint8_t* whose = reinterpret_cast<const uint8_t*>(uintptr_t(whose_));
             uint32_t* out = reinterpret_cast<uint32_t*>(uintptr_t(outbox(held)));
             invalidate_l1_cache();
-            const auto place = [&](uint32_t key, uint32_t value, uint32_t owner)
-                                   __attribute__((always_inline)) {
-                                       const uint32_t at = counts_[owner]++;
-                                       out[at * 2] = (
-                                           number_of(key >> kPageShift) << kPageShift |
-                                           (key & (kPageItems - 1))
-                                       );
-                                       out[at * 2 + 1] = value;
-                                   };
+            const auto place = [&](
+                uint32_t key, uint32_t value, uint32_t owner
+            ) __attribute__((always_inline)) {
+                const uint32_t at = counts_[owner]++;
+                const uint32_t g = (key & ~kSummed) >> kPageShift;
+                out[at * 2] = (
+                    number_of(g) << kPageShift | (key & (kSummed | (kPageItems - 1)))
+                );
+                out[at * 2 + 1] = value;
+            };
             uint32_t k = 0;
             for (; k + 4 <= count_; k += 4) {
                 // the loads under way together hide their latency
@@ -434,12 +633,12 @@ namespace nn {
             uint32_t b, uint32_t held, uint32_t span
         ) {
             *reinterpret_cast<CombineJob*>(arena_ + kCombineAt) = {
-                keys_, values_, count_, low_, span, outbox(held), {}
+                0, keys_, values_, count_, low_, span, outbox(held), 0
             };
             invalidate_l1_cache();
             uint32_t word = 0;
             if (
-                !give(core_, ready_, (arena_ + kCombineAt) | 1) ||
+                !give(core_, ready_, (arena_ + kCombineAt) | kSumJob) ||
                 !take(core_, drained_, word)
             ) {
                 return false;
@@ -491,6 +690,7 @@ namespace nn {
         Stream<Core> index_, source_;
         uint32_t keys_ = 0, values_ = 0, whose_ = 0, notices_ = 0;
         uint16_t counts_[kMostCores];  // of a block's entries, by owner
+        uint8_t hot_of_[kMostCores];   // and of the sums among them
         uint32_t count_ = 0, low_ = 0, high_ = 0;
     };
 
