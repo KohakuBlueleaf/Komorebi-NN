@@ -23,6 +23,9 @@ typedef struct {
     uint32_t after;   /* the calls of this card it still waits for */
     uint32_t wanted;  /* the calls it waits for on `cards` */
     uint32_t cards;
+    uint32_t indexed;       /* it can tell an index outside its dim */
+    uint32_t timed;         /* its times are told */
+    uint32_t came, started; /* a timed call's: when it was taken and submitted */
 } entry_t;
 
 typedef struct {
@@ -86,16 +89,45 @@ static void publish(queue_t* queue) {
 
 /* The error record of a call, read back: it is there before the call is done. */
 static void record(
-    queue_t* queue, uint32_t number, uint32_t what, uint32_t detail, uint32_t word
+    queue_t* queue,
+    uint32_t number,
+    uint32_t what,
+    uint32_t detail,
+    uint32_t word,
+    uint32_t more
 ) {
     volatile uint32_t* line = (volatile uint32_t*)(queue->records + KNQ_RECORD(number));
     line[1] = what | detail << 8;
     line[2] = word;
     line[0] = number;
-    line[3] = number;
+    line[3] = more;
     x280_fence_iorw();
     (void)line[3];
     x280_fence_iorw();
+}
+
+/* The error of an indexed call that is done, if one of its cores told an index. */
+static void look_outside(queue_t* queue, uint32_t number) {
+    const uint32_t at = number % KNQ_WINDOW * KNQ_PLACE_BYTES + KNQ_OUTSIDE_AT;
+    uint64_t bytes = 0;
+    kmx_invalidate_at(KNQ_REGION_BLOCKS, at, 8u);
+    const uint64_t told = (
+        *(volatile uint64_t*)((uint8_t*)kmx_region(KNQ_REGION_BLOCKS, &bytes) + at)
+    );
+    if ((uint32_t)told != 0u) {
+        record(queue, number, KNQ_OUTSIDE, 0u, (uint32_t)(told >> 32), (uint32_t)told);
+    }
+}
+
+/* The times of a call that ends now: | 1, for the host knows a word by its not being 0.
+ */
+static void tell_times(queue_t* queue, const entry_t* entry) {
+    volatile uint64_t* line = (
+        (volatile uint64_t*)(queue->records + KNQ_TIMES(entry->number))
+    );
+    const uint32_t ended = (uint32_t)kmx_time();
+    line[0] = (entry->came | 1u) | (uint64_t)(entry->started | 1u) << 32;
+    line[1] = (ended | 1u) | (uint64_t)entry->number << 32;
 }
 
 /* A call is done: those that wait for it on this card stop waiting. */
@@ -169,6 +201,10 @@ static int take_block(
         copied += KNQ_PAYLOAD;
     }
     kmx_flush_at(KNQ_REGION_BLOCKS, offset, 4ull * count);
+    if (entry->indexed) {
+        block[KNQ_OUTSIDE_AT / 8u] = 0;
+        kmx_flush_at(KNQ_REGION_BLOCKS, offset + KNQ_OUTSIDE_AT, 8u);
+    }
     const int status = (
         kmx_block(&entry->command, KNQ_REGION_BLOCKS, offset, 4u * count)
     );
@@ -221,7 +257,7 @@ static int take(queue_t* queue) {
     if (!line_landed(queue, queue->line, first)) {
         return KMX_NONE;
     }
-    const uint32_t kind = word_of(first, KNQ_E_KIND) & 0xFFu;
+    const uint32_t kind = word_of(first, KNQ_E_KIND) & 0x3Fu;
     const uint32_t lines = word_of(first, KNQ_E_KIND) >> 8;
     const uint32_t number = word_of(first, KNQ_E_NUMBER);
     if (number != queue->taken + 1u || lines == 0u) {
@@ -230,6 +266,11 @@ static int take(queue_t* queue) {
     entry_t* entry = &queue->entry[number % KNQ_WINDOW];
     entry->number = number;
     entry->nothing = kind != KNQ_COMMAND;
+    entry->indexed = word_of(first, KNQ_E_KIND) & KNQ_INDEXED;
+    entry->timed = word_of(first, KNQ_E_KIND) & KNQ_TIMED;
+    if (entry->timed) {
+        entry->came = (uint32_t)kmx_time();
+    }
     if (kind == KNQ_COMMAND && take_command(queue, entry, first) != KMX_OK) {
         return KMX_BAD;
     }
@@ -297,6 +338,9 @@ static int start(queue_t* queue) {
             finish(queue, number);
             continue;
         }
+        if (entry->timed) {
+            entry->started = (uint32_t)kmx_time();
+        }
         uint32_t handle = 0;
         const int status = kmx_submit(&entry->command, &handle);
         if (status == KMX_FULL) {
@@ -345,11 +389,16 @@ static int event(queue_t* queue) {
     }
     const uint32_t flags = queue->entry[number % KNQ_WINDOW].command.hdr >> 8;
     if (got.kind == KM_EVENT_REJECTED) {
-        record(queue, number, KNQ_REFUSED, got.auxiliary, got.ticks);
+        record(queue, number, KNQ_REFUSED, got.auxiliary, got.ticks, 0u);
     } else if (got.kind != KM_EVENT_DONE) {
-        record(queue, number, KNQ_LATE, got.auxiliary, got.ticks);
+        record(queue, number, KNQ_LATE, got.auxiliary, got.ticks, 0u);
     } else if ((flags & KM_FLAG_RESULT) && got.ticks != 0u) {
-        record(queue, number, KNQ_REPORTED, 0u, got.ticks);
+        record(queue, number, KNQ_REPORTED, 0u, got.ticks, 0u);
+    } else if (queue->entry[number % KNQ_WINDOW].indexed) {
+        look_outside(queue, number);
+    }
+    if (queue->entry[number % KNQ_WINDOW].timed) {
+        tell_times(queue, &queue->entry[number % KNQ_WINDOW]);
     }
     finish(queue, number);
     return KMX_OK;

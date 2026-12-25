@@ -39,6 +39,7 @@ from komorebi_nn.plain import (
     numerics_for,
     sdpa_kernel,
 )
+from komorebi_nn.profiling import profile
 from komorebi_nn.stats import diff_stats, format_stats
 
 __version__ = "0.1.0"
@@ -67,6 +68,7 @@ __all__ = [
     "open",
     "place",
     "placement",
+    "profile",
     "replicate",
     "reset_fallback_counts",
     "rowwise",

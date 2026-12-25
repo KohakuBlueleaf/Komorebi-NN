@@ -180,6 +180,7 @@ namespace nn::plan {
         command.reads = {call.index, call.source, call.target};
         command.writes = {call.target};
         command.block = bytes_of(call);
+        command.indexed = true;
         commands.push_back(std::move(command));
     }
 

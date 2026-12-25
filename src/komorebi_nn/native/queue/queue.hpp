@@ -65,6 +65,7 @@ namespace knn {
         uint32_t handler = 0, program = 0;
         uint32_t first = 0, cores = 1;  // counted from the card's first core
         uint32_t flags = 0;             // KM_FLAG_*
+        bool indexed = false;           // it tells an index outside its dim
         std::array<uint32_t, 10> args{};
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
@@ -139,6 +140,8 @@ namespace knn {
 
         Memory memory();
         void reset_peak();
+        // As Device::time.
+        std::vector<Timed> time(bool on);
 
         // Every call done, then the threads' lists ended. No call after it.
         void close();
@@ -181,7 +184,10 @@ namespace knn {
             const char* name = nullptr;
             const char* op = nullptr;
             std::vector<Operand> reads, writes;
-            uint32_t line = 0;   // its first
+            uint32_t line = 0;  // its first
+            bool timed = false;
+            // a timed call's first core and cores on each card; no cores: nothing
+            std::vector<std::pair<uint32_t, uint32_t>> cores;
             int span_card = -1;  // the staging to give back when it is done
             uint64_t span = 0;
         };
@@ -207,7 +213,8 @@ namespace knn {
             uint64_t call,
             uint32_t after,
             uint32_t cards,
-            const Command* command
+            const Command* command,
+            bool timed
         );
         Command transfer(
             bool to_card,
@@ -222,6 +229,8 @@ namespace knn {
         void reap();
         void settle(uint64_t call);
         void lose(std::string why);
+        // A timed call's times, once they are here.
+        void read_times(uint64_t call, const Open& open);
         std::string failure_of(uint64_t call, const Open& open) const;
         // give() for a call that fills a staged span, given back when it throws.
         uint64_t give_staged(
@@ -252,6 +261,10 @@ namespace knn {
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty
         std::function<void()> waiting_;
         bool closed_ = false;
+        bool timing_ = false;
+        // a card's clock beyond the 32 bits a call tells: the last time read
+        std::vector<uint64_t> clocks_;
+        std::vector<Timed> times_;
     };
 
     // A storage on the cards. Its memory goes back when it is destroyed, for calls

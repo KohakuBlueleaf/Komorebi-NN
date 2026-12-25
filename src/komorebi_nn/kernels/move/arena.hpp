@@ -24,6 +24,6 @@ namespace nn {
     };
     constexpr uint32_t kMoveBytes = kMoveRoom.end();
 
-    static_assert(kMoveBytes <= kArenaBytes);
+    static_assert(kMoveBytes <= kOutsideMade);
 
 }  // namespace nn

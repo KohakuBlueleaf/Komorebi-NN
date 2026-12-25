@@ -306,7 +306,7 @@ namespace knn::face {
                 "samples without replacement"
             );
             const T w = p.to(at::kFloat);
-            if (replacement) {
+            if (replacement && count > 1) {
                 auto sizes = p.sizes().vec();
                 sizes.back() = count;
                 const T sums = at::cumsum(w, -1);

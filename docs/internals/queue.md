@@ -100,9 +100,16 @@ something and ask again.
 ## Errors
 
 A call fails when its kernel reports an error (a result word that is not 0 on a command with
-`KM_FLAG_RESULT`), when it is not done by the run's deadline, or when the dispatcher refuses its
+`KM_FLAG_RESULT`), when an index is outside its dim, when it is not done by the run's deadline, or when the dispatcher refuses its
 command. The failure is the call's: its results and everything made from them carry a message
 with the operator, the tensors and the card, and other calls go on.
+
+An index is a value on the card, so a gather or a scatter meets one outside its dim while it runs.
+The core writes the index and the dim's size behind the command's block, in the card's memory,
+before the command ends, takes element 0 (a scatter: writes nothing) and goes on. The thread
+looks there when the command is done: the call fails as soon as it is done, and the next read
+of its result raises, naming the operator, the index and the size. A gather and a scatter alone
+are looked after (`KNQ_INDEXED`).
 
 Some failures are the card's. Then `lost()` says why, every open call's results
 carry it, and every later call raises it:
@@ -114,12 +121,38 @@ carry it, and every later call raises it:
 
 Every wait of the host ends in one of these ways or with the calls done.
 
+## Where the time goes
+
+`komorebi_nn.profile()` tells it (`profiling.py`):
+
+```python
+with komorebi_nn.profile(steps=20) as p:
+    for _ in range(20):
+        step()
+print(p)  # by operator; p.table("kernel") by kernel
+p.save("trace.json")  # for ui.perfetto.dev
+```
+
+While it is on, an entry carries `KNQ_TIMED`, and the thread writes three times of its own clock
+behind the error records: when it took the entry, when it gave the command to the cores and
+when it had its event. The host reads them as it settles the call. Off, it costs a test of a bit.
+
+- A command starts on its cores when those before it there are done: its time runs from then to
+  its event, the launch and the completion (about 3 us) included.
+- Where several run at once each has an equal part of the time, so the column adds up.
+- "Idle: no call given yet" is the time in which nothing ran and the card did not have the next
+  command: it waited for Python. "Idle: between calls" is the rest: the next command was there
+  and waited for an event, or for another card.
+- The cards' clocks are not set to each other: each card's times begin with its first command.
+- Between two calls that end more than 40 s apart the times are wrong: the clock's word wraps.
+
 ## When a process dies
 
 The driver writes one word to the card when a process's file on it closes, a killed process's
 too, and before the process's memory is unmapped. The queue has it write the thread's stop
 word, so the thread ends within microseconds. The status page and the error records lie in the
-driver's own hugepage, not in the process's memory.
+card's host channel: the driver's hugepage file, or, where an IOMMU translates the cards'
+addresses, memory of the process that the driver has pinned.
 
 Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
 the session's 1350, but for a file opened as one that asks for power itself (`held`). Komorebi's

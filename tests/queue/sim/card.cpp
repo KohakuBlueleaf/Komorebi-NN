@@ -206,6 +206,9 @@ void* kmx_region(int, uint64_t* bytes) {
 void kmx_flush_at(int, uint64_t, uint64_t) {
 }
 
+void kmx_invalidate_at(int, uint64_t, uint64_t) {
+}
+
 int kmx_block(km_command_t* command, int, uint64_t offset, uint32_t bytes) {
     command->a7 = static_cast<uint32_t>(offset);
     command->a8 = bytes;

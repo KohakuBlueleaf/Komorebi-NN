@@ -72,6 +72,9 @@ namespace nn {
 
     bool give(Core&, uint32_t buffer, uint32_t word);
 
+    inline void tell_outside(uint64_t, uint32_t, int32_t, uint32_t) {
+    }
+
 }  // namespace nn
 
 inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
@@ -499,7 +502,7 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
             } else {
                 nn::Lists<Core> lists(core, arena, nn::kMoveRoom, kWork, kDrained);
                 nn::Mover<Core> mover(
-                    core, move, arena, {kWork, kDone, kFreed, kDrained}, lists
+                    core, move, arena, {kWork, kDone, kFreed, kDrained}, lists, 0
                 );
                 fine = mover.run(first, end);
             }

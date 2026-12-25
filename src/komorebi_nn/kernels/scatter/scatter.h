@@ -72,6 +72,6 @@ namespace nn {
     static_assert(sizeof(Scatter) <= kScatterWindowsAt);
     static_assert(kScatterSlotsAt + 2 * kWindowPages * 64 <= kIndexAt);
     static_assert(sizeof(Tasks) + kMostTasks * sizeof(Task) <= kTaskBytes);
-    static_assert(kScatterBytes <= kArenaBytes);
+    static_assert(kScatterBytes <= kOutsideMade);
 
 }  // namespace nn

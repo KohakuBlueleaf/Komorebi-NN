@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <utility>
 
 #include "bridge/bridge.hpp"
 #include "komorebi/abi/km_abi.h"
@@ -150,6 +151,68 @@ namespace knn {
         }
     }
 
+    // ---- times ----
+
+    std::vector<Timed> Queue::time(bool on) {
+        Lock lock(mutex_);
+        reap();
+        timing_ = on;
+        clocks_.assign(cards_.size(), 0);
+        return std::exchange(times_, {});
+    }
+
+    void Queue::read_times(uint64_t call, const Open& open) {
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            const auto [first, cores] = open.cores[c];
+            if (cores == 0) {
+                continue;
+            }
+            const CardSpec& card = cards_[c].spec;
+            const volatile uint8_t* line = (
+                card.channel + card.records + KNQ_TIMES(static_cast<uint32_t>(call))
+            );
+            std::array<uint64_t, 3> at{};
+            const auto from = Clock::now();
+            Pause pause;
+            for (uint32_t i = 0; i < at.size(); ++i) {
+                while ((at[i] = load(line + 4 * i)) == 0) {
+                    if (seconds_since(from) > kWordSeconds) {
+                        return;
+                    }
+                    pause();
+                }
+            }
+            // the clock's upper bits, from the last end read: calls end in any order
+            uint64_t& clock = clocks_[c];
+            if (clock == 0) {
+                clock = uint64_t{1} << 32 | at[0];
+            }
+            for (uint64_t& ticks : at) {
+                ticks = (
+                    clock +
+                    static_cast<int32_t>(
+                        static_cast<uint32_t>(ticks) - static_cast<uint32_t>(clock)
+                    )
+                );
+            }
+            clock = at[2];
+            const auto seconds = [](uint64_t ticks) {
+                return static_cast<double>(ticks) / KNQ_TICKS_PER_SECOND;
+            };
+            times_.push_back({
+                open.op,
+                open.name,
+                call,
+                static_cast<int>(c),
+                first,
+                cores,
+                seconds(at[0]),
+                seconds(at[1]),
+                seconds(at[2])
+            });
+        }
+    }
+
     // ---- calls ----
 
     void Queue::require_alive() const {
@@ -253,6 +316,16 @@ namespace knn {
         open.op = current_op();
         open.line = cards_[0].line;
         open.span_card = -1;
+        open.timed = timing_;
+        open.cores.clear();
+        if (timing_) {
+            for (const auto& command : commands) {
+                open.cores.push_back({
+                    command ? command->first : 0,
+                    command ? command->cores : 0
+                });
+            }
+        }
         open.reads.clear();
         open.writes.clear();
         for (const Tensor& tensor : reads) {
@@ -296,7 +369,8 @@ namespace knn {
                 number,
                 mask,
                 cards,
-                commands[c] ? &*commands[c] : nullptr
+                commands[c] ? &*commands[c] : nullptr,
+                open.timed
             );
         }
         return number;
@@ -308,7 +382,8 @@ namespace knn {
         uint64_t call,
         uint32_t after,
         uint32_t cards,
-        const Command* command
+        const Command* command,
+        bool timed
     ) {
         Card& card = cards_[at];
         std::array<uint32_t, 16 * (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 16>
@@ -316,7 +391,20 @@ namespace knn {
         const auto put = [&](uint32_t payload, uint32_t value) {
             words[payload / KNQ_PAYLOAD * 16 + KNQ_WORD(payload % KNQ_PAYLOAD)] = value;
         };
-        put(KNQ_E_KIND, (command ? KNQ_COMMAND : KNQ_NOTHING) | lines << 8);
+        uint32_t kind = command ? KNQ_COMMAND : KNQ_NOTHING;
+        if (command && command->indexed) {
+            kind |= KNQ_INDEXED;
+        }
+        if (command && timed) {
+            kind |= KNQ_TIMED;
+            std::memset(
+                card.spec.channel + card.spec.records +
+                    KNQ_TIMES(static_cast<uint32_t>(call)),
+                0,
+                16
+            );
+        }
+        put(KNQ_E_KIND, kind | lines << 8);
         put(KNQ_E_NUMBER, static_cast<uint32_t>(call));
         put(KNQ_E_AFTER, after);
         put(KNQ_E_CARDS, cards);
@@ -369,6 +457,9 @@ namespace knn {
     // A call is done on every card: its error, or one of what it read, is its results'.
     void Queue::settle(uint64_t call) {
         Open& open = open_[call % KNQ_LINES];
+        if (open.timed) {
+            read_times(call, open);
+        }
         std::string failure = failure_of(call, open);
         if (!failure.empty()) {
             failure += log_;
@@ -426,6 +517,13 @@ namespace knn {
                     );
                 case KNQ_LATE:
                     return text + "it was not done by its deadline and was given up";
+                case KNQ_OUTSIDE:
+                    return (
+                        text +
+                        outside(
+                            static_cast<int32_t>(load(record + 8)), load(record + 12)
+                        )
+                    );
                 default:
                     return text + "the kernel reported error " + word;
             }

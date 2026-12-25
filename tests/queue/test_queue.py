@@ -67,6 +67,32 @@ def test_a_failed_call_names_itself_and_ends_alone(made):
     assert good.failure() is None and other.failure() is None
 
 
+def test_timed_calls_tell_when_they_ran(made):
+    """Every call of a chain over twice the list, on each card: it starts after the one
+    before it ended. Calls given before and after are not told."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 23)
+    one, other = queue.empty(1, True), queue.empty(1, True)
+    queue.fill(one, 0)
+    queue.wait(queue.last())
+    assert queue.time(True) == []
+    first = queue.last() + 1
+    for turn in range(5000):
+        queue.add(*((one, other, other) if turn % 2 else (other, one, one)))
+    queue.wait(queue.last())
+    rows = queue.time(False)
+    queue.fill(one, 0)
+    queue.wait(queue.last())
+    assert queue.time(False) == []
+    for card in (0, 1):
+        mine = [row for row in rows if row[2] == card]
+        assert [row[1] for row in mine] == list(range(first, first + 5000))
+        ended = 0.0
+        for name, *_, came, started, end in mine:
+            assert name == "add" and came <= started <= end and started >= ended
+            ended = end
+
+
 def test_a_call_past_its_deadline_is_named(made):
     """The dispatcher gives the command up: the call fails, the queue goes on."""
     probe, library, folder = made

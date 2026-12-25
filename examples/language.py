@@ -1,6 +1,7 @@
 """Trains a small language model, a character a token, on the text of Python's own
 manual, which ships with Python, and lets it write:
-python examples/language.py [--device cuda] [--resume language/last.pt]"""
+python examples/language.py [--device cuda] [--resume language/last.pt]
+With KOMOREBI_NN_CARDS=2 in the environment the same script trains on two cards."""
 
 import argparse
 import math

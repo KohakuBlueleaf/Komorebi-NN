@@ -38,6 +38,7 @@ namespace nn::plan {
         std::vector<uint32_t> reads, writes;
         std::vector<uint8_t> block;
         bool exclusive = false;  // its cores wait for one another: none other on them
+        bool indexed = false;    // it can meet an index outside its dim and tells it
     };
 
     // A storage and how its shape's elements lie in it.

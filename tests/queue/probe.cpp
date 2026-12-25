@@ -7,6 +7,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstring>
@@ -401,6 +402,25 @@ NB_MODULE(probe, m) {
             "allocated",
             [](Calls& c) {
                 return c.queue->memory().allocated;
+            }
+        ).def(
+            "time",  // (call, number, card, cores, came, started, ended) of each
+            [](Calls& c, bool on) {
+                std::vector<std::tuple<
+                    std::string,
+                    uint64_t,
+                    int,
+                    uint32_t,
+                    double,
+                    double,
+                    double>>
+                    rows;
+                for (const Timed& t : c.queue->time(on)) {
+                    rows.emplace_back(
+                        t.call, t.number, t.card, t.cores, t.came, t.started, t.ended
+                    );
+                }
+                return rows;
             }
         ).def("close", [](Calls& c) {
             nb::gil_scoped_release release;

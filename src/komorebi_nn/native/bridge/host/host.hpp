@@ -50,6 +50,7 @@ namespace knn::host {
 
         Memory memory() override;
         void reset_peak() override;
+        std::vector<Timed> time(bool on) override;
 
         Rates rates() const override;
 

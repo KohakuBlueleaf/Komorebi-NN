@@ -38,7 +38,8 @@ class Local(
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
             const nn::MoveTokens tokens{work, done, freed, drained};
-            return nn::read_move(core, block, at, tokens, rank, size) &&
+            const uint64_t outside = nn::outside_noc(command);
+            return nn::read_move(core, block, at, tokens, rank, size, outside) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -281,7 +282,9 @@ class Local(
             #include "../../scatter/read.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_scatter(movement, block, at, work, drained, freed, rank, size)
+            const uint64_t outside = nn::outside_noc(command);
+            return nn::read_scatter(
+                       movement, block, at, work, drained, freed, rank, size, outside)
                 && nn::leave(movement, left_a, left_b);
             """,
             takes=[

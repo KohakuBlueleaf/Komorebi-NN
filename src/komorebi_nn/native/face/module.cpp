@@ -446,6 +446,32 @@ namespace knn::face {
         m.def("reset_peak", [] {
             bridge().device().reset_peak();
         });
+        // (operator or None, call, number, card, first core, cores, came, started,
+        // ended) of every command timed since the last
+        m.def("time", [](bool on) {
+            std::vector<Timed> all;
+            {
+                const py::gil_scoped_release free;
+                all = bridge().device().time(on);
+            }
+            py::list rows;
+            for (const Timed& t : all) {
+                rows.append(
+                    py::make_tuple(
+                        t.op ? py::object(py::str(t.op)) : py::object(py::none()),
+                        t.call,
+                        t.number,
+                        t.card,
+                        t.first,
+                        t.cores,
+                        t.came,
+                        t.started,
+                        t.ended
+                    )
+                );
+            }
+            return rows;
+        });
         m.def("counters", [] {
             const auto& c = bridge().counters();
             std::map<std::string, int64_t> all{
