@@ -114,7 +114,7 @@ namespace nn {
                 if (move.pick_way != kPickPieces) {
                     count = (
                         least(
-                            least(end - first, kPickPagesMost),
+                            least(end - first, most_picked()),
                             move.count_tc - first % move.count_tc
                         )
                     );
@@ -148,7 +148,10 @@ namespace nn {
         }
 
     private:
-        static constexpr uint32_t kPickPagesMost = 8;  // side by side, picked together
+        // Pages side by side picked together: their rows find room in a list's space.
+        uint32_t most_picked() const {
+            return least(8, kMoveRoom.line_bytes / (32 * row_bytes(1)));
+        }
 
         // `count` pages side by side in one tile row, page `first` of the target's on:
         // their rows, or they themselves, lie side by side in the source too.
@@ -207,9 +210,11 @@ namespace nn {
             return true;
         }
 
-        // L1 for a row of so many pages: its elements, or 64 bytes for each of 16.
+        // L1 for a row of so many pages: its elements; of a tile, from its first ones
+        // to its last, a face apart, for one read of all takes the memory no longer.
         uint32_t row_bytes(uint32_t count) const {
-            return count * 128 + 64;
+            const Side& from = this->move_.from;
+            return from.tiles ? count * ((256 << from.item) + 64) : count * 128 + 64;
         }
 
         // Row `row` of the pages at hand, from the source's elements at `at` on.
@@ -224,12 +229,12 @@ namespace nn {
             const uint32_t in = spot.item << item, low = in & ~63u;
             this->lists_.use_space(row_bytes(count));
             if (from.tiles) {
+                const uint32_t each = row_bytes(1);
                 for (uint32_t k = 0; k < count; ++k) {
-                    bring(spot.page + k, low, space + k * 128, 64);
-                    bring(spot.page + k, low + face, space + k * 128 + 64, 64);
+                    bring(spot.page + k, low, space + k * each, each);
                 }
-                add_rows(space + in - low, to, 16, count, 128 >> item);
-                add_rows(space + in - low + 64, to + face, 16, count, 128 >> item);
+                add_rows(space + in - low, to, 16, count, each >> item);
+                add_rows(space + in - low + face, to + face, 16, count, each >> item);
                 return;
             }
             const uint32_t columns = least(count * 32, this->move_.to.width - tc * 32);
