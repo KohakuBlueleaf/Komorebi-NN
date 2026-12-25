@@ -34,7 +34,7 @@ class Local(
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
     tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
-    @km.handler
+    @km.handler(overlay=True)
     def clear(self):
         """The words other cores write set to zero, once after the load."""
         km.cxx(
@@ -52,7 +52,7 @@ class Local(
             on="mover_a",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def copy(self):
         """A region of the output, its bytes gathered from strided runs of the input."""
         rank = self.rank
@@ -308,7 +308,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def scatter(self):
         """One nn::Scatter, the command's block: mover A sends, mover B takes in."""
         rank = self.rank
@@ -377,7 +377,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def sort(self):
         """One nn::Sort, the command's block."""
         rank = self.rank
@@ -422,7 +422,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def scan(self):
         """One nn::Scan, the command's block."""
         rank = self.rank
@@ -468,7 +468,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def nonzero(self):
         """One nn::Nonzero, the command's block."""
         rank = self.rank
@@ -513,7 +513,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def pool(self):
         """One nn::Pool, the command's block."""
         rank = self.rank
@@ -559,7 +559,7 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def poison(self):
         """The whole arena set to the command's first word."""
         km.cxx(

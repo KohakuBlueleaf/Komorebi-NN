@@ -34,7 +34,7 @@ class Kernels(
     factor_a: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
     factor_b: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
 
-    @km.handler
+    @km.handler(overlay=True)
     def clear(self):
         """The words other cores write set to zero."""
         km.cxx(
@@ -247,7 +247,7 @@ class Kernels(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def attention_backward(self):
         """One nn::AttentionBackward, the command's block."""
         rank = self.rank
@@ -338,7 +338,7 @@ class Kernels(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def normalize_backward(self):
         """One nn::RowGrad, the command's block."""
         rank = self.rank
