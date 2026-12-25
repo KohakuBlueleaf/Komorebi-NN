@@ -418,6 +418,45 @@ namespace nn {
             break;                            \
     }
 
+#if defined(NN_HOST_CARD)
+    // The `cols` elements of `type` at `from` added to row `row` of a row of tiles
+    // whose first page lies at `tiles`, in 32 bits.
+    void add_tile_row(
+        uint32_t from, uint32_t tiles, uint32_t row, uint32_t cols, uint8_t type
+    );
+#else
+    __attribute__((noinline)) void add_tile_row(
+        uint32_t from, uint32_t tiles, uint32_t row, uint32_t cols, uint8_t type
+    ) {
+        const uint32_t first = ((row & 16) << 5 | (row & 15) << 4) * 4;
+        const bool halves = type == kBf16;
+        for (uint32_t c = 0; c < cols; c += 16) {
+            const size_t vl = __riscv_vsetvl_e32m4(least(cols - c, 16));
+            float* to = reinterpret_cast<float*>(
+                tiles + (c >> 5) * 4096 + first + (c & 16) * 64
+            );
+            const vfloat32m4_t x = __riscv_vle32_v_f32m4(to, vl);
+            vfloat32m4_t y;
+            if (halves) {
+                const vuint32m4_t half = __riscv_vzext_vf2_u32m4(
+                    __riscv_vle16_v_u16m2(
+                        reinterpret_cast<const uint16_t*>(from) + c, vl
+                    ),
+                    vl
+                );
+                y = __riscv_vreinterpret_v_u32m4_f32m4(
+                    __riscv_vsll_vx_u32m4(half, 16, vl)
+                );
+            } else {
+                y = __riscv_vle32_v_f32m4(
+                    reinterpret_cast<const float*>(from) + c, vl
+                );
+            }
+            __riscv_vse32_v_f32m4(to, __riscv_vfadd_vv_f32m4(x, y, vl), vl);
+        }
+    }
+#endif
+
     // A group of tile rows. A row of bf16 or u8 takes its updates in 32 bits beside the
     // page, `acc`, row r at r; a row of 32 bits takes them where it lies.
     __attribute__((noinline)) void apply_rows(
@@ -429,6 +468,7 @@ namespace nn {
         const uint32_t item = item_shift(call.type), bytes = kPageItems << item;
         const uint32_t acc = job.slot + call.acc_at;
         const bool direct = item == 2, halves = call.type == kBf16;
+        const bool real = halves || call.type == kFp32;
         // a bf16 row that one entry of a whole chain reaches takes it in one pass
         uint32_t once = 0;
         if (
@@ -476,7 +516,9 @@ namespace nn {
             const uint32_t length = (key & ~kSummed) >> kPageShift;
             // a sender's sum is in 32 bits
             const uint8_t type = key & kSummed ? wide_of(call.type) : call.type;
-            if (direct) {
+            if (direct && real && call.op == kSum) {
+                add_tile_row(from, job.slot, r, job.cols, type);
+            } else if (direct) {
                 stretches(r, [&](uint32_t native, uint32_t c, uint32_t n) {
                     join(from + (c << 2), native, n, type, call.op);
                 });

@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <tuple>
 
+#include "../scatter/image.h"
 #include "../scatter/scatter.h"
 #include "move.hpp"
+#include "sums.hpp"
 
 namespace nn::plan {
 
@@ -229,6 +231,60 @@ namespace nn::plan {
         }
     }
 
+    // A sum of reals into a target small against its updates: each core sums its share
+    // into an image of the whole target, and the images are summed. False: the cores'
+    // memory does not hold it.
+    inline bool plan_images(
+        const Scatter& call,
+        const Side& side,
+        int64_t updates,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        ScatterImage image{};
+        image.target = call.target;
+        image.index = call.index;
+        image.source = call.source;
+        image.index_first = call.index_first;
+        image.source_first = call.source_first;
+        image.lines = call.lines;
+        image.per = call.per;
+        image.size = call.size;
+        image.run = call.run;
+        image.wide = call.wide;
+        image.height = call.height;
+        image.updates = updates;
+        image.pages = side.pages;
+        image.type = call.type;
+        image.place = call.place;
+        image.shared = call.shared;
+        image.constant = call.constant;
+        const bool element = call.place == kAtElement || call.place == kAtColumn;
+        const uint32_t cores = std::min<int64_t>(card.cores, updates);
+        image.window = 2;
+        uint32_t at = kImageLists + 2 * kImageItems * sizeof(ImageItem);
+        at += element ? 0 : 2 * kImageStage;
+        image.at_window = at;
+        at += image.window * 4096 * (element ? 2 : 1);
+        image.sums.each = side.pages * (kPageItems * 4 / kUnitBytes);
+        image.sums.results = 1;
+        image.sums.result[0] = {call.target, 0, call.type, {}};
+        lay_sums(image.sums, cores, card.columns, at);
+        if (at > kOutsideMade) {
+            return false;
+        }
+        Command command;
+        command.kernel = Kernel::scatter_images;
+        command.cores = cores;
+        command.reads = {call.index, call.source, call.target};
+        command.writes = {call.target};
+        command.block = bytes_of(image);
+        command.exclusive = cores > 1;
+        command.indexed = true;
+        commands.push_back(std::move(command));
+        return true;
+    }
+
     // target[.., index[.., i, ..], ..] op= source[.., i, ..] along `dim`; the index has
     // the target's rank, its other sizes the target's or 1.
     inline void plan_scatter(
@@ -325,6 +381,17 @@ namespace nn::plan {
         call.run = rows ? after : 1;
         call.wide = side.wide;
         call.height = target.height();
+        // every core's own image of the target, where the updates are many times its
+        // size: nothing crosses between cores but the images' sums
+        const int64_t updates = before * per;
+        if (
+            op == kSum && (target.type == kBf16 || target.type == kFp32) &&
+            side.pages <= kImagePages && (target.type == kFp32 || !call.constant) &&
+            updates * call.run >= 4 * target.count() &&
+            plan_images(call, side, updates, card, commands)
+        ) {
+            return;
+        }
         // a short run of dense rows goes element by element, its values with it
         if (call.place == kAtRun && call.run <= kShortRun) {
             call.place = kAtElement;
