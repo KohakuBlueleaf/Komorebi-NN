@@ -67,6 +67,12 @@ def elementwise(function, rows, channels):
     return lambda: function(x, y)
 
 
+def norm(rows, channels):
+    """A layer norm of 2 x rows x channels."""
+    x, w, b = tensor(2, rows, channels), tensor(channels), tensor(channels)
+    return lambda: F.layer_norm(x, (channels,), w, b)
+
+
 CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "up-1280": lambda: linear(1024, 1280, 10240),
     "down-1280": lambda: linear(1024, 5120, 1280),
@@ -81,6 +87,7 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "gelu": lambda: elementwise(lambda x, _: F.gelu(x), 1024, 5120),
     "mul": lambda: elementwise(torch.mul, 1024, 5120),
     "add": lambda: elementwise(torch.add, 1024, 1280),
+    "norm": lambda: norm(1024, 1280),
     "conv-1280": lambda: convolution(1280, 1280, 32),
     "conv-640": lambda: convolution(640, 640, 64),
     "conv-320": lambda: convolution(320, 320, 128),
@@ -120,9 +127,14 @@ def shares(words, whole):
 
 def tell(name, notes):
     """Prints a command's shares."""
-    begun = notes[:, :, 0].min()
+    # the cores of the last command: the others' notes are of one before it
+    last = notes[:, 1, 1] >= notes[:, 1, 0].max()
+    begun = notes[last][:, :, 0].min()
     whole = notes[:, :, 1].max() - begun
-    working = notes[:, 1, 1] - notes[:, 1, 0] > 0.05 * whole
+    working = last & (notes[:, 1, 1] - notes[:, 1, 0] > 0.05 * whole)
+    if not working.any():
+        print(f"{name}: its kernels keep no notes")
+        return
     cores, notes = np.flatnonzero(working), notes[working]
     ends = notes[:, 1, 1] - begun
     order = np.argsort(ends)
@@ -150,14 +162,15 @@ def tell(name, notes):
 
 def main():
     """Runs the cases named."""
-    session.families = lambda opened: [
-        Watched(session=opened, form="runtime", log=opened.log)
-    ]
+    families = session.families
+    session.families = lambda opened: families(opened, Watched)
     torch.manual_seed(0)
     torch.set_grad_enabled(False)
     torch.zeros(1, device="tt")  # opens the card
     notes = Notes(sys.modules["komorebi_nn.device"]._open)
-    for name in sys.argv[1:] or CASES:
+    names = [a for a in sys.argv[1:] if a != "--fast"]
+    komorebi_nn._C.set_fast("--fast" in sys.argv)  # HiFi2 in place of HiFi3
+    for name in names or CASES:
         call = CASES[name]()
         for _ in range(3):
             komorebi_nn.synchronize()

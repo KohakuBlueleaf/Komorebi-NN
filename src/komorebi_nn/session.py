@@ -68,11 +68,11 @@ def _words(header):
 WORDS = _words(HERE / "native" / "queue" / "abi.h")
 
 
-def families(opened):
+def families(opened, kernels=Kernels):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
-    made = Kernels(session=opened, form="runtime", log=opened.log)
+    made = kernels(session=opened, form="runtime", log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
 
