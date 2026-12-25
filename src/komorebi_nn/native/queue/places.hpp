@@ -26,8 +26,8 @@ namespace knn {
         kPlaces
     };
 
-    // The status page is the first of the first card's channel, a card's error records
-    // and its staging are at KNQ_RECORDS_AT and KNQ_STAGING_AT of its own.
+    // The status page is at KNQ_CHANNEL_AT of the first card's channel, a card's
+    // records and its staging are at KNQ_RECORDS_AT and KNQ_STAGING_AT of its own.
     QueueSpec queue_spec(
         const std::vector<std::array<uint64_t, kPlaces>>& cards,
         uint32_t banks,

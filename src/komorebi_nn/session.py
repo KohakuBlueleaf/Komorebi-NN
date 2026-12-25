@@ -311,7 +311,10 @@ class Cards:
             if "clear" in program.handlers:  # words its commands leave zero
                 self.run.wait(self.run.submit(program.handler("clear")))
         native, channels = ports(), [self._channel(i) for i in range(count)]
-        status = channels[0][: WORDS["KNQ_STATUS_BYTES"]]
+        own = WORDS["KNQ_CHANNEL_AT"]
+        for i in range(count):  # behind it the queue's words and staging
+            session.island(i).keep_channel(own)
+        status = channels[0][own : own + WORDS["KNQ_STATUS_BYTES"]]
         status[:] = 0
         places = []
         for i, channel in enumerate(channels):

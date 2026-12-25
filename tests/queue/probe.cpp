@@ -137,6 +137,37 @@ namespace {
             return queue->call(name, reads, {&out, 1}, commands, crosses);
         }
 
+        // What the session's own transfers leave in what they have of the channels.
+        void session_writes() {
+            for (SimCard& card : sim->cards) {
+                auto* words = reinterpret_cast<uint32_t*>(card.channel);
+                std::fill(words, words + (1 << 20) / 4, 0x11F00u);
+            }
+        }
+
+        // `out` filled by a program of its own, and the cores given back: four calls
+        uint64_t alone(const Tensor& out, uint32_t word) {
+            const auto of = [&](uint32_t handler, uint32_t field, uint32_t count) {
+                std::vector<std::optional<Command>> commands;
+                for (int c = 0; c < queue->cards(); ++c) {
+                    Command command;
+                    command.handler = handler;
+                    command.program = field;
+                    command.args = {address(out, c), count, word};
+                    commands.push_back(command);
+                }
+                return commands;
+            };
+            const std::vector<std::vector<std::optional<Command>>> calls{
+                of(KM_HANDLER_LOAD, CALL_OWN, 0),
+                of(CALL_FILL, CALL_OWN, pages(out)),
+                of(KM_HANDLER_LOAD, program, 0),
+                of(CALL_FILL, program, 0)
+            };
+            nb::gil_scoped_release release;
+            return queue->alone("alone", {}, {&out, 1}, calls);
+        }
+
         static uint32_t pages(const Tensor& t) {
             return static_cast<uint32_t>(t.count() / kPageElements);
         }
@@ -279,7 +310,11 @@ namespace {
         auto sim = std::make_shared<Sim>();
         const auto count = static_cast<uint32_t>(libraries.size());
         QueueSpec spec;
-        uint8_t* status = sim->room(KNQ_STATUS_BYTES);
+        std::vector<uint8_t*> channels;
+        for (uint32_t c = 0; c < count; ++c) {
+            channels.push_back(sim->room(channel_bytes));
+        }
+        uint8_t* status = channels[0] + KNQ_CHANNEL_AT;
         spec.status = status;
         spec.limit = limit;
         spec.banks = 8;
@@ -297,7 +332,7 @@ namespace {
             card.cards = count;
             card.banks = 8;
             card.bank_bytes = bank_bytes;
-            card.channel = sim->room(channel_bytes);
+            card.channel = channels[c];
             card.status = status;
             card.list = sim->room(KNQ_LIST_BYTES);
             card.most = most;
@@ -365,6 +400,8 @@ NB_MODULE(probe, m) {
                 return c.queue->cards();
             }
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
+        .def("alone", &Calls::alone)
+        .def("session_writes", &Calls::session_writes)
         .def("send", &Calls::send)
         .def("fail", &Calls::fail)
         .def("hang", &Calls::hang)

@@ -67,6 +67,30 @@ def test_a_failed_call_names_itself_and_ends_alone(made):
     assert good.failure() is None and other.failure() is None
 
 
+@pytest.mark.parametrize("cards, idle", [(1, True), (1, False), (2, True), (2, False)])
+def test_a_program_of_its_own_runs_alone(made, cards, idle):
+    """Its load, its command, the load back and the clear, between other calls or on an
+    idle queue, into which the session wrote the program: every call waits for those
+    before it, and none is refused for a program the cores do not hold."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, cards, 60 + cards + 2 * idle)
+    one, own, total = (queue.empty(4, True) for _ in range(3))
+    got = np.empty(4 * 4096, np.uint8)
+    for turn in range(300):
+        if idle:
+            queue.wait(queue.last())
+        value = np.float32(turn).tobytes()
+        queue.fill(one, int.from_bytes(value, "little"))
+        if idle:
+            queue.wait(queue.last())
+            queue.session_writes()
+        queue.alone(own, int.from_bytes(value, "little"))
+        queue.add(total, one, own)
+        queue.download(total, 0, got)
+        assert own.failure() is None and total.failure() is None
+        assert (got.view(np.float32) == 2 * turn).all()
+
+
 def test_timed_calls_tell_when_they_ran(made):
     """Every call of a chain over twice the list, on each card: it starts after the one
     before it ended. Calls given before and after are not told."""

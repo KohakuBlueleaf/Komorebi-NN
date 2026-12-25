@@ -39,7 +39,12 @@
 #define KNQ_INDEXED 0x40u /* with KNQ_COMMAND: it tells an index outside its dim */
 #define KNQ_TIMED 0x80u   /* with KNQ_COMMAND: its times are told (KNQ_TIMES) */
 
-/* The status page: 4 KiB of host memory that every card's thread maps. */
+/* A card's host channel: the session's own transfers have what is before this (a class
+ * added to the live run is written through them), the queue what follows. */
+#define KNQ_CHANNEL_AT 1048576u
+
+/* The status page: 4 KiB at KNQ_CHANNEL_AT of the first card's channel, which every
+ * card's thread maps. */
 /* a 64-bit word: calls up to its low half are done, */
 #define KNQ_S_DONE(c) (8u * (c))
 /* and call k after that where bit k % 32 of its high half is set */
@@ -48,8 +53,8 @@
 
 /* In a card's host channel: its error records, the calls' times behind them, and the
  * queue's staging to the end. */
-#define KNQ_RECORDS_AT 4096u
-#define KNQ_STAGING_AT 131072u
+#define KNQ_RECORDS_AT (KNQ_CHANNEL_AT + 4096u)
+#define KNQ_STAGING_AT (KNQ_CHANNEL_AT + 131072u)
 
 /* A card's error records: call n's is n, what | detail << 8, a word, one more. */
 #define KNQ_RECORD(n) ((n) % KNQ_LINES * 16u)

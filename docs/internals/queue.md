@@ -177,6 +177,10 @@ word, so the thread ends within microseconds. The status page and the error reco
 card's host channel: the driver's hugepage file, or, where an IOMMU translates the cards'
 addresses, memory of the process that the driver has pinned.
 
+Komorebi's own transfers use the same channel, and one happens while the queue runs: a class added
+to the live run (`komorebi_nn.kernel`) is written through it. They keep to what lies before
+`KNQ_CHANNEL_AT` (`session.keep_channel`); the status page, the records and the staging follow it.
+
 Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
 the session's 1350, but for a file opened as one that asks for power itself (`held`). Komorebi's
 files for a mesh's link routers are opened after the mesh and are held. The first file, which stops
