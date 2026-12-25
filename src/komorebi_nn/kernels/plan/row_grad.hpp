@@ -153,6 +153,7 @@ namespace nn::plan {
             return false;
         }
         p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostPieces);
+        p.ahead = 2;  // with 4 the last core is 3 us later, with 8 it is 6
 
         const auto lines = [&](
             const View& view, uint32_t& address, uint32_t& first, uint32_t& step

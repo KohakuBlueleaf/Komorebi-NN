@@ -61,11 +61,12 @@ namespace nn {
 #endif
         }
 
+        // `piece`: its first pair of tiles is here; `next()` waits for another one.
         // `made(first, tiles)` on pack after each pair of dx's pages; false: gave up.
-        template <typename Made>
-        bool run(km::Compute& compute, const GradPiece& piece, Made made) {
+        template <typename Next, typename Made>
+        bool run(km::Compute& compute, const GradPiece& piece, Next next, Made made) {
             strips_whole(compute);
-            const uint32_t bands = (piece.lines + 3) / 4;
+            const uint32_t bands = (piece.lines + 3) / 4, pairs = p_.pairs();
             const bool summed = p_.summed(), dx = p_.flags & kGradX;
             const bool strip = summed || p_.flags & kGradWeighted;
             MATH((_llk_math_wait_for_dest_available_<kSync>()));
@@ -74,17 +75,21 @@ namespace nn {
             MATH((brought(grads::kState, true)));
             MATH((_llk_math_eltwise_sfpu_start_(0)));
             MATH((grads::begin_row()));
-            for (uint32_t first = 0; first < p_.wide; first += 2) {
+            for (uint32_t i = 0; i < pairs; ++i) {
+                if (i != 0 && !next()) {
+                    return false;
+                }
+                const uint32_t first = pair_of(p_, piece.start, i) * 2;
                 const uint32_t tiles = least(p_.wide - first, 2);
-                if (summed && first != 0) {
+                if (summed && i != 0) {
                     MATH((_llk_math_wait_for_dest_available_<kSync>()));
                 }
                 bring_pair(piece, first, tiles, strip, piece.first || !summed);
 #if defined(TRISC_MATH)
-                for (uint32_t i = 0; i < tiles; ++i) {
-                    const bool last = ragged_ != 0 && first + i + 1 == p_.wide;
+                for (uint32_t t = 0; t < tiles; ++t) {
+                    const bool last = ragged_ != 0 && first + t + 1 == p_.wide;
                     if (last || piece.lines % 4 != 0) {
-                        grads::trim(i, last ? ragged_ : 32, piece.lines);
+                        grads::trim(t, last ? ragged_ : 32, piece.lines);
                     }
                 }
                 if (strip) {
@@ -100,7 +105,7 @@ namespace nn {
 #endif
                 if (summed) {
                     MATH((_llk_math_dest_section_done_<kSync, true>()));
-                    PACK((keep_strip(first / 2, !dx && first + tiles == p_.wide)));
+                    PACK((keep_strip(first / 2, !dx && i + 1 == pairs)));
                 }
             }
             if (summed) {
@@ -122,9 +127,10 @@ namespace nn {
             MATH((grads::end_row(
                 p_.flags & kGradCentred, __builtin_bit_cast(float, p_.over)
             )));
-            for (uint32_t first = 0; first < p_.wide; first += 2) {
+            for (uint32_t i = 0; i < pairs; ++i) {
+                const uint32_t first = pair_of(p_, piece.start, i) * 2;
                 const uint32_t tiles = least(p_.wide - first, 2);
-                if (first != 0) {
+                if (i != 0) {
                     MATH((_llk_math_wait_for_dest_available_<kSync>()));
                 }
                 if (p_.wide > 2) {  // else they are still there
@@ -136,10 +142,10 @@ namespace nn {
                 _llk_math_dest_section_done_<kSync, true>();
 #elif defined(TRISC_PACK)
                 _llk_packer_wait_for_math_done_();
-                for (uint32_t i = 0; i < tiles; ++i) {
-                    pack_page(i, piece.dx + (first + i) * bytes_, wide_);
+                for (uint32_t t = 0; t < tiles; ++t) {
+                    pack_page(t, piece.dx + (first + t) * bytes_, wide_);
                 }
-                section_packed(first + tiles == p_.wide);
+                section_packed(i + 1 == pairs);
                 if (!made(first, tiles)) {
                     return false;
                 }
@@ -252,8 +258,14 @@ namespace nn {
         invalidate_l1_cache();
         const RowGrad& p = *reinterpret_cast<const RowGrad*>(arena);
         GradStep step(p, arena);
+        // a pair of tile columns has landed: its row
+        const auto next = [&]() __attribute__((noinline)) {
+            const bool here = take(compute, work, word);
+            invalidate_l1_cache();
+            return here;
+        };
         bool any = false;  // rows
-        while (take(compute, work, word)) {
+        while (next()) {
             if (word == kEnd) {
                 step.finish(compute);
                 PACK((give(compute, done, kEnd)));
@@ -273,7 +285,6 @@ namespace nn {
                 }
                 return;
             }
-            invalidate_l1_cache();
             any = true;
             const GradPiece& piece = *reinterpret_cast<const GradPiece*>(word);
             const auto made = [&](uint32_t first, uint32_t tiles) {
@@ -297,7 +308,7 @@ namespace nn {
 #endif
             };
             NN_EVENT(kStarts, piece.row);
-            if (!step.run(compute, piece, made)) {
+            if (!step.run(compute, piece, next, made)) {
                 break;
             }
             NN_EVENT(kEnds, piece.row);
