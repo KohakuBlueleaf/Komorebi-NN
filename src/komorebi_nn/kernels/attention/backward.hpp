@@ -367,7 +367,11 @@ namespace nn {
 
         // Dst: the scores, g v^T, and the row's state in tile 3.
         void score(uint32_t row, uint32_t key) {
-            load_row(state(row));
+            // in line here: what a pair of tiles runs
+            reconfig_data_format_srca(right_, wide_);
+            copy_init(wide_);
+            AttentionUnit::load_wide(state(row), 3);
+            reconfig_data_format_srca(wide_, right_);
             load_last(
                 last_keys(  // the row counted from these keys' first
                     w_,
