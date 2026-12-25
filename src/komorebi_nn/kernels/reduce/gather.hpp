@@ -52,18 +52,23 @@ namespace nn {
 
         // Values each field of the group has.
         uint32_t lanes() const {
-            return (
-                fold_.shape == kEach || periodic(fold_.shape)
-                    ? lanes_
-                    : fold_.shape == kDown || fold_.shape == kAcross
-                        ? 32
-                        : 1
-            );
+            return lanes_;
         }
 
         void begin() {
             count_ = 0;
-            lanes_ = fold_.shape == kColumns ? 32 : 1024;
+            lanes_ = (
+                single(fold_.shape) ? 1
+                : fold_.shape == kEach || fold_.shape == kPeriod
+                    ? kPageItems
+                    : 32
+            );
+        }
+
+        // Totals of `lanes` values, nothing in them.
+        void begin(uint32_t lanes) {
+            count_ = 0;
+            lanes_ = lanes;
         }
 
         // `pages` pages gathered into `a` and, for two fields, `b`.
@@ -83,7 +88,7 @@ namespace nn {
                 fold_lines(page, 1, each, a, b);
             }
             uint32_t count = pages * page.lines;
-            if (lanes() == 1) {
+            if (single(fold_.shape)) {
                 fold_across(page.lanes, count);
                 count *= page.lanes;
             }
@@ -162,8 +167,9 @@ namespace nn {
             count_ += count;
         }
 
-        // The result's page at `to`, of `type`.
-        void result(uint8_t kind, uint8_t type, uint32_t to) const {
+        // The values as elements of `type`: side by side at `to`, or, for
+        // kTileColumns, down the first column of a tile.
+        void result(uint8_t kind, uint8_t type, uint32_t to, bool down) const {
             const uint32_t end = lanes();
             for (uint32_t at = 0, n; at < end; at += n) {
                 n = __riscv_vsetvl_e32m4(least(end - at, 16));
@@ -171,15 +177,7 @@ namespace nn {
                 if (kind == kValue) {
                     x = finished(x, at, n);
                 }
-                // element `at` of the result in its page, and the next one's distance
-                uint32_t place = at, step = 1;
-                if (fold_.shape == kDown) {  // a value a column: the first row
-                    place = at < 16 ? 0 : 256;
-                } else if (fold_.shape == kAcross) {
-                    place = at < 16 ? 0 : 512;
-                    step = 16;
-                }
-                store(type, to, place, step, x, n);
+                store(type, to, down ? at * 32 : at, down ? 16 : 1, x, n);
             }
         }
 
@@ -189,15 +187,19 @@ namespace nn {
 
         // The value that changes no other.
         int32_t neutral() const {
-            return (
-                fold_.op == kFoldMul
-                    ? 0x3F800000
-                    : fold_.op == kFoldMulI
-                        ? 1
-                        : fold_.op == kFoldMost
-                            ? INT32_MIN
-                            : 0
-            );
+            switch (fold_.op) {
+                case kFoldAdd:
+                    return INT32_MIN;  // -0
+                case kFoldMul:
+                    return 0x3F800000;
+                case kFoldMulI:
+                    return 1;
+                case kFoldMost:
+                case kFoldPlace:
+                    return INT32_MIN;
+                default:
+                    return 0;
+            }
         }
 
         bool spread() const {
@@ -240,15 +242,29 @@ namespace nn {
         // Field `field` of a part, at `to`.
         void part(uint32_t field, uint32_t to) const {
             int32_t* const words = reinterpret_cast<int32_t*>(to);
-            if (field == 2) {
-                const float count = count_;
-                __builtin_memcpy(words, &count, 4);
-                return;
-            }
+            const float count = count_;
             const uint32_t end = lanes();
             for (uint32_t at = 0, n; at < end; at += n) {
                 n = __riscv_vsetvl_e32m4(end - at);
-                put(words + at, field == 0 ? value(at, n) : second(at, n), n);
+                const Ints x = (
+                    field == 0 ? value(at, n)
+                    : field == 1
+                        ? second(at, n)
+                        : ints(__riscv_vfmv_v_f_f32m4(count, n))
+                );
+                put(words + at, x, n);
+            }
+        }
+
+        // `values` values of a part's field that change no other.
+        void nothing(uint32_t field, uint32_t to, uint32_t values) const {
+            const int32_t none = (
+                field == 0 ? neutral() : fold_.op == kFoldPlace ? INT32_MAX : 0
+            );
+            int32_t* const words = reinterpret_cast<int32_t*>(to);
+            for (uint32_t at = 0, n; at < values; at += n) {
+                n = __riscv_vsetvl_e32m4(values - at);
+                put(words + at, __riscv_vmv_v_x_i32m4(none, n), n);
             }
         }
 

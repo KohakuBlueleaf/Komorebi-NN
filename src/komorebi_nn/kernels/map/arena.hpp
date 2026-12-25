@@ -16,6 +16,7 @@ namespace nn {
         uint32_t page, place;
         uint8_t flags, top, lines, lanes;
         uint16_t from, to;  // the elements that count (kPeriod)
+        uint32_t group;
     };
 
     // Pages that go through L1 together.
@@ -23,7 +24,7 @@ namespace nn {
         uint32_t data;   // the inputs' pages, then the outputs'
         uint32_t first;  // the outputs' page number of the first
         uint32_t count;
-        uint32_t share;  // of a reduction: the core's number among its group's
+        uint32_t pad;
         uint32_t composed[kMapInputs]
                          [kMostBatch];  // where a composed input's pages are
         FoldPage pages[kMostBatch];     // of a reduction
@@ -38,7 +39,7 @@ namespace nn {
     };
 
     // What a token of the buffer `work` is, in its low bits.
-    enum Work : uint32_t { kWorkList = 0, kWorkBatch = 1, kWorkBlock = 2 };
+    enum Work : uint32_t { kWorkList = 0, kWorkBatch = 1, kWorkBlock = 2, kWorkJoin = 3 };
 
     // The arena of a map, in bytes from its start.
     constexpr uint32_t kBatchesAt = 0;
@@ -48,8 +49,15 @@ namespace nn {
         (kMovesAt + kMapInputs * sizeof(Move) + 4095) / 4096 * 4096
     );
     constexpr uint32_t kDataAt = kHeldAt + kMapInputs * 4096;
-    // of a reduction: the chunk's and the totals' pages
+    // of a reduction: the chunk's and the totals' pages; this core's parts of the two
+    // bundles it shares; those that came from others; the notes and a line's fields
     constexpr uint32_t kFoldAt = kDataAt + kBatches * kFoldBatchBytes;
+    constexpr uint32_t kPartsAt = kFoldAt + 24 * 4096;
+    constexpr uint32_t kPartBytes = 6 * 4096;
+    constexpr uint32_t kCameAt = kPartsAt + 2 * kPartBytes;
+    constexpr uint32_t kCameBytes = 12 * 4096;
+    constexpr uint32_t kNotesAt = kCameAt + 2 * kCameBytes;
+    constexpr uint32_t kLineAt = kNotesAt + 1024;
     constexpr uint32_t kMapRunsAt = kDataAt + kBatches * kBatchBytes;
     constexpr uint32_t kMapTableAt = kMapRunsAt + 4096;
     constexpr Room kMapRoom{
@@ -65,6 +73,7 @@ namespace nn {
     constexpr uint32_t kMapBytes = kMapRoom.end();
 
     static_assert(kMapBytes <= kArenaBytes);
+    static_assert(kLineAt + 1024 <= kMapRunsAt);
 
     // A kept page: its number among the distinct ones, the last batch that read it.
     struct Kept {

@@ -17,6 +17,8 @@ namespace nn {
     template <DstSync kSync>
     class MapCompute : public Registers<kSync> {
     public:
+        static constexpr bool kJoins = false;  // work of the kind kWorkJoin
+
         MapCompute(const Block& block, uint32_t held) :
             block_(block), areas_(block), held_(held) {
         }
@@ -174,6 +176,16 @@ namespace nn {
                 }
 #endif
                 continue;
+            }
+            if constexpr (Pages::kJoins) {
+                if ((word & 3) == kWorkJoin) {
+#if defined(TRISC_PACK)
+                    if (!map.join(compute, done)) {
+                        break;
+                    }
+#endif
+                    continue;
+                }
             }
             // unpack reads what pack copied
             PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, word)));

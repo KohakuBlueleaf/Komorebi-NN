@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "../contract/cells.hpp"
 #include "../map/read.hpp"
 #include "fold_abi.h"
 
@@ -22,8 +23,8 @@ namespace nn {
             period_(fold_.period()) {
         }
 
-        // The part of core `rank` of `size`.
-        bool run(uint32_t rank, uint32_t size) {
+        // The part of core `rank` of `size`; `cells`: the words other cores write.
+        bool run(uint32_t cells, uint32_t rank, uint32_t size) {
             if (
                 !this->prepare() ||
                 !give(
@@ -34,56 +35,88 @@ namespace nn {
             ) {
                 return false;
             }
-            const uint32_t shares = fold_.mode == kFoldPart ? fold_.shares : 1;
-            if (shares > 1) {
-                share_ = rank % shares;
-                if (!part(rank / shares, share_, shares)) {
+            const FoldShares shares(fold_, size);
+            const uint32_t begin = shares.first(rank), end = shares.first(rank + 1);
+            const uint32_t pages = fold_.pages;
+            for (uint32_t at = begin; at < end;) {
+                group_ = at / pages;
+                const uint32_t start = group_ * pages;
+                const uint32_t last = least(start + pages, end);
+                const uint32_t bundle = group_ / fold_.bundle;
+                const uint32_t whole = shares.end_of(bundle);
+                tail_ = last == end || last == whole ? kBundleEnds : 0;
+                if (bundle * shares.each < begin || whole > end) {
+                    tail_ |= kBundleParted;
+                }
+                if (!part(at - start, last - start)) {
                     return false;
                 }
-            } else {
-                const uint32_t end = fold_.groups * (rank + 1) / size;
-                for (uint32_t i = fold_.groups * rank / size; i < end; ++i) {
-                    if (!part(i, 0, 1)) {
-                        return false;
-                    }
-                }
+                at = last;
             }
-            return (batch_ == nullptr || send()) && this->finish();
+            return (
+                (batch_ == nullptr || send()) && settle() &&
+                join(shares, cells, rank) &&
+                give(this->core_, this->tokens_.work, kEnd) && this->lists_.finish()
+            );
         }
 
     private:
-        // One of `shares` equal parts of a group's pages.
-        bool part(uint32_t number, uint32_t share, uint32_t shares) {
-            // dense results of a batch are of one page
-            const bool period = periodic(fold_.shape);
-            const uint32_t values = (
-                period ? period_.values : single(fold_.shape) ? 1 : 0
-            );
-            if (
-                values != 0 && number * values % kPageItems == 0 && filled() != 0 &&
-                !send()
-            ) {
+        // Every batch's outputs are written.
+        bool settle() {
+            for (; this->out_ != 0; --this->out_) {
+                if (!this->written()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Once every core's part of the lines this one joins is here, pack joins them.
+        bool join(const FoldShares& shares, uint32_t cells, uint32_t rank) {
+            const uint32_t first = shares.first(rank) / shares.each;
+            const uint32_t last = (shares.first(rank + 1) - 1) / shares.each;
+            uint32_t parts = 0;
+            for (uint32_t i = first; i <= last; i += last - first + (first == last)) {
+                uint32_t from = 0, count = 0;
+                shares.holders(i, from, count);
+                const uint32_t me = rank - from;
+                if (
+                    count > 1 && shares.line(me, count) != shares.line(me + 1, count)
+                ) {
+                    parts += count;
+                }
+            }
+            if (parts == 0) {
+                return true;
+            }
+            if (!this->core_.wait([&] {
+                invalidate_l1_cache();
+                return cell(cells, kParts) == parts;
+            })) {
                 return false;
             }
-            group_ = number;
-            if (period && !from_parts(fold_.mode)) {
-                return (
-                    fold_.shape == kColumns
-                        ? columns(share, shares)
-                        : turn(share, shares)
-                );
+            set_cell(cells, kParts, 0);
+            return give(this->core_, this->tokens_.work, kWorkJoin | rank << 2);
+        }
+
+        // Pages [first, last) of the group at hand.
+        bool part(uint32_t first, uint32_t last) {
+            if (fold_.shape == kColumns) {
+                return columns(first, last);
             }
-            const uint32_t pages = fold_.pages;
-            return group(number, pages * share / shares, pages * (share + 1) / shares);
+            if (fold_.shape == kPeriod) {
+                return turn(first, last);
+            }
+            return group(group_, first, last);
         }
 
         // A turn's tiles, those of one tile column together.
-        bool columns(uint32_t share, uint32_t shares) {
+        bool columns(uint32_t at, uint32_t last) {
             const MapHead& head = *this->block_.head;
             const FoldZone& zone = zones_[0];  // the last tile's lines and lanes
             const uint32_t pages = fold_.pages, down = pages / head.wide;
-            const uint32_t first = group_ * pages, last = pages * (share + 1) / shares;
-            uint32_t at = pages * share / shares, chunk = 0;
+            const uint32_t first = group_ * pages;
+            uint32_t chunk = 0;
             uint32_t column = at / down, row = at - column * down;
             while (at < last) {
                 ++at;
@@ -109,7 +142,8 @@ namespace nn {
                     lines,
                     lanes,
                     0,
-                    lanes
+                    lanes,
+                    0
                 })) {
                     return false;
                 }
@@ -122,7 +156,7 @@ namespace nn {
         }
 
         // The pages of a turn, those that begin at one place of the step together.
-        bool turn(uint32_t share, uint32_t shares) {
+        bool turn(uint32_t at, uint32_t last) {
             const uint32_t step = period_.step, phases = period_.phases;
             const uint32_t begin = group_ * period_.turn, end = begin + period_.turn;
             const uint32_t first = begin >> kPageShift;
@@ -131,8 +165,14 @@ namespace nn {
                 const uint32_t start = page * kPageItems;
                 return start >= begin && end - start >= kPageItems;
             };
-            uint32_t at = pages * share / shares, skip = at, chunk = 0;
-            const uint32_t last = pages * (share + 1) / shares;
+            // a turn may begin on fewer pages than the most: a part of none has a page
+            // of which nothing counts
+            last = least(last, pages);
+            if (at >= last) {
+                const uint8_t all = kChunkBegins | kChunkEnds | kPhaseEnds | kGroupEnds;
+                return add({first, 0, all, 0, 0, 0, 0, 0, 0});
+            }
+            uint32_t skip = at, chunk = 0;
             for (uint32_t phase = 0; phase < phases && at < last; ++phase) {
                 const uint32_t count = (
                     phase < pages ? (pages - phase + phases - 1) / phases : 0
@@ -169,7 +209,8 @@ namespace nn {
                         0,
                         0,
                         static_cast<uint16_t>(from),
-                        static_cast<uint16_t>(to)
+                        static_cast<uint16_t>(to),
+                        0
                     })) {
                         return false;
                     }
@@ -241,6 +282,7 @@ namespace nn {
                         zone.lines,
                         zone.lanes,
                         0,
+                        0,
                         0
                     })) {
                         return false;
@@ -263,11 +305,13 @@ namespace nn {
                 if (batch_ == nullptr) {
                     return false;
                 }
-                batch_->first = group_;
+                batch_->first = 0;
                 batch_->count = 0;
-                batch_->share = share_;
             }
-            batch_->pages[batch_->count++] = page;
+            FoldPage& at = batch_->pages[batch_->count++];
+            at = page;
+            at.group = group_;
+            at.flags |= page.flags & kGroupEnds ? tail_ : 0;
             return batch_->count < this->block_.head->batch || send();
         }
 
@@ -295,7 +339,8 @@ namespace nn {
         const FoldLoop* const reduced_;
         const FoldPeriod& period_;
         Batch* batch_ = nullptr;
-        uint32_t group_ = 0, share_ = 0;
+        uint32_t group_ = 0;
+        uint8_t tail_ = 0;  // what the end of the group at hand ends beside it
     };
 
     // Mover A's part of `reduce`.
@@ -304,6 +349,7 @@ namespace nn {
         Core& core,
         const km::Block& block,
         uint32_t arena,
+        uint32_t cells,
         const MapTokens& tokens,
         uint32_t rank,
         uint32_t size
@@ -312,7 +358,7 @@ namespace nn {
             return false;
         }
         FoldReader<Core> reader(core, arena, tokens);
-        return reader.run(rank, size);
+        return reader.run(cells, rank, size);
     }
 
 }  // namespace nn

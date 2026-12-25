@@ -19,7 +19,7 @@ namespace nn {
     constexpr uint32_t kBatchBytes = 44 * 4096;     // the pages of one in L1
 
     // of a reduction, which has pages of its own beside its batches
-    constexpr uint32_t kFoldBatchBytes = kBatchBytes - 8 * 4096;
+    constexpr uint32_t kFoldBatchBytes = kBatchBytes - 21 * 4096;
 
     struct MapHead {
         uint8_t inputs, outputs, steps, scalars;
