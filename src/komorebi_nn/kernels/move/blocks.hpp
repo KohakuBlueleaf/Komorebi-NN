@@ -150,7 +150,10 @@ namespace nn {
         Share share(p, arena, rank, size);
         Tickets<Core> tickets(core, words, slot, rank, arena + kAnswerAt);
         const uint32_t shared = p.own * size;  // the first block given out
-        bool more = p.batch != 0;              // there may be some left
+        // Numbers held before there is room to read their blocks: none of large blocks,
+        // which another core may be free for.
+        const uint32_t ahead = s.rings > 2 ? p.batch : 0;
+        bool more = p.batch != 0;  // there may be some left
         uint32_t known = share.own(), asked = 0, given = 0, read = 0, written = 0;
         const auto step = [&] {
             bool moved = false;
@@ -171,7 +174,10 @@ namespace nn {
                     share.set(known++, number++);
                 }
             }
-            if (more && !tickets.asked() && known - asked <= p.batch) {
+            if (
+                more && !tickets.asked() && known - asked <= ahead &&
+                (ahead != 0 || asked - read < s.rings)
+            ) {
                 tickets.ask();
             }
             if (

@@ -127,7 +127,7 @@ under about 1 KB a read costs its bank as much as a longer one, which is what li
 
 The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
 mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
-rest are given out (`move/tickets.hpp`): a core that is nearly free adds one to a word of the
+rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
 command's first core and gets the old value, the number of its next blocks. There is a word for
 each slot of the command ring; the first core zeroes it when every core was told that none is left.
 
