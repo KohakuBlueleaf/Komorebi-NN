@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,9 @@ namespace knn {
         uint64_t first_call = 1;
         uint32_t first_line = 1;
         std::string log;  // the log file a card's failure names; empty: none
+        // Called now and then while a wait goes on, the queue unlocked; what it
+        // throws ends the wait.
+        std::function<void()> waiting;
     };
 
     // What one card runs for a call: a handler of a program on `cores` of its cores.
@@ -208,6 +212,16 @@ namespace knn {
         void settle(uint64_t call);
         void lose(std::string why);
         std::string failure_of(uint64_t call, const Open& open) const;
+        // give() for a call that fills a staged span, given back when it throws.
+        uint64_t give_staged(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::optional<Command>> commands,
+            int at,
+            uint64_t span,
+            Lock& lock
+        );
         // Waits until `ready()` or the cards are lost, looking with the lock held.
         template <class Ready>
         void until(Lock& lock, Ready ready);
@@ -225,6 +239,7 @@ namespace knn {
         std::vector<Open> open_;
         std::string lost_;
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty
+        std::function<void()> waiting_;
         bool closed_ = false;
     };
 

@@ -72,7 +72,8 @@ namespace knn {
         next_(spec.first_call),
         reaped_(spec.first_call - 1),
         open_(KNQ_LINES),
-        log_(spec.log.empty() ? "" : "; the log: " + spec.log) {
+        log_(spec.log.empty() ? "" : "; the log: " + spec.log),
+        waiting_(std::move(spec.waiting)) {
         if (spec.cards.empty() || spec.cards.size() > KNQ_CARDS) {
             throw Error("a queue is over 1 to 32 cards");
         }
@@ -440,13 +441,27 @@ namespace knn {
                 since = Clock::now();
             }
             if (turn % 1024 == 0) {
+                if (waiting_) {
+                    lock.unlock();
+                    waiting_();
+                    lock.lock();
+                }
                 for (size_t c = 0; c < cards_.size(); ++c) {
                     const volatile uint8_t* state = status_ + KNQ_S_STATE(c);
-                    if (load(state) == KNQ_STATE_BROKEN) {
+                    const uint32_t said = load(state);
+                    if (said == KNQ_STATE_BROKEN) {
                         lose(
                             "card " + std::to_string(c) + "'s queue stopped (cause " +
                             std::to_string(load(state + 4)) + ", word " +
                             std::to_string(load(state + 8)) + ")"
+                        );
+                        return;
+                    }
+                    // not by close(), which waits before it ends the lists
+                    if (said == KNQ_STATE_ENDED && !closed_) {
+                        lose(
+                            "card " + std::to_string(c) +
+                            "'s queue ended: its run was stopped"
                         );
                         return;
                     }
@@ -513,6 +528,26 @@ namespace knn {
     }
 
     // ---- the host channel ----
+
+    uint64_t Queue::give_staged(
+        const char* name,
+        std::span<const Tensor> reads,
+        std::span<const Tensor> writes,
+        std::span<const std::optional<Command>> commands,
+        int at,
+        uint64_t span,
+        Lock& lock
+    ) {
+        try {
+            return give(name, reads, writes, commands, false, lock);
+        } catch (...) {
+            if (!lock.owns_lock()) {
+                lock.lock();
+            }
+            unstage(at, span);
+            throw;
+        }
+    }
 
     std::optional<Queue::Staging> Queue::stage(int at, uint64_t bytes) {
         Card& card = cards_[at];
@@ -598,7 +633,9 @@ namespace knn {
             Lock lock(mutex_);
             std::vector<std::optional<Command>> commands(cards_.size());
             commands[at] = transfer(true, out, at, first, count, room->offset);
-            const uint64_t call = give("upload", {}, {&out, 1}, commands, false, lock);
+            const uint64_t call = give_staged(
+                "upload", {}, {&out, 1}, commands, at, room->id, lock
+            );
             open_[call % KNQ_LINES].span_card = at;
             open_[call % KNQ_LINES].span = room->id;
         }
@@ -626,7 +663,9 @@ namespace knn {
             std::vector<std::optional<Command>> commands(cards_.size());
             commands[at] = transfer(false, in, at, first, count, room->offset);
             const Command command = *commands[at];
-            const uint64_t call = give("download", {&in, 1}, {}, commands, false, lock);
+            const uint64_t call = give_staged(
+                "download", {&in, 1}, {}, commands, at, room->id, lock
+            );
             pieces.push_back({call, first, count, *room, command});
             return true;
         };
@@ -650,6 +689,30 @@ namespace knn {
             }
             return true;
         };
+
+        // A download left early (a signal's exception): a piece's span goes back
+        // once its call is done.
+        struct Left {
+            Queue& queue;
+            std::deque<Piece>& pieces;
+            int at;
+
+            ~Left() {
+                if (pieces.empty()) {
+                    return;
+                }
+                const Lock lock(queue.mutex_);
+                for (const Piece& piece : pieces) {
+                    if (piece.call > queue.reaped_) {
+                        queue.open_[piece.call % KNQ_LINES].span_card = at;
+                        queue.open_[piece.call % KNQ_LINES].span = piece.room.id;
+                    } else {
+                        queue.unstage(at, piece.room.id);
+                    }
+                }
+            }
+        } const left{*this, pieces, at};
+
         uint64_t next = 0;
         while (next < pages || !pieces.empty()) {
             {
@@ -686,9 +749,6 @@ namespace knn {
             Lock lock(mutex_);
             unstage(at, piece.room.id);
             if (!there) {
-                for (const Piece& left : pieces) {
-                    unstage(at, left.room.id);
-                }
                 throw Error(
                     "a download from card " + std::to_string(at) +
                     " did not arrive: the call is done but its last bytes are not here" +
