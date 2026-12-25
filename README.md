@@ -120,11 +120,11 @@ keys and values:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-dark.svg">
-  <img src="docs/images/call-light.svg" width="880" alt="Four panels. First: the line q, k, v = self.qkv(x) passes torch, the planner, the queue's order and the list in the card; one call takes the host 20 microseconds, of which 0.9 are for its plan and 2.8 for writing it. Second: the command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory; the 20 words that differ for 160 images are marked, with their values beside those for 128. Third: the P150A's tile grid; the host's 11 lines land in the memory of X280 1, its thread passes the command to X280 0, which sends it to all 120 cores; one core's memory is opened: code, 807 KB of buffers for this product, and the ten kernels that are there since the start. Fourth, on one scale of time: a plan looked up 0.9 microseconds, an empty call 4.2, a call on the host 20, the product 248, and the plan of a new shape, once, 4.5 milliseconds.">
+  <img src="docs/images/call-light.svg" width="880" alt="Four panels. First: the line q, k, v = self.qkv(x) passes torch, the planner, the queue's order and the list in the card; one call takes the host 20 microseconds, of which 0.9 are for its plan and 2.8 for writing it. Second: the command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory; the 20 words that differ for 160 images are marked, with their values beside those for 128. Third: the P150A's tile grid; the host's 11 lines land in the memory of X280 1, its thread passes the command to X280 0, which sends it to all 120 cores; one core's memory is opened: code, 807 KB of buffers for this product, and the ten kernels that are there since the start. Fourth, on one scale of time: a plan looked up 0.9 microseconds, an empty call 4.2, a call on the host 20, the product 248 for 128 images and 307 for 160, and the first call with 160 images, once, 5 to 7 milliseconds; the whole model forward with 160 images takes 47 milliseconds the first time and 32 the second.">
 </picture>
 
-*One call, from the line to the cores. The command in the second panel is printed by the planner itself; the times are
-from one recorded training step.*
+*One call, from the line to the cores: a line of Python becomes 106 words, and the card does the rest. Another batch
+changes 20 of the words and no code. The words are the planner's own, the times those of one recorded training step.*
 
 **On the host, a call becomes words.** Torch sees that `x` is on `tt` and hands the call to the device. There a planner
 decides how the cores share the work: which of them work on the same rows, how many tiles each takes at a time, where in
@@ -142,9 +142,11 @@ card. A command names one of them and brings its words. That is why there is no 
 batch of 160 pictures at the end of the example runs on the kernel that trained with 128.
 
 **A new shape is not quite free.** The planner tries the ways to cut the card and estimates each one's time; for this
-layer that takes the host 4.5 ms, once. From then on the plan is looked up in under a microsecond. Twenty of the 106
-words change from 128 images to 160, and the most interesting are those that say how the cores are cut: from four groups
-to three. What those groups do is the kernel's business.
+layer that takes the host 4.5 ms, once. From then on the plan is looked up in under a microsecond, and a call with 160
+images takes 307 µs, beside 248 with 128. All layers together: the example's model needs 47 ms for its first forward
+pass with 160 images and 32 ms for the second. Twenty of the 106 words change from 128 images to 160, and the most
+interesting are those that say how the cores are cut: from four groups to three. What those groups do is the kernel's
+business.
 
 ## One form for products
 
@@ -155,11 +157,11 @@ that is the whole difference:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-dark.svg">
-  <img src="docs/images/product-light.svg" width="880" alt="Four panels. First: a matrix product and convolutions in one, two and three dimensions as four rows of one picture: the places that are read, laid end to end as row i of a, times column j of b, give out[i, j]; only the places differ, 1, 3, 9 and 27. Second: the P150A's grid as the planner cuts it for 128 images, four cells of 3 by 10 cores; the first core of a row reads a chunk from its bank and casts it along the row, the first of a column casts the weight's down the column, results go back to the banks; the cells begin at different pairs of banks. Beside it the cut for 160 images, three cells of 4 by 10. Third: one core, with its matrix unit, mover A and mover B above its memory drawn to scale: sums, result, chunks to be cast and chunks that have come; and the kernel's lines. Fourth: time against the number of multiplications for two matrix products and three convolutions, beside the line of what the matrix units alone could do: between 24 and 70 percent of it.">
+  <img src="docs/images/product-light.svg" width="880" alt="Four panels. First: a matrix product and convolutions in one, two and three dimensions as four rows of one picture: the places that are read, laid end to end as row i of a, times column j of b, give out[i, j]; only the places differ, 1, 3, 9 and 27. Second: the P150A's grid as the planner cuts it for 128 images, four cells of 3 by 10 cores; the first core of a row reads a chunk from its bank and casts it along the row, the first of a column casts the weight's down the column, results go back to the banks; the cells begin at different pairs of banks. Beside it the cut for 160 images, three cells of 4 by 10. Third: one core, with its matrix unit, mover A and mover B above its memory drawn to scale: sums, result, chunks to be cast and chunks that have come; and the kernel's lines. Fourth: time against the number of multiplications for two matrix products and three convolutions, beside the line of what the matrix units alone could do: between 20 and 70 percent of it.">
 </picture>
 
-*One kernel, from its formula to its speed. The cut, the banks and the memory are those of the call in the last
-section.*
+*One kernel for matrix products and for convolutions of any dimension. Cores in a row share what they read of `a`, cores
+in a column what they read of `b`. The cut, the banks and the memory are those of the call in the last section.*
 
 **A row of cores shares rows, a column shares columns.** A core that makes rows 0 to 24 of the result needs rows 0 to 24
 of `a`, and so do its neighbours to the left and right; the cores above and below it need the same columns of `b`. So a
@@ -177,9 +179,11 @@ the matrix unit multiplies the chunk that has come while up to two more are on t
 memory in float32 until the last chunk is in; only then are they rounded to bfloat16. For a convolution there is one
 thing more: `a` is put together by a table, made by the planner, of the input's rows that lie under the window.
 
-**How fast is that?** These are times of the kernel alone; a call from torch may have to move an operand first. The
-matrix units of 120 cores can do 1.1 x 10¹⁴ multiplications a second at the precision used here. A large product, 4096
-cubed, reaches 70 % of that. A small one, 1024 cubed, is over in 41 µs and reaches 24 %. The convolutions lie between.
+**How fast is that?** The matrix units of 120 cores can do 1.1 x 10¹⁴ multiplications a second at the precision used
+here. Called from torch, a large product, 4096 cubed, reaches 70 % of that; a small one, 1024 cubed, is over in 43 µs
+and reaches 22 %. The 3 x 3 convolutions here reach 20 to 54 %, on an image that lies as the convolution before left it.
+An image fresh from the CPU has its channels first and is turned round before its first convolution; send it as
+`channels_last` and that is saved. [Measured](docs/measured.md) has these times beside TT-NN's and a V100's.
 
 Products are where the arithmetic is, but of the step's 1,464 calls only about a hundred are products. What are the
 others?
@@ -194,8 +198,8 @@ three calls and is one.
   <img src="docs/images/attention-light.svg" width="880" alt="Four panels. First: the call scaled_dot_product_attention on a P150A: 60 strips of two cores, each with 68 or 69 of the 4,096 rows of query tiles; one head is drawn larger, its eight rows dealt to cores 26 and 38 in turn, eight key tiles above it that meet the rows three at a time. Second: three tiles of scores in the registers become powers of two in place, are multiplied with the values and added to three tiles of sums; at the end the sums are divided. All scores of the call would be 67 megabytes, a core keeps 20 kilobytes of a row. Third: the backward pass, a block of 6 by 8 pairs of tiles that gives the gradients of queries, keys and values, with its formulas and a core's memory to scale. Fourth: times for four shapes; for the example's, 359 microseconds against 3.17 milliseconds forward and 523 microseconds against 3.4 milliseconds for the gradients; with 4,096 queries and keys 2.42 against 24 milliseconds forward, and no kernel for the gradients.">
 </picture>
 
-*The attention of the same model: where the rows of a head go, what is kept, the backward pass, and the time beside the
-same thing made of a matrix product, a softmax and another product.*
+*The attention of the same model. A row of queries stays on one core and the keys come to it, so the matrix of scores is
+never stored. That takes a ninth of the time of a matrix product, a softmax and another product.*
 
 **Why one kernel.** Made of three calls, an attention writes its matrix of scores to DRAM, reads it for the softmax, and
 reads the result again for the second product. For this layer that is 67 MB each time, and nobody wants to see it: what
@@ -250,11 +254,12 @@ whole step, recorded while it ran:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-dark.svg">
-  <img src="docs/images/ahead-light.svg" width="880" alt="Four panels. First: one training step of 1,464 calls over 98 milliseconds on four lines: Python, which gives the forward pass in 7.5 milliseconds; the calls waiting in the list, which fills up and stays full with about 284 calls; the cores, coloured by family, which end the forward pass after 28 milliseconds; and the memory, at most 2.7 gigabytes, falling through the backward pass. Second: the same step by family, maps 48 milliseconds, moves 15, reductions 15, products 11, attention 5, norms 1.5; beside it one call of some families against a V100 in float16, which is 2.3 times as fast at an addition, 4.2 at gelu, 5 at a sum and 1.5 at a transpose, while the card is 2 times as fast at a large product and 1.3 at an attention. Third: 31 calls of the forward pass, given within 0.9 milliseconds and run over 7; casts of weights run early beside others. Fourth: ten of these calls as the card holds them: their lines in the list, their cores, the calls each waits for and when it ran, each starting as the last one it waits for ends; and the three lines of the thread on X280 1 that do it.">
+  <img src="docs/images/ahead-light.svg" width="880" alt="Four panels. First: one training step of 1,464 calls over 98 milliseconds on four lines: Python, which gives the forward pass in 7.5 milliseconds; the calls waiting in the list, which fills up and stays full with about 284 calls; the cores, coloured by family, which end the forward pass after 28 milliseconds; and the memory, at most 2.7 gigabytes, falling through the backward pass. Second: the same step by family, maps 48 milliseconds, moves 15, reductions 15, products 11, attention 5, norms 1.5; beside it one call of some families against a V100 in float16, which is 2.3 times as fast at an addition, 4.3 at gelu, 3.8 at a sum and 1.5 at a transpose, while the card is 2 times as fast at a large product and 1.3 at an attention. Third: 31 calls of the forward pass, given within 0.9 milliseconds and run over 7; casts of weights run early beside others. Fourth: ten of these calls as the card holds them: their lines in the list, their cores, the calls each waits for and when it ran, each starting as the last one it waits for ends; and the three lines of the thread on X280 1 that do it.">
 </picture>
 
-*One step of `examples/diffusion.py`. The colours are the families of the last section. The numbers in the third and the
-fourth panel are those of the same calls.*
+*One step of `examples/diffusion.py`: when Python has given the whole forward pass, the card has done a quarter of it,
+and in all the cores wait half a millisecond for Python. The colours are the families of the last section; the numbers
+in the third and the fourth panel are those of the same calls.*
 
 **The time Python takes is hidden.** Torch needs about 20 µs for a call, most of it in its own layers above the device,
 and a quarter of the calls take the card no longer than that. If each had to wait for Python, much of the step would be
@@ -267,9 +272,9 @@ casts between float32 and bfloat16, activations. A map does little with each num
 million numbers moves 50 MB and takes 121 µs, 416 GB a second, where the card's DRAM gives at most 496. More cores would
 not make that faster; faster memory would, and a V100 has it: its additions move 960 GB a second. Not everything is at
 that limit. Gelu, sums and moves use far less of the DRAM, so there is room left. A product is the opposite case: every
-number it reads is used many times, and there the card is ahead. That is why the U-Net, which spends nearly two thirds
-of its time in products and attention, runs faster than on a V100, and this training, which spends a sixth there, does
-not.
+number it reads is used many times, and there the card is about even with the V100 or ahead, by up to 2.4 times. That is
+why the U-Net, which spends nearly two thirds of its time in products and attention, runs faster than on a V100, and
+this training, which spends a sixth there, does not.
 
 **The order is kept where it matters.** Each call carries the numbers of the calls it must wait for, worked out on the
 host from the memory it reads and writes: whoever writes what it reads, whoever still reads what it overwrites. Calls
@@ -301,7 +306,8 @@ komorebi_nn.mesh([0, 1])
   <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: 27 exchanges sum the gradients of weights, with 19 of the 26 megabytes, and 14 gather small tensors. Fourth: the parts of a step on one card and on two for models of 7.4 and 32.6 million parameters: forward and backward about 0.6 times as long, clip and update as before or longer. Fifth: how many times as fast two cards are against the images in a step for three models, below or near 1 with 32 images and rising towards 2.">
 </picture>
 
-*Two cards, joined by four links. The figure follows the same training step.*
+*Two cards, joined by four links, on the same training step: each takes half of the images, and what crosses is mostly
+the weights' gradients. The second card gives little for 32 images and 1.8 times the speed for 512.*
 
 **Nobody says how to split.** Before each call the device compares the ways to share it: every card doing all of it, or
 each a half along one of its dimensions, with the exchange that this may need now or later. It takes the one with the

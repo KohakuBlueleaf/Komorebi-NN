@@ -497,11 +497,11 @@
 <text x="308.5" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328" text-anchor="start" xml:space="preserve">one call on the host</text>
 <text x="308.5" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#32383f" text-anchor="start" xml:space="preserve">20 µs</text>
 <text x="452.3" y="1097.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328" text-anchor="start" xml:space="preserve">the product, 128 images</text>
-<text x="452.3" y="1113.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#bc4c00" text-anchor="start" xml:space="preserve">248 µs</text>
-<text x="618.2" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328" text-anchor="start" xml:space="preserve">a new shape's plan, once</text>
-<text x="618.2" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#c4173a" text-anchor="start" xml:space="preserve">4.5 ms</text>
-<text x="30.0" y="1183.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#59636e" text-anchor="start" xml:space="preserve">The cards compile nothing for a new shape; the host searches for its cut, once.</text>
-<text x="30.0" y="1201.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#59636e" text-anchor="start" xml:space="preserve">The product at 160 images, and what a compiler takes for a new shape: not measured yet.</text>
+<text x="452.3" y="1113.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#bc4c00" text-anchor="start" xml:space="preserve">248 µs; 160: 307 µs</text>
+<text x="632.2" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328" text-anchor="start" xml:space="preserve">the first call with 160, once</text>
+<text x="632.2" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#c4173a" text-anchor="start" xml:space="preserve">5 to 7 ms</text>
+<text x="30.0" y="1183.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#59636e" text-anchor="start" xml:space="preserve">The cards compile nothing for a new shape; the host searches for its cut, 4.5 ms of that first call.</text>
+<text x="30.0" y="1201.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#59636e" text-anchor="start" xml:space="preserve">The whole model forward with 160 images: 47 ms the first time, 32 ms the second.</text>
 <rect x="20.0" y="1227.0" width="22.0" height="16.0" rx="3" fill="#ffc999" stroke="#bc4c00" stroke-width="1"/>
 <text x="50.0" y="1240.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#1f2328" text-anchor="start" xml:space="preserve">the command's cores</text>
 <rect x="195.7" y="1227.0" width="22.0" height="16.0" rx="3" fill="#d5dde6" stroke="none" stroke-width="1"/>
@@ -558,6 +558,6 @@
 <circle cx="303.5" cy="1135" r="5.5" fill="#32383f"/>
 <line x1="447.3" y1="1105.0" x2="447.3" y2="1129.0" stroke="#bc4c00" stroke-width="1.4"/>
 <circle cx="447.3" cy="1135" r="5.5" fill="#bc4c00"/>
-<line x1="613.2" y1="1065.0" x2="613.2" y2="1129.0" stroke="#c4173a" stroke-width="1.4"/>
-<circle cx="613.2" cy="1135" r="5.5" fill="#c4173a"/>
+<line x1="627.2" y1="1065.0" x2="627.2" y2="1129.0" stroke="#c4173a" stroke-width="1.4"/>
+<circle cx="627.2" cy="1135" r="5.5" fill="#c4173a"/>
 </svg>

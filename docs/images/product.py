@@ -472,7 +472,7 @@ def panel_plot(s, y):
         y,
         height,
         "how near the matrix units' own speed",
-        "docs/internals/kernels.md",
+        "docs/measure/operators.py",
         OUT,
     )
     x0, x1, y0, y1 = LEFT + 50, LEFT + 470, y + 276, y + 46
@@ -537,7 +537,7 @@ def panel_plot(s, y):
         s.text(
             END, ry + 1, f"{100 * work / speed / us:.0f} %", 12, c["mute"], anchor="end"
         )
-    s.text(table, y + 262, "The kernel alone, its operands in place.", 12, c["mute"])
+    s.text(table, y + 262, "Called from torch, one after another.", 12, c["mute"])
     s.text(
         LEFT,
         y + height - 10,

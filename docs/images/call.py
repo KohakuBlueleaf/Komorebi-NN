@@ -30,6 +30,8 @@ NATIVE = "src/komorebi_nn/native/"
 THREAD = NATIVE + "queue/thread/queue.c"
 FIRST, AGAIN = measured.PLANNING_US
 GIVEN, KERNEL = measured.CALL_US
+*NEW, OTHER = measured.NEW_SHAPE_US
+WHOLE = measured.NEW_SHAPE_MODEL_MS
 LINES = 11  # of the list, for a command of 106 words
 
 
@@ -416,8 +418,14 @@ def panel_scale(s, y):
         (AGAIN, "a", "its plan, looked up", f"{AGAIN} µs", 0),
         (empty, "w", "an empty call", f"{empty:.1f} µs", 1),
         (GIVEN, "k", "one call on the host", f"{GIVEN:.0f} µs", 0),
-        (KERNEL, "a", "the product, 128 images", f"{KERNEL} µs", 1),
-        (FIRST, "e", "a new shape's plan, once", f"{FIRST / 1000:.1f} ms", 0),
+        (KERNEL, "a", "the product, 128 images", f"{KERNEL} µs; 160: {OTHER} µs", 1),
+        (
+            sum(NEW) / 2,
+            "e",
+            "the first call with 160, once",
+            f"{NEW[0] / 1000:.0f} to {NEW[1] / 1000:.0f} ms",
+            0,
+        ),
     ]
     for us, hue, name, value, low in marks:
         x, ty = at(us), y + (92 if low else 52)
@@ -428,16 +436,16 @@ def panel_scale(s, y):
     s.text(
         LEFT,
         y + 176,
-        "The cards compile nothing for a new shape; the host searches for its cut,"
-        " once.",
+        f"The cards compile nothing for a new shape; the host searches for its cut,"
+        f" {FIRST / 1000:.1f} ms of that first call.",
         12,
         c["mute"],
     )
     s.text(
         LEFT,
         y + 194,
-        "The product at 160 images, and what a compiler takes for a new shape: not"
-        " measured yet.",
+        f"The whole model forward with 160 images: {WHOLE[0]:.0f} ms the first time,"
+        f" {WHOLE[1]:.0f} ms the second.",
         12,
         c["mute"],
     )

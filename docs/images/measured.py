@@ -120,6 +120,11 @@ PLANNING_US = (4451, 0.9)
 # The same call in the recorded step (timeline.py), medians of 36, us: from the call
 # before it to this one on the host; its kernel, 128 images.
 CALL_US = (20.3, 248)
+# docs/measure/shapes.py, 160 images after 128. The layer, us: its first call, waited
+# for, in two runs, and such a call among many. The whole model forward, ms: the first
+# time, the second.
+NEW_SHAPE_US = (4750, 6620, 307)
+NEW_SHAPE_MODEL_MS = (46.7, 32.5)
 # One call that does nothing, on one core (docs/internals/queue.md), us: a line of the
 # list, the thread from an event to its next submit, the submit, the launch, the end.
 QUEUE_US = {"line": 0.25, "next": 0.74, "submit": 0.52, "launch": 1.45, "end": 1.46}
@@ -465,7 +470,7 @@ CARDS = [
     ("SDXL VAE", "decodes 1024 x 1024", "196 ms", "V100 262 ms", True),
     ("SDXL picture", "28 steps", "8.2 s", "V100 9.1 s", True),
     ("attention", "8 heads, 4096 x 4096", "1.02 ms", "V100 1.37 ms", True),
-    ("matrix product", "4096 cubed", "881 µs", "TT-NN 830 µs", False),
+    ("matrix product", "4096 cubed", "883 µs", "TT-NN 830 µs", False),
     ("training step", "7.4 M parameters", "98 ms", "V100 61 ms", False),
 ]
 
@@ -504,16 +509,16 @@ HELD_OUT = (0.1507, 0.1504)
 # Mean distance of a picture's pixels from the V100's in float32, of 255, both in bf16:
 # the card's, the V100's.
 PIXELS_APART = (5.6, 5.1)
-# Products and convolutions in bf16 on one card (docs/internals/kernels.md): (size,
-# what, multiplications, us). MATRIX_UNITS: multiplications a microsecond that 120
-# cores' matrix units do at 1,350 MHz with three passes for each: 2,048 a cycle and
-# pass.
+# Products and convolutions in bf16 on one card, called from torch, the image as a
+# convolution leaves it (docs/measure/operators.py): (size, what, multiplications, us).
+# MATRIX_UNITS: multiplications a microsecond that 120 cores' matrix units do at 1,350
+# MHz with three passes for each: 2,048 a cycle and pass.
 PRODUCT_TIMES = [
-    ("1024 x 1024 x 1024", "", 1024**3, 40.6),
-    ("4096 x 4096 x 4096", "", 4096**3, 893),
-    ("320 to 320, 64 x 64", "3 x 3 convolution", 9 * 320**2 * 64**2, 88),
-    ("512 to 512, 64 x 64", "3 x 3 convolution", 9 * 512**2 * 64**2, 234),
-    ("256 to 256, 8 x 60 x 90", "3 x 3 x 3 convolution", 27 * 256**2 * 43200, 1132),
+    ("1024 x 1024 x 1024", "", 1024**3, 43.3),
+    ("4096 x 4096 x 4096", "", 4096**3, 883),
+    ("320 to 320, 64 x 64", "3 x 3 convolution", 9 * 320**2 * 64**2, 169),
+    ("512 to 512, 64 x 64", "3 x 3 convolution", 9 * 512**2 * 64**2, 230),
+    ("1280 to 1280, 32 x 32", "3 x 3 convolution", 9 * 1280**2 * 32**2, 253),
 ]
 MATRIX_UNITS = 2048 / 3 * 120 * 1350
 # The V100's loss over 3,000 steps of docs/measure/losses.py, the mean of every 50; the
@@ -632,10 +637,10 @@ FIRST_SPANS = [("start", 3.6)] + [
 # docs/measure/operators.py, one call, us: (what, sizes, family, one card in bf16, a
 # V100 in fp16).
 ONE_CALL = [
-    ("add", "2 x 1024 x 5120", "map", 151, 66),
-    ("gelu", "2 x 1024 x 5120", "map", 199, 47),
-    ("sum", "8 x 1024 x 1024", "reduce", 151, 30),
-    ("transpose", "4096 x 4096", "move", 477, 322),
-    ("product", "4096 cubed", "product", 881, 1741),
-    ("attention", "8 x 4096 x 4096", "attention", 1019, 1373),
+    ("add", "2 x 1024 x 5120", "map", 149, 65),
+    ("gelu", "2 x 1024 x 5120", "map", 198, 46.1),
+    ("sum", "8 x 1024 x 1024", "reduce", 111, 29),
+    ("transpose", "4096 x 4096", "move", 478, 319),
+    ("product", "4096 cubed", "product", 883, 1747),
+    ("attention", "8 x 4096 x 4096", "attention", 1022, 1374),
 ]

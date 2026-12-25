@@ -138,7 +138,7 @@ def rows_of(calls):
 def panel_spent(s, y):
     """The step by family, and one call of some beside a V100."""
     c, spent = s.c, [row for row in measured.SPENT if row[1] >= 0.5]
-    each, top = 26, y + 66
+    each, top = 31, y + 66
     height = 66 + each * len(measured.ONE_CALL) + 28
     said = "half of the step is maps; the card is quicker at products"
     panel_frame(s, y, height, said, "docs/measure/where.py, operators.py", X280)
