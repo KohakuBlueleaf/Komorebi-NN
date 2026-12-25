@@ -1,5 +1,6 @@
 """Trains a small vision transformer to tell CIFAR-10's ten classes apart:
-python examples/classifier.py [--device cuda] [--resume classifier/last.pt]"""
+python examples/classifier.py [--device cuda] [--resume classifier/last.pt]
+With KOMOREBI_NN_CARDS=2 in the environment the same script trains on two cards."""
 
 import argparse
 import math
