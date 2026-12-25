@@ -132,6 +132,7 @@ namespace nn {
             for (uint32_t i = 0; i < 4; ++i) {
                 runs_[i].more = reinterpret_cast<Run*>(arena + room.runs) + i * 15;
             }
+            kepts_ = reinterpret_cast<Kept*>(arena + room.runs + 4 * 15 * sizeof(Run));
             lines_.begin(lists.space(), lists.space_left());
         }
 
@@ -145,6 +146,28 @@ namespace nn {
             int32_t to_along, to_across;
             int32_t pick, pick_along, pick_across;
         };
+
+        // The runs of an axis in a face's 16 places: the first here, more in L1.
+        struct Runs {
+            uint32_t count;
+            Run first;
+            Run* more;
+
+            const Run& at(uint32_t i) const {
+                return i == 0 ? first : more[i - 1];
+            }
+        };
+
+        // A piece as it was planned: where from, and where to in the pages composed.
+        struct Kept {
+            Spot spot;
+            Piece piece;
+        };
+
+        static constexpr uint32_t kMostKeptPieces = 40;
+        static_assert(
+            4 * 15 * sizeof(Run) + kMostKeptPieces * sizeof(Kept) <= kRunBytes
+        );
 
         bool tile(int32_t m, int32_t tr, int32_t tc) {
             if (m != on_m_) {
@@ -174,6 +197,17 @@ namespace nn {
             if (!self().open(m * to.matrix + tr * to.wide + tc, 1)) {
                 return false;
             }
+            // a page of whole source columns: its neighbour's pieces, pages further
+            const bool whole = whole_columns(runs[2], runs[3]);
+            const int32_t column = runs[2].first.from.c >> 5;
+            if (whole && alike_ && m == alike_m_ && tr == alike_r_) {
+                return again(column - alike_c_);
+            }
+            alike_ = whole;
+            alike_m_ = m;
+            alike_r_ = tr;
+            alike_c_ = column;
+            kept_ = 0;
             for (uint32_t face = 0; face < 4; ++face) {
                 const Runs& rows = runs[face >> 1];
                 const Runs& columns = runs[2 + (face & 1)];
@@ -202,6 +236,30 @@ namespace nn {
                             return false;
                         }
                     }
+                }
+            }
+            return true;
+        }
+
+        // Whether the page's columns are a tile's of a tiled source, in order.
+        bool whole_columns(const Runs& left, const Runs& right) const {
+            const Run &a = left.first, &b = right.first;
+            return (
+                move_.from.tiles && !move_.from.divided && move_.gather == 0 &&
+                left.count == 1 && right.count == 1 && a.n == 16 && b.n == 16 &&
+                a.to_step == 1 && a.from_step.c == 1 && (a.from.c & 31) == 0 &&
+                b.from.c == a.from.c + 16 && b.from_step.c == 1 &&
+                (a.from.r | a.from.m | a.from_step.r | a.from_step.m) == 0 &&
+                (b.from.r | b.from.m | b.from_step.r | b.from_step.m) == 0
+            );
+        }
+
+        // The kept pieces once more, from `pages` pages further in the source.
+        __attribute__((noinline)) bool again(int32_t pages) {
+            for (uint32_t i = 0; i < kept_; ++i) {
+                const Kept kept = kepts_[i];
+                if (!put({kept.spot.page + pages, kept.spot.item}, kept.piece)) {
+                    return false;
                 }
             }
             return true;
@@ -245,19 +303,6 @@ namespace nn {
             }
         }
 
-        // The runs of an axis in a face's 16 places: the first here, more in L1.
-        struct Runs {
-            uint32_t count;
-            Run first;
-            Run* more;
-
-            const Run& at(uint32_t i) const {
-                return i == 0 ? first : more[i - 1];
-            }
-        };
-
-        static_assert(4 * 15 * sizeof(Run) <= kRunBytes);
-
         __attribute__((noinline)) static void collect(
             Axis& axis, int32_t low, Runs& runs
         ) {
@@ -267,6 +312,43 @@ namespace nn {
                 while (axis.next(runs.more[runs.count - 1])) {
                     ++runs.count;
                 }
+                if (
+                    runs.first.n > 1 && runs.first.n < static_cast<int32_t>(runs.count)
+                ) {
+                    cross(runs);
+                }
+            }
+        }
+
+        // Equal runs at equal distances, more than each has elements: taken across,
+        // the first elements of all, then the second ones.
+        static void cross(Runs& runs) {
+            const Run first = runs.first, &second = runs.more[0];
+            Run across = first;
+            across.n = runs.count;
+            across.to_step = second.to - first.to;
+            across.from_step = plus(second.from, first.from, -1);
+            across.pick_step = second.pick - first.pick;
+            for (uint32_t i = 1; i < runs.count; ++i) {
+                const Run& run = runs.more[i - 1];
+                const Place from = plus(first.from, across.from_step, i);
+                if (
+                    run.n != first.n ||
+                    run.to != first.to + int32_t(i) * across.to_step ||
+                    run.from.m != from.m || run.from.r != from.r ||
+                    run.from.c != from.c ||
+                    run.pick != first.pick + int32_t(i) * across.pick_step
+                ) {
+                    return;
+                }
+            }
+            runs.count = first.n;
+            for (int32_t j = 0; j < first.n; ++j) {
+                Run& run = j == 0 ? runs.first : runs.more[j - 1];
+                run = across;
+                run.to += j * first.to_step;
+                run.from = plus(first.from, first.from_step, j);
+                run.pick += j * first.pick_step;
             }
         }
 
@@ -336,7 +418,31 @@ namespace nn {
         bool piece(
             const Place& at, const Rect& rect, uint32_t to, int32_t n, int32_t t
         ) {
-            const Spot spot = source_.spot(at);
+            const Kept kept{
+                source_.spot(at),
+                {
+                    0,
+                    to,
+                    static_cast<uint16_t>(n),
+                    static_cast<uint16_t>(t),
+                    static_cast<int16_t>(source_.stride(rect.along)),
+                    static_cast<int16_t>(rect.to_along),
+                    static_cast<int16_t>(source_.stride(rect.across)),
+                    static_cast<int16_t>(rect.to_across)
+                }
+            };
+            if (alike_) {
+                if (kept_ == kMostKeptPieces) {
+                    alike_ = false;
+                } else {
+                    kepts_[kept_++] = kept;
+                }
+            }
+            return put(kept.spot, kept.piece);
+        }
+
+        // The piece from `spot` on, its `to` counted from the pages being composed.
+        bool put(const Spot& spot, const Piece& like) {
             uint32_t from = lists_.left() == 0 ? 0 : lines_.at(spot);
             if (from == 0) {  // the generation is full: the pages go on in the next
                 close(false);
@@ -347,14 +453,9 @@ namespace nn {
                 from = lines_.at(spot);
             }
             Piece& piece = lists_.add();
+            piece = like;
             piece.from = from;
-            piece.to = data_ + to;
-            piece.n = n;
-            piece.t = t;
-            piece.from_along = source_.stride(rect.along);
-            piece.to_along = rect.to_along;
-            piece.from_across = source_.stride(rect.across);
-            piece.to_across = rect.to_across;
+            piece.to = data_ + like.to;
             return true;
         }
 
@@ -391,6 +492,11 @@ namespace nn {
         Runs runs_[4];  // of the page's halves: two of rows, two of columns
         int32_t on_m_ = -1, on_r_ = -1, on_c_ = -1;
         bool has_m_ = false;
+        // the pieces of the last page of whole columns, and which page that was
+        Kept* kepts_;
+        uint32_t kept_ = 0;
+        int32_t alike_m_ = 0, alike_r_ = 0, alike_c_ = 0;
+        bool alike_ = false;
         Run plane_{};
     };
 
