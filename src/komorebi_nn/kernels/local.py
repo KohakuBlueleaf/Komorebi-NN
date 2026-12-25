@@ -24,6 +24,21 @@ class Local(
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
+    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)  # move/tickets.hpp
+
+    @km.handler
+    def clear(self):
+        """The words other cores write set to zero, once after the load."""
+        km.cxx(
+            """
+            #include "../../common/tokens.hpp"
+            for (uint32_t i = 0; i < 64; ++i) {
+                nn::l1_words(get_write_ptr(tickets))[i] = 0;
+            }
+            """,
+            takes=[self.tickets],
+            on="mover_a",
+        )
 
     @km.handler
     def copy(self):
@@ -86,8 +101,10 @@ class Local(
             #include "../../move/blocks.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
+            const uint32_t words = get_write_ptr(tickets), slot = km::slot(command);
+            const nn::BlockTokens tokens{work, ready, drained, freed};
             return nn::read_blocks(
-                    movement, block, at, work, ready, drained, freed, rank, size
+                    movement, block, at, tokens, words, slot, rank, size
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -96,6 +113,7 @@ class Local(
                 self.ready,
                 self.drained,
                 self.freed,
+                self.tickets,
                 rank,
                 size,
                 self.left_a,

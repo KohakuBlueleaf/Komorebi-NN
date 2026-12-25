@@ -119,13 +119,23 @@ the pieces of its neighbour in the tile row again, from one source page further.
 That walk is for moves of small or odd pieces. Most permutes, transposes and changes of layout go
 by blocks (`blocks`, `plan/blocks.hpp`). A block is the least set of source pages that makes whole
 target pages and nothing else: 32 x 32 tiles' worth of a permute that brings two far dimensions
-together, one tile of a transpose. It fits a core's L1, so each source page is read once, whole
-(or a tile's upper or lower half), and nothing goes between cores.
+together, one tile of a transpose. It fits a core's L1, and no page's content goes between cores.
+A block may take a half or a quarter of each source page instead: the pages are read in several
+reads, but blocks are smaller, so more cores have work and a core waits less for its first. The
+planner makes each candidate and keeps the one of the least estimated time (`BlockPlanner::time`);
+under about 1 KB a read costs its bank as much as a longer one, which is what limits the cutting.
+
+The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
+mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
+rest are given out (`move/tickets.hpp`): a core that is nearly free adds one to a word of the
+command's first core and gets the old value, the number of its next blocks. There is a word for
+each slot of the command ring; the first core zeroes it when every core was told that none is left.
 
 - Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
   block on when its reads are here and a place for what it makes is free.
 - Compute makes the target's pages of them. Runs of neighbours are copied by the pack CPU's
-  vectors, by tables of places made once a command. Where the neighbours of one side are the
+  vectors: as loops of even steps the planner gives (`Nest`), or, where the steps are uneven, by
+  tables of places made once a command (35 to 60 us). Where the neighbours of one side are the
   other's column, unpack, math and pack turn whole tiles first (`kTurnThenCopy`) or last
   (`kCopyThenTurn`): the unpacker transposes a tile in about 40 cycles, the CPU in 5,000.
 - Mover B writes the block's pages. Whole pages that only change places go from mover A to
@@ -137,8 +147,12 @@ gradients of a chunk are one, not six.
 Where no block fits a core, two moves by blocks over tiles between them often do
 (`through_tiles`); the walk takes the rest.
 
-`tests/kernels/movers.cpp` runs both movers' code of a move by blocks on the host and holds
-every read and write against the call's storages and the plan's places in L1.
+`tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks on the host, in
+random order, and holds every read, write and add against the call's storages, the plan's places
+in L1 and the shared word.
+
+A lookup whose index picks whole rows (`kPickRows`: an embedding, rows of a matrix) or whole pages
+(`kPickPages`: images, latents) reads them by the index alone, without the walk.
 
 A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension is
 told to the queue's thread, and element 0 is taken in its place.

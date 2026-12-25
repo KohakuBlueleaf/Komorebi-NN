@@ -98,7 +98,9 @@ def main():
         f" compared {ended - done:.1f}"
     )
     print(f"ran {dict(ran)}, commands {dict(ways)}, wrong {dict(wrong)}")
-    print(f"blocks' reads, bytes, writes, bytes, runs, turns, tagged: {memory.asked}")
+    print(
+        f"blocks' reads, bytes, writes, bytes, runs, turns, tagged, adds: {memory.asked}"
+    )
     far = taken_too_far()
     print(f"past 2^31 elements, wrong {far}")
     return bool(wrong or far)

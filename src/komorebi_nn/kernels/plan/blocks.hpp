@@ -24,6 +24,21 @@ namespace nn::plan {
         return page;
     }
 
+    // Whether each core has blocks enough to ask for its last ones.
+    inline bool given_out(uint32_t count, uint32_t cores) {
+        return cores > 1 && count / cores >= 2;
+    }
+
+    // Which blocks the cores have for their own, and how the others are given out: one
+    // half of an even share, for the slowest core makes two thirds of it.
+    inline void share_out(Blocks& p, uint32_t cores) {
+        constexpr uint32_t kBatches = 16;  // of an even share
+        const uint32_t even = p.count / cores;
+        const bool shared = given_out(p.count, cores);
+        p.own = shared ? std::min<uint32_t>(even / 2, UINT16_MAX) : 0;
+        p.batch = shared ? std::clamp<uint32_t>(even / kBatches, 1, kMostGiven) : 0;
+    }
+
     // `next` as a part of `all`, where they are alike but for the storage read and the
     // pages; false: they are not.
     inline bool add_part(Blocks& all, Blocks next, const Card& card) {
@@ -78,34 +93,56 @@ namespace nn::plan {
                 return std::nullopt;
             }
             std::optional<Blocks> best;
-            uint64_t least = 0;
-            for (const bool half : {false, true}) {
+            double least = 0;
+            const Side& from = move_.from;
+            // a slot holds a whole page, or less: rows of a tile, elements of a row
+            const bool cuts = !whole_ && !(from.tiles && turns_source());
+            const int64_t whole = from.tiles ? 32 : kPageItems;
+            for (int64_t part = whole; part >= whole / 4; part /= 2) {
                 if (
-                    half &&
-                    (
-                        whole_ || !move_.from.tiles || turns_source() ||
-                        move_.from.at.r % 16
-                    )
+                    part != whole &&
+                    (!cuts || (from.tiles ? from.at.r : from.at.c) % part)
                 ) {
-                    continue;
+                    break;
                 }
-                std::optional<Blocks> made = with(half);
-                if (!made) {
-                    continue;
-                }
-                const uint64_t cores = std::min<uint64_t>(card_.cores, made->count);
-                const uint64_t busiest = (
-                    uint64_t((made->count + cores - 1) / cores) * made->to.slots
-                );
-                if (!best || busiest < least) {
+                const std::optional<Blocks> made = with(part);
+                if (made && (!best || time(*made) < least)) {
                     best = made;
-                    least = busiest;
+                    least = time(*made);
                 }
             }
             return best;
         }
 
     private:
+        // Cycles, about: of the core that ends last, and half of what a bank needs, for
+        // the two overlap in part.
+        double time(const Blocks& p) const {
+            constexpr double kAsk = 40;          // of a core for a read
+            constexpr double kBankBytes = 45.5;  // a cycle of a bank
+            constexpr double kUneven = 1.25;     // the slowest core to the mean one
+            const uint32_t cores = std::min(card_.cores, p.count);
+            // and the first block's way through the core, which nothing overlaps
+            const double turns = (
+                given_out(p.count, cores)
+                    ? double(p.count) / cores + 1.5
+                    : (p.count + cores - 1) / cores * kUneven + 1
+            );
+            const bool halves = p.from.side.tiles && p.from.part < 16;
+            const double reads = p.from.slots * (halves ? 2 : 1);
+            const double apart = halves ? 36 : 24;  // of a bank for the shortest read
+            const double read = (
+                std::max(apart, p.from.slots * p.from.bytes / reads / kBankBytes)
+            );
+            const double written = double(p.to.slots) * p.to.bytes;
+            const double byte = p.nests != 0 ? 0.75 : 1.5;  // of a core: loops or tables
+            const double core = turns * (written * byte + reads * kAsk);
+            const double bank = (
+                p.count * (reads * read + written / kBankBytes) / card_.banks
+            );
+            return std::max(core, bank) + std::min(core, bank) / 2;
+        }
+
         // A loop's step on a side: places along one axis.
         struct Along {
             uint32_t axis = 0;
@@ -227,9 +264,9 @@ namespace nn::plan {
                 axis == kAxisM
                     ? 1
                     : !side.tiles
-                        ? kPageItems
-                        : from && axis == kAxisR && half_
-                            ? 16
+                        ? (from ? part_ : kPageItems)
+                        : from && axis == kAxisR
+                            ? part_
                             : 32
             );
         }
@@ -304,7 +341,7 @@ namespace nn::plan {
                     blocks() >= 2 * kBlocksACore * card_.cores
                 ) {
                     loop.each *= 2;
-                    if (half_ && extent(true, kAxisR, false) != 1) {
+                    if (!in_part()) {
                         loop.each /= 2;
                         break;
                     }
@@ -342,11 +379,20 @@ namespace nn::plan {
             return count;
         }
 
-        std::optional<Blocks> with(bool half) {
-            half_ = half;
+        // Whether a block takes one part of a page alone, or whole pages.
+        bool in_part() const {
+            const bool tiles = move_.from.tiles;
+            return (
+                part_ == (tiles ? 32 : kPageItems) ||
+                extent(true, tiles ? kAxisR : kAxisC, false) == 1
+            );
+        }
+
+        std::optional<Blocks> with(int64_t part) {
+            part_ = part;
             close();
-            if (half && extent(true, kAxisR, false) != 1) {
-                return std::nullopt;  // a slot holds one half
+            if (!in_part()) {
+                return std::nullopt;
             }
             join();
             Blocks p{};
@@ -401,7 +447,8 @@ namespace nn::plan {
             }
             const bool row = (step.axis == kAxisR) != turned;
             const int64_t inside = (
-                (place & 15) * (row ? 16 : 1) + (place >> 4 & 1) * (row ? 512 : 256)
+                (place & 15) * (row ? 16 : 1) +
+                (place >> 4 & 1) * (row ? 512 : std::min<int64_t>(s.part, 16) * 16)
             );
             const int64_t slot = step.axis == kAxisR ? s.slots_r : s.slots_c;
             return (place >> 5) * slot * page + (inside << s.side.item);
@@ -440,7 +487,7 @@ namespace nn::plan {
                 }
             }
             if (!p.from.side.tiles) {
-                p.run_from = p.from.side.at.c % kPageItems << p.from.side.item;
+                p.run_from = p.from.side.at.c % p.from.part << p.from.side.item;
             }
             if (!p.to.side.tiles && p.to.side.at.c % kPageItems != 0) {
                 return;
@@ -527,7 +574,8 @@ namespace nn::plan {
         bool lay(bool from, BlockSide& s) {
             s.side = from ? move_.from : move_.to;
             const uint32_t page = kPageItems << s.side.item;
-            s.bytes = from && half_ ? page / 2 : page;
+            s.part = from ? part_ : s.side.tiles ? 32 : kPageItems;
+            s.bytes = s.side.tiles ? page / 32 * s.part : page / kPageItems * s.part;
             const int64_t count = slots(from);
             if (count > kArenaBytes / s.bytes) {
                 return false;
@@ -572,15 +620,19 @@ namespace nn::plan {
                     continue;
                 }
                 slots_[from][i] = slot;
-                if (along.axis == kAxisR && along.step % 32 != 0) {
-                    return false;  // halves of one page
+                const int64_t columns = s.side.tiles ? 32 : kPageItems;
+                if (
+                    along.axis != kAxisM &&
+                    along.step % (along.axis == kAxisR ? 32 : columns)
+                ) {
+                    return false;  // parts of one page
                 }
                 const int64_t pages = (
                     along.axis == kAxisM
                         ? along.step * s.side.matrix
                         : along.axis == kAxisR
                             ? along.step / 32 * s.side.wide
-                            : along.step / page_of(from, kAxisC)
+                            : along.step / columns
                 );
                 add(pages, loop.each, (loop.turns - 1) % loop.each + 1, i);
             }
@@ -643,10 +695,12 @@ namespace nn::plan {
 
         // The arena: the descriptor, the tables, the stage, the blocks of both sides.
         bool place(Blocks& p, bool copies) const {
-            constexpr uint32_t kAhead = 128 * 2048;  // bytes of a side on their way
+            // bytes of a side on their way: more bring nothing sooner, and what one
+            // core holds no other can take
+            constexpr uint32_t kAhead = 32768;
             const uint32_t from = p.from.slots * p.from.bytes;
             const uint32_t to = p.to.slots * p.to.bytes;
-            uint32_t at = (sizeof(Blocks) + 63) / 64 * 64;
+            uint32_t at = kBlocksRoomAt;
             p.at_tables = at;
             at += copies && p.nests == 0 ? (kTableBytes + 63) / 64 * 64 : 0;
             p.at_stage = at;
@@ -698,7 +752,7 @@ namespace nn::plan {
         std::vector<Turns> loops_;
         BlockWay way_ = kCopyRuns;
         int run_ = 0;
-        bool half_ = false;
+        int64_t part_ = 32;  // a source slot's, BlockSide's
         uint16_t slots_[2][kMostLoops] =
             {};  // of a turn, the target's and the source's
     };

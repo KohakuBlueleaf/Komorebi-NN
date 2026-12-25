@@ -61,10 +61,12 @@ namespace nn {
         Side side;
         uint16_t slots;             // pages of a block
         uint16_t slots_r, slots_c;  // slots from a tile row, a tile column to the next
-        uint16_t bytes;  // of a slot: a page, or a tile's upper or lower half
-        uint32_t rings;  // blocks in L1
-        uint32_t at;     // the first one's place in the arena
-        uint32_t spans;
+        uint16_t bytes;             // of a slot
+        uint32_t rings;             // blocks in L1
+        uint32_t at;                // the first one's place in the arena
+        uint16_t spans;
+        uint16_t
+            part;  // what a slot holds: rows of a tile, or elements of a dense page
         PageSpan span[kMostSpans];
     };
 
@@ -93,10 +95,21 @@ namespace nn {
         uint8_t nests;      // the copies as loops around a run; 0: by Runs' tables
         uint8_t run_bytes;  // of that run
         uint32_t run_from;  // the first one's place in a block's source pages
+        uint16_t own;       // blocks each core has for its own; the others are given
+        uint16_t batch;     // out so many at a time; 0: none are, all are shared evenly
         Nest nest[kMostNests];
         BlockPart part[kMostParts];
         BlockLoop loop[kMostLoops];  // last: of a bound known, its walks are unrolled
     };
+
+    constexpr uint32_t kMostGiven = 8;
+    // Behind the descriptor: the numbers of the blocks given to this core, then the
+    // word for the answer of the core that gives them out.
+    constexpr uint32_t kNumbers = 64;
+    constexpr uint32_t kNumbersAt = (sizeof(Blocks) + 63) / 64 * 64;
+    constexpr uint32_t kAnswerAt = kNumbersAt + kNumbers * 4;
+    constexpr uint32_t kBlocksRoomAt = kAnswerAt + 64;
+    static_assert(2 * kMostRings + 2 * kMostGiven <= kNumbers);
 
     constexpr uint32_t kFaceItems = 16;  // of a face's row
 

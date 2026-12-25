@@ -506,10 +506,11 @@ namespace nn::plan {
         }
     }
 
-    inline Command command_of(const Blocks& blocks, const Card& card) {
+    inline Command command_of(Blocks blocks, const Card& card) {
         Command command;
         command.kernel = Kernel::move_blocks;
         command.cores = std::min(card.cores, blocks.count);
+        share_out(blocks, command.cores);
         command.reads = {blocks.from.side.address};
         command.writes = {blocks.to.side.address};
         command.block = bytes_of(blocks);
@@ -678,11 +679,13 @@ namespace nn::plan {
         Blocks all, more;
         std::memcpy(&all, command.block.data(), sizeof(all));
         std::memcpy(&more, next.block.data(), sizeof(more));
+        all.own = more.own = all.batch = more.batch = 0;
         if (!add_part(all, more, card)) {
             return false;
         }
-        command.block = bytes_of(all);
         command.cores = std::min(card.cores, all.count);
+        share_out(all, command.cores);
+        command.block = bytes_of(all);
         command.reads.push_back(next.reads[0]);
         return true;
     }

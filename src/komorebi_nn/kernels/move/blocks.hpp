@@ -6,18 +6,19 @@
 
 #include "../common/tokens.hpp"
 #include "blocks.h"
+#include "tickets.hpp"
 
 namespace nn {
 
-    // Calls visit(page, slot) for each page of block `number` on a side, from byte
-    // `offset` of the page on.
+    // Calls visit(page, slot, offset) for each slot of block `number` on a side: what
+    // it holds begins at byte `offset` of the page.
     template <typename Visit>
     inline void block_pages(
         const Blocks& p, const BlockSide& s, uint32_t number, Visit visit
     ) {
         const bool from = &s == &p.from;
         const uint32_t each = p.count / p.parts;
-        const BlockPart& part = p.part[number / each];
+        const BlockPart& first = p.part[number / each];
         number %= each;
         uint32_t at[3] = {
             uint32_t(s.side.at.m), uint32_t(s.side.at.r), uint32_t(s.side.at.c)
@@ -35,14 +36,15 @@ namespace nn {
             at[step.axis] += turn * loop.each * step.step;
             last |= (turn + 1 == loop.blocks) << i;
         }
-        uint32_t page = at[2] >> kPageShift, offset = 0;
+        uint32_t page = at[2] >> kPageShift;
+        uint32_t offset = at[2] & (kPageItems - s.part);
         if (s.side.tiles) {
             page = at[0] * s.side.matrix + (at[1] >> 5) * s.side.wide + (at[2] >> 5);
-            offset = (
-                (at[1] & 16) != 0 && s.bytes != kPageItems << s.side.item ? s.bytes : 0
-            );
+            const uint32_t row = at[1] & (32 - s.part);
+            offset = (row & 16) << 5 | (row & 15) << 4;
         }
-        page += from ? part.from : part.to;
+        page += from ? first.from : first.to;
+        offset <<= s.side.item;
         uint32_t counts[kMostSpans], turns[kMostSpans];
         for (uint32_t i = 0; i < s.spans; ++i) {
             const PageSpan& span = s.span[i];
@@ -81,17 +83,48 @@ namespace nn {
 
 namespace nn {
 
-    // Mover A's part. Each block's number + 1 goes to compute, or for whole pages to
-    // mover B (`ready`), once it is here and a place for what it makes is free.
+    // A core's share of the blocks: its own ones first, then those it was given.
+    class Share {
+    public:
+        Share(const Blocks& p, uint32_t arena, uint32_t rank, uint32_t size) :
+            first_(p.batch != 0 ? p.own * rank : p.count * rank / size),
+            own_(p.batch != 0 ? p.own : p.count * (rank + 1) / size - first_),
+            numbers_(l1_words(arena + kNumbersAt)) {
+        }
+
+        uint32_t own() const {
+            return own_;
+        }
+
+        // The number of this core's block `index`.
+        uint32_t number(uint32_t index) const {
+            return index < own_ ? first_ + index : numbers_[index % kNumbers];
+        }
+
+        void set(uint32_t index, uint32_t number) {
+            numbers_[index % kNumbers] = number;
+        }
+
+    private:
+        const uint32_t first_, own_;
+        volatile tt_l1_ptr uint32_t* const numbers_;
+    };
+
+    // The buffers of a command's tokens.
+    struct BlockTokens {
+        uint32_t work, ready, drained, freed;
+    };
+
+    // Mover A's part. A block's number in this core + 1 goes to compute, whole pages'
+    // to mover B (`ready`), once it is here and a place for what it makes is free.
     template <typename Core>
     __attribute__((noinline)) bool read_blocks(
         Core& core,
         const km::Block& block,
         uint32_t arena,
-        uint32_t work,
-        uint32_t ready,
-        uint32_t drained,
-        uint32_t freed,
+        const BlockTokens& tokens,
+        uint32_t words,
+        uint32_t slot,
         uint32_t rank,
         uint32_t size
     ) {
@@ -104,25 +137,43 @@ namespace nn {
         invalidate_l1_cache();
         const Blocks& p = *reinterpret_cast<const Blocks*>(arena);
         const BlockSide& s = p.from;
-        const uint32_t first = p.count * rank / size;
-        const uint32_t count = p.count * (rank + 1) / size - first;
-        if (!give(core, work, arena)) {
+        if (!give(core, tokens.work, arena)) {
             return false;
         }
         const bool whole = p.way == kWholePages;
-        const uint32_t next = whole ? ready : work;
-        core.consume(drained);
-        core.consume(freed);
-        uint32_t asked = 0, given = 0, read = 0, written = 0;
+        // fewer rows than a face has lie in its two halves of the tile
+        const uint32_t packets = s.side.tiles && s.part < 16 ? 2 : 1;
+        const uint32_t bytes = s.bytes / packets, face = 256 << s.side.item;
+        const uint32_t next = whole ? tokens.ready : tokens.work;
+        core.consume(tokens.drained);
+        core.consume(tokens.freed);
+        Share share(p, arena, rank, size);
+        Tickets<Core> tickets(core, words, slot, rank, arena + kAnswerAt);
+        const uint32_t shared = p.own * size;  // the first block given out
+        bool more = p.batch != 0;              // there may be some left
+        uint32_t known = share.own(), asked = 0, given = 0, read = 0, written = 0;
         const auto step = [&] {
             bool moved = false;
-            for (; read < given && unread(drained) != 0; ++read, moved = true) {
-                cb_pop_front(drained, 1);
+            for (; read < given && unread(tokens.drained) != 0; ++read, moved = true) {
+                cb_pop_front(tokens.drained, 1);
             }
-            for (; written < given && unread(freed) != 0; ++written, moved = true) {
-                cb_pop_front(freed, 1);
+            for (; written < given && unread(tokens.freed) != 0; moved = true) {
+                cb_pop_front(tokens.freed, 1);
+                ++written;
             }
             read = whole ? written : read;
+            uint32_t ticket = 0;
+            if (tickets.asked() && tickets.came(ticket)) {
+                uint32_t number = shared + ticket * p.batch;
+                more = number < p.count;
+                moved = true;
+                for (uint32_t i = 0; i < p.batch && number < p.count; ++i) {
+                    share.set(known++, number++);
+                }
+            }
+            if (more && !tickets.asked() && known - asked <= p.batch) {
+                tickets.ask();
+            }
             if (
                 given < asked && given - written < p.to.rings &&
                 ncrisc_noc_read_with_transaction_id_flushed(
@@ -132,7 +183,7 @@ namespace nn {
                 ++given;
                 return give(core, next, given);
             }
-            if (asked < count && asked - read < s.rings) {
+            if (asked < known && asked - read < s.rings) {
                 const uint32_t tag = 1 + asked % s.rings;
                 noc_async_read_set_trid(tag);
                 const uint32_t to = block_at(s, arena, asked);
@@ -140,19 +191,23 @@ namespace nn {
                 block_pages(
                     p,
                     s,
-                    first + asked,
+                    share.number(asked),
                     [&](uint32_t page, uint32_t slot, uint32_t offset) {
-                        while (
-                            s.slots > NOC_MAX_TRANSACTION_ID_COUNT &&
-                            noc_available_transactions(noc_index, tag) == 0
-                        ) {
-                            // the tag's counter holds no more reads
+                        for (uint32_t i = 0; i < packets; ++i) {
+                            while (
+                                s.slots * packets > NOC_MAX_TRANSACTION_ID_COUNT &&
+                                noc_available_transactions(noc_index, tag) == 0
+                            ) {
+                                // the tag's counter holds no more reads
+                            }
+                            noc_async_read_one_packet(
+                                page_noc(
+                                    s.side.address, page, page_bytes, offset + i * face
+                                ),
+                                to + slot * s.bytes + i * bytes,
+                                bytes
+                            );
                         }
-                        noc_async_read_one_packet(
-                            page_noc(s.side.address, page, page_bytes, offset),
-                            to + slot * s.bytes,
-                            s.bytes
-                        );
                     }
                 );
                 ++asked;
@@ -160,12 +215,18 @@ namespace nn {
             }
             return moved;
         };
-        while (written < count || read < count) {
+        while (more || written < known || read < known) {
             if (!core.wait(step)) {
                 return false;
             }
         }
         noc_async_read_set_trid(0);
+        if (p.batch != 0 && rank == 0) {  // each core was told once that none is left
+            const uint32_t batches = (p.count - shared + p.batch - 1) / p.batch;
+            if (!tickets.close(batches + size)) {
+                return false;
+            }
+        }
         return give(core, next, kEnd);
     }
 
@@ -188,7 +249,7 @@ namespace nn {
             *reinterpret_cast<const Blocks*>(reinterpret_cast<uint32_t>(block.words))
         );
         const BlockSide& s = p.to;
-        const uint32_t first = p.count * rank / size;
+        const Share share(p, arena, rank, size);
         const uint32_t made = p.way == kWholePages ? ready : done;
         for (uint32_t word = 0;;) {
             if (!take(core, made, word)) {
@@ -199,7 +260,10 @@ namespace nn {
             }
             const uint32_t from = block_at(s, arena, word - 1);
             block_pages(
-                p, s, first + word - 1, [&](uint32_t page, uint32_t slot, uint32_t) {
+                p,
+                s,
+                share.number(word - 1),
+                [&](uint32_t page, uint32_t slot, uint32_t) {
                     noc_async_write_one_packet(
                         from + slot * s.bytes,
                         page_noc(s.side.address, page, s.bytes, 0),

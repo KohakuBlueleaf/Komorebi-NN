@@ -48,12 +48,11 @@ namespace nn {
         At start(uint32_t axes) const {
             const Side& side = side_.side;
             if (!side.tiles) {
-                return {0, 0, axes >> kAxisC & 1 ? side.at.c & (kPageItems - 1) : 0};
+                return {0, 0, axes >> kAxisC & 1 ? side.at.c & (side_.part - 1u) : 0};
             }
-            const bool half = side_.bytes != kPageItems << side.item;
             return {
                 0,
-                axes >> kAxisR & 1 ? side.at.r & (half ? 15u : 31u) : 0,
+                axes >> kAxisR & 1 ? side.at.r & (side_.part - 1u) : 0,
                 axes >> kAxisC & 1 ? side.at.c & 31u : 0
             };
         }
@@ -68,8 +67,10 @@ namespace nn {
                 (at.r >> 5) * side_.slots_r + (at.c >> 5) * side_.slots_c
             );
             const uint32_t row = turned_ ? at.c : at.r, column = turned_ ? at.r : at.c;
+            const uint32_t face = side_.part < 16 ? side_.part * 16 : 256;
             const uint32_t item = (
-                (row & 16) << 5 | (column & 16) << 4 | (row & 15) << 4 | (column & 15)
+                (row & 16) << 5 | (row & 15) << 4 | (column >> 4 & 1) * face |
+                (column & 15)
             );
             return slots + page * side_.bytes + (item << side.item);
         }
