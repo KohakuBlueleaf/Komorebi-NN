@@ -50,6 +50,8 @@ namespace knn::host {
 
         Memory memory() override;
         void reset_peak() override;
+        std::vector<Timed> time(bool on) override;
+        void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
         Rates rates() const override;
 

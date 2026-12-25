@@ -23,11 +23,21 @@ namespace nn::plan {
         return view.store.tiles ? -1 : view.offset;
     }
 
+    // The view with dimension `dim` after the others.
+    inline View last_of(View view, size_t dim) {
+        for (size_t i = dim; i + 1 < view.sizes.size(); ++i) {
+            std::swap(view.sizes[i], view.sizes[i + 1]);
+            std::swap(view.strides[i], view.strides[i + 1]);
+        }
+        return view;
+    }
+
     // The view's elements in dense rows, in order: where they lie so already, there.
     inline std::pair<uint32_t, uint32_t> in_rows(
         const View& view, const Card& card, std::vector<Command>& commands
     ) {
         const int64_t first = dense_from(view);
+        refuse_far(view, view.sizes, "source");
         if (first >= 0) {
             return {view.store.address, uint32_t(first)};
         }
@@ -35,6 +45,20 @@ namespace nn::plan {
         rows.address = scratch_of(rows, card);
         plan_move(view.sizes, view, View::whole(rows), card, commands);
         return {rows.address, 0};
+    }
+
+    // Where a kernel writes `to` as dense rows from a page's start: there, or in rows
+    // of their own that `after` takes with where they go.
+    inline uint32_t made_in_rows(
+        const View& to, const Card& card, std::vector<std::pair<View, View>>& after
+    ) {
+        if (dense_from(to) == 0) {
+            return to.store.address;
+        }
+        Store rows{0, to.store.type, false, to.sizes};
+        rows.address = scratch_of(rows, card);
+        after.push_back({View::whole(rows), to});
+        return rows.address;
     }
 
     // target[.., index[.., i, ..], ..] op= source[.., i, ..] along `dim`; the index has
@@ -156,6 +180,7 @@ namespace nn::plan {
         command.reads = {call.index, call.source, call.target};
         command.writes = {call.target};
         command.block = bytes_of(call);
+        command.indexed = true;
         commands.push_back(std::move(command));
     }
 

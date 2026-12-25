@@ -41,7 +41,11 @@ KERNELS = [
     "scatter",
     "attention_backward",
     "sort",
+    "scan",
+    "nonzero",
+    "pool",
     "normalize_backward",
+    "poison",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 ARENA_PAGE = 64 << 10
@@ -326,7 +330,7 @@ class Cards:
         if channel is None or channel.size < STAGING_LEAST:
             raise km.KomorebiError(
                 f"card {self.session.cards[i]}: no host channel: the queue needs one "
-                f"of {STAGING_LEAST >> 20} MiB or more (a 1 GiB hugepage a card)"
+                f"of {STAGING_LEAST >> 20} MiB or more (the driver maps 1 GiB a card at the open)"
             )
         return channel
 

@@ -5,3 +5,8 @@ __pycache__/
 *.egg-info/
 results/
 generated/
+# what the examples download and write
+/data/
+/diffusion/
+/classifier/
+/language/

@@ -617,6 +617,10 @@ namespace knn {
         counts_[what] += n;
     }
 
+    std::vector<Timed> CardMemory::time(bool on) {
+        return queue_->time(on);
+    }
+
     std::vector<std::pair<std::string, int64_t>> CardMemory::counts() const {
         std::lock_guard<std::mutex> hold(mutex_);
         return {counts_.begin(), counts_.end()};

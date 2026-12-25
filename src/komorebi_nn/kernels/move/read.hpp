@@ -20,18 +20,21 @@ namespace nn {
     template <typename Core>
     class Picks {
     public:
-        Picks(Core& core, const Move& move, uint32_t arena) :
+        Picks(Core& core, const Move& move, uint32_t arena, uint64_t outside) :
             core_(core),
             source_(move.pick),
             side_(move.pick),
             most_(move.gather),
-            lines_(arena + kPicksAt) {
+            arena_(arena),
+            lines_(arena + kPicksAt),
+            outside_(outside) {
             for (uint32_t i = 0; i < kPickLines; ++i) {
                 held_[i] = 0xFFFFFFFFu;
             }
         }
 
-        // The index's element number `item`; false: outside the range, or gave up.
+        // The index's element number `item`, 0 for one outside the range, which is
+        // told; false: gave up.
         bool value(int32_t item, int32_t& value) {
             constexpr uint32_t kItems = kPickLineBytes / 4;
             const Spot spot = source_.spot({0, 0, item});
@@ -57,10 +60,14 @@ namespace nn {
                 held_[slot] = line;
             }
             value = l1_words(at)[spot.item % kItems];
-            return (
-                static_cast<uint32_t>(value) < most_ ||
-                core_.gave_up_at(km::kGaveBadItem, km::kWhereData, __LINE__)
-            );
+            if (static_cast<uint32_t>(value) >= most_) {
+                if (outside_ != 0) {
+                    tell_outside(outside_, arena_, value, most_);
+                    outside_ = 0;  // one is enough
+                }
+                value = 0;
+            }
+            return true;
         }
 
     private:
@@ -68,7 +75,8 @@ namespace nn {
         Core& core_;
         Source source_;
         const Side& side_;
-        uint32_t most_, lines_;
+        uint32_t most_, arena_, lines_;
+        uint64_t outside_;  // 0: told
         uint32_t held_[kPickLines];
     };
 
@@ -84,7 +92,8 @@ namespace nn {
             const Move& move,
             uint32_t arena,
             const MoveTokens& tokens,
-            Lists<Core>& lists
+            Lists<Core>& lists,
+            uint64_t outside
         ) :
             Base(move, arena, kMoveRoom, lists),
             core_(core),
@@ -92,7 +101,7 @@ namespace nn {
             work_(tokens.work),
             freed_(tokens.freed),
             bytes_(kPageItems << move.to.item),
-            picks_(core, move, arena) {
+            picks_(core, move, arena, outside) {
         }
 
         // The pages [first, end) of the target's, in the order m, tile row, column.
@@ -350,7 +359,8 @@ namespace nn {
         uint32_t arena,
         const MoveTokens& tokens,
         uint32_t rank,
-        uint32_t size
+        uint32_t size,
+        uint64_t outside
     ) {
         if (block.bytes != sizeof(Move)) {
             return false;
@@ -360,7 +370,7 @@ namespace nn {
         );
         const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
         Lists<Core> lists(core, arena, kMoveRoom, tokens.work, tokens.drained);
-        Mover<Core> mover(core, move, arena, tokens, lists);
+        Mover<Core> mover(core, move, arena, tokens, lists, outside);
         return mover.run(pages * rank / size, pages * (rank + 1) / size);
     }
 

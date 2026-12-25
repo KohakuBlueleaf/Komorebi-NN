@@ -2,11 +2,13 @@
 // (kernels/plan), each given to the queue with the storages it reads and writes.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +27,8 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+
+        void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
         void move(const Operand& in, const Tensor& out) override;
         void write(WriteOp op, const Operand& target, const Operand& value) override;
@@ -157,8 +161,17 @@ namespace knn {
             const ProductPlanner& plan
         );
         uint32_t keep(const std::vector<uint32_t>& words, int card);
+        // Fills the arenas of the cores `commands` take, once nothing else runs.
+        void fill_arenas(const std::vector<std::optional<Command>>& commands);
+        // Adds the command that fills a new scratch storage of a call.
+        void fill_scratch(
+            uint32_t address, uint64_t bytes, uint32_t page_bytes, Commands& commands
+        );
 
         std::vector<uint32_t> kernels_;
+        std::atomic<int64_t> poison_{-1};       // the word; negative: none
+        std::atomic<int64_t> poison_only_{-1};  // the one command; negative: all
+        std::atomic<int64_t> poisonable_{0};    // the commands since
         std::mutex products_lock_;
         std::vector<nn::plan::Products> products_;        // of each card
         std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address

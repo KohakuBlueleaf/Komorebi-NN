@@ -19,7 +19,8 @@ namespace nn {
             uint32_t arena,
             uint32_t work,
             uint32_t drained,
-            uint32_t freed
+            uint32_t freed,
+            uint64_t outside
         ) :
             core_(core),
             call_(call),
@@ -27,7 +28,8 @@ namespace nn {
             work_(work),
             drained_(drained),
             freed_(freed),
-            item_(item_shift(call.type)) {
+            item_(item_shift(call.type)),
+            outside_(outside) {
             begin();
         }
 
@@ -286,8 +288,9 @@ namespace nn {
                         return false;
                     }
                 }
-                if (largest >= call_.size) {
-                    return core_.gave_up_at(km::kGaveBadItem, km::kWhereData, __LINE__);
+                if (largest >= call_.size && outside_ != 0) {  // it landed nowhere
+                    tell_outside(outside_, arena_, largest, call_.size);
+                    outside_ = 0;
                 }
                 i += count;
             }
@@ -450,6 +453,7 @@ namespace nn {
         Core& core_;
         const Scatter& call_;
         const uint32_t arena_, work_, drained_, freed_, item_;
+        uint64_t outside_;  // where an index outside is told; 0: it is
         // the window at hand
         ScatterWindow* window_ = nullptr;
         uint32_t half_ = 0, data_ = 0, page_ = 0, first_row_ = 0, first_column_ = 0;
@@ -477,7 +481,8 @@ namespace nn {
         uint32_t drained,
         uint32_t freed,
         uint32_t rank,
-        uint32_t size
+        uint32_t size,
+        uint64_t outside
     ) {
         if (block.bytes != sizeof(Scatter)) {
             return false;
@@ -490,7 +495,7 @@ namespace nn {
         if (!give(core, work, arena)) {
             return false;
         }
-        ScatterReader<Core> reader(core, call, arena, work, drained, freed);
+        ScatterReader<Core> reader(core, call, arena, work, drained, freed, outside);
         return reader.run(call.windows * rank / size, call.windows * (rank + 1) / size);
     }
 

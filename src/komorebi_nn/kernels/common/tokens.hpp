@@ -33,6 +33,27 @@ namespace nn {
         );
     }
 
+    // Where `command` tells an index outside its dim.
+    inline uint64_t outside_noc(const km_command_t& command) {
+        return (
+            get_noc_addr_from_bank_id<true>(
+                (command.a8 >> KM_BLOCK_BANK_SHIFT) - 1, command.a7 + kOutsideAt
+            )
+        );
+    }
+
+    // Tells the queue's thread of an index outside a dim of `size`, before this command
+    // ends; the command goes on. arena: this core's.
+    __attribute__((noinline)) inline void tell_outside(
+        uint64_t to, uint32_t arena, int32_t index, uint32_t size
+    ) {
+        volatile tt_l1_ptr uint32_t* made = l1_words(arena + kOutsideMade);
+        made[0] = size;
+        made[1] = static_cast<uint32_t>(index);
+        noc_async_write(arena + kOutsideMade, to, 16);
+        noc_async_write_barrier();
+    }
+
     // Tokens this CPU pushed into a buffer that its reader has not popped yet.
     inline uint32_t unread(uint32_t buffer) {
         return (

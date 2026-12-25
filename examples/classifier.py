@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from diffusion import CLASSES, Cifar
+from cifar import CLASSES, Cifar
 from torch import nn
 from torch.utils.data import DataLoader
 

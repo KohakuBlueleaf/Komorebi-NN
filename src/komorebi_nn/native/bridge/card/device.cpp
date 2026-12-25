@@ -1,6 +1,7 @@
 #include "bridge/card/device.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -13,8 +14,11 @@
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
+#include "kernels/plan/nonzero.hpp"
 #include "kernels/plan/norm.hpp"
+#include "kernels/plan/pool.hpp"
 #include "kernels/plan/reduce.hpp"
+#include "kernels/plan/scan.hpp"
 #include "kernels/plan/scatter.hpp"
 #include "kernels/plan/sort.hpp"
 #include "komorebi/abi/km_abi.h"
@@ -65,7 +69,7 @@ namespace knn {
 
         static_assert(
             static_cast<int>(plan::Op::count_) == static_cast<int>(Op::count_) &&
-            nn::kScalarBit == kScalar
+            nn::kScalarBit == kScalar && nn::kOutsideAt == KNQ_OUTSIDE_AT
         );
 
         plan::Program program_of(const Program& from) {
@@ -88,6 +92,10 @@ namespace knn {
                 });
             }
             return to;
+        }
+
+        plan::Window window_of(const Window& window) {
+            return {list(window.stride), list(window.pad_low), list(window.dilation)};
         }
 
         // The views a plan takes for one card; one that is not there is null.
@@ -169,6 +177,54 @@ namespace knn {
         return at;
     }
 
+    void CardDevice::poison(std::optional<uint32_t> word, std::optional<int64_t> only) {
+        poison_only_ = only.value_or(-1);
+        poisonable_ = 0;
+        poison_ = word ? static_cast<int64_t>(*word) : -1;
+    }
+
+    void CardDevice::fill_arenas(const std::vector<std::optional<Command>>& commands) {
+        const uint32_t kernel = kernels_.at(static_cast<size_t>(plan::Kernel::poison));
+        std::vector<std::optional<Command>> fills(commands.size());
+        for (size_t c = 0; c < commands.size(); ++c) {
+            if (commands[c]) {
+                Command& fill = fills[c].emplace();
+                fill.handler = kernel & 0xFF;
+                fill.program = kernel >> 8;
+                fill.cores = commands[c]->cores;
+                fill.args[0] = static_cast<uint32_t>(poison_.load());
+            }
+        }
+        queue_->wait(queue_->last());
+        const int64_t number = poisonable_++, only = poison_only_;
+        if (only < 0 || only == number) {
+            queue_->wait(queue_->call("poison", {}, {}, fills));
+        }
+    }
+
+    // The first of the commands that use the scratch.
+    void CardDevice::fill_scratch(
+        uint32_t address, uint64_t bytes, uint32_t page_bytes, Commands& commands
+    ) {
+        const auto word = static_cast<uint32_t>(poison_.load());
+        const DType type = (
+            page_bytes == bytes_of(DType::fp32, kPageElements)
+                ? DType::fp32
+                : page_bytes == bytes_of(DType::bf16, kPageElements)
+                    ? DType::bf16
+                    : DType::u8
+        );
+        const plan::Store store{
+            address,
+            static_cast<uint8_t>(type),
+            false,
+            {static_cast<int64_t>(bytes / page_bytes) * kPageElements}
+        };
+        const plan::Card at{workers(0), queue_->banks(), {}, 0, {}};
+        const double value = type == DType::u8 ? 127 : std::bit_cast<float>(word);
+        fill(plan::View::whole(store), value, at, commands);
+    }
+
     void CardDevice::run(
         const char* name, std::vector<Tensor> operands, const Planner& plan
     ) {
@@ -184,7 +240,13 @@ namespace knn {
                 between.shape = {pages * kPageElements};
                 between.storage = queue_->allocate(bytes);
                 operands.push_back(between);
-                return address(between, c);
+                const uint32_t to = address(between, c);
+                if (poison_ >= 0 && poison_only_ < 0) {
+                    fill_scratch(
+                        to, bytes[c] * queue_->banks(), page_bytes, planned[c]
+                    );
+                }
+                return to;
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
@@ -240,6 +302,7 @@ namespace knn {
                 command.program = kernel >> 8;
                 command.cores = from.cores;
                 command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
+                command.indexed = from.indexed;
                 command.block = {
                     reinterpret_cast<const uint32_t*>(from.block.data()),
                     from.block.size() / 4
@@ -247,6 +310,9 @@ namespace knn {
                 commands[c] = command;
                 name_all(from.reads, c, reads);
                 name_all(from.writes, c, writes);
+            }
+            if (poison_ >= 0) {
+                fill_arenas(commands);
             }
             queue_->call(name, reads, writes, commands);
         }
@@ -265,6 +331,9 @@ namespace knn {
             case Call::gather:
             case Call::scatter:
             case Call::sort:
+            case Call::scan:
+            case Call::nonzero:
+            case Call::max_pool:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -437,12 +506,7 @@ namespace knn {
         const Window& window,
         const Operand& out
     ) {
-        plan::Window how;
-        for (int d = 0; d + 2 < x.views[0].sizes.size(); ++d) {
-            how.stride.push_back(window.stride[d]);
-            how.before.push_back(window.pad_low[d]);
-            how.dilation.push_back(window.dilation[d]);
-        }
+        const plan::Window how = window_of(window);
         product(
             "conv",
             {&x, &w, &bias},
@@ -716,9 +780,22 @@ namespace knn {
     }
 
     void CardDevice::max_pool(
-        const Operand&, const Dims&, const Window&, const Operand&, const Operand&
+        const Operand& x,
+        const Dims& kernel,
+        const Window& window,
+        const Operand& out,
+        const Operand& indices
     ) {
-        missing("max_pool");
+        run("max_pool", {x.base, out.base, indices.base}, [&](int c, auto&... at) {
+            plan::plan_pool(
+                view_of(x, c),
+                list(kernel),
+                window_of(window),
+                view_of(out, c),
+                view_of(indices, c),
+                at...
+            );
+        });
     }
 
     static_assert(
@@ -748,8 +825,25 @@ namespace knn {
             });
     }
 
-    void CardDevice::scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) {
-        missing("scan");
+    static_assert(
+        static_cast<int>(nn::ScanOp::kRunLeast) == static_cast<int>(ScanOp::min)
+    );
+
+    void CardDevice::scan(
+        ScanOp op, const Operand& in, int dim, const Tensor& out, const Tensor& indices
+    ) {
+        run("scan", given({in.base, out, indices}), [&](int c, auto&... at) {
+            CardViews seen{cards(), c};
+            const plan::View* const places = seen(indices);
+            plan::plan_scan(
+                static_cast<nn::ScanOp>(op),
+                view_of(in, c),
+                dim,
+                *seen(out),
+                places,
+                at...
+            );
+        });
     }
 
     void CardDevice::sort(
@@ -775,8 +869,35 @@ namespace knn {
             });
     }
 
-    Tensor CardDevice::nonzero(const Operand&) {
-        missing("nonzero");
+    Tensor CardDevice::nonzero(const Operand& in) {
+        const Placement same = Placement::same();
+        const auto rows = [&](const Dims& shape) {
+            return empty(DType::i32, shape, same, true);
+        };
+        const Tensor counts = rows({plan::counts_of(in.shape.count())});
+        Tensor out;
+        const auto find = [&](std::vector<Tensor> operands) {
+            run("nonzero", std::move(operands), [&](int c, auto&... at) {
+                CardViews seen{cards(), c};
+                const plan::View* const places = seen(out);
+                plan::plan_nonzero(
+                    view_of(in, c),
+                    seen(counts)->store,
+                    places ? &places->store : nullptr,
+                    at...
+                );
+            });
+        };
+        find({in.base, counts});
+        const Tensor sum = rows({1});
+        reduce(ReduceOp::sum, Operand(counts, cards()), 1, 0, sum);
+        int32_t found = 0;
+        download(sum, &found);
+        out = rows({found, in.shape.size()});
+        if (out.count() != 0) {
+            find({in.base, counts, out});
+        }
+        return out;
     }
 
 }  // namespace knn

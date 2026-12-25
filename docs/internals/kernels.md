@@ -410,6 +410,44 @@ order throughout: digits are placed in order, and a merge takes the first run's 
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
 
+## A running sum
+
+`plan_scan` (`plan/scan.hpp`) gives the running sum, product, maximum or minimum along one
+dimension, which becomes the last of dense rows. A core makes a range of the result's pages
+on its pack CPU, one element after the other in 32 bits, and rounds what it writes once. The
+range may begin inside a line, so a core first needs what the line comes to before it. Where
+a line is no longer than a range, the core reads the line from its start and writes only its
+own part. Where it is longer, a command before makes every core run over its range and leave
+what its last line comes to there, 64 bytes a core; each core then joins those of the cores
+before it, back to the line's start. Of equal maxima the last one's place counts, and a NaN
+stays.
+
+`tests/queue/scans_in_torch.py` compares them with float64 on the CPU, samples tokens from a
+distribution, and prints what they cost.
+
+## The places of what is not 0
+
+`plan_nonzero` (`plan/nonzero.hpp`) takes two rounds, since the size of the result is a value.
+A command counts what each page of the source has; the sum of the counts is the one number
+the host waits for. It makes the result, dense rows of 32-bit places, and a second command
+gives each core a range of its pages: the core adds up the counts until it meets its first
+place, reads only the source's pages that hold its own, lists the elements found in vectors
+and writes their places along each dimension. `scans_in_torch.py` compares this too.
+
+## Max pooling
+
+`plan_pool` (`plan/pool.hpp`) takes one to three dimensions, the image and the results in
+dense rows with the channels last. A core makes a range of the results' pages: mover A brings
+the rows of the source under a piece of a row of the result, and the pack CPU goes through
+each window with a vector of channels at a time. It compares integers in the order of the
+floats, so that the first of equal values gives the place, and a NaN, the last one, wins as in
+torch. A piece whose rows do not fit L1 is folded in several tasks, a row too wide in parts.
+
+The gradient is a scatter of the result's gradient to the places. The result's pages bound the
+cores at work: a pooling over whole images gives few, and is slow for its size.
+`tests/queue/pools_in_torch.py` compares values, places and gradients with the CPU's, trains a
+small network on both and prints what a pooling costs.
+
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
@@ -442,6 +480,13 @@ outputs, on the host; with `--card` the same on a card; with `--steps` random pr
 integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and
 `bench_map.py` print times. `test_reduce.py` plans random reductions, and with `--card` runs and
 judges them; `bench_reduce.py` prints their times.
+
+`tests/queue/poisoned.py` finds what reads memory nothing has written: every family at drawn
+shapes, with the cards' working memory as it is, filled with NaN and filled with 1e30, all three bit
+for bit the same (3,900 cases in 50 seconds). `--run nan SCRIPT` runs any script so.
+It is `komorebi_nn.poison(value)`: from then on a command fills the arena of the cores the next one
+takes, and a call's scratch storages are filled when they are made. `poison(value, only=n)` fills the arena
+before one command alone, which tells which one is at fault; where none is, it is the scratch.
 
 ```sh
 export PYTHONPATH=src

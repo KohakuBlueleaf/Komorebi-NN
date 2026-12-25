@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -37,6 +38,31 @@ namespace knn {
     enum class ScanOp : uint8_t { sum, prod, max, min };
     enum class ScatterOp : uint8_t { put, add, mul, max, min };
     enum class WriteOp : uint8_t { put, add };
+
+    // What a card ran for a call, in seconds of its own clock: when its queue had the
+    // call, when it could start (what it waits for was done) and when it was done.
+    struct Timed {
+        const char* op;  // torch's operator; null: none (the device's own)
+        const char* call;
+        uint64_t number;  // of the call: the same on every card
+        int card;
+        uint32_t first, cores;  // the cores it ran on
+        double came, started, ended;
+    };
+
+    // An index into several dims as one is kOutside - d where it is outside dim d.
+    constexpr int64_t kOutside = -(int64_t{1} << 30);
+
+    // What a call says of an index outside a dim of size n.
+    inline std::string outside(int64_t index, int64_t n) {
+        if (index <= kOutside) {
+            return "an index is outside dim " + std::to_string(kOutside - index);
+        }
+        return (
+            "the index " + std::to_string(index) + " is outside a dim of size " +
+            std::to_string(n)
+        );
+    }
 
     // The calls takes() is asked about. map_output: an output of map() written through
     // a view, in place.
@@ -70,9 +96,6 @@ namespace knn {
         switch (call) {
             case Call::conv_input_grad:
             case Call::conv_weight_grad:
-            case Call::max_pool:
-            case Call::scan:
-            case Call::nonzero:
                 return false;
             default:
                 return true;
@@ -204,6 +227,15 @@ namespace knn {
 
         virtual Memory memory() = 0;
         virtual void reset_peak() = 0;
+        // From now on the calls are timed, or no longer; the times since the last.
+        virtual std::vector<Timed> time(bool on) = 0;
+        // From now on every word of the cores' working memory is `word` before each
+        // command, and of the storages between a call's commands when they are made; or
+        // the former alone, before number `only` of the commands, from 0. Each then
+        // runs by itself. Null: no longer.
+        virtual void poison(
+            std::optional<uint32_t> word, std::optional<int64_t> only
+        ) = 0;
 
         // ---- map ----
 

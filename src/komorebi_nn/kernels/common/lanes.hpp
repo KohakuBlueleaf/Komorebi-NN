@@ -29,6 +29,16 @@ namespace nn {
         return __riscv_vle32_v_u32m4(reinterpret_cast<const uint32_t*>(from), vl);
     }
 
+    inline void copy_words(const uint32_t* from, uint32_t* to, uint32_t n) {
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m4(n);
+            __riscv_vse32_v_u32m4(to, __riscv_vle32_v_u32m4(from, vl), vl);
+            from += vl;
+            to += vl;
+            n -= vl;
+        }
+    }
+
     // The page's 1024 elements of 32 bits as `type`, at its start; to nearest even.
     __attribute__((noinline)) void narrowed(uint32_t page, uint8_t type) {
         if (type == kFp32 || type == kI32) {
@@ -52,6 +62,20 @@ namespace nn {
             from += vl;
             n -= vl;
         }
+    }
+
+    // Pages of 32-bit elements side by side as pages of `type`; a page's bytes then.
+    inline uint32_t narrow_pages(uint32_t at, uint32_t pages, uint8_t type) {
+        const uint32_t bytes = kPageItems << item_shift(type);
+        for (uint32_t i = 0; i < pages && bytes != 4096; ++i) {
+            narrowed(at + i * 4096, type);
+            copy_words(
+                reinterpret_cast<const uint32_t*>(at + i * 4096),
+                reinterpret_cast<uint32_t*>(at + i * bytes),
+                bytes >> 2
+            );
+        }
+        return bytes;
     }
 
 }  // namespace nn

@@ -25,7 +25,11 @@ namespace nn::plan {
         scatter,
         attention_backward,
         sort,
-        normalize_backward
+        scan,
+        nonzero,
+        pool,
+        normalize_backward,
+        poison  // CardDevice::poison alone
     };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
@@ -36,6 +40,7 @@ namespace nn::plan {
         std::vector<uint32_t> reads, writes;
         std::vector<uint8_t> block;
         bool exclusive = false;  // its cores wait for one another: none other on them
+        bool indexed = false;    // it can meet an index outside its dim and tells it
     };
 
     // A storage and how its shape's elements lie in it.
