@@ -187,9 +187,9 @@ REAL = {
     "round": (np.rint, 0, mix(NEAR, WIDE)),
     "silu_short": (gated(sigmoid, 87), 2**13, mix(line(-80, 100), NEAR)),
     "gelu_short": (
-        gated(lambda x: each(math.erfc)(x * -(0.5**0.5)) / 2, 13),
+        gated(lambda x: each(math.erfc)(x * -(0.5**0.5)) / 2, np.inf),
         2**13,
-        mix(line(-12, 20), NEAR),
+        mix(line(-14, 20), NEAR),
     ),
     "gelu_tanh_short": (
         gated(lambda x: sigmoid((x + 0.044715 * x**3) * (8 / math.pi) ** 0.5), 10),

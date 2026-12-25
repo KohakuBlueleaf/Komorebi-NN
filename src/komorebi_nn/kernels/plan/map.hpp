@@ -429,7 +429,7 @@ namespace nn::plan {
                     const uint8_t value = operand(r, program_.integer[i]);
                     r = free();
                     steps.push_back({half ? kRound16 : kCopy, r, value, 0, 0});
-                } else if (half) {
+                } else if (half && !(used[r] == 1 && rounds(r))) {
                     const uint8_t whole = r;
                     if (used[whole] > 1) {
                         --used[whole];
@@ -445,6 +445,24 @@ namespace nn::plan {
                 }
                 from.push_back(r);
             }
+        }
+
+        // Whether the step that made register r writes the bf16 itself: a short silu
+        // or gelu, no later step reading r. It is told to.
+        bool rounds(uint8_t r) {
+            for (size_t i = steps.size(); i-- > 0;) {
+                if (steps[i].dst == r) {
+                    if (steps[i].code != kSiluShort && steps[i].code != kGeluShort) {
+                        return false;
+                    }
+                    steps[i].b = 1;
+                    return true;
+                }
+                if (reads(steps[i], r)) {
+                    return false;
+                }
+            }
+            return false;
         }
 
         static bool reads(const MapStep& step, uint8_t r) {
@@ -496,6 +514,14 @@ namespace nn::plan {
             }
             for (size_t i = 0; i < steps.size(); ++i) {
                 if (!needs_spare(steps[i].code)) {
+                    continue;
+                }
+                // a short gelu keeps its power in dst where that is not its operand
+                const bool apart = (
+                    !(steps[i].a & kScalarBit) && steps[i].a != steps[i].dst
+                );
+                if (steps[i].code == kGeluShort && apart) {
+                    steps[i].c = steps[i].dst;
                     continue;
                 }
                 uint8_t r = 0;

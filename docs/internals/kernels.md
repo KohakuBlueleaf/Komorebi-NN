@@ -177,10 +177,14 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
 - `silu_short`, `gelu_short` and `gelu_tanh_short` are right to 2^-11, for values that come from
-  bf16 and go to bf16; the face takes them there and the full functions elsewhere. Each is
-  max(x, 0) - t f(-t), t = |x|, with one exponential and one reciprocal: 2 x 1,024 x 5,120
-  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`; `silu_short` is recorded in the replay
-  buffer and takes 0.13 ms.
+  bf16 and go to bf16; the face takes them there and the full functions elsewhere. 2 x 1,024 x
+  5,120 elements on one card at HiFi2 take 0.13 ms for `gelu_short` and `silu_short` alike, 0.75 ms
+  for gelu by way of `erfc`. Both are recorded in the replay buffer, an instruction a cycle, and
+  round to bf16 themselves where their result is only an output, so no rounding step follows.
+  `gelu_short` is x/2 + |x|/2 - |x| 2^-p, p the polynomial of degree 8 in |x| that is -log2 of
+  the normal distribution below -|x|: no reciprocal, no branch, two passes (the polynomial into a
+  spare register, then the rest). `silu_short` and `gelu_tanh_short` are max(x, 0) - t f(-t),
+  t = |x|, with one exponential and one reciprocal.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The

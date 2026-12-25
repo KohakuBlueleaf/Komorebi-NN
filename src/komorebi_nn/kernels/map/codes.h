@@ -91,7 +91,8 @@ namespace nn {
         kCeil,
         kTrunc,
         kRound,
-        kSiluShort,  // these three to a bf16's accuracy
+        // these three to a bf16's accuracy; the first two with b = 1 write the bf16
+        kSiluShort,
         kGeluShort,
         kGeluTanhShort,
         // i
@@ -141,7 +142,8 @@ namespace nn {
         return (
             code == kDrawNormal || code == kErf || code == kErfc || code == kErfinv ||
             code == kLgamma || code == kDigamma || code == kPow || code == kAsinh ||
-            code == kAcosh || code == kAtanh || code == kIdiv || code == kGcd
+            code == kAcosh || code == kAtanh || code == kIdiv || code == kGcd ||
+            code == kGeluShort
         );
     }
 
