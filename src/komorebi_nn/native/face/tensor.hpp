@@ -2,6 +2,7 @@
 // of the bridge. Views are PyTorch's own, sizes and strides over that storage.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +22,8 @@ namespace knn::face {
     struct TtStorage {
         // First, so the device outlives base: a tensor may be freed after close().
         std::shared_ptr<Bridge> owner;
+        // It may be open (Bridge::closed()): a gradient summed over the cards when it
+        // is first read.
         Input base;
         // Held together with the storages that share base's memory, each a copy of the
         // others with nothing written since; the first write gives a base of its own.
@@ -98,6 +101,20 @@ namespace knn::face {
     void copy_whole(const at::Tensor& dst, const at::Tensor& src);
     // Makes the storage of `dst` a copy of that of `src`, of as many bytes.
     void copy_storage(const at::Tensor& dst, const at::Tensor& src);
+
+    // The storage of `t` with its terms summed, when it is open: before any read.
+    TtStorage& closed(const at::Tensor& t);
+    // All that the storage of `t` holds is about to be overwritten: open terms, never
+    // read, are dropped.
+    void overwritten(const at::Tensor& t);
+    // out = f(a, b), linear in both (b: null for none), on the terms of open tensors:
+    // the result is open too. False, with nothing done, where that cannot be.
+    bool on_terms(
+        const at::Tensor& out,
+        const at::Tensor& a,
+        const at::Tensor* b,
+        const std::function<Value(Value, Value)>& f
+    );
 
     // Resizes an out= argument as torch does.
     void fit(const at::Tensor& out, at::IntArrayRef sizes);

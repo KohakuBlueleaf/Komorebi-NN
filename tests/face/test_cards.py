@@ -1,5 +1,7 @@
 """What a call costs: moves, exchanges between cards, and how work is shared."""
 
+import copy
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -69,6 +71,72 @@ def test_parameters_are_on_every_card(cards, counted):
     assert knn.placement(layer.weight) == "Replicated"
     _, counts = counted(lambda: layer(x))
     assert counts["exchanges"] == 0
+
+
+def test_gradients_are_summed_when_they_are_read(cards, counted, close):
+    layers = nn.Linear(8, 32), nn.LayerNorm(32), nn.GELU(), nn.Linear(32, 4)
+    on_cpu = nn.Sequential(*layers)
+    net = copy.deepcopy(on_cpu).to("tt")
+    x = torch.randn(2, 64, 8)
+    there = [knn.shard(part.to("tt"), 0) for part in x]
+    # nothing kept, a pass given twice, gradients scaled: each card's own terms
+    for part, on_tt in zip(x, there, strict=True):
+        on_cpu(part).square().sum().backward()
+        net(on_tt).square().sum().backward()
+    for p, q in zip(net.parameters(), on_cpu.parameters(), strict=True):
+        p.grad.mul_(0.5), q.grad.mul_(0.5)
+        p.grad /= 3
+        q.grad /= 3
+    if cards > 1:
+        assert {knn.placement(p.grad) for p in net.parameters()} == {"Partial(sum)"}
+    _, counts = counted(lambda: [p.grad.cpu() for p in net.parameters()])
+    assert counts["exchanges"] == (1 if cards > 1 else 0)
+    torch.optim.AdamW(net.parameters(), fused=True).step()
+    torch.optim.AdamW(on_cpu.parameters()).step()
+    for p, q in zip(net.parameters(), on_cpu.parameters(), strict=True):
+        assert knn.placement(p.grad) == "Replicated"
+        close(p.grad, q.grad, 1e-4, 1e-4)
+        close(p, q, 1e-4, 1e-4)
+
+
+def test_an_open_gradient_is_a_tensor_like_any(counted, close):
+    x, w = torch.randn(64, 8), torch.randn(64, 6)
+    a, b = knn.shard(x.to("tt"), 0), knn.shard(w.to("tt"), 0)
+    p, extra = x.t() @ w, torch.randn(8, 6)
+
+    def product():
+        return a.t() @ b
+
+    close(product(), p, 1e-4, 1e-4)
+    close(product().t(), p.t(), 1e-4, 1e-4)
+    close(product()[2:5, ::2], p[2:5, ::2], 1e-4, 1e-4)
+    close(product() + 2 * product().clone(), 3 * p, 1e-4, 1e-4)
+    close(product() - product().t().t() * 3, -2 * p, 1e-4, 1e-4)
+    close(product() * product(), p * p, 1e-4, 1e-3)
+    close(product() + extra.to("tt"), p + extra, 1e-4, 1e-4)
+    close(product().clamp(-1, 1), p.clamp(-1, 1), 1e-4, 1e-4)
+    close(product().bfloat16().float(), p.bfloat16().float(), 1e-2, 1e-2)
+    y = product()
+    y[1] = 5
+    q = p.clone()
+    q[1] = 5
+    close(y, q, 1e-4, 1e-4)
+    lost, zero, copied = product(), product(), product()
+    del lost
+    _, counts = counted(zero.zero_)
+    assert counts["exchanges"] == 0
+    copied.copy_(extra)
+    close(zero, torch.zeros(8, 6))
+    close(copied, extra)
+
+
+def test_stacking_leaves_the_parts_where_they_are(counted, close):
+    x = torch.randn(3, 8, 6, 4)
+    parts = [knn.shard(part.to("tt"), 0) for part in x]
+    out, counts = counted(lambda: torch.stack(parts))
+    assert counts["exchanges"] == 0
+    close(out, x)
+    close(torch.stack(parts, -1), torch.stack(tuple(x), -1))
 
 
 def test_large_convolutions_are_shared(cards, counted):

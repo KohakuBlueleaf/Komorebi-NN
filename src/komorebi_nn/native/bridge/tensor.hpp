@@ -168,7 +168,8 @@ namespace knn {
 
     // Which part of a tensor each card holds. same: all of it, on every card. one: all
     // of it, on card `at`. split: a range of dim `at` (extent()). partial: a term of
-    // every element, the value being the terms' sum, max or min (inside a call only).
+    // every element, the value being the terms' sum, max or min: inside a call, and in
+    // a result that is still open (Bridge::closed()).
     struct Placement {
         enum Kind : uint8_t { kSame, kOne, kSplit, kPartial };
 
