@@ -7,7 +7,9 @@ import hashlib
 import importlib.util
 import os
 import re
+import signal
 import sys
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -182,6 +184,23 @@ def refuse_held(cards):
             )
 
 
+@contextlib.contextmanager
+def uninterrupted():
+    """Ctrl-C waits until the block ends, on the main thread: a card must not be left
+    running when its process goes."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    came = []
+    before = signal.signal(signal.SIGINT, lambda *_: came.append(True))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before or signal.SIG_DFL)
+        if came:
+            signal.raise_signal(signal.SIGINT)
+
+
 class Cards:
     """The programs `programs(session)` returns, loaded on `cards` with
     the queue's thread, `memory` bytes of each card (0: all) as one arena. `queue` is
@@ -199,6 +218,7 @@ class Cards:
         **session,
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
+        self.run = None
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -372,23 +392,29 @@ class Cards:
             time.sleep(0.0001)
 
     def close(self):
-        """Stops the run and closes the cards: the queue made from this is closed."""
-        for lane in self.lanes:  # mapped memory goes back before the card does
-            lane.close()
-        self.lanes = []
-        for file in self.files:
-            file.write_at_close(None, 0, 0)
-        if self.session is not None:
-            try:
-                self.session.close()
-            except BaseException:
-                said(f"the cards did not close cleanly; the log: {self.log.path}")
-                raise
-            finally:
-                self.log.save()
-        for file in self.files:  # after the session: closing one sets the clocks anew
-            file.close()
-        self.files = []
+        """Stops the run and closes the cards: the queue made from this is closed. An
+        interrupt waits until the cards are stopped."""
+        with uninterrupted():
+            # the threads write into this process's memory while they run: a queue that
+            # stood or was interrupted left them running, so they are stopped first
+            if self.run is not None and not self.run.stopped:
+                self.run.abort()
+            for lane in self.lanes:  # mapped memory goes back before the card does
+                lane.close()
+            self.lanes = []
+            for file in self.files:
+                file.write_at_close(None, 0, 0)
+            if self.session is not None:
+                try:
+                    self.session.close()
+                except BaseException:
+                    said(f"the cards did not close cleanly; the log: {self.log.path}")
+                    raise
+                finally:
+                    self.log.save()
+            for file in self.files:  # after the session: closing one sets clocks anew
+                file.close()
+            self.files = []
 
     def __enter__(self):
         return self
