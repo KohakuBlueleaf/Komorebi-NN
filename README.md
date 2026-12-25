@@ -23,14 +23,42 @@ print(loss, model.weight.grad.norm())
 
 ## Install
 
-A C++20 compiler, PyTorch and Komorebi are needed; for the cards also a tt-metal tree, as Komorebi asks:
+Linux, Python 3.13, a C++20 compiler, PyTorch and Komorebi. Komorebi-NN follows Komorebi's `main`, which is ahead of
+the releases on PyPI, so install Komorebi from a clone:
 
 ```
-pip install torch komorebi-tt
-pip install --no-build-isolation .
+git clone https://github.com/KohakuBlueleaf/Komorebi
+git clone https://github.com/KohakuBlueleaf/Komorebi-NN
+python3.13 -m venv .venv && source .venv/bin/activate
+pip install torch
+pip install -e ./Komorebi
+pip install --no-build-isolation ./Komorebi-NN
 ```
 
-It has been built and tested with PyTorch 2.15 and Python 3.13.
+The last step compiles the torch side, about half a minute. For the cards you also need what Komorebi asks of a clone
+([its install page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/install.md)): a tt-metal tree at the
+pinned version, built with its X280 runtime, `clang++-20`, and `export TT_METAL_HOME=/path/to/tt-metal`. It has been
+built and tested with PyTorch 2.15; with 2.16 it builds and runs the example above.
+
+## First run
+
+The first use of a card builds what runs on it: Komorebi-NN's card module, Komorebi's host module and the kernels. It
+takes a minute or two, once for an install and a tt-metal tree, and a line on stderr says each step. Later starts take a
+few seconds and print nothing.
+
+The build can be done before a card is taken (on a shared machine, or so that a job does not wait):
+
+```
+kmr prebuild --cards 0 your_script.py
+```
+
+It builds on a pretended card and runs the script once, its tensors computed on the CPU, so give it a short one. Name
+the cards the script will use (`--cards 0,1` for two).
+
+What the build and tt-metal report, the kernel and L1 tables and tt-metal's log lines, goes to
+`komorebi-nn-card<N>.log` in Komorebi's cache (`KMR_CACHE`, else `build/komorebi` in the Komorebi clone), written anew
+by each process; a card that does not open prints the file's path. Komorebi's own examples print their report, which is
+what they are for; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set, tt-metal's lines go there instead.
 
 ## Several cards
 
