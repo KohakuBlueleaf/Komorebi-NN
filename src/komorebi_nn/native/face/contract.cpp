@@ -939,6 +939,7 @@ namespace knn::face {
         op(m, "addmm.out", &addmm_out);
         op(m, "_addmm_activation.out", &addmm_activation_out);
         op(m, "baddbmm.out", &addmm_out);
+        op_new(m, "baddbmm", &addmm_out);
         op(m, "addmv.out", &addmv_out);
         op(m, "addbmm.out", &addbmm_out);
         op_new(m, "addbmm", &addbmm_out);

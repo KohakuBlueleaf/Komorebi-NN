@@ -112,6 +112,11 @@ def nonzero(rng, n):
     return np.where(np.abs(x) < 2, 7, x)
 
 
+def halves(draw):
+    """`draw`'s values as a bf16 holds them."""
+    return lambda rng, n: from_bf16(to_bf16(draw(rng, n))).astype(np.float64)
+
+
 WIDE, ANY = log(-60, 60, True), log(-120, 120, True)
 NEAR = line(-10, 10)
 
@@ -129,6 +134,17 @@ def gated(gate, most):
 
 def sigmoid(x):
     return 1 / (1 + np.exp(-x))
+
+
+def silu_grad(g, x):
+    x = np.where(x == -np.inf, x, np.maximum(x, -87.0))  # as silu_short
+    s = sigmoid(x)
+    return g * s * (1 + x * (1 - s))
+
+
+def gelu_grad(g, x):
+    cdf = each(math.erfc)(x * -(0.5**0.5)) / 2
+    return g * (cdf + x * np.exp(-x * x / 2) / math.sqrt(2 * math.pi))
 
 
 REAL = {
@@ -187,15 +203,17 @@ REAL = {
     "round": (np.rint, 0, mix(NEAR, WIDE)),
     "silu_short": (gated(sigmoid, 87), 2**13, mix(line(-80, 100), NEAR)),
     "gelu_short": (
-        gated(lambda x: each(math.erfc)(x * -(0.5**0.5)) / 2, 13),
+        gated(lambda x: each(math.erfc)(x * -(0.5**0.5)) / 2, np.inf),
         2**13,
-        mix(line(-12, 20), NEAR),
+        mix(line(-14, 20), NEAR),
     ),
     "gelu_tanh_short": (
         gated(lambda x: sigmoid((x + 0.044715 * x**3) * (8 / math.pi) ** 0.5), 10),
         2**13,
         mix(line(-9, 20), NEAR),
     ),
+    "silu_grad_short": (silu_grad, 2**13, NEAR, mix(line(-80, 80), NEAR)),
+    "gelu_grad_short": (gelu_grad, 2**13, NEAR, halves(mix(line(-13, 20), NEAR))),
 }
 COMPARE = {"eq": np.equal, "ne": np.not_equal, "lt": np.less, "le": np.less_equal}
 
@@ -330,7 +348,9 @@ def draw_ops(rng, memory):
     cases = []
     for name, (function, _, *draws) in REAL.items():
         for dtype in ("fp32", "bf16"):
-            for scalar in [False, True, True] if len(draws) == 2 else [False]:
+            # the short gradients take no number for an operand
+            scalars = len(draws) == 2 and not name.endswith("_grad_short")
+            for scalar in [False, True, True] if scalars else [False]:
                 case = op_case(
                     rng, memory, name, False, dtype, (function, draws), scalar
                 )

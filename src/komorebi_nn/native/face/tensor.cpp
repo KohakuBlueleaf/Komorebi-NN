@@ -284,7 +284,6 @@ namespace knn::face {
         std::lock_guard<std::mutex> hold(g_lock);
         last.swap(g_bridge);
         if (last) {
-            last->wait();
             last->device().close();
         }
     }

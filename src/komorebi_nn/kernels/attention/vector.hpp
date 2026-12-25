@@ -236,7 +236,24 @@ namespace nn::vec {
         math::clear_dst_reg_addr();
     }
 
-    // Tile 0 += tile 1 times 2^(v - v before), v in tile 2, the one before in tile 3.
+    // Tile `tile` of powers(), of `count` made in turn: the address walks through them.
+    template <bool bounded>
+    inline void power(uint32_t tile, uint32_t count) {
+        load_const(L6, kC0);
+        if (tile == 0) {
+            math::clear_dst_reg_addr();
+            power_tile<0, bounded>();
+        } else if (tile == 1) {
+            power_tile<1, bounded>();
+        } else {
+            power_tile<2, bounded>();
+        }
+        if (tile + 1 == count) {
+            math::clear_dst_reg_addr();
+        }
+    }
+
+    // Tile 0 = tile 1 times 2^(v - v before), v in tile 2, the one before in tile 3.
     inline void rescale() {
         each_band([] {
             TTI_SFPLOAD(L1, 0, kStay, 128);
@@ -263,9 +280,9 @@ namespace nn::vec {
 #pragma GCC unroll 4
             for (uint32_t i = 0; i < 4; ++i) {
                 const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
-                TT_SFPLOAD(L0, 0, kStay, at);
                 TT_SFPLOAD(L1, 0, kStay, 64 + at);
-                TTI_SFPMAD(L1, L7, L0, L0, 0);
+                TTI_SFPMUL(L1, L7, kZero, L0, 0);
+                TTI_SFPNOP;
                 TT_SFPSTORE(L0, 0, kStay, at);
             }
         });

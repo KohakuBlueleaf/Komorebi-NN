@@ -37,6 +37,8 @@ namespace nn::plan {
         div,
         pow,
         atan2,
+        silu_grad_short,
+        gelu_grad_short,
         sqrt,
         rsqrt,
         recip,
@@ -135,8 +137,8 @@ namespace nn::plan {
         }
         const bool two = (
             (code >= kAddF && code <= kFmodF) || (code >= kEqF && code <= kFmodI) ||
-            (code >= kEqI && code <= kLeI) || (code >= kDiv && code <= kAtan2) ||
-            (code >= kIdiv && code <= kGcd)
+            (code >= kEqI && code <= kLeI) ||
+            (code >= kDiv && code <= kGeluGradShort) || (code >= kIdiv && code <= kGcd)
         );
         return two ? 2 : 1;
     }
@@ -281,6 +283,15 @@ namespace nn::plan {
                             : step.integer || code == kToF
                     );
                     made[i] = operand(given[i], i_kind);
+                    if (
+                        (code == kSiluGradShort || code == kGeluGradShort) &&
+                        (made[i] & kScalarBit)
+                    ) {
+                        throw std::invalid_argument(
+                            "silu_grad_short and gelu_grad_short take a gradient and a "
+                            "value, not a number: use the full functions for that"
+                        );
+                    }
                     if (code != kWhere || i != 0) {
                         stays = (
                             stays &&
@@ -429,7 +440,7 @@ namespace nn::plan {
                     const uint8_t value = operand(r, program_.integer[i]);
                     r = free();
                     steps.push_back({half ? kRound16 : kCopy, r, value, 0, 0});
-                } else if (half) {
+                } else if (half && !(used[r] == 1 && rounds(r))) {
                     const uint8_t whole = r;
                     if (used[whole] > 1) {
                         --used[whole];
@@ -445,6 +456,28 @@ namespace nn::plan {
                 }
                 from.push_back(r);
             }
+        }
+
+        // Whether the step that made register r writes the bf16 itself: a short one,
+        // no later step reading r. It is told to.
+        bool rounds(uint8_t r) {
+            for (size_t i = steps.size(); i-- > 0;) {
+                if (steps[i].dst == r) {
+                    const uint8_t code = steps[i].code;
+                    if (
+                        code != kSiluShort && code != kGeluShort &&
+                        code != kSiluGradShort && code != kGeluGradShort
+                    ) {
+                        return false;
+                    }
+                    steps[i].halves = 1;
+                    return true;
+                }
+                if (reads(steps[i], r)) {
+                    return false;
+                }
+            }
+            return false;
         }
 
         static bool reads(const MapStep& step, uint8_t r) {
@@ -496,6 +529,16 @@ namespace nn::plan {
             }
             for (size_t i = 0; i < steps.size(); ++i) {
                 if (!needs_spare(steps[i].code)) {
+                    continue;
+                }
+                // a short gelu keeps its power in dst where that is no operand of it
+                const MapStep& made = steps[i];
+                const bool apart = (
+                    !(made.a & kScalarBit) && made.a != made.dst &&
+                    (made.code == kGeluShort || made.b != made.dst)
+                );
+                if ((made.code == kGeluShort || made.code == kGeluGradShort) && apart) {
+                    steps[i].c = made.dst;
                     continue;
                 }
                 uint8_t r = 0;

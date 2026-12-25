@@ -23,6 +23,7 @@ class Kernels(
     ready_a: km.L1[km.u32, 8, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 8, 4] = km.own(push="mover_b", raw=True)
     packed: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
+    stepped: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
     summed: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
     came: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
     made: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
@@ -174,7 +175,7 @@ class Kernels(
                 rank,
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made}
+                {words, ready_a, ready_b, packed, summed, came, made, stepped}
             );
             """,
             takes=[
@@ -183,6 +184,7 @@ class Kernels(
                 self.ready_a,
                 self.ready_b,
                 self.packed,
+                self.stepped,
                 self.summed,
                 self.came,
                 self.made,

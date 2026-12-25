@@ -255,13 +255,13 @@ namespace knn {
                 return alike ? made[k].address + Views::shift(operands.size() + k) : 0;
             }
         );
-        if (!alike || asked != made.size()) {
-            return;
+        alike = alike && asked == made.size();
+        const auto kept = alike ? learn(planned, moved, operands, made) : nullptr;
+        if (check_plans_) {
+            count(kept ? "plans.learned" : "plans.not learned");
+            count("plans.bytes", kept ? kept->bytes() : 0);
         }
-        if (const auto kept = learn(planned, moved, operands, made)) {
-            kept->key = key.words();
-            plans_.add(kept, key);
-        }
+        plans_.add(kept, key);
     }
 
     void CardDevice::repeat(
@@ -348,10 +348,15 @@ namespace knn {
     ) {
         count(name);
         const int n = cards();
-        const bool keeps = key.keeps() && poison_ < 0;
+        bool keeps = key.keeps() && poison_ < 0;
         if (keeps) {
             key.add(std::string_view(name)).add(precision.load()).alike(operands);
-            if (const auto kept = plans_.find(key)) {
+            keeps = key.keeps();
+        }
+        std::shared_ptr<const KeptPlan> kept;
+        if (keeps) {
+            kept = plans_.find(key);
+            if (kept && kept->learned) {
                 count("kept_plans");
                 return repeat(name, std::move(operands), *kept, plan);
             }
@@ -368,7 +373,12 @@ namespace knn {
         for (const Commands& commands : planned) {
             most = std::max(most, commands.size());
         }
-        if (keeps && plans_.again(key)) {
+        if (check_plans_) {
+            count(
+                !keeps ? "plans.no key" : kept ? "plans.cannot be learned" : "plans.new"
+            );
+        }
+        if (keeps && !kept && plans_.again(key)) {
             const size_t given = operands.size() - made.size();
             keep_plan(key, std::span(operands).first(given), planned, made, plan);
         }
@@ -485,12 +495,23 @@ namespace knn {
 
     void CardDevice::concat(Operands inputs, int dim, const Operand& out) {
         std::vector<Tensor> operands{out.base};
+        CallKey key = CallKey::of(dim, inputs, out);
         for (const Operand& in : inputs) {
             operands.push_back(in.base);
         }
+        for (int c = 0; c < cards(); ++c) {  // parts whole pages apart go together
+            std::vector<int64_t> within;
+            for (const Operand& in : inputs) {
+                within.push_back(
+                    address(in.base, c) % bytes_of(in.dtype(), kPageElements)
+                );
+                const auto first = std::ranges::find(within, within.back());
+                key.add(first - within.begin());
+            }
+        }
         run("concat",
             std::move(operands),
-            CallKey::of(dim, inputs, out),
+            std::move(key),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 std::vector<plan::View> parts;
                 for (const Operand& in : inputs) {

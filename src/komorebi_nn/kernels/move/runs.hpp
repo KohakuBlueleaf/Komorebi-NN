@@ -124,25 +124,19 @@ namespace nn {
             from_(from),
             to_(to),
             group_(group) {
-            for (uint32_t i = p.loops; i-- > 0 && inner_ == kNone;) {
-                inner_ = walks(i) ? i : kNone;
+            uint32_t most = 0;
+            for (uint32_t i = p.loops; i-- > 0;) {
+                const uint32_t n = walks(i) ? straight(i) : 0;
+                if (n > most) {
+                    most = n;
+                    inner_ = i;
+                }
             }
         }
 
         // How many combinations from this one on lie at equal distances on both sides.
         uint32_t straight() const {
-            if (inner_ == kNone) {
-                return 1;
-            }
-            const BlockLoop& loop = p_.loop[inner_];
-            uint32_t n = loop.each - turns_[inner_];
-            for (
-                const uint32_t most :
-                {from_.straight(from, loop), to_.straight(to, loop)}
-            ) {
-                n = most < n ? most : n;
-            }
-            return n;
+            return inner_ == kNone ? 1 : straight(inner_);
         }
 
         // The second one of them, where there are several.
@@ -155,8 +149,9 @@ namespace nn {
 
         // The combination n further, n at most straight(); false: there is none.
         __attribute__((noinline)) bool next(int32_t n = 1) {
-            for (uint32_t i = p_.loops; i-- > 0;) {
-                if (!walks(i)) {
+            for (uint32_t k = p_.loops + 1; k-- > 0;) {  // inner_, then the others
+                const uint32_t i = k == p_.loops ? inner_ : k;
+                if (i == kNone || !walks(i) || (i == inner_ && k != p_.loops)) {
                     continue;
                 }
                 const BlockLoop& loop = p_.loop[i];
@@ -197,6 +192,18 @@ namespace nn {
     private:
         static constexpr uint32_t kNone = 0xFF;
 
+        __attribute__((noinline)) uint32_t straight(uint32_t i) const {
+            const BlockLoop& loop = p_.loop[i];
+            uint32_t n = loop.each - turns_[i];
+            for (
+                const uint32_t most :
+                {from_.straight(from, loop), to_.straight(to, loop)}
+            ) {
+                n = most < n ? most : n;
+            }
+            return n;
+        }
+
         bool walks(uint32_t i) const {
             const BlockLoop& loop = p_.loop[i];
             return loop.group == group_ && loop.each != 1 && i != p_.run_loop;
@@ -205,7 +212,7 @@ namespace nn {
         const Blocks& p_;
         const Places &from_, &to_;
         const uint32_t group_;
-        uint32_t inner_ = kNone;
+        uint32_t inner_ = kNone;  // the loop whose turns go furthest at equal distances
         uint32_t turns_[kMostLoops] = {};
     };
 

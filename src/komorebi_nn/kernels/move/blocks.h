@@ -97,6 +97,7 @@ namespace nn {
         uint32_t run_from;  // the first one's place in a block's source pages
         uint16_t own;       // blocks each core has for its own; the others are given
         uint16_t batch;     // out so many at a time; 0: none are, all are shared evenly
+        uint32_t keep;      // 1: pages are made on top of what the target holds
         Nest nest[kMostNests];
         BlockPart part[kMostParts];
         BlockLoop loop[kMostLoops];  // last: of a bound known, its walks are unrolled

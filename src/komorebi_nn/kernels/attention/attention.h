@@ -12,6 +12,9 @@ namespace nn {
     constexpr uint32_t kBf16Tile = 2048;
     constexpr uint32_t kLineBytes = 128;  // a tile row's logarithms, fp32
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
+    constexpr uint32_t kBlockSteps = 4;            // of a block of keys, at most
+    constexpr uint32_t kStates = kBlockSteps + 1;  // a row's that are kept
+    constexpr uint32_t kTurnRows = 13;             // of a turn
 
     // Pages of a batch of heads: two loops at most, so that a command's words stay few.
     struct HeadPages {

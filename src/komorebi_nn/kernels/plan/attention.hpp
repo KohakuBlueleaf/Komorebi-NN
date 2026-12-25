@@ -203,10 +203,10 @@ namespace nn::plan {
         const uint64_t block = uint64_t(block_tiles(p, p.block_keys)) * kBf16Tile;
         place(p.at_ones, kBf16Tile);
         place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
-        place(p.at_p, 2 * kStep * kBf16Tile);
-        place(p.at_kept, p.weights.drops ? 2 * kStep * kBf16Tile : 0);
+        place(p.at_p, 4 * uint64_t(p.block_keys) * kBf16Tile);
+        place(p.at_kept, p.weights.drops ? 4 * uint64_t(p.block_keys) * kBf16Tile : 0);
         place(p.at_masks, mask_bytes(p));
-        place(p.at_state, 2 * rows * kSumBytes);
+        place(p.at_state, kStates * rows * kSumBytes);
         place(p.at_sum, rows * (p.value + 1) * kSumBytes);
         place(p.at_out, rows * p.value * kBf16Tile);
         place(p.at_q, p.slots_q * rows * p.head * kBf16Tile);
@@ -265,23 +265,47 @@ namespace nn::plan {
         return head <= 255 * 32 && value <= 254 * 32 && best_blocks(p, 1);
     }
 
+    // What the strips of `p` do, by Turns: a turn is some rows of one head, whose keys
+    // the strip reads for it.
+    struct Dealt {
+        uint32_t turns, rows;  // the most of a strip's turns, and of a core's rows
+        uint32_t all;          // turns of all strips
+    };
+
+    inline Dealt dealt_of(const Attention& p) {
+        Dealt most{};
+        const uint32_t total = p.runs * p.rows, each = p.block_rows * p.strip;
+        for (uint32_t strip = 0; strip < p.strips; ++strip) {
+            const Band rows = band(total, p.strips, strip);
+            const uint32_t end = rows.first + rows.count;
+            uint32_t turns = 0, core = 0;
+            for (uint32_t at = rows.first; at < end; ++turns) {
+                const uint32_t some = std::min({each, p.rows - at % p.rows, end - at});
+                core += up(some, p.strip);
+                at += some;
+            }
+            most.turns = std::max(most.turns, turns);
+            most.rows = std::max(most.rows, core);
+            most.all += turns;
+        }
+        return most;
+    }
+
     // The cycles of `p`, its blocks chosen.
     inline double cycles_of(const Attention& p, const Rates& rates) {
         const double wide = p.head + p.value;
-        const double rows = up(uint64_t(p.runs) * p.rows, p.strips);
-        const uint32_t turn = std::min<uint32_t>(p.rows, p.block_rows * p.strip);
-        const double turns = std::ceil(rows / turn) + (turn < p.rows ? 0 : 1);
+        const Dealt dealt = dealt_of(p);
         // A score tile: its products, the exponential, what goes to L1 and back.
         const double tile = (
             rates.phases[p.fidelity] * (wide + 1) + 480 +
             weight_cycles(p.weights, rates)
         );
         const double compute = (
-            std::ceil(rows / p.strip) * p.keys * tile *
-            seen_share(p.weights, p.rows, p.keys)
+            double(dealt.rows) * p.keys * tile * seen_share(p.weights, p.rows, p.keys)
         );
-        const double cast = turns * p.keys * wide * (p.strip > 1 ? 2 : 1) * rates.cast;
-        const double dram = (p.strips * turns * p.keys * wide * kBf16Tile / rates.dram);
+        const double keys = p.keys * wide;  // tiles a turn reads
+        const double cast = dealt.turns * keys * (p.strip > 1 ? 2 : 1) * rates.cast;
+        const double dram = dealt.all * keys * kBf16Tile / rates.dram;
         return (
             rates.start + std::max(compute, std::max(cast, dram)) + 0.3 * (cast + dram)
         );

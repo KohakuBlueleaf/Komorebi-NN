@@ -124,9 +124,33 @@ def case_of(rng, memory, most=60000):
         return None
 
 
+def pieces_of(rng, memory, dtype):
+    """A concat of large pieces, each beginning anywhere in a page: of matrices laid flat,
+    or along the rows or the columns of matrices."""
+    sides = [1, 5, 31, 32, 40, 46, 64, 96, 100]
+    flat, count = rng.random() < 0.5, int(rng.integers(2, 5))
+    dim = 0 if flat else int(rng.integers(1, 3))
+    shape = [int(rng.integers(1, 4)), *map(int, rng.choice(sides, 2))]
+    words, parts = [], []
+    for _ in range(count):
+        shape[dim if dim else 1] = int(rng.choice(sides))
+        values = values_of(rng, dtype, shape)
+        part = values.reshape(-1) if flat else values
+        source = tensor(rng, memory, dtype, shape).store(values)
+        strides = [int(np.prod(part.shape[i + 1 :])) for i in range(part.ndim)]
+        words += source.words(part.shape, strides, 0)
+        parts.append(part)
+    want = np.concatenate(parts, dim)
+    out = tensor(rng, memory, dtype, want.shape)
+    told = f"pieces {dtype} {out.tiles:d} dim {dim} {[p.shape for p in parts]}"
+    return Case("nn_plan_concat", words + out.words(), (count, dim), out, want, told)
+
+
 def drawn(rng, memory, most):
     dtype = str(rng.choice(list(DTYPES)))
-    kind = str(rng.choice(["move", "move", "write", "concat", "gather"]))
+    kind = str(rng.choice(["move", "move", "write", "concat", "pieces", "gather"]))
+    if kind == "pieces":
+        return pieces_of(rng, memory, dtype)
     rank = int(rng.integers(0, 7))
     shape = shape_of(rng, rank, most)
     values = values_of(rng, dtype, shape)
