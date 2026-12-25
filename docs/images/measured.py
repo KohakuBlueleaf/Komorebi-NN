@@ -1,14 +1,131 @@
 """Every number the figures show. Each names its row in docs/measured.md."""
 
-# The words of the command for `self.qkv(x)` in examples/diffusion.py, as the planner
-# gives them for 128 and for 160 images: how many, and which of them differ
-# (docs/measure/words.cpp prints this and PRODUCT_ROWS).
+# The command for `self.qkv(x)` in examples/diffusion.py as the planner gives it for 128
+# and for 160 images, printed by docs/measure/words.cpp: its words, which of them
+# differ, and the two plans: tile rows and columns of the result, the cells the cores
+# are cut in and each one's cores (across, down), a core's block (tile rows, tile
+# columns, channel tiles at a time), blocks down, chunks of a and of b held; where each
+# lies in the arena, bytes; the first DRAM bank of each cell's chunks in turn.
+# PLANNING_US: what the plan takes the host the first time and when it is asked again.
 WORDS = 106
-# fmt: off
 WORDS_THAT_DIFFER = [
-    5, 23, 36, 47, 73, 81, 83, 84, 86, 90, 91, 93, 94, 95, 96, 98, 99, 100, 101, 102,
+    5,
+    23,
+    36,
+    47,
+    73,
+    81,
+    83,
+    84,
+    86,
+    90,
+    91,
+    93,
+    94,
+    95,
+    96,
+    98,
+    99,
+    100,
+    101,
+    102,
 ]
-# fmt: on
+PLANS = [
+    {
+        "rows": 1024,
+        "columns": 24,
+        "cells": 4,
+        "cell": (3, 10),
+        "block": (9, 8, 2),
+        "down": 3,
+        "slots": (3, 3),
+        "memory": [
+            ("sums", 0),
+            ("out", 294912),
+            ("bias", 442368),
+            ("stage a", 458752),
+            ("stage b", 532480),
+            ("a", 598016),
+            ("b", 708608),
+            ("end", 806912),
+        ],
+        "banks": [
+            (
+                0,
+                2,
+                4,
+                6,
+            ),
+            (
+                2,
+                4,
+                6,
+                0,
+            ),
+            (
+                4,
+                6,
+                0,
+                2,
+            ),
+            (
+                6,
+                0,
+                2,
+                4,
+            ),
+        ],
+    },
+    {
+        "rows": 1280,
+        "columns": 24,
+        "cells": 3,
+        "cell": (4, 10),
+        "block": (11, 6, 2),
+        "down": 4,
+        "slots": (4, 4),
+        "memory": [
+            ("sums", 0),
+            ("out", 270336),
+            ("bias", 405504),
+            ("stage a", 417792),
+            ("stage b", 507904),
+            ("a", 532480),
+            ("b", 712704),
+            ("end", 811008),
+        ],
+        "banks": [
+            (
+                0,
+                2,
+                4,
+                6,
+            ),
+            (
+                2,
+                4,
+                6,
+                0,
+            ),
+            (
+                4,
+                6,
+                0,
+                2,
+            ),
+        ],
+    },
+]
+PLANNING_US = (4451, 0.9)
+# The same call in the recorded step (timeline.py), medians of 36, us: from the call
+# before it to this one on the host; its kernel, 128 images.
+CALL_US = (20.3, 248)
+# One call that does nothing, on one core (docs/internals/queue.md), us: a line of the
+# list, the thread from an event to its next submit, the submit, the launch, the end.
+QUEUE_US = {"line": 0.25, "next": 0.74, "submit": 0.52, "launch": 1.45, "end": 1.46}
+# A core's memory in bytes, from the report of a build: all of it, what is left for
+# buffers, the buffers, and of them the arena each command lays out itself.
+CORE_MEMORY = (1572864, 1400864, 853856, 819200)
 
 # One training step of examples/diffusion.py (7.4 M parameters, 128 images) on one card,
 # written by docs/measure/timeline.py. STEP: the step in 180 equal times, the kernel
@@ -70,25 +187,27 @@ CLOSER = [
 # timeline ends
 
 # A training step of examples/diffusion.py with 32.6 M parameters, seconds.
-TRAINING = [("one card", 0.276), ("two cards", 0.181), ("V100", 0.665)]
+TRAINING = [("one card", 0.276), ("two cards", 0.1804), ("V100", 0.665)]
 
 # Kohaku-XL Zeta, 1024 x 1024, 28 steps, bf16, one card.
 PICTURE_SECONDS = 9.3
 # True while a number here has no row in docs/measured.md: the figures then say so.
 DRAFT = True
-# (what, on the card, beside it)
+# (what, how, on the card, beside it); open: not measured yet.
 CARDS = [
-    ("matrix product, 1024³", "41 µs", "TT-NN 92 µs"),
-    ("SDXL U-Net, a step", "275 ms", "TT-NN: open"),
-    ("SDXL VAE", "198 ms", "tt-xla: not finite"),
-    ("held-out loss", "0.1507", "V100 0.1504"),
+    ("diffusion step, 7.4 M", "128 images, one card", "98 ms", "V100 227 ms"),
+    ("diffusion step, 32.6 M", "128 images, two cards", "180 ms", "V100 665 ms"),
+    ("matrix product", "1024 cubed", "40.6 µs", "TT-NN: open"),
+    ("3 x 3 convolution", "320 channels, 64 x 64", "88 µs", "TT-NN: open"),
+    (
+        "attention's gradients",
+        "2 x 10 x 4096 x 4096",
+        "2.26 ms",
+        "composed 52.7 ms",
+    ),
+    ("SDXL picture", "1024 x 1024, 28 steps", "9.3 s", "V100: open"),
 ]
 
-# Tile rows of the whole and of a core's block, for the two commands of WORDS.
-PRODUCT_ROWS = [
-    (1024, 9),
-    (1280, 11),
-]
 
 # One script from its start, seconds: the SDXL VAE decodes ten latents at 1024 px, then
 # ten at 512 px. Spans are (what, seconds): "wait" for the start and the first call,
@@ -128,3 +247,26 @@ HELD_OUT = (0.1507, 0.1504)
 # Mean distance of a picture's pixels from the V100's in float32, of 255, both in bf16:
 # the card's, the V100's.
 PIXELS_APART = (5.6, 5.1)
+# Products and convolutions in bf16 on one card (docs/internals/kernels.md): (size,
+# what, multiplications, us). MATRIX_UNITS: multiplications a microsecond that 120
+# cores' matrix units do at 1,350 MHz with three passes for each: 2,048 a cycle and
+# pass.
+PRODUCT_TIMES = [
+    ("1024 x 1024 x 1024", "", 1024**3, 40.6),
+    ("4096 x 4096 x 4096", "", 4096**3, 893),
+    ("320 to 320, 64 x 64", "3 x 3 convolution", 9 * 320**2 * 64**2, 88),
+    ("512 to 512, 64 x 64", "3 x 3 convolution", 9 * 512**2 * 64**2, 234),
+    ("256 to 256, 8 x 60 x 90", "3 x 3 x 3 convolution", 27 * 256**2 * 43200, 1132),
+]
+MATRIX_UNITS = 2048 / 3 * 120 * 1350
+# The V100's loss over 3,000 steps of docs/measure/losses.py, the mean of every 50; the
+# card's is not measured yet.
+# fmt: off
+TEASER_LOSS = [
+    1.209, 0.625, 0.309, 0.239, 0.213, 0.197, 0.186, 0.178, 0.175, 0.174, 0.17, 0.168,
+    0.166, 0.164, 0.165, 0.165, 0.163, 0.162, 0.161, 0.16, 0.16, 0.16, 0.158, 0.158,
+    0.158, 0.159, 0.158, 0.158, 0.157, 0.156, 0.156, 0.157, 0.156, 0.157, 0.156, 0.155,
+    0.155, 0.155, 0.155, 0.154, 0.153, 0.154, 0.156, 0.155, 0.154, 0.153, 0.153, 0.153,
+    0.153, 0.152, 0.154, 0.153, 0.153, 0.152, 0.153, 0.152, 0.152, 0.152, 0.153, 0.153,
+]
+# fmt: on
