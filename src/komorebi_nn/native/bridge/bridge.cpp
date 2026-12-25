@@ -1218,6 +1218,11 @@ namespace knn {
         ) {
             lines[rows] = (stats[rows] + 31) / 32 * 32;
         }
+        // an image's, of groups of columns, begin at every fourth: DRAM takes 16 bytes
+        if (rank == 4 && (dims == 0b1010 || dims == 0b0110 || dims == 0b1100)) {
+            const int groups = dims == 0b1010 ? 2 : dims == 0b0110 ? 3 : 1;
+            lines[groups] = (stats[groups] + 3) / 4 * 4;
+        }
         const auto statistic = [&] {
             return Input(fresh(f, lines, at), View{stats, lines.strides(), 0});
         };

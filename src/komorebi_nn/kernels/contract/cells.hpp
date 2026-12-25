@@ -21,7 +21,9 @@ namespace nn {
         kParts,                  // of a reduction: parts of bundles that have come
         kSumsAcross,             // norm/sums.h: a bit for each core whose part has come
         kSumsDown,               // and for each group whose piece has
-        kCells
+        kTeamsAcross,            // norm/group_norm.h: the same for parts of the first
+        kTeamsDown = kTeamsAcross + 2,  // cell of groups a core shares, and of the last
+        kCells = kTeamsDown + 2
     };
 
     constexpr uint32_t kCellBytes = 16;  // a cast's source and target agree modulo 16

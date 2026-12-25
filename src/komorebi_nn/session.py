@@ -45,6 +45,7 @@ KERNELS = [
     "nonzero",
     "pool",
     "normalize_backward",
+    "normalize_groups",
     "poison",
     "scatter_images",
 ]
