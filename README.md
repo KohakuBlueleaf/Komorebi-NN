@@ -31,8 +31,10 @@ with the times where a V100 or TT-NN is faster in red.*
 one and a half times as long, and two cards are about even with a V100; small models lose by more. [Where the time of a
 step goes](#python-runs-ahead) says why, and [Results](#results) has the rows we lose, against TT-NN too.
 
-One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results.
-Both run the same PyTorch script. The conditions are in [measured](docs/measured.md).
+One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results. It
+is a 32 GB board with 72 compute units where a usual V100 has 80, and with faster memory, 1,133 GB a second against 898:
+a usual one should be somewhat faster in products and slower in additions, so read a difference of 10 % as even. Both run
+the same PyTorch script. The conditions are in [measured](docs/measured.md).
 
 ## Have it in five minutes
 
