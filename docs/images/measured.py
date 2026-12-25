@@ -21,13 +21,23 @@ TRAINING = [("one card", 0.467), ("two cards", 0.31), ("V100", 0.70)]
 
 # Kohaku-XL Zeta, 1024 x 1024, 28 steps, bf16, one card.
 PICTURE_SECONDS = 9.3
+# True while a number here has no row in docs/measured.md: the figures then say so.
+DRAFT = True
 # (what, on the card, beside it)
 CARDS = [
-    ("U-Net step", "275 ms", "Kohaku-TT 334 ms"),
-    ("VAE decode", "198 ms", "Kohaku-TT 665 ms"),
+    ("matrix product, 1024³", "41 µs", "TT-NN 92 µs"),
+    ("SDXL U-Net, a step", "275 ms", "TT-NN: open"),
+    ("SDXL VAE", "198 ms", "tt-xla: not finite"),
     ("held-out loss", "0.1507", "V100 0.1504"),
-    ("torch's samples", "38,738 run", "0 wrong"),
 ]
 
 # Tile rows of the whole and of a core's block, for the two commands of WORDS.
 PRODUCT_ROWS = [(1024, 13), (1280, 11)]
+
+# One script from its start, seconds: the SDXL VAE decodes ten latents at 1024 px, then
+# ten at 512 px. Spans are (what, seconds): "wait" for the start and the first call,
+# "work" for the calls after it. None: not measured.
+SCRIPT = [
+    ("tt-xla", [("wait", 99.0), ("work", 31.1), ("wait", 37.0), ("work", 9.7)]),
+    ("Komorebi-NN", [("wait", 7.4), ("work", 2.0), ("wait", None), ("work", None)]),
+]

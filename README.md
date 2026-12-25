@@ -17,17 +17,19 @@ call of any shape runs at once, with nothing to compile and nothing to capture. 
 *Left, real lines of the examples, in the colour of the kernel each one runs. Middle, the card: Python only gives the
 calls, a queue in the card starts them. Right, what came out of it.*
 
-| Program | One card | Two cards | TT-NN, one card | tt-xla, one card | V100 |
+| Program | Komorebi-NN | TT-NN | tt-xla | V100 | Komorebi-NN, two cards |
 |---|---:|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **275 ms** | | *to measure* | *to measure* | |
-| SDXL VAE, decoding 1024 x 1024 | **198 ms** | | *to measure* | *to measure* | |
-| SDXL, a whole picture, 28 steps | **9.3 s** | | | | |
-| Training a diffusion transformer, 32.6 M parameters, a step of 128 images | **0.47 s** | **0.31 s** | *to measure* | *to measure* | 0.70 s |
-| Training a vision transformer, 300 steps of 128 images | **15.3 s** | **14.1 s** | *to measure* | *to measure* | 41.2 s |
+| Matrix product, 1024 x 1024 x 1024 | **41 µs** † | 92 µs † | *open* | | |
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **275 ms** † | *open* | *open* | | |
+| SDXL VAE, decoding 1024 x 1024 | **198 ms** † | *open* | 3.1 s, not finite † | | |
+| Training a diffusion transformer, 32.6 M parameters, a step of 128 images | **0.47 s** † | *open* | *open* | 0.70 s † | **0.31 s** † |
+| Training a vision transformer, 300 steps of 128 images | **15.3 s** † | *open* | *open* | 41.2 s † | **14.1 s** † |
 
-One card is a Blackhole P150A. Everything runs in bfloat16, eagerly, from the same script on each side. A V100 has no
-bfloat16 of its own and emulates it, which makes it slower here than in float16. How each number is measured:
-[measured](docs/measured.md).
+† *Draft: from earlier runs, not all measured the same way; each is replaced by its row in docs/measured.md.*
+
+One card is a Blackhole P150A, in bfloat16. Komorebi-NN, tt-xla and the V100 run the same PyTorch script; TT-NN runs
+Tenstorrent's own version of the model, written for the card by hand. A result that is wrong is said to be wrong, and its
+time does not count. A V100 has no bfloat16 of its own and emulates it. Details: [measured](docs/measured.md).
 
 ## Install
 
@@ -185,10 +187,22 @@ as fast on two cards with 128 images a step, and 1.6 times with 512.
 
 ## Beside TT-NN and tt-xla
 
-> *Figure 8, to be drawn: the same script on each side from the start of the program: waiting for the compiler, steps,
-> then a new shape.*
+A step time says how fast a program is once it runs. Someone who changes a model all day also waits for the first step,
+and again after each new shape.
 
-*From the start of the program, not from the first fast step: what you wait for is part of the time.*
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/beside-dark.svg">
+  <img src="docs/images/beside-light.svg" width="880" alt="One script from its start on two devices: ten SDXL pictures decoded at 1024 pixels, then ten at 512. On tt-xla a long wait for the first call, a short stretch of work, a second wait at the new shape, and work again, about three minutes in all. On Komorebi-NN the ten pictures at 1024 pixels are done within ten seconds, drawn again below at a larger scale: opening the card and the first call, then the ten pictures.">
+</picture>
+
+*From the start of the program, not from the first fast step. Pale is waiting, full is work. A draft, put together from
+separate runs; tt-xla's pictures there are not finite. Not in the picture: Komorebi-NN builds its kernels once for an
+install, a minute or two.*
+
+[TT-NN](https://github.com/tenstorrent/tt-metal) is Tenstorrent's library of operators: a model is written for it by hand.
+[tt-xla](https://github.com/tenstorrent/tt-xla) compiles a PyTorch model for the shapes it is given. The tables, with
+the first call, a step, a new shape and the error of each side, and the rows Komorebi-NN loses, are in
+[measured](docs/measured.md).
 
 ## Results
 

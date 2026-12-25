@@ -204,6 +204,8 @@ def draw(theme):
     s.text(16, 38, "you write", 26, bold=True)
     s.text(584, 38, "the card runs it by itself", 26, s.c["orange"][0], True)
     s.text(1004, 38, "what comes out", 26, bold=True)
+    if measured.DRAFT:
+        s.text(W - 16, 38, "draft", SMALL, s.c["pink"][0], True, anchor="end")
     written(s, 16, 552)
     running(s, 584, 404)
     made(s, 1004, 260)

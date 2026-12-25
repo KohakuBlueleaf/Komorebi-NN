@@ -4,6 +4,7 @@
 <text x="16.0" y="38.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#e6edf3" text-anchor="start" xml:space="preserve">you write</text>
 <text x="584.0" y="38.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#f0883e" text-anchor="start" xml:space="preserve">the card runs it by itself</text>
 <text x="1004.0" y="38.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#e6edf3" text-anchor="start" xml:space="preserve">what comes out</text>
+<text x="1264.0" y="38.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#db61a2" text-anchor="end" xml:space="preserve">draft</text>
 <rect x="16.0" y="58.0" width="552.0" height="204.0" rx="8" fill="#161b22" stroke="#3d444d" stroke-width="1"/>
 <text x="32.0" y="86.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#e6edf3" text-anchor="start" xml:space="preserve">tt is a torch device</text>
 <text x="554.0" y="86.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">examples/diffusion.py</text>
@@ -403,19 +404,19 @@
 <text x="1264.0" y="467.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#e6edf3" text-anchor="end" xml:space="preserve">V100</text>
 <text x="1004.0" y="510.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="start" xml:space="preserve">learned from nothing on both</text>
 <rect x="1004.0" y="528.0" width="260.0" height="60.0" rx="6" fill="#161b22" stroke="#3d444d" stroke-width="1"/>
-<text x="1014.0" y="551.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">U-Net step</text>
-<text x="1014.0" y="574.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">275 ms</text>
-<text x="1254.0" y="574.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">Kohaku-TT 334 ms</text>
+<text x="1014.0" y="551.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">matrix product, 1024³</text>
+<text x="1014.0" y="574.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">41 µs</text>
+<text x="1254.0" y="574.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">TT-NN 92 µs</text>
 <rect x="1004.0" y="595.0" width="260.0" height="60.0" rx="6" fill="#161b22" stroke="#3d444d" stroke-width="1"/>
-<text x="1014.0" y="618.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">VAE decode</text>
-<text x="1014.0" y="641.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">198 ms</text>
-<text x="1254.0" y="641.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">Kohaku-TT 665 ms</text>
+<text x="1014.0" y="618.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">SDXL U-Net, a step</text>
+<text x="1014.0" y="641.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">275 ms</text>
+<text x="1254.0" y="641.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">TT-NN: open</text>
 <rect x="1004.0" y="662.0" width="260.0" height="60.0" rx="6" fill="#161b22" stroke="#3d444d" stroke-width="1"/>
-<text x="1014.0" y="685.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">held-out loss</text>
-<text x="1014.0" y="708.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">0.1507</text>
-<text x="1254.0" y="708.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">V100 0.1504</text>
+<text x="1014.0" y="685.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">SDXL VAE</text>
+<text x="1014.0" y="708.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">198 ms</text>
+<text x="1254.0" y="708.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">tt-xla: not finite</text>
 <rect x="1004.0" y="729.0" width="260.0" height="60.0" rx="6" fill="#161b22" stroke="#3d444d" stroke-width="1"/>
-<text x="1014.0" y="752.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">torch's samples</text>
-<text x="1014.0" y="775.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">38,738 run</text>
-<text x="1254.0" y="775.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">0 wrong</text>
+<text x="1014.0" y="752.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#e6edf3" text-anchor="start" xml:space="preserve">held-out loss</text>
+<text x="1014.0" y="775.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="700" fill="#3fb950" text-anchor="start" xml:space="preserve">0.1507</text>
+<text x="1254.0" y="775.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18.6" font-weight="400" fill="#9198a1" text-anchor="end" xml:space="preserve">V100 0.1504</text>
 </svg>
