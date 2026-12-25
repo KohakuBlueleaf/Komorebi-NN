@@ -299,9 +299,8 @@ namespace nn::vec {
         });
     }
 
-    // Rows' natural logarithms of sums of powers: tile 0 = ln2 (log2(sum in tile 0) +
-    // 639 - v), v in tile 1; 1e30 in rows that saw no key, whose weights are then 0 in
-    // the gradients. log2 of a mantissa within 2e-5.
+    // Tile 0 = ln2 (log2(sum of powers in tile 0) + 639 - v), v in tile 1; 1e30 in rows
+    // that saw no key: their weights are then 0 in the gradients.
     inline void logarithms() {
         each_band([] {
             constexpr float series[] = {

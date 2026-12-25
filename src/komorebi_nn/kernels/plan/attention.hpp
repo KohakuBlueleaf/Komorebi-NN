@@ -98,10 +98,8 @@ namespace nn::plan {
         Draw draw{};  // its steps along the four dimensions
     };
 
-    // `mask` as Weights holds it: tiles of [.., rows, keys], a dimension of 1 of the
-    // batch or of the rows for all. From one that is added each row's largest value is
-    // taken: no weight changes, and a row of -1e9 alone keeps its scores' digits. What
-    // is then below -1e28 hides a key.
+    // `mask` as Weights holds it. Each row's largest value is taken from one that is
+    // added, so that a row of -1e9 alone keeps its scores' digits; below -1e28 hides.
     inline HeadPages mask_pages(
         const View& mask,
         const std::vector<int64_t>& scores,

@@ -29,9 +29,8 @@ namespace nn {
         HeadPages mask;
         uint8_t masked, causal;  // causal: query r sees keys 0 .. r
 
-        // Dropout: weight (head, query, key) has the number batch batch_step + head
-        // head_step + query row_step + key, and is kept where that number's draw is
-        // below `below`, of 2^24. The steps are even.
+        // Dropout: a weight's number is its batch, head, query and key times the steps
+        // (even; a key's 1), and it is kept where that draw is below `below`, of 2^24.
         uint8_t drops;
         uint32_t heads;  // of a batch
         uint32_t batch_step, head_step, row_step;
