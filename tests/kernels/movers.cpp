@@ -410,14 +410,14 @@ namespace {
 
     // The parts of the arena the plan gave, one after another and none in another.
     void check_places(const Blocks& p, uint32_t arena) {
-        const bool copies = p.way != kTurnTiles && p.way != kWholePages;
+        const bool tables = p.way != kTurnTiles && p.way != kWholePages && p.nests == 0;
         block_bytes = p.from.slots * p.from.bytes;
         const uint32_t made = p.to.slots * p.to.bytes;
         source = {arena + p.from.at, p.from.rings * block_bytes};
         target = {arena + p.to.at, p.to.rings * made};
         const Zone zones[] = {
             {arena, sizeof(Blocks)},
-            {arena + p.at_tables, copies ? kTableBytes : 0},
+            {arena + p.at_tables, tables ? kTableBytes : 0},
             {arena + p.at_stage, p.stages * p.stage_bytes},
             source,
             p.way == kWholePages ? Zone{source.at + source.bytes, 0} : target

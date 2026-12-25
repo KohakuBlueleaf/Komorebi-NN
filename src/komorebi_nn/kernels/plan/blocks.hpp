@@ -380,11 +380,146 @@ namespace nn::plan {
             const bool copies = way_ != kWholePages && way_ != kTurnTiles;
             if (copies) {
                 group(p);
-                if (!tables_fit(p)) {
+                nest(p);
+                if (p.nests == 0 && !tables_fit(p)) {
                     return std::nullopt;
                 }
             }
             return place(p, copies) ? std::optional(p) : std::nullopt;
+        }
+
+        // Bytes from a block's start to the place `turn` turns of a loop on.
+        int64_t turn_place(
+            const BlockSide& s, const BlockStep& step, bool turned, int64_t turn
+        ) const {
+            const int64_t place = turn * step.step, page = s.bytes;
+            if (step.slots != 0) {
+                return turn * step.slots * page;
+            }
+            if (!s.side.tiles) {
+                return place << s.side.item;
+            }
+            const bool row = (step.axis == kAxisR) != turned;
+            const int64_t inside = (
+                (place & 15) * (row ? 16 : 1) + (place >> 4 & 1) * (row ? 512 : 256)
+            );
+            const int64_t slot = step.axis == kAxisR ? s.slots_r : s.slots_c;
+            return (place >> 5) * slot * page + (inside << s.side.item);
+        }
+
+        // The copies as loops around a run, where every loop goes even steps between
+        // the ends of faces and tiles; p.nests stays 0 where one does not.
+        void nest(Blocks& p) const {
+            const bool turned[2] = {way_ == kTurnThenCopy, way_ == kCopyThenTurn};
+            const BlockSide* sides[2] = {&p.from, &p.to};
+            for (int k = 0; k < 2; ++k) {  // no loop carries into another's places
+                const Place& at = sides[k]->side.at;
+                for (const uint32_t axis : {kAxisR, kAxisC}) {
+                    const std::vector<int> found = fine_loops(k == 0, axis);
+                    int64_t reach = 0;
+                    for (const int i : found) {
+                        const BlockLoop& loop = p.loop[i];
+                        const int64_t step = (k == 0 ? loop.from : loop.to).step;
+                        if (reach >= step) {
+                            return;
+                        }
+                        reach += (loop.each - 1) * step;
+                    }
+                    const int32_t start = axis == kAxisR ? at.r : at.c;
+                    if (!sides[k]->side.tiles || start % 32 == 0) {
+                        continue;
+                    }
+                    if (k == 1 || !found.empty()) {
+                        return;
+                    }
+                    // one place of the axis, the same for every run
+                    const BlockStep there{
+                        uint32_t(start % page_of(true, axis)), 0, uint8_t(axis), 0
+                    };
+                    p.run_from += turn_place(p.from, there, turned[0], 1);
+                }
+            }
+            if (!p.from.side.tiles) {
+                p.run_from = p.from.side.at.c % kPageItems << p.from.side.item;
+            }
+            if (!p.to.side.tiles && p.to.side.at.c % kPageItems != 0) {
+                return;
+            }
+            std::vector<Nest> nests;
+            for (uint32_t i = 0; i < p.loops; ++i) {
+                const BlockLoop& loop = p.loop[i];
+                std::vector<int64_t> ends{1, loop.each};
+                for (int k = 0; k < 2; ++k) {
+                    const BlockStep& step = k == 0 ? loop.from : loop.to;
+                    if (
+                        sides[k]->side.tiles && step.slots == 0 && step.step % 32 != 0
+                    ) {
+                        if (step.step & (step.step - 1)) {
+                            return;
+                        }
+                        ends.push_back(std::max<int64_t>(16 / step.step, 1));
+                        ends.push_back(32 / step.step);
+                    }
+                }
+                std::sort(ends.begin(), ends.end());
+                for (size_t e = 1; e < ends.size() && ends[e] <= loop.each; ++e) {
+                    if (ends[e] % ends[e - 1] != 0) {
+                        return;
+                    }
+                    if (ends[e] != ends[e - 1]) {
+                        nests.push_back(
+                            {int32_t(
+                                turn_place(p.from, loop.from, turned[0], ends[e - 1])
+                            ),
+                             int32_t(turn_place(p.to, loop.to, turned[1], ends[e - 1])),
+                             uint32_t(ends[e] / ends[e - 1])}
+                        );
+                    }
+                }
+            }
+            std::sort(nests.begin(), nests.end(), [](const Nest& a, const Nest& b) {
+                return a.to < b.to;
+            });
+            const int32_t item = 1 << p.from.side.item;
+            Nest run{item, item, 1};
+            const auto grow = [](Nest& inner, const Nest& outer) {
+                const int32_t n = inner.n;
+                const bool next = (
+                    outer.from == inner.from * n && outer.to == inner.to * n
+                );
+                inner.n *= next ? outer.n : 1;
+                return next;
+            };
+            std::vector<Nest> kept;
+            for (const Nest& nest : nests) {
+                if (!grow(run, nest) && (kept.empty() || !grow(kept.back(), nest))) {
+                    kept.push_back(nest);
+                }
+            }
+            constexpr uint32_t kGroup = 64;  // bytes of the longest run
+            uint32_t bytes = run.n * item;
+            if (bytes > kGroup) {
+                if (bytes % kGroup != 0) {
+                    return;
+                }
+                kept.push_back({kGroup, kGroup, bytes / kGroup});
+                bytes = kGroup;
+            }
+            if (kept.empty()) {
+                kept.push_back({0, 0, 1});
+            }
+            if (kept.size() > kMostNests) {
+                return;
+            }
+            // the rows copied together are the longest loop
+            std::stable_sort(
+                kept.begin(), kept.end(), [](const Nest& a, const Nest& b) {
+                    return a.n > b.n;
+                }
+            );
+            std::copy(kept.begin(), kept.end(), p.nest);
+            p.nests = kept.size();
+            p.run_bytes = bytes;
         }
 
         // A side's pages: along the columns, down the rows (turned tiles, which keep
@@ -513,7 +648,7 @@ namespace nn::plan {
             const uint32_t to = p.to.slots * p.to.bytes;
             uint32_t at = (sizeof(Blocks) + 63) / 64 * 64;
             p.at_tables = at;
-            at += copies ? (kTableBytes + 63) / 64 * 64 : 0;
+            at += copies && p.nests == 0 ? (kTableBytes + 63) / 64 * 64 : 0;
             p.at_stage = at;
             p.stage_bytes = (
                 way_ == kTurnThenCopy       ? from : way_ == kCopyThenTurn ? to : 0

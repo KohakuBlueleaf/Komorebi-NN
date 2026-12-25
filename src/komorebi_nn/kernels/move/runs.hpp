@@ -9,49 +9,10 @@
 #if defined(TRISC_PACK) || defined(NN_HOST_CARD)
 
 #if defined(TRISC_PACK)
-#include <riscv_vector.h>
+#include "../common/copy.hpp"
 #endif
 
 namespace nn {
-
-#if defined(TRISC_PACK)
-    // t rows of `bytes` neighbouring bytes, 64 at most, a register group: four rows are
-    // under way together.
-    __attribute__((noinline)) void run_rows(
-        uint32_t from,
-        uint32_t to,
-        uint32_t bytes,
-        uint32_t t,
-        int32_t from_across,
-        int32_t to_across
-    ) {
-        const size_t vl = __riscv_vsetvl_e8m4(bytes);
-        const auto load = [&]() __attribute__((always_inline)) {
-            const auto v = (
-                __riscv_vle8_v_u8m4(reinterpret_cast<const uint8_t*>(from), vl)
-            );
-            from += from_across;
-            return v;
-        };
-        const auto store = [&](auto v) __attribute__((always_inline)) {
-            __riscv_vse8_v_u8m4(reinterpret_cast<uint8_t*>(to), v, vl);
-            to += to_across;
-        };
-        for (; t >= 4; t -= 4) {
-            const auto a = load();
-            const auto b = load();
-            const auto c = load();
-            const auto d = load();
-            store(a);
-            store(b);
-            store(c);
-            store(d);
-        }
-        for (; t != 0; --t) {
-            store(load());
-        }
-    }
-#endif
 
     // Where elements of a block lie in L1 on one side: in page slots, there in a tile's
     // faces or side by side. turned: the tiles hold their transposes.
@@ -209,7 +170,7 @@ namespace nn {
             runs_(reinterpret_cast<Rows*>(uintptr_t(tables))),
             rows_(runs_ + kMostRuns),
             offsets_(reinterpret_cast<Offset*>(rows_ + kMostRows)) {
-            if (p.way == kTurnTiles) {
+            if (p.way == kTurnTiles || p.nests != 0) {
                 return;
             }
             uint32_t chosen = 0, most = find_runs(true);
@@ -240,8 +201,39 @@ namespace nn {
             }
         }
 
-        // One block, from its pages at `from` to those at `to`: the last run's place.
-        __attribute__((noinline)) uint32_t copy(uint32_t from, uint32_t to) const {
+        // One block, from its pages at `from` to those at `to`: the place of
+        // the last run stored.
+        uint32_t copy(uint32_t from, uint32_t to) const {
+            return p_.nests != 0 ? copy_nest(from, to) : copy_tables(from, to);
+        }
+
+    private:
+        __attribute__((noinline)) uint32_t copy_nest(uint32_t from, uint32_t to) const {
+            const Nest& rows = p_.nest[0];
+            uint32_t turns[kMostNests] = {};
+            from += p_.run_from;
+            for (;;) {
+                run_rows(from, to, p_.run_bytes, rows.n, rows.from, rows.to);
+                const uint32_t end = to + (rows.n - 1) * rows.to;
+                for (uint32_t i = 1;; ++i) {
+                    if (i == p_.nests) {
+                        return end;
+                    }
+                    const Nest& nest = p_.nest[i];
+                    from += nest.from;
+                    to += nest.to;
+                    if (++turns[i] < nest.n) {
+                        break;
+                    }
+                    from -= nest.n * nest.from;
+                    to -= nest.n * nest.to;
+                    turns[i] = 0;
+                }
+            }
+        }
+
+        __attribute__((noinline)) uint32_t
+        copy_tables(uint32_t from, uint32_t to) const {
             const uint32_t item = p_.from.side.item;
             uint32_t end = to;
             for (uint32_t i = 0; i < offset_count_; ++i) {
@@ -251,10 +243,10 @@ namespace nn {
                     const uint32_t b = to + offsets_[i].to + row.to;
                     for (uint32_t k = 0; k < run_count_; ++k) {
                         const Rows &run = runs_[k], &like = row.t != 0 ? row : run;
-                        end = b + run.to;
+                        end = b + run.to + (like.t - 1) * like.to_across;
                         run_rows(
                             a + run.from,
-                            end,
+                            b + run.to,
                             run.n << item,
                             like.t,
                             like.from_across,
@@ -266,7 +258,6 @@ namespace nn {
             return end;
         }
 
-    private:
         __attribute__((noinline)) Offset
         place(const Places::At& from, const Places::At& to) const {
             return {from_.offset(from), to_.offset(to)};

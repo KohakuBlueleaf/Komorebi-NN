@@ -10,7 +10,8 @@ namespace nn {
 
     constexpr uint32_t kMostSpans = 6;
     constexpr uint32_t kMostRings = 15;  // blocks a side holds: a read's tag for each
-    constexpr uint32_t kMostParts = 32;
+    constexpr uint32_t kMostParts = 16;
+    constexpr uint32_t kMostNests = 12;
     constexpr uint32_t kMostRuns = 2048;
     constexpr uint32_t kMostRows = 1024;
     constexpr uint32_t kMostOffsets = 2048;
@@ -72,6 +73,12 @@ namespace nn {
         uint32_t from, to;
     };
 
+    // n turns of a copy, so many bytes apart in the block's pages on each side.
+    struct Nest {
+        int32_t from, to;
+        uint32_t n;
+    };
+
     struct Blocks {
         BlockSide from, to;
         uint32_t count;      // blocks, of all parts together
@@ -83,7 +90,10 @@ namespace nn {
         uint8_t loops, groups;
         uint8_t run_loop;  // the one whose turns are neighbours in L1 on both sides
         uint8_t parts;
-        uint8_t pad[2];
+        uint8_t nests;      // the copies as loops around a run; 0: by Runs' tables
+        uint8_t run_bytes;  // of that run
+        uint32_t run_from;  // the first one's place in a block's source pages
+        Nest nest[kMostNests];
         BlockPart part[kMostParts];
         BlockLoop loop[kMostLoops];  // last: of a bound known, its walks are unrolled
     };
