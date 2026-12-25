@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../common/copy.hpp"
 #include "../common/walk.hpp"
 #include "fold_abi.h"
 
@@ -58,10 +59,11 @@ namespace nn {
         void begin() {
             count_ = 0;
             lanes_ = (
-                single(fold_.shape) ? 1
-                : fold_.shape == kEach || fold_.shape == kPeriod
-                    ? kPageItems
-                    : 32
+                single(fold_.shape)
+                    ? 1
+                    : fold_.shape == kEach || fold_.shape == kPeriod
+                        ? kPageItems
+                        : 32
             );
         }
 
@@ -72,7 +74,9 @@ namespace nn {
         }
 
         // `pages` pages gathered into `a` and, for two fields, `b`.
-        void chunk(const FoldPage& page, uint32_t pages, int32_t* a, const int32_t* b) {
+        __attribute__((noinline)) void chunk(
+            const FoldPage& page, uint32_t pages, int32_t* a, const int32_t* b
+        ) {
             if (fold_.key >= kFloatMost) {  // as integers that order as the floats
                 for (uint32_t at = 0; at < 1024; at += 16) {
                     put(a + at, ordered(get(a + at, 16), 16), 16);
@@ -84,7 +88,7 @@ namespace nn {
             }
             const float each = pages;
             fold_lines(page, 0, each, a, b);
-            if (fold_.shape != kRuns) {
+            if (!runs(page)) {
                 fold_lines(page, 1, each, a, b);
             }
             uint32_t count = pages * page.lines;
@@ -179,6 +183,10 @@ namespace nn {
                 }
                 store(type, to, down ? at * 32 : at, down ? 16 : 1, x, n);
             }
+            const uint32_t last = end - 1;
+            settle_stores(
+                to + ((down ? last * 16 + (last & 16) * 16 : last) << item_shift(type))
+            );
         }
 
         uint32_t count() const {
@@ -247,10 +255,11 @@ namespace nn {
             for (uint32_t at = 0, n; at < end; at += n) {
                 n = __riscv_vsetvl_e32m4(end - at);
                 const Ints x = (
-                    field == 0 ? value(at, n)
-                    : field == 1
-                        ? second(at, n)
-                        : ints(__riscv_vfmv_v_f_f32m4(count, n))
+                    field == 0
+                        ? value(at, n)
+                        : field == 1
+                            ? second(at, n)
+                            : ints(__riscv_vfmv_v_f_f32m4(count, n))
                 );
                 put(words + at, x, n);
             }
@@ -269,6 +278,11 @@ namespace nn {
         }
 
     private:
+        // Whether the page is dense: lines of 16 elements one after the other.
+        bool runs(const FoldPage& page) const {
+            return fold_.shape == kRuns || page.flags & kPageRuns;
+        }
+
         bool two_fields() const {
             return fold_.op == kFoldPlace || fold_.op == kFoldSpread;
         }
@@ -313,7 +327,7 @@ namespace nn {
         ) {
             const bool turned = fold_.shape == kAcross;  // lines are the tile's columns
             const auto line = [&](const int32_t* from, uint32_t number) {
-                if (fold_.shape == kRuns) {
+                if (runs(page)) {
                     return get(from + number * 16, 16);
                 }
                 const uint32_t far = number >> 4, near = number & 15;

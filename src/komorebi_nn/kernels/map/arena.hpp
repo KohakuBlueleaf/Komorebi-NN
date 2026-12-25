@@ -39,7 +39,12 @@ namespace nn {
     };
 
     // What a token of the buffer `work` is, in its low bits.
-    enum Work : uint32_t { kWorkList = 0, kWorkBatch = 1, kWorkBlock = 2, kWorkJoin = 3 };
+    enum Work : uint32_t {
+        kWorkList = 0,
+        kWorkBatch = 1,
+        kWorkBlock = 2,
+        kWorkJoin = 3
+    };
 
     // The arena of a map, in bytes from its start.
     constexpr uint32_t kBatchesAt = 0;

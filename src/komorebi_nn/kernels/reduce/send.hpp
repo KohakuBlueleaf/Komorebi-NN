@@ -24,11 +24,13 @@ namespace nn {
             shares_(fold_, size) {
         }
 
-        void tell(const FoldNote& note) {
+        void tell(FoldNote note) {
             if (note.part) {
                 part(note);
                 return;
             }
+            note.count = least(note.first + note.count, fold_.lines);
+            note.count -= least(note.first, note.count);
             for (uint32_t i = 0; i < block_.head->outputs && note.count != 0; ++i) {
                 const FoldHome& home = fold_.homes[i];
                 if (home.to == kTileRows) {
@@ -112,15 +114,14 @@ namespace nn {
                     continue;
                 }
                 const uint32_t to = (
-                    arena_ + kCameAt +
-                    shares_.side(from + i, note.first) * kCameBytes +
-                    (rank_ - from) * n * fields * kLineBytes
+                    arena_ + kCameAt + shares_.side(from + i, note.first) * kCameBytes +
+                    (rank_ - from) * n * fields * kFoldLine
                 );
                 for (uint32_t field = 0; field < fields; ++field) {
                     noc_async_write(
-                        note.data[0] + (field * all + first) * kLineBytes,
-                        core_.core_noc(from + i, to + field * n * kLineBytes),
-                        n * kLineBytes
+                        note.data[0] + (field * all + first) * kFoldLine,
+                        core_.core_noc(from + i, to + field * n * kFoldLine),
+                        n * kFoldLine
                     );
                 }
                 count_part(from + i);

@@ -22,8 +22,23 @@ class Local(
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
     ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
+    cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
+
+    @km.handler
+    def clear(self):
+        """The words other cores write set to zero."""
+        km.cxx(
+            """
+            #include "../../contract/cells.hpp"
+            for (uint32_t i = 0; i < nn::kCells; ++i) {
+                nn::set_cell(get_write_ptr(cells), i, 0);
+            }
+            """,
+            takes=[self.cells],
+            on="mover_a",
+        )
 
     @km.handler
     def copy(self):
@@ -190,11 +205,14 @@ class Local(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
-            return nn::read_fold(core, block, at, {work, freed, drained}, rank, size) &&
+            const nn::MapTokens tokens{work, freed, drained};
+            const uint32_t words = get_write_ptr(cells);
+            return nn::read_fold(core, block, at, words, tokens, rank, size) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.work,
                 self.freed,
                 self.drained,
@@ -216,13 +234,22 @@ class Local(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return nn::leave(movement, left_a, left_b);
+            #include "../../reduce/send.hpp"
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            km::Writer& core = movement;
+            return nn::send_folds(core, at, words, done, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed, self.left_a, self.left_b],
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_b",
         )
 

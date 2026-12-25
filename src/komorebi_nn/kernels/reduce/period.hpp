@@ -60,6 +60,16 @@ namespace nn {
             put(second_ + at, ints(squares), n);
         }
 
+        // A core's part: its fields, `field` words from one to the next.
+        void join_part(const int32_t* from, uint32_t field, uint32_t values) {
+            for (uint32_t at = 0, n; at < values; at += n) {
+                n = __riscv_vsetvl_e32m4(values - at);
+                const Ints value = get(from + at, n);
+                const Ints second = get(from + field + at, n);
+                join(at, value, second, floats(get(from + 2 * field + at, n)), n);
+            }
+        }
+
         void settle(uint32_t values) {
             if (!totals_.spread()) {
                 return;
@@ -145,7 +155,9 @@ namespace nn {
         }
 
         // The totals of a page's elements, from those at `place` of the step on.
-        void phase(uint32_t place, uint32_t from, uint32_t to) {
+        __attribute__((noinline)) void phase(
+            uint32_t place, uint32_t from, uint32_t to
+        ) {
             const uint32_t step = period_.step;
             place = (place + from) % step;
             const float count = totals_.count();

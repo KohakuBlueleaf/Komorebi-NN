@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../common/lanes.hpp"
 #include "../map/compute.hpp"
 #include "gather.hpp"
 #include "period.hpp"
@@ -141,18 +142,21 @@ namespace nn {
 #endif
 
 #if defined(TRISC_PACK)
-    static_assert(kFoldAt + kFoldPages * 4096 + Periods::kRoom <= kMapRunsAt);
+    static_assert(kFoldAt + kFoldPages * 4096 + Periods::kRoom <= kPartsAt);
 #endif
 
     class FoldCompute : public MapCompute<DstSync::SyncFull> {
         using Base = MapCompute<DstSync::SyncFull>;
 
     public:
+        static constexpr bool kJoins = true;
+
         FoldCompute(const Block& block, uint32_t held) :
             Base(block, held),
             fold_(block.fold())
 #if defined(TRISC_PACK)
             ,
+            arena_(held - kHeldAt),
             chunk_(held - kHeldAt + kFoldAt),
             totals_(fold_, chunk_ + 2 * 4096),
             period_(fold_.period()),
@@ -161,21 +165,11 @@ namespace nn {
         {
 #if defined(TRISC_PACK)
             begin();
+            fresh_line();
 #endif
         }
 
         void run(Batch& batch) {
-#if defined(TRISC_PACK)
-            groups_ = 0;
-#endif
-            if (from_parts(fold_.mode)) {
-#if defined(TRISC_PACK)
-                for (uint32_t i = 0; i < batch.count; ++i) {
-                    merge(batch, i);
-                }
-#endif
-                return;
-            }
             for (uint32_t i = 0; i < batch.count; ++i) {
                 const FoldPage& page = batch.pages[i];
 #if defined(TRISC_UNPACK)
@@ -203,54 +197,55 @@ namespace nn {
         }
 
 #if defined(TRISC_PACK)
-        // The results of the groups that ended in the batch, told to mover B.
+        // The lines that ended in the batch told to mover B, and the batch given back.
         bool finish(km::Compute& compute, Batch& batch, uint32_t done) {
-            invalidate_l1_cache();
-            for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
-                const MapOutput& output = this->block_.outputs[i];
-                Slot& slot = batch.slots[i];
-                slot = {
-                    batch.data + this->areas_.outputs[i],
-                    batch.first + output.first,
-                    groups_,
-                    output.address,
-                    kPageItems << item_shift(output.type),
-                    0,
-                    0,
-                    {}
-                };
-                const uint32_t values = result_values();
-                if (fold_.mode == kFoldPart && groups_ != 0) {
-                    const uint32_t share = batch.share;
-                    if (values > kPartBytes / 4) {
-                        slot.count = (values + kPageItems - 1) / kPageItems;
-                        slot.page = ((batch.first * fold_.shares + share) * slot.count);
-                    } else {
-                        slot.page = (
-                            batch.first * ((fold_.shares + 31) / 32) + share / 32
-                        );
-                        slot.offset = share % 32 * kPartBytes;
-                        slot.part = kPartBytes;
+            for (uint32_t side = 0; side < 2; ++side) {
+                if (parted_ & 1 << side) {
+                    if (!give(compute, done, note_at(side))) {
+                        return false;
                     }
                 }
-                if (!to_parts(fold_.mode) && values >= kPageItems) {
-                    slot.count *= (values + kPageItems - 1) / kPageItems;
+            }
+            parted_ = 0;
+            const uint32_t number = (
+                (reinterpret_cast<uint32_t>(&batch) - arena_ - kBatchesAt) /
+                sizeof(Batch)
+            );
+            FoldNote note = {first_ * lines(), ended_ * lines(), {}, 0, 0, {}};
+            note.frees = this->block_.head->outputs;
+            for (uint32_t i = 0; i < note.frees; ++i) {
+                note.data[i] = made_at(batch, i);
+            }
+            ended_ = 0;
+            write_note(4 + number, note);
+            return give(compute, done, note_at(4 + number));
+        }
+
+        // The lines this core joins of the bundles it shares, every core's part of them
+        // added in the order of the cores.
+        __attribute__((noinline)) bool join(
+            km::Compute& compute, uint32_t rank, uint32_t size, uint32_t done
+        ) {
+            invalidate_l1_cache();
+            const FoldShares shares(fold_, size);
+            const uint32_t first = shares.bundle_of(shares.first(rank));
+            const uint32_t last = shares.bundle_of(shares.first(rank + 1) - 1);
+            for (uint32_t side = 0; side < (first == last ? 1u : 2u); ++side) {
+                const uint32_t bundle = side == 0 ? first : last;
+                uint32_t from = 0, count = 0;
+                shares.holders(bundle, from, count);
+                const uint32_t line = shares.line(rank - from, count);
+                const uint32_t n = shares.line(rank - from + 1, count) - line;
+                if (count == 1 || n == 0) {
+                    continue;
                 }
-                uint32_t last = slot.data + slot.count * slot.bytes;
-                if (!to_parts(fold_.mode) && values != 0 && values < kPageItems) {
-                    const uint32_t shift = item_shift(output.type);
-                    const uint32_t first = batch.first * values;
-                    slot.page = output.first + (first >> kPageShift);
-                    slot.offset = (first & (kPageItems - 1)) << shift;
-                    slot.data += slot.offset;
-                    slot.part = groups_ * values << shift;
-                    slot.count = groups_ != 0;
-                    last = slot.data + slot.part;
+                FoldNote note = {bundle * lines() + line, n, {}, 0, 0, {}};
+                for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
+                    note.data[i] = arena_ + kDataAt + (2 * side + i) * 8192;
                 }
-                if (groups_ != 0) {
-                    settle_stores(last - 1);
-                }
-                if (!give(compute, done, reinterpret_cast<uint32_t>(&slot))) {
+                join_parts(arena_ + kCameAt + side * kCameBytes, count, n, note);
+                write_note(2 + side, note);
+                if (!give(compute, done, note_at(2 + side))) {
                     return false;
                 }
             }
@@ -280,58 +275,88 @@ namespace nn {
                 periods_.phase(page.place, page.from, page.to);
             }
             if (page.flags & kGroupEnds) {
-                end_group(batch);
+                end_group(batch, page);
             }
         }
 
-        // The parts in page i of a batch.
-        void merge(const Batch& batch, uint32_t i) {
-            const FoldPage& page = batch.pages[i];
-            const int32_t* fields[kFoldFields] = {};
-            for (uint32_t field = 0; field < this->block_.head->inputs; ++field) {
-                fields[field] = (
-                    reinterpret_cast<const int32_t*>(
-                        batch.data + this->areas_.inputs[field] + i * 4096
-                    )
+        // Parts of n lines side by side, one from each of `count` cores.
+        void join_parts(uint32_t at, uint32_t count, uint32_t n, const FoldNote& note) {
+            const uint32_t values = n * 32, field = n * kFoldLine;
+            const uint32_t part = field * fields_of(fold_.op);
+            if (totals_.spread()) {
+                Joined& all = periods_.spare();
+                all.begin(values);
+                for (uint32_t i = 0; i < count; ++i) {
+                    all.join_part(words(at + i * part), field / 4, values);
+                }
+                all.settle(values);
+                for (uint32_t first = 0; first < values; first += kPageItems) {
+                    const uint32_t some = least(values - first, kPageItems);
+                    totals_.set(all.value() + first, all.second() + first, some);
+                    results(note.data, first);
+                }
+                return;
+            }
+            for (uint32_t first = 0; first < values; first += kPageItems) {
+                totals_.begin(least(values - first, kPageItems));
+                for (uint32_t i = 0; i < count; ++i) {
+                    const int32_t* const from = words(at + i * part) + first;
+                    totals_.join(from, from + field / 4, 1);
+                }
+                results(note.data, first);
+            }
+        }
+
+        static const int32_t* words(uint32_t at) {
+            return reinterpret_cast<const int32_t*>(at);
+        }
+
+        uint32_t lines() const {  // of a bundle
+            return (fold_.values + 31) / 32;
+        }
+
+        uint32_t note_at(uint32_t i) const {
+            return arena_ + kNotesAt + i * 64;
+        }
+
+        // Where the batch's lines of output i are made: those of a bundle of more than
+        // a page, the only one there is, in the place of its part.
+        uint32_t made_at(const Batch& batch, uint32_t i) const {
+            return (
+                fold_.values > kPageItems
+                    ? arena_ + kPartsAt + i * 4 * 4096
+                    : batch.data + this->areas_.outputs[i]
+            );
+        }
+
+        // Output i's bytes from one value to the next, times 32.
+        uint32_t line_bytes(uint32_t i) const {
+            const bool page = fold_.homes[i].to == kTileColumns;
+            const uint32_t shift = item_shift(this->block_.outputs[i].type);
+            return (page ? kPageItems : 32) << shift;
+        }
+
+        // The totals as every output has them, from value `first` of those at `to` on.
+        void results(const uint32_t* to, uint32_t first) const {
+            for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
+                const MapOutput& output = this->block_.outputs[i];
+                totals_.result(
+                    output.from,
+                    output.type,
+                    to[i] + first / 32 * line_bytes(i),
+                    fold_.homes[i].to == kTileColumns
                 );
             }
-            const bool wide = result_values() > kPartBytes / 4;
-            const uint32_t values = wide ? 1024 : kPartBytes / 4;
-            const uint32_t parts = wide ? 1 : least(fold_.shares - page.place, 32);
-            for (uint32_t part = 0; part < parts; ++part) {
-                const uint32_t at = part * values;
-                if (periodic(fold_.shape)) {
-                    const int32_t* some[kFoldFields];
-                    for (uint32_t i = 0; i < kFoldFields; ++i) {
-                        some[i] = fields[i] == nullptr ? nullptr : fields[i] + at;
-                    }
-                    periods_.merge(some, period_.values);
-                    continue;
-                }
-                uint32_t count = 1;
-                if (fields[2] != nullptr) {
-                    float number;
-                    __builtin_memcpy(&number, fields[2] + at, 4);
-                    count = static_cast<uint32_t>(number);
-                }
-                totals_.join(fields[0] + at, fields[1] + at, count);
-            }
-            if (page.flags & kGroupEnds) {
-                end_group(batch);
-            }
         }
 
-        // The values a group's result has; 0 where they lie in a tile.
-        uint32_t result_values() const {
-            return (
-                periodic(fold_.shape)
-                    ? period_.values
-                    : single(fold_.shape)
-                        ? 1
-                        : fold_.shape == kEach
-                            ? kPageItems
-                            : 0
-            );
+        // What mover B is told by its address: in L1 before the token.
+        void write_note(uint32_t i, const FoldNote& note) const {
+            const uint32_t* const words = reinterpret_cast<const uint32_t*>(&note);
+            constexpr uint32_t kWords = sizeof(FoldNote) / 4;
+            for (uint32_t word = 0; word < kWords; ++word) {
+                l1_words(note_at(i))[word] = words[word];
+            }
+            settle_stores(note_at(i) + 4 * kWords - 4);
         }
 
         void begin() {
@@ -341,38 +366,86 @@ namespace nn {
             }
         }
 
-        void end_group(const Batch& batch) {
-            const uint32_t values = result_values();
-            const bool side_by_side = (
-                !to_parts(fold_.mode) && values != 0 && values < kPageItems
-            );
-            const uint32_t pages = (
-                values == 0 ? 1 : (values + kPageItems - 1) / kPageItems
-            );
-            for (uint32_t at = 0; at == 0 || at < values; at += kPageItems) {
-                const uint32_t some = periodic(fold_.shape) ? periods_.load(at) : 0;
-                for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
-                    const MapOutput& output = this->block_.outputs[i];
-                    const uint32_t shift = item_shift(output.type);
-                    uint32_t to = batch.data + this->areas_.outputs[i];
-                    if (side_by_side) {
-                        const uint32_t first = batch.first * values;
-                        to += (first % kPageItems + groups_ * values) << shift;
+        // The line that neighbouring groups of few values fill together.
+        void fresh_line() {
+            for (uint32_t i = 0; fold_.bundle > 1 && i < fields_of(fold_.op); ++i) {
+                totals_.nothing(i, arena_ + kLineAt + i * kFoldLine, 32);
+            }
+        }
+
+        // The totals' values as fields of a part, `field` bytes from one to the next.
+        void keep(uint32_t to, uint32_t field, uint32_t first, uint32_t values) const {
+            for (uint32_t i = 0; i < fields_of(fold_.op); ++i, to += field) {
+                if (i == 2 && periodic(fold_.shape)) {
+                    periods_.counts(first, values, to);
+                } else {
+                    totals_.part(i, to);
+                }
+            }
+        }
+
+        // A group ends, here at least: its values go to the results, to the part other
+        // cores join, or into the line it shares with its neighbours.
+        __attribute__((noinline)) void end_group(
+            const Batch& batch, const FoldPage& page
+        ) {
+            const bool ends = page.flags & kBundleEnds;
+            const bool parted = page.flags & kBundleParted;
+            const uint32_t bundle = page.group / fold_.bundle;
+            const uint32_t side = sent_;
+            const uint32_t values = fold_.values;
+            const uint32_t field = (values + 31) / 32 * kFoldLine;
+            const uint32_t part = arena_ + kPartsAt + side * kPartBytes;
+            const uint32_t line = arena_ + kLineAt;
+            uint32_t made[2] = {};
+            for (uint32_t i = 0; i < this->block_.head->outputs; ++i) {
+                made[i] = made_at(batch, i) + ended_ * lines() * line_bytes(i);
+            }
+            if (fold_.bundle > 1) {
+                const uint32_t mine = values / fold_.bundle;
+                const uint32_t lane = (page.group - bundle * fold_.bundle) * mine;
+                if (periodic(fold_.shape)) {
+                    periods_.load(0);
+                }
+                keep(line + lane * 4, kFoldLine, 0, mine);
+                if (ends && parted) {
+                    copy_words(
+                        reinterpret_cast<const uint32_t*>(line),
+                        reinterpret_cast<uint32_t*>(part),
+                        fields_of(fold_.op) * kFoldLine / 4
+                    );
+                } else if (ends) {
+                    totals_.begin(32);
+                    totals_.join(words(line), words(line + kFoldLine), 1);
+                    results(made, 0);
+                }
+                if (ends) {
+                    fresh_line();
+                }
+            } else {
+                for (uint32_t at = 0; at < values; at += kPageItems) {
+                    const uint32_t some = periodic(fold_.shape) ? periods_.load(at) : 0;
+                    if (parted) {
+                        keep(part + at * 4, field, at, some);
                     } else {
-                        to += (groups_ * pages * kPageItems + at) << shift;
-                    }
-                    if (!to_parts(fold_.mode)) {
-                        totals_.result(output.from, output.type, to);
-                    } else if (periodic(fold_.shape) && i == 2) {
-                        periods_.counts(at, some, to);
-                    } else {
-                        totals_.part(i, to);
+                        results(made, at);
                     }
                 }
             }
             begin();
-            ++groups_;
+            if (ends && parted) {
+                settle_stores(
+                    part + (fields_of(fold_.op) - 1) * field + values * 4 - 4
+                );
+                write_note(side, {bundle, 0, {part, 0}, 1, 0, {}});
+                parted_ |= 1 << side;
+                ++sent_;
+            } else if (ends) {
+                first_ = ended_ == 0 ? bundle : first_;
+                ++ended_;
+            }
         }
+
 #else
     private:
 #endif
@@ -380,11 +453,13 @@ namespace nn {
         const FoldHead& fold_;
         uint32_t in_chunk_ = 0;  // pages of the chunk so far
 #if defined(TRISC_PACK)
+        const uint32_t arena_;
         const uint32_t chunk_;  // the chunk's page, one a field
         Totals totals_;
         const FoldPeriod& period_;
         Periods periods_;
-        uint32_t groups_ = 0;  // ended in the batch
+        uint32_t first_ = 0, ended_ = 0;  // bundles whole here that ended in the batch
+        uint32_t parted_ = 0, sent_ = 0;  // parts: of the batch, by bit; all so far
 #endif
     };
 

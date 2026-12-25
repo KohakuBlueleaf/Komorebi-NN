@@ -7,41 +7,6 @@
 
 namespace nn::plan {
 
-    // A program written step by step with its registers.
-    struct Steps {
-        Program program;
-        std::vector<View> inputs;
-
-        void read(uint8_t dst, const View& input) {
-            const uint8_t number = inputs.size();
-            inputs.push_back(input);
-            program.steps.push_back({Op::input, false, dst, number});
-        }
-
-        void step(Op op, uint8_t dst, uint8_t a, uint8_t b = 0) {
-            program.steps.push_back({op, false, dst, a, b});
-        }
-
-        uint8_t scalar(double value) {
-            program.scalars.push_back(value);
-            return kScalarBit | (program.scalars.size() - 1);
-        }
-
-        // dst = dst op input, by way of the register `by`.
-        void with(Op op, uint8_t dst, const View* input, uint8_t by) {
-            if (input != nullptr) {
-                read(by, *input);
-                step(op, dst, dst, by);
-            }
-        }
-
-        const Program& give(uint8_t output) {
-            program.outputs = {output};
-            program.integer = {false};
-            return program;
-        }
-    };
-
     // fp32 values between two commands, over `sizes` with those in `dims` 1, laid out
     // as `like`.
     inline View between(

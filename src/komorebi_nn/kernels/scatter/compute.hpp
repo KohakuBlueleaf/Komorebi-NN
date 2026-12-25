@@ -132,7 +132,7 @@ namespace nn {
     }
 #endif
 
-    inline void apply_updates(
+    __attribute__((noinline)) void apply_updates(
         km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
     ) {
         uint32_t arena = 0, at = 0;

@@ -3,6 +3,7 @@ the arena, which each command lays out itself, and the tokens. A size is a word 
 command, never of the build."""
 
 import komorebi as km
+
 from komorebi_nn.kernels.local import Local
 
 
@@ -15,7 +16,6 @@ class Kernels(
     gradients; `send`: pages of a tensor to any card; `clear`: runs once on every core
     after the load, before any product."""
 
-    cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
     words: km.L1[km.u32, 1, 4] = km.own(push="mover_a", raw=True)  # the command's
     # Tokens: a chunk of a, of b; sums packed, whole, come; a block's result made.
     ready_a: km.L1[km.u32, 8, 4] = km.own(push="mover_a", raw=True)
@@ -32,20 +32,6 @@ class Kernels(
     sums: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
     factor_a: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
     factor_b: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
-
-    @km.handler
-    def clear(self):
-        """The words other cores write set to zero."""
-        km.cxx(
-            """
-            #include "../../contract/cells.hpp"
-            for (uint32_t i = 0; i < nn::kCells; ++i) {
-                nn::set_cell(get_write_ptr(cells), i, 0);
-            }
-            """,
-            takes=[self.cells],
-            on="mover_a",
-        )
 
     @km.handler
     def product(self):

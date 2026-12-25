@@ -22,7 +22,16 @@ namespace nn {
 
     // How a page folds: each element apart; a tile down, across or to one; a dense page
     // to one, in runs of 16; as FoldPeriod says, a dense page or a tile's columns.
-    enum FoldShape : uint8_t { kEach, kDown, kAcross, kAll, kRuns, kPeriod, kColumns };
+    enum FoldShape : uint8_t {
+        kEach,
+        kDown,
+        kAcross,
+        kAll,
+        kRuns,
+        kPeriod,
+        kColumns,
+        kTensors,  // each group a tensor of its own (FoldTensor), to one
+    };
 
     constexpr bool periodic(uint8_t shape) {
         return shape == kPeriod || shape == kColumns;
@@ -48,7 +57,7 @@ namespace nn {
 
     // One value a group.
     constexpr bool single(uint8_t shape) {
-        return shape == kAll || shape == kRuns;
+        return shape == kAll || shape == kRuns || shape == kTensors;
     }
 
     // Pages of a storage, `stride` from each other; `place`: how far their first
@@ -74,6 +83,15 @@ namespace nn {
     constexpr uint32_t kMostStep = 4096;
     constexpr uint32_t kMostFolded = 256;  // values, where several make one
 
+    // A group of kTensors, all of whose elements count: the pages of a storage. The
+    // table follows the head, with one more entry whose `start` is the end.
+    struct FoldTensor {
+        uint32_t address;
+        uint32_t start;                 // its first page among those of all groups
+        uint32_t wide : 11, high : 11;  // tiles of a matrix; dense: 0, and elements - 1
+        uint32_t lines : 5, lanes : 5;  // of its last tile row and column, less 1
+    };
+
     struct FoldHead {
         uint8_t op, shape, key;
         uint8_t value;  // the register the program leaves
@@ -82,8 +100,9 @@ namespace nn {
         uint32_t pages;     // of a group
         uint32_t bundle;    // neighbouring groups whose values make whole lines
         uint32_t values;    // of a bundle
+        uint32_t lines;     // of results in all; a last bundle may have more
         FoldHome homes[2];  // of the outputs
-        uint32_t scale;                    // an fp32's bits
+        uint32_t scale;     // an fp32's bits
         uint32_t line_place, lane_place;   // between two lines, two lanes
         uint32_t row_place, column_place;  // between two tiles
         // then the zones, the kept loops, the reduced loops, a FoldPeriod where
@@ -99,46 +118,78 @@ namespace nn {
     // The pages of L1 the chunk and its totals take, before those of a period.
     constexpr uint32_t kFoldPages = 7;
 
-    // The flags of a batch's page: a chunk begins, ends, its group ends; the next
-    // page's elements are others of the step; the core's part of a bundle ends, and
-    // other cores have parts of it.
+    // The flags of a batch's page.
     enum FoldFlag : uint8_t {
         kChunkBegins = 1,
         kChunkEnds = 2,
         kGroupEnds = 4,
-        kPhaseEnds = 8,
-        kBundleEnds = 16,
-        kBundleParted = 32,
+        kPhaseEnds = 8,      // the next page's elements are others of the step
+        kBundleEnds = 16,    // the core's part of its bundle ends
+        kBundleParted = 32,  // other cores have parts of the bundle
+        kPageRuns = 64,      // the page is dense, whatever the shape says
     };
 
     constexpr uint32_t kChunk = kMostBatch;  // the most pages gathered in registers
-    constexpr uint32_t kLineBytes = 128;     // of 32 values in a core's part
+    constexpr uint32_t kFoldLine = 128;      // of 32 values in a core's part
 
     // What a part has of each value: the value, the second one, the count.
     constexpr uint32_t fields_of(uint8_t op) {
         return op == kFoldSpread ? 3 : op == kFoldPlace ? 2 : 1;
     }
 
-    // Who folds what: the pages of all groups in order, an even share for each of
-    // `size` cores. A bundle that several cores have pages of is joined by the same
-    // cores, each for some of its lines.
+    // Who folds what: all pages in order, an even share for each of `size` cores. Those
+    // that have pages of one bundle also join it, each some of its lines.
     struct FoldShares {
         uint32_t pages, each, lines, size;  // all pages; of a bundle its pages, lines
 
+        const FoldTensor* tensors;  // kTensors
+        uint32_t bundle, groups;
+
         FoldShares(const FoldHead& fold, uint32_t size) :
-            pages(fold.groups * fold.pages),
+            FoldShares(
+                fold,
+                size,
+                fold.shape == kTensors
+                    ? reinterpret_cast<const FoldTensor*>(&fold + 1)
+                    : nullptr
+            ) {
+        }
+
+        FoldShares(const FoldHead& fold, uint32_t size, const FoldTensor* tensors) :
+            pages(tensors ? tensors[fold.groups].start : fold.groups * fold.pages),
             each(fold.bundle * fold.pages),
             lines((fold.values + 31) / 32),
-            size(size) {
+            size(size),
+            tensors(tensors),
+            bundle(fold.bundle),
+            groups(fold.groups) {
         }
 
         uint32_t first(uint32_t rank) const {
             return pages * rank / size;
         }
 
-        uint32_t end_of(uint32_t bundle) const {
-            const uint32_t end = (bundle + 1) * each;
-            return end < pages ? end : pages;
+        // The first page of a bundle, or the end.
+        uint32_t start_of(uint32_t number) const {
+            if (tensors != nullptr) {
+                const uint32_t group = number * bundle;
+                return tensors[group < groups ? group : groups].start;
+            }
+            const uint32_t start = number * each;
+            return start < pages ? start : pages;
+        }
+
+        // The group a page of kTensors is of.
+        uint32_t tensor_of(uint32_t page) const {
+            uint32_t group = 0;
+            while (tensors[group + 1].start <= page) {
+                ++group;
+            }
+            return group;
+        }
+
+        uint32_t bundle_of(uint32_t page) const {
+            return tensors != nullptr ? tensor_of(page) / bundle : page / each;
         }
 
         uint32_t holder(uint32_t page) const {
@@ -146,9 +197,9 @@ namespace nn {
         }
 
         // The cores with pages of a bundle.
-        void holders(uint32_t bundle, uint32_t& from, uint32_t& count) const {
-            from = holder(bundle * each);
-            count = holder(end_of(bundle) - 1) + 1 - from;
+        void holders(uint32_t number, uint32_t& from, uint32_t& count) const {
+            from = holder(start_of(number));
+            count = holder(start_of(number + 1) - 1) + 1 - from;
         }
 
         // The first line that core number i of a bundle's `count` ones joins.
@@ -158,8 +209,8 @@ namespace nn {
 
         // Whether a bundle is the first a core has pages of (0) or the last (1): the
         // two that others may have a part in.
-        uint32_t side(uint32_t rank, uint32_t bundle) const {
-            return first(rank) / each == bundle ? 0 : 1;
+        uint32_t side(uint32_t rank, uint32_t number) const {
+            return bundle_of(first(rank)) == number ? 0 : 1;
         }
     };
 

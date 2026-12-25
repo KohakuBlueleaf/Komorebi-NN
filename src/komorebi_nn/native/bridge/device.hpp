@@ -34,6 +34,8 @@ namespace knn {
     using Operands = std::span<const Operand>;
 
     enum class ReduceOp : uint8_t { sum, mean, prod, max, min, argmax, argmin, var };
+    // Of an element, for a norm: its square, its size; `largest`: the largest size.
+    enum class NormTerm : uint8_t { square, size, largest };
     enum class ScanOp : uint8_t { sum, prod, max, min };
     enum class ScatterOp : uint8_t { put, add, mul, max, min };
     enum class WriteOp : uint8_t { put, add };
@@ -251,6 +253,11 @@ namespace knn {
             double correction,
             const Tensor& out
         ) = 0;
+        // Element k of `out`, an fp32: the term of all elements of inputs[k], at most
+        // kMostNorms of them, none empty and all of one float dtype. An `out` placed
+        // partial gets this card's term.
+        static constexpr size_t kMostNorms = 72;
+        virtual void norms(NormTerm term, Operands inputs, const Tensor& out) = 0;
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out
         ) = 0;

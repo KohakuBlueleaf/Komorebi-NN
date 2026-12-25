@@ -455,7 +455,7 @@ namespace nn {
         uint32_t q_ = 0, k_ = 0, tiles_ = 0;  // the turn's queries, the block's keys
     };
 
-    inline bool make_attention(
+    __attribute__((noinline)) bool make_attention(
         km::Compute& compute,
         uint32_t core,
         uint32_t arena,

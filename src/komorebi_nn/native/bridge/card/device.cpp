@@ -508,6 +508,25 @@ namespace knn {
             });
     }
 
+    static_assert(Device::kMostNorms == plan::kMostTensors);
+
+    void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
+        std::vector<Tensor> all{out};
+        for (const Operand& in : inputs) {
+            all.push_back(in.base);
+        }
+        run("reduce", all, [&](int c, const plan::Card& at, Commands& commands) {
+            std::vector<plan::View> from;
+            for (const Operand& in : inputs) {
+                from.push_back(view_of(in, c));
+            }
+            const plan::View to = view_of(Operand(out, cards()), c);
+            plan::plan_tensors(
+                static_cast<plan::NormTerm>(term), from, to, at, commands
+            );
+        });
+    }
+
     void CardDevice::softmax(const Operand& in, int dim, bool log, const Tensor& out) {
         run("softmax",
             {out, in.base},

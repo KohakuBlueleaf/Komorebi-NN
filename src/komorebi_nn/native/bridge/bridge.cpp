@@ -1005,6 +1005,31 @@ namespace knn {
         return partial ? combined(out, dtype, open) : out;
     }
 
+    Tensor Bridge::norms(NormTerm term, std::span<const Input> inputs) {
+        // a card's own part of each where all are split so that every card has one
+        bool split = true;
+        for (const Input& in : inputs) {
+            const Lies now = lies(usable(in), cards_);
+            split &= (
+                now.at.kind == Placement::kSplit && in.shape()[now.at.at] >= cards_
+            );
+        }
+        std::vector<Operand> from;
+        for (const Input& in : inputs) {
+            const Placement at = split ? lies(in, cards_).at : kSame;
+            from.push_back(operand(in, at, Call::reduce, 0));
+        }
+        const auto combine = (
+            term == NormTerm::largest ? Placement::kMax : Placement::kSum
+        );
+        const Dims shape{static_cast<int64_t>(inputs.size())};
+        const Tensor out = (
+            fresh(DType::fp32, shape, split ? Placement::partial(combine) : kSame)
+        );
+        device_->norms(term, from, out);
+        return split ? combined(out, DType::fp32) : out;
+    }
+
     Placement Bridge::along(const Input& in, int dim, double steps) {
         std::vector<Way> ways;
         for (int i = 0; i < in.shape().size(); ++i) {

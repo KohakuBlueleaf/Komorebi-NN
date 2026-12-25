@@ -174,7 +174,9 @@ namespace nn {
     }
 #endif
 
-    inline void find_nonzero(km::Compute& compute, uint32_t work, uint32_t done) {
+    __attribute__((noinline)) void find_nonzero(
+        km::Compute& compute, uint32_t work, uint32_t done
+    ) {
         uint32_t arena = 0, first = 0, end = 0, at = 0;
         if (
             !take(compute, work, arena) || !take(compute, work, first) ||

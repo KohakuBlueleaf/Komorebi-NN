@@ -180,7 +180,8 @@ namespace nn {
             if constexpr (Pages::kJoins) {
                 if ((word & 3) == kWorkJoin) {
 #if defined(TRISC_PACK)
-                    if (!map.join(compute, done)) {
+                    const uint32_t rank = word >> 2 & 0xFF, size = word >> 16;
+                    if (!map.join(compute, rank, size, done)) {
                         break;
                     }
 #endif

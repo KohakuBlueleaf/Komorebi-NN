@@ -236,7 +236,9 @@ namespace nn {
         const bool wide_;  // 32 bits an element
     };
 
-    inline void make_rows(km::Compute& compute, uint32_t work, uint32_t done) {
+    __attribute__((noinline)) void make_rows(
+        km::Compute& compute, uint32_t work, uint32_t done
+    ) {
         uint32_t arena = 0, word = 0;
         if (!take(compute, work, arena)) {
             return;
