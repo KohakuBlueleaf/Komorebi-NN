@@ -298,10 +298,7 @@ namespace knn::face {
             const T& v,
             const AttentionCall& call
         ) {
-            const bool plain = (
-                !(call.mask && call.causal) && q.size(1) == k.size(1) &&
-                call.scale >= kLeastScale
-            );
+            const bool plain = !(call.mask && call.causal) && call.scale >= kLeastScale;
             return (bridge().*question)(
                 held_as(q.scalar_type()),
                 {q.size(2), q.size(3)},
@@ -338,11 +335,17 @@ namespace knn::face {
                     at::scalar_tensor(static_cast<int64_t>(call.draw.offset), at::kLong)
                 );
             }
-            if (kernel(&Bridge::attends, q, k, v, call)) {
-                const bool with_sums = (
-                    (q.requires_grad() || k.requires_grad() || v.requires_grad()) &&
-                    kernel(&Bridge::attends_backward, q, k, v, call)
-                );
+            const bool trains = (
+                q.requires_grad() || k.requires_grad() || v.requires_grad()
+            );
+            const bool backward = (
+                trains && kernel(&Bridge::attends_backward, q, k, v, call)
+            );
+            // With dropout both directions go one way: the composed form numbers the
+            // weights of shared heads differently.
+            const bool composed = share > 0 && trains && !backward;
+            if (!composed && kernel(&Bridge::attends, q, k, v, call)) {
+                const bool with_sums = backward;
                 const auto r = (
                     bridge().attention(input(q), input(k), input(v), call, with_sums)
                 );

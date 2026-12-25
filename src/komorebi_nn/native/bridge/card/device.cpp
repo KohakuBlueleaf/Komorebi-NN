@@ -674,12 +674,11 @@ namespace knn {
 
         void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
             const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
-            if (!plain || q.shape[1] != k.shape[1] || how.scale < kLeastScale) {
+            if (!plain || q.shape[1] % k.shape[1] != 0 || how.scale < kLeastScale) {
                 throw Error(
-                    "attention: a mask with causal, packed sequences, shared heads of "
-                    "k "
-                    "and v and a scale below 0.01 do not run on the cards yet; compose "
-                    "it under torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
+                    "attention: a mask with causal, packed sequences and a scale below "
+                    "0.01 do not run on the cards yet; compose it under "
+                    "torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
                 );
             }
         }
@@ -713,6 +712,12 @@ namespace knn {
         }
 
     }  // namespace
+
+    bool CardDevice::attends(
+        DType dtype, const Dims& q, const Dims& v, bool plain
+    ) const {
+        return plain && dtype == DType::bf16 && plan::fits_attention(q[1], v[1]);
+    }
 
     bool CardDevice::attends_backward(
         DType dtype, const Dims& q, const Dims& v, bool plain

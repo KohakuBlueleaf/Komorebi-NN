@@ -92,9 +92,9 @@ namespace knn {
             return on_cards(call);
         }
 
-        bool attends(DType dtype, const Dims&, const Dims&, bool plain) const override {
-            return plain && dtype == DType::bf16;
-        }
+        bool attends(
+            DType dtype, const Dims& q, const Dims& v, bool plain
+        ) const override;
 
         bool attends_backward(
             DType dtype, const Dims& q, const Dims& v, bool plain
