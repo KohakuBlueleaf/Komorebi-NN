@@ -9,6 +9,19 @@
 #include "bridge/placing.hpp"
 
 namespace knn::face {
+    View view_of(const at::Tensor& t) {
+        View v{dims(t.sizes()), dims(t.strides()), t.storage_offset()};
+        if (t.is_complex()) {
+            for (int i = 0; i < v.strides.size(); ++i) {
+                v.strides[i] *= 2;
+            }
+            v.sizes.push_back(2);
+            v.strides.push_back(1);
+            v.offset *= 2;
+        }
+        return v;
+    }
+
     namespace {
 
         std::shared_ptr<Bridge> g_bridge;
@@ -93,19 +106,6 @@ namespace knn::face {
             return dtype == at::kComplexFloat ? at::kFloat : dtype;
         }
 
-        View view_of(const at::Tensor& t) {
-            View v{dims(t.sizes()), dims(t.strides()), t.storage_offset()};
-            if (t.is_complex()) {
-                for (int i = 0; i < v.strides.size(); ++i) {
-                    v.strides[i] *= 2;
-                }
-                v.sizes.push_back(2);
-                v.strides.push_back(1);
-                v.offset *= 2;
-            }
-            return v;
-        }
-
         // Every element of its base once, in some order of its dims.
         bool is_dense(const Input& in) {
             const View v = permuted(in, order_of(in.view)).view;
@@ -164,8 +164,11 @@ namespace knn::face {
         // The shape a storage that `t` fills has: t's in the order its dims lie, an
         // image's channels last as a matrix of its pixels.
         Dims stored_shape(const View& v) {
-            const Dims order = order_of(v), shape = permuted(v.sizes, order);
-            return channels_last(v.sizes, order) ? pixel_rows(shape) : shape;
+            return (
+                channels_last(v)
+                    ? pixel_rows(permuted(v.sizes, image_order(v.sizes.size())))
+                    : permuted(v.sizes, order_of(v))
+            );
         }
 
         // The elements of a storage laid in row-major order; when `t` covers it, in the
@@ -492,8 +495,7 @@ namespace knn::face {
         if (storage_of(t).everywhere) {
             return Placement::same();
         }
-        const View v = view_of(t);
-        const bool image = shape.size() == 3 && channels_last(v.sizes, order_of(v));
+        const bool image = shape.size() == 3 && channels_last(view_of(t));
         const Placement at = bridge().placement_for(dtype, shape);
         // one image's pixels stay together: its channels are split
         return image && at == Placement::split(1) ? Placement::split(2) : at;

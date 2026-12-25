@@ -759,11 +759,15 @@ namespace knn {
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
-        const Dims order = lead ? order_of(lead->view) : plain_order(out_shape.size());
-        const Dims back = inverse(order);
-        const bool image = (
-            lead && in_pixel_rows(*lead) && channels_last(out_shape, order)
+        const bool image = lead && in_pixel_rows(*lead);
+        const Dims order = (
+            image
+                ? image_order(out_shape.size())
+                : lead
+                    ? order_of(lead->view)
+                    : plain_order(out_shape.size())
         );
+        const Dims back = inverse(order);
         out_shape = permuted(out_shape, order);
         for (Input& in : aligned) {
             in = permuted(in, order);
@@ -1733,8 +1737,9 @@ namespace knn {
                 return a.shape().count() < b.shape().count();
             }
         );
-        const Dims order = common_order({&most, 1}, most.shape());
-        const bool image = in_pixel_rows(most) && channels_last(most.shape(), order);
+        const bool image = in_pixel_rows(most);
+        const Dims order = image ? image_order(shape.size())
+                                 : common_order({&most, 1}, most.shape());
         for (Input& in : parts) {
             in = permuted(in, order);
         }

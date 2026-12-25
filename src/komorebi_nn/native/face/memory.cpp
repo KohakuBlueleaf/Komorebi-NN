@@ -307,24 +307,18 @@ namespace knn::face {
             const auto send = [&](const T& from, const Dims& shape) {
                 const T host = for_upload(from, dst.scalar_type());
                 return (
-                    b.upload(
-                        host.data_ptr(),
-                        held,
-                        dst.is_complex() ? dims(host.sizes()) : shape,
-                        place_for(dst, held, shape)
-                    )
+                    b.upload(host.data_ptr(), held, shape, place_for(dst, held, shape))
                 );
             };
             const T from = src.expand_as(dst);
-            const Dims sizes = dims(from.sizes());
-            const View lies{sizes, dims(dst.strides()), 0};
-            if (!fills(dst) || !channels_last(sizes, order_of(lies))) {
-                settle(dst, send(from, sizes));
+            const View lies = view_of(dst);  // a complex element is two, its last dim
+            if (!fills(dst) || !channels_last(lies)) {
+                settle(dst, send(from, lies.sizes));
                 return;
             }
             // an image is laid as it stays: a row a pixel
-            const Dims last = image_order(sizes.size());
-            const Dims shape = permuted(sizes, last);
+            const Dims last = image_order(lies.sizes.size());
+            const Dims shape = permuted(lies.sizes, last);
             const Tensor made = send(from.permute(sizes_of(last)), pixel_rows(shape));
             settle(dst, permuted(Input(made, View::whole(shape)), inverse(last)));
         }

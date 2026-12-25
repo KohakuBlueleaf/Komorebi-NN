@@ -162,7 +162,8 @@ namespace knn {
         return order;
     }
 
-    bool channels_last(const Dims& shape, const Dims& order) {
+    bool channels_last(const View& view) {
+        const Dims &shape = view.sizes, order = order_of(view);
         const int rank = shape.size();
         if (rank < 4 || shape[1] == 1 || shape.count() == shape[0] * shape[1]) {
             return false;
@@ -196,11 +197,11 @@ namespace knn {
         return at.at == rank - 1 ? std::optional(Placement::split(2)) : std::nullopt;
     }
 
-    bool in_pixel_rows(const Input& image) {
-        const Dims &sizes = image.view.sizes, &steps = image.view.strides;
-        const Dims& base = image.base.shape;
+    bool in_pixel_rows(const Input& in) {
+        const Dims &sizes = in.view.sizes, &steps = in.view.strides;
+        const Dims& base = in.base.shape;
         const int rank = sizes.size(), n = base.size();
-        if (rank < 4 || n < 2 || sizes.count() == 0 || steps[1] != 1) {
+        if (n < 2 || !channels_last(in.view) || steps[1] != 1) {
             return false;
         }
         int64_t pixels = 1;

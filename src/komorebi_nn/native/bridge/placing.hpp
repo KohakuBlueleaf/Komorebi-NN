@@ -59,14 +59,16 @@ namespace knn {
     Dims image_order(int rank);
     Dims inverse(const Dims& order);
 
-    // Whether dims in `order`, those of size 1 aside, are an image's channels last.
-    bool channels_last(const Dims& shape, const Dims& order);
+    // Whether a view [N, C, ..] of elements lies as an image, its channels last: dims
+    // of size 1 lie anywhere, so what is made after it takes image_order, not order_of.
+    bool channels_last(const View& view);
     // Channels last [N, .., C] as the matrix an image is stored as, a row a pixel; and
     // where a placement of the first splits it: by N or C, else nowhere.
     Dims pixel_rows(const Dims& shape);
     std::optional<Placement> pixel_rows(Placement at, int rank);
-    // Whether an image [N, C, ..] lies so: a row of its base is a pixel.
-    bool in_pixel_rows(const Input& image);
+    // Whether an operand is an image stored so: a row of its base is a pixel. What a
+    // call makes in its order is then stored as pixel_rows too.
+    bool in_pixel_rows(const Input& in);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);
