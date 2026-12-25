@@ -229,6 +229,14 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
+with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
+`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
+flat tensor's rows taken as matrices. In microseconds on one card, before and now: `gelu` of a
+half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; of the lower half of 1 x
+2048 x 5120, 241 and 64; a sum of a half, 119 and 65. A view that is written is still made
+elsewhere and moved.
+
 A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
 composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
 32 elements of each output page begin; unpack brings them from there, and the vector unit spreads
