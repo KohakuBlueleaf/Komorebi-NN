@@ -391,6 +391,16 @@ namespace nn {
             return true;
         }
 
+        // What pack packs from here on is what the vector unit has made until here.
+        void after_vector() {
+            PACK((TTI_STALLWAIT(p_stall::STALL_PACK, p_stall::WAIT_SFPU)));
+        }
+
+        template <bool bounded>
+        void make_power(uint32_t tile, uint32_t count) {
+            PACK((vec::power<bounded>(tile, count)));
+        }
+
         template <bool bounded>
         void make_powers(uint32_t tiles) {
             PACK(
@@ -441,7 +451,7 @@ namespace nn {
             if (!NN_TIMED(kRoom, compute_.reserve_back(ready_.stepped, 1))) {
                 return false;
             }
-            tile_regs_wait();
+            NN_TIMED(kWrites, tile_regs_wait());
             pack_begin();
             PACK(
                 (
@@ -453,12 +463,12 @@ namespace nn {
                 )
             );
             PACK((step == 0 ? vec::move_state<true>() : vec::move_state<false>()));
-            w_.masked ? make_powers<true>(count) : make_powers<false>(count);
-            pack_end();
-            pack_wide(false);
             pack_adds(false);
-            pack_powers(powers(row.at, at), count);
             if (w_.drops) {
+                w_.masked ? make_powers<true>(count) : make_powers<false>(count);
+                pack_end();
+                pack_wide(false);
+                pack_powers(powers(row.at, at), count);
                 pack_begin_again();
                 for (uint32_t i = 0; i < count; ++i) {
                     PACK((vec::drop(
@@ -467,10 +477,26 @@ namespace nn {
                 }
                 pack_end();
                 pack_powers(kept(row.at, at), count);
+                pack_wide(true);
+                write_at(wide_, state(row.row, step));
+                pack_tile<true>(3, wide_, 0);
+            } else {
+                // The state is packed first, and each tile of powers while the vector
+                // unit makes the next one's.
+                after_vector();
+                pack_wide(true);
+                write_at(wide_, state(row.row, step));
+                pack_tile<true>(3, wide_, 0);
+                write_at(left_, powers(row.at, at));
+                for (uint32_t i = 0; i < count; ++i) {
+                    w_.masked ? make_power<true>(i, count)
+                              : make_power<false>(i, count);
+                    after_vector();
+                    pack_wide(false);
+                    pack_tile<true>(i, left_, i);
+                }
+                pack_end();
             }
-            pack_wide(true);
-            write_at(wide_, state(row.row, step));
-            pack_tile<true>(3, wide_, 0);
             tile_regs_release_math_clear();
             cb_push_back(ready_.stepped, 1);
             return true;
@@ -525,7 +551,7 @@ namespace nn {
                 tile_regs_acquire_math_clear();
                 multiply(row, at, end - at, j, n);
                 tile_regs_commit();
-                tile_regs_wait();
+                NN_TIMED(kWrites, tile_regs_wait());
                 pack_wide(true);
                 pack_adds(more);
                 write_at(wide_, sum(row.row, j));

@@ -236,6 +236,23 @@ namespace nn::vec {
         math::clear_dst_reg_addr();
     }
 
+    // Tile `tile` of powers(), of `count` made in turn: the address walks through them.
+    template <bool bounded>
+    inline void power(uint32_t tile, uint32_t count) {
+        load_const(L6, kC0);
+        if (tile == 0) {
+            math::clear_dst_reg_addr();
+            power_tile<0, bounded>();
+        } else if (tile == 1) {
+            power_tile<1, bounded>();
+        } else {
+            power_tile<2, bounded>();
+        }
+        if (tile + 1 == count) {
+            math::clear_dst_reg_addr();
+        }
+    }
+
     // Tile 0 = tile 1 times 2^(v - v before), v in tile 2, the one before in tile 3.
     inline void rescale() {
         each_band([] {
