@@ -7,7 +7,9 @@ import hashlib
 import importlib.util
 import os
 import re
+import signal
 import sys
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -72,7 +74,8 @@ def families(opened, kernels=Kernels):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
-    made = kernels(session=opened, form="runtime", log=opened.log)
+    # ordered: a core takes the queue's commands one after another by itself
+    made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
 
@@ -180,6 +183,23 @@ def refuse_held(cards):
             )
 
 
+@contextlib.contextmanager
+def uninterrupted():
+    """Ctrl-C waits until the block ends, on the main thread: a card must not be left
+    running when its process goes."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    came = []
+    before = signal.signal(signal.SIGINT, lambda *_: came.append(True))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before or signal.SIG_DFL)
+        if came:
+            signal.raise_signal(signal.SIGINT)
+
+
 class Cards:
     """The programs `programs(session)` returns, loaded on `cards` with
     the queue's thread, `memory` bytes of each card (0: all) as one arena. `queue` is
@@ -191,12 +211,13 @@ class Cards:
         programs,
         cards=(0,),
         memory=0,
-        in_flight=8,
+        in_flight=32,
         deadline=20.0,
         log=None,
         **session,
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
+        self.run = None
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -273,7 +294,11 @@ class Cards:
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
             self.run = session.load(
-                self.programs, deadline=deadline, wait=deadline + 5.0
+                self.programs,
+                depth=WORDS["KNQ_WINDOW"],
+                deadline=deadline,
+                wait=deadline + 5.0,
+                recover=False,
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
@@ -370,23 +395,29 @@ class Cards:
             time.sleep(0.0001)
 
     def close(self):
-        """Stops the run and closes the cards: the queue made from this is closed."""
-        for lane in self.lanes:  # mapped memory goes back before the card does
-            lane.close()
-        self.lanes = []
-        for file in self.files:
-            file.write_at_close(None, 0, 0)
-        if self.session is not None:
-            try:
-                self.session.close()
-            except BaseException:
-                said(f"the cards did not close cleanly; the log: {self.log.path}")
-                raise
-            finally:
-                self.log.save()
-        for file in self.files:  # after the session: closing one sets the clocks anew
-            file.close()
-        self.files = []
+        """Stops the run and closes the cards: the queue made from this is closed. An
+        interrupt waits until the cards are stopped."""
+        with uninterrupted():
+            # the threads write into this process's memory while they run: a queue that
+            # stood or was interrupted left them running, so they are stopped first
+            if self.run is not None and not self.run.stopped:
+                self.run.abort()
+            for lane in self.lanes:  # mapped memory goes back before the card does
+                lane.close()
+            self.lanes = []
+            for file in self.files:
+                file.write_at_close(None, 0, 0)
+            if self.session is not None:
+                try:
+                    self.session.close()
+                except BaseException:
+                    said(f"the cards did not close cleanly; the log: {self.log.path}")
+                    raise
+                finally:
+                    self.log.save()
+            for file in self.files:  # after the session: closing one sets clocks anew
+                file.close()
+            self.files = []
 
     def __enter__(self):
         return self

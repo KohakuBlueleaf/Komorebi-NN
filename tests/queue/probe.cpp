@@ -92,6 +92,7 @@ namespace {
         std::vector<uint32_t> cores;    // a call's cores, one of these in turn
         std::vector<uint32_t> kernels;  // the moves', as CardDevice takes them
         size_t turn = 0;
+        bool chains = false;  // two calls of three are chained: simulated cards wait
 
         uint32_t share() {
             return cores[turn++ % cores.size()];
@@ -129,6 +130,7 @@ namespace {
                 command.program = other.value_or(program);
                 command.cores = count;
                 command.flags = flags;
+                command.chained = chains && !crosses && turn % 3 != 0;
                 command.args = args(c);
                 command.block = block;
                 commands.push_back(command);
@@ -338,7 +340,9 @@ namespace {
             0,
             1 | 1 << 8,  // a send: handler 1 of program 1
             {1},
-            {1 | 2 << 8, 2 | 2 << 8}
+            {1 | 2 << 8, 2 | 2 << 8},
+            0,
+            true
         };
     }
 

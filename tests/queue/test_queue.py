@@ -68,8 +68,8 @@ def test_a_failed_call_names_itself_and_ends_alone(made):
 
 
 def test_timed_calls_tell_when_they_ran(made):
-    """Every call of a chain over twice the list, on each card: it starts after the one
-    before it ended. Calls given before and after are not told."""
+    """Every call of a chain over twice the list, on each card: it is given in its turn
+    and ends after the one before it. Calls given before and after are not told."""
     probe, library, folder = made
     queue = builds.simulated(probe, library, folder, 2, 23)
     one, other = queue.empty(1, True), queue.empty(1, True)
@@ -87,10 +87,11 @@ def test_timed_calls_tell_when_they_ran(made):
     for card in (0, 1):
         mine = [row for row in rows if row[2] == card]
         assert [row[1] for row in mine] == list(range(first, first + 5000))
-        ended = 0.0
+        given = ended = 0.0
         for name, *_, came, started, end in mine:
-            assert name == "add" and came <= started <= end and started >= ended
-            ended = end
+            assert name == "add" and came <= started <= end and end >= ended
+            assert started >= given
+            given, ended = started, end
 
 
 def test_a_call_past_its_deadline_is_named(made):

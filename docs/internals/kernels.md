@@ -369,7 +369,7 @@ hold a piece of it. Each of them sends every owner its part of the owner's lines
 the owner's L1 at a place of the sender's own, and then adds one to a word there. An owner waits
 until that word says that all parts are in, adds them in the order of the cores and writes the
 lines to the output. The order is fixed, so the bits are the same from run to run. Nobody asks
-before writing, so such a command starts when all its cores are free (`command.exclusive`).
+before writing, so such a command begins when every core has left those before it (`command.exclusive`).
 
 Groups of fewer than 32 results are bundled until they fill a line. The results go to their
 places in the output where its layout takes whole lines (`FoldHome`); else they go to scratch

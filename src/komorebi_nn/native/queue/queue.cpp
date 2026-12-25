@@ -376,6 +376,28 @@ namespace knn {
         return number;
     }
 
+    std::optional<uint32_t> Queue::before(
+        const Card& card, uint64_t call, uint32_t after, bool all
+    ) {
+        uint32_t turns = 0;
+        for (uint32_t back = 1; back < KNQ_WINDOW && back < call; ++back) {
+            const uint32_t place = (call - back) % KNQ_WINDOW;
+            const Card::Part& part = card.parts[place];
+            if (part.turn != 0) {
+                // cores that write into one another's memory: all must have left it
+                if (all || after >> place & 1) {
+                    turns |= 1u << (card.commands + 1 - part.turn);
+                }
+            } else if (after >> place & 1) {  // no core did it: what it waited for
+                if (part.over) {
+                    return std::nullopt;
+                }
+                after |= part.after;
+            }
+        }
+        return turns;
+    }
+
     void Queue::store(
         int at,
         uint32_t lines,
@@ -395,6 +417,19 @@ namespace knn {
         if (command && command->indexed) {
             kind |= KNQ_INDEXED;
         }
+        std::optional<uint32_t> before;
+        if (command && command->chained && cards == 0) {
+            before = (
+                Queue::before(card, call, after, command->flags & KM_FLAG_EXCLUSIVE)
+            );
+        }
+        if (before) {
+            kind |= KNQ_CHAINED;
+        }
+        card.commands += command != nullptr;
+        card.parts[call % KNQ_WINDOW] = {
+            command ? card.commands : 0, after, cards != 0
+        };
         if (command && timed) {
             kind |= KNQ_TIMED;
             std::memset(
@@ -409,10 +444,10 @@ namespace knn {
         put(KNQ_E_AFTER, after);
         put(KNQ_E_CARDS, cards);
         if (command) {
-            put(
-                KNQ_E_HEADER,
-                command->handler | command->flags << 8 | command->program << 24
-            );
+            put(KNQ_E_HEADER,
+                command->handler |
+                    (command->flags & ~uint32_t{KM_FLAG_EXCLUSIVE}) << 8 |
+                    command->program << 24);
             put(
                 KNQ_E_GROUP,
                 (card.spec.first_core + command->first) | command->cores << 16
@@ -420,6 +455,9 @@ namespace knn {
             put(KNQ_E_BLOCK, static_cast<uint32_t>(command->block.size()));
             for (uint32_t i = 0; i < command->args.size(); ++i) {
                 put(KNQ_E_ARGUMENTS + i, command->args[i]);
+            }
+            if (before) {
+                put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, *before);
             }
             for (uint32_t i = 0; i < command->block.size(); ++i) {
                 put(KNQ_E_BODY + i, command->block[i]);
@@ -631,9 +669,18 @@ namespace knn {
         if (closed_) {
             return;
         }
-        until(lock, [&] {
-            return reaped_ == next_ - 1;
-        });
+        std::exception_ptr interrupted;
+        try {
+            until(lock, [&] {
+                return reaped_ == next_ - 1;
+            });
+        } catch (...) {  // a signal's: the cards are stopped with the calls they have
+            interrupted = std::current_exception();
+            if (!lock.owns_lock()) {
+                lock.lock();
+            }
+            lose("closed before its calls were done");
+        }
         closed_ = true;
         for (Card& card : cards_) {
             if (lost_.empty()) {
@@ -644,6 +691,9 @@ namespace knn {
                 card.spec.port->lines(card.line++, words.data(), 1);
             }
             card.spec.port.reset();  // the card may close before the last storage goes
+        }
+        if (interrupted) {
+            std::rethrow_exception(interrupted);
         }
     }
 

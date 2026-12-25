@@ -232,6 +232,7 @@ namespace knn {
         command.cores = from.cores;
         command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
         command.indexed = from.indexed;
+        command.chained = true;
         command.block = block;
         return command;
     }

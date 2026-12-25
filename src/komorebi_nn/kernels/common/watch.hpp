@@ -24,6 +24,7 @@ namespace nn::watch {
         kChunkA,  // compute: for a chunk of a, or a turn's queries
         kChunkB,  // for a chunk of b, or a block of keys
         kUnits,   // for the units to finish
+        kBefore,  // for cores in the commands before this one
         kParts = 16,
         kCounts = 64,  // of the hardware's counters
         kEvents = 96,  // pairs: the clock, what

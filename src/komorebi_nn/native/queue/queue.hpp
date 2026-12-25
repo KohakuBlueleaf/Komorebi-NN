@@ -66,6 +66,9 @@ namespace knn {
         uint32_t first = 0, cores = 1;  // counted from the card's first core
         uint32_t flags = 0;             // KM_FLAG_*
         bool indexed = false;           // it tells an index outside its dim
+        // Its cores wait for those of the commands before it (nn::enter), not the
+        // thread.
+        bool chained = false;
         std::array<uint32_t, 10> args{};
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
@@ -170,7 +173,17 @@ namespace knn {
             uint64_t allocated = 0;  // bytes in every bank
             uint64_t peak = 0;
             std::deque<Span> spans;
-            uint64_t span_id = 0;  // the first of `spans`
+            uint64_t span_id = 0;   // the first of `spans`
+            uint32_t commands = 0;  // given to this card
+
+            // What this card did in call n, at n % KNQ_WINDOW.
+            struct Part {
+                uint32_t turn = 0;   // which of its commands; 0: none
+                uint32_t after = 0;  // none: the calls it waited for, as KNQ_E_AFTER
+                bool over = false;   // and those on other cards
+            };
+
+            std::array<Part, KNQ_WINDOW> parts{};
         };
 
         struct Operand {
@@ -215,6 +228,11 @@ namespace knn {
             uint32_t cards,
             const Command* command,
             bool timed
+        );
+        // Bit d: the card's d-th command before its next one, needed by it for `after`.
+        // None: a call it waits for did, without a command here, wait for another card.
+        static std::optional<uint32_t> before(
+            const Card& card, uint64_t call, uint32_t after, bool all
         );
         Command transfer(
             bool to_card,

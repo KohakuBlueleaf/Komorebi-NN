@@ -1,5 +1,5 @@
-/* The queue's thread on a card's X280: takes the entries of the list (abi.h), starts
- * each once the calls it waits for are done, and tells the host what is done. */
+/* The queue's thread on a card's X280: takes the entries of the list (abi.h), gives
+ * each to the dispatcher in its turn, and tells the host what is done. */
 #include <stdint.h>
 
 #include "../abi.h"
@@ -13,8 +13,7 @@
 #define RECORDS_WINDOW 177u
 #define FLIGHT 32u      /* the most commands in flight */
 #define IDLE_LOOK 1024u /* idle passes between two looks for a stop */
-#define LINE_TICKS (KMX_TICKS_PER_SECOND / 10u)   /* an entry's later lines */
-#define BUSY_TICKS (KMX_TICKS_PER_SECOND / 1000u) /* a refused start is tried again */
+#define LINE_TICKS (KMX_TICKS_PER_SECOND / 10u) /* an entry's later lines */
 
 typedef struct {
     km_command_t command;
@@ -23,6 +22,8 @@ typedef struct {
     uint32_t after;   /* the calls of this card it still waits for */
     uint32_t wanted;  /* the calls it waits for on `cards` */
     uint32_t cards;
+    uint32_t chained;       /* its cores wait, not this thread */
+    uint32_t turn;          /* which of this card's commands it is, from 1 */
     uint32_t indexed;       /* it can tell an index outside its dim */
     uint32_t timed;         /* its times are told */
     uint32_t came, started; /* a timed call's: when it was taken and submitted */
@@ -39,9 +40,10 @@ typedef struct {
     /* bit n % 32: call n is taken and not done; not started; done, after `done` */
     uint32_t open, waiting, finished;
     uint32_t running;   /* commands in flight */
+    uint32_t given;     /* commands given to the dispatcher */
+    uint32_t ahead;     /* its number of a command, less the command's turn */
     uint32_t published; /* the state of `done` and `finished` the host has */
     uint32_t ending;
-    uint64_t busy_until; /* no start before, after a refusal; 0: none */
     /* the first `running`: a command in flight, its handle and its call */
     uint32_t handle[FLIGHT], number[FLIGHT];
     entry_t entry[KNQ_WINDOW];
@@ -257,7 +259,7 @@ static int take(queue_t* queue) {
     if (!line_landed(queue, queue->line, first)) {
         return KMX_NONE;
     }
-    const uint32_t kind = word_of(first, KNQ_E_KIND) & 0x3Fu;
+    const uint32_t kind = word_of(first, KNQ_E_KIND) & 0x1Fu;
     const uint32_t lines = word_of(first, KNQ_E_KIND) >> 8;
     const uint32_t number = word_of(first, KNQ_E_NUMBER);
     if (number != queue->taken + 1u || lines == 0u) {
@@ -266,6 +268,7 @@ static int take(queue_t* queue) {
     entry_t* entry = &queue->entry[number % KNQ_WINDOW];
     entry->number = number;
     entry->nothing = kind != KNQ_COMMAND;
+    entry->chained = word_of(first, KNQ_E_KIND) & KNQ_CHAINED;
     entry->indexed = word_of(first, KNQ_E_KIND) & KNQ_INDEXED;
     entry->timed = word_of(first, KNQ_E_KIND) & KNQ_TIMED;
     if (entry->timed) {
@@ -313,30 +316,30 @@ static int others_done(const queue_t* queue, entry_t* entry) {
     return 1;
 }
 
-/* Starts what can start, the oldest first. KMX_BAD: broken. */
+/* Gives the dispatcher what has its turn, in the calls' order: the cores take commands
+ * in the order they were given, and count back from one to those before it. */
 static int start(queue_t* queue) {
-    if (queue->busy_until != 0u) {
-        if (kmx_time() < queue->busy_until) {
-            return KMX_OK;
-        }
-        queue->busy_until = 0u;
-    }
     const uint32_t last = queue->taken;
     for (uint32_t number = queue->done + 1u; number != last + 1u; number++) {
         if (queue->waiting == 0u || queue->running >= queue->most) {
             return KMX_OK;
         }
         entry_t* entry = &queue->entry[number % KNQ_WINDOW];
-        if (
-            !(queue->waiting & bit(number)) || entry->after != 0u ||
-            !others_done(queue, entry)
-        ) {
+        if (!(queue->waiting & bit(number))) {
             continue;
         }
-        if (entry->nothing) {
-            queue->waiting &= ~bit(number);
-            finish(queue, number);
+        const int ready = (
+            entry->chained || (entry->after == 0u && others_done(queue, entry))
+        );
+        if (entry->nothing) { /* no core sees it: it holds up nothing */
+            if (ready) {
+                queue->waiting &= ~bit(number);
+                finish(queue, number);
+            }
             continue;
+        }
+        if (!ready) {
+            return KMX_OK;
         }
         if (entry->timed) {
             entry->started = (uint32_t)kmx_time();
@@ -353,6 +356,7 @@ static int start(queue_t* queue) {
         queue->number[queue->running] = number;
         queue->waiting &= ~bit(number);
         queue->running++;
+        entry->turn = ++queue->given;
     }
     return KMX_OK;
 }
@@ -368,7 +372,6 @@ static int event(queue_t* queue) {
         return broken(queue, KNQ_BROKEN_RING, (uint32_t)status);
     }
     if (got.kind == KMX_EVENT_WAKE) {
-        queue->busy_until = 0u;
         return KMX_OK;
     }
     uint32_t place = 0;
@@ -382,10 +385,18 @@ static int event(queue_t* queue) {
     queue->running--;
     queue->handle[place] = queue->handle[queue->running];
     queue->number[place] = queue->number[queue->running];
-    if (got.kind == KM_EVENT_REJECTED && got.auxiliary == KMX_REJECT_BUSY) {
-        queue->waiting |= bit(number);
-        queue->busy_until = kmx_time() + BUSY_TICKS;
-        return KMX_OK;
+    if (got.kind != KM_EVENT_REJECTED) {
+        /* another's command between ours, or one of ours not taken: the distances that
+         * the cores go by are wrong */
+        const uint32_t turn = queue->entry[number % KNQ_WINDOW].turn;
+        const uint32_t ahead = (
+            ((got.auxiliary >> KM_EVENT_SEQUENCE_SHIFT) - turn) & KM_EVENT_SEQUENCE_MASK
+        );
+        if (queue->ahead == ~0u) {
+            queue->ahead = ahead;
+        } else if (queue->ahead != ahead) {
+            return broken(queue, KNQ_BROKEN_ORDER, number);
+        }
     }
     const uint32_t flags = queue->entry[number % KNQ_WINDOW].command.hdr >> 8;
     if (got.kind == KM_EVENT_REJECTED) {
@@ -439,8 +450,8 @@ static uint32_t serve(const km_command_t* command) {
     queue->line = command->a6;
     queue->taken = queue->done = command->a5 - 1u;
     queue->open = queue->waiting = queue->finished = 0u;
-    queue->running = queue->ending = 0u;
-    queue->busy_until = 0u;
+    queue->running = queue->ending = queue->given = 0u;
+    queue->ahead = ~0u;
     publish(queue);
     say(queue, KNQ_STATE_SERVING, 0u, 0u);
     uint32_t idle = 0;
