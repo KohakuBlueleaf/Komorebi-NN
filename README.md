@@ -6,7 +6,8 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 **Early development.** `tt` is the machine's Tenstorrent card, or two of them: the first use opens it. An operator with no
 kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but
 slow, for trying code; it warns where a card would raise. `examples/conv_block.py` is a block beside its answer on the CPU.
-`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, in about two minutes.
+`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, `examples/classifier.py` a
+vision transformer that tells them apart, each in about two minutes.
 
 ```python
 import torch
@@ -89,8 +90,8 @@ are listed in [operators](docs/internals/operators.md); what changed from Kohaku
 
 - Products in fp32 take 60 to 85 times as long as in bf16: use `torch.autocast("tt", dtype=torch.bfloat16)`.
 - `torch.load` puts a checkpoint saved from `tt` back there; for a machine without cards write `map_location="cpu"`.
-- A second card helps where a step has work enough: a transformer of 33 M parameters trained 1.6 times as fast on two,
-  one of 5 M no faster.
+- A second card helps where a step has work enough: a transformer of 5 M parameters trained 1.3 times as fast on two
+  with 128 images of 65 tokens a step, 1.6 times with 512.
 
 ## Tests
 
