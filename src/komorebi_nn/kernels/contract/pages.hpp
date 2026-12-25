@@ -102,23 +102,23 @@ namespace nn {
             return ncrisc_noc_read_with_transaction_id_flushed(noc_index, tag_ + place);
         }
 
-        // Zeroes the last channel tile's elements past the channels' end.
+        // Zeroes the elements past the channels' end, of each matrix.
         void finish(uint32_t place) {
             const Part& part = parts_[place];
-            if (
-                !pages_.clear ||
-                part.channels.first + part.channels.count != p_.channels
-            ) {
+            if (!pages_.clear) {
                 return;
             }
-            for (uint32_t tap = 0; tap < part.taps.count; ++tap) {
-                for (uint32_t line = 0; line < part.lines.count; ++line) {
-                    clear_tile(
-                        tile(part, line, tap, part.channels.count - 1),
-                        item_shift(pages_.type),
-                        p_.rest,
-                        left_ == pages_.turned
-                    );
+            const uint32_t first = p_.each - 1 - part.channels.first % p_.each;
+            for (uint32_t at = first; at < part.channels.count; at += p_.each) {
+                for (uint32_t tap = 0; tap < part.taps.count; ++tap) {
+                    for (uint32_t line = 0; line < part.lines.count; ++line) {
+                        clear_tile(
+                            tile(part, line, tap, at),
+                            item_shift(pages_.type),
+                            p_.rest,
+                            left_ == pages_.turned
+                        );
+                    }
                 }
             }
         }

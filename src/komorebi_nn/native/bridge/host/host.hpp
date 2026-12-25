@@ -17,7 +17,8 @@ namespace knn::host {
 
     class HostDevice final : public Device {
     public:
-        HostDevice(int cards, int64_t bytes) : cards_(cards), memory_{0, 0, bytes} {
+        HostDevice(int cards, int64_t bytes, std::function<void()> card_raises) :
+            cards_(cards), memory_{0, 0, bytes}, card_raises_(std::move(card_raises)) {
         }
 
         int cards() const override {
@@ -124,7 +125,7 @@ namespace knn::host {
         void move(const Operand&, const Tensor&) override;
         void write(WriteOp, const Operand&, const Operand&) override;
         Tensor relabel(const Tensor&, const Dims&, Placement) override;
-        void concat(Operands, int, const Tensor&) override;
+        void concat(Operands, int, const Operand&) override;
         void gather(const Operand&, const Operand&, int, const Tensor&) override;
         void scatter(
             ScatterOp, const Tensor&, const Operand&, const Operand&, int
@@ -132,12 +133,18 @@ namespace knn::host {
         void scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) override;
         void sort(const Operand&, int, bool, const Tensor&, const Tensor&) override;
         Tensor nonzero(const Operand&) override;
-        void random(RandomKind, uint64_t, uint64_t, const Tensor&) override;
 
     private:
         friend struct HostStorage;
 
         void count(const char* what, int64_t n = 1);
+
+        void tell(Call call) const {
+            if (!on_cards(call) && card_raises_) {
+                card_raises_();
+            }
+        }
+
         void multiplied(int card, int64_t n);
 
         const int cards_;
@@ -145,6 +152,7 @@ namespace knn::host {
         std::map<std::string, int64_t> counts_;
         Memory memory_;  // of the fullest card
         std::vector<int64_t> used_ = std::vector<int64_t>(cards_, 0);
+        const std::function<void()> card_raises_;
     };
 
     // Block floats are held as fp32 values their format can represent.

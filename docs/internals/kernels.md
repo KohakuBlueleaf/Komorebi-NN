@@ -70,7 +70,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention` `attention`);
+  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize` and `attention_backward` by their own
+  names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -109,6 +110,12 @@ needs side by side.
 - The pack CPU copies the blocks with vector loads and stores into the pages.
 - Mover B writes the whole pages and hands their room back.
 
+Mover A's walk is what a move of small pieces waits for, about 560 cycles a piece. So equal runs
+at equal distances in a face are taken across them when that leaves fewer (each of 8 rows twice:
+2 pieces of 8 rows, not 8 of 2), and a page whose columns are a source tile's whole columns gets
+the pieces of its neighbour in the tile row again, from one source page further. An image of
+1 x 512 x 256 x 256 enlarged twice by nearest neighbours takes 1.7 ms; it took 3.7 ms.
+
 When every target page is one page of the source (`pages`), mover A reads it into the slot
 and mover B writes it; compute has no part.
 
@@ -135,7 +142,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `silu_short`, `gelu_short` and `gelu_tanh_short` are right to 2^-11, for values that come from
   bf16 and go to bf16; the face takes them there and the full functions elsewhere. Each is
   max(x, 0) - t f(-t), t = |x|, with one exponential and one reciprocal: 2 x 1,024 x 5,120
-  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`.
+  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`; `silu_short` is recorded in the replay
+  buffer and takes 0.13 ms.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
@@ -230,8 +238,19 @@ in one command. The matrix of scores never leaves the registers.
 - The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
 - Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
   heads is a view.
-- A mask, causal, a gradient, fp32, heads that are not a multiple of 32 wide and fewer heads of
-  k than of q are composed by torch (`Device::attends`).
+- Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
+  before and after. Every tile is cleared past its operand's end: its padding may be infinite.
+- A mask, causal, fp32 and fewer heads of k than of q are composed by torch (`Device::attends`).
+
+`nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
+
+- The forward keeps each row's l, the logarithm of its sum of exponentials, when a gradient may be
+  asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
+- With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
+  are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
+- A head is one core's. Where there are fewer heads than cores, its query rows are shared out, and
+  a reduction adds what each core gives for dk and dv.
+- The sums of a head's keys must fit the arena (`Device::attends_backward`), else it is composed.
 
 One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which
 rounding it to bf16 is 1.7e-3:
@@ -318,6 +337,26 @@ It is not taken (`plan_rows` says no, and the next section's commands run) for r
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them.
 
+## A scatter
+
+`plan_scatter` (`plan/scatter.hpp`) writes updates to the places an index names: put, add,
+multiply, larger, smaller. The index and the source become dense rows where they are not.
+The target stays where it lies when an update's elements are side by side there: rows of a
+dense target, elements along its last dim, and in tiles whole rows or columns of a row. Any
+other target is moved to rows of its own and back.
+
+Each core owns windows of at most 64 pages of the target. Mover A reads the whole index of
+the window's lines and keeps the updates that land there, so an update costs a scan on each
+core, and no two cores ever write one page. Of a long index that several windows of a core
+share, the first scan keeps the core's own updates in a list. Pack applies them in the
+order of the index, in 32 bits an element, and rounds a touched page once: the last of
+several puts to a place wins, and a sum does not depend on the number of cores. Pages no
+update lands in are neither read nor written. A place outside the target ends the command
+with an error; pages written before it was met keep their updates.
+
+`tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
+of the cross entropy with the CPU's, and prints what they cost.
+
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
@@ -341,6 +380,9 @@ session gives the arena, asked of a card once and kept in the tests' folder (`NN
 it without asking).
 
 `tests/kernels/test_contract.py` draws products and convolutions, compared with float64.
+That check runs a core's movers one after the other, so it cannot see one write where another reads.
+`tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
+commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
 
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of

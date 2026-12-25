@@ -15,6 +15,7 @@
 #include "kernels/plan/move.hpp"
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/reduce.hpp"
+#include "kernels/plan/scatter.hpp"
 #include "komorebi/abi/km_abi.h"
 
 namespace knn {
@@ -253,6 +254,7 @@ namespace knn {
             case Call::write:
             case Call::concat:
             case Call::gather:
+            case Call::scatter:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -263,6 +265,8 @@ namespace knn {
                 break;
             case Call::matmul:
             case Call::conv:
+            case Call::attention:
+            case Call::attention_backward:
                 return true;  // the planner copies what its movers cannot read as it
                               // lies
             case Call::reduce:
@@ -271,15 +275,6 @@ namespace knn {
             case Call::normalize_backward:
                 use = plan::Use::reduce;
                 break;
-            case Call::attention:
-                for (int c = 0; c < cards(); ++c) {
-                    if (
-                        operand.local(c).count() && !plan::attends(view_of(operand, c))
-                    ) {
-                        return false;
-                    }
-                }
-                return true;
             default:
                 return false;
         }
@@ -314,12 +309,11 @@ namespace knn {
             });
     }
 
-    void CardDevice::concat(Operands inputs, int dim, const Tensor& out) {
-        std::vector<Tensor> operands{out};
+    void CardDevice::concat(Operands inputs, int dim, const Operand& out) {
+        std::vector<Tensor> operands{out.base};
         for (const Operand& in : inputs) {
             operands.push_back(in.base);
         }
-        const Operand whole(out, cards());
         run("concat",
             std::move(operands),
             [&](int c, const plan::Card& at, Commands& commands) {
@@ -327,7 +321,7 @@ namespace knn {
                 for (const Operand& in : inputs) {
                     parts.push_back(view_of(in, c));
                 }
-                plan::plan_concat(parts, dim, view_of(whole, c), at, commands);
+                plan::plan_concat(parts, dim, view_of(out, c), at, commands);
             });
     }
 
@@ -389,9 +383,6 @@ namespace knn {
                 tables_[c].clear();
             }
         }
-        const nn::Fidelity fidelity = (
-            precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3
-        );
         const Operand whole(out, cards());
         std::vector<Tensor> operands{out};
         for (const Operand* in : inputs) {
@@ -408,7 +399,9 @@ namespace knn {
                 }
                 const plan::View to = view_of(whole, c);
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
-                    return plan(c, views, tiles, fidelity, at, products_[c], commands);
+                    return (
+                        plan(c, views, tiles, fidelity(), at, products_[c], commands)
+                    );
                 });
             });
     }
@@ -452,19 +445,6 @@ namespace knn {
                 );
             }
         );
-    }
-
-    // Made by the host reference and uploaded: no kernel draws yet.
-    void CardDevice::random(
-        RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-    ) {
-        count("random");
-        const auto host = host_device(1, int64_t(1) << 40);
-        const Tensor made = host->empty(out.dtype, out.shape, Placement::same());
-        host->random(kind, seed, offset, made);
-        std::vector<uint8_t> data(out.count() * 4);  // an element is 4 bytes or fewer
-        host->download(made, data.data());
-        upload(data.data(), out);
     }
 
     // ---- reductions ----
@@ -616,6 +596,33 @@ namespace knn {
         missing("conv_weight_grad");
     }
 
+    namespace {
+
+        void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
+            const bool plain = !how.mask && !how.causal && how.offsets_q.empty();
+            if (!plain || q.shape[1] != k.shape[1]) {
+                throw Error(
+                    "attention: a mask, causal, packed sequences and shared heads of k "
+                    "and v do not run on the cards yet; compose it under "
+                    "torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
+                );
+            }
+        }
+
+    }  // namespace
+
+    bool CardDevice::attends_backward(
+        DType dtype, const Dims& q, const Dims& v, bool plain
+    ) const {
+        return (
+            attends(dtype, q, v, plain) && plan::fits_backward(q[0], v[0], q[1], v[1])
+        );
+    }
+
+    nn::Fidelity CardDevice::fidelity() const {
+        return precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3;
+    }
+
     void CardDevice::attention(
         const Operand& q,
         const Operand& k,
@@ -624,31 +631,27 @@ namespace knn {
         const Operand& out,
         const Tensor& lse
     ) {
-        const bool plain = !how.mask && !how.causal && how.offsets_q.empty() && !lse;
-        if (!plain || q.shape[1] != k.shape[1]) {
-            throw Error(
-                "attention: a mask, causal, packed sequences, shared heads of k and v "
-                "and "
-                "the logarithm for a gradient do not run on the cards yet; compose it "
-                "under torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
-            );
+        plain_attention(how, q, k);
+        std::vector<Tensor> operands{q.base, k.base, v.base, out.base};
+        if (lse) {
+            operands.push_back(lse);
         }
-        const nn::Fidelity fidelity = (
-            precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3
-        );
         run("attention",
-            {q.base, k.base, v.base, out.base},
+            operands,
             [&](int c, const plan::Card& at, Commands& commands) {
                 if (q.local(c).count() == 0) {
                     return;
                 }
+                const plan::View sums = lse ? view_of(Operand(lse, cards()), c)
+                                            : plan::View{};
                 plan::plan_attention(
                     view_of(q, c),
                     view_of(k, c),
                     view_of(v, c),
                     view_of(out, c),
+                    lse ? &sums : nullptr,
                     how.scale,
-                    fidelity,
+                    fidelity(),
                     at,
                     commands
                 );
@@ -656,18 +659,50 @@ namespace knn {
     }
 
     void CardDevice::attention_backward(
-        const Operand&,
-        const Operand&,
-        const Operand&,
-        const Operand&,
-        const Operand&,
-        const Operand&,
-        const Attention&,
-        const Operand&,
-        const Operand&,
-        const Operand&
+        const Operand& grad,
+        const Operand& q,
+        const Operand& k,
+        const Operand& v,
+        const Operand& out,
+        const Operand& lse,
+        const Attention& how,
+        const Operand& dq,
+        const Operand& dk,
+        const Operand& dv
     ) {
-        missing("attention_backward");
+        plain_attention(how, q, k);
+        run("attention_backward",
+            {
+                grad.base,
+                q.base,
+                k.base,
+                v.base,
+                out.base,
+                lse.base,
+                dq.base,
+                dk.base,
+                dv.base
+            },
+            [&](int c, const plan::Card& at, Commands& commands) {
+                if (q.local(c).count() == 0) {
+                    return;
+                }
+                plan::plan_attention_backward(
+                    view_of(grad, c),
+                    view_of(q, c),
+                    view_of(k, c),
+                    view_of(v, c),
+                    view_of(out, c),
+                    view_of(lse, c),
+                    how.scale,
+                    fidelity(),
+                    view_of(dq, c),
+                    view_of(dk, c),
+                    view_of(dv, c),
+                    at,
+                    commands
+                );
+            });
     }
 
     void CardDevice::max_pool(
@@ -676,10 +711,31 @@ namespace knn {
         missing("max_pool");
     }
 
+    static_assert(
+        static_cast<int>(nn::ScatterOp::kSmallest) == static_cast<int>(ScatterOp::min)
+    );
+
     void CardDevice::scatter(
-        ScatterOp, const Tensor&, const Operand&, const Operand&, int
+        ScatterOp op,
+        const Tensor& target,
+        const Operand& index,
+        const Operand& source,
+        int dim
     ) {
-        missing("scatter");
+        const Operand whole(target, cards());
+        run("scatter",
+            {target, index.base, source.base},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                plan::plan_scatter(
+                    static_cast<nn::ScatterOp>(op),
+                    view_of(whole, c).store,
+                    dim,
+                    view_of(index, c),
+                    view_of(source, c),
+                    at,
+                    commands
+                );
+            });
     }
 
     void CardDevice::scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) {

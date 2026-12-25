@@ -5,11 +5,11 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 
 **Early development.** `tt` is the machine's Tenstorrent card, or two of them: the first use opens it. An operator with no
 kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but
-slow, for trying code. `examples/conv_block.py` is a block beside its answer on the CPU.
+slow, for trying code; it warns where a card would raise. `examples/conv_block.py` is a block beside its answer on the CPU.
+`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, in about two minutes.
 
 ```python
 import torch
-import komorebi_nn
 
 x = torch.randn(4, 8, device="tt")
 model = torch.nn.Linear(8, 3).to("tt")
@@ -18,19 +18,55 @@ loss.backward()
 print(loss, model.weight.grad.norm())
 ```
 
-`tt` is used as any torch device: `.to("tt")`, autograd, `torch.optim` (also `fused=True`), `torch.autocast("tt")`,
-`torch.save` and `torch.load`, `torch.compile`, and `torch.tt` as the counterpart of `torch.cuda`.
+`import torch` loads the installed package. `tt` is used as any torch device: `.to("tt")`, autograd, `torch.optim`
+(also `fused=True`), `torch.autocast("tt")`, `torch.save` and `torch.load`, `torch.compile`, and `torch.tt` as the counterpart of `torch.cuda`.
 
 ## Install
 
-A C++20 compiler, PyTorch and Komorebi are needed; for the cards also a tt-metal tree, as Komorebi asks:
+Linux, Python 3.13, a C++20 compiler, PyTorch and Komorebi. Komorebi-NN follows Komorebi's `main`, which is ahead of
+the releases on PyPI, so install Komorebi from a clone:
 
 ```
-pip install torch komorebi-tt
-pip install --no-build-isolation .
+git clone https://github.com/KohakuBlueleaf/Komorebi
+git clone https://github.com/KohakuBlueleaf/Komorebi-NN
+python3.13 -m venv .venv && source .venv/bin/activate
+pip install torch
+pip install -e ./Komorebi
+pip install --no-build-isolation ./Komorebi-NN
 ```
 
-It has been built and tested with PyTorch 2.15 and Python 3.13.
+The last step compiles the torch side, about half a minute. For the cards you also need what Komorebi asks of a clone
+([its install page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/install.md)): a tt-metal tree at the
+pinned version, built with its X280 runtime, `clang++-20`, and `export TT_METAL_HOME=/path/to/tt-metal`. It has been
+built and tested with PyTorch 2.15; with 2.16 it builds and runs the example above.
+
+## First run
+
+The first use of a card builds what runs on it: Komorebi-NN's card module, Komorebi's host module and the kernels. It
+takes a minute or two, once for an install and a tt-metal tree, and a line on stderr says each step. Later starts take a
+few seconds and print nothing.
+
+The build can be done before a card is taken (on a shared machine, or so that a job does not wait):
+
+```
+kmr prebuild --cards 0 your_script.py
+```
+
+It builds on a pretended card and runs the script once, its tensors computed on the CPU, so give it a short one. Name
+the cards the script will use (`--cards 0,1` for two).
+
+What is built is kept in two folders, and a later run finds it when it looks in the same ones:
+
+- Komorebi's cache: `KMR_CACHE`; unset, `build/komorebi` in a Komorebi clone installed with `-e`, else
+  `~/.cache/komorebi`;
+- tt-metal's cache: `~/.cache/tt-metal-cache`, or under `TT_METAL_CACHE`.
+
+With neither variable set, a prebuild and a run use the same folders. When a job queue or a wrapper sets one for the
+run, set it for the prebuild too.
+
+What the build and tt-metal report, the kernel and L1 tables and tt-metal's log lines, goes to
+`komorebi-nn-card<N>.log` in Komorebi's cache, written anew by each process; a card that does not open prints the file's path. Komorebi's own examples print their report, which is
+what they are for; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set, tt-metal's lines go there instead.
 
 ## Several cards
 
@@ -48,8 +84,13 @@ or set `KOMOREBI_NN_CARDS=2`. Large tensors are split over the cards and paramet
 float16 is held as bfloat16 and float64 as float32. int64 stays int64 in torch but is held as 32 bits: a scalar or an
 upload outside -2147483648 to 2147483647 raises and names the value (so `torch.iinfo(torch.int64).min` cannot be a
 mask's fill; use int32's), and arithmetic wraps at 32 bits. An operator
-without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. The full
-list, and what changed from Kohaku-TT: [changes](docs/internals/changes.md).
+without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. They
+are listed in [operators](docs/internals/operators.md); what changed from Kohaku-TT: [changes](docs/internals/changes.md).
+
+- Products in fp32 take 60 to 85 times as long as in bf16: use `torch.autocast("tt", dtype=torch.bfloat16)`.
+- `torch.load` puts a checkpoint saved from `tt` back there; for a machine without cards write `map_location="cpu"`.
+- A second card helps where a step has work enough: a transformer of 33 M parameters trained 1.6 times as fast on two,
+  one of 5 M no faster.
 
 ## Tests
 

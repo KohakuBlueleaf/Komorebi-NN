@@ -52,6 +52,8 @@ namespace knn::face {
     void check_fits(int64_t v);
     // Raises NotImplementedError for `what`.
     [[noreturn]] void unsupported(const std::string& what);
+    // Raises for a device other than tt:0.
+    void only_device(c10::DeviceIndex index);
 
     // How a torch dtype is held on the cards; raises for one that is not.
     DType held_as(at::ScalarType dtype);
@@ -88,6 +90,8 @@ namespace knn::face {
     Input place_of(const at::Tensor& t);
     // Writes `value`, of t's sizes and dtype, through `t`; add: sums where t overlaps.
     void write_into(const at::Tensor& t, WriteOp op, const Input& value);
+    // Where the elements of `t` are in its storage; a complex one is two, its last dim.
+    View view_of(const at::Tensor& t);
     // `t` is its whole storage in row-major order; or in any order of its dims.
     bool covers(const at::Tensor& t);
     bool fills(const at::Tensor& t);

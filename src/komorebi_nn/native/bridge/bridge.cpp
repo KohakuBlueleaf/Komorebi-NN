@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
+#include <numbers>
 
 #include "bridge/placing.hpp"
 
@@ -564,11 +566,32 @@ namespace knn {
         return permuted(Operand(laid, cards_), inverse(order));
     }
 
-    Operand Bridge::new_image(DType dtype, const Dims& shape, Placement at) {
-        const Dims last = image_order(shape.size());
-        const Tensor t = fresh(dtype, permuted(shape, last), permuted(at, last));
-        return permuted(Operand(t, cards_), inverse(last));
+    Input Bridge::fresh_image(DType dtype, const Dims& shape, Placement at) {
+        at = normal(at);
+        const auto there = pixel_rows(at, shape.size());
+        if (shape.size() < 4 || !there) {
+            return fresh(dtype, shape, at);
+        }
+        return {fresh(dtype, pixel_rows(shape), *there), View::whole(shape)};
     }
+
+    Operand Bridge::new_image(DType dtype, const Dims& shape, Placement at) {
+        const Dims last = image_order(shape.size()), back = inverse(last);
+        const Placement there = permuted(at, last);
+        const Input made = fresh_image(dtype, permuted(shape, last), there);
+        return permuted(located(made, there), back);
+    }
+
+    namespace {
+
+        // What new_image() made, as the caller gets it.
+        Input image_of(const Operand& made) {
+            const Dims last = image_order(made.shape.size());
+            const View whole = View::whole(permuted(made.shape, last));
+            return permuted(Input(made.base, whole), inverse(last));
+        }
+
+    }  // namespace
 
     Operand Bridge::new_like(
         const Input& like, const Dims& shape, Placement at, Call call, int position
@@ -737,7 +760,15 @@ namespace knn {
 
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
-        const Dims order = common_order(placed ? into : aligned, out_shape);
+        const Input* lead = leading(placed ? into : aligned, out_shape);
+        const bool image = lead && in_pixel_rows(*lead);
+        const Dims order = (
+            image
+                ? image_order(out_shape.size())
+                : lead
+                    ? order_of(lead->view)
+                    : plain_order(out_shape.size())
+        );
         const Dims back = inverse(order);
         out_shape = permuted(out_shape, order);
         for (Input& in : aligned) {
@@ -755,7 +786,7 @@ namespace knn {
         // Where it runs: where the first tensor it writes in place is, else the way of
         // least time.
         std::vector<Operand> outputs(results);
-        std::vector<Tensor> made(results);
+        std::vector<Input> made(results);
         Placement at = placement_for(dtypes[0], out_shape);
         // Outputs written through views of one tensor stay together when it moves.
         const auto moved = [&](size_t k, const Tensor& to) {
@@ -789,7 +820,8 @@ namespace knn {
                     }
                 }
                 for (int i = 0; i < out_shape.size(); ++i) {
-                    if (out_shape[i] >= cards_) {
+                    const bool pixels = image && i > 0 && i + 1 < out_shape.size();
+                    if (out_shape[i] >= cards_ && !pixels) {
                         way(Placement::split(i));
                         break;
                     }
@@ -822,8 +854,12 @@ namespace knn {
                 made[k] = outputs[k].base;
             } else {
                 after[k] = given(k) && !is_whole(into[k]);
-                made[k] = fresh(dtypes[k], out_shape, at, rows);
-                outputs[k] = Operand(made[k], cards_);
+                made[k] = (
+                    image && !given(k)
+                        ? fresh_image(dtypes[k], out_shape, at)
+                        : Input(fresh(dtypes[k], out_shape, at, rows))
+                );
+                outputs[k] = located(made[k], at);
             }
         }
         std::vector<Operand> operands;
@@ -852,12 +888,12 @@ namespace knn {
             if (after[k]) {
                 moved(k, write(WriteOp::put, into[k].base, into[k].view, made[k]));
             } else if (given(k) && is_whole(into[k])) {
-                into[k].base = made[k];
+                into[k].base = made[k].base;
             }
         }
         std::vector<Input> out;
         for (size_t k = 0; k < results; ++k) {
-            out.push_back(given(k) ? permuted(into[k], back) : seen(made[k], order));
+            out.push_back(permuted(given(k) ? into[k] : made[k], back));
         }
         return out;
     }
@@ -1330,6 +1366,45 @@ namespace knn {
         return out;
     }
 
+    Tensor Bridge::summed_matmul(
+        const Input& a, const Input& b, DType dtype, bool open
+    ) {
+        const Dims &as = a.shape(), &bs = b.shape();
+        if (as.size() != 3 || bs.size() != 3 || as[0] != bs[0] || as[2] != bs[1]) {
+            refuse(
+                "summed_matmul: a is [t, m, k] and b [t, k, n], not " + as.str() +
+                " and " + bs.str()
+            );
+        }
+        const Dims shape{as[1], bs[2]};
+        if (shape.count() == 0 || as[0] == 0 || as[2] == 0) {
+            return filled(dtype, shape, 0);
+        }
+        const Placement s0 = Placement::split(0), s1 = Placement::split(1);
+        const Placement s2 = Placement::split(2);
+        const auto sum = static_cast<double>(bytes_of(DType::fp32, shape.count()));
+        const std::vector<Way> ways{
+            {{s0, s0}, Placement::partial(), share(as[0]), sum, open},
+            {{s1, kSame}, s0, share(as[1])},
+            {{kSame, s2}, s1, share(bs[2])},
+            {{kSame, kSame}, kSame}
+        };
+        const Input inputs[] = {a, b};
+        const Way way = (
+            choose(
+                ways,
+                inputs,
+                static_cast<double>(shape.count()) * as[0] * as[2] / rates_.multiplies
+            )
+        );
+        const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
+        const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
+        const bool partial = way.out.kind == Placement::kPartial;
+        const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
+        device_->matmul(from_a, from_b, {}, out);
+        return partial ? combined(out, dtype, open) : out;
+    }
+
     Input Bridge::conv(
         const Input& x,
         const Input& w,
@@ -1386,7 +1461,7 @@ namespace knn {
         const Operand plus = operand(bias, way.inputs[2], Call::conv, 2);
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, plus, window, out);
-        return seen(out.base, image_order(shape.size()));
+        return image_of(out);
     }
 
     Input Bridge::conv_input_grad(
@@ -1417,7 +1492,7 @@ namespace knn {
         const Operand by = operand(w, way.inputs[1], Call::conv_input_grad, 1);
         const Operand out = new_image(dtype, x_shape, way.out);
         device_->conv_input_grad(from, by, window, out);
-        return seen(out.base, image_order(x_shape.size()));
+        return image_of(out);
     }
 
     Tensor Bridge::conv_weight_grad(
@@ -1599,11 +1674,20 @@ namespace knn {
         }
         const Attention a{from[6], how.causal, how.scale, how.offsets_q, how.offsets_k};
         const Call call = Call::attention_backward;
-        const Operand grads[] = {
-            new_like(q, q.shape(), way.out, call, 7),
-            new_like(k, k.shape(), way.out, call, 8),
-            new_like(v, v.shape(), way.out, call, 9)
-        };
+        Operand grads[3];
+        Input made[3];
+        for (int n = 0; n < 3; ++n) {
+            const Input& of = inputs[1 + n];
+            Input heads = joined_heads(of, of.shape(), way.out);
+            const Operand joined = heads ? located(heads, way.out) : Operand{};
+            if (heads && device_->takes(call, 7 + n, joined)) {
+                grads[n] = joined;
+                made[n] = heads;
+            } else {
+                grads[n] = new_like(of, of.shape(), way.out, call, 7 + n);
+                made[n] = result(grads[n], of);
+            }
+        }
         device_->attention_backward(
             from[0],
             from[1],
@@ -1616,7 +1700,7 @@ namespace knn {
             grads[1],
             grads[2]
         );
-        return {result(grads[0], q), result(grads[1], k), result(grads[2], v)};
+        return {made[0], made[1], made[2]};
     }
 
     std::pair<Input, Input> Bridge::max_pool(
@@ -1644,8 +1728,7 @@ namespace knn {
         const Operand out = new_image(x.dtype(), shape, at);
         const Operand indices = new_image(DType::i32, shape, at);
         device_->max_pool(from, kernel, window, out, indices);
-        const Dims last = image_order(shape.size());
-        return {seen(out.base, last), seen(indices.base, last)};
+        return {image_of(out), image_of(indices)};
     }
 
     // ---- move ----
@@ -1655,11 +1738,25 @@ namespace knn {
     ) {
         usable(onto);
         require(value.dtype() == onto.dtype, "write: the dtypes differ");
-        const Input from = expanded(value, view.sizes);
-        ++counters_.calls;
+        Input from = expanded(value, view.sizes);
         if (view.sizes.count() == 0) {
+            ++counters_.calls;
             return onto;
         }
+        const Rounds rounds = op == WriteOp::add ? rounds_of(view) : Rounds{};
+        if (rounds.count > 1) {
+            if (from.base.storage == onto.storage) {
+                from = move(from);
+            }
+            Tensor sums = onto;
+            for (int64_t k = 0; k < rounds.count; ++k) {
+                Input part = from;
+                part.view = every(from.view, rounds.dim, k, rounds.count);
+                sums = write(op, sums, every(view, rounds.dim, k, rounds.count), part);
+            }
+            return sums;
+        }
+        ++counters_.calls;
         const Operand to = target({onto, view});
         const bool apart = (
             value.base.storage == to.base.storage &&
@@ -1704,7 +1801,9 @@ namespace knn {
                 return a.shape().count() < b.shape().count();
             }
         );
-        const Dims order = common_order({&most, 1}, most.shape());
+        const bool image = in_pixel_rows(most);
+        const Dims order = image ? image_order(shape.size())
+                                 : common_order({&most, 1}, most.shape());
         for (Input& in : parts) {
             in = permuted(in, order);
         }
@@ -1715,7 +1814,8 @@ namespace knn {
         }
         std::vector<Way> ways;
         for (int i = 0; i < shape.size(); ++i) {
-            if (i != dim && shape[i] >= cards_) {
+            const bool pixels = image && i > 0 && i + 1 < shape.size();
+            if (i != dim && shape[i] >= cards_ && !pixels) {
                 const Placement at = Placement::split(i);
                 ways.push_back({
                     std::vector<Placement>(parts.size(), at),
@@ -1732,13 +1832,15 @@ namespace knn {
                 operand(in, at, Call::concat, static_cast<int>(from.size()))
             );
         }
-        const Tensor out = (
-            fresh(dtype, shape, at, std::all_of(parts.begin(), parts.end(), in_rows))
+        const bool rows = std::all_of(parts.begin(), parts.end(), in_rows);
+        const Input made = (
+            image ? fresh_image(dtype, shape, at) : fresh(dtype, shape, at, rows)
         );
+        const Operand out = located(made, at);
         with_room([&] {
             device_->concat(from, dim, out);
         });
-        return seen(out, order);
+        return permuted(made, inverse(order));
     }
 
     Tensor Bridge::gather(const Input& in, int dim, const Input& index) {
@@ -1898,12 +2000,68 @@ namespace knn {
             (kind == RandomKind::bits) == (dtype == DType::i32),
             "random: bits are i32, uniform and normal floats"
         );
-        ++counters_.calls;
-        const Tensor out = empty(dtype, shape, placement);
-        if (out.count()) {
-            device_->random(kind, seed, offset, out);
+        Expr x;
+        std::map<uint32_t, Value> made;
+        const auto word = [&](uint32_t bits) {
+            const auto [at, fresh] = made.try_emplace(bits);
+            if (fresh) {
+                at->second = x.scalar(static_cast<int32_t>(bits), Kind::i);
+            }
+            return at->second;
+        };
+        const auto shifted = [&](Value v, int by) {  // zeros come in
+            return (v >> word(by)) & word(~0u >> by);
+        };
+
+        const uint32_t k0 = static_cast<uint32_t>(seed);
+        const uint32_t k1 = static_cast<uint32_t>(seed >> 32);
+        const uint32_t key[] = {k0, k1, 0x1BD11BDAu ^ k0 ^ k1};
+        Value odd = word(0), a = word(static_cast<uint32_t>(offset >> 1) + key[0]);
+        Value b = word(static_cast<uint32_t>(offset >> 33) + key[1]);
+        int64_t pairs = 1;  // from one element to the next along the dim
+        for (int i = shape.size() - 1; i >= 0; --i) {
+            const bool last = i == shape.size() - 1;
+            if (shape[i] > 1) {
+                Value at = x.index(i);
+                if (last) {
+                    odd = at & word(1);
+                    at = at >> word(1);
+                }
+                a = a + at * word(static_cast<uint32_t>(pairs));
+            }
+            pairs *= last ? (shape[i] + 1) / 2 : shape[i];
         }
-        return out;
+        constexpr int turns[] = {13, 15, 26, 6, 17, 29, 16, 24};
+        for (uint32_t round = 0; round < 13; ++round) {
+            const int turn = turns[round % 8];
+            a = a + b;
+            b = ((b << word(turn)) | shifted(b, 32 - turn)) ^ a;
+            if (round % 4 == 3) {
+                const uint32_t s = round / 4 + 1;
+                a = a + word(key[s % 3]);
+                b = b + word(key[(s + 1) % 3] + s);
+            }
+        }
+
+        const auto fraction = [&](Value w) {
+            return x.apply(Op::to_f, shifted(w, 8));
+        };
+        constexpr double unit = 0x1p-24;
+        Value v = where(odd, b, a);
+        if (kind == RandomKind::uniform) {
+            v = fraction(v) * unit;
+            if (dtype == DType::bf16) {
+                v = x.apply(Op::bits_i, v) & word(0xFFFF0000u);
+                v = x.apply(Op::bits_f, v);
+            }
+        } else if (kind == RandomKind::normal) {
+            const Value r = sqrt(log((fraction(a) + 1) * unit) * -2);
+            const Value t = fraction(b) * (2 * std::numbers::pi * unit);
+            v = r * where(odd, sin(t), cos(t));
+        }
+        x.output(v);
+        const Input out(empty(dtype, shape, placement));
+        return map(x, {}, std::array{dtype}, &shape, std::array{out})[0].base;
     }
 
 }  // namespace knn

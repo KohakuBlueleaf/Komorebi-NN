@@ -34,8 +34,8 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 
 ## Better for a user
 
-- The device opens by itself: `import komorebi_nn; torch.randn(3, 4, device="tt")`. The import adds about 0.2 s to
-  torch's own.
+- The device opens by itself: `import torch; torch.randn(3, 4, device="tt")`, since torch loads an installed
+  komorebi_nn. That adds about 0.2 s to torch's own import.
 - All integer dtypes and bool keep their dtype and wrap at their own width. int64 is int64 in torch and 32 bits on the
   cards: a scalar or an upload that does not fit raises and names the value, and arithmetic wraps at 32 bits.
 - float64 and float16 are accepted, with one warning that says what is held.
@@ -44,13 +44,13 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - Whole copies (`clone`, `deepcopy`, a `reshape` that must copy) cost nothing until one side is written.
 - Plain `torch.compile(model)` works: the graph runs as it is.
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
-  split where that takes less time. Random numbers do not depend on the number of cards.
+  split where that takes less time. Random numbers are made on the cards and do not depend on how many there are.
 - `x.data = y` works between the CPU and tt, so `module.to()` keeps its parameters the same objects and the offloading
   of diffusers and accelerate runs; `torch.accelerator` works on tt.
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
 - `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
-  is the device's attention kernel. A call the kernel does not take (on the cards: a mask, causal, fp32, a backward)
+  is the device's attention kernel. A call the kernel does not take (on the cards: a mask, causal, fp32)
   is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
 - `safetensors` loads onto `device="tt"`.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
@@ -67,11 +67,12 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 
 ## Not there
 
-These raise `NotImplementedError`: matrix decompositions and solvers other than `torch.linalg.solve` (`inv`, `det`,
-`svd`, `qr`, `eigh`, `cholesky` and what is made of them; no gradient for `solve`), the float8 dtypes, most of `torch.special`'s polynomials and Bessel functions,
-`histogram`, `fractional_max_pool`, `grid_sample` with `mode="bicubic"`, sparse, quantized and nested tensors, and many
-operators on complex64 beyond arithmetic, views and FFTs. `KOMOREBI_NN_CPU_FALLBACK=1` runs them on the CPU and
-`fallback_counts()` says which. `tests/face/operator_tables.py` has the exact list.
+[operators.md](operators.md) lists what raises `NotImplementedError`, written by a script that tries torch's own table of
+operators: on the cards the operators made of `sort`, `topk`, `cumsum` and max pooling; everywhere matrix
+decompositions and solvers but `torch.linalg.solve` (without a gradient), most special polynomials and many operators
+on complex64. `KOMOREBI_NN_CPU_FALLBACK=1` runs a missing operator on the CPU and `fallback_counts()` says which; on the
+host device it counts what a card would lack. Sparse, quantized and nested tensors and the float8 dtypes are not held,
+also not with the fallback.
 
 On the cards `nonzero`, and what is made of it (`masked_select`, `x[mask]`, one-argument `where`), always runs on the CPU
 and is counted there: the caller waits for the number of results on the host in any case.

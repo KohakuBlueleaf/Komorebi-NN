@@ -370,8 +370,8 @@ namespace knn {
                 }
                 out = device_.empty(dtype, shape, at);
                 reference = host_->empty(dtype, shape, at);
-                device_.concat(here, free, out);
-                host_->concat(there, free, reference);
+                device_.concat(here, free, Operand(out, device_.cards()));
+                host_->concat(there, free, Operand(reference, device_.cards()));
                 what = "concat";
             } else if (kind == 3 && rank > free) {
                 Dims shape = in.shape;

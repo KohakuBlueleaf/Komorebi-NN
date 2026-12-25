@@ -69,7 +69,7 @@ namespace knn::face {
         void onto(const T& t, F write) {
             const Input to = place_of(t);
             if (to.view == View::whole(to.base.shape)) {
-                storage_of(t).base = write(to.base);
+                storage_of(t).base.base = write(to.base);  // its view stays
             } else {
                 write_into(t, WriteOp::put, write(bridge().move(to)));
             }
@@ -409,7 +409,7 @@ namespace knn::face {
             );
         }
 
-        ScatterOp named_op(c10::string_view name) {
+        ScatterOp named_op(std::string_view name) {
             if (name == "add" || name == "sum" || name == "mean") {
                 return ScatterOp::add;
             }
@@ -429,7 +429,7 @@ namespace knn::face {
             int64_t dim,
             const T& index,
             const T& src,
-            c10::string_view reduce,
+            std::string_view reduce,
             T& out
         ) {
             return scattered(self, dim, index, src, out, named_op(reduce));
@@ -440,7 +440,7 @@ namespace knn::face {
             int64_t dim,
             const T& index,
             const at::Scalar& value,
-            c10::string_view reduce,
+            std::string_view reduce,
             T& out
         ) {
             return (
@@ -457,7 +457,7 @@ namespace knn::face {
         }
 
         // What an element starts from when it is not itself counted.
-        at::Scalar neutral(c10::string_view reduce, at::ScalarType dtype) {
+        at::Scalar neutral(std::string_view reduce, at::ScalarType dtype) {
             const bool whole = c10::isIntegralType(dtype, true);
             const double most = (
                 dtype == at::kByte
@@ -499,7 +499,7 @@ namespace knn::face {
             int dim,
             const Input& index,
             const T& source,
-            c10::string_view reduce,
+            std::string_view reduce,
             bool include_self
         ) {
             if (!include_self) {
@@ -533,7 +533,7 @@ namespace knn::face {
             int64_t dim,
             const T& index,
             const T& src,
-            c10::string_view reduce,
+            std::string_view reduce,
             bool include_self,
             T& out
         ) {
@@ -561,7 +561,7 @@ namespace knn::face {
             int64_t dim,
             const T& index,
             const T& source,
-            c10::string_view reduce,
+            std::string_view reduce,
             bool include_self,
             T& out
         ) {
@@ -953,7 +953,7 @@ namespace knn::face {
             const T& self,
             bool out_int32,
             bool right,
-            std::optional<c10::string_view> side,
+            std::optional<std::string_view> side,
             const OptTensor& sorter
         ) {
             const T s = given(sorter) ? sorted.gather(-1, *sorter) : sorted;
@@ -965,7 +965,7 @@ namespace knn::face {
             const at::Scalar& self,
             bool out_int32,
             bool right,
-            std::optional<c10::string_view> side,
+            std::optional<std::string_view> side,
             const OptTensor& sorter
         ) {
             return face::searchsorted(

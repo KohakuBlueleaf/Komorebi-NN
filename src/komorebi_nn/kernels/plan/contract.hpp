@@ -639,9 +639,9 @@ namespace nn::plan {
         const RowAxis& inner = source.axes.back();
         const size_t outer = source.axes.size() - 1;
         if (
-            source.taps() != 1 || !inner.plain() || source.first % 32 ||
-            (inner.step != 1 && inner.extent != 1) || outer > kBatchLoops ||
-            (outer != 0 && inner.room % 32)
+            source.matrix != 0 || source.taps() != 1 || !inner.plain() ||
+            source.first % 32 || (inner.step != 1 && inner.extent != 1) ||
+            outer > kBatchLoops || (outer != 0 && inner.room % 32)
         ) {
             return false;
         }
@@ -698,6 +698,7 @@ namespace nn::plan {
                     key.insert(key.end(), from, from + sizeof(value));
                 };
                 add(source->first);
+                add(source->matrix);
                 for (const RowAxis& x : source->axes) {
                     for (
                         const int64_t value :
@@ -760,6 +761,7 @@ namespace nn::plan {
         }
         const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
         p.fidelity = wide ? kVector : fidelity;
+        p.each = p.each == 0 ? p.channels : p.each;
         // Past the channels' end one operand's elements are made zero; compute does it
         // to both on the vector unit.
         const bool packed = p.b.type == kBfp8 || p.b.type == kBfp4;
@@ -855,8 +857,56 @@ namespace nn::plan {
         return time;
     }
 
-    // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out in tiles.
-    // `fidelity`: the matrix unit's phases for operands without fp32 among them.
+    // out [m, n] = the sum over t of a [t, m, k] b [t, k, n], + bias [n], out in tiles:
+    // one product, whose channels are those of all matrices.
+    inline Estimate plan_summed(
+        const View& a,
+        const View& b,
+        const View* bias,
+        const Store& out,
+        Fidelity fidelity,
+        const Card& card,
+        Products& products,
+        std::vector<Command>& commands
+    ) {
+        Product p{};
+        const int64_t k = a.sizes[2];
+        p.each = up(k, 32);
+        // [t, k, lines] with the tile rows of all matrices evenly apart
+        const auto pages_of = [&](const View& view, Pages& pages) {
+            const auto even = [&] {
+                return pages.steps[0] == int64_t(p.each) * pages.row;
+            };
+            if (!whole_pages(view, pages) || !even()) {
+                whole_pages(View::whole(kept(view, card, commands)), pages);
+            }
+            pages.loops = 0;
+        };
+        View turned = a;
+        std::swap(turned.sizes[1], turned.sizes[2]);
+        std::swap(turned.strides[1], turned.strides[2]);
+        pages_of(turned, p.a);
+        std::swap(p.a.row, p.a.column);
+        p.a.turned = !p.a.turned;
+        pages_of(b, p.b);
+        p.taps = 1;
+        p.rest = k % 32;
+        p.matrix = p.rows = up(a.sizes[1], 32);
+        p.columns = up(b.sizes[2], 32);
+        p.channels = a.sizes[0] * p.each;
+        p.runs = 1;
+        whole_pages(View::whole(out), p.out);
+        p.out.loops = 1;
+        p.out.sizes[0] = 1;
+        p.out.steps[0] = p.rows * p.columns;
+        if (bias) {
+            set_bias(p, *bias, 1, card, commands);
+        }
+        return plan_product(p, nullptr, fidelity, card, products, commands);
+    }
+
+    // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out in tiles; one matrix
+    // of several of a and b: their sum. `fidelity`: the phases where none is fp32.
     inline Estimate plan_matmul(
         View a,
         View b,
@@ -878,6 +928,9 @@ namespace nn::plan {
                 "matmul: the inner dimension is 0, so the result is the bias alone; "
                 "fill or copy it instead of planning a product"
             );
+        }
+        if (a.sizes.size() > rank) {
+            return plan_summed(a, b, bias, out, fidelity, card, products, commands);
         }
         // The operand with the result's batch dimensions: one it lacks, or has once,
         // steps by 0.
@@ -1024,7 +1077,6 @@ namespace nn::plan {
         p.runs = groups;
 
         // Each batch and spatial dimension is an axis of the rows.
-        const bool pitched = out.shape.size() > 2;
         const auto rows_of = [&](const View& view, int64_t held, RowSource& source) {
             source.axes.clear();
             std::vector<int64_t> strides;
@@ -1044,9 +1096,7 @@ namespace nn::plan {
                 source.axes.push_back(axis);
                 strides.push_back(view.strides[d]);
             }
-            if (pitched) {
-                source.axes.back().room = int64_t(up(sizes[rank - 1], 32)) * 32;
-            }
+            source.matrix = out.height();
             return source_rows(view, strides, held, source, p.a);
         };
         RowSource source;
@@ -1118,15 +1168,15 @@ namespace nn::plan {
         if (bias) {
             set_bias(p, *bias, groups, card, commands);
         }
-        const int64_t line = source.axes.back().room, lines = rows / line;
+        const int64_t inside = out.height(), line = int64_t(up(inside, 32)) * 32;
+        const int64_t matrices = out.count() / (inside * outputs);
         const Estimate time = (
             plan_product(p, &source, fidelity, card, products, commands)
         );
         if (aside) {
-            const int64_t inside = pitched ? sizes[rank - 1] : line;
             const View from{
                 result,
-                {lines, inside, groups, wide},
+                {matrices, inside, groups, wide},
                 {line * wide, wide, rows * wide, 1},
                 0
             };

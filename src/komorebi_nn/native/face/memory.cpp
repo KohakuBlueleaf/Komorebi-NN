@@ -27,7 +27,7 @@ namespace knn::face {
             Ints sizes,
             std::optional<at::ScalarType> dtype,
             std::optional<at::Layout> layout,
-            std::optional<at::Device>,
+            std::optional<at::Device> device,
             std::optional<bool>,
             std::optional<at::MemoryFormat> format
         ) {
@@ -35,6 +35,7 @@ namespace knn::face {
                 layout.value_or(at::kStrided) == at::kStrided,
                 "tt holds strided tensors only"
             );
+            only_device(device ? device->index() : 0);
             const auto type = dtype.value_or(at::get_default_dtype_as_scalartype());
             if (c10::multiply_integers(sizes)) {
                 held_as(type);
@@ -51,9 +52,10 @@ namespace knn::face {
             Ints strides,
             std::optional<at::ScalarType> dtype,
             std::optional<at::Layout>,
-            std::optional<at::Device>,
+            std::optional<at::Device> device,
             std::optional<bool>
         ) {
+            only_device(device ? device->index() : 0);
             const auto type = dtype.value_or(at::get_default_dtype_as_scalartype());
             int64_t span = 1;
             for (size_t i = 0; i < sizes.size(); ++i) {
@@ -304,11 +306,23 @@ namespace knn::face {
         void from_host(const T& dst, const T& src) {
             Bridge& b = bridge();
             const DType held = held_as(dst.scalar_type());
-            const T host = for_upload(src.expand_as(dst), dst.scalar_type());
-            const Dims shape = dims(host.sizes());
-            settle(
-                dst, b.upload(host.data_ptr(), held, shape, place_for(dst, held, shape))
-            );
+            const auto send = [&](const T& from, const Dims& shape) {
+                const T host = for_upload(from, dst.scalar_type());
+                return (
+                    b.upload(host.data_ptr(), held, shape, place_for(dst, held, shape))
+                );
+            };
+            const T from = src.expand_as(dst);
+            const View lies = view_of(dst);  // a complex element is two, its last dim
+            if (!fills(dst) || !channels_last(lies)) {
+                settle(dst, send(from, lies.sizes));
+                return;
+            }
+            // an image is laid as it stays: a row a pixel
+            const Dims last = image_order(lies.sizes.size());
+            const Dims shape = permuted(lies.sizes, last);
+            const Tensor made = send(from.permute(sizes_of(last)), pixel_rows(shape));
+            settle(dst, permuted(Input(made, View::whole(shape)), inverse(last)));
         }
 
         // Up to so many elements a view's whole tensor is read, with no move.

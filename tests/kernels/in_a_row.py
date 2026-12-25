@@ -1,0 +1,177 @@
+"""Products, convolutions and attention on a card, each straight after other commands:
+every result must be, bit for bit, the one the call gives on an idle card, and that one
+near the CPU's. The plans' host checks run one mover at a time and miss such faults.
+Through the machine's card queue; one case again: --seed SEED --cases 1."""
+
+import argparse
+import collections
+import time
+
+import torch
+import torch.nn.functional as F
+
+import komorebi_nn
+
+LAST = torch.channels_last
+DTYPES = {torch.float32: 2e-3, torch.bfloat16: 5e-2}  # and the error allowed
+
+
+class Draw:
+    def __init__(self, seed):
+        self.dice = torch.Generator().manual_seed(seed)
+
+    def of(self, *values):
+        return values[int(torch.randint(len(values), (), generator=self.dice))]
+
+    def upto(self, most):
+        return int(torch.randint(1, most + 1, (), generator=self.dice))
+
+    def normal(self, *shape):
+        return torch.randn(shape, generator=self.dice)
+
+
+def product(draw):
+    """(what it is, the input's shape, its weights, the call)."""
+    rows, c, o = draw.upto(100), draw.upto(100), draw.upto(100)
+    lead = draw.of((), (2,), (3,))
+    if draw.of(True, False):
+        weights = [draw.normal(o, c) / c**0.5]
+        if draw.of(True, False):
+            weights.append(draw.normal(o))
+        return f"linear to {o}", (*lead, rows, c), weights, F.linear
+    y = draw.normal(*lead, c, o) / c**0.5
+    return f"matmul to {o}", (*lead, rows, c), [y], torch.matmul
+
+
+def convolution(draw):
+    """The same of a 2-D convolution."""
+    groups = draw.of(1, 1, 1, 2)
+    c, o = (draw.of(4, 32, 40, 64, draw.upto(70)) * groups for _ in "co")
+    kernel, stride, pad = draw.upto(3), draw.upto(2), draw.of(0, 1)
+    size = [max(draw.of(draw.upto(40), draw.upto(8), 1), kernel) for _ in "hw"]
+    weights = [draw.normal(o, c // groups, kernel, kernel) / (c * kernel**2) ** 0.5]
+    if draw.of(True, False):
+        weights.append(draw.normal(o))
+
+    def call(x, w, b=None):
+        return F.conv2d(x, w, b, stride, pad, 1, groups)
+
+    said = f"conv {kernel}x{kernel}/{stride} pad {pad} groups {groups} to {o}"
+    return said, (draw.upto(3), c, *size), weights, call
+
+
+def attention(draw):
+    """The same of attention, with or without its gradients; the input its queries."""
+    batch, heads, deep = draw.upto(2), draw.upto(5), draw.of(32, 40, 64, 80)
+    keys = draw.upto(90)
+    kv = [draw.normal(batch, heads, keys, deep) for _ in "kv"]
+    shape = (batch, heads, draw.upto(90), deep)
+    if draw.of(True, False):
+        return f"attention of {keys} keys", shape, kv, F.scaled_dot_product_attention
+    return f"gradients of attention of {keys} keys", shape, kv, gradients
+
+
+def gradients(*qkv):
+    """The gradients of attention's inputs for its output's own as one, in a row."""
+    qkv = [x.detach().requires_grad_() for x in qkv]
+    out = F.scaled_dot_product_attention(*qkv)
+    made = torch.autograd.grad(out, qkv, out.detach())
+    return torch.cat([x.flatten() for x in made])
+
+
+KINDS = {"product": product, "conv": convolution, "attention": attention}
+
+
+def norm(x):
+    return F.layer_norm(x, x.shape[-1:]) if x.dim() < 4 else F.group_norm(x, 1)
+
+
+BEFORE = {
+    "norm": norm,
+    "silu": F.silu,
+    "add": lambda x: x + 1,
+    "concat": lambda x: torch.cat([x[:1], x[1:] * 2]) if len(x) > 1 else x * 1,
+    "copy": lambda x: x.flip(0),
+    "product": lambda x: x @ (torch.ones(x.shape[-1], x.shape[-1]).to(x) / 8),
+}
+
+
+class Call:
+    """A drawn call on two inputs, each made by another command first."""
+
+    def __init__(self, kind, draw):
+        self.dtype = draw.of(*DTYPES)
+        self.before = draw.of(*BEFORE)
+        said, shape, weights, self.call = KINDS[kind](draw)
+        self.said = f"{said} of {list(shape)} {self.dtype} after {self.before}"
+        self.inputs = [draw.normal(*shape).to(self.dtype) for _ in "ab"]
+        if kind == "conv":
+            self.inputs = [x.to(memory_format=LAST) for x in self.inputs]
+        self.weights = [w.to(self.dtype) for w in weights]
+        self.there = [x.to("tt") for x in self.inputs]
+        self.held = [w.to("tt") for w in self.weights]
+
+    def on_cpu(self, which):
+        x = BEFORE[self.before](self.inputs[which].float())
+        return self.call(x.to(self.dtype).float(), *(w.float() for w in self.weights))
+
+    def idle(self, which):
+        x = BEFORE[self.before](self.there[which])
+        komorebi_nn.synchronize()
+        y = self.call(x, *self.held)
+        komorebi_nn.synchronize()
+        return y.cpu()
+
+    def busy(self, which):
+        return self.call(BEFORE[self.before](self.there[which]), *self.held)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--cases", type=int, default=150)
+    p.add_argument("--rounds", type=int, default=10, help="runs of a call on an input")
+    p.add_argument("--kinds", nargs="+", default=list(KINDS), choices=KINDS)
+    p.add_argument("--seconds", type=float, default=90)
+    args = p.parse_args()
+    began, runs, wrong = time.time(), collections.Counter(), collections.Counter()
+    for seed in range(args.seed, args.seed + args.cases):
+        draw = Draw(seed)
+        kinds = [draw.of(*args.kinds) for _ in range(2)]
+        calls = [Call(kind, draw) for kind in kinds]
+        right = [[call.idle(which) for which in (0, 1)] for call in calls]
+        for kind, call, both in zip(kinds, calls, right, strict=True):
+            for which, got in enumerate(both):
+                want = call.on_cpu(which)
+                most = want.abs().max().clamp(min=1e-3)
+                away = (got.float() - want).abs().max() / most
+                if not away < DTYPES[call.dtype]:
+                    wrong[f"{kind}, alone"] += 1
+                    print(f"seed {seed}, alone: {call.said}: {away:.1e} away")
+        held = [[y.to("tt") for y in both] for both in right]
+        made = [
+            (n, which, calls[n].busy(which))
+            for _ in range(args.rounds)
+            for which in (0, 1)
+            for n in (0, 1)
+        ]
+        # Compared where they are: a read of each would leave the card idle.
+        for n, call in enumerate(calls):
+            runs[kinds[n]] += 2 * args.rounds
+            differ = [y != held[n][which] for m, which, y in made if m == n]
+            away = torch.stack([d.flatten().any() for d in differ]).cpu()
+            if away.any():
+                wrong[kinds[n]] += int(away.sum())
+                print(
+                    f"seed {seed}: {int(away.sum())} of {len(away)} differ: "
+                    f"{call.said}; in turns with {calls[1 - n].said}",
+                    flush=True,
+                )
+        if time.time() - began > args.seconds:
+            break
+    print(f"{seed + 1 - args.seed} cases, runs {dict(runs)}, wrong {dict(wrong)}")
+    raise SystemExit(bool(wrong))
+
+
+if __name__ == "__main__":
+    main()

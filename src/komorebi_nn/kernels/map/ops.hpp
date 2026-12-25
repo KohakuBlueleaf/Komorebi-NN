@@ -962,11 +962,52 @@ namespace nn {
         });
     }
 
-    // f(-t) = e / (1 + e), e = exp(-t).
+    // f(-t) = e / (1 + e), e = exp(-t): `gated` as recorded steps, the constants held.
     __attribute__((noinline)) void silu_short(uint32_t dst, const Operand& a) {
-        gated(dst, a, 87.0f, [](vFloat t) __attribute__((always_inline)) {
-            const vFloat e = short_exp2(t * -1.44269504f);
-            return t * short_recip(e + 1.0f) * e;
+        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
+        constexpr uint32_t kTwo = 12, kShift = 13, kCubic = 14;
+        if (a.held) {
+            copied(dst, a, sfpi::SFPSTORE_MOD0_FMT_INT32);
+        }
+        const uint32_t at = (a.held ? dst : a.at) * kRows;
+        sfpi::vConstFloatPrgm0 = 2.0f;
+        sfpi::vConstFloatPrgm1 = 12582912.0f;  // 1.5 2^23
+        sfpi::vConstFloatPrgm2 = 0.0550090596f;
+        load_value(4, __builtin_bit_cast(uint32_t, -1.44269504f));  // -1 / log 2
+        load_value(5, __builtin_bit_cast(uint32_t, 0.693282902f));
+        load_value(6, __builtin_bit_cast(uint32_t, 0.242210969f));
+        load_value(7, 0x7F800000);
+        recorded(27, [&]() __attribute__((always_inline)) {
+            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
+            TTI_SFPSETSGN(0, 1, 1, 1);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0x42AE);  // 87
+            TTI_SFPSWAP(0, 2, 1, 1);                              // 1 = t
+            // 2^z, z = -t / log 2: its nearest integer in 3, the rest in 2
+            TTI_SFPMAD(1, 4, kShift, 3, 0);
+            TTI_SFPMAD(3, kOne, kShift, 2, 2);
+            TTI_SFPMAD(1, 4, 2, 2, 2);
+            TTI_SFPMAD(kCubic, 2, 6, 0, 0);
+            TTI_SFPMAD(0, 2, 5, 0, 0);
+            TTI_SFPMAD(0, 2, kOne, 0, 0);
+            TTI_SFPSHFT(23, 0, 3, 1);
+            TTI_SFPIADD(0, 3, 0, sfpi::SFPIADD_MOD1_CC_NONE);  // 0 = e
+            // 3 = 1 / (1 + e)
+            TTI_SFPMAD(0, kOne, kOne, 2, 0);
+            TTI_SFPARECIP(0, 2, 3, 0);
+            TTI_SFPMAD(2, 3, kTwo, 2, 1);
+            TTI_SFPMAD(3, 2, kZero, 3, 0);
+            TTI_SFPMAD(1, 3, kZero, 1, 0);
+            TTI_SFPMAD(1, 0, kZero, 0, 0);
+            // max(x, 0) less that; x where it is NaN
+            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
+            TTI_SFPMOV(0, 1, 2, 0);
+            TTI_SFPSWAP(0, 2, kZero, 1);
+            TTI_SFPMAD(2, kOne, 0, 0, 2);
+            TTI_SFPSETSGN(0, 1, 2, 1);
+            TTI_SFPIADD(0, 7, 2, sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST);
+            TTI_SFPMOV(0, 1, 0, 0);
+            TTI_SFPENCC(3, 0, 0, 10);
+            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, dst * kRows);
         });
     }
 

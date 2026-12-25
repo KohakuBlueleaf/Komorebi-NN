@@ -43,6 +43,9 @@ namespace knn::face {
         void add(std::ostream&, const T&) {
         }
 
+        // Which gradient the call is made for, as words of a message; else empty.
+        std::string in_backward();
+
         [[noreturn]] void raise(
             const char* op, const std::string& tensors, const Error& error, bool memory
         );
@@ -51,6 +54,8 @@ namespace knn::face {
         void missing(const c10::OperatorHandle& op, torch::jit::Stack* stack);
         // Counts a call that the CPU runs, and warns of the first of its operator.
         void fell_back(const std::string& name);
+        // Warns, once for each operator, that the host device runs what no card does.
+        void card_raises();
 
         // For an operator whose call the device has no kernel for.
         template <class R, class... Args>

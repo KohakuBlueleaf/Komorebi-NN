@@ -28,7 +28,7 @@ namespace knn {
 
         void move(const Operand& in, const Tensor& out) override;
         void write(WriteOp op, const Operand& target, const Operand& value) override;
-        void concat(Operands inputs, int dim, const Tensor& out) override;
+        void concat(Operands inputs, int dim, const Operand& out) override;
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;
@@ -42,9 +42,6 @@ namespace knn {
             const Operand& bias,
             const Window& window,
             const Operand& out
-        ) override;
-        void random(
-            RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
         ) override;
 
         void reduce(
@@ -88,26 +85,16 @@ namespace knn {
         ) override;
 
         bool runs(Call call) const override {
-            return call != Call::conv_input_grad && call != Call::conv_weight_grad;
+            return on_cards(call);
         }
 
-        // The kernel reads and writes tiles. A matrix that fills half of its tiles lies
-        // in them whatever it is a part of (layout_of); one with fewer rows may not.
-        bool attends(
+        bool attends(DType dtype, const Dims&, const Dims&, bool plain) const override {
+            return plain && dtype == DType::bf16;
+        }
+
+        bool attends_backward(
             DType dtype, const Dims& q, const Dims& v, bool plain
-        ) const override {
-            const auto tiles = [](int64_t rows, int64_t columns) {
-                return columns % 32 == 0 && rows > 1 && (rows + 31) / 32 * 32 <= 2 * rows;
-            };
-            return (
-                plain && dtype == DType::bf16 && tiles(q[0], q[1]) &&
-                tiles(q[0], v[1]) && tiles(v[0], q[1]) && tiles(v[0], v[1])
-            );
-        }
-
-        bool attends_backward(DType, const Dims&, const Dims&, bool) const override {
-            return false;
-        }
+        ) const override;
 
         void attention(
             const Operand&,
@@ -144,6 +131,8 @@ namespace knn {
         // Adds card `card`'s commands of a call to `commands`.
         using Planner = std::function<
             void(int card, const nn::plan::Card& at, Commands& commands)>;
+
+        nn::Fidelity fidelity() const;
 
         // Queues the commands `plan` gives each card, their i-th ones as one call.
         // operands: every tensor the commands name, but for the scratch it makes.
