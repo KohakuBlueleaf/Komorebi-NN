@@ -440,6 +440,13 @@ namespace knn::face {
             },
             free
         );
+        m.def(
+            "hold",
+            [](bool on) {
+                bridge().hold(on);
+            },
+            free
+        );
         m.def("memory", [] {
             const Memory x = bridge().device().memory();
             return std::make_tuple(x.allocated, x.peak, x.total);
@@ -548,8 +555,10 @@ namespace knn::face {
                 for (const at::Tensor& t : tensors) {
                     in.push_back(input(t));
                 }
-                return make(
-                    Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                return (
+                    make(
+                        Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                    )
                 );
             },
             free

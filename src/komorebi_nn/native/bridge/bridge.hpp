@@ -341,6 +341,10 @@ namespace knn {
             device_->wait();
         }
 
+        void hold(bool on) {
+            device_->hold(on);
+        }
+
         // Applies to the calls made while it is set, from any thread.
         void set_precision(Precision p) {
             device_->precision = p;

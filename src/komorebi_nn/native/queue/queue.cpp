@@ -273,7 +273,30 @@ namespace knn {
         return barrier_.last;
     }
 
+    void Queue::hold(bool on) {
+        Lock lock(mutex_);
+        if (!on) {
+            holder_.reset();
+            freed_.notify_all();
+            return;
+        }
+        do {
+            gate(lock);
+            until(lock, [&] {
+                return reaped_ == next_ - 1;
+            });
+        } while (holder_ && *holder_ != std::this_thread::get_id());
+        holder_ = std::this_thread::get_id();
+    }
+
+    void Queue::gate(Lock& lock) {
+        freed_.wait(lock, [&] {
+            return !holder_ || *holder_ == std::this_thread::get_id();
+        });
+    }
+
     void Queue::make_room(size_t calls, Lock& lock) {
+        gate(lock);
         require_alive();
         reap();
         constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
@@ -286,8 +309,9 @@ namespace knn {
             }
             return used + calls * kMost <= KNQ_LINES;
         };
-        if (!room()) {
+        while (!room()) {  // until() lets go of the lock at times
             until(lock, room);
+            gate(lock);
             require_alive();
         }
     }

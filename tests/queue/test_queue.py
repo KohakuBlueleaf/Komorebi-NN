@@ -2,6 +2,7 @@
 cards whose commands end in any order (sim/). They need a tt-metal tree, no card."""
 
 import ast
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -90,6 +91,39 @@ def test_a_program_of_its_own_runs_alone(made, cards, idle):
         queue.download(total, 0, got)
         assert own.failure() is None and total.failure() is None
         assert (got.view(np.float32) == 2 * turn).all()
+
+
+def test_a_held_queue_takes_no_call_of_another_thread(made):
+    """While one thread adds a program, with commands of the session's own, another goes
+    on giving calls: they wait, and none comes between those commands."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 71)
+    one, total = queue.empty(4, True), queue.empty(4, True)
+    queue.fill(one, int.from_bytes(np.float32(1).tobytes(), "little"))
+    queue.fill(total, 0)
+    ended = threading.Event()
+
+    def goes_on():
+        for _ in range(3000):
+            queue.add(total, total, one)
+        ended.set()
+
+    other = threading.Thread(target=goes_on)
+    other.start()
+    held = 0
+    while not ended.is_set():
+        queue.hold(True)
+        last = queue.last()
+        time.sleep(0.002)
+        queue.session_writes()
+        assert queue.last() == last
+        queue.hold(False)
+        time.sleep(0.002)
+        held += 1
+    other.join()
+    got = np.empty(4 * 4096, np.uint8)
+    queue.download(total, 0, got)
+    assert (got.view(np.float32) == 3000).all() and held > 1
 
 
 def test_timed_calls_tell_when_they_ran(made):

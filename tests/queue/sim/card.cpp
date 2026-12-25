@@ -275,7 +275,7 @@ int kmx_submit(const km_command_t* command, uint32_t* handle) {
     *handle = ++next_handle;
     jobs.emplace_back().command = *command;
     jobs.back().handle = *handle;
-    jobs.back().turn = ++given;
+    jobs.back().turn = ++given + sim->others;
     // often long enough for the host to give the next ones meanwhile
     jobs.back().slow = dice() % 4 == 0 ? dice() % 100000 : 0;
     return KMX_OK;

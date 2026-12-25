@@ -15,6 +15,7 @@ struct SimCard {
     uint32_t first_call, first_line;
     uint64_t seed;
     volatile uint32_t* stop;
+    uint32_t others = 0;  // commands the session gave beside the queue
 };
 
 // Runs the thread until it returns: its result.

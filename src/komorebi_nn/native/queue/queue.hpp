@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <span>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bridge/device.hpp"
@@ -137,6 +139,10 @@ namespace knn {
             std::span<const std::vector<std::optional<Command>>> calls
         );
 
+        // on: every call is done, and those of other threads wait until hold(false), so
+        // that the session's own commands do not come between the queue's.
+        void hold(bool on);
+
         // Fills pages [first, first + pages) of `out` on `card`: `fill` writes
         // them into the memory it is given before this returns.
         using Fill = std::function<void(uint8_t* to, uint64_t first, uint64_t pages)>;
@@ -232,6 +238,8 @@ namespace knn {
             std::optional<Uses>& after,
             Lock& lock
         );
+        // Waits while another thread holds the queue.
+        void gate(Lock& lock);
         // Waits until `calls` more fit in the list, whatever they are.
         void make_room(size_t calls, Lock& lock);
         void store(
@@ -288,6 +296,8 @@ namespace knn {
         void release(CardStorage& storage);
 
         std::mutex mutex_;
+        std::optional<std::thread::id> holder_;
+        std::condition_variable freed_;  // of its holder
         std::vector<Card> cards_;
         volatile uint8_t* status_;
         uint32_t banks_;

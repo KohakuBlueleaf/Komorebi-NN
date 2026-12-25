@@ -41,7 +41,7 @@ typedef struct {
     uint32_t open, waiting, finished;
     uint32_t running;   /* commands in flight */
     uint32_t given;     /* commands given to the dispatcher */
-    uint32_t ahead;     /* its number of a command, less the command's turn */
+    uint32_t ahead;     /* its number of a command, less the command's turn; ~0: open */
     uint32_t published; /* the state of `done` and `finished` the host has */
     uint32_t ending;
     /* the first `running`: a command in flight, its handle and its call */
@@ -343,6 +343,10 @@ static int start(queue_t* queue) {
         }
         if (entry->timed) {
             entry->started = (uint32_t)kmx_time();
+        }
+        if (queue->running == 0u) { /* the session may have given commands since: all
+                                     * before this one are done, however they count */
+            queue->ahead = ~0u;
         }
         uint32_t handle = 0;
         const int status = kmx_submit(&entry->command, &handle);

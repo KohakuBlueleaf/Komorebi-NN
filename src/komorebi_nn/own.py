@@ -1,24 +1,24 @@
 """A class of your own in Komorebi as an operation on tensors of the device.
 
-    class MatMul(km.Program):
-        K = km.constant()
-        x: km.Tensor
-        w: km.Tensor
-        y: km.Tensor
+class MatMul(km.Program):
+    K = km.constant()
+    x: km.Tensor
+    w: km.Tensor
+    y: km.Tensor
 
-        @km.thread
-        def tile(self, i, j):
-            total = km.Held[km.fp32, 32, 32]()
-            for k in range(self.K):
-                total += self.x.tiles[i, k] @ self.w.tiles[k, j]
-            self.y.tiles[i, j] = total
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[i, k] @ self.w.tiles[k, j]
+        self.y.tiles[i, j] = total
 
-    matmul = komorebi_nn.kernel(
-        MatMul,
-        y=lambda x, w: (x.shape[0], w.shape[1]),
-        K=lambda x, w: x.shape[1] // 32,
-    )
-    y = matmul(x, w)
+matmul = komorebi_nn.kernel(
+    MatMul,
+    y=lambda x, w: (x.shape[0], w.shape[1]),
+    K=lambda x, w: x.shape[1] // 32,
+)
+y = matmul(x, w)
 """
 
 import importlib
@@ -92,7 +92,9 @@ class Kernel:
     """What kernel() returns: call it with the class's tensors, in their order."""
 
     def __init__(self, cls, result, shape, dtype, fidelity, grad, constants):
-        names = [n for n, t in cls.__annotations__.items() if t in (km.Tensor, "km.Tensor")]
+        names = [
+            n for n, t in cls.__annotations__.items() if t in (km.Tensor, "km.Tensor")
+        ]
         if result not in names:
             raise TypeError(f"{cls.__name__} has no tensor {result!r}, but {names}")
         self.cls, self.result, self.shape, self.dtype = cls, result, shape, dtype
@@ -136,10 +138,13 @@ class Kernel:
                 self._planned, self._cards = {}, device._open
             if key not in self._planned:
                 self._check(sides)
-                _C.synchronize()
-                self._planned[key] = _Planned(
-                    self._cards, self.cls, sides, constants, self.fidelity
-                )
+                _C.hold(True)  # adding it takes commands of the session's own
+                try:
+                    self._planned[key] = _Planned(
+                        self._cards, self.cls, sides, constants, self.fidelity
+                    )
+                finally:
+                    _C.hold(False)
             return self._planned[key], shape, dtype
 
     def _check(self, sides):

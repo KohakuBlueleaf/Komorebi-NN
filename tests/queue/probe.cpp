@@ -155,12 +155,19 @@ namespace {
             return std::equal(before.begin(), before.end(), status);
         }
 
-        // What the session's own transfers leave in what they have of the channels.
+        // What the session's own transfers leave: what they have of the channels is
+        // written, and the dispatcher has counted their commands.
         void session_writes() {
             for (SimCard& card : sim->cards) {
                 auto* words = reinterpret_cast<uint32_t*>(card.channel);
                 std::fill(words, words + (1 << 20) / 4, 0x11F00u);
+                card.others += 3;
             }
+        }
+
+        void hold(bool on) {
+            nb::gil_scoped_release release;
+            queue->hold(on);
         }
 
         // `out` filled by a program of its own, and the cores given back: four calls
@@ -422,6 +429,7 @@ NB_MODULE(probe, m) {
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
         .def("alone", &Calls::alone)
         .def("session_writes", &Calls::session_writes)
+        .def("hold", &Calls::hold)
         .def("gone", &Calls::gone)
         .def("send", &Calls::send)
         .def("fail", &Calls::fail)
