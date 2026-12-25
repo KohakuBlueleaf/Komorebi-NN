@@ -11,10 +11,10 @@ class Local(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """`copy`: any strided view. `pages`: whole pages, by the movers alone. `map`: a
-    program of steps on elements. `reduce`: its values gathered over dimensions.
-    `normalize`: rows of tiles. `scatter`: updates at the places of an index. `sort`:
-    runs of lines, or merges of two."""
+    """A handler for each family: `copy` any strided view, `pages` whole pages, `map` steps
+    on elements, `reduce` their values gathered, `normalize` rows of tiles, `scatter`
+    updates by an index, `sort` runs or merges, `scan` running sums, `nonzero` places, `pool`
+    the largest of windows."""
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
     work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
@@ -350,6 +350,143 @@ class Local(
             nn::sort_runs(compute, work, done);
             """,
             takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/write.hpp"
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler
+    def scan(self):
+        """One nn::Scan, the command's block."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scan/read.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_scan(movement, block, at, work, drained, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../scan/compute.hpp"
+            nn::scan_lines(compute, work, done, drained);
+            """,
+            takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/write.hpp"
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler
+    def nonzero(self):
+        """One nn::Nonzero, the command's block."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../nonzero/read.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_nonzero(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../nonzero/compute.hpp"
+            nn::find_nonzero(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/write.hpp"
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler
+    def pool(self):
+        """One nn::Pool, the command's block."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../pool/read.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_pool(movement, block, at, work, drained, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../pool/compute.hpp"
+            nn::pool_windows(compute, work, done, drained);
+            """,
+            takes=[self.work, self.done, self.drained],
         )
         km.cxx(
             """

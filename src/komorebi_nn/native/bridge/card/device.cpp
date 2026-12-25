@@ -13,8 +13,11 @@
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
+#include "kernels/plan/nonzero.hpp"
 #include "kernels/plan/norm.hpp"
+#include "kernels/plan/pool.hpp"
 #include "kernels/plan/reduce.hpp"
+#include "kernels/plan/scan.hpp"
 #include "kernels/plan/scatter.hpp"
 #include "kernels/plan/sort.hpp"
 #include "komorebi/abi/km_abi.h"
@@ -88,6 +91,10 @@ namespace knn {
                 });
             }
             return to;
+        }
+
+        plan::Window window_of(const Window& window) {
+            return {list(window.stride), list(window.pad_low), list(window.dilation)};
         }
 
         // The views a plan takes for one card; one that is not there is null.
@@ -266,6 +273,9 @@ namespace knn {
             case Call::gather:
             case Call::scatter:
             case Call::sort:
+            case Call::scan:
+            case Call::nonzero:
+            case Call::max_pool:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -438,12 +448,7 @@ namespace knn {
         const Window& window,
         const Operand& out
     ) {
-        plan::Window how;
-        for (int d = 0; d + 2 < x.views[0].sizes.size(); ++d) {
-            how.stride.push_back(window.stride[d]);
-            how.before.push_back(window.pad_low[d]);
-            how.dilation.push_back(window.dilation[d]);
-        }
+        const plan::Window how = window_of(window);
         product(
             "conv",
             {&x, &w, &bias},
@@ -717,9 +722,22 @@ namespace knn {
     }
 
     void CardDevice::max_pool(
-        const Operand&, const Dims&, const Window&, const Operand&, const Operand&
+        const Operand& x,
+        const Dims& kernel,
+        const Window& window,
+        const Operand& out,
+        const Operand& indices
     ) {
-        missing("max_pool");
+        run("max_pool", {x.base, out.base, indices.base}, [&](int c, auto&... at) {
+            plan::plan_pool(
+                view_of(x, c),
+                list(kernel),
+                window_of(window),
+                view_of(out, c),
+                view_of(indices, c),
+                at...
+            );
+        });
     }
 
     static_assert(
@@ -749,8 +767,25 @@ namespace knn {
             });
     }
 
-    void CardDevice::scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) {
-        missing("scan");
+    static_assert(
+        static_cast<int>(nn::ScanOp::kRunLeast) == static_cast<int>(ScanOp::min)
+    );
+
+    void CardDevice::scan(
+        ScanOp op, const Operand& in, int dim, const Tensor& out, const Tensor& indices
+    ) {
+        run("scan", given({in.base, out, indices}), [&](int c, auto&... at) {
+            CardViews seen{cards(), c};
+            const plan::View* const places = seen(indices);
+            plan::plan_scan(
+                static_cast<nn::ScanOp>(op),
+                view_of(in, c),
+                dim,
+                *seen(out),
+                places,
+                at...
+            );
+        });
     }
 
     void CardDevice::sort(
@@ -776,8 +811,35 @@ namespace knn {
             });
     }
 
-    Tensor CardDevice::nonzero(const Operand&) {
-        missing("nonzero");
+    Tensor CardDevice::nonzero(const Operand& in) {
+        const Placement same = Placement::same();
+        const auto rows = [&](const Dims& shape) {
+            return empty(DType::i32, shape, same, true);
+        };
+        const Tensor counts = rows({plan::counts_of(in.shape.count())});
+        Tensor out;
+        const auto find = [&](std::vector<Tensor> operands) {
+            run("nonzero", std::move(operands), [&](int c, auto&... at) {
+                CardViews seen{cards(), c};
+                const plan::View* const places = seen(out);
+                plan::plan_nonzero(
+                    view_of(in, c),
+                    seen(counts)->store,
+                    places ? &places->store : nullptr,
+                    at...
+                );
+            });
+        };
+        find({in.base, counts});
+        const Tensor sum = rows({1});
+        reduce(ReduceOp::sum, Operand(counts, cards()), 1, 0, sum);
+        int32_t found = 0;
+        download(sum, &found);
+        out = rows({found, in.shape.size()});
+        if (out.count() != 0) {
+            find({in.base, counts, out});
+        }
+        return out;
     }
 
 }  // namespace knn
