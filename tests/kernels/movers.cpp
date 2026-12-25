@@ -10,6 +10,7 @@
 #include <random>
 #include <sys/mman.h>
 #include <ucontext.h>
+#include <unordered_set>
 #include <vector>
 
 #define tt_l1_ptr
@@ -91,8 +92,9 @@ namespace {
     Tile tiles[kMostCores];
     Tile* here = tiles;  // the core of the CPU that runs
     uint32_t cores_used = 0, slot_used = 0;
-    uint32_t block_bytes = 0;  // of a block's source pages
-    bool keeps = false;        // Blocks::keep
+    uint32_t block_bytes = 0;              // of a block's source pages
+    bool keeps = false;                    // Blocks::keep
+    std::unordered_set<uint64_t> written;  // the command's pages
 
     // The first fault of a command, kept.
     bool check(bool fine, const char* format, ...) {
@@ -351,7 +353,8 @@ inline void noc_async_write_one_packet(uint32_t from, uint64_t to, uint32_t byte
             here->target.holds(from, bytes),
             "write from arena byte %d",
             int(from - here->target.at)
-        )
+        ) &&
+        check(written.insert(to).second, "a page is written twice")
     ) {
         here->sent.push_back(access);
     }
@@ -640,6 +643,7 @@ const char* nn_run_blocks(
     }
     wrong[0] = 0;
     counts = {};
+    written.clear();
     cores_used = cores;
     slot_used = (slot_used + 1) % kWords;
     idle = 0;

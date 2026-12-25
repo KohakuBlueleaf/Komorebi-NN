@@ -154,6 +154,7 @@ namespace nn::plan {
             int64_t turns = 0;
             Along from, to;
             int64_t each = 1;
+            bool shares = false, whole = false;  // find_shared()
         };
 
         static constexpr int kNone = -1;
@@ -217,6 +218,7 @@ namespace nn::plan {
         }
 
         bool choose_way() {
+            find_shared();
             if (whole_) {
                 way_ = kWholePages;
                 return true;
@@ -291,8 +293,42 @@ namespace nn::plan {
             );
         }
 
-        bool fine(bool from, const Along& along) const {
-            return along.step % page_of(from, along.axis) != 0;
+        bool fine(bool from, const Turns& loop) const {
+            const Along& along = from ? loop.from : loop.to;
+            return (
+                (!from && loop.shares) || along.step % page_of(from, along.axis) != 0
+            );
+        }
+
+        // Finds the loops of the target of which two turns, or two of a shorter one,
+        // meet in a page: `shares`, and `whole` where no number of turns ends a page.
+        void find_shared() {
+            for (const uint32_t axis : {kAxisR, kAxisC}) {
+                const int64_t page = page_of(false, axis);
+                std::vector<Turns*> found;
+                for (Turns& loop : loops_) {
+                    if (loop.to.axis == axis) {
+                        found.push_back(&loop);
+                    }
+                }
+                std::sort(found.begin(), found.end(), [](Turns* a, Turns* b) {
+                    return a->to.step < b->to.step;
+                });
+                // the places from the first page's beginning to the last one reached
+                int64_t reach = (axis == kAxisR ? move_.to.at.r : move_.to.at.c) % page;
+                ++reach;
+                for (size_t i = 0; i < found.size(); ++i) {
+                    const int64_t step = found[i]->to.step;
+                    const bool whole = reach > step;
+                    if (whole || step % page != 0) {
+                        for (size_t k = 0; k <= i; ++k) {
+                            found[k]->shares = true;
+                            found[k]->whole = k < i || whole;
+                        }
+                    }
+                    reach += (found[i]->turns - 1) * step;
+                }
+            }
         }
 
         // The loops that move inside the pages of an axis, the shortest step first.
@@ -300,7 +336,7 @@ namespace nn::plan {
             std::vector<int> found;
             for (size_t i = 0; i < loops_.size(); ++i) {
                 const Along& along = from ? loops_[i].from : loops_[i].to;
-                if (along.axis == axis && fine(from, along)) {
+                if (along.axis == axis && fine(from, loops_[i])) {
                     found.push_back(i);
                 }
             }
@@ -329,16 +365,11 @@ namespace nn::plan {
                     for (const uint32_t axis : {kAxisR, kAxisC}) {
                         const std::vector<int> found = fine_loops(from, axis);
                         const int64_t page = page_of(from, axis);
-                        const Place& at = move_.to.at;
-                        // the target's first page is not whole: one block has them all
-                        const bool shifted = (
-                            !from && (axis == kAxisR ? at.r : at.c) % page != 0
-                        );
                         for (size_t i = 0; i < found.size(); ++i) {
                             Turns& loop = loops_[found[i]];
                             const int64_t step = (from ? loop.from : loop.to).step;
                             raise(loop, page / std::gcd(step, page));
-                            if (i + 1 < found.size() || shifted) {
+                            if (from ? i + 1 < found.size() : loop.whole) {
                                 raise(loop, loop.turns);
                             }
                         }
@@ -407,7 +438,7 @@ namespace nn::plan {
             }
             for (const Turns& loop : loops_) {
                 const Along& along = from ? loop.from : loop.to;
-                count *= along.step == 0 || fine(from, along) ? 1 : loop.each;
+                count *= along.step == 0 || fine(from, loop) ? 1 : loop.each;
             }
             return count;
         }
@@ -653,7 +684,7 @@ namespace nn::plan {
                 const Turns& loop = loops_[i];
                 const Along& along = from ? loop.from : loop.to;
                 slots_[from][i] = 0;
-                if (along.step == 0 || fine(from, along) || loop.each == 1) {
+                if (along.step == 0 || fine(from, loop) || loop.each == 1) {
                     continue;
                 }
                 slots_[from][i] = slot;
