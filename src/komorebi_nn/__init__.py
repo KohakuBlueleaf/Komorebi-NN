@@ -62,6 +62,7 @@ __all__ = [
     "fallback_counts",
     "format_stats",
     "greedy_decode",
+    "kernel",
     "memory_stats",
     "mesh",
     "numerics",
@@ -81,6 +82,17 @@ __all__ = [
     "storage_format",
     "synchronize",
 ]
+
+
+def __getattr__(name):
+    """`kernel` when first asked for: it imports Komorebi, most of a second."""
+    if name != "kernel":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from komorebi_nn.own import kernel  # noqa: PLC0415
+
+    globals()[name] = kernel
+    return kernel
+
 
 torch.utils.rename_privateuse1_backend("tt")
 torch._register_device_module("tt", device_module)

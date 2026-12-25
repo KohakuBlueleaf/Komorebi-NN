@@ -525,7 +525,7 @@ namespace knn::face {
         m.def("place_", &place_, free);
         m.def("block_float_", &block_float_, free);
         m.def("format_of", &format_of, free);
-        // a class of the user's own in Komorebi: komorebi_nn/kernel.py
+        // a class of the user's own in Komorebi: komorebi_nn/own.py
         m.def(
             "own",
             [](
