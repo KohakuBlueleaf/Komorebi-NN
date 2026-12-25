@@ -100,4 +100,7 @@ The tests of the queue build against tt-metal's headers: `komorebi-runtime`, or 
 `tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on one
 pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
 
+Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py`
+says how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.
+
 Inside: [the bridge](docs/internals/bridge.md) between the torch side and a device.

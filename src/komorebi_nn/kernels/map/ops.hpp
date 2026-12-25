@@ -298,7 +298,15 @@ namespace nn {
             x = x * 0.25f;
         }
         v_endif;
-        vFloat r = x * lib::sfpu_reciprocal_iter<2>(y);
+        const vFloat inverse = lib::sfpu_reciprocal_iter<2>(y);
+        vFloat r = x * inverse;
+        // what r misses, so that a quotient that is a whole number comes out as one;
+        // NaN where r is infinite or y is 0 or infinite
+        const vFloat nearer = r + (x - r * y) * inverse;
+        v_if(!sfpi::is_nan(nearer)) {
+            r = nearer;
+        }
+        v_endif;
         v_if(sfpi::is_nan(y)) {
             r = y;
         }

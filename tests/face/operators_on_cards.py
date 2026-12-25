@@ -5,7 +5,8 @@ release. The CPU's results are made first, without a card:
     operators_on_cards.py run FOLDER --part K/N --cards 2    (KOMOREBI_NN_DEVICE=cards)
     operators_on_cards.py list FOLDER --cards 2
 
-`list` prints what is wrong, what the cards refuse and what ran on the CPU instead.
+`list` prints what is wrong, what is a bfloat16's rounding in sums that cancel, what the
+cards refuse and what ran on the CPU instead.
 """
 
 import argparse
@@ -61,7 +62,7 @@ def print_of(sample):
 
 
 def expect(name):
-    """The CPU's results: {(dtype, number): (print, results, own rounding, gradients)}."""
+    """{(dtype, number): (print, results, own rounding, gradients)} on the CPU."""
     op, out = t.OPERATORS[name], {}
     for dtype in t.DTYPES:
         for i, sample in samples(name, dtype):
@@ -89,6 +90,20 @@ def expect(name):
     return out
 
 
+def rounds(got, right):
+    """Whether bf16 results differ by a bf16's step of the largest number in each."""
+    for x, y in zip(t._tensors(got), right, strict=True):
+        x, y = x.detach().cpu().double(), y.double()
+        some = y.isfinite()
+        if x.shape != y.shape or not torch.equal(
+            x[~some].isfinite(), y[~some].isfinite()
+        ):
+            return False
+        if some.any() and (x - y)[some].abs().max() > y[some].abs().max() * 2**-7:
+            return False
+    return True
+
+
 def one(name, dtype, sample, expected):
     """ "right", or (what it is, the message)."""
     op = t.OPERATORS[name]
@@ -101,7 +116,12 @@ def one(name, dtype, sample, expected):
         except AssertionError:
             if own is None:
                 raise
-            t._compare(name, got, own, dtype)
+            try:
+                t._compare(name, got, own, dtype)
+            except AssertionError as error:
+                if not rounds(got, right):
+                    raise
+                return "rounds", str(error)
         if grads is not None:
             part = "gradient: "
             got, _ = t._gradients(op, t.tree_map(t._to_tt, sample), grads[1])
@@ -175,6 +195,8 @@ def listed(folder, cards):
     for name in sorted(rows):
         if rows[name]["on the CPU"]:
             print(f"on the CPU, {name}: {rows[name]['on the CPU']}")
+    near = [name for name in sorted(rows) if "rounds" in rows[name]["told"]]
+    print("rounds:", " ".join(near))
     print("ended before it was done:", sorted(begun - rows.keys()))
     print("not run:", sorted(set(NAMES) - rows.keys() - begun))
     return len(wrong)
