@@ -303,14 +303,20 @@ class Kernels(
                     movement,
                     p,
                     get_write_ptr(arena),
+                    get_write_ptr(cells),
                     ready_b,
-                    made
+                    made,
+                    summed,
+                    came
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.ready_b,
                 self.made,
+                self.summed,
+                self.came,
                 self.left_a,
                 self.left_b,
             ],
