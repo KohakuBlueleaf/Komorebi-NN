@@ -32,7 +32,7 @@ LAYOUT = thread.layout()
 # family is its handlers in kernels.py, here and in that list
 KERNELS = [
     "copy",
-    "pages",
+    "blocks",
     "map",
     "reduce",
     "product",

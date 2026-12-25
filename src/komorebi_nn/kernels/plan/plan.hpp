@@ -16,7 +16,7 @@ namespace nn::plan {
     // The classes' handlers.
     enum class Kernel : uint8_t {
         move_copy,
-        move_pages,
+        move_blocks,
         map,
         reduce,
         contract_product,

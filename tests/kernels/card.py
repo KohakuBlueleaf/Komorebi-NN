@@ -19,6 +19,7 @@ FOLDER = Path(os.environ.get("NN_TEST_FOLDER", HERE / "build"))
 PAGE = 1024
 BASE = int(os.environ.get("NN_TEST_BASE", "0"), 0)  # the arena's, where given
 CORES, BANKS = 120, 8  # a Blackhole card's
+BLOCKS = 1  # nn::plan::Kernel::move_blocks
 DTYPES = {"bf16": 0, "fp32": 1, "i32": 2, "u8": 3}
 WORDS = {"bf16": np.uint16, "fp32": np.float32, "i32": np.int32, "u8": np.uint8}
 
@@ -48,16 +49,18 @@ def library():
     """The planners' library, built when a source is newer."""
     FOLDER.mkdir(parents=True, exist_ok=True)
     built = FOLDER / "nn_plan.so"
-    sources = [HERE / "api.cpp", *KERNELS.rglob("*.h"), *KERNELS.rglob("*.hpp")]
+    units = [HERE / "api.cpp", HERE / "movers.cpp"]
+    sources = [*units, *KERNELS.rglob("*.h"), *KERNELS.rglob("*.hpp")]
     newest = max(source.stat().st_mtime for source in sources)
     if not built.exists() or built.stat().st_mtime < newest:
         command = ["g++", "-std=c++20", "-O2", "-shared", "-fPIC", "-fpermissive", "-w"]
         fresh = FOLDER / f"nn_plan.{os.getpid()}.so"
-        subprocess.run([*command, str(HERE / "api.cpp"), "-o", str(fresh)], check=True)
+        subprocess.run([*command, *map(str, units), "-o", str(fresh)], check=True)
         fresh.replace(built)
     lib = ctypes.CDLL(str(built))
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
+    lib.nn_run_blocks.restype = ctypes.c_char_p
     return lib
 
 
@@ -111,6 +114,8 @@ class Memory:
         self.cores, self.banks = cores, banks
         self.image = np.zeros((megabytes * 256 // banks * banks, PAGE), np.uint32)
         self.next = 0  # bytes of each bank given
+        self.areas = {}  # by a block of a move: the storages its call may touch
+        self.asked = np.zeros(7, np.uint64)  # of the NoC, movers.cpp's Counts
 
     @staticmethod
     def words(values):
@@ -141,10 +146,14 @@ class Memory:
         if count < 0:
             raise ValueError(self.lib.nn_message().decode())
         out, block = (ctypes.c_uint32 * 3)(), (ctypes.c_uint8 * 1024)()
+        areas = (ctypes.c_int64 * 5000)()
+        areas = areas[: 5 * self.lib.nn_areas(areas)]
         commands = []
         for i in range(count):
             size = self.lib.nn_command(i, out, block)
             commands.append((out[0], out[1], bytes(block[:size])))
+            if out[0] == BLOCKS:
+                self.areas[commands[-1][2]] = areas
             if out[2] != self.base + start:  # it took scratch
                 self.next = out[2] - self.base
         if self.next * self.banks > self.image.nbytes:
@@ -154,9 +163,24 @@ class Memory:
     def run_on_host(self, commands):
         self.use()
         for kernel, cores, block in commands:
+            if kernel == BLOCKS:
+                self.run_blocks(cores, block)
+                continue
             failed = self.lib.nn_host_run(kernel, cores, block, len(block))
             if failed:
                 raise RuntimeError(f"core {failed - 1} did not end")
+
+    def run_blocks(self, cores, block):
+        """A move by blocks by the movers' own code: its accesses checked, counted."""
+        at, base = ctypes.c_void_p(self.image.ctypes.data), ctypes.c_uint32(self.base)
+        areas, asked = self.areas[block], (ctypes.c_uint64 * 7)()
+        more = self.words(areas), len(areas) // 5, cores, block, len(block), asked
+        fault = self.lib.nn_run_blocks(at, base, self.banks, *more)
+        if fault:
+            raise RuntimeError(fault.decode())
+        most = max(self.asked[-1], asked[-1])  # reads with one tag at once
+        self.asked += np.array(asked)
+        self.asked[-1] = most
 
     def run_on_card(self, calls, name, repeat=1):
         """Runs the calls (lists of commands) in one card job and takes back the memory.

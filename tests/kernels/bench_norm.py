@@ -7,7 +7,7 @@ import sys
 import numpy as np
 from card import WORDS, Memory, Tensor, card_base
 
-KERNELS = ("copy", "pages", "map", "reduce", "product", "attention", "normalize")
+KERNELS = ("copy", "blocks", "map", "reduce", "product", "attention", "normalize")
 SHAPES = {  # the norms' views: sizes, dims, the weight's, tiles
     "LayerNorm of tokens": ((4, 1024, 1280), (2,), (1, 1, 1280), True),
     "LayerNorm of an image's": ((2, 4096, 1536), (2,), (1, 1, 1536), True),

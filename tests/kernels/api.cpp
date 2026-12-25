@@ -1,5 +1,6 @@
 // The planners for the tests, called through ctypes, and a card of host memory that
 // runs a move's own reader, so its walk is tested without a card.
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -206,6 +207,8 @@ namespace {
     std::vector<Command> commands;
     std::string message;
     uint32_t scratch_at = 0;
+    // The storages of the last move: address, bytes of a page, pages, read, written.
+    std::vector<std::array<int64_t, 5>> areas;
 
     // A view as int64 words: address, type, tiles, rank of the store, its shape, rank
     // of the view, its sizes, its strides, its offset.
@@ -226,12 +229,19 @@ namespace {
         return view;
     }
 
+    void touches(const Store& store, bool reads, bool writes) {
+        const int64_t bytes = nn::kPageItems << nn::item_shift(store.type);
+        areas.push_back({store.address, bytes, pages_of(store), reads, writes});
+    }
+
     template <typename Plan>
     int planned(uint32_t cores, uint32_t scratch, Plan plan) {
         commands.clear();
+        areas.clear();
         scratch_at = scratch;
         const Card card{cores, banks, [](int64_t pages, uint32_t page_bytes) {
                             const uint32_t at = scratch_at;
+                            areas.push_back({at, page_bytes, pages, 1, 1});
                             scratch_at += (
                                 ((pages + banks - 1) / banks * page_bytes + 4095) /
                                 4096 * 4096
@@ -283,6 +293,8 @@ const char* nn_message() {
 int nn_plan_move(const int64_t* words, uint32_t cores, uint32_t scratch) {
     const View from = view_of(words), to = view_of(words);
     return planned(cores, scratch, [&](const Card& card) {
+        touches(from.store, true, false);
+        touches(to.store, !in_order(to), true);  // to keep its others
         plan_move(from.sizes, from, to, card, commands);
     });
 }
@@ -296,6 +308,10 @@ int nn_plan_concat(
     }
     const View to = view_of(words);
     return planned(cores, scratch, [&](const Card& card) {
+        for (const View& view : from) {
+            touches(view.store, true, false);
+        }
+        touches(to.store, !in_order(to), true);  // to keep its others
         plan_concat(from, dim, to, card, commands);
     });
 }
@@ -303,6 +319,9 @@ int nn_plan_concat(
 int nn_plan_gather(const int64_t* words, int dim, uint32_t cores, uint32_t scratch) {
     const View from = view_of(words), index = view_of(words), to = view_of(words);
     return planned(cores, scratch, [&](const Card& card) {
+        touches(from.store, true, false);
+        touches(index.store, true, false);
+        touches(to.store, !in_order(to), true);  // to keep its others
         plan_gather(from, dim, index, to, card, commands);
     });
 }
@@ -425,6 +444,12 @@ int nn_command(int i, uint32_t* out, uint8_t* block) {
     return command.block.size();
 }
 
+// The storages the last plan's commands may touch, five words each; how many.
+int nn_areas(int64_t* out) {
+    std::memcpy(out, areas.data(), areas.size() * sizeof(areas[0]));
+    return areas.size();
+}
+
 // The memory the calls below work on.
 void nn_memory(uint8_t* bytes, uint32_t from, uint32_t count) {
     image = bytes;
@@ -471,7 +496,7 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
     static uint8_t* const l1 = (
         static_cast<uint8_t*>(mmap(
             nullptr,
-            std::max(nn::kMoveBytes, nn::kMapBytes),
+            nn::kArenaBytes,
             PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
             -1,
@@ -487,7 +512,7 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         const auto part = [&](uint64_t pages, uint32_t end) -> uint32_t {
             return pages * (rank + end) / cores;
         };
-        bool fine;
+        bool fine = true;
         if (static_cast<Kernel>(kernel) == Kernel::map) {
             std::memcpy(l1 + nn::kBlockAt, block, bytes);
             nn::MapReader<Core> reader(core, arena, {kWork, kFreed, kDrained});
@@ -497,15 +522,11 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
             std::memcpy(&move, block, sizeof(move));
             const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
             const uint32_t first = part(pages, 0), end = part(pages, 1);
-            if (static_cast<Kernel>(kernel) == Kernel::move_pages) {
-                fine = nn::read_pages(core, move, arena, kDone, kFreed, first, end);
-            } else {
-                nn::Lists<Core> lists(core, arena, nn::kMoveRoom, kWork, kDrained);
-                nn::Mover<Core> mover(
-                    core, move, arena, {kWork, kDone, kFreed, kDrained}, lists, 0
-                );
-                fine = mover.run(first, end);
-            }
+            nn::Lists<Core> lists(core, arena, nn::kMoveRoom, kWork, kDrained);
+            nn::Mover<Core> mover(
+                core, move, arena, {kWork, kDone, kFreed, kDrained}, lists, 0
+            );
+            fine = mover.run(first, end);
         }
         if (!fine || !tokens[kFreed].empty() || !tokens[kDrained].empty()) {
             return rank + 1;

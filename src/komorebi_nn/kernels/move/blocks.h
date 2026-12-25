@@ -1,0 +1,102 @@
+// A move by blocks: the least set of source pages that makes whole pages of the target
+// and nothing else, brought once, rearranged in one core's L1 and written.
+#pragma once
+
+#include <stdint.h>
+
+#include "../common/nn_abi.h"
+
+namespace nn {
+
+    constexpr uint32_t kMostSpans = 6;
+    constexpr uint32_t kMostRings = 15;  // blocks a side holds: a read's tag for each
+    constexpr uint32_t kMostRuns = 2048;
+    constexpr uint32_t kMostRows = 1024;
+    constexpr uint32_t kMostOffsets = 2048;
+
+    // What makes a block's target pages of its source pages: runs of elements copied,
+    // tiles turned, one after the other through a stage, or nothing: they are the same.
+    enum BlockWay : uint8_t {
+        kCopyRuns,
+        kTurnTiles,
+        kTurnThenCopy,
+        kCopyThenTurn,
+        kWholePages
+    };
+
+    enum BlockAxis : uint8_t { kAxisM, kAxisR, kAxisC };
+
+    // One turn of a loop on a side: places along an axis. slots: the turns of a block
+    // lie in pages of their own, so far apart in L1; 0: inside the axis' run of pages.
+    struct BlockStep {
+        uint32_t step;
+        uint16_t slots;
+        uint8_t axis;
+        uint8_t pad;
+    };
+
+    // Loops of one group share an axis of a side's tiles; the runs' loop is of group 0.
+    struct BlockLoop {
+        uint32_t turns;
+        uint32_t blocks;  // turns / each, rounded up
+        uint16_t each;    // turns in a block
+        uint8_t group;
+        uint8_t pad;
+        BlockStep from, to;
+    };
+
+    // Pages of a block, `pages` apart in the storage and `slots` in L1.
+    struct PageSpan {
+        uint32_t pages;
+        uint16_t count;
+        uint16_t last;  // in the last block along `loop`
+        uint16_t slots;
+        uint8_t loop;
+        uint8_t pad;
+    };
+
+    struct BlockSide {
+        Side side;
+        uint16_t slots;             // pages of a block
+        uint16_t slots_r, slots_c;  // slots from a tile row, a tile column to the next
+        uint16_t bytes;  // of a slot: a page, or a tile's upper or lower half
+        uint32_t rings;  // blocks in L1
+        uint32_t at;     // the first one's place in the arena
+        uint32_t spans;
+        PageSpan span[kMostSpans];
+    };
+
+    struct Blocks {
+        BlockSide from, to;
+        uint32_t count;      // blocks
+        uint32_t at_tables;  // in the arena, Runs' three
+        uint32_t at_stage;
+        uint32_t stage_bytes;
+        uint8_t stages;
+        uint8_t way;
+        uint8_t loops, groups;
+        uint8_t run_loop;  // the one whose turns are neighbours in L1 on both sides
+        uint8_t pad[3];
+        BlockLoop loop[kMostLoops];
+    };
+
+    constexpr uint32_t kFaceItems = 16;  // of a face's row
+
+    // t rows of n elements, in bytes from the block's start.
+    struct Rows {
+        uint32_t from, to;
+        uint16_t n, t;
+        int32_t from_across, to_across;
+    };
+
+    struct Offset {
+        uint32_t from, to;
+    };
+
+    constexpr uint32_t kTableBytes = (
+        (kMostRuns + kMostRows) * sizeof(Rows) + kMostOffsets * sizeof(Offset)
+    );
+
+    static_assert(sizeof(Blocks) <= kBlockBytes);
+
+}  // namespace nn

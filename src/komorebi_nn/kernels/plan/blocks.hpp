@@ -1,0 +1,517 @@
+// Plans a move by blocks (move/blocks.h): the turns of each loop that together read
+// whole source pages and make whole target pages, and where both lie in L1.
+#pragma once
+
+#include <algorithm>
+#include <numeric>
+#include <optional>
+
+#include "../move/blocks.h"
+#include "plan.hpp"
+
+namespace nn::plan {
+
+    class BlockPlanner {
+    public:
+        // whole: every target page is one of the source.
+        BlockPlanner(const Move& move, const Card& card, bool whole) :
+            move_(move), card_(card), whole_(whole) {
+        }
+
+        // The command's descriptor; none: the move is not one of blocks, or a block
+        // does not fit a core.
+        std::optional<Blocks> plan() {
+            if (!read_loops() || !choose_way()) {
+                return std::nullopt;
+            }
+            std::optional<Blocks> best;
+            uint64_t least = 0;
+            for (const bool half : {false, true}) {
+                if (
+                    half &&
+                    (
+                        whole_ || !move_.from.tiles || turns_source() ||
+                        move_.from.at.r % 16
+                    )
+                ) {
+                    continue;
+                }
+                std::optional<Blocks> made = with(half);
+                if (!made) {
+                    continue;
+                }
+                const uint64_t cores = std::min<uint64_t>(card_.cores, made->count);
+                const uint64_t busiest = (
+                    uint64_t((made->count + cores - 1) / cores) * made->to.slots
+                );
+                if (!best || busiest < least) {
+                    best = made;
+                    least = busiest;
+                }
+            }
+            return best;
+        }
+
+    private:
+        // A loop's step on a side: places along one axis.
+        struct Along {
+            uint32_t axis = 0;
+            int64_t step = 0;
+        };
+
+        struct Turns {
+            int64_t turns = 0;
+            Along from, to;
+            int64_t each = 1;
+        };
+
+        static constexpr int kNone = -1;
+
+        // The least run worth a vector instruction of its own.
+        static constexpr int64_t kLeastRun = 8;
+
+        bool read_loops() {
+            const Side &from = move_.from, &to = move_.to;
+            if (
+                move_.gather || move_.keep || from.divided || from.item != to.item ||
+                to.at.r % 32 || to.at.c % (to.tiles ? 32 : kPageItems)
+            ) {
+                return false;
+            }
+            const uint32_t count = move_.loops_m + move_.loops_r + move_.loops_c;
+            for (uint32_t i = 0; i < count; ++i) {
+                const Loop& loop = move_.loops[i];
+                const int32_t steps[3] = {loop.from.m, loop.from.r, loop.from.c};
+                Turns turns{loop.size, {}, {}, 1};
+                for (uint32_t axis = 0; axis < 3; ++axis) {
+                    if (steps[axis] != 0) {
+                        if (turns.from.step != 0 || (steps[axis] < 0 && !whole_)) {
+                            return false;
+                        }
+                        turns.from = {axis, steps[axis]};
+                    }
+                }
+                if (turns.from.step == 0 && !whole_) {
+                    return false;
+                }
+                const bool on_m = i < move_.loops_m;
+                const bool on_r = !on_m && i < move_.loops_m + move_.loops_r;
+                turns.to = {uint32_t(on_m ? kAxisM : on_r ? kAxisR : kAxisC), loop.to};
+                loops_.push_back(turns);
+            }
+            return whole_ || !loops_.empty();
+        }
+
+        // The loop whose turns are neighbours along an axis of a side.
+        int neighbours(bool from, uint32_t axis) const {
+            for (size_t i = 0; i < loops_.size(); ++i) {
+                const Along& along = from ? loops_[i].from : loops_[i].to;
+                if (along.axis == axis && along.step == 1) {
+                    return i;
+                }
+            }
+            return kNone;
+        }
+
+        bool choose_way() {
+            if (whole_) {
+                way_ = kWholePages;
+                return true;
+            }
+            const bool turns = move_.from.item == 1 || move_.from.item == 2;
+            const int along_from = neighbours(true, kAxisC);
+            const int along_to = neighbours(false, kAxisC);
+            const int down_from = (
+                turns && move_.from.tiles ? neighbours(true, kAxisR) : kNone
+            );
+            const int down_to = (
+                turns && move_.to.tiles ? neighbours(false, kAxisR) : kNone
+            );
+            if (along_from != kNone && along_from == along_to) {
+                way_ = kCopyRuns;
+                run_ = along_from;
+            } else if (along_from != kNone && along_from == down_to) {
+                const bool alone = down_from != kNone && down_from == along_to;
+                way_ = alone && turned_pages() ? kTurnTiles : kCopyThenTurn;
+                run_ = along_from;
+            } else if (along_to != kNone && along_to == down_from) {
+                way_ = kTurnThenCopy;
+                run_ = along_to;
+            } else {
+                return false;
+            }
+            return loops_[run_].turns >= kLeastRun;
+        }
+
+        // Whether each target page is one source page turned, the inner two loops alone
+        // inside pages.
+        bool turned_pages() const {
+            if (move_.from.at.r % 32 || move_.from.at.c % 32) {
+                return false;
+            }
+            for (const Turns& loop : loops_) {
+                const auto fine = [](const Along& along) {
+                    return along.axis != kAxisM && along.step % 32 != 0;
+                };
+                if (
+                    (fine(loop.from) && loop.from.step != 1) ||
+                    (fine(loop.to) && loop.to.step != 1)
+                ) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool turns_source() const {
+            return way_ == kTurnTiles || way_ == kTurnThenCopy;
+        }
+
+        // Places of an axis in a page of a side.
+        int64_t page_of(bool from, uint32_t axis) const {
+            const Side& side = from ? move_.from : move_.to;
+            return (
+                axis == kAxisM
+                    ? 1
+                    : !side.tiles
+                        ? kPageItems
+                        : from && axis == kAxisR && half_
+                            ? 16
+                            : 32
+            );
+        }
+
+        bool fine(bool from, const Along& along) const {
+            return along.step % page_of(from, along.axis) != 0;
+        }
+
+        // The loops that move inside the pages of an axis, the shortest step first.
+        std::vector<int> fine_loops(bool from, uint32_t axis) const {
+            std::vector<int> found;
+            for (size_t i = 0; i < loops_.size(); ++i) {
+                const Along& along = from ? loops_[i].from : loops_[i].to;
+                if (along.axis == axis && fine(from, along)) {
+                    found.push_back(i);
+                }
+            }
+            std::sort(found.begin(), found.end(), [&](int a, int b) {
+                return (
+                    (from ? loops_[a].from : loops_[a].to).step <
+                    (from ? loops_[b].from : loops_[b].to).step
+                );
+            });
+            return found;
+        }
+
+        // The least turns of each loop so that a block shares no page with another.
+        void close() {
+            for (Turns& loop : loops_) {
+                loop.each = 1;
+            }
+            for (bool changed = true; changed;) {
+                changed = false;
+                const auto raise = [&](Turns& loop, int64_t to) {
+                    to = std::min(loop.turns, std::lcm(loop.each, to));
+                    changed = changed || to != loop.each;
+                    loop.each = to;
+                };
+                for (const bool from : {true, false}) {
+                    for (const uint32_t axis : {kAxisR, kAxisC}) {
+                        const std::vector<int> found = fine_loops(from, axis);
+                        const int64_t page = page_of(from, axis);
+                        for (size_t i = 0; i < found.size(); ++i) {
+                            Turns& loop = loops_[found[i]];
+                            const int64_t step = (from ? loop.from : loop.to).step;
+                            raise(loop, page / std::gcd(step, page));
+                            if (i + 1 < found.size()) {
+                                raise(loop, loop.turns);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        uint64_t blocks() const {
+            uint64_t count = 1;
+            for (const Turns& loop : loops_) {
+                count *= (loop.turns + loop.each - 1) / loop.each;
+            }
+            return count;
+        }
+
+        // Small blocks joined where every core still gets several.
+        void join() {
+            constexpr int64_t kPages = 4;
+            constexpr uint64_t kBlocksACore = 32;
+            for (size_t i = loops_.size(); i-- > 0;) {
+                Turns& loop = loops_[i];
+                while (
+                    loop.each * 2 <= loop.turns && slots(false) < kPages &&
+                    blocks() >= 2 * kBlocksACore * card_.cores
+                ) {
+                    loop.each *= 2;
+                    if (half_ && extent(true, kAxisR, false) != 1) {
+                        loop.each /= 2;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // The pages of `turns` turns along an axis' fine loops, the last one's alone
+        // cut short.
+        int64_t extent(bool from, uint32_t axis, bool last) const {
+            const Side& side = from ? move_.from : move_.to;
+            const int64_t page = page_of(from, axis);
+            const int64_t at = axis == kAxisR ? side.at.r : side.at.c;
+            int64_t end = at % page;
+            const std::vector<int> found = fine_loops(from, axis);
+            for (const int i : found) {
+                const Turns& loop = loops_[i];
+                const int64_t rest = (loop.turns - 1) % loop.each + 1;
+                const bool cut = last && i == found.back();
+                end += (
+                    ((cut ? rest : loop.each) - 1) * (from ? loop.from : loop.to).step
+                );
+            }
+            return end / page + 1;
+        }
+
+        int64_t slots(bool from) const {
+            int64_t count = 1;
+            for (const uint32_t axis : {kAxisR, kAxisC}) {
+                count *= extent(from, axis, false);
+            }
+            for (const Turns& loop : loops_) {
+                count *= fine(from, from ? loop.from : loop.to) ? 1 : loop.each;
+            }
+            return count;
+        }
+
+        std::optional<Blocks> with(bool half) {
+            half_ = half;
+            close();
+            if (half && extent(true, kAxisR, false) != 1) {
+                return std::nullopt;  // a slot holds one half
+            }
+            join();
+            Blocks p{};
+            if (
+                blocks() > UINT32_MAX / card_.cores || !lay(true, p.from) ||
+                !lay(false, p.to)
+            ) {
+                return std::nullopt;
+            }
+            p.count = blocks();
+            p.way = way_;
+            p.loops = loops_.size();
+            p.run_loop = run_;
+            for (size_t i = 0; i < loops_.size(); ++i) {
+                const Turns& loop = loops_[i];
+                if (loop.each > UINT16_MAX) {
+                    return std::nullopt;
+                }
+                BlockLoop& made = p.loop[i];
+                made.turns = loop.turns;
+                made.blocks = (loop.turns + loop.each - 1) / loop.each;
+                made.each = loop.each;
+                made.from = {
+                    uint32_t(loop.from.step), slots_[1][i], uint8_t(loop.from.axis), 0
+                };
+                made.to = {
+                    uint32_t(loop.to.step), slots_[0][i], uint8_t(loop.to.axis), 0
+                };
+            }
+            const bool copies = way_ != kWholePages && way_ != kTurnTiles;
+            if (copies) {
+                group(p);
+                if (!tables_fit(p)) {
+                    return std::nullopt;
+                }
+            }
+            return place(p, copies) ? std::optional(p) : std::nullopt;
+        }
+
+        // A side's pages: along the columns, down the rows (turned tiles, which keep
+        // their slots, the other way), then the loops whose turns have their own.
+        bool lay(bool from, BlockSide& s) {
+            s.side = from ? move_.from : move_.to;
+            const uint32_t page = kPageItems << s.side.item;
+            s.bytes = from && half_ ? page / 2 : page;
+            const int64_t count = slots(from);
+            if (count > kArenaBytes / s.bytes) {
+                return false;
+            }
+            s.slots = count;
+            uint32_t slot = 1;
+            bool fits = true;
+            const auto add = [&](int64_t pages, int64_t all, int64_t last, int loop) {
+                if (all == 1) {
+                    return;
+                }
+                fits = fits && s.spans < kMostSpans;
+                if (fits) {
+                    s.span[s.spans++] = {
+                        uint32_t(pages),
+                        uint16_t(all),
+                        uint16_t(last),
+                        uint16_t(slot),
+                        uint8_t(loop),
+                        0
+                    };
+                }
+                slot *= all;
+            };
+            const uint32_t order[2] = {kAxisC, kAxisR};
+            for (int k = 0; k < 2; ++k) {
+                const uint32_t axis = order[!from && way_ == kTurnTiles ? 1 - k : k];
+                (axis == kAxisR ? s.slots_r : s.slots_c) = slot;
+                const std::vector<int> found = fine_loops(from, axis);
+                add(
+                    axis == kAxisR ? s.side.wide : 1,
+                    extent(from, axis, false),
+                    extent(from, axis, true),
+                    found.empty() ? 0 : found.back()
+                );
+            }
+            for (size_t i = loops_.size(); i-- > 0;) {
+                const Turns& loop = loops_[i];
+                const Along& along = from ? loop.from : loop.to;
+                slots_[from][i] = 0;
+                if (fine(from, along) || loop.each == 1) {
+                    continue;
+                }
+                slots_[from][i] = slot;
+                if (along.axis == kAxisR && along.step % 32 != 0) {
+                    return false;  // halves of one page
+                }
+                const int64_t pages = (
+                    along.axis == kAxisM
+                        ? along.step * s.side.matrix
+                        : along.axis == kAxisR
+                            ? along.step / 32 * s.side.wide
+                            : along.step / page_of(from, kAxisC)
+                );
+                add(pages, loop.each, (loop.turns - 1) % loop.each + 1, i);
+            }
+            return fits;
+        }
+
+        // Loops that share an axis inside a side's tiles are one group: elsewhere the
+        // places in L1 of two loops add up.
+        void group(Blocks& p) const {
+            std::vector<int> of(loops_.size());
+            std::iota(of.begin(), of.end(), 0);
+            const auto join = [&](int a, int b) {
+                const int was = of[b], is = of[a];
+                std::replace(of.begin(), of.end(), was, is);
+            };
+            for (const bool from : {true, false}) {
+                for (const uint32_t axis : {kAxisR, kAxisC}) {
+                    if (!(from ? move_.from : move_.to).tiles) {
+                        continue;
+                    }
+                    const std::vector<int> found = fine_loops(from, axis);
+                    for (size_t i = 1; i < found.size(); ++i) {
+                        join(found[0], found[i]);
+                    }
+                }
+            }
+            std::vector<int> names{of[run_]};
+            for (size_t i = 0; i < loops_.size(); ++i) {
+                if (loops_[i].each == 1) {
+                    continue;
+                }
+                auto name = std::find(names.begin(), names.end(), of[i]);
+                if (name == names.end()) {
+                    names.push_back(of[i]);
+                    name = names.end() - 1;
+                }
+                p.loop[i].group = name - names.begin();
+            }
+            p.groups = names.size();
+        }
+
+        bool tables_fit(const Blocks& p) const {
+            uint64_t offsets = 1, runs = 1;
+            for (uint32_t group = 0; group < p.groups; ++group) {
+                uint64_t turns = 1;
+                for (uint32_t i = 0; i < p.loops; ++i) {
+                    const bool one = p.loop[i].group == group && i != p.run_loop;
+                    turns *= one ? p.loop[i].each : 1;
+                }
+                if (group == 0) {
+                    runs = turns * (p.loop[p.run_loop].each / kFaceItems + 2);
+                } else if (turns > kMostRows) {
+                    return false;
+                } else {
+                    offsets *= turns;
+                }
+            }
+            return runs <= kMostRuns && offsets <= kMostOffsets;
+        }
+
+        // The arena: the descriptor, the tables, the stage, the blocks of both sides.
+        bool place(Blocks& p, bool copies) const {
+            constexpr uint32_t kAhead = 128 * 2048;  // bytes of a side on their way
+            const uint32_t from = p.from.slots * p.from.bytes;
+            const uint32_t to = p.to.slots * p.to.bytes;
+            uint32_t at = (sizeof(Blocks) + 63) / 64 * 64;
+            p.at_tables = at;
+            at += copies ? (kTableBytes + 63) / 64 * 64 : 0;
+            p.at_stage = at;
+            p.stage_bytes = (
+                way_ == kTurnThenCopy       ? from : way_ == kCopyThenTurn ? to : 0
+            );
+            p.stages = way_ == kCopyThenTurn ? 2 : 1;
+            p.from.rings = p.to.rings = 1;
+            if (whole_) {  // one place for both
+                p.from.at = p.to.at = at;
+                const uint32_t most = std::min(kAhead, kArenaBytes - at) / from;
+                p.from.rings = p.to.rings = std::min(most, kMostRings);
+                return most != 0;
+            }
+            const auto all = [&] {
+                return (
+                    at + uint64_t(p.stages) * p.stage_bytes +
+                    uint64_t(p.from.rings) * from + uint64_t(p.to.rings) * to
+                );
+            };
+            if (all() > kArenaBytes) {
+                p.stages = 1;
+            }
+            if (all() > kArenaBytes) {
+                return false;
+            }
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (BlockSide* s : {&p.from, &p.to}) {
+                    const uint64_t bytes = uint64_t(s->slots) * s->bytes;
+                    const bool wants = (
+                        s->rings < 2 ||
+                        (s->rings < kMostRings && s->rings * bytes < kAhead)
+                    );
+                    if (wants && all() + bytes <= kArenaBytes) {
+                        ++s->rings;
+                        grew = true;
+                    }
+                }
+            }
+            p.from.at = at + p.stages * p.stage_bytes;
+            p.to.at = p.from.at + p.from.rings * from;
+            return true;
+        }
+
+        const Move& move_;
+        const Card& card_;
+        const bool whole_;
+        std::vector<Turns> loops_;
+        BlockWay way_ = kCopyRuns;
+        int run_ = 0;
+        bool half_ = false;
+        uint16_t slots_[2][kMostLoops] =
+            {};  // of a turn, the target's and the source's
+    };
+
+}  // namespace nn::plan

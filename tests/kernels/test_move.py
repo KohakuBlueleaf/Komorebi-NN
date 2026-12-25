@@ -7,8 +7,10 @@ import time
 from collections import Counter
 
 import numpy as np
-from card import CORES, Memory, Tensor, card_base
+from card import BLOCKS, CORES, Memory, Tensor, card_base
 from move_cases import case_of
+
+WAY = 281  # the byte `way` of nn::Blocks
 
 
 def draw(args, memory):
@@ -78,7 +80,10 @@ def main():
         kind = case.told.split()[0]
         ran[kind] += 1
         for kernel, _, block in commands:
-            ways[("copy", "pages")[kernel]] += 1
+            if kernel == BLOCKS:
+                ways["blocks, way " + str(block[WAY])] += 1
+                continue
+            ways["copy"] += 1
             ways["divided"] += block[15]
             ways["keep"] += block[83]
         same = case.out.load().tobytes() == np.ascontiguousarray(case.want).tobytes()
@@ -93,6 +98,7 @@ def main():
         f" compared {ended - done:.1f}"
     )
     print(f"ran {dict(ran)}, commands {dict(ways)}, wrong {dict(wrong)}")
+    print(f"blocks' reads, bytes, writes, bytes, runs, turns, tagged: {memory.asked}")
     far = taken_too_far()
     print(f"past 2^31 elements, wrong {far}")
     return bool(wrong or far)

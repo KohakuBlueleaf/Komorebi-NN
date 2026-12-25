@@ -7,6 +7,7 @@
 #include <string>
 
 #include "../common/walk.hpp"
+#include "blocks.hpp"
 #include "plan.hpp"
 
 namespace nn::plan {
@@ -505,6 +506,74 @@ namespace nn::plan {
         }
     }
 
+    inline Command command_of(const Blocks& blocks, const Card& card) {
+        Command command;
+        command.kernel = Kernel::move_blocks;
+        command.cores = std::min(card.cores, blocks.count);
+        command.reads = {blocks.from.side.address};
+        command.writes = {blocks.to.side.address};
+        command.block = bytes_of(blocks);
+        return command;
+    }
+
+    // The copy as two moves by blocks, where none fits a core: tiles between them have
+    // the target's neighbours down their rows, the source's along. False: not worth it.
+    inline bool through_tiles(
+        const std::vector<int64_t>& sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        std::vector<Turn> turns;
+        Pick none;
+        if (!turns_of(sizes, from, to, none, turns) || turns.size() < 2) {
+            return false;
+        }
+        // the target's neighbours are the last turn; the source's go after them
+        const auto along = std::find_if(
+            turns.begin(), turns.end() - 1, [](const Turn& turn) {
+                return turn.from == 1;
+            }
+        );
+        if (turns.back().to != 1 || along == turns.end() - 1) {
+            return false;
+        }
+        std::rotate(along, along + 1, turns.end());
+        const int64_t down = turns[turns.size() - 2].size, across = turns.back().size;
+        const int64_t tiles = (down + 31) / 32 * ((across + 31) / 32) * kPageItems;
+        if (tiles * 2 > down * across * 3) {
+            return false;  // mostly padding
+        }
+        Store between{0, from.store.type, true, {}};
+        View first = from, second = to;
+        first.sizes.clear();
+        first.strides.clear();
+        second.strides.clear();
+        for (const Turn& turn : turns) {
+            between.shape.push_back(turn.size);
+            first.strides.push_back(turn.from);
+            second.strides.push_back(turn.to);
+        }
+        first.sizes = second.sizes = between.shape;
+        const auto plan = [&](const View& a, const View& b) -> std::optional<Blocks> {
+            Move move;
+            if (shape_move(a.sizes, a, b, {}, move) != Shape::direct) {
+                return std::nullopt;
+            }
+            return BlockPlanner(move, card, false).plan();
+        };
+        std::optional<Blocks> into = plan(first, View::whole(between));
+        std::optional<Blocks> out = plan(View::whole(between), second);
+        if (!into || !out) {
+            return false;
+        }
+        into->to.side.address = out->from.side.address = scratch_of(between, card);
+        commands.push_back(command_of(*into, card));
+        commands.push_back(command_of(*out, card));
+        return true;
+    }
+
     // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
     inline void plan_move(
         std::vector<int64_t> sizes,
@@ -538,6 +607,17 @@ namespace nn::plan {
             plan_move(rows.shape, all, back, card, commands);
             return;
         }
+        const bool whole = whole_pages(move);
+        if (!pick.limit) {
+            const std::optional<Blocks> blocks = BlockPlanner(move, card, whole).plan();
+            if (blocks) {
+                commands.push_back(command_of(*blocks, card));
+                return;
+            }
+            if (!whole && through_tiles(sizes, from, to, card, commands)) {
+                return;
+            }
+        }
         const uint64_t pages = (uint64_t(move.count_m) * move.count_tr * move.count_tc);
         const uint32_t cores = std::min<uint64_t>(card.cores, pages);
         if (pages * cores > UINT32_MAX) {
@@ -546,7 +626,7 @@ namespace nn::plan {
         constexpr uint64_t kAtOnce = 32;  // pages a core composes together
         move.from.line = line_of(move, std::min((pages + cores - 1) / cores, kAtOnce));
         Command command;
-        command.kernel = whole_pages(move) ? Kernel::move_pages : Kernel::move_copy;
+        command.kernel = Kernel::move_copy;
         command.cores = cores;
         command.reads = {from.store.address};
         if (pick.limit) {

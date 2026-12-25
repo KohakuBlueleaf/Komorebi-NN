@@ -69,7 +69,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
-- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_pages` `pages`, `map` `map`,
+- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
   `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize` and `attention_backward` by their own
   names);
 - `cores`: it runs on cores 0 to cores - 1;
@@ -116,11 +116,29 @@ at equal distances in a face are taken across them when that leaves fewer (each 
 the pieces of its neighbour in the tile row again, from one source page further. An image of
 1 x 512 x 256 x 256 enlarged twice by nearest neighbours takes 1.7 ms; it took 3.7 ms.
 
-When every target page is one page of the source (`pages`), mover A reads it into the slot
-and mover B writes it; compute has no part.
+That walk is for moves of small or odd pieces. Most permutes, transposes and changes of layout go
+by blocks (`blocks`, `plan/blocks.hpp`). A block is the least set of source pages that makes whole
+target pages and nothing else: 32 x 32 tiles' worth of a permute that brings two far dimensions
+together, one tile of a transpose. It fits a core's L1, so each source page is read once, whole
+(or a tile's upper or lower half), and nothing goes between cores.
 
-A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension
-ends the command as given up.
+- Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
+  block on when its reads are here and a place for what it makes is free.
+- Compute makes the target's pages of them. Runs of neighbours are copied by the pack CPU's
+  vectors, by tables of places made once a command. Where the neighbours of one side are the
+  other's column, unpack, math and pack turn whole tiles first (`kTurnThenCopy`) or last
+  (`kCopyThenTurn`): the unpacker transposes a tile in about 40 cycles, the CPU in 5,000.
+- Mover B writes the block's pages. Whole pages that only change places go from mover A to
+  mover B with no compute between (`kWholePages`).
+
+Where no block fits a core, two moves by blocks over tiles between them often do
+(`through_tiles`); the walk takes the rest.
+
+`tests/kernels/movers.cpp` runs both movers' code of a move by blocks on the host and holds
+every read and write against the call's storages and the plan's places in L1.
+
+A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension is
+told to the queue's thread, and element 0 is taken in its place.
 
 ## A map
 
