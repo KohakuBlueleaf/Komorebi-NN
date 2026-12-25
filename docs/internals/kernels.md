@@ -27,6 +27,13 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 All handlers are one program because a core holds the code, buffers and tables of every
 program of a load at once: as three programs, each with its own slots, they took 168 KB more.
 
+- The code of the families that nearly every call uses is always there: maps, reductions,
+  normalisations, products, attention, `blocks` and `send`. The others are written
+  `@km.handler(overlay=True)`: they take turns in one place, as large in each CPU's part as the
+  largest of them, and a core that does not hold the one a command names reads it from DRAM
+  first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
+  always there. A new family is an overlay unless a model's step changes to it at most of its
+  calls.
 - One arena, `arena`, laid out by each command itself. It is as large as the load on several
   cards allows with some 120 KB left, the code of three more handlers. An exchange uses it
   too: no command runs beside another on a core.
