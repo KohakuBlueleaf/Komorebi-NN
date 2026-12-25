@@ -11,10 +11,11 @@ class Local(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """A handler for each family: `copy` any strided view, `pages` whole pages, `map` steps
-    on elements, `reduce` their values gathered, `normalize` rows of tiles, `scatter`
-    updates by an index, `sort` runs or merges, `scan` running sums, `nonzero` places, `pool`
-    the largest of windows. `poison` fills the arena, to find what reads it unwritten.
+    """A handler for each family: `copy` any strided view, `blocks` pages made of a few
+    others, `map` steps on elements, `reduce` their values gathered, `normalize` rows of
+    tiles, `scatter` updates by an index, `sort` runs or merges, `scan` running sums,
+    `nonzero` places, `pool` the largest of windows. `poison` fills the arena, to find
+    what reads it unwritten.
     """
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
@@ -25,6 +26,21 @@ class Local(
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
+    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)  # move/tickets.hpp
+
+    @km.handler
+    def clear(self):
+        """The words other cores write set to zero, once after the load."""
+        km.cxx(
+            """
+            #include "../../common/tokens.hpp"
+            for (uint32_t i = 0; i < 64; ++i) {
+                nn::l1_words(get_write_ptr(tickets))[i] = 0;
+            }
+            """,
+            takes=[self.tickets],
+            on="mover_a",
+        )
 
     @km.handler
     def copy(self):
@@ -77,36 +93,29 @@ class Local(
         )
 
     @km.handler
-    def pages(self):
-        """Whole pages to other places."""
+    def blocks(self):
+        """One nn::Blocks, the command's block."""
         rank = self.rank
         size = self.size
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../move/read.hpp"
+            #include "../../move/blocks.hpp"
             const km::Block block = movement.block(command);
-            if (block.bytes != sizeof(nn::Move)) {
-                return false;
-            }
-            const nn::Move move = *reinterpret_cast<const nn::Move*>(
-                reinterpret_cast<uint32_t>(block.words)
-            );
-            const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
-            return nn::read_pages(
-                movement,
-                move,
-                get_write_ptr(arena),
-                ready,
-                freed,
-                pages * rank / size,
-                pages * (rank + 1) / size
-            ) && nn::leave(movement, left_a, left_b);
+            const uint32_t at = get_write_ptr(arena);
+            const uint32_t words = get_write_ptr(tickets), slot = km::slot(command);
+            const nn::BlockTokens tokens{work, ready, drained, freed};
+            return nn::read_blocks(
+                    movement, block, at, tokens, words, slot, rank, size
+                ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.work,
                 self.ready,
+                self.drained,
                 self.freed,
+                self.tickets,
                 rank,
                 size,
                 self.left_a,
@@ -116,14 +125,31 @@ class Local(
         )
         km.cxx(
             """
-            #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            if (!nn::write_slots(movement, ready, freed)) {
-                return false;
-            }
-            return nn::leave(movement, left_a, left_b);
+            #include "../../move/turn.hpp"
+            nn::move_blocks(compute, work, done, drained);
             """,
-            takes=[self.ready, self.freed, self.left_a, self.left_b],
+            takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../move/blocks.hpp"
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::write_blocks(
+                    movement, block, at, ready, done, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.ready,
+                self.done,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_b",
         )
 

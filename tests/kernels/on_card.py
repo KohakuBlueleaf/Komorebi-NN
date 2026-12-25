@@ -12,7 +12,7 @@ import numpy as np
 
 from komorebi_nn.kernels.local import Local
 
-HANDLERS = {0: Local.copy, 1: Local.pages, 2: Local.map, 3: Local.reduce}
+HANDLERS = {0: Local.copy, 1: Local.blocks, 2: Local.map, 3: Local.reduce}
 HANDLERS[6] = Local.normalize
 
 
@@ -45,6 +45,7 @@ def main():
         marks.append(("load", time.time()))
         run = session.load(Local(session=session, form="runtime"))
         marks.append(("run", time.time()))
+        run.wait(run.submit(Local.clear))
         try:
             for call, (kernel, cores, size), block in zip(
                 calls, sizes, blocks, strict=True

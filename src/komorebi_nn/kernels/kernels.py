@@ -12,8 +12,8 @@ class Kernels(
 ):
     """Local's moves, maps and reductions; `product`: out = a b + bias, a's tiles whole
     pages or made of its rows; `attention`: softmax(q k^T) v; `attention_backward`: its
-    gradients; `normalize_backward`: a normalisation's; `send`: pages of a tensor to any card; `clear`: runs once on every core
-    after the load, before any product."""
+    gradients; `normalize_backward`: a normalisation's; `send`: pages of a tensor to any
+    card; `clear`: runs once on every core after the load, before any other."""
 
     cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
     # The command's block; of an attention, then blocks of its mask.
@@ -43,8 +43,11 @@ class Kernels(
             for (uint32_t i = 0; i < nn::kCells; ++i) {
                 nn::set_cell(get_write_ptr(cells), i, 0);
             }
+            for (uint32_t i = 0; i < 64; ++i) {
+                nn::l1_words(get_write_ptr(tickets))[i] = 0;
+            }
             """,
-            takes=[self.cells],
+            takes=[self.cells, self.tickets],
             on="mover_a",
         )
 

@@ -53,6 +53,10 @@ namespace nn {
         int32_t pick;
     };
 
+    // What one element of a gather's index picks, where that is more than a piece:
+    // whole rows of a tiled target's pages, or whole pages.
+    enum PickWay : uint32_t { kPickPieces, kPickRows, kPickPages };
+
     // A strided copy: loops in target order (m, then r, then c), each axis' outer loop
     // first and longer than what the loops inside it reach.
     struct Move {
@@ -65,6 +69,7 @@ namespace nn {
         uint32_t gather;              // 0, or the index's values lie in 0 .. gather - 1
         Side pick;                    // the index, i32, a place its element's number
         Place pick_step;              // the source's step for one more in the index
+        uint32_t pick_way;
         Loop loops[kMostLoops];
     };
 

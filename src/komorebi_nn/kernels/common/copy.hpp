@@ -21,6 +21,59 @@ namespace nn {
         invalidate_l1_cache();
     }
 
+    // t rows of `bytes` neighbours, 64 at most, four under way together. The registers
+    // of a group take their time however few bytes there are: the group is no larger.
+    __attribute__((noinline)) void run_rows(
+        uint32_t from,
+        uint32_t to,
+        uint32_t bytes,
+        uint32_t t,
+        int32_t from_across,
+        int32_t to_across
+    ) {
+        const uint32_t type = 0xC0 | (bytes > 32 ? 2 : bytes > 16);  // e8, m1 to m4
+        asm volatile("vsetvl zero, %0, %1" : : "r"(bytes), "r"(type) : "vl", "vtype");
+        for (; t >= 4; t -= 4) {
+            asm volatile(
+                "vle8.v v8, (%0)\n add %0, %0, %2\n"
+                "vle8.v v12, (%0)\n add %0, %0, %2\n"
+                "vle8.v v16, (%0)\n add %0, %0, %2\n"
+                "vle8.v v20, (%0)\n add %0, %0, %2\n"
+                "vse8.v v8, (%1)\n add %1, %1, %3\n"
+                "vse8.v v12, (%1)\n add %1, %1, %3\n"
+                "vse8.v v16, (%1)\n add %1, %1, %3\n"
+                "vse8.v v20, (%1)\n add %1, %1, %3\n"
+                : "+r"(from), "+r"(to)
+                : "r"(from_across), "r"(to_across)
+                : "memory",
+                "v8",
+                "v9",
+                "v10",
+                "v11",
+                "v12",
+                "v13",
+                "v14",
+                "v15",
+                "v16",
+                "v17",
+                "v18",
+                "v19",
+                "v20",
+                "v21",
+                "v22",
+                "v23"
+            );
+        }
+        for (; t != 0; --t) {
+            asm volatile("vle8.v v8, (%0)\n vse8.v v8, (%1)\n"
+                :
+                : "r"(from), "r"(to)
+                : "memory", "v8", "v9", "v10", "v11");
+            from += from_across;
+            to += to_across;
+        }
+    }
+
 // Columns of at most a vector register group (32 elements), top to bottom: the length
 // is set once a column and two rows are under way together.
 #define NN_COPY_ROWS(BITS, GROUP, SIZE)                                              \
@@ -139,7 +192,10 @@ namespace nn {
                 ta = swap;
             }
         }
-        if (item == 1) {
+        const int32_t one = 1 << item;
+        if (fs == one && ts == one && n << item <= 64) {
+            run_rows(piece.from, piece.to, n << item, t, fa, ta);
+        } else if (item == 1) {
             copy_rows16(piece.from, piece.to, n, t, fs, ts, fa, ta);
         } else if (item == 2) {
             copy_rows32(piece.from, piece.to, n, t, fs, ts, fa, ta);

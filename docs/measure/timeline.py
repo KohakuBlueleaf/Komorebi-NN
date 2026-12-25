@@ -31,7 +31,7 @@ FIRST, CALLS = 62, 31  # of the step, for the figure's closer look
 SHOWN = 12, 22  # of those, with what they wait for
 LETTERS = {
     "copy": "v",
-    "pages": "v",
+    "blocks": "v",
     "pull": "v",  # an upload: Komorebi's own
     "attention_backward": "a",
     "attention": "a",

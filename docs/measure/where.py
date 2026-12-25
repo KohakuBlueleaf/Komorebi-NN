@@ -23,7 +23,7 @@ from timeline import NOTES, NOTES_AT, TICKS, kernels, opened  # noqa: E402
 
 FAMILIES = {
     "copy": "move",
-    "pages": "move",
+    "blocks": "move",
     "pull": "move",
     "send": "exchange",
     "attention_backward": "attention",
