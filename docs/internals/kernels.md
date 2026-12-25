@@ -161,16 +161,25 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
-A composed input whose pages come again (a weight for each row, a channel's statistic in every
-line of an image) is composed once a core and kept in the L1 the batches leave free, up to 256
-pages. A kept page is overwritten only when no batch under way reads it. A product and the sum
-that alone reads it are one step, rounded once.
+A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
+composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
+32 elements of each output page begin; unpack brings them from there, and the vector unit spreads
+them over the 32 lines (`map/spread.hpp`): it loads four lines into each of four of its registers and
+transposes these, which makes four equal lines of one. This holds where a tile's 32 elements lie
+together (`is_row`, plan/map.hpp): rows of a multiple of 32 elements, or a single one, in either
+layout. In microseconds on one card, composed before and spread now: a [16, 1, 384] added to
+[16, 64, 384] in bf16 27 and 14, a [4, 1, 5120] to [4, 1024, 5120] in bf16 391 and 260, in fp32 864
+and 446; a single row added to 20,480 pages and more of fp32 takes 2 % longer than composed.
 
-A broadcast row (a weight) has as many different pages as the output has tile columns, and a core
-that takes whole tile rows would compose each of them for one use. So where it is quicker by the
-same estimate as a reduction's, a core takes a band: some neighbouring tile columns of many tile
-rows (`band_of`, plan/map.hpp). In microseconds a page of a core (bf16, 2 x 24 x 4096 x 64): x alone
-1.2, times a full bf16 operand 2.0, a full fp32 one 2.5, a broadcast column 2.5 to 2.8, a row 1.5.
+Another composed input whose pages come again (a weight for each row, a channel's statistic in
+every line of an image) is composed once a core and kept in the same way, up to 256 pages. A kept
+page is overwritten only when no batch under way reads it. A product and the sum that alone reads
+it are one step, rounded once.
+
+A row that has to be composed has as many different pages as the output has tile columns, and a
+core that takes whole tile rows would compose each of them for one use. So where it is quicker by
+the same estimate as a reduction's, a core takes a band: some neighbouring tile columns of many
+tile rows (`band_of`, plan/map.hpp).
 
 ### Where the results differ from float64
 

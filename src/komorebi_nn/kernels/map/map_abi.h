@@ -38,7 +38,16 @@ namespace nn {
         kDirect,    // page p + first of the storage is page p of the outputs
         kHeld,      // one element, number `item` of page `first`, for all
         kComposed,  // through a walk over its view
+        // one line for all lines of a matrix, whose 32 elements for a tile lie side by
+        // side; or in two faces of a tile, 16 in each
+        kRowBeside,
+        kRowFaces,
     };
+
+    // Whether an input's source is in the block, and its pages' places in the batch.
+    constexpr bool walked(uint8_t reading) {
+        return reading >= kComposed;
+    }
 
     struct MapInput {
         uint32_t address, first;
