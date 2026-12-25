@@ -321,8 +321,8 @@ namespace nn {
                     }
                     turned();
                     return true;
-                case kRowsSent:
-                    if (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
+                case kRowsSent:  // out of L1: the place is free
+                    if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
                         return false;
                     }
                     cb_pop_front(made_, 1);
@@ -383,7 +383,7 @@ namespace nn {
                     state_ = kKeysSent;
                     return true;
                 default:
-                    if (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
+                    if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
                         return false;
                     }
                     cb_pop_front(made_, 1);
@@ -597,6 +597,7 @@ namespace nn {
         BackwardResults<Core> results(core, p, here, arena, cells, made, summed, came);
         return (
             run_all(core, keys, results, maker) &&
+            core.flushed(km::kFlushWrites, km::kStWriter) &&  // the results are there
             core.flushed(km::kFlushAtomics, km::kStWriter)
         );
     }
