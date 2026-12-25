@@ -199,7 +199,10 @@ namespace nn::plan {
                 }
                 loops_.push_back(turns);
             }
-            return whole_ || !loops_.empty();
+            if (loops_.empty() && !whole_) {  // one element, a run of its own
+                loops_.push_back({1, {kAxisC, 1}, {kAxisC, 1}, 1});
+            }
+            return true;
         }
 
         // The loop whose turns are neighbours along an axis of a side.
