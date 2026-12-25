@@ -382,6 +382,7 @@ namespace nn::plan {
         };
         const uint64_t rows = p.block_rows, tiles = row_tiles(p), keys = key_tiles(p);
         const uint64_t pairs = rows * p.block_keys * kBf16Tile;
+        const uint64_t block = p.block_keys * keys * kBf16Tile;
         place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
         place(p.at_blank, kSumBytes);
         place(p.at_masks, mask_bytes(p));
@@ -393,7 +394,9 @@ namespace nn::plan {
         place(p.at_d, pairs);
         place(p.at_dq, rows * p.head * kSumBytes);
         place(p.at_sums, p.keys * keys * kSumBytes);
-        place(p.at_keys, uint64_t(p.slots_keys) * p.block_keys * keys * kBf16Tile);
+        place(p.at_keys, p.slots_keys * block);
+        place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
+        place(p.at_came, p.strip > 1 ? uint64_t(p.strip) * p.chunk * kSumBytes : 0);
         place(
             p.at_out,
             std::max<uint64_t>(
@@ -408,13 +411,16 @@ namespace nn::plan {
     // not one does.
     inline bool best_blocks(AttentionBackward& p) {
         p.results = 16;
+        p.chunk = 4;
         AttentionBackward best = p;
         uint32_t most = 0;
         for (const uint32_t slots : {2u, 1u}) {
             p.slots_rows = p.slots_keys = slots;
             for (uint32_t keys = std::min(p.keys, 32u); keys > 0; keys /= 2) {
                 p.block_keys = keys;
-                for (uint32_t rows = std::min(up(p.rows, p.parts), 8u); rows; --rows) {
+                p.blocks = up(p.keys, keys);
+                const uint32_t share = up(p.rows, p.strip);
+                for (uint32_t rows = std::min(share, 8u); rows; --rows) {
                     p.block_rows = rows;
                     if (rows * keys * slots > most && lay_out(p)) {
                         most = rows * keys * slots;
@@ -457,7 +463,7 @@ namespace nn::plan {
     // Whether the gradients of heads of these sizes fit a core, with any mask.
     inline bool fits_backward(int64_t rows, int64_t keys, int64_t head, int64_t value) {
         AttentionBackward p{};
-        p.parts = p.share = 1;
+        p.strip = p.share = p.stages = p.lanes = 1;
         p.dk.type = p.dq.type = kFp32;
         p.weights.causal = p.weights.masked = 1;
         p.weights.mask.type = kFp32;
@@ -539,10 +545,15 @@ namespace nn::plan {
         const uint32_t ranges = range != 0 ? up(all, range) : 1;
         p.keys = range != 0 ? range : all;
 
-        // Parts of a head cost the sum of what they give for its keys.
+        // Heads of k are dealt to strips of cores; the strip is chosen by time: the
+        // pairs of the busiest core or the DRAM's bytes, and what the strip exchanges.
         const Rates rates;
         const uint32_t heads = p.runs / p.share;
-        const double sums = double(p.keys) * key_tiles(p) * kSumBytes * heads;
+        p.grid_x = card.columns;
+        p.stages = p.lanes = 1;
+        const uint32_t high = card.cores / card.columns;
+        p.dk.type = kBf16;
+        p.dq.type = ranges > 1 ? kFp32 : kBf16;
         const double pair = (
             (
                 rates.phases[fidelity] * (3 * p.head + 2 * p.value) + 1500 +
@@ -550,29 +561,41 @@ namespace nn::plan {
             ) *
             seen_share(p.weights, p.rows, p.keys)
         );
+        AttentionBackward best{};
         double least = 1e30;
-        p.parts = 1;
-        for (uint32_t parts = 1; parts <= std::min(p.rows, card.cores); ++parts) {
-            const double cycles = (
-                double(up(uint64_t(heads) * parts, card.cores)) * up(p.rows, parts) *
-                    p.share * p.keys * pair +
-                (parts > 1 ? rates.start + 2 * parts * sums / rates.dram : 0)
+        for (uint32_t strip = std::min(high, p.rows); strip > 0; --strip) {
+            AttentionBackward now = p;
+            now.strip = strip;
+            now.strips = std::min(high / strip * card.columns, heads);
+            if (!narrow || range == 0 || !best_blocks(now)) {
+                continue;
+            }
+            const uint32_t mine = up(heads, now.strips);
+            const double reads = now.blocks == 1 ? 1 : now.share * head_turns(now);
+            const double sums = double(now.keys) * key_tiles(now);
+            const double compute = (
+                double(mine) * now.share * up(now.rows, strip) * now.keys * pair
             );
+            const double dram = heads * sums * (reads + 1) * kBf16Tile / rates.dram;
+            const double exchange = (
+                strip == 1
+                    ? 0
+                    : mine * (sum_rounds(now) * rates.exchange + sums * rates.share)
+            );
+            const double cycles = rates.start + std::max(compute, dram) + exchange;
             if (cycles < least) {
                 least = cycles;
-                p.parts = parts;
+                best = now;
             }
         }
-        p.cores = std::min(card.cores, heads * p.parts);
-        p.dk.type = p.parts > 1 ? kFp32 : kBf16;
-        p.dq.type = ranges > 1 ? kFp32 : kBf16;
-        if (!narrow || range == 0 || !best_blocks(p)) {
+        if (least >= 1e30) {
             throw std::runtime_error(
                 "attention's gradient: a head of " + std::to_string(keys) +
                 " keys does not fit the arena of " + std::to_string(kArenaBytes) +
                 " bytes; make kArenaBytes (common/nn_abi.h) larger"
             );
         }
+        p = best;
 
         Results results(card);
         p.g = heads_of(g, card, commands);
@@ -585,18 +608,11 @@ namespace nn::plan {
             plan_move(lse.sizes, lse, lines, card, commands);
         }
         p.lse = lines.store.address;
-        std::vector<std::pair<View, View>> terms;  // the parts of sums, and their sum
+        std::vector<std::pair<View, View>> terms;  // the ranges of dq, and their sum
         const HeadPages whole_dq = (
             ranges > 1 ? term_pages(dq, ranges, terms, card) : results.place(dq)
         );
-        const auto place = [&](const View& view) {
-            return (
-                p.parts == 1
-                    ? results.place(view)
-                    : term_pages(view, p.parts, terms, card)
-            );
-        };
-        const HeadPages whole_dk = place(dk), whole_dv = place(dv);
+        const HeadPages whole_dk = results.place(dk), whole_dv = results.place(dv);
         const HeadPages whole_mask = p.weights.mask;
 
         // Each command takes the range of keys after the one before.
@@ -619,7 +635,10 @@ namespace nn::plan {
             }
             Command command;
             command.kernel = Kernel::attention_backward;
-            command.cores = one.cores;
+            const uint32_t down = (one.strips - 1) / card.columns + 1;
+            const uint32_t last = down > 1 ? card.columns : one.strips;
+            command.cores = (down * one.strip - 1) * card.columns + last;
+            command.exclusive = one.strip > 1;
             command.reads = {
                 one.g.address,
                 one.q.address,
