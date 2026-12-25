@@ -114,7 +114,7 @@ keys and values:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-dark.svg">
-  <img src="docs/images/call-light.svg" width="880" alt="Four panels. First: the line q, k, v = self.qkv(x) passes torch, the planner, the queue's order and the list in the card; one call takes the host 20 microseconds, of which 0.9 are for its plan and 2.8 for writing it. Second: the command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory; the 20 words that differ for 160 images are marked, with their values beside those for 128. Third: the P150A's tile grid; the host's 11 lines land in the memory of X280 1, its thread passes the command to X280 0, which sends it to all 120 cores; one core's memory is opened: code, 807 KB of buffers for this product, and the ten kernels that are there since the start. Fourth, on one scale of time: a plan looked up 0.9 microseconds, an empty call 4.2, a call on the host 20, the product 248 for 128 images and 307 for 160, and the first call with 160 images, once, 5 to 7 milliseconds; the whole model forward with 160 images takes 47 milliseconds the first time and 32 the second.">
+  <img src="docs/images/call-light.svg" width="880" alt="Four panels. First: the line q, k, v = self.qkv(x) passes torch, the planner, the queue's order and the list in the card; one call takes the host 20 microseconds, of which 0.9 are for its plan and 2.8 for writing it. Second: the command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory; the 20 words that differ for 160 images are marked, with their values beside those for 128. Third: the P150A's tile grid; the host's 11 lines land in the memory of X280 1, its thread passes the command to X280 0, which sends it to all 120 cores; one core's memory is opened: code, 807 KB of buffers for this product, and every kernel, there since the start. Fourth, on one scale of time: a plan looked up 0.9 microseconds, an empty call 4.2, a call on the host 20, the product 248 for 128 images and 307 for 160, and the first call with 160 images, once, 5 to 7 milliseconds; the whole model forward with 160 images takes 47 milliseconds the first time and 32 the second.">
 </picture>
 
 *One call, from the line to the cores: a line of Python becomes 106 words, and the card does the rest. Another batch
@@ -131,9 +131,9 @@ the list and starts each call as soon as those have ended, up to eight side by s
 gone on to the next line: of the 98 ms of a step, the card waits for Python half a millisecond.
 
 **On the cores, nothing is loaded.** All kernels are one program, which every core holds from the moment the device
-opens: maps, moves, reductions, norms, products, attention and its gradient, sorts, scatters and the sends to a second
-card. A command names one of them and brings its words. That is why there is no build when a shape changes, and why the
-batch of 160 pictures at the end of the example runs on the kernel that trained with 128.
+opens: maps, moves, reductions, norms, products, attention and its gradient, sorts, scatters, running sums, pooling and
+the sends to a second card. A command names one of them and brings its words. That is why there is no build when a shape
+changes, and why the batch of 160 pictures at the end of the example runs on the kernel that trained with 128.
 
 **A new shape is not quite free.** The planner tries the ways to cut the card and estimates each one's time; for this
 layer that takes the host 4.5 ms, once. From then on the plan is looked up in under a microsecond, and a call with 160

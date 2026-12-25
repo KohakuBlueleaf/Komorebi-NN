@@ -460,30 +460,36 @@
 <rect x="673.4" y="822.0" width="125.6" height="26.0" rx="2" fill="none" stroke="#3d444d" stroke-width="1" stroke-dasharray="3 3"/>
 <text x="736.7" y="839.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">free</text>
 <text x="444.0" y="882.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="start" xml:space="preserve">every kernel is there since the start</text>
-<rect x="444.0" y="890.0" width="39.0" height="19.0" rx="9" fill="#0c2d6b" stroke="#4493f8" stroke-width="1"/>
-<text x="463.5" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">map</text>
-<rect x="488.0" y="890.0" width="44.7" height="19.0" rx="9" fill="#3a2d0a" stroke="#d29922" stroke-width="1"/>
-<text x="510.4" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">move</text>
-<rect x="537.7" y="890.0" width="52.3" height="19.0" rx="9" fill="#0b2f33" stroke="#39c5cf" stroke-width="1"/>
-<text x="563.9" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">reduce</text>
-<rect x="595.0" y="890.0" width="69.5" height="19.0" rx="9" fill="#0f2d1a" stroke="#3fb950" stroke-width="1"/>
-<text x="629.7" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">normalize</text>
-<rect x="669.5" y="890.0" width="60.5" height="19.0" rx="9" fill="#f0883e" stroke="#f0883e" stroke-width="1"/>
-<text x="699.7" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0d1117" text-anchor="middle" xml:space="preserve">product</text>
-<rect x="735.0" y="890.0" width="65.0" height="19.0" rx="9" fill="#2a1a4d" stroke="#a371f7" stroke-width="1"/>
-<text x="767.5" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">attention</text>
-<rect x="444.0" y="913.0" width="83.9" height="19.0" rx="9" fill="#2a1a4d" stroke="#a371f7" stroke-width="1"/>
-<text x="486.0" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">its backward</text>
-<rect x="532.9" y="913.0" width="36.0" height="19.0" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
-<text x="550.9" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">sort</text>
-<rect x="573.9" y="913.0" width="52.1" height="19.0" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
-<text x="600.0" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">scatter</text>
-<rect x="631.1" y="913.0" width="41.0" height="19.0" rx="9" fill="#3a1229" stroke="#db61a2" stroke-width="1"/>
-<text x="651.5" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">send</text>
+<rect x="444.0" y="890.0" width="36.0" height="19.0" rx="9" fill="#0c2d6b" stroke="#4493f8" stroke-width="1"/>
+<text x="462.0" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">map</text>
+<rect x="484.0" y="890.0" width="41.7" height="19.0" rx="9" fill="#3a2d0a" stroke="#d29922" stroke-width="1"/>
+<text x="504.9" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">move</text>
+<rect x="529.7" y="890.0" width="49.3" height="19.0" rx="9" fill="#0b2f33" stroke="#39c5cf" stroke-width="1"/>
+<text x="554.4" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">reduce</text>
+<rect x="583.0" y="890.0" width="66.5" height="19.0" rx="9" fill="#0f2d1a" stroke="#3fb950" stroke-width="1"/>
+<text x="616.2" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">normalize</text>
+<rect x="653.5" y="890.0" width="57.5" height="19.0" rx="9" fill="#f0883e" stroke="#f0883e" stroke-width="1"/>
+<text x="682.2" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0d1117" text-anchor="middle" xml:space="preserve">product</text>
+<rect x="715.0" y="890.0" width="62.0" height="19.0" rx="9" fill="#2a1a4d" stroke="#a371f7" stroke-width="1"/>
+<text x="746.0" y="903.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">attention</text>
+<rect x="444.0" y="913.0" width="74.3" height="19.0" rx="9" fill="#2a1a4d" stroke="#a371f7" stroke-width="1"/>
+<text x="481.1" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">its gradient</text>
+<rect x="522.3" y="913.0" width="33.0" height="19.0" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
+<text x="538.8" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">sort</text>
+<rect x="559.3" y="913.0" width="49.1" height="19.0" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
+<text x="583.9" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">scatter</text>
+<rect x="612.4" y="913.0" width="36.3" height="19.0" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
+<text x="630.6" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">scan</text>
+<rect x="652.7" y="913.0" width="56.9" height="19.0" rx="9" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
+<text x="681.2" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">nonzero</text>
+<rect x="713.6" y="913.0" width="35.7" height="19.0" rx="9" fill="#0b2f33" stroke="#39c5cf" stroke-width="1"/>
+<text x="731.5" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">pool</text>
+<rect x="753.3" y="913.0" width="38.0" height="19.0" rx="9" fill="#3a1229" stroke="#db61a2" stroke-width="1"/>
+<text x="772.3" y="926.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">send</text>
 <text x="30.0" y="967.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">The thread needs nothing from Python: up to 2,048 lines of calls stand in the list already. A product's 120 cores</text>
 <text x="30.0" y="985.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">start together. Calls that need fewer cores run beside each other, eight at most, when none waits for another.</text>
 <text x="30.0" y="1029.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#f0883e" text-anchor="start" xml:space="preserve">what each part takes, on one scale</text>
-<text x="800.0" y="1029.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="end" xml:space="preserve">docs/measured.md</text>
+<text x="800.0" y="1029.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="end" xml:space="preserve">shapes.py, timeline.py</text>
 <text x="130.5" y="1154.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9198a1" text-anchor="middle" xml:space="preserve">1 µs</text>
 <text x="262.8" y="1154.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9198a1" text-anchor="middle" xml:space="preserve">10</text>
 <text x="395.1" y="1154.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#9198a1" text-anchor="middle" xml:space="preserve">100</text>

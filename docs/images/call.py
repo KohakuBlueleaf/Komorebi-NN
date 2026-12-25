@@ -227,9 +227,12 @@ FAMILIES = [
     ("normalize", "normalize"),
     ("product", "product"),
     ("attention", "attention"),
-    ("its backward", "attention"),
+    ("its gradient", "attention"),
     ("sort", "scatter"),
     ("scatter", "scatter"),
+    ("scan", "scatter"),
+    ("nonzero", "scatter"),
+    ("pool", "reduce"),
     ("send", "exchange"),
 ]
 
@@ -260,13 +263,13 @@ def memory(s, x, y, w):
     px, py = x, y + 68
     for name, family in FAMILIES:
         hue, runs = FAMILY[family], name == "product"
-        wide = width(name, 11.5, runs) + 14
+        wide = width(name, 11.5, runs) + 11
         if px + wide > x + w:
             px, py = x, py + 23
         s.rect(px, py, wide, 19, c[hue][0 if runs else 2], c[hue][0], rx=9)
         ink = c["ink"] if runs else c["fg"]
         s.text(px + wide / 2, py + 13.5, name, 11.5, ink, runs, anchor="middle")
-        px += wide + 5
+        px += wide + 4
     return py + 19
 
 
@@ -392,7 +395,12 @@ def panel_scale(s, y):
     c = s.c
     height = 208
     panel_frame(
-        s, y, height, "what each part takes, on one scale", "docs/measured.md", "a"
+        s,
+        y,
+        height,
+        "what each part takes, on one scale",
+        "shapes.py, timeline.py",
+        "a",
     )
     left, right, axis = LEFT + 8, END - 8, y + 128
     least, most = math.log10(0.2), math.log10(1e5)
