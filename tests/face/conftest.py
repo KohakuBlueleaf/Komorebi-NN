@@ -1,10 +1,13 @@
 """Every test runs on one pretended card and on two, where nearly all is split."""
 
+import os
+
 import pytest
 import torch
 
 import komorebi_nn as knn
 
+os.environ.setdefault("KOMOREBI_NN_DEVICE", "host")
 torch.set_num_threads(1)  # each of xdist's processes would take every core
 
 

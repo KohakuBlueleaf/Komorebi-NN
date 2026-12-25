@@ -15,6 +15,7 @@ from komorebi.builder import flags
 from komorebi.device import mock
 from komorebi.device import native as metal
 from komorebi.program import thread
+from komorebi.session import process
 
 from komorebi_nn.driver import DriverFile, take_back
 from komorebi_nn.kernels.kernels import Kernels
@@ -70,6 +71,19 @@ def ports():
     return module
 
 
+def refuse_held(cards):
+    """Raises CardBusy when another process holds one of `cards`. Before any driver file
+    is opened: an opening sets the clocks of a card anew, the holder's too."""
+    for card in cards:
+        holder = process.chip_holder(card)
+        if holder is not None:
+            raise km.errors.CardBusy(
+                f"card {card} is in use by process {holder}: wait until it exits, or "
+                "name a free card in TT_VISIBLE_DEVICES",
+                pid=holder,
+            )
+
+
 class Cards:
     """The programs `programs(session)` returns, loaded on `cards` with
     the queue's thread, `memory` bytes of each card (0: all) as one arena. `queue` is
@@ -88,6 +102,7 @@ class Cards:
     ):
         self.queue, self.files, self.lanes = None, [], []
         if not mock.active():
+            refuse_held(cards)
             words = ports().hart_words()
             for card in cards:
                 take_back(card, words)
@@ -105,7 +120,7 @@ class Cards:
             raise
 
     def kernel(self, handler):
-        """The handler of that name as the native side names it: number | program << 8."""
+        """The handler of that name for the native side: its number | program << 8."""
         for field, program in enumerate(self.programs):
             if handler in program.handlers:
                 return program.handlers[handler] | field << 8

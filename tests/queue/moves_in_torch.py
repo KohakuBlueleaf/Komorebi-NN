@@ -1,6 +1,5 @@
 """Torch operators that only move elements, on tt against the CPU bit for bit, and what
-one costs as Python sees it. On cards: KOMOREBI_NN_DEVICE=cards, through the machine's
-card queue."""
+one costs as Python sees it. Without a card: KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import time

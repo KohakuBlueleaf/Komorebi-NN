@@ -21,8 +21,26 @@ def _setting(name, none):
     return int(os.environ.get(name, none))
 
 
-def _device_kind():
-    return os.environ.get("KOMOREBI_NN_DEVICE", "host")
+def _on_cards():
+    """Whether the calls run on cards, or, for trying code without one, on the host."""
+    kind = os.environ.get("KOMOREBI_NN_DEVICE", "cards")
+    if kind not in ("cards", "host"):
+        raise ValueError(f"KOMOREBI_NN_DEVICE is {kind!r}: write cards or host")
+    return kind == "cards"
+
+
+def _refuse_missing():
+    """Raises where the machine has no card and none is pretended (Komorebi's mock)."""
+    # Here and in mesh(), so that the host device needs no Komorebi to be loaded.
+    from komorebi.device import mock  # noqa: PLC0415
+    from komorebi.session import process  # noqa: PLC0415
+
+    if not mock.active() and not process.card_entries():
+        raise RuntimeError(
+            "komorebi_nn: this machine shows no Tenstorrent card (/dev/tenstorrent). "
+            "KOMOREBI_NN_DEVICE=host computes on the CPU instead: right, but slow, for "
+            "trying code without a card"
+        )
 
 
 def _visible():
@@ -35,8 +53,8 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
     same number of cards again returns the open one. `shape` is accepted and unused:
     the cards form one row. `memory`: bytes to use of each card (default: all).
 
-    KOMOREBI_NN_DEVICE=cards opens Tenstorrent cards; else the calls run on the host, as
-    many pretended cards with `memory` each."""
+    With KOMOREBI_NN_DEVICE=host the calls run on the CPU, as many pretended cards with
+    `memory` each."""
     global _open
     chips = list(chips)
     if not chips:
@@ -48,10 +66,10 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
     with _lock:
         if _C.cards() == len(chips):
             return torch.device("tt", 0)
-        if _C.cards() or _device_kind() != "cards":
+        if _C.cards() or not _on_cards():
             _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
         else:
-            # Here, so that the host device needs no Komorebi to be loaded.
+            _refuse_missing()
             from komorebi_nn import session  # noqa: PLC0415
 
             visible = _visible() or chips
@@ -78,7 +96,7 @@ def open_default():
     count = _setting("KOMOREBI_NN_CARDS", 1)
     chips = list(range(count))
     visible = _visible()
-    if visible and _device_kind() == "cards":
+    if visible and _on_cards():
         chips = visible[:count]
         if len(chips) < count:
             raise ValueError(
