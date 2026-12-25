@@ -326,7 +326,8 @@ namespace nn {
             pack_adds(false);
             for (uint32_t row = 0; row < rows_; ++row) {
                 for (uint32_t key = 0; key < keys_.count; ++key) {
-                    tile_regs_acquire_math_clear();
+                    tile_regs_acquire();
+                    clear_pair();
                     const bool sees = key < seen(row);  // else both are 0
                     if (sees) {
                         score(row, key);
@@ -365,24 +366,37 @@ namespace nn {
             return true;
         }
 
-        // Dst: the scores, g v^T, and the row's state in tile 3.
+        // Math zeroes tiles 0 and 1 of its half of Dst, where products are added. Tile
+        // 3 keeps the row's state; tile 2 is written whole where it is used.
+        void clear_pair() {
+            MATH(({
+                for (uint32_t face = 0; face < 8; ++face) {  // of Dst's half
+                    TT_ZEROACC(p_zeroacc::CLR_16, true, 0, ADDR_MOD_1, face);
+                }
+                TTI_SETRWC(p_setrwc::CLR_NONE, 0, 0, 0, 0, p_setrwc::SET_ABD_F);
+                TTI_STALLWAIT(p_stall::STALL_SFPU | p_stall::STALL_SYNC, p_stall::MATH);
+            }));
+        }
+
+        // Dst: the scores, g v^T, and the row's state in tile 3, which a row's first
+        // two pairs load, one into each half of Dst, and the later ones find there.
         void score(uint32_t row, uint32_t key) {
+            const bool loads = key < 2;
             // in line here: what a pair of tiles runs
-            reconfig_data_format_srca(right_, wide_);
-            copy_init(wide_);
-            AttentionUnit::load_wide(state(row), 3);
-            reconfig_data_format_srca(wide_, right_);
-            load_last(
-                last_keys(  // the row counted from these keys' first
-                    w_,
-                    first_ + row - p_.key_first,
-                    keys_.first + key,
-                    p_.keys,
-                    p_.rest_keys
-                ),
-                arena_ + p_.at_mask,
-                0
+            if (loads) {
+                reconfig_data_format_srca(right_, wide_);
+                copy_init(wide_);
+                AttentionUnit::load_wide(state(row), 3);
+                reconfig_data_format_srca(wide_, right_);
+            }
+            const uint32_t last = last_keys(  // the row counted from these keys' first
+                w_,
+                first_ + row - p_.key_first,
+                keys_.first + key,
+                p_.keys,
+                p_.rest_keys
             );
+            load_last(last, arena_ + p_.at_mask, 0);
             if (w_.masked) {
                 const uint32_t line = w_.mask_rows(row + 1) - 1;
                 load_masks(
@@ -391,7 +405,9 @@ namespace nn {
                     1
                 );
             }
-            product_begin(true, 1, 1);
+            if (loads || last != kLastKeys || w_.masked) {  // a copy came between
+                product_begin(true, 1, 1);
+            }
             multiply_lines(q_, k_, row, key, p_.head, 0);
             multiply_lines(g_, v_, row, key, p_.value, 1);
         }
