@@ -523,7 +523,8 @@ namespace nn::plan {
     }
 
     // The copy as two moves by blocks over tiles that have the target's neighbours down
-    // their rows, the source's along. False: there is none, or none in less than `least`.
+    // their rows, the source's along. False: there is none, or none in less than
+    // `least`.
     inline bool through_tiles(
         const std::vector<int64_t>& sizes,
         View from,
