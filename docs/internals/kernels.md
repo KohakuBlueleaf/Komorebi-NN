@@ -226,6 +226,10 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256 x 256: where both heights are
+multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`; `in_rows` for the
+layout of what is made of them).
+
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
 `narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
