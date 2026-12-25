@@ -3,6 +3,7 @@ the arena, which each command lays out itself, and the tokens. A size is a word 
 command, never of the build."""
 
 import komorebi as km
+
 from komorebi_nn.kernels.local import Local
 
 
@@ -15,7 +16,6 @@ class Kernels(
     gradients; `normalize_backward`: a normalisation's; `send`: pages of a tensor to any
     card; `clear`: runs once on every core after the load, before any other."""
 
-    cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
     # Tokens: a chunk of a, of b; sums packed, whole, come; a block's result made.
@@ -33,27 +33,6 @@ class Kernels(
     sums: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
     factor_a: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
     factor_b: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
-
-    @km.handler(overlay=True)
-    def clear(self):
-        """The words other cores write set to zero."""
-        km.cxx(
-            """
-            #include "../../contract/cells.hpp"
-            #include "../../scatter/scatter.h"
-            for (uint32_t i = 0; i < nn::kCells; ++i) {
-                nn::set_cell(get_write_ptr(cells), i, 0);
-            }
-            for (uint32_t i = 0; i < 64; ++i) {
-                nn::l1_words(get_write_ptr(tickets))[i] = 0;
-            }
-            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
-                nn::l1_words(get_write_ptr(mail))[i] = 0;
-            }
-            """,
-            takes=[self.cells, self.tickets, self.mail],
-            on="mover_a",
-        )
 
     @km.handler
     def product(self):

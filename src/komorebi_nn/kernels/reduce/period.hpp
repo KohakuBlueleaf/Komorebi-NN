@@ -60,6 +60,16 @@ namespace nn {
             put(second_ + at, ints(squares), n);
         }
 
+        // A core's part: its fields, `field` words from one to the next.
+        void join_part(const int32_t* from, uint32_t field, uint32_t values) {
+            for (uint32_t at = 0, n; at < values; at += n) {
+                n = __riscv_vsetvl_e32m4(values - at);
+                const Ints value = get(from + at, n);
+                const Ints second = get(from + field + at, n);
+                join(at, value, second, floats(get(from + 2 * field + at, n)), n);
+            }
+        }
+
         void settle(uint32_t values) {
             if (!totals_.spread()) {
                 return;
@@ -145,7 +155,9 @@ namespace nn {
         }
 
         // The totals of a page's elements, from those at `place` of the step on.
-        void phase(uint32_t place, uint32_t from, uint32_t to) {
+        __attribute__((noinline)) void phase(
+            uint32_t place, uint32_t from, uint32_t to
+        ) {
             const uint32_t step = period_.step;
             place = (place + from) % step;
             const float count = totals_.count();
@@ -165,15 +177,9 @@ namespace nn {
             totals_.begin();
         }
 
-        // Another core's values, from number `at` of the group's on.
-        void merge(const int32_t* const* fields, uint32_t values) {
-            for (uint32_t at = 0, n; at < values; at += n) {
-                n = __riscv_vsetvl_e32m4(values - at);
-                const auto field = [&](uint32_t i) {
-                    return __riscv_vle32_v_i32m4(fields[fields[i] ? i : 0] + at, n);
-                };
-                places_.join(at, field(0), field(1), counts(fields, at, n), n);
-            }
+        // Room for others to join values in, between groups.
+        Joined& spare() {
+            return places_;
         }
 
         // Values [first, first + 1024) of the group into the totals, whose results and
@@ -200,14 +206,6 @@ namespace nn {
         }
 
     private:
-        static Floats counts(const int32_t* const* fields, uint32_t at, uint32_t n) {
-            return (
-                fields[2] == nullptr
-                    ? __riscv_vfmv_v_f_f32m4(1.0f, n)
-                    : floats(__riscv_vle32_v_i32m4(fields[2] + at, n))
-            );
-        }
-
         void end() {
             const uint32_t inner = period_.inner, values = period_.values;
             places_.settle(period_.step);

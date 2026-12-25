@@ -44,8 +44,8 @@ def main():
         arena.write(image)
         marks.append(("load", time.time()))
         run = session.load(Local(session=session, form="runtime"))
+        run.wait(run.submit(Local.clear))  # as a session does
         marks.append(("run", time.time()))
-        run.wait(run.submit(Local.clear))
         try:
             for call, (kernel, cores, size), block in zip(
                 calls, sizes, blocks, strict=True

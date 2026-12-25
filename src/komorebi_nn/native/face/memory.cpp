@@ -661,6 +661,7 @@ namespace knn::face {
         T stack(at::TensorList tensors, int64_t dim) {
             TORCH_CHECK(!tensors.empty(), "stack expects a non-empty TensorList");
             std::vector<T> parts;
+            bool beside = tensors[0].dim() == 0;  // places side by side of one tensor
             for (const T& t : tensors) {
                 TORCH_CHECK(
                     t.sizes() == tensors[0].sizes(),
@@ -669,7 +670,16 @@ namespace knn::face {
                     " and ",
                     t.sizes()
                 );
+                beside = (
+                    beside && t.is_alias_of(tensors[0]) &&
+                    t.scalar_type() == tensors[0].scalar_type() &&
+                    t.storage_offset() ==
+                        tensors[0].storage_offset() + int64_t(parts.size())
+                );
                 parts.push_back(t.unsqueeze(dim));
+            }
+            if (beside) {
+                return tensors[0].as_strided({int64_t(parts.size())}, {1}).clone();
             }
             return at::cat(parts, dim);
         }

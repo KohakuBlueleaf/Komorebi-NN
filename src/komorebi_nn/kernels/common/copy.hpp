@@ -13,9 +13,10 @@
 
 namespace nn {
 
-    // The word at `at`, stored last, is read back: every store before it is in L1 then,
-    // and what this CPU tells another after the fence follows them.
+    // The word at `at`, stored last, is read back: every store before it is in L1
+    // before this CPU tells another anything, and the compiler moves none past this.
     inline void settle_stores(uint32_t at) {
+        asm volatile("" : : : "memory");
         const uint32_t word = *l1_words(at & ~3u);
         asm volatile("" : : "r"(word));
         invalidate_l1_cache();

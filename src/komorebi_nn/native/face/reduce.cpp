@@ -374,8 +374,70 @@ namespace knn::face {
             return sqrt(re * re + im * im);
         }
 
+        // The order-p norms of whole tensors of one dtype in one call, side by side; p
+        // is 1, 2 or infinity.
+        T norms_of(std::span<const T> tensors, double p) {
+            std::vector<Input> in;
+            for (const T& t : tensors) {
+                in.push_back(input(t));
+            }
+            const NormTerm term = (
+                p == 2
+                    ? NormTerm::square
+                    : p == 1
+                        ? NormTerm::size
+                        : NormTerm::largest
+            );
+            const T sums = make(Input(bridge().norms(term, in)), at::kFloat);
+            Map m(sums.sizes());
+            const Value s = m.f(sums);
+            const T out = m.make(tensors[0].scalar_type(), p == 2 ? sqrt(s) : s);
+            m.run();
+            return out;
+        }
+
+        bool norms_run(const T& t, double p) {
+            return (
+                (p == 1 || p == 2 || p == INFINITY) && t.numel() != 0 &&
+                at::isFloatingType(t.scalar_type())
+            );
+        }
+
+        std::vector<T> foreach_norm(
+            at::TensorList self, const at::Scalar& ord, std::optional<Type> dtype
+        ) {
+            const double p = ord.toDouble();
+            std::vector<T> out(self.size());
+            std::map<Type, std::vector<size_t>> alike;
+            for (size_t k = 0; k < self.size(); ++k) {
+                if (dtype || !norms_run(self[k], p)) {
+                    out[k] = at::linalg_vector_norm(self[k], ord, {}, false, dtype);
+                } else {
+                    alike[self[k].scalar_type()].push_back(k);
+                }
+            }
+            for (const auto& [_, places] : alike) {
+                for (size_t k = 0; k < places.size(); k += Device::kMostNorms) {
+                    const size_t n = std::min(Device::kMostNorms, places.size() - k);
+                    std::vector<T> some;
+                    for (size_t i = 0; i < n; ++i) {
+                        some.push_back(self[places[k + i]]);
+                    }
+                    const T all = norms_of(some, p);
+                    for (size_t i = 0; i < n; ++i) {
+                        out[places[k + i]] = all.select(0, i);
+                    }
+                }
+            }
+            return out;
+        }
+
         T& norm_to(const T& self, double p, uint32_t dims, bool keep, T& out) {
             fit(out, left(self, dims, keep));
+            if (out.numel() == 1 && norms_run(self, p) && self.is_privateuseone()) {
+                const T one[] = {self};
+                return out.copy_(norms_of(one, p).reshape(out.sizes()));
+            }
             Tensor r;
             if (std::isinf(p)) {
                 Map m(self.sizes());
@@ -727,6 +789,7 @@ namespace knn::face {
         op(m, "norm.out", &norm_out);
         op(m, "norm.dtype_out", &norm_dtype_out);
         op(m, "linalg_vector_norm.out", &vector_norm_out);
+        op(m, "_foreach_norm.Scalar", &foreach_norm);
         op(m, "trace", &trace);
         op(m, "cumsum.out", &cumsum_out);
         op(m, "cumprod.out", &cumprod_out);
