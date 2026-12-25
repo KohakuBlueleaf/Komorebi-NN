@@ -437,8 +437,24 @@ by plan/row_norm.hpp). A core holds whole tile rows. Math adds up each row's dis
 pivot, the mean of 8 of its elements, and their squares, in 8 columns side by side; it folds the 8
 by turning the vector, and leaves `times` and `plus` of y = x times + plus in a register that no
 other page replaces. Then it brings the row again from L1, four tiles at a time with one page of
-the weight's and the bias' values for them, and pack writes y over x. x is read from DRAM once and
-nothing but y and the statistics is written.
+the weight's and the bias' values for them, which the vector unit spreads over the page's rows by
+its 4 x 4 transpose, and pack writes y over x. x is read from DRAM once and nothing but y and the
+statistics is written.
+
+Mover A reads x before the weight and the bias, two batches of four tiles at a time: with eight under
+way the last core has its tiles 3 us later. The rows are dealt by `common/place.h`: every core the same
+number, and one more on the cores that DRAM serves first, which are the grid's last line and then
+upwards. So the plan knows which core makes a row: `dealt(rows, rank, cores)`.
+
+One P150A, bf16, HiFi2, weight and bias, microseconds of one command alone (`docs/measure/cores.py`
+has the cases); the floor is x read and y written at 495.6 GB/s:
+
+| Shape | Floor | Now |
+|---|---:|---:|
+| 2 x 1,024 x 1,280 | 21.2 | 34.6 |
+| 2 x 4,096 x 640 | 42.3 | 62.9 |
+
+In a chain, with an earlier cut:
 
 | bf16, one card | Reductions and maps | `normalize` |
 |---|---:|---:|
@@ -449,7 +465,7 @@ nothing but y and the statistics is written.
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
-takes 109 us so and 96 us in pieces, one of 96 tiles 84 and 94.
+takes 69 us so and 108 in pieces, and by the plan's estimate one of about 170 tiles as long in both.
 
 The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
 torch sees them through a view where a matrix has another number of rows.
@@ -486,8 +502,11 @@ dweight and dbias; in bf16 the results are within one rounding.
 
 `normalize_groups` (`norm/group_norm.h`, planned by `plan/group_norm.hpp`) is `torch.nn.GroupNorm` on images
 whose channels are the tiles' columns, as a convolution leaves them. The smallest piece is a cell: the
-fewest tile columns that hold whole groups. The tiles of all images are shared out evenly, each core's
-below one another in a tile column, and a core reads its tiles once and keeps them:
+fewest tile columns that hold whole groups. The cells of all images come in up to four turns, so many
+that a core has at least 16 tiles of each: y of one turn is written while the next is read. The tiles of
+a turn are shared out evenly, each core's below one another in a tile column, and a core reads its tiles
+once and keeps them. Mover A schedules the core: it reads, tells compute what has landed, sends and hears
+the statistics, and says what to make next, so compute never waits for another core. In a turn:
 
 1. The vector unit adds up four tiles at a time as they land, by column: distances from a value near the
    column's, and their squares. Pack joins the columns of a group: elements, mean, squared distances.
@@ -496,11 +515,20 @@ below one another in a tile column, and a core reads its tiles once and keeps th
 3. Pack makes one factor and one addend a column of the statistics, the weight and the bias, and the vector
    unit makes y of the tiles in L1. Of a run that does not fit, the rest is read a second time.
 
-A team's cores stand below one another in the grid, because DRAM serves the grid's lines one after the
-other: so no cell waits for the last line alone. The statistics lie dense, an image's from a multiple of
+DRAM serves the grid's lines one after the other. With several turns, or tiles that are read twice, a
+team's cores stand below one another in the grid, so that no cell waits for the last line alone; with one
+turn that stays in L1 they stand along a line, so that the lines served first write while the others
+read. The statistics lie dense, an image's from a multiple of
 four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
 
-One P150A, microseconds a call in a chain, 32 groups, weight and bias; before, four commands or more:
+One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
+
+| Shape | Floor | Now |
+|---|---:|---:|
+| 2 x 320 x 128 x 128 | 84.6 | 116.9 |
+| 2 x 1,280 x 32 x 32 | 21.2 | 31.6 |
+
+In a chain, with an earlier cut in one turn; before, four commands or more:
 
 | Shape | bf16 before | bf16 | fp32 before | fp32 |
 |---|---:|---:|---:|---:|
