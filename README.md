@@ -261,7 +261,115 @@ the first call, a step, a new shape and the error of each side, and the rows Kom
 
 ## Results
 
-> *The tables, and the 80 pictures of `examples/diffusion.py` after 3,000 steps, card beside V100.*
+One card is a Blackhole P150A in bfloat16. The V100 is measured in float16, its faster format: it has no bfloat16 of its
+own. Both run the same script, and a time is a median after a warm-up. In bold, the fastest of a row; the rows we lose
+are here too. All of it, with the commands, the versions and the machine's load: [measured](docs/measured.md).
+
+### Whole models
+
+| Program | Batch | One card | Two cards | V100 | Card / V100 |
+|---|---|---:|---:|---:|---:|
+| SDXL U-Net, a step with guidance | 2 latents | **271.6** ms | not measured yet | 298.9 ms | 0.91 |
+| SDXL VAE, decoding | 1 latent | **195.6** ms | not measured yet | 262.3 ms | 0.75 |
+| ViT-B/16, 32 images | 32 images | 35.6 ms | not measured yet | **24.6** ms | 1.45 |
+| ViT-B/16, one image | 1 image | **5.8** ms | not measured yet | 8.5 ms | 0.68 |
+| Diffusion transformer, 7.4 M | 128 images | 97.7 ms | 65.9 ms | **60.8** ms | 1.61 |
+| Diffusion transformer, 32.6 M | 128 images | 274.1 ms | **176.7** ms | 178.3 ms | 1.54 |
+| Vision transformer, 4.8 M | 256 images | 79.6 ms | not measured yet | **26.0** ms | 3.06 |
+| Language model, 4.8 M | 64 x 256 characters | 162.8 ms | not measured yet | **26.1** ms | 6.24 |
+| ResNet-18, 11.2 M | 128 images | 184.1 ms | not measured yet | **18.9** ms | 9.74 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
+  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 272 ms on one card and 299 on a V100, the VAE 196 and 262, ViT-B/16 on 32 images 35.6 and 24.6, on one image 5.8 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 97.7 ms on one card, 65.9 on two, 60.8 on the V100; of 32.6 M 274, 177 and 178; a vision transformer 79.6 and 26.0, a language model 163 and 26.1, ResNet-18 184 and 18.9. One SDXL picture from the prompt to the host: 8.23 s on the card, 9.08 on the V100.">
+</picture>
+
+*A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward, the
+clipping and AdamW. TT-NN and tt-xla are not measured yet on whole models.*
+
+The card is ahead on the SDXL models and on a single image. In training one card is behind a V100, and two are level with it
+on the diffusion transformers. The language model's attention has a causal mask, for which there is no kernel yet; why
+ResNet-18 is so far behind has not been looked into yet.
+
+| Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
+|---|---:|---:|---:|---:|
+| one card, bf16 | 8.23 | 284.7 | 220 | 3.14 |
+| V100, fp16 | 9.08 | 300.4 | 622 | 0.83 |
+| V100, bf16 | 50.81 | 1758.9 | 1,380 | 2.97 |
+
+*One SDXL picture: 28 steps with guidance. Pixels apart: the mean distance to the V100's float32 picture, of 255.*
+
+### Single operators
+
+Called from Python, one after another. TT-NN is Tenstorrent's own library on the same card: with its tensors in DRAM, as
+ours are, and at its fastest, which may keep them in the cores' own memory, split as one shape needs it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-operators-dark.svg">
+  <img src="docs/images/results-operators-light.svg" width="880" alt="Bars for 24 operators in four panels: Komorebi-NN, TT-NN at its fastest, a V100, and a black mark for the least time the card could take. Against the V100 the card is ahead in most products and convolutions, such as 883 against 1,747 microseconds for a product of 4096 cubed. Against TT-NN it is ahead in attention, 1,022 against 2,230 for 4,096 tokens, in gather and in sort, and behind in the others. Far behind both: attention with a causal mask, 3,044 against 171 and 102; a permute, 2,238 against 150 and 194; an embedding, 981 against 50 and 24.">
+</picture>
+
+*Microseconds a call. The two columns at the right are our time over theirs: under 1, in bold, we are faster.*
+
+| Operator, µs a call | Komorebi-NN | TT-NN, in DRAM | TT-NN, fastest | V100, fp16 |
+|---|---:|---:|---:|---:|
+| matmul 128 x 896 x 128 | 19.7 | 18.7 | **17.7** | 24.5 |
+| matmul 32 x 4096 x 4096 | 96.1 | **84.2** | **84.2** | 88.2 |
+| matmul 1024 x 1024 x 1024 | 43.3 | 42.8 | **31.0** | 42.1 |
+| matmul 2048 x 2048 x 2048 | **145.0** | not measured yet | not measured yet | 246.1 |
+| matmul 4096 x 4096 x 4096 | 882.9 | **830.1** | **830.1** | 1,747 |
+| conv2d 3x3, 320 ch, 64 x 64 | 168.7 | 99.3 | **79.8** | 202.9 |
+| conv2d 3x3, 512 ch, 64 x 64 | 229.6 | 152.7 | **131.7** | 283.1 |
+| conv2d 3x3, 1280 ch, 32 x 32 | 253.4 | 199.8 | **180.0** | 605.8 |
+| conv2d 3x3, 320 ch, 128 x 128 | 326.0 | 282.5 | **249.5** | 544.1 |
+| attention 1 x 8 x 1024 x 64 | 116.6 | 202.9 | 202.9 | **114.0** |
+| attention 1 x 8 x 4096 x 64 | **1,022** | 2,230 | 2,230 | 1,374 |
+| attention 1 x 8 x 1024 x 64, causal | 3,044 | 170.8 | 170.8 | **101.8** |
+| layer norm 4 x 1024 x 1280 | 87.8 | 100.5 | 39.3 | **37.8** |
+| group norm 1 x 320 x 128 x 128 | 294.1 | 1,393 | 230.6 | **182.6** |
+| softmax 8 x 1024 x 1024 | 598.7 | 168.1 | 141.2 | **51.2** |
+| gelu 2 x 1024 x 5120 | 197.5 | 184.7 | 183.1 | **46.1** |
+| add 2 x 1024 x 5120 | 149.3 | 150.6 | **11.4** | 65.0 |
+| sum 8 x 1024 x 1024 over dim 1 | 110.7 | 73.3 | 51.2 | **29.0** |
+| concat two 1 x 320 x 128 x 128, dim 1 | 120.6 | 114.5 | **40.5** | 45.9 |
+| permute 2 x 320 x 128 x 128 to 0231 | 2,238 | 848.1 | **149.9** | 194.2 |
+| transpose 4096 x 4096 | 478.4 | **178.6** | **178.6** | 319.2 |
+| embedding 8 x 512 of 32000 x 1024 | 980.6 | 53.9 | 50.3 | **24.0** |
+| gather 1024 of 8 x 32000, dim 1 | 116.7 | 348.2 | 188.1 | **14.0** |
+| sort 8 x 32000 | 748.8 | 3,163 | 2,837 | **109.6** |
+| topk 50 of 8 x 32000 | 335.9 | 184.0 | 179.1 | **104.9** |
+
+What costs most today: attention with a causal mask has no kernel of its own and is composed from other calls, and an
+embedding, a permute and a softmax are far from what the card could do.
+
+### Where a step's time goes
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-where-dark.svg">
+  <img src="docs/images/results-where-light.svg" width="880" alt="A bar for each of four models, cut by kernel family. SDXL U-Net, 271.8 ms: products 121, maps 68, attention 51, normalisations 11. SDXL VAE, 197.9 ms: products 104, maps 60, reductions 18, attention 9.7. ViT-B/16 on 32 images, 35.2 ms: products 20, maps 7.6, attention 3.0. A training step of the diffusion transformer, 98.7 ms: maps 47, reductions 16, moves 15, products 11, attention 5.0. Below, the five longest calls of each.">
+</picture>
+
+*By the card's own clock, at the begin and the end of every command. Below, the longest calls with the shapes of their
+tensors, the number of commands in brackets, in the colour of the family that takes most of the call.*
+
+| ms | Step | Commands | product | map | attention | normalize | reduce | move | scatter | nothing runs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SDXL U-Net | 271.8 | 1879 | 121.3 | 68.3 | 51.4 | 11.2 | 6.4 | 2.3 | 0 | 11.0 |
+| SDXL VAE | 197.9 | 243 | 103.8 | 59.6 | 9.7 | 0 | 17.6 | 6.7 | 0 | 0.4 |
+| ViT-B/16, 32 images | 35.2 | 202 | 20.3 | 7.6 | 3.0 | 1.9 | 0 | 1.9 | 0 | 0.5 |
+| diffusion, training | 98.7 | 1464 | 11.0 | 46.7 | 5.0 | 1.5 | 16.0 | 15.3 | 0.0 | 3.1 |
+
+In a step of the U-Net almost half the time is products. In a training step of a small model it is maps: the gradients, the
+optimizer and the averaged weights are elementwise arithmetic.
+
+### When the batch grows
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-batch-dark.svg">
+  <img src="docs/images/results-batch-light.svg" width="880" alt="Images a second against the batch, 16 to 1024. Diffusion transformer of 7.4 M parameters: one card from 528 to 1,628, the V100 from 748 to 2,556. Vision transformer of 4.8 M: one card from 627 to 3,871, the V100 from 860 to 12,752.">
+</picture>
+
+*Training on one card and on a V100. The card's throughput grows slowly from 256 images on.*
 
 ## What it does not do yet
 

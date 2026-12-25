@@ -5,8 +5,11 @@
     python docs/measure/operators.py --check --out times      (no card)
 
 A time is 32 calls and one synchronize, over 32: the median of ten such loops after a
-warm-up, by the host's clock. Writes OUT/<device>-<dtype>.txt, a line an operator, and
-the answers beside it; --check holds them against float64 on the CPU."""
+warm-up, by the host's clock. An image for a convolution or a group norm is given as
+torch makes it and sent as channels_last, as a convolution leaves one. Writes
+OUT/<device>-<dtype>.txt, a line for each: operator, layout, time, first call and the
+least a P150A could take, in us; and the answers beside it, which --check holds against
+float64 on the CPU."""
 
 import argparse
 import math
@@ -63,11 +66,12 @@ def of(call, *shapes):
 
 CASES = {
     "matmul 128 x 896 x 128": matmul(128, 896, 128),
+    "matmul 32 x 4096 x 4096": matmul(32, 4096, 4096),
     "matmul 1024 x 1024 x 1024": matmul(1024, 1024, 1024),
     "matmul 2048 x 2048 x 2048": matmul(2048, 2048, 2048),
     "matmul 4096 x 4096 x 4096": matmul(4096, 4096, 4096),
     "conv2d 3x3, 320 ch, 64 x 64": conv(320, 64),
-    "conv2d 3x3, 640 ch, 64 x 64": conv(640, 64),
+    "conv2d 3x3, 512 ch, 64 x 64": conv(512, 64),
     "conv2d 3x3, 1280 ch, 32 x 32": conv(1280, 32),
     "conv2d 3x3, 320 ch, 128 x 128": conv(320, 128),
     "attention 1 x 8 x 1024 x 64": attention(1024),
@@ -95,8 +99,11 @@ CASES = {
         (2, 320, 128, 128),
         (2, 128, 128, 320),
     ),
-    "embedding 8 x 1024 of 32000 x 1024": (
-        lambda: [normal(32000, 1024), torch.randint(0, 32000, (8, 1024))],
+    "transpose 4096 x 4096": of(
+        lambda x, to: to.copy_(x.t()), (4096, 4096), (4096, 4096)
+    ),
+    "embedding 8 x 512 of 32000 x 1024": (
+        lambda: [normal(32000, 1024), torch.randint(0, 32000, (8, 512))],
         lambda table, at: F.embedding(at, table),
         0,
     ),
@@ -121,9 +128,30 @@ def bound(name, inputs, answer):
     moved = sum(x.numel() * x.element_size() for x in [*inputs, answer])
     if name.startswith(("embedding", "gather")):  # only what is asked for is read
         moved = 2 * answer.numel() * answer.element_size()
-    elif name.startswith("permute"):
+    elif name.startswith(("permute", "transpose")):
         moved = 2 * answer.numel() * answer.element_size()
     return max(CASES[name][2] / TILE_PRODUCTS, moved / DRAM) * 1e6
+
+
+def timed(call, inputs, wait):
+    """(the first call, a call in a row: microseconds; the answer)."""
+    wait()
+    with torch.no_grad():
+        began = time.perf_counter()
+        answer = call(*inputs)
+        wait()
+        first = time.perf_counter() - began
+        for _ in range(3):
+            call(*inputs)
+        times = []
+        for _ in range(LOOPS):
+            wait()
+            began = time.perf_counter()
+            for _ in range(CALLS):
+                answer = call(*inputs)
+            wait()
+            times.append((time.perf_counter() - began) / CALLS)
+    return first * 1e6, statistics.median(times) * 1e6, answer
 
 
 def measure(args):
@@ -136,29 +164,16 @@ def measure(args):
     args.out.mkdir(parents=True, exist_ok=True)
     lines, answers = [], {}
     for name, inputs in ready.items():
-        there = [x.to(device) for x in inputs]
-        call = CASES[name][1]
-        wait()
-        with torch.no_grad():
-            began = time.perf_counter()
-            answer = call(*there)
-            wait()
-            first = time.perf_counter() - began
-            for _ in range(3):
-                call(*there)
-            times = []
-            for _ in range(LOOPS):
-                wait()
-                began = time.perf_counter()
-                for _ in range(CALLS):
-                    answer = call(*there)
-                wait()
-                times.append((time.perf_counter() - began) / CALLS * 1e6)
-        answers[name] = answer.cpu()
-        least = bound(name, inputs, answers[name])
-        line = f"{name}\t{statistics.median(times):.1f}\t{first * 1e6:.0f}\t{least:.1f}"
-        lines.append(line)
-        print(line, flush=True)
+        image = name.startswith(("conv2d", "group norm"))
+        for layout in ("as made", "channels_last")[: 1 + image]:
+            there = [x.to(device) for x in inputs]
+            if layout == "channels_last":
+                there[0] = inputs[0].to(device, memory_format=torch.channels_last)
+            first, us, answer = timed(CASES[name][1], there, wait)
+            answers[f"{name}, {layout}"] = answer.cpu()
+            least = bound(name, inputs, answer)
+            lines.append(f"{name}\t{layout}\t{us:.1f}\t{first:.0f}\t{least:.1f}")
+            print(lines[-1], flush=True)
     stem = f"{device}-{args.dtype}{args.tag}"
     (args.out / f"{stem}.txt").write_text("\n".join(lines) + "\n")
     torch.save(answers, args.out / f"{stem}.pt")
@@ -171,16 +186,15 @@ def check(folder):
     for name in CASES:
         errors = []
         for stem, answers in kept.items():
-            if name not in answers:
-                errors.append("none")
-                continue
             dtype = torch.bfloat16 if "bfloat16" in stem else torch.float16
             exact = [
                 x.double() if x.is_floating_point() else x for x in given(name, dtype)
             ]
             right = CASES[name][1](*exact)
-            miss = (answers[name].double() - right).square().mean().sqrt()
-            errors.append(f"{(miss / right.square().mean().sqrt()).item():.1e}")
+            for layout in ("as made", "channels_last"):
+                if (answer := answers.get(f"{name}, {layout}")) is not None:
+                    miss = (answer.double() - right).square().mean().sqrt()
+                    errors.append(f"{(miss / right.square().mean().sqrt()).item():.1e}")
         print(name, *errors, sep="\t", flush=True)
 
 
