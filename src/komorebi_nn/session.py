@@ -19,8 +19,8 @@ from komorebi.device import mock
 from komorebi.device import native as metal
 from komorebi.program import thread
 from komorebi.session import process
+from komorebi.session.dispatch.left import DriverFile
 
-from komorebi_nn.driver import DriverFile, take_back
 from komorebi_nn.kernels.kernels import Kernels
 
 HERE = Path(__file__).resolve().parent
@@ -195,9 +195,6 @@ class Cards:
         self._step(1, "the card module")
         ports()
         if not mock.active():
-            words = ports().hart_words()
-            for card in cards:
-                take_back(card, words)
             # ordinary files: a dying process closes its last file first, and once those
             # that ask for power are gone the driver takes it from a running X280
             self.files = [DriverFile(card) for card in cards]
@@ -260,9 +257,6 @@ class Cards:
             self.lanes.append(lane)
             stop = base + LAYOUT["KMX_LIM_STOP"]
             self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
-            for end in native.router_ends(bus):  # a file holds one such word
-                self.files.append(DriverFile(session.cards[i], held=True))
-                self.files[-1].write_at_close(end[:2], *end[2:])
             page, base, tile = lane.host()
             base += records
             self.run.island(i).submit(
