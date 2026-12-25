@@ -75,15 +75,7 @@ namespace nn {
                 );
                 from += (half & 1) * 256;
                 from += band_word((tile & 1) * kStripBands + which);
-                auto sum = __riscv_vle32_v_f32m4(from, 16);
-                for (uint32_t row = 1; row < 4; ++row) {
-                    sum = (
-                        __riscv_vfadd_vv_f32m4(
-                            sum, __riscv_vle32_v_f32m4(from + row * 16, 16), 16
-                        )
-                    );
-                }
-                __riscv_vse32_v_f32m4(to, sum, 16);
+                __riscv_vse32_v_f32m4(to, __riscv_vle32_v_f32m4(from, 16), 16);
             }
         }
         settle_stores(reinterpret_cast<uint32_t>(to) - 4);
@@ -139,6 +131,9 @@ namespace nn {
                 } else {
                     wide_ ? grads::add<false, false>(tiles, bands)
                           : grads::add<true, false>(tiles, bands);
+                }
+                if (summed && piece.last) {
+                    grads::fold(tiles);
                 }
 #endif
                 if (summed) {
@@ -269,7 +264,9 @@ namespace nn {
         }
         invalidate_l1_cache();
         const RowGrad& p = *reinterpret_cast<const RowGrad*>(arena);
+        PACK(NN_EVENT(kCast, 0));
         PACK((make_strips(p, arena)));
+        PACK(NN_EVENT(kCast, 1));
         PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         UNPACK(((void)compute.handed(ckernel::ThreadId::PackThreadId)));
         GradStep step(p, arena);
@@ -278,7 +275,9 @@ namespace nn {
                 step.finish(compute);
                 PACK((give(compute, done, kEnd)));
                 if (p.sums.cores != 0) {
+                    PACK(NN_EVENT(kCast, 2));
                     PACK((fold_strips(p, arena)));
+                    PACK(NN_EVENT(kCast, 3));
                     add_sums(compute, p.sums, core, arena, done, came);
                 }
                 return;

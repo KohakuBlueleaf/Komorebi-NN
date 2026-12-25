@@ -103,7 +103,9 @@ namespace nn {
                 to[1] = i >= lines ? 0 : l1_words(rstd)[i];
             }
             const uint32_t at = arena + kGradPiecesAt + seat * sizeof(GradPiece);
-            *reinterpret_cast<GradPiece*>(at) = {g, x, x, state, row, seat, lines, 0};
+            *reinterpret_cast<GradPiece*>(at) = {
+                g, x, x, state, row, seat, lines, row + 1 == end
+            };
             if (!give(core, work, at)) {
                 return false;
             }

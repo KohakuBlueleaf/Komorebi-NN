@@ -207,6 +207,7 @@ namespace nn {
         }
         PACK((settle_stores(part + here.part.count * kUnitBytes - 4)));
         PACK((give(compute, done, 1)));
+        PACK(NN_EVENT(kCast, 4));
         if (here.piece.count == 0) {
             return true;
         }
@@ -224,6 +225,7 @@ namespace nn {
             }
         }
         settle_stores(piece + here.piece.count * kUnitBytes - 4);
+        NN_EVENT(kCast, 5);
         give(compute, done, 1);
 #endif
         return true;

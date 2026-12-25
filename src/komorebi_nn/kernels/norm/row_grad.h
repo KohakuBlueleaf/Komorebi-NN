@@ -71,11 +71,13 @@ namespace nn {
     struct GradPiece {
         uint32_t g, x, dx,
             state;  // state: a mean and an rstd a row, in columns 0 and 1
-        uint32_t row, seat, lines, pad;
+        uint32_t row, seat, lines;
+        uint32_t last;  // of the core's: its columns' sums are folded
     };
 
     // A strip holds three bands of four equal or summed rows for each of two tile
-    // columns: the weight, the sum of g d r, the sum of g.
+    // columns: the weight, the sum of g d r, the sum of g. After a core's last row the
+    // whole sums are in a band's first row.
     constexpr uint32_t kStripBands = 3;
     constexpr uint32_t kStripBytes = 4096, kStateBytes = 4096;
 

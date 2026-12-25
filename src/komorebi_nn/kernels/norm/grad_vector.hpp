@@ -174,6 +174,33 @@ namespace nn::grads {
         });
     }
 
+    // The strip's sums of tiles 0 .. tiles - 1: a band's four rows in its first one.
+    // The transpose of a vector and three of 0 has a row of it first in each.
+    __attribute__((noinline)) void fold(uint32_t tiles) {
+        each_columns(tiles, [&](auto tile, auto i) __attribute__((always_inline)) {
+            constexpr uint32_t in = rows::kColumns[decltype(i)::value];
+            constexpr uint32_t first = strip_at(decltype(tile)::value, 1) + in;
+            constexpr uint32_t second = strip_at(decltype(tile)::value, 2) + in;
+            TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, first);
+            TTI_SFPLOADI(1, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPLOADI(3, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPLOAD(4, kFp32, ADDR_MOD_7, second);
+            TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPLOADI(6, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPLOADI(7, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+            TTI_SFPTRANSP(0, 0, 0, 0);
+            TTI_SFPMAD(1, kOne, 0, 0, 0);  // neither chain waits for its own sum
+            TTI_SFPMAD(5, kOne, 4, 4, 0);
+            TTI_SFPMAD(2, kOne, 0, 0, 0);
+            TTI_SFPMAD(6, kOne, 4, 4, 0);
+            TTI_SFPMAD(3, kOne, 0, 0, 0);
+            TTI_SFPMAD(7, kOne, 4, 4, 0);
+            TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, first);
+            TTI_SFPSTORE(4, kFp32, ADDR_MOD_7, second);
+        });
+    }
+
     // The row's sums made what dx takes.
     __attribute__((noinline)) void end_row(bool centred, float over) {
         rows::each_band([&]() __attribute__((always_inline)) {
