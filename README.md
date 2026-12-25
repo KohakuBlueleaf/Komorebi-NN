@@ -17,13 +17,13 @@ call of any shape runs at once, with nothing to compile and nothing to capture. 
 *Left, real lines of the examples, in the colour of the kernel each one runs. Middle, the card: Python only gives the
 calls, a queue in the card starts them. Right, what came out of it.*
 
-| Program | Komorebi-NN | TT-NN | tt-xla | V100 | Komorebi-NN, two cards |
-|---|---:|---:|---:|---:|---:|
-| Matrix product, 1024 x 1024 x 1024 | **41 µs** † | 92 µs † | *open* | | |
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **275 ms** † | *open* | *open* | | |
-| SDXL VAE, decoding 1024 x 1024 | **198 ms** † | *open* | 3.1 s, not finite † | | |
-| Training a diffusion transformer, 32.6 M parameters, a step of 128 images | **0.47 s** † | *open* | *open* | 0.70 s † | **0.31 s** † |
-| Training a vision transformer, 300 steps of 128 images | **15.3 s** † | *open* | *open* | 41.2 s † | **14.1 s** † |
+| Program | Komorebi-NN | TT-NN | tt-xla | V100 |
+|---|---:|---:|---:|---:|
+| Matrix product, 1024 x 1024 x 1024 | **41 µs** † | 92 µs † | *open* | |
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **275 ms** † | *open* | *open* | |
+| SDXL VAE, decoding 1024 x 1024 | **198 ms** † | *open* | 3.1 s, not finite † | |
+| Training a diffusion transformer, 32.6 M parameters, a step of 128 images | **0.47 s** † | *open* | *open* | 0.70 s † |
+| Training a vision transformer, 300 steps of 128 images | **15.3 s** † | *open* | *open* | 41.2 s † |
 
 † *Draft: from earlier runs, not all measured the same way; each is replaced by its row in docs/measured.md.*
 
@@ -112,10 +112,10 @@ queries, keys and values:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-dark.svg">
-  <img src="docs/images/call-light.svg" width="880" alt="The line q, k, v = self.qkv(x) twice: in training with 128 images, and when pictures are drawn with 160. Each becomes a command, a page of 106 words, of which the same 16 are marked as different: 1,024 tile rows in blocks of 13 against 1,280 in blocks of 11, and addresses. Only these 424 bytes travel to the card, into a queue among other calls. The product at the queue's head runs on all 120 cores. One core is opened: it holds every kernel, product, attention, map, normalize, reduce, move and scatter, and the product kernel runs.">
+  <img src="docs/images/call-light.svg" width="880" alt="The line q, k, v = self.qkv(x) twice: in training with 128 images, and when pictures are drawn with 160. Each becomes a command, a page of 106 words, of which the same 20 are marked as different: 1,024 tile rows in blocks of 9 against 1,280 in blocks of 11, and addresses. Only these 424 bytes travel to the card, into a queue among other calls. The product at the queue's head runs on all 120 cores. One core is opened: it holds every kernel, product, attention, map, normalize, reduce, move and scatter, and the product kernel runs.">
 </picture>
 
-*The same line for 128 images and for 160. Each small square is a word of the command; the 16 orange ones differ. The
+*The same line for 128 images and for 160. Each small square is a word of the command; the 20 orange ones differ. The
 kernels never move: every core has held all of them since the start.*
 
 On the host a planner turns the call into words: sizes, strides, addresses, and how the cores share the work. The words
@@ -139,10 +139,13 @@ cores has in common is read from DRAM once and sent to all of them.*
 
 ### A few families
 
-> *Figure 4, to be drawn: torch's own table of operators as an area for each kernel family, what is missing left empty.*
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/families-dark.svg">
+  <img src="docs/images/families-light.svg" width="880" alt="Torch's own table of 663 operators as areas: 562 run. Maps 204, reductions 96, views that need no kernel 93, products 59, moves 38, scatters 27, random numbers 18, norms 16, sorts 11. Apart from them, hatched, 101 that are missing, such as svd, inv and det.">
+</picture>
 
-*Every operator is one or a few calls of these families. What has no kernel is drawn as a gap, and raises an error that
-names it.*
+*Each operator of PyTorch's own test table, under the family that does its main work. What has no kernel is the hatched
+part, and raises an error that names it.*
 
 Elementwise arithmetic, casts, comparisons and random numbers are **maps**. Views, copies, `cat` and indexing are
 **moves**. Sums, means and extremes are **reductions**. Then come **products**, **attention**, **normalisations** and
@@ -151,14 +154,17 @@ each one, and [operators](docs/internals/operators.md) lists what is missing.
 
 ### Python runs ahead
 
-> *Figure 5, to be drawn: some 30 calls of one training step; when Python gave each, when the card ran it.*
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-dark.svg">
+  <img src="docs/images/ahead-light.svg" width="880" alt="One training step of 1,468 calls on two lines of time, 98 ms long. Python gives the forward pass in 7 ms, the card ends it after 28; in the backward pass the list is full and Python stays 272 calls ahead; both reach the end of the step together. Below, 31 calls of the forward pass: Python gives them in 0.8 ms, the card runs them over 6 ms, one kernel close after the other.">
+</picture>
 
-*Two lines of time. Python gives a call and goes on to the next; the card runs them in its own time, one after the
-other.*
+*A step of `examples/diffusion.py`, 7.4 M parameters. Python is done with the forward pass while the card is at its
+beginning; from then on the list is full, and Python only refills it.*
 
-Giving a call does not wait for its result, so the time Python takes is hidden as long as the queue has work. It shows
-when a script asks for a value (`loss.item()`, a print): then Python waits for the card, and the card for Python. The list
-is finite, so a script far ahead waits for a free place.
+Giving a call does not wait for its result, so the time Python takes is hidden as long as the queue has work. The list has
+2,048 lines, a few for each call: a script that is far ahead waits there for a free place, which costs the card nothing.
+What does cost is asking for a value (`loss.item()`, a print): Python waits for the card, and then the card for Python.
 
 ## Two cards are one device
 

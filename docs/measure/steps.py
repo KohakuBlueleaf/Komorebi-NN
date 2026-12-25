@@ -4,8 +4,8 @@
     python docs/measure/steps.py --device tt --cards 2
     python docs/measure/steps.py --device cuda
 
-Each model runs the example's own step on images that are ready; the time is the median
-of 20 steps after 10, each waited for, and that of 20 steps given one after the other."""
+Each model runs the example's own step on images that are ready. The time is the median
+of 20 steps after 10, each waited for, and that of 20 steps given in a row."""
 
 import argparse
 import copy

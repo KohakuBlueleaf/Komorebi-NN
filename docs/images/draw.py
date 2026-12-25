@@ -2,6 +2,7 @@
 the SVG page with its shapes, lines of code taken from the repository's files, and the
 writing of a figure's two files. Standard library only."""
 
+import base64
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -62,6 +63,17 @@ FAMILY = {
     "move": "gold",
     "exchange": "pink",
     "scatter": "grey",
+}
+
+# A family as one letter of measured.py's STEP and CLOSER.
+LETTER = {
+    "m": "map",
+    "r": "reduce",
+    "v": "move",
+    "p": "product",
+    "a": "attention",
+    "n": "normalize",
+    "s": "scatter",
 }
 
 SANS = "-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"
@@ -148,6 +160,13 @@ class Svg:
             f'<image x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
             f'preserveAspectRatio="none" href="{uri}"/>'
         )
+
+
+def picture(name):
+    """A picture of docs/images as a data URI."""
+    kind = "jpeg" if name.endswith("jpg") else "png"
+    data = (REPO / "docs" / "images" / name).read_bytes()
+    return f"data:image/{kind};base64," + base64.b64encode(data).decode()
 
 
 def write(name, draw):

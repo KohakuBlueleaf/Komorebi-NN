@@ -4,34 +4,35 @@ what crosses the links, and when it pays. python docs/images/cards.py"""
 import measured
 from draw import FAMILY, Svg, write
 
-W, H = 880, 470
+W, H = 880, 490
 SMALL = 13.5
 LINK = FAMILY["exchange"]
 
 
-def grid(s, x, y, across, down, side, hue, full=False):
-    """Small squares: a batch, parameters, gradients."""
+def grid(s, x, y, across, down, side, paint):
+    """Small squares, each in the colour paint(column) gives."""
     for row in range(down):
         for k in range(across):
-            edge, fill, _ = s.c[hue]
             px, py = x + k * side, y + row * side
-            s.rect(px, py, side - 2.5, side - 2.5, edge if full else fill, rx=2)
+            s.rect(px, py, side - 2, side - 2, paint(k), rx=1.5)
 
 
-def card(s, x, w, name, half):
-    """One card: its half of the batch, all parameters, all gradients."""
+def card(s, x, w, which):
+    """One card: its half of the batch, all parameters, the gradients it adds up."""
     c = s.c
-    s.rect(x, 56, w, 226, c["box"], c["grey"][0], rx=10, sw=2)
-    s.text(x + 18, 84, name, 17, bold=True)
-    rows = (
-        ("images", half, 104, "lime"),
-        ("parameters", "all of them", 166, "ink"),
-        ("gradients", "its half's", 228, "red"),
-    )
-    for title, said, y, hue in rows:
-        s.text(x + 18, y + 14, title, 14.5, bold=True)
-        s.text(x + 18, y + 32, said, SMALL, c["mute"])
-        grid(s, x + 120, y, 10, 3, 15, hue, full=hue != "red")
+    s.rect(x, 56, w, 246, c["box"], c["grey"][0], rx=10, sw=2)
+    s.text(x + 18, 84, f"card {which}", 17, bold=True)
+    mine = range(8 * which, 8 * which + 8)
+    s.text(x + 18, 118, "images", 14.5, bold=True)
+    s.text(x + 18, 137, "its 64 of 128", SMALL, c["mute"])
+    lit, pale = c["lime"][0], c["cell"]
+    grid(s, x + 124, 104, 16, 8, 11, lambda k: lit if k in mine else pale)
+    s.text(x + 18, 224, "parameters", 14.5, bold=True)
+    s.text(x + 18, 243, "all, the same", SMALL, c["mute"])
+    grid(s, x + 124, 210, 16, 3, 11, lambda k: c["ink"][0])
+    s.text(x + 18, 270, "gradients", 14.5, bold=True)
+    s.text(x + 18, 289, "its half's", SMALL, c["mute"])
+    grid(s, x + 124, 256, 16, 3, 11, lambda k: c[LINK][1])
 
 
 def bars(s, x, y, w, title, times):
@@ -55,9 +56,9 @@ def draw(theme):
     c, wide = s.c, 316
     right = W - 16 - wide
     s.text(16, 36, "one step, 128 images", 17, bold=True)
-    card(s, 16, wide, "card 0", "64 of 128")
-    card(s, right, wide, "card 1", "64 of 128")
-    a, b, y = 16 + wide, right, 250
+    card(s, 16, wide, 0)
+    card(s, right, wide, 1)
+    a, b, y = 16 + wide, right, 271
     s.path([(a + 8, y - 6), (b - 8, y - 6)], LINK, 3)
     s.path([(b - 8, y + 8), (a + 8, y + 8)], LINK, 3)
     mid = (a + b) / 2
@@ -75,13 +76,13 @@ def draw(theme):
         anchor="middle",
     )
     s.text(W - 16, 36, "both then take the same step", SMALL, c["mute"], anchor="end")
-    s.add(f'<path d="M16,306 H{W - 16}" stroke="{c["line"]}"/>')
-    s.text(16, 338, "when the second card pays", 17, bold=True)
+    s.add(f'<path d="M16,326 H{W - 16}" stroke="{c["line"]}"/>')
+    s.text(16, 358, "when the second card pays", 17, bold=True)
     if measured.DRAFT:
-        s.text(W - 16, 338, "draft", SMALL, c["pink"][0], True, anchor="end")
+        s.text(W - 16, 358, "draft", SMALL, c["pink"][0], True, anchor="end")
     half = (W - 32 - 40) / 2
     for i, (name, one, two, _) in enumerate(measured.STEP_ON_CARDS):
-        bars(s, 16 + i * (half + 40), 374, half, name, (one, two))
+        bars(s, 16 + i * (half + 40), 394, half, name, (one, two))
     return s
 
 

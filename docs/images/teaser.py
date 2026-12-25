@@ -1,12 +1,10 @@
 """The README's top figure, docs/images/teaser-{light,dark}.svg: what a user writes, the
 cards running it, what comes out. python docs/images/teaser.py"""
 
-import base64
-
 import measured
-from draw import FAMILY, REPO, Svg, code, write
+from draw import FAMILY, LETTER, Svg, code, picture, write
 
-W, H = 1280, 812
+W, H = 1280, 828
 SMALL = 18.6
 TOP = 58
 DIFFUSION = "examples/diffusion.py"
@@ -29,15 +27,11 @@ CARDS = [
         [
             ("q, k, v = self.qkv(x)…", FAMILY["product"], "product"),
             (
-                "x = F.scaled_dot_product_attention(q, k, v)",
+                "x = F.scaled_dot_product_attention(…",
                 FAMILY["attention"],
-                "",
+                "attention",
             ),
-            (
-                "x = x + g * self.attention(self.norm1(x)…",
-                FAMILY["normalize"],
-                "norm",
-            ),
+            ("self.norm1 = nn.LayerNorm(width…", FAMILY["normalize"], "norm"),
             ('nn.GELU(approximate="tanh"),', FAMILY["map"], "map"),
         ],
     ),
@@ -55,23 +49,6 @@ CARDS = [
         [("komorebi_nn.mesh([0, 1])", FAMILY["exchange"], "")],
     ),
 ]
-
-LETTER = {
-    "m": "map",
-    "r": "reduce",
-    "v": "move",
-    "p": "product",
-    "a": "attention",
-    "n": "normalize",
-    "s": "scatter",
-}
-
-
-def picture(name):
-    """A picture of docs/images as a data URI."""
-    kind = "jpeg" if name.endswith("jpg") else "png"
-    data = (REPO / "docs" / "images" / name).read_bytes()
-    return f"data:image/{kind};base64," + base64.b64encode(data).decode()
 
 
 def written(s, x, w):
@@ -108,69 +85,73 @@ def running(s, x, w):
     c = s.c
     s.rect(x, TOP, w, H - TOP - 16, "none", c["orange"][0], rx=8, sw=2)
     left, right = x + 18, x + w - 18
-    y = TOP + 16
+    y = TOP + 14
     s.text(left, y + 18, "Python gives calls and goes on", SMALL)
-    chips(s, left, y + 32, "mvpnmpamrvpmnp")
-    s.path([(left + 46, y + 56), (left + 46, y + 80)], "grey", 3)
-    s.text(left + 62, y + 76, "queued in the card", SMALL, c["mute"])
+    chips(s, left, y + 30, "mvpnmpamrvpmnp")
+    s.path([(left + 60, y + 54), (left + 60, y + 78)], "grey", 3)
+    s.text(left + 76, y + 74, "queued in the card", SMALL, c["mute"])
     # the cores, on a product
-    gy, cw, ch = y + 92, (right - left) / 12, 23
+    gy, cw, ch = y + 88, (right - left) / 12, 14
+    edge, fill, _ = c[FAMILY["product"]]
     for row in range(10):
         for k in range(12):
-            s.rect(
-                left + k * cw + 1.5,
-                gy + row * ch + 1.5,
-                cw - 3,
-                ch - 3,
-                c["orange"][1],
-                c["orange"][0],
-                rx=3,
-            )
+            px, py = left + k * cw + 1.5, gy + row * ch + 1
+            s.rect(px, py, cw - 3, ch - 2, fill, edge, rx=2, sw=0.8)
     y = gy + 10 * ch
-    s.text(
-        left, y + 24, "120 cores, now all on one product", SMALL, c["orange"][0], True
-    )
-    y += 50
+    s.text(left, y + 23, "120 cores, all on one product", SMALL, edge, True)
+    y += 44
     s.add(f'<path d="M{left},{y} H{right}" stroke="{c["line"]}"/>')
-    # the step, measured
+    step(s, left, right, y)
+    y += 300
+    s.add(f'<path d="M{left},{y} H{right}" stroke="{c["line"]}"/>')
+    # one card, two cards
+    s.text(left, y + 31, "a step of a larger model", 21, bold=True)
+    s.text(right, y + 31, "32.6 M", SMALL, c["mute"], anchor="end")
+    longest = max(seconds for _, seconds in measured.TRAINING)
+    for i, (name, seconds) in enumerate(measured.TRAINING):
+        ry = y + 46 + i * 33
+        hue = c[("orange", "pink", "grey")[i]][0]
+        s.text(left, ry + 19, name, SMALL)
+        wide = (right - left - 170) * seconds / longest
+        s.rect(left + 98, ry + 3, wide, 21, hue, rx=3)
+        s.text(right, ry + 19, f"{seconds:.2f} s", SMALL, hue, True, anchor="end")
+
+
+def step(s, left, right, y):
+    """One training step: when Python gave its stages, when the card ran them."""
+    c, scale = s.c, (right - left) / measured.STEP_MS
     s.text(left, y + 32, "one training step", 21, bold=True)
-    s.text(
-        right,
-        y + 32,
-        f"{measured.STEP_MS:.0f} ms",
-        21,
-        c["orange"][0],
-        True,
-        anchor="end",
-    )
-    s.text(left, y + 56, f"{measured.STEP_NAME}, every kernel", SMALL, c["mute"])
-    by, one = y + 68, (right - left) / len(measured.STEP)
-    s.rect(left, by, right - left, 60, c["cell"], rx=0)
+    s.text(right, y + 32, "7.4 M parameters", SMALL, c["mute"], anchor="end")
+    forward, backward = measured.STAGES[:2]
+    top, high, below = y + 76, 38, y + 172
+    said = f"Python: forward given in {forward[2]:.0f} ms"
+    s.text(left, top - 9, said, SMALL, bold=True)
+    s.rect(left, top, right - left, high, c["cell"], rx=0)
+    s.rect(left, below, right - left, 60, c["cell"], rx=0)
+    one = (right - left) / len(measured.STEP)
     for i, letter in enumerate(measured.STEP):
         if letter != ".":
             hue = c[FAMILY[LETTER[letter]]][0]
-            s.rect(left + i * one, by, one + 0.4, 60, hue, rx=0)
-    for i, (part, began) in enumerate(measured.STEP_PARTS.items()):
-        px = left + began / measured.STEP_MS * (right - left)
-        s.add(f'<path d="M{px:.1f},{by + 60} v10" stroke="{c["mute"]}"/>')
-        where = ((left, "start"), ((left + right) / 2, "middle"), (right, "end"))[i]
-        s.text(where[0], by + 84, part, SMALL, c["mute"], anchor=where[1])
-    ky = by + 98
-    for px, name in ((left, "reduce"), (left + 110, "move")):
-        s.rect(px, ky + 2, 16, 16, c[FAMILY[name]][0], rx=3)
-        s.text(px + 24, ky + 17, name, SMALL, c["mute"])
-    # one card, two cards
-    y = ky + 50
-    s.text(left, y + 10, "a diffusion model's, 32.6 M", 21, bold=True)
-    longest = max(seconds for _, seconds in measured.TRAINING)
-    for i, (name, seconds) in enumerate(measured.TRAINING):
-        ry = y + 24 + i * 32
-        hue = c[("orange", "pink", "grey")[i]][0]
-        s.text(left, ry + 19, name, SMALL)
-        s.rect(
-            left + 98, ry + 3, (right - left - 170) * seconds / longest, 21, hue, rx=3
-        )
-        s.text(right, ry + 19, f"{seconds:.2f} s", SMALL, hue, True, anchor="end")
+            s.rect(left + i * one, below, one + 0.4, 60, hue, rx=0)
+    for i, (_, given, gone, _, ran) in enumerate(measured.STAGES):
+        a, b, to = (left + t * scale for t in (given, gone, ran))
+        s.rect(a, top, b - a - 1, high, c["ink"][i % 2], rx=0)
+        s.path([(b, top + high), (to, below)], "ink", 1.8, head=False)
+        if i < 2:
+            s.add(
+                f'<path d="M{to:.1f},{below} v68" stroke="{c["fg"]}" '
+                'stroke-width="1.8"/>'
+            )
+    s.text(left, below + 81, f"card: {forward[4]:.0f} ms", SMALL, bold=True)
+    middle = left + (backward[3] + backward[4]) / 2 * scale
+    s.text(middle, below + 81, "backward", SMALL, anchor="middle")
+    ends = f"{measured.STEP_MS:.0f} ms"
+    s.text(right, below + 81, ends, SMALL, bold=True, anchor="end")
+    x = left
+    for name in ("reduce", "move"):
+        s.rect(x, below + 95, 16, 16, c[FAMILY[name]][0], rx=3)
+        s.text(x + 24, below + 110, name, SMALL, c["mute"])
+        x += 110
 
 
 def made(s, x, w):
@@ -191,7 +172,7 @@ def made(s, x, w):
     for what, value, beside in measured.CARDS:
         s.rect(x, y, w, each - 7, c["box"], c["line"], rx=6)
         s.text(x + 10, y + 23, what, SMALL)
-        s.text(x + 10, y + 46, value, SMALL, c["green"][0], True)
+        s.text(x + 10, y + 46, value, SMALL, None, True)
         s.text(x + w - 10, y + 46, beside, SMALL, c["mute"], anchor="end")
         y += each
 

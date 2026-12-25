@@ -11,7 +11,7 @@ X, Y, WIDE, HIGH = 16, 56, W - 32, 380
 SAID = {
     "map": ("maps", ["add, exp, gelu", "where, casts", "comparisons"]),
     "reduce": ("reductions", ["sum, mean", "amax, var"]),
-    "view": ("nothing runs", ["view, permute", "expand, chunk"]),
+    "view": ("views, no kernel", ["view, permute", "expand, chunk"]),
     "product": ("products", ["matmul, conv2d", "fft"]),
     "move": ("moves", ["cat, flip", "gather"]),
     "scatter": ("scatters", ["index_add"]),

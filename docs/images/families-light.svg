@@ -1,84 +1,87 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="452" viewBox="0 0 880 452" role="img">
 <title>Torch's operators by the kernel family that runs them</title><defs><marker id="h-orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#bc4c00"/></marker><marker id="h-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b7c83"/></marker><marker id="h-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8250df"/></marker><marker id="h-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0969da"/></marker><marker id="h-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1a7f37"/></marker><marker id="h-pink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#bf3989"/></marker><marker id="h-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a6700"/></marker><marker id="h-grey" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#818b98"/></marker><marker id="h-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#32383f"/></marker><marker id="h-lime" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b7f00"/></marker><marker id="h-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c4173a"/></marker></defs>
 <rect width="880" height="452" fill="#ffffff"/>
-<text x="16.0" y="34.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1f2328" text-anchor="start" xml:space="preserve">550 of torch's 663 operators run</text>
+<text x="16.0" y="34.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1f2328" text-anchor="start" xml:space="preserve">562 of torch's 663 operators run</text>
 <text x="864.0" y="34.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#59636e" text-anchor="end" xml:space="preserve">an area is a count of operators</text>
-<rect x="17.5" y="57.5" width="257.5" height="377.0" rx="5" fill="#0969da" stroke="none" stroke-width="1"/>
+<rect x="17.5" y="57.5" width="255.0" height="377.0" rx="5" fill="#0969da" stroke="none" stroke-width="1"/>
 <text x="31.5" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">maps</text>
-<text x="31.5" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">206</text>
+<text x="31.5" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">204</text>
 <text x="31.5" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">add, exp, gelu</text>
 <text x="31.5" y="143.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">where, casts</text>
 <text x="31.5" y="161.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">comparisons</text>
-<rect x="278.0" y="57.5" width="233.5" height="188.0" rx="5" fill="#1b7c83" stroke="none" stroke-width="1"/>
-<text x="292.0" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">reductions</text>
-<text x="292.0" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">94</text>
-<text x="292.0" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">sum, mean</text>
-<text x="292.0" y="143.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">amax, var</text>
-<rect x="278.0" y="248.5" width="233.5" height="186.0" rx="5" fill="#e4e9ee" stroke="#818b98" stroke-width="1"/>
-<text x="292.0" y="274.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1f2328" text-anchor="start" xml:space="preserve">nothing runs</text>
-<text x="292.0" y="294.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">93</text>
-<text x="292.0" y="316.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">view, permute</text>
-<text x="292.0" y="334.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">expand, chunk</text>
-<rect x="514.4" y="57.5" width="195.5" height="139.8" rx="5" fill="#bc4c00" stroke="none" stroke-width="1"/>
-<text x="528.4" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">products</text>
-<text x="528.4" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">59</text>
-<text x="528.4" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">matmul, conv2d</text>
-<text x="528.4" y="143.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">fft</text>
-<rect x="514.4" y="200.3" width="113.1" height="154.3" rx="5" fill="#9a6700" stroke="none" stroke-width="1"/>
-<text x="528.4" y="226.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">moves</text>
-<text x="528.4" y="246.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">38</text>
-<text x="528.4" y="268.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">cat, flip</text>
-<text x="528.4" y="286.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">gather</text>
-<rect x="630.5" y="200.3" width="79.5" height="154.3" rx="5" fill="#818b98" stroke="none" stroke-width="1"/>
-<text x="639.5" y="224.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">scatters</text>
-<text x="639.5" y="242.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">27</text>
-<rect x="514.4" y="357.6" width="99.3" height="76.9" rx="5" fill="#0969da" stroke="none" stroke-width="1"/>
-<text x="523.4" y="381.6" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">random</text>
-<text x="523.4" y="399.6" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">17</text>
-<text x="523.4" y="421.6" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">randn</text>
-<rect x="616.7" y="357.6" width="93.3" height="76.9" rx="5" fill="#1a7f37" stroke="none" stroke-width="1"/>
-<text x="625.7" y="381.6" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">norms</text>
-<text x="625.7" y="399.6" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">16</text>
-<text x="625.7" y="421.6" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">softmax</text>
-<rect x="721.0" y="57.5" width="141.5" height="377.0" rx="5" fill="#ffffff" stroke="#818b98" stroke-width="1"/>
-<path d="M721.0,71.5 L735.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,85.5 L749.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,99.5 L763.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,113.5 L777.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,127.5 L791.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,141.5 L805.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,155.5 L819.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,169.5 L833.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,183.5 L847.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,197.5 L861.0,57.5" stroke="#d1d9e0"/>
-<path d="M721.0,211.5 L862.5,70.0" stroke="#d1d9e0"/>
-<path d="M721.0,225.5 L862.5,84.0" stroke="#d1d9e0"/>
-<path d="M721.0,239.5 L862.5,98.0" stroke="#d1d9e0"/>
-<path d="M721.0,253.5 L862.5,112.0" stroke="#d1d9e0"/>
-<path d="M721.0,267.5 L862.5,126.0" stroke="#d1d9e0"/>
-<path d="M721.0,281.5 L862.5,140.0" stroke="#d1d9e0"/>
-<path d="M721.0,295.5 L862.5,154.0" stroke="#d1d9e0"/>
-<path d="M721.0,309.5 L862.5,168.0" stroke="#d1d9e0"/>
-<path d="M721.0,323.5 L862.5,182.0" stroke="#d1d9e0"/>
-<path d="M721.0,337.5 L862.5,196.0" stroke="#d1d9e0"/>
-<path d="M721.0,351.5 L862.5,210.0" stroke="#d1d9e0"/>
-<path d="M721.0,365.5 L862.5,224.0" stroke="#d1d9e0"/>
-<path d="M721.0,379.5 L862.5,238.0" stroke="#d1d9e0"/>
-<path d="M721.0,393.5 L862.5,252.0" stroke="#d1d9e0"/>
-<path d="M721.0,407.5 L862.5,266.0" stroke="#d1d9e0"/>
-<path d="M721.0,421.5 L862.5,280.0" stroke="#d1d9e0"/>
-<path d="M722.0,434.5 L862.5,294.0" stroke="#d1d9e0"/>
-<path d="M736.0,434.5 L862.5,308.0" stroke="#d1d9e0"/>
-<path d="M750.0,434.5 L862.5,322.0" stroke="#d1d9e0"/>
-<path d="M764.0,434.5 L862.5,336.0" stroke="#d1d9e0"/>
-<path d="M778.0,434.5 L862.5,350.0" stroke="#d1d9e0"/>
-<path d="M792.0,434.5 L862.5,364.0" stroke="#d1d9e0"/>
-<path d="M806.0,434.5 L862.5,378.0" stroke="#d1d9e0"/>
-<path d="M820.0,434.5 L862.5,392.0" stroke="#d1d9e0"/>
-<path d="M834.0,434.5 L862.5,406.0" stroke="#d1d9e0"/>
-<path d="M848.0,434.5 L862.5,420.0" stroke="#d1d9e0"/>
-<rect x="729.0" y="65.5" width="125.5" height="74.0" rx="4" fill="#ffffff" stroke="none" stroke-width="1"/>
-<text x="735.0" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1f2328" text-anchor="start" xml:space="preserve">missing</text>
-<text x="735.0" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">113</text>
-<text x="735.0" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">svd, inv, det</text>
+<rect x="275.5" y="57.5" width="236.0" height="190.0" rx="5" fill="#1b7c83" stroke="none" stroke-width="1"/>
+<text x="289.5" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">reductions</text>
+<text x="289.5" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">96</text>
+<text x="289.5" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">sum, mean</text>
+<text x="289.5" y="143.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">amax, var</text>
+<rect x="275.5" y="250.5" width="236.0" height="184.0" rx="5" fill="#e4e9ee" stroke="#818b98" stroke-width="1"/>
+<text x="289.5" y="276.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1f2328" text-anchor="start" xml:space="preserve">views, no kernel</text>
+<text x="289.5" y="296.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">93</text>
+<text x="289.5" y="318.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">view, permute</text>
+<text x="289.5" y="336.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">expand, chunk</text>
+<rect x="514.6" y="57.5" width="210.8" height="129.7" rx="5" fill="#bc4c00" stroke="none" stroke-width="1"/>
+<text x="528.6" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">products</text>
+<text x="528.6" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">59</text>
+<text x="528.6" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">matmul, conv2d</text>
+<text x="528.6" y="143.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">fft</text>
+<rect x="514.6" y="190.2" width="122.0" height="143.2" rx="5" fill="#9a6700" stroke="none" stroke-width="1"/>
+<text x="528.6" y="216.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">moves</text>
+<text x="528.6" y="236.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">38</text>
+<text x="528.6" y="258.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">cat, flip</text>
+<text x="528.6" y="276.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">gather</text>
+<rect x="639.5" y="190.2" width="85.8" height="143.2" rx="5" fill="#818b98" stroke="none" stroke-width="1"/>
+<text x="648.5" y="214.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">scatters</text>
+<text x="648.5" y="232.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">27</text>
+<text x="648.5" y="254.2" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">index_add</text>
+<rect x="514.6" y="336.3" width="82.5" height="98.2" rx="5" fill="#0969da" stroke="none" stroke-width="1"/>
+<text x="523.6" y="360.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">random</text>
+<text x="523.6" y="378.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">18</text>
+<text x="523.6" y="400.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">randn</text>
+<rect x="600.1" y="336.3" width="73.0" height="98.2" rx="5" fill="#1a7f37" stroke="none" stroke-width="1"/>
+<text x="609.1" y="360.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">norms</text>
+<text x="609.1" y="378.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">16</text>
+<text x="609.1" y="400.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">softmax</text>
+<rect x="676.1" y="336.3" width="49.3" height="98.2" rx="5" fill="#818b98" stroke="none" stroke-width="1"/>
+<text x="685.1" y="360.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" text-anchor="start" xml:space="preserve">sorts</text>
+<text x="685.1" y="378.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">11</text>
+<text x="685.1" y="400.3" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#ffffff" text-anchor="start" xml:space="preserve">topk</text>
+<rect x="736.3" y="57.5" width="126.2" height="377.0" rx="5" fill="#ffffff" stroke="#818b98" stroke-width="1"/>
+<path d="M736.3,71.5 L750.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,85.5 L764.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,99.5 L778.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,113.5 L792.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,127.5 L806.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,141.5 L820.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,155.5 L834.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,169.5 L848.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,183.5 L862.3,57.5" stroke="#d1d9e0"/>
+<path d="M736.3,197.5 L862.5,71.3" stroke="#d1d9e0"/>
+<path d="M736.3,211.5 L862.5,85.3" stroke="#d1d9e0"/>
+<path d="M736.3,225.5 L862.5,99.3" stroke="#d1d9e0"/>
+<path d="M736.3,239.5 L862.5,113.3" stroke="#d1d9e0"/>
+<path d="M736.3,253.5 L862.5,127.3" stroke="#d1d9e0"/>
+<path d="M736.3,267.5 L862.5,141.3" stroke="#d1d9e0"/>
+<path d="M736.3,281.5 L862.5,155.3" stroke="#d1d9e0"/>
+<path d="M736.3,295.5 L862.5,169.3" stroke="#d1d9e0"/>
+<path d="M736.3,309.5 L862.5,183.3" stroke="#d1d9e0"/>
+<path d="M736.3,323.5 L862.5,197.3" stroke="#d1d9e0"/>
+<path d="M736.3,337.5 L862.5,211.3" stroke="#d1d9e0"/>
+<path d="M736.3,351.5 L862.5,225.3" stroke="#d1d9e0"/>
+<path d="M736.3,365.5 L862.5,239.3" stroke="#d1d9e0"/>
+<path d="M736.3,379.5 L862.5,253.3" stroke="#d1d9e0"/>
+<path d="M736.3,393.5 L862.5,267.3" stroke="#d1d9e0"/>
+<path d="M736.3,407.5 L862.5,281.3" stroke="#d1d9e0"/>
+<path d="M736.3,421.5 L862.5,295.3" stroke="#d1d9e0"/>
+<path d="M737.3,434.5 L862.5,309.3" stroke="#d1d9e0"/>
+<path d="M751.3,434.5 L862.5,323.3" stroke="#d1d9e0"/>
+<path d="M765.3,434.5 L862.5,337.3" stroke="#d1d9e0"/>
+<path d="M779.3,434.5 L862.5,351.3" stroke="#d1d9e0"/>
+<path d="M793.3,434.5 L862.5,365.3" stroke="#d1d9e0"/>
+<path d="M807.3,434.5 L862.5,379.3" stroke="#d1d9e0"/>
+<path d="M821.3,434.5 L862.5,393.3" stroke="#d1d9e0"/>
+<path d="M835.3,434.5 L862.5,407.3" stroke="#d1d9e0"/>
+<rect x="744.3" y="65.5" width="110.2" height="74.0" rx="4" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="750.3" y="83.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1f2328" text-anchor="start" xml:space="preserve">missing</text>
+<text x="750.3" y="103.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">101</text>
+<text x="750.3" y="125.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">svd, inv, det</text>
 </svg>
