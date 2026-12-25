@@ -24,17 +24,22 @@ namespace nn::plan {
         double finish = 150;                    // a tile of sums to its result
         double turn = 90;                       // a tile of a transposed in L1
         double chunk = 350;                     // the start of a chunk
-        double cast = 39;                       // a bf16 tile's way over a NoC
+        double cast = 34;                       // a bf16 tile's way over a NoC
         double issue = 70;                      // a page read or written by a mover
         double latency = 2000;                  // from a read's issue to its data
         double dram = 360;                      // bytes a cycle, all banks together
         double noc = 200;                       // of them, by one of the two NoCs
-        double start = 7900;                    // a command, its first read and its end
+        double start = 9500;                    // a command, its first read and its end
         double exchange = 5000;                 // sums between a group's cores, a block
-        double share = 180;                     // a tile of sums, from core to core
-        double turns = 480;                     // from one maker's cast to the next's
+        double share = 230;                     // a tile of sums, from core to core
+        double turns = 430;                     // from one maker's cast to the next's
         double copy = 45;                       // a run of rows copied in L1
-        double beside_compute = 0.23, beside_dram = 0.8;  // of each, beside the others
+        double beside_compute = 0.39, beside_dram = 0.7;  // of each, beside the others
+        double beside_movers = 0.89;
+        double few = 0.38;   // of a chunk's time: the first comes before any product
+        double tail = 0.61;  // of a block's writes: the last one's come after them all
+        double stall = 1.39;  // the same where a block's sums become its result in place
+        double slots = 0.15;  // of a chunk's time, where a cast has two slots
     };
 
     struct Estimate {
@@ -255,14 +260,24 @@ namespace nn::plan {
             (cast_a ? tiles_a * parts * cast_1 + chunks * rates.turns : 0) +
             (cast_b ? tiles_b * cast_2 + chunks * rates.turns : 0)
         );
-        // The weights are fitted to the times of 300 plans of 12 shapes, 16 % rms. Few
-        // chunks overlap little: the first is brought before any product.
+        const uint32_t slots = (
+            std::min(cast_a ? p.slots_a : kMostSlots, cast_b ? p.slots_b : kMostSlots)
+        );
+        const double chunk = (e.compute + e.dram + e.movers) / chunks;
+        const double block = out * size_out / rates.dram / blocks;
         const double mixed = (
             rates.beside_compute * e.compute + rates.beside_dram * e.dram +
-            1.06 * e.movers + casts + (shares > 1 ? sums * rates.share : 0) +
-            0.6 * (e.compute + e.dram + e.movers) / chunks
+            rates.beside_movers * e.movers + casts +
+            (shares > 1 ? sums * rates.share : 0) + rates.few * chunk
         );
-        e.cycles = rates.start + std::max(e.compute, mixed);
+        e.cycles = (
+            rates.start + std::max(e.compute, mixed) + rates.tail * block +
+            (p.in_place ? rates.stall * block * (blocks - 1) : 0) +
+            (
+                slots < 3        ? rates.slots : slots == 3 ? 0.4 * rates.slots : 0
+            ) *
+                chunk
+        );
         return e;
     }
 
@@ -305,6 +320,19 @@ namespace nn::plan {
         Product best = p;
         Estimate time;
         p.ahead = 2;
+        const bool one = blocks_of(p) == 1;  // its sums become the result with no wait
+        const auto consider = [&](bool in_place) {
+            p.in_place = in_place;
+            if (!lay_out(p, kArenaBytes, copies)) {
+                return false;
+            }
+            const Estimate now = estimate(p, card, rates, copies);
+            if (now.cycles < time.cycles) {
+                time = now;
+                best = p;
+            }
+            return true;
+        };
         for (uint32_t lanes = 1; lanes < 4; ++lanes) {
             p.lanes_a = lanes == 2 ? 2 : 1;
             p.lanes_b = lanes == 3 ? 2 : 1;
@@ -312,6 +340,7 @@ namespace nn::plan {
                 break;
             }
             p.keeps_rows = p.gather && !cast_a && p.lanes_a == 1 && p.pieces > 1;
+            bool in_sums = false;  // the result in the sums' place was weighed
             for (const uint32_t slots : {4u, 3u, 2u, 1u}) {  // 1: two slots and one
                                                              // stage
                 const uint32_t held = std::max(slots, 2u);
@@ -320,19 +349,10 @@ namespace nn::plan {
                 p.slots_b = std::min(held, chunks);
                 p.stages_a = slots > 1 && chunks > p.cell_x * p.lanes_a ? 2 : 1;
                 p.stages_b = 1;
-                p.in_place = blocks_of(p) == 1;
-                if (!lay_out(p, kArenaBytes, copies)) {
-                    p.in_place = 1;
-                    if (!lay_out(p, kArenaBytes, copies)) {
-                        continue;
-                    }
+                in_sums = in_sums || consider(true);
+                if (one ? in_sums : consider(false)) {
+                    break;
                 }
-                const Estimate now = estimate(p, card, rates, copies);
-                if (now.cycles < time.cycles) {
-                    time = now;
-                    best = p;
-                }
-                break;
             }
         }
         p = best;
