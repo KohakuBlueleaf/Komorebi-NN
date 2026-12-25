@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../common/team.h"
 #include "../contract/product.h"
 
 namespace nn {
@@ -33,7 +34,7 @@ namespace nn {
         }
 
         uint32_t groups() const {
-            return cores < 2 * across ? 1 : cores / across;
+            return Team{0, cores, across}.lines();
         }
 
         // The most units of a part, and of a piece.
@@ -50,10 +51,12 @@ namespace nn {
         uint32_t groups, group, members, member;
         Band part, piece;  // in units: of the whole, of the part; count 0: none
 
-        SumsSeat(const Sums& s, uint32_t core) : groups(s.groups()) {
-            group = core / s.across < groups ? core / s.across : groups - 1;
-            member = core - group * s.across;
-            members = group + 1 == groups ? s.cores - group * s.across : s.across;
+        SumsSeat(const Sums& s, uint32_t core) {
+            const TeamSeat seat(Team{0, s.cores, s.across}, core);
+            groups = seat.lines;
+            group = seat.line;
+            members = seat.length;
+            member = seat.place;
             part = member < s.across ? band(s.units(), s.across, member) : Band{0, 0};
             piece = band(part.count, groups, group);
         }
