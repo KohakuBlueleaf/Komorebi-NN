@@ -17,6 +17,16 @@ namespace nn {
 
     using PerColumn = vfloat32m4_t;  // 16 columns
 
+    // `bytes` of zeros, a multiple of 4.
+    inline void clear_words(uint32_t from, uint32_t bytes) {
+        const auto none = __riscv_vmv_v_x_u32m4(0, 16);
+        for (uint32_t at = 0; at < bytes; at += 64) {
+            const uint32_t n = bytes - at < 64 ? (bytes - at) / 4 : 16;
+            __riscv_vse32_v_u32m4(reinterpret_cast<uint32_t*>(from + at), none, n);
+        }
+        settle_stores(from + bytes - 4);
+    }
+
     // 1 / x to the last bit or the one before; x > 0.
     inline float inverse_of(float x) {
         float y = (
@@ -28,21 +38,33 @@ namespace nn {
         return y;
     }
 
-    // 1 / sqrt(x); of 0 it is infinite.
-    inline float root_of(float x) {
-        if (x == 0.0f) {
-            return __builtin_bit_cast(float, 0x7F800000u);
-        }
-        float y = (
-            __builtin_bit_cast(
-                float, 0x5F3759DFu - (__builtin_bit_cast(uint32_t, x) >> 1)
+    // 1 / sqrt(x) for each of n; of 0 it is infinite.
+    inline PerColumn roots_of(PerColumn x, uint32_t n) {
+        const vuint32m4_t bits = __riscv_vreinterpret_v_f32m4_u32m4(x);
+        PerColumn y = (
+            __riscv_vreinterpret_v_u32m4_f32m4(
+                __riscv_vrsub_vx_u32m4(__riscv_vsrl_vx_u32m4(bits, 1, n), 0x5F3759DFu, n)
             )
         );
-        const float half = 0.5f * x;
-        for (uint32_t i = 0; i < 4; ++i) {
-            y = y * (1.5f - half * y * y);
+        const PerColumn half = __riscv_vfmul_vf_f32m4(x, 0.5f, n);
+        for (uint32_t i = 0; i < 5; ++i) {  // the last for the last bit
+            const float whole = i == 4 ? 0.5f : 1.5f;
+            const PerColumn part = __riscv_vfmul_vv_f32m4(half, y, n);
+            const PerColumn by = (
+                __riscv_vfnmsac_vv_f32m4(__riscv_vfmv_v_f_f32m4(whole, n), part, y, n)
+            );
+            y = (
+                i == 4
+                    ? __riscv_vfmacc_vv_f32m4(y, y, by, n)
+                    : __riscv_vfmul_vv_f32m4(y, by, n)
+            );
         }
-        return y + 0.5f * y * (1.0f - x * y * y);
+        const vbool8_t none = __riscv_vmseq_vx_u32m4_b8(bits, 0, n);
+        return (
+            __riscv_vfmerge_vfm_f32m4(
+                y, __builtin_bit_cast(float, 0x7F800000u), none, n
+            )
+        );
     }
 
     // Parts of one group from several places, by the distances of their means from the
@@ -77,6 +99,11 @@ namespace nn {
         float count_ = 0.0f, about_ = 0.0f, sum_ = 0.0f, squares_ = 0.0f;
     };
 
+    // No parts yet, of the cells of any turn.
+    inline void clear_parts(const GroupWork& p, uint32_t arena) {
+        clear_words(arena + p.at_parts, p.cells * p.share);
+    }
+
     class GroupParts {
     public:
         GroupParts(const GroupNorm& p, uint32_t arena, const GroupSeat& here) :
@@ -84,18 +111,7 @@ namespace nn {
         }
 
         GroupPart* parts(uint32_t cell) const {
-            return (
-                reinterpret_cast<GroupPart*>(arena_ + p_.at_parts) +
-                (cell - here_.first_cell) * all_
-            );
-        }
-
-        void clear() const {
-            uint32_t* const to = reinterpret_cast<uint32_t*>(arena_ + p_.at_parts);
-            const uint32_t cells = here_.last_cell - here_.first_cell + 1;
-            for (uint32_t i = 0; i < cells * all_ * 4; ++i) {
-                to[i] = 0;
-            }
+            return held(here_.held(cell));
         }
 
         // The run's tiles up to `end`, the last ones of tile column `column`: their
@@ -184,17 +200,14 @@ namespace nn {
             settle_stores(reinterpret_cast<uint32_t>(to + all_) - 4);
         }
 
-        // The parts of a shared cell from `count` senders, this core's own as number
-        // `self`, joined in their order: every core that does so gets the same bits.
+        // The parts at `from` of a shared cell from `count` senders, this core's own as
+        // number `self`, joined in their order: every core that does so gets the same
+        // bits.
         __attribute__((noinline)) void join(
-            uint32_t side, uint32_t from, uint32_t count, uint32_t self
+            uint32_t place, uint32_t from, uint32_t count, uint32_t self
         ) const {
-            invalidate_l1_cache();
-            GroupPart* const own = parts(here_.cell(side));
-            const GroupPart* const came = (
-                reinterpret_cast<const GroupPart*>(arena_ + p_.at_came) +
-                (side * p_.senders + from) * all_
-            );
+            GroupPart* const own = held(place);
+            const GroupPart* const came = reinterpret_cast<const GroupPart*>(from);
             // as Joining does, for many groups together
             for (uint32_t first = 0, n; first < all_; first += n) {
                 n = __riscv_vsetvl_e32m4(all_ - first);
@@ -237,12 +250,22 @@ namespace nn {
         void end() const {
             const float over = __builtin_bit_cast(float, p_.over);
             const float eps = __builtin_bit_cast(float, p_.eps);
-            for (uint32_t cell = here_.first_cell; cell <= here_.last_cell; ++cell) {
-                GroupPart* const part = parts(cell);
-                for (uint32_t i = 0; i < all_; ++i) {
-                    part[i].rstd = root_of(part[i].squares * over + eps);
-                }
+            GroupPart* const from = parts(here_.first_cell);
+            const uint32_t all = (here_.last_cell - here_.first_cell + 1) * all_;
+            for (uint32_t first = 0, n; first < all; first += n) {
+                n = __riscv_vsetvl_e32m4(all - first);
+                const PerColumn var = (
+                    __riscv_vfadd_vf_f32m4(
+                        __riscv_vfmul_vf_f32m4(
+                            __riscv_vlse32_v_f32m4(&from[first].squares, 16, n), over, n
+                        ),
+                        eps,
+                        n
+                    )
+                );
+                __riscv_vsse32_v_f32m4(&from[first].rstd, 16, roots_of(var, n), n);
             }
+            settle_stores(reinterpret_cast<uint32_t>(&from[all - 1].rstd));
         }
 
         // For each tile column of the run a page: 4 equal rows of what x is multiplied
@@ -250,10 +273,9 @@ namespace nn {
         __attribute__((noinline)) void make_factors() const {
             const uint32_t from = arena_ + p_.at_affine;
             const uint32_t weight = p_.weighted & 1 ? from : 0;
-            const uint32_t begin = p_.grid.column_of(here_.first);
-            const uint32_t past = p_.grid.column_of(here_.end - 1) + 1;
+            const uint32_t begin = here_.begins, past = here_.ends + 1;
             const uint32_t bias = (
-                p_.weighted & 2 ? from + (past - begin) * kAffineBytes : 0
+                p_.weighted & 2 ? from + p_.columns * kAffineBytes : 0
             );
             const auto values = [&](uint32_t at, uint8_t type, uint32_t i, float none) {
                 return (
@@ -264,44 +286,38 @@ namespace nn {
             for (uint32_t column = begin; column < past; ++column) {
                 const uint32_t cell = p_.grid.cell_of(column * p_.grid.rows);
                 const uint32_t k = cell - cell / p_.grid.cells() * p_.grid.cells();
+                const uint32_t place = here_.place(column);
                 const GroupPart* const stats = parts(cell) - p_.groups_of(k).first;
                 const uint32_t base = column % p_.grid.wide * 32;
                 float* const means = columns_of(0);
                 float* const rstds = columns_of(1);
                 const uint32_t columns = least_of(32, p_.channels - base);
-                uint32_t group = base / p_.group, next = (group + 1) * p_.group;
-                float mean = stats[group].mean, rstd = stats[group].rstd;
-                for (uint32_t i = 0; i < columns; ++i) {
-                    if (base + i == next) {
-                        ++group;
-                        next += p_.group;
-                        mean = stats[group].mean;
-                        rstd = stats[group].rstd;
-                    }
-                    means[i] = mean;
-                    rstds[i] = rstd;
+                uint32_t group = base / p_.group, next = (group + 1) * p_.group - base;
+                for (uint32_t i = 0; i < columns; ++group, next += p_.group) {
+                    const uint32_t stop = least_of(next, columns);
+                    fill(means + i, stop - i, stats[group].mean);
+                    fill(rstds + i, stop - i, stats[group].rstd);
+                    i = stop;
                 }
                 settle_stores(reinterpret_cast<uint32_t>(rstds + 31));
                 float* const page = (
-                    reinterpret_cast<float*>(
-                        arena_ + p_.at_factors + (column - begin) * 4096
-                    )
+                    reinterpret_cast<float*>(arena_ + p_.at_factors + place * 4096)
                 );
                 for (uint32_t half = 0; half < 2; ++half) {
                     const uint32_t at = half * 16;
                     const PerColumn times = (
                         __riscv_vfmul_vv_f32m4(
                             __riscv_vle32_v_f32m4(rstds + at, 16),
-                            __riscv_vreinterpret_v_u32m4_f32m4(values(
-                                weight, p_.weight_type, (column - begin) * 32 + at, 1.0f
-                            )),
+                            __riscv_vreinterpret_v_u32m4_f32m4(
+                                values(weight, p_.weight_type, place * 32 + at, 1.0f)
+                            ),
                             16
                         )
                     );
                     const PerColumn plus = (
                         __riscv_vfnmsac_vv_f32m4(
                             __riscv_vreinterpret_v_u32m4_f32m4(
-                                values(bias, p_.bias_type, (column - begin) * 32 + at, 0.0f)
+                                values(bias, p_.bias_type, place * 32 + at, 0.0f)
                             ),
                             __riscv_vle32_v_f32m4(means + at, 16),
                             times,
@@ -319,12 +335,13 @@ namespace nn {
             settle_stores(last);
         }
 
-        // The statistics this core writes, 16 bytes at least together: `tell(note)`.
+        // The statistics this core writes, 16 bytes at least together, laid out from
+        // `at` on, which moves on: `tell(note)`.
         template <typename Tell>
-        bool tell(Tell tell) const {
-            float* line = reinterpret_cast<float*>(arena_ + p_.at_lines);
+        bool tell(uint32_t& at, Tell tell) const {
+            float* line = reinterpret_cast<float*>(at);
             for (uint32_t cell = here_.first_cell; cell <= here_.last_cell; ++cell) {
-                if (!here_.tells(p_, cell)) {
+                if (!here_.tells(cell)) {
                     continue;
                 }
                 const Band to = here_.stats(p_, cell);
@@ -368,10 +385,19 @@ namespace nn {
                     line += to.count;
                 }
             }
+            at = reinterpret_cast<uint32_t>(line);
             return true;
         }
 
     private:
+        // `count` columns side by side, 32 at most.
+        static void fill(float* to, uint32_t count, float value) {
+            for (uint32_t at = 0, n; at < count; at += n) {
+                n = __riscv_vsetvl_e32m4(count - at);
+                __riscv_vse32_v_f32m4(to + at, __riscv_vfmv_v_f_f32m4(value, n), n);
+            }
+        }
+
         // The part of `n` columns side by side, `count` elements each.
         static GroupPart beside(
             const float* means, const float* squares, uint32_t n, float count
@@ -425,6 +451,11 @@ namespace nn {
             }
             const vbool8_t none = __riscv_vmseq_vx_i32m4_b8(bits, 0, n);
             return __riscv_vfmerge_vfm_f32m4(y, 0.0f, none, n);
+        }
+
+        // The parts of the core's cell in place `place`.
+        GroupPart* held(uint32_t place) const {
+            return reinterpret_cast<GroupPart*>(arena_ + p_.at_parts) + place * all_;
         }
 
         // 32 values in L1, where the vector unit reaches them.

@@ -1,10 +1,11 @@
-// Mover A's part of a normalisation of rows: the weight and the bias once, then each
-// tile row whole.
+// Mover A's part of a normalisation of rows, and reads of dense storages.
 #pragma once
 
 #include <stdint.h>
 
 #include "../common/tokens.hpp"
+#include "../common/write.hpp"
+#include "../common/place.h"
 #include "row_norm.h"
 
 namespace nn {
@@ -21,17 +22,205 @@ namespace nn {
         }
     }
 
-    // The tile rows of core `rank` of `size`.
+    // Mover A's part of a normalisation of rows: a core's own, as common/place.h deals
+    // them. A row's tiles go to compute as they land.
+    template <typename Core>
+    class RowReader {
+        static constexpr uint32_t kTags = 8, kValuesTag = 9;  // transaction ids
+
+    public:
+        RowReader(
+            Core& core,
+            const RowNorm& p,
+            uint32_t arena,
+            uint32_t work,
+            uint32_t drained,
+            uint32_t freed,
+            const Band& rows
+        ) :
+            core_(core),
+            p_(p),
+            arena_(arena),
+            work_(work),
+            drained_(drained),
+            freed_(freed),
+            own_(rows),
+            batches_(p.batches()),
+            writes_(p.writes()) {
+            core.produce(work);
+            core.consume(freed);
+            core.consume(drained);
+            depth_ = get_local_cb_interface(work).fifo_num_pages;
+        }
+
+        bool run() {
+            const bool done = core_.wait([&] {
+                return step();
+            });
+            noc_async_read_set_trid(0);
+            return done && core_.flushed(km::kFlushSent, km::kStReader);
+        }
+
+    private:
+        // Whether all rows are read and written: one wait for all, for each is long.
+        bool step() {
+            while (unread(freed_) != 0) {
+                cb_pop_front(freed_, 1);
+                ++written_;
+            }
+            if (unread(drained_) != 0) {  // a part of the last row that is this mover's
+                invalidate_l1_cache();
+                write_slot(
+                    *reinterpret_cast<const Slot*>(*l1_words(get_read_ptr(drained_)))
+                );
+                cb_pop_front(drained_, 1);
+                ++written_;
+            }
+            if (given_ == own_.count * batches_) {
+                if (!ended_ && unread(work_) != depth_) {
+                    push(kEnd);
+                    ended_ = true;
+                }
+                return ended_ && written_ == rows_ * writes_;
+            }
+            give_landed();
+            if (begun_ == rows_ * batches_) {
+                if (rows_ != 0 && !values_) {
+                    read_affine();
+                }
+                if (rows_ < own_.count && rows_ - written_ / writes_ < p_.held) {
+                    begin_row();
+                }
+            } else if (begun_ - given_ < p_.ahead) {
+                begin_batch();
+            }
+            return false;
+        }
+
+        void begin_row() {
+            const uint32_t seat = rows_ % p_.held;
+            *row_at(seat) = {
+                arena_ + p_.at_rows + seat * p_.wide * p_.page_bytes(),
+                own_.first + rows_,
+                seat,
+                0
+            };
+            ++rows_;
+        }
+
+        // Where a core is about to read a piece of x.
+        void begin_batch() {
+            const NormRow& row = *row_at((rows_ - 1) % p_.held);
+            const uint32_t i = begun_ - (rows_ - 1) * batches_;
+            const uint32_t bytes = p_.page_bytes();
+            const Band tiles = p_.batch(row.row, i);
+            NN_EVENT(kBegun, begun_);
+            noc_async_read_set_trid(tag(begun_));
+            const uint32_t page = p_.x_page + row.row * p_.wide;
+            for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
+                read_page(p_.x, page + t, bytes, row.data + t * bytes, bytes);
+            }
+            ++begun_;
+        }
+
+        // The weight and the bias, behind the first row: only y needs them.
+        void read_affine() {
+            values_ = true;
+            noc_async_read_set_trid(kValuesTag);
+            for (uint32_t which = 0; which < 2; ++which) {
+                if (!(p_.flags & (which == 0 ? kWeighted : kBiased))) {
+                    continue;
+                }
+                const uint32_t shift = (
+                    item_shift(which == 0 ? p_.weight_type : p_.bias_type)
+                );
+                const uint32_t to = (
+                    arena_ + p_.at_affine + which * p_.affine_pages() * 4096
+                );
+                const uint32_t page = kPageItems << shift;
+                for (uint32_t i = 0; i < p_.affine_pages(); ++i) {
+                    const uint32_t rest = ((p_.width << shift) + 63 & ~63u) - i * page;
+                    read_page(
+                        which == 0 ? p_.weight : p_.bias,
+                        (which == 0 ? p_.weight_page : p_.bias_page) + i,
+                        page,
+                        to + i * 4096,
+                        rest < page ? rest : page
+                    );
+                }
+            }
+        }
+
+        void give_landed() {
+            if (given_ == begun_ || unread(work_) == depth_ || !flushed(tag(given_))) {
+                return;
+            }
+            const uint32_t of = given_ / batches_;
+            const bool ends = given_ + 1 == (of + 1) * batches_;
+            if (ends && (!values_ || !flushed(kValuesTag))) {
+                return;  // y comes next
+            }
+            NormRow* const row = row_at(of % p_.held);
+            if (ends) {
+                row->helped = of + 1 == own_.count;
+                invalidate_l1_cache();
+            }
+            NN_EVENT(kLanded, given_);
+            push(reinterpret_cast<uint32_t>(row));
+            ++given_;
+        }
+
+        // Starts to read `count` bytes of a page of `bytes`: one place for all, for the
+        // address and the command are long.
+        __attribute__((noinline)) static void read_page(
+            uint32_t address, uint32_t page, uint32_t bytes, uint32_t to, uint32_t count
+        ) {
+            noc_async_read_one_packet(page_noc(address, page, bytes, 0), to, count);
+        }
+
+        // A word to compute, where there is room for it.
+        void push(uint32_t word) {
+            *l1_words(get_write_ptr(work_)) = word;
+            invalidate_l1_cache();
+            cb_push_back(work_, 1);
+        }
+
+        NormRow* row_at(uint32_t seat) const {
+            return reinterpret_cast<NormRow*>(arena_ + kNormRowsAt) + seat;
+        }
+
+        static uint32_t tag(uint32_t number) {
+            return 1 + number % kTags;
+        }
+
+        static bool flushed(uint32_t id) {
+            return ncrisc_noc_read_with_transaction_id_flushed(noc_index, id);
+        }
+
+        Core& core_;
+        const RowNorm& p_;
+        const uint32_t arena_, work_, drained_, freed_;
+        const Band own_;                   // rows
+        const uint32_t batches_, writes_;  // of a row
+        bool values_ = false, ended_ = false;
+        uint32_t depth_;
+        uint32_t rows_ = 0;               // begun
+        uint32_t begun_ = 0, given_ = 0;  // batches
+        uint32_t written_ = 0;            // slots
+    };
+
     template <typename Core>
     __attribute__((noinline)) bool read_rows(
         Core& core,
         const km::Block& block,
         uint32_t arena,
         uint32_t work,
+        uint32_t drained,
         uint32_t freed,
         uint32_t rank,
         uint32_t size
     ) {
+        NN_PART();
         if (block.bytes != sizeof(RowNorm)) {
             return false;
         }
@@ -39,60 +228,11 @@ namespace nn {
             l1_words(arena)[i] = block.words[i];
         }
         const RowNorm& p = *reinterpret_cast<const RowNorm*>(arena);
-        const uint32_t affine = arena + p.at_affine;
-        if (p.flags & kWeighted) {
-            read_dense(
-                p.weight, p.weight_page, p.affine_pages(), p.weight_type, affine
-            );
-        }
-        if (p.flags & kBiased) {
-            const uint32_t to = affine + p.affine_pages() * 4096;
-            read_dense(p.bias, p.bias_page, p.affine_pages(), p.bias_type, to);
-        }
-        if (!core.flushed(km::kFlushReads, km::kStReader) || !give(core, work, arena)) {
+        if (!give(core, work, arena)) {
             return false;
         }
-        const uint32_t bytes = p.page_bytes(), writes = p.writes();
-        const uint32_t start = rank % p.wide;  // cores begin at different banks
-        uint32_t word = 0, out = 0, seat = 0;
-        const uint32_t end = p.rows * (rank + 1) / size;
-        for (uint32_t row = p.rows * rank / size; row < end; ++row) {
-            if (out == p.held) {
-                for (uint32_t i = 0; i < writes; ++i) {
-                    if (!take(core, freed, word)) {
-                        return false;
-                    }
-                }
-                --out;
-            }
-            const uint32_t data = arena + p.at_rows + seat * p.wide * bytes;
-            const uint32_t first = p.x_page + row * p.wide;
-            uint32_t tile = start;
-            for (uint32_t i = 0; i < p.wide; ++i) {
-                noc_async_read(
-                    page_noc(p.x, first + tile, bytes, 0), data + tile * bytes, bytes
-                );
-                tile = tile + 1 == p.wide ? 0 : tile + 1;
-            }
-            const uint32_t at = arena + kNormRowsAt + seat * sizeof(NormRow);
-            *reinterpret_cast<NormRow*>(at) = {data, row, seat, 0};
-            if (
-                !core.flushed(km::kFlushReads, km::kStReader) || !give(core, work, at)
-            ) {
-                return false;
-            }
-            ++out;
-            seat = seat + 1 == p.held ? 0 : seat + 1;
-        }
-        if (!give(core, work, kEnd)) {
-            return false;
-        }
-        for (uint32_t i = 0; i < out * writes; ++i) {
-            if (!take(core, freed, word)) {
-                return false;
-            }
-        }
-        return true;
+        const Band rows = dealt(p.rows, rank, size);
+        return RowReader<Core>(core, p, arena, work, drained, freed, rows).run();
     }
 
     // Starts to read `count` fp32 of a dense storage from element `first` on; returns
