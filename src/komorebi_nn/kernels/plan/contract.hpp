@@ -123,7 +123,7 @@ namespace nn::plan {
                 : 0
         );
         const auto stage = [&](uint32_t lines, uint32_t parts, uint32_t line) {
-            return uint64_t(part_lines(lines, parts)) * line;
+            return uint64_t(part_tiles(lines * inner, parts)) * (line / inner);
         };
         place(p.stage_a, stage(p.block_m, p.parts_a, line_a) * p.lanes_a * p.stages_a);
         place(p.stage_b, stage(p.block_n, p.parts_b, line_b) * p.lanes_b * p.stages_b);
@@ -396,6 +396,9 @@ namespace nn::plan {
         return sizes;
     }
 
+    // Tiles of a part: a caster reads some beside the one it sends.
+    constexpr uint32_t kPartTiles = 10;
+
     // Sets how the chunks of `p` come, with `slots` of a streamed operand. False: a
     // part has too many tiles.
     inline bool feed(Product& p, uint32_t slots) {
@@ -422,10 +425,12 @@ namespace nn::plan {
                     streamed
                 )
             );
-            const uint32_t most = std::min(lines, kMostPlaces / in_l1);
-            parts = gathers ? 1 : std::clamp(up(lines * inner, 32), 1u, most);
+            const uint32_t tiles = lines * inner;
+            parts = (
+                gathers ? 1 : std::clamp(up(tiles, kPartTiles), 1u, kMostPlaces / in_l1)
+            );
             stages = !gathers || alone ? 0 : streamed > cores * lanes ? 2 : 1;
-            return part_lines(lines, parts) * inner <= kMostTiles;
+            return part_tiles(tiles, parts) <= kMostTiles;
         };
         const uint32_t cores_a = column_bands(p), cores_b = row_bands(p);
         p.keeps_rows = p.gather && cores_a == 1 && p.lanes_a == 1 && p.pieces > 1;

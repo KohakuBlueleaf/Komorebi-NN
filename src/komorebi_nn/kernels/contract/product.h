@@ -70,7 +70,7 @@ namespace nn {
         uint16_t raw_rows;   // the most source tile rows held
         uint8_t keeps_rows;  // for a group's next taps
 
-        // How chunks come: in parts of some lines.
+        // How chunks come: in parts of some tiles, line by line.
         uint8_t slots_a, slots_b;  // chunks in L1
         uint8_t parts_a, parts_b;  // of a chunk
         uint8_t held_a, held_b;    // 1: one chunk serves all blocks of a run
@@ -309,9 +309,9 @@ namespace nn {
         return chunks_of(p) / each * (left ? p.parts_a : p.parts_b);
     }
 
-    // Lines of a part of a chunk of so many.
-    inline uint32_t part_lines(uint32_t lines, uint32_t parts) {
-        return (lines + parts - 1) / parts;
+    // Tiles of a part of a chunk of so many.
+    inline uint32_t part_tiles(uint32_t tiles, uint32_t parts) {
+        return (tiles + parts - 1) / parts;
     }
 
     // Whether mover A writes a block's result.

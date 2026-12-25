@@ -92,14 +92,13 @@ namespace {
         });
     }
 
-    // A chunk made part by part, `each` lines in one, as the makers do.
+    // A chunk made part by part, `each` tiles in one, as the makers do.
     template <typename Fill>
     void fill_all(Fill& fill, const nn::Chunk& chunk, uint32_t each, uint32_t at) {
-        const uint32_t lines = fill.lines(chunk);
-        const uint32_t line = chunk.inner() * fill.tile();
-        for (uint32_t first = 0; first < lines && line != 0; first += each) {
-            const nn::Band some{first, std::min(each, lines - first)};
-            fill.begin(chunk, some, at + first * line, 0);
+        const uint32_t tiles = fill.lines(chunk) * chunk.inner();
+        for (uint32_t first = 0; first < tiles; first += each) {
+            const nn::Band some{first, std::min(each, tiles - first)};
+            fill.begin(chunk, some, at + first * fill.tile(), 0);
             while (fill.issue()) {
                 ;
             }
@@ -223,13 +222,15 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             );
             const nn::Chunk left(p, of_a, for_a), right(p, of_b, for_b);
             std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
-            const uint32_t lines_a = nn::part_lines(p.block_m, p.parts_a);
+            const uint32_t whole = p.block_t * p.block_c;
+            const uint32_t each_a = nn::part_tiles(p.block_m * whole, p.parts_a);
+            const uint32_t each_b = nn::part_tiles(p.block_n * whole, p.parts_b);
             if (p.gather) {
-                fill_all(rows, left, p.block_m, to_a);
+                fill_all(rows, left, p.block_m * whole, to_a);
             } else {
-                fill_all(pages_a, left, lines_a, to_a);
+                fill_all(pages_a, left, each_a, to_a);
             }
-            fill_all(pages_b, right, nn::part_lines(p.block_n, p.parts_b), to_b);
+            fill_all(pages_b, right, each_b, to_b);
             if (chunk.empty()) {
                 continue;
             }

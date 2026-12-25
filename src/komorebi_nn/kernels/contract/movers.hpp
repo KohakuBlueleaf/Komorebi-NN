@@ -47,7 +47,7 @@ namespace nn {
             left ? p.slots_a : p.slots_b,
             lines * line,
             parts,
-            part_lines(lines, parts) * line,
+            part_tiles(lines * p.block_t * p.block_c, parts) * tile_bytes(pages.type),
             arena + (left ? p.stage_a : p.stage_b),
             left ? p.stages_a : p.stages_b,
             left ? p.lanes_a : p.lanes_b,
@@ -67,41 +67,26 @@ namespace nn {
             here_(here),
             fill_(fill),
             parts_(left ? p.parts_a : p.parts_b),
-            each_(part_lines(left ? p.block_m : p.block_n, parts_)),
+            each_(part_tiles(
+                (left ? p.block_m : p.block_n) * p.block_t * p.block_c, parts_
+            )),
             served_(served(p, left ? p.held_a : p.held_b)) {
         }
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
-            const uint32_t at = number / parts_;
-            const Chunk chunk(p_, here_, at * served_);
-            const uint32_t first = (number - at * parts_) * each_;
-            const Band lines = ProductBlock::cut(
-                {0, fill_.lines(chunk)}, false, first, each_
-            );
-            return (
-                lines.count * chunk.inner() == 0
-                    ? 0
-                    : fill_.begin(chunk, lines, to, place)
-            );
+            const Chunk chunk(p_, here_, number / parts_ * served_);
+            const Band tiles = tiles_of(chunk, number);
+            return tiles.count == 0 ? 0 : fill_.begin(chunk, tiles, to, place);
         }
 
         uint32_t bytes(uint32_t number) const {
-            const uint32_t at = number / parts_;
-            const Chunk chunk(p_, here_, at * served_);
-            const uint32_t first = (number - at * parts_) * each_;
-            return ProductBlock::cut({0, fill_.lines(chunk)}, false, first, each_)
-                       .count *
-                chunk.inner() * fill_.tile();
+            const Chunk chunk(p_, here_, number / parts_ * served_);
+            return tiles_of(chunk, number).count * fill_.tile();
         }
 
         // Bytes from a chunk's start to its part `part`.
-        uint32_t offset(uint32_t part, uint32_t number) const {
-            return (
-                part == 0
-                    ? 0
-                    : part * each_ * Chunk(p_, here_, number * served_).inner() *
-                        fill_.tile()
-            );
+        uint32_t offset(uint32_t part, uint32_t) const {
+            return part * each_ * fill_.tile();
         }
 
         bool issue() {
@@ -117,6 +102,11 @@ namespace nn {
         }
 
     private:
+        Band tiles_of(const Chunk& chunk, uint32_t number) const {
+            const Band all{0, fill_.lines(chunk) * chunk.inner()};
+            return ProductBlock::cut(all, false, number % parts_ * each_, each_);
+        }
+
         const Product& p_;
         const Seat& here_;
         Fill& fill_;

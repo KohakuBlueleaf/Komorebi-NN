@@ -52,13 +52,13 @@ namespace nn {
     // What compute sees of an operand's stream: a chunk's parts, as they come.
     class Feed {
     public:
-        Feed(uint32_t buffer, uint32_t lines, uint32_t parts) :
-            buffer_(buffer), parts_(parts), each_(part_lines(lines, parts)) {
+        Feed(uint32_t buffer, uint32_t tiles, uint32_t parts) :
+            buffer_(buffer), parts_(parts), each_(part_tiles(tiles, parts)) {
         }
 
-        // Waits for the chunk's first `lines` lines; false: gave up.
-        bool need(km::Compute& compute, uint32_t lines) {
-            const uint32_t end = (seen_ * each_ < lines ? (lines - 1) / each_ + 1 : 0);
+        // Waits for the chunk's first `tiles` tiles; false: gave up.
+        bool need(km::Compute& compute, uint32_t tiles) {
+            const uint32_t end = (seen_ * each_ < tiles ? (tiles - 1) / each_ + 1 : 0);
             return end == 0 || wait(compute, end);
         }
 
@@ -98,8 +98,8 @@ namespace nn {
             arena_(arena),
             ready_(ready),
             formats_(formats),
-            feed_a_(ready.a, p.block_m, p.parts_a),
-            feed_b_(ready.b, p.block_n, p.parts_b) {
+            feed_a_(ready.a, p.block_m * p.block_t * p.block_c, p.parts_a),
+            feed_b_(ready.b, p.block_n * p.block_t * p.block_c, p.parts_b) {
             a_ = formats.a[p.a.type == kFp32];
             b_ = (
                 p.b.type == kBfp8
@@ -427,11 +427,13 @@ namespace nn {
             }
             start(wide, high, inner);
             for (uint32_t m = rows.first; m < rows.first + rows.count; m += high) {
-                if (!NN_TIMED(kChunkA, feed_a_.need(compute_, m + high))) {
+                if (!NN_TIMED(kChunkA, feed_a_.need(compute_, (m + high) * inner))) {
                     return false;
                 }
                 for (uint32_t n = some.first; n < some.first + some.count; n += wide) {
-                    if (!NN_TIMED(kChunkB, feed_b_.need(compute_, n + wide))) {
+                    if (!NN_TIMED(
+                        kChunkB, feed_b_.need(compute_, (n + wide) * inner)
+                    )) {
                         return false;
                     }
                     tile_regs_acquire();
@@ -480,8 +482,11 @@ namespace nn {
             const bool wide_sums = p_.fidelity == kVector;
             if (wide_sums || p_.a.turned) {
                 if (
-                    !NN_TIMED(kChunkA, feed_a_.need(compute_, rows)) ||
-                    (wide_sums && !NN_TIMED(kChunkB, feed_b_.need(compute_, columns)))
+                    !NN_TIMED(kChunkA, feed_a_.need(compute_, rows * inner)) ||
+                    (
+                        wide_sums &&
+                        !NN_TIMED(kChunkB, feed_b_.need(compute_, columns * inner))
+                    )
                 ) {
                     return false;
                 }

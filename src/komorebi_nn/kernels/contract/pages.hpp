@@ -67,16 +67,26 @@ namespace nn {
             return bytes_;
         }
 
-        // Begins to read lines `some` of the chunk's to `to`.
+        // Begins to read tiles `some` of the chunk's, counted line by line, to `to`.
         uint32_t begin(const Chunk& chunk, Band some, uint32_t to, uint32_t place) {
-            const Band& all = left_ ? chunk.block.rows : chunk.block.columns;
-            const Band lines{all.first + some.first, some.count};
+            const Band& lines = left_ ? chunk.block.rows : chunk.block.columns;
+            const uint32_t inner = chunk.inner(), line = some.first / inner;
+            const uint32_t k = some.first - line * inner;
+            const uint32_t tap = k / chunk.channels.count;
             place_ = place;
-            part_ = &parts_[place];
-            *part_ = {chunk.channels, chunk.taps, lines, chunk.block.run, to};
-            line_ = tap_ = channel_ = 0;
+            at_ = {
+                chunk.channels,
+                chunk.taps,
+                lines.first + line,
+                tap,
+                k - tap * chunk.channels.count,
+                chunk.block.run,
+                to,
+                some.count
+            };
+            parts_[place] = at_;
             start_line();
-            return lines.count * chunk.inner() * bytes_;
+            return some.count * bytes_;
         }
 
         bool issue() {
@@ -85,15 +95,17 @@ namespace nn {
             for (uint32_t i = 0; i < 8 && more; ++i) {
                 const uint32_t page = (
                     base_ +
-                    static_cast<int32_t>(part_->taps.first + tap_) * pages_.tap +
-                    static_cast<int32_t>(part_->channels.first + channel_) * along()
+                    static_cast<int32_t>(at_.taps.first + at_.tap) * pages_.tap +
+                    static_cast<int32_t>(at_.channels.first + at_.channel) * along()
                 );
                 noc_async_read_one_packet(
-                    page_noc(pages_.address, page, bytes_, 0),
-                    tile(*part_, line_, tap_, channel_),
-                    bytes_
+                    page_noc(pages_.address, page, bytes_, 0), at_.to, bytes_
                 );
-                more = advance();
+                const uint32_t line = at_.line;
+                more = advance(at_);
+                if (line != at_.line) {
+                    start_line();
+                }
             }
             noc_async_read_set_trid(0);
             return more;
@@ -105,83 +117,71 @@ namespace nn {
 
         // Zeroes the elements past the channels' end, of each matrix.
         void finish(uint32_t place) {
-            const Part& part = parts_[place];
             if (!pages_.clear) {
                 return;
             }
-            const uint32_t first = p_.each - 1 - part.channels.first % p_.each;
-            for (uint32_t at = first; at < part.channels.count; at += p_.each) {
-                for (uint32_t tap = 0; tap < part.taps.count; ++tap) {
-                    for (uint32_t line = 0; line < part.lines.count; ++line) {
-                        clear_tile(
-                            tile(part, line, tap, at),
-                            item_shift(pages_.type),
-                            p_.rest,
-                            left_ == pages_.turned
-                        );
-                    }
+            Part part = parts_[place];
+            const uint32_t first = part.channels.first % p_.each;
+            do {
+                if ((first + part.channel) % p_.each == p_.each - 1) {
+                    clear_tile(
+                        part.to,
+                        item_shift(pages_.type),
+                        p_.rest,
+                        left_ == pages_.turned
+                    );
                 }
-            }
+            } while (advance(part));
         }
 
     private:
-        struct Part {
-            Band channels, taps, lines;
-            uint32_t run, to;
+        struct Part {  // and the tile it is at
+            Band channels, taps;
+            uint32_t line, tap, channel, run, to, left;
         };
 
         int32_t along() const {
             return left_ ? pages_.column : pages_.row;
         }
 
-        uint32_t tile(
-            const Part& part, uint32_t line, uint32_t tap, uint32_t channel
-        ) const {
-            const uint32_t channels = part.channels.count;
-            const uint32_t k = tap * channels + channel;
-            return part.to + bytes_ * (line * part.taps.count * channels + k);
-        }
-
         void start_line() {
-            const uint32_t line = part_->lines.first + line_;
+            const uint32_t line = at_.line;
             if (left_) {  // rows go on through the batches where b has none
                 const uint32_t matrix = line / p_.matrix;
                 base_ = (
-                    batch_page(pages_, part_->run + matrix) +
+                    batch_page(pages_, at_.run + matrix) +
                     static_cast<int32_t>(line - matrix * p_.matrix) * pages_.row
                 );
             } else {
                 base_ = (
-                    batch_page(pages_, part_->run) +
+                    batch_page(pages_, at_.run) +
                     static_cast<int32_t>(line) * pages_.column
                 );
             }
         }
 
         // To the next tile; false: there is none.
-        bool advance() {
-            if (++channel_ < part_->channels.count) {
-                return true;
+        bool advance(Part& at) const {
+            if (--at.left == 0) {
+                return false;
             }
-            channel_ = 0;
-            if (++tap_ < part_->taps.count) {
-                return true;
+            at.to += bytes_;
+            if (++at.channel == at.channels.count) {
+                at.channel = 0;
+                if (++at.tap == at.taps.count) {
+                    at.tap = 0;
+                    ++at.line;
+                }
             }
-            tap_ = 0;
-            if (++line_ < part_->lines.count) {
-                start_line();
-                return true;
-            }
-            return false;
+            return true;
         }
 
         const Product& p_;
         const Pages& pages_;
         const bool left_;
         const uint32_t bytes_, tag_;
-        Part parts_[kMostSlots] = {};
-        Part* part_ = parts_;
-        uint32_t place_ = 0, line_ = 0, tap_ = 0, channel_ = 0;
+        Part parts_[kMostSlots] = {}, at_ = {};
+        uint32_t place_ = 0;
         int32_t base_ = 0;
     };
 
