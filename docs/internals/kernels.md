@@ -325,6 +325,26 @@ It is not taken (`plan_rows` says no, and the next section's commands run) for r
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them.
 
+## A scatter
+
+`plan_scatter` (`plan/scatter.hpp`) writes updates to the places an index names: put, add,
+multiply, larger, smaller. The index and the source become dense rows where they are not.
+The target stays where it lies when an update's elements are side by side there: rows of a
+dense target, elements along its last dim, and in tiles whole rows or columns of a row. Any
+other target is moved to rows of its own and back.
+
+Each core owns windows of at most 64 pages of the target. Mover A reads the whole index of
+the window's lines and keeps the updates that land there, so an update costs a scan on each
+core, and no two cores ever write one page. Of a long index that several windows of a core
+share, the first scan keeps the core's own updates in a list. Pack applies them in the
+order of the index, in 32 bits an element, and rounds a touched page once: the last of
+several puts to a place wins, and a sum does not depend on the number of cores. Pages no
+update lands in are neither read nor written. A place outside the target ends the command
+with an error; pages written before it was met keep their updates.
+
+`tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
+of the cross entropy with the CPU's, and prints what they cost.
+
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
