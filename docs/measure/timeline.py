@@ -22,8 +22,8 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-STAGING = "#define KNQ_STAGING_AT 65536u"
-NOTES, NOTES_AT, TICKS = 32768, 65536, 50.0  # ticks of the card's clock a microsecond
+STAGING = "#define KNQ_STAGING_AT 131072u"
+NOTES, NOTES_AT, TICKS = 32768, 131072, 50.0  # ticks of the card's clock a microsecond
 STAGES = ("forward", "backward", "clip", "update")
 STEPS = 6
 TIMES = 121  # of the two curves over the step
@@ -252,7 +252,8 @@ def write(folder):
     text = f"STEP_MS = {whole / 1e3:.1f}\nSTEP = (\n"
     text += "".join(f'    "{band[i : i + 60]}"\n' for i in range(0, cuts, 60)) + ")\n"
     text += f"STAGES = {stages}\n"
-    text += f"STEP_CALLS = {calls}\nLIST_LINES = {int(held.max())}\n"
+    # the host's clock and the card's agree within some us, a line or two of the list
+    text += f"STEP_CALLS = {calls}\nLIST_LINES = {min(int(held.max()), 2048)}\n"
     text += (
         f"LIST_CALLS = {int(np.median(kept['behind'][:steps][mine][held > 1900]))}\n"
     )

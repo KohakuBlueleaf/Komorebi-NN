@@ -181,7 +181,7 @@ def tiles(s, x, y, names, hue, shade=1, side=44):
 def panel_registers(s, y):
     """Three key tiles and one row on their way through the registers."""
     c = s.c
-    height = 314
+    height = 352
     said = "softmax without the matrix: a score lives in the registers only"
     panel_frame(s, y, height, said, "attention/compute.hpp", S)
     # the registers
@@ -217,13 +217,20 @@ def panel_registers(s, y):
         S,
         lines(
             KERNEL + "compute.hpp",
-            ("for (uint32_t at = 0; at < keys.count; at += kStep, ++step) {", False),
+            ("for (uint32_t at = 0; at < keys.count; at += kStep) {", False),
             None,
             (
-                "    !score(one) || (both && !score(two)) || !add(one) ||".strip(),
+                "    for (uint32_t row = 0; row < rows; row += 2) {",
                 True,
                 "two rows in turn",
                 "math scores one, pack does the other",
+            ),
+            None,
+            (
+                "            end = seen(i) < end ? seen(i) : end;",
+                True,
+                "causal",
+                "a row's keys end at its diagonal tile",
             ),
             None,
             (
@@ -235,7 +242,7 @@ def panel_registers(s, y):
         ),
         limit=END,
     )
-    ay = y + 276
+    ay = y + 314
     stored = PLAN["heads"] * 256 * 256 * 2
     s.text(LEFT, ay, "all scores of this call, had they been stored", 12, c["mute"])
     s.text(END, ay, f"{stored / 1e6:.0f} MB in DRAM", 12, None, True, anchor="end")
@@ -312,7 +319,7 @@ def panel_backward(s, y):
             ("ok = weigh() && settled();", True, "P and D", "a block of pairs"),
             None,
             ("    add_rows(i != 0);", False, "dq"),
-            ("    add_keys(!turns.begins);", False, "dk, dv"),
+            ("    add_keys(!turns.begins || w_.causal);", False, "dk, dv"),
         ),
         limit=END,
     )
@@ -388,9 +395,8 @@ def panel_times(s, y):
         if k == 0:
             s.text(LEFT, ry + 35, "examples/diffusion.py", 12, c["mute"])
         for (x, _), one, more in zip(columns, times[::2], times[1::2], strict=True):
-            if one is None:  # no kernel: a head's sums do not fit a core
-                slow = measured.ATTENTION_FP32_US
-                s.text(x, ry + 17, f"no kernel, in fp32: {micro(slow)}", 12, c["e"][0])
+            if one is None:
+                s.text(x, ry + 17, "in ranges of keys: not measured yet", 12, c["mute"])
                 s.rect(x, ry + 25, room, 17, c["g"][1], rx=2)
                 s.text(x + room + 8, ry + 38, micro(more), 12, c["mute"])
                 continue

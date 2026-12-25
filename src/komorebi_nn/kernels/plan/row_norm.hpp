@@ -81,11 +81,11 @@ namespace nn::plan {
         const float over = 1.0 / double(p.width), least = eps;
         std::memcpy(&p.over, &over, 4);
         std::memcpy(&p.eps, &least, 4);
-        // a row is one core's: the pages of the busiest against an even share of them,
-        // of which the chain of commands takes 7 us each and 60 more
+        // a row is one core's, 0.8 us a page: few long ones are quicker as reductions
+        // and maps on all cores, 4.6 us a page of an even share and 83 more
         const double most = double((p.rows + card.cores - 1) / card.cores) * p.wide;
         const double even = double(p.rows) * p.wide / card.cores;
-        if (most * 1.0 > 60 + 7 * even) {
+        if (0.8 * most > 83 + 4.6 * even) {
             return false;
         }
         p.flags |= kKeepRstd | (mean != nullptr ? kKeepMean | kCentred : 0);

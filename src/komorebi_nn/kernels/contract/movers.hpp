@@ -19,7 +19,11 @@ namespace nn {
             return (static_cast<uint32_t>(parts.step()) | ...) != 0;
         };
         while (!(parts.done() && ...)) {
-            if (!step() && !core.wait(step)) {
+            if (step()) {
+                continue;
+            }
+            NN_WAITING(parts);
+            if (!core.wait(step)) {
                 return false;
             }
         }
@@ -152,6 +156,7 @@ namespace nn {
         uint32_t words,
         uint32_t ready
     ) {
+        NN_PART();
         if (!give(core, words, at) || !core.wait([&] {
             return unread(words) == 0;
         })) {
@@ -180,6 +185,7 @@ namespace nn {
         uint32_t ready,
         const Tokens& tokens
     ) {
+        NN_PART();
         const Seat here(p, core.args().me);
         if (!here.in) {
             return true;

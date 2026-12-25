@@ -52,12 +52,14 @@ def simulated_card(folder):
         thread = SOURCES / "native" / "queue" / "thread" / "queue.c"
         built = folder / "thread.o"
         c = ["clang-20", "-std=gnu11", *given, "-c", thread, "-o", built]
-        moves, api = folder / "moves.o", HERE.parent / "kernels" / "api.cpp"
-        gxx = ["g++", "-std=c++20", "-O2", "-fPIC", "-fpermissive", "-w", "-c", api]
+        gxx = ["g++", "-std=c++20", "-O2", "-fPIC", "-fpermissive", "-w", "-c"]
         cxx = ["clang++-20", "-std=c++20", *given, "-shared", HERE / "sim" / "card.cpp"]
         subprocess.run(c, check=True)
-        subprocess.run([*gxx, "-o", moves], check=True)
-        subprocess.run([*cxx, built, moves, "-o", out], check=True)
+        moves = [folder / "api.o", folder / "movers.o"]
+        for made in moves:
+            unit = HERE.parent / "kernels" / f"{made.stem}.cpp"
+            subprocess.run([*gxx, unit, "-o", made], check=True)
+        subprocess.run([*cxx, built, *moves, "-o", out], check=True)
     return out
 
 

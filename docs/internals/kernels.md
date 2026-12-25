@@ -253,7 +253,13 @@ kernels asks which of the two it runs. An operand the movers cannot read this wa
 a move first.
 
 - The cores of a row share a's chunks and those of a column b's: each is read or made once and
-  cast to the others. The planner cuts the work by a fitted estimate of the time.
+  cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
+  fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
+  times the best plans found.
+- What the estimate does not explain: cells side by side in a grid row, each casting its own a,
+  take 1.4 to 1.9 times as long as one of them alone, and the same plan's time varies with where
+  a large image lies. So plans of several cells (640 channels at 64 x 64, VAE convolutions of 256
+  and 512 channels) are up to 1.7 times slower than the best.
 - bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
   by the vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
@@ -403,7 +409,8 @@ nothing but y and the statistics is written.
 
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
-so long that one core each is slower than all cores on pieces of them.
+so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
+takes 109 us so and 96 us in pieces, one of 96 tiles 84 and 94.
 
 The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
 torch sees them through a view where a matrix has another number of rows.
@@ -411,7 +418,8 @@ torch sees them through a view where a matrix has another number of rows.
 ### Its gradients
 
 `normalize_backward` (`norm/row_grad.h`, planned by `plan/row_grad.hpp`) makes dx, dweight and dbias in one
-command, under the same conditions. A core holds a tile row of g and x with the forward's statistics.
+command, under the same conditions but the last: few long rows are quicker so too, up to the longest
+that fit the arena (one tile row of 96 tiles in bf16: 211 us, and 271 in pieces). A core holds a tile row of g and x with the forward's statistics.
 Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
 column; then it makes dx of the same pages. The columns' sums stay in L1 from row to row, the weight
 beside them. Of a matrix' last tile row with 16 rows or fewer only the upper half of a page crosses.

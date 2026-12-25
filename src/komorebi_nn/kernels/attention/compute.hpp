@@ -228,7 +228,7 @@ namespace nn {
             uint32_t block = 0, turn = 0;
             bool ok = true;
             for (Turns turns(p_, here_); ok && turns.next(); ++turn) {
-                if (!compute_.wait_front(ready_.a, 1)) {
+                if (!NN_TIMED(kChunkA, compute_.wait_front(ready_.a, 1))) {
                     ok = false;
                     break;
                 }
@@ -240,10 +240,16 @@ namespace nn {
                 head_ = w_.head_number(turns.run);
                 for (uint32_t i = 0; ok && i < p_.blocks; ++i, ++block) {
                     ok = (
-                        compute_.wait_front(ready_.b, 1) &&
-                        (!w_.masked || compute_.wait_front(ready_.words, 1))
+                        NN_TIMED(
+                            kChunkB,
+                            (
+                                compute_.wait_front(ready_.b, 1) &&
+                                (!w_.masked || compute_.wait_front(ready_.words, 1))
+                            )
+                        )
                     );
                     if (ok) {
+                        NN_EVENT(kStarts, block);
                         ok = attend(turns.count, i, block);
                         cb_pop_front(ready_.b, 1);
                         if (w_.masked) {
@@ -253,6 +259,7 @@ namespace nn {
                 }
                 cb_pop_front(ready_.a, 1);
                 ok = ok && divide(turns.count);
+                NN_EVENT(kEnds, turn);
             }
             end();
             return ok;
@@ -398,7 +405,7 @@ namespace nn {
             math_end();
             tile_regs_commit();
 
-            if (!compute_.reserve_back(ready_.packed, 1)) {
+            if (!NN_TIMED(kRoom, compute_.reserve_back(ready_.packed, 1))) {
                 return false;
             }
             tile_regs_wait();
@@ -467,7 +474,7 @@ namespace nn {
 
         // The row's sums += P [v, 1], what they held rescaled first where v moved.
         bool add(const Keys& keys) {
-            if (!compute_.wait_front(ready_.packed, 1)) {
+            if (!NN_TIMED(kUnits, compute_.wait_front(ready_.packed, 1))) {
                 return false;
             }
             const bool rescaled = keys.step != 0 && moved(keys);
@@ -576,6 +583,7 @@ namespace nn {
         const Formats& formats,
         const Ready& ready
     ) {
+        NN_PART();
         Attention p;
         if (!copy_words(compute, ready.words, p)) {
             return false;
