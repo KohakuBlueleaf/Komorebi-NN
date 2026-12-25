@@ -461,7 +461,7 @@ NOTHING_RAN_MS = 1.8
 
 # A training step of examples/diffusion.py with 32.6 M parameters, 128 images, ms
 # (docs/measure/steps.py): the cards in bf16, the V100 in fp16.
-TRAINING = [("one card", 274), ("two cards", 177), ("V100, fp16", 178)]
+TRAINING = [("one card", 98), ("two cards", 64), ("V100, fp16", 61)]
 
 # The teaser's cards: what, how, on one card, its best rival, whether the card is the
 # faster (docs/measure/models.py, operators.py; the picture: picture.py).
@@ -570,13 +570,13 @@ EXCHANGED = [
 # two), each the work on the images, the norm of the gradients with AdamW and the
 # average, the exchanges, the wait for Python, the rest.
 SHARED_OUT = [
-    (32, (34.51, 4.8, 0, 5.0, 1.5), (24.9, 4.9, 0.8, 8.6, 1.8)),
     (128, (91.1, 4.4, 0, 1.2, 2.6), (54.7, 4.6, 0.9, 2.1, 5.4)),
     (512, (319.6, 4.3, 0, 2.4, 2.9), (168.7, 4.5, 1.0, 0.7, 3.5)),
 ]
+FOUR_IMAGES = (15.9, 5.2, 0.6, 18.0, 3.6)  # the same on two cards
 # The same steps without the profile, and two more examples: (program, images or texts,
 # ms on one card, on two), medians; the least and the most of the eight runs on two
-# cards with 32 images; a step of 4 images on two cards.
+# cards with 32 images.
 GAIN = [
     ("diffusion.py", "512 images", 328.6, 178.0),
     ("language.py", "64 texts", 163, 102),
@@ -585,7 +585,6 @@ GAIN = [
     ("diffusion.py", "32 images", 41.0, 44.3),
 ]
 SMALL_SPREAD = (37, 67)
-FOUR_IMAGES = 43
 # examples/diffusion.py --every 100 on one card: (step, the mean loss of the last 100,
 # the loss on held-out images), and the run's parts in order, seconds.
 FIRST_RUN = [

@@ -229,48 +229,57 @@ def panel_crossing(s, y):
     return height
 
 
+KINDS = (
+    ("work on the images", "w"),
+    ("norm, AdamW, average", "y"),
+    ("exchanges", LINK),
+    ("waiting for Python", "e"),
+    ("between calls", "g"),
+)
+
+
+def spent(s, y, name, times, scale):
+    """A step as a bar of its kinds of time, and their sum."""
+    c, x = s.c, LEFT + 96
+    s.text(LEFT, y + 15, name, 12)
+    for (_, hue), took in zip(KINDS, times, strict=True):
+        wide = took * scale
+        if took:
+            s.rect(x, y, max(wide - 1, 1.2), 21, c[hue][0], rx=0)
+        if wide > 26:
+            said = f"{took:.0f}"
+            s.text(x + wide / 2, y + 15, said, 12, c["ink"], True, anchor="middle")
+        x += wide
+    s.text(x + 8, y + 15, f"{sum(times):.0f} ms", 12, None, True)
+
+
 def panel_parts(s, y):
-    """Where a step's time goes on one card and on two."""
+    """Where a step's time goes on one card and on two, and with next to no images."""
     c = s.c
-    each, foot = 82, 52
-    height = 40 + each * len(measured.SHARED_OUT) + foot
+    each = 82
+    height = 40 + each * len(measured.SHARED_OUT) + 57 + 52
     said = "the images are shared out, the parameters and Python are not"
     panel_frame(s, y, height, said, "docs/measure/steps.py --profile", LINK)
-    kinds = (
-        ("work on the images", "w"),
-        ("norm, AdamW, average", "y"),
-        ("exchanges", LINK),
-        ("waiting for Python", "e"),
-        ("between calls", "g"),
-    )
-    for k, (images, *cards) in enumerate(measured.SHARED_OUT):
+    room = END - LEFT - 150
+    for k, (images, one, two) in enumerate(measured.SHARED_OUT):
         top = y + 40 + each * k
-        scale = (END - LEFT - 150) / sum(cards[0])
         s.text(LEFT, top + 14, f"{images} images", 12, None, True)
-        for row, times in enumerate(cards):
-            x, ry = LEFT + 96, top + 22 + 25 * row
-            s.text(LEFT, ry + 15, ("one card", "two cards")[row], 12)
-            for (_, hue), took in zip(kinds, times, strict=True):
-                wide = took * scale
-                if took:
-                    s.rect(x, ry, max(wide - 1, 1.2), 21, c[hue][0], rx=0)
-                if wide > 26:
-                    said = f"{took:.0f}"
-                    s.text(
-                        x + wide / 2, ry + 15, said, 12, c["ink"], True, anchor="middle"
-                    )
-                x += wide
-            s.text(x + 8, ry + 15, f"{sum(times):.0f} ms", 12, None, True)
+        spent(s, top + 22, "one card", one, room / sum(one))
+        spent(s, top + 47, "two cards", two, room / sum(one))
+    top = y + 40 + each * len(measured.SHARED_OUT)
+    s.text(LEFT, top + 14, "4 images: Python's pace", 12, None, True)
+    scale = room / sum(measured.SHARED_OUT[0][1])  # that of the 128 images
+    spent(s, top + 22, "two cards", measured.FOUR_IMAGES, scale)
     x, ky = LEFT, y + height - 39
-    for name, hue in kinds:
+    for name, hue in KINDS:
         s.rect(x, ky, 11, 11, c[hue][0], rx=2)
         s.text(x + 16, ky + 10, name, 12)
         x += 36 + width(name)
     s.text(
         LEFT,
         y + height - 10,
-        "Timed with the profile on. Even with 4 images a step on two cards takes"
-        f" {measured.FOUR_IMAGES} ms: so long does Python need to give its calls.",
+        "Timed with the profile on. The bars of 128 and of 4 images have one scale,"
+        " those of 512 their own.",
         12,
         c["mute"],
     )

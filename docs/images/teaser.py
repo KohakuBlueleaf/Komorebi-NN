@@ -301,7 +301,7 @@ def step(s, x, y, w):
 def bars(s, x, y, w):
     """A larger model's step on one card, two and a V100."""
     c = s.c
-    s.text(x, y, "one step, 32.6 M parameters", 14.5, None, True)
+    s.text(x, y, "the same step on", 14.5, None, True)
     longest = max(ms for _, ms in measured.TRAINING)
     for i, (name, ms) in enumerate(measured.TRAINING):
         ry, hue = y + 11 + 25 * i, "apg"[i]

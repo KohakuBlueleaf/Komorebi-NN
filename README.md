@@ -12,7 +12,7 @@ early development.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/teaser-dark.svg">
-  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 98 ms on three lines, Python, X280 1 and the cores, and the step of a larger model: 275 ms on one card, 176 on two, 178 on a V100 in float16. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, the right answers of a classifier after each epoch on both, and six measured numbers, each beside its fastest rival: four where the card is ahead and two, a large matrix product and a training step, where it is behind.">
+  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 98 ms on three lines, Python, X280 1 and the cores, and the same step on one card, on two and on a V100 in float16: 98, 64 and 61 ms. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, the right answers of a classifier after each epoch on both, and six measured numbers, each beside its fastest rival: four where the card is ahead and two, a large matrix product and a training step, where it is behind.">
 </picture>
 
 *Left, lines of ordinary PyTorch and of a kernel. Middle, the card while it runs one of them, the linear layer of the
@@ -25,11 +25,11 @@ with the times where a V100 or TT-NN is faster in red.*
 | SDXL VAE, decoding 1024 x 1024 | **196&nbsp;ms** | | 262&nbsp;ms |
 | An SDXL picture, 28 steps, from the prompt to the host | **8.2&nbsp;s** | | 9.1&nbsp;s |
 | Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98&nbsp;ms | 64&nbsp;ms | **61&nbsp;ms** |
-| The same with 32.6 M parameters | 274&nbsp;ms | **177&nbsp;ms** | 178&nbsp;ms |
+| The same with 32.6 M parameters | 274&nbsp;ms | | **178&nbsp;ms** |
 
 **Pictures are made faster on one card than on a V100. Training is not, today:** a step of these on one card takes about
-one and a half times as long, and two cards are about even with a V100; small models lose by more. [Where the time of a
-step goes](#python-runs-ahead) says why, and [Results](#results) has the rows we lose, against TT-NN too.
+one and a half times as long, and two cards come close to a V100; small models lose by more. [Where the time of a step
+goes](#python-runs-ahead) says why, and [Results](#results) has the rows we lose, against TT-NN too.
 
 One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results.
 It is a 32 GB board with 72 compute units where a usual V100 has 80, and with faster memory, 1,133 GB a second against
@@ -295,19 +295,20 @@ with komorebi_nn.profile(steps=20) as p:
 print(p)  # p.save("trace.json") writes every command for ui.perfetto.dev
 ```
 
-For the step above, on one card, the first of its lines and the last two:
+`python docs/measure/steps.py --width 256 --depth 6 --profile` does so for the step above. On one card, the first of its
+lines and the last two:
 
 ```
-99.27 ms, a step of 20, on 1 card
+98.51 ms, a step of 20, on 1 card
 operator                                                   commands   card 0, ms     %
-sum                                                             178        12.20  12.3
-mul                                                             175        10.70  10.8
-linear_backward                                                  48         9.20   9.3
-add                                                              67         8.34   8.4
-native_layer_norm_backward                                       65         8.29   8.4
+sum                                                             178        12.87  13.1
+mul                                                             175        10.05  10.2
+linear_backward                                                  48         9.23   9.4
+native_layer_norm_backward                                       65         8.57   8.7
+add                                                              67         8.39   8.5
 ...
-idle: no call given yet                                                     1.17   1.2
-idle: between calls                                                         1.38   1.4
+idle: no call given yet                                                     1.22   1.2
+idle: between calls                                                         1.41   1.4
 ```
 
 "Idle: no call given yet" is the time in which nothing ran and the card did not have the next call: it waited for your
@@ -329,7 +330,7 @@ komorebi_nn.mesh([0, 1])
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">
-  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two, for 32, 128 and 512 images: the work on the images falls from 320 to 169 milliseconds with 512 images, the norm, AdamW and the average take 4 to 5 on one card and on two, the exchanges 1, and with 32 images two cards wait 9 of 41 milliseconds for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.60 for the language model, 1.56 for the classifier, 1.53 with 128 images, 0.93 with 32.">
+  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two: with 512 images the work on the images falls from 320 to 169 milliseconds, with 128 from 91 to 55, while the norm, AdamW and the average take 4 to 5 on one card and on two and the exchanges 1; a step of 4 images on two cards takes 43 milliseconds, of which the cards wait 18 for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.60 for the language model, 1.56 for the classifier, 1.53 with 128 images, 0.93 with 32.">
 </picture>
 
 *Two cards, joined by four links, on the same training step: each takes half of the images, and the gradients of all
@@ -412,22 +413,22 @@ are here too. All of it, with the commands, the versions and the machine's load:
 | SDXL VAE, decoding | 1 latent | **195.6** | – | 262.3 | 0.75 |
 | ViT-B/16, 32 images | 32 images | 35.6 | – | **24.6** | 1.45 |
 | ViT-B/16, one image | 1 image | **5.8** | – | 8.5 | 0.68 |
-| Diffusion transformer, 7.4 M | 128 images | 97.7 | 65.9 | **60.8** | 1.61 |
-| Diffusion transformer, 32.6 M | 128 images | 274.1 | **176.7** | 178.3 | 1.54 |
-| Vision transformer, 4.8 M | 256 images | 79.6 | – | **26.0** | 3.06 |
-| Language model, 4.8 M | 64 x 256 characters | 162.8 | – | **26.1** | 6.24 |
+| Diffusion transformer, 7.4 M | 128 images | 97.7 | 64.1 | **60.8** | 1.61 |
+| Diffusion transformer, 32.6 M | 128 images | 274.1 | – | **178.3** | 1.54 |
+| Vision transformer, 4.8 M | 256 images | 79.6 | 50.9 | **26.0** | 3.06 |
+| Language model, 4.8 M | 64 x 256 characters | 162.8 | 102 | **26.1** | 6.24 |
 | ResNet-18, 11.2 M | 128 images | 184.1 | – | **18.9** | 9.74 |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
-  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 272 ms on one card and 299 on a V100, the VAE 196 and 262, ViT-B/16 on 32 images 35.6 and 24.6, on one image 5.8 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 97.7 ms on one card, 65.9 on two, 60.8 on the V100; of 32.6 M 274, 177 and 178; a vision transformer 79.6 and 26.0, a language model 163 and 26.1, ResNet-18 184 and 18.9. One SDXL picture from the prompt to the host: 8.23 s on the card, 9.08 on the V100.">
+  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 272 ms on one card and 299 on a V100, the VAE 196 and 262, ViT-B/16 on 32 images 35.6 and 24.6, on one image 5.8 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 97.7 ms on one card, 64.1 on two, 60.8 on the V100; of 32.6 M 274 on one card and 178 on the V100; a vision transformer 79.6, 50.9 and 26.0, a language model 163, 102 and 26.1, ResNet-18 184 and 18.9. One SDXL picture from the prompt to the host: 8.23 s on the card, 9.08 on the V100.">
 </picture>
 
 *A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward,
 the clipping and AdamW. A dash: not measured yet.*
 
-The card is ahead on the SDXL models and on a single image. In training one card is behind a V100, and two are level
-with it on the diffusion transformers. The language model's attention has a causal mask, for which there is no kernel
+The card is ahead on the SDXL models and on a single image. In training one card is behind a V100, and two come close to
+it on the smaller diffusion transformer. The language model's attention has a causal mask, for which there is no kernel
 yet. What holds ResNet-18 back is not known yet.
 
 | Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
