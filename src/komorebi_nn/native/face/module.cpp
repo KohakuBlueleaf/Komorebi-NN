@@ -7,8 +7,6 @@
 #include <torch/csrc/autograd/function.h>
 #include <torch/csrc/utils/pybind.h>
 
-#include <set>
-
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
 #include "face/op.hpp"
@@ -198,6 +196,13 @@ namespace knn::face {
     void naming::missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
         const std::string name = c10::toString(op.operator_name());
         TORCH_CHECK_NOT_IMPLEMENTED(
+            name.find("sparse") == std::string::npos,
+            "KomorebiNNUnsupportedOperator: ",
+            name,
+            ": tt holds no sparse tensors, also not with KOMOREBI_NN_CPU_FALLBACK=1. "
+            "Compute it on the CPU yourself (x.cpu())."
+        );
+        TORCH_CHECK_NOT_IMPLEMENTED(
             g_cpu_fallback,
             "KomorebiNNUnsupportedOperator: ",
             name,
@@ -210,31 +215,33 @@ namespace knn::face {
         at::native::cpu_fallback(op, stack);
     }
 
-    void naming::fell_back(const std::string& name) {
+    // Counts a call of operator `name`, which has no kernel; true for its first.
+    static bool first_without(const std::string& name) {
         std::lock_guard<std::mutex> hold(g_fallbacks_lock);
-        if (g_fallbacks[name]++ == 0) {
+        return g_fallbacks[name]++ == 0;
+    }
+
+    void naming::fell_back(const std::string& name) {
+        if (first_without(name)) {
             TORCH_WARN(
                 name,
                 " runs on the CPU, as the device has no kernel for it",
                 in_backward(),
-                "; "
-                "komorebi_nn.fallback_counts() counts the calls"
+                "; komorebi_nn.fallback_counts() counts the calls"
             );
         }
     }
 
     void naming::card_raises() {
-        static std::mutex lock;
-        static std::set<std::string> told;
         const std::string name = c10::str("aten::", current_op());
-        std::lock_guard<std::mutex> hold(lock);
-        if (told.insert(name).second) {
+        if (first_without(name)) {
             TORCH_WARN(
                 name,
                 " has no kernel on a card",
                 in_backward(),
                 ": it runs here, on the host device, and raises there unless "
-                "KOMOREBI_NN_CPU_FALLBACK=1"
+                "KOMOREBI_NN_CPU_FALLBACK=1; komorebi_nn.fallback_counts() counts the "
+                "calls"
             );
         }
     }

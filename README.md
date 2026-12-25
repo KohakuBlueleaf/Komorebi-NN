@@ -84,8 +84,13 @@ or set `KOMOREBI_NN_CARDS=2`. Large tensors are split over the cards and paramet
 float16 is held as bfloat16 and float64 as float32. int64 stays int64 in torch but is held as 32 bits: a scalar or an
 upload outside -2147483648 to 2147483647 raises and names the value (so `torch.iinfo(torch.int64).min` cannot be a
 mask's fill; use int32's), and arithmetic wraps at 32 bits. An operator
-without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. The full
-list, and what changed from Kohaku-TT: [changes](docs/internals/changes.md).
+without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. They
+are listed in [operators](docs/internals/operators.md); what changed from Kohaku-TT: [changes](docs/internals/changes.md).
+
+- Products in fp32 take 60 to 85 times as long as in bf16: use `torch.autocast("tt", dtype=torch.bfloat16)`.
+- `torch.load` puts a checkpoint saved from `tt` back there; for a machine without cards write `map_location="cpu"`.
+- A second card helps where a step has work enough: a transformer of 33 M parameters trained 1.6 times as fast on two,
+  one of 5 M no faster.
 
 ## Tests
 

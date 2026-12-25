@@ -163,7 +163,8 @@ def counters():
 
 
 def fallback_counts():
-    """{operator: calls} that ran on the CPU under KOMOREBI_NN_CPU_FALLBACK=1."""
+    """{operator: calls} without a kernel on a card: they ran on the CPU, under
+    KOMOREBI_NN_CPU_FALLBACK=1, or on the host device, where a card would raise."""
     return _C.fallback_counts()
 
 
