@@ -44,7 +44,7 @@ class Memory(card.Memory):
         self.cores, self.banks = cores, banks
         self.image = np.zeros((megabytes * 256 // banks * banks, 1024), np.uint32)
         self.next = 0
-        self.areas, self.asked = {}, np.zeros(8, np.uint64)
+        self.areas, self.asked = {}, np.zeros(7, np.uint64)
 
     def take(self, pages, page_bytes):
         return super().take(max(pages, 1), page_bytes)

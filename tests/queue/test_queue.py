@@ -6,9 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import builds
 import numpy as np
-from replay import Replay
-
 import pytest
+from replay import Replay
 
 
 @pytest.fixture(scope="session")

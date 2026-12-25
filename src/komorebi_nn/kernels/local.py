@@ -30,10 +30,8 @@ class Local(
     # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
     # every handler. scatter's jobs for pack, from mover B:
     orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
-    # Words other cores write, which `clear` sets to zero: scatter/scatter.h and
-    # move/tickets.hpp.
+    # Words other cores write, which `clear` sets to zero: scatter/scatter.h.
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
-    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
     @km.handler
     def clear(self):
@@ -46,10 +44,6 @@ class Local(
             for (uint32_t i = 0; i < nn::kCells; ++i) {
                 nn::set_cell(get_write_ptr(cells), i, 0);
             }
-            volatile tt_l1_ptr uint32_t* asked = nn::l1_words(get_write_ptr(tickets));
-            for (uint32_t i = 0; i < 64; ++i) {
-                asked[i] = 0;
-            }
             // from the core's own page of zeros: a store a word takes 9 us
             const uint32_t to = get_write_ptr(mail);
             for (uint32_t at = 0; at < nn::kMailBytes; at += MEM_ZEROS_SIZE) {
@@ -57,7 +51,7 @@ class Local(
             }
             noc_async_read_barrier();
             """,
-            takes=[self.cells, self.tickets, self.mail],
+            takes=[self.cells, self.mail],
             on="mover_a",
         )
 
@@ -122,10 +116,9 @@ class Local(
             #include "../../move/blocks.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            const uint32_t words = get_write_ptr(tickets), slot = km::slot(command);
             const nn::BlockTokens tokens{work, ready, drained, freed};
             return nn::read_blocks(
-                    movement, block, at, tokens, words, slot, rank, size
+                    movement, block, at, tokens, rank, size
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -134,7 +127,6 @@ class Local(
                 self.ready,
                 self.drained,
                 self.freed,
-                self.tickets,
                 rank,
                 size,
                 self.left_a,

@@ -132,15 +132,12 @@ reads, but blocks are smaller, so more cores have work and a core waits less for
 planner makes each candidate and keeps the one of the least estimated time (`BlockPlanner::time`);
 under about 1 KB a read costs its bank as much as a longer one, which is what limits the cutting.
 
-The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
-mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
-rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
-command's first core and gets the old value, the number of its next blocks. The value an
-atomic returns is lost once in some 10^7 (Komorebi's hazards.md): a core that sees its add
-acknowledged and no number draws again and takes all numbers between its last and the new one,
-the lost one among them; what others made of these is written twice, with the same values. There
-are two words for each slot of the command ring, the count and the cores that draw no more; the
-first core zeroes both when that is all of them.
+Every core has an even share of the blocks, side by side, from the plan alone (`BlockShare`), and
+begins at another place of it, for cores that walk alike would meet in one bank. The cores far
+from the memory take up to 1.4 times the mean, so until 2026-12 the last half of the blocks was
+dealt while the command ran, by an atomic add whose old value was the number. That made large
+moves up to 15 % faster and was wrong: the value an atomic returns can be lost or spoiled
+(Komorebi's hazards.md), and then a block was not made. No kernel uses such a value.
 
 - Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
   block on when its reads are here and a place for what it makes is free.
