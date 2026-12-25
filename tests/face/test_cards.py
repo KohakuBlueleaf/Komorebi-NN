@@ -99,6 +99,43 @@ def test_gradients_are_summed_when_they_are_read(cards, counted, close):
         close(p, q, 1e-4, 1e-4)
 
 
+def test_autocast_leaves_gradients_to_one_sum(cards, counted, close):
+    on_cpu = nn.Sequential(nn.Linear(8, 32), nn.GELU(), nn.Linear(32, 4))
+    net = copy.deepcopy(on_cpu).to("tt")
+    x = torch.randn(64, 8)
+    there = knn.shard(x.to("tt"), 0)
+    on_cpu(x).square().sum().backward()
+
+    def backward():
+        with torch.autocast("tt", torch.bfloat16):
+            out = net(there)
+        out.float().square().sum().backward()
+
+    backward()
+    if cards > 1:
+        assert {knn.placement(p.grad) for p in net.parameters()} == {"Partial(sum)"}
+    _, counts = counted(lambda: [p.grad.cpu() for p in net.parameters()])
+    assert counts["exchanges"] == (1 if cards > 1 else 0)
+    for p, q in zip(net.parameters(), on_cpu.parameters(), strict=True):
+        assert p.grad.dtype == torch.float32
+        close(p.grad, q.grad, 5e-2, 5e-2)
+
+
+def test_a_cast_of_an_open_tensor_is_its_own(close):
+    x, w = torch.randn(64, 8), torch.randn(64, 6)
+    a, b = (knn.shard(t.to("tt", torch.bfloat16), 0) for t in (x, w))
+    p = x.t() @ w
+    y = a.t() @ b
+    wide = y.float()
+    y.mul_(3)
+    y[1] = 5
+    close(wide, p, 5e-2, 5e-2)
+    y = a.t() @ b
+    wide = y.float()
+    wide.zero_()
+    close(y.float(), p, 5e-2, 5e-2)
+
+
 def test_an_open_gradient_is_a_tensor_like_any(counted, close):
     x, w = torch.randn(64, 8), torch.randn(64, 6)
     a, b = knn.shard(x.to("tt"), 0), knn.shard(w.to("tt"), 0)

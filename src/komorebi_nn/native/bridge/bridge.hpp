@@ -67,6 +67,8 @@ namespace knn {
         bool causal = false;
         double scale = 1;
         std::vector<int64_t> offsets_q, offsets_k;
+        double dropout = 0;
+        Draw draw{};  // of numbers for [Sq, B, H, Sk]
     };
 
     class Bridge {
@@ -113,6 +115,9 @@ namespace knn {
         // `expr`, linear in its inputs, on each card's terms of open tensors of one
         // shape and dtype: an open tensor. Null when the terms of one are summed.
         Tensor on_terms(const Expr& expr, Inputs inputs);
+        // The sum of an open bf16 tensor's terms, which are fp32, as an open fp32 one of
+        // the same terms: a cast that loses nothing. Null when they are summed.
+        Tensor widened(const Input& in);
 
         // ---- map ----
 

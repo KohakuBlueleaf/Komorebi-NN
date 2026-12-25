@@ -4,17 +4,7 @@
 
 #include "../../src/komorebi_nn/kernels/plan/contract.hpp"
 
-constexpr uint64_t kInL1 = 1ull << 62;  // a host NoC address in the core's own L1
 constexpr uint32_t noc_index = 0;
-
-inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
-    const uint8_t* const source = (
-        from & kInL1
-            ? reinterpret_cast<const uint8_t*>(uintptr_t(from & ~kInL1))
-            : image + from
-    );
-    std::memcpy(reinterpret_cast<void*>(uintptr_t(to)), source, bytes);
-}
 
 inline bool ncrisc_noc_reads_flushed(uint32_t) {
     return true;

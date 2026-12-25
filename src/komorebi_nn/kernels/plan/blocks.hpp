@@ -135,7 +135,8 @@ namespace nn::plan {
                 std::max(apart, p.from.slots * p.from.bytes / reads / kBankBytes)
             );
             const double written = double(p.to.slots) * p.to.bytes;
-            const double byte = p.nests != 0 ? 0.75 : 1.5;  // of a core: loops or tables
+            const double byte = p.nests != 0 ? 0.75
+                                             : 1.5;  // of a core: loops or tables
             const double core = turns * (written * byte + reads * kAsk);
             const double bank = (
                 p.count * (reads * read + written / kBankBytes) / card_.banks

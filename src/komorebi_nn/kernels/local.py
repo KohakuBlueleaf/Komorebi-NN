@@ -11,10 +11,12 @@ class Local(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """A handler for each family: `copy` any strided view, `blocks` pages made
-    of a few others, `map` steps on elements, `reduce` their values gathered,
-    `normalize` rows of tiles, `scatter` updates by an index, `sort` runs or merges,
-    `scan` running sums, `nonzero` places, `pool` the largest of windows."""
+    """A handler for each family: `copy` any strided view, `blocks` pages made of a few
+    others, `map` steps on elements, `reduce` their values gathered, `normalize` rows of
+    tiles, `scatter` updates by an index, `sort` runs or merges, `scan` running sums,
+    `nonzero` places, `pool` the largest of windows. `poison` fills the arena, to find
+    what reads it unwritten.
+    """
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
     work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
@@ -523,5 +525,27 @@ class Local(
             return nn::leave(movement, left_a, left_b);
             """,
             takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler
+    def poison(self):
+        """The whole arena set to the command's first word."""
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/poison.hpp"
+            nn::fill_arena(get_write_ptr(arena), command.a0);
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.left_a, self.left_b],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.left_a, self.left_b],
             on="mover_b",
         )

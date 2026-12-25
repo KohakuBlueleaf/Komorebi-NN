@@ -1,6 +1,7 @@
 """Opening the cards, and facts about what runs on them."""
 
 import atexit
+import math
 import os
 import threading
 
@@ -164,6 +165,25 @@ def memory_stats(device=None, per_chip=False):
         "total": total,
     }
     return stats if per_chip else {k: v * _C.cards() for k, v in stats.items()}
+
+
+def poison(value=math.nan, only=None):
+    """From now on fills the cores' working memory with `value` before every command,
+    and the card's memory that a call's commands hand each other when it is made, so
+    that one that reads what none has written gives a wrong answer at once; None ends
+    it. Two values find more than one: NaN shows where 0 times it is taken, 1e30 where
+    a comparison or a maximum drops a NaN. `only` fills the cores alone, before that
+    one of the commands from here on, counted from 0, which tells whose fault it is.
+    Every command then waits for the one before, so what goes wrong only between
+    commands under way together is not found, and exchanges between cards are not
+    covered."""
+    if value is not None:
+        half = torch.tensor(value, dtype=torch.bfloat16).view(torch.uint16).item()
+        value = half << 16 | half  # the same number to a float32 and to two bfloat16
+        if not _C.cards():
+            open_default()
+    if _C.cards():
+        _C.poison(value, only)
 
 
 def counters():

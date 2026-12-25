@@ -107,8 +107,17 @@ inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
     std::memcpy(reinterpret_cast<void*>(uintptr_t(to)), image + from, bytes);
 }
 
+constexpr uint64_t kInL1 = 1ull << 62;  // a host NoC address in the core's own L1
+
 inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
-    noc_async_read(from, to, bytes);
+    if (from & kInL1) {
+        const auto* const source = (
+            reinterpret_cast<const void*>(uintptr_t(from & ~kInL1))
+        );
+        std::memcpy(reinterpret_cast<void*>(uintptr_t(to)), source, bytes);
+    } else {
+        noc_async_read(from, to, bytes);
+    }
 }
 
 #include "../../src/komorebi_nn/kernels/move/read.hpp"
@@ -144,7 +153,7 @@ namespace nn {
                     reinterpret_cast<const uint8_t*>(uintptr_t(
                         input.reading == kHeld
                             ? held
-                            : input.reading == kComposed
+                            : walked(input.reading)
                                 ? batch.composed[step->a][i]
                                 : batch.data + areas.inputs[step->a] + i * in_bytes
                     ))
@@ -155,8 +164,14 @@ namespace nn {
                 );
                 for (uint32_t n = 0; n < kPageItems; ++n) {
                     const uint32_t size = 1u << item_shift(output.type);
+                    uint32_t at = n;
+                    if (input.reading > kComposed) {  // math spreads its line
+                        const uint32_t right = n >> 8 & 1;
+                        const uint32_t far = input.reading == kRowFaces ? 256 : 16;
+                        at = right * far + (n & 15);
+                    }
                     std::memcpy(
-                        to + n * size, from + (n << l1_shift(input.type)), size
+                        to + n * size, from + (at << l1_shift(input.type)), size
                     );
                 }
             }

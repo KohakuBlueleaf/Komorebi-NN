@@ -111,12 +111,15 @@ copied side by side first and cross as one. So a training step's backward exchan
 optimizer, a norm or a clip sums once.
 
 - Adding two open tensors and scaling one by a number work on the terms and stay open: gradients
-  accumulate without an exchange. Everything else is a read, also writing a part in place.
+  accumulate without an exchange. So does a cast from bf16 to fp32, which autocast makes of every
+  weight's gradient: the terms are fp32 already and serve as they are. All of them take a tensor
+  whole, transposed or in another shape. Everything else is a read, also writing a part in place
+  and a cast to bf16.
 - A result that dies or is overwritten before it is read is never summed.
 - The terms are held in fp32, at most 256 MiB of them on a card; then they are summed.
 
-Below the face (`closed()`, `on_terms()` in `face/tensor.cpp`) only `Bridge::closed`, `has_terms` and
-`on_terms` take an open tensor.
+Below the face (`closed()`, `on_terms()`, `widened()` in `face/tensor.cpp`) only `Bridge::closed`,
+`has_terms`, `on_terms` and `widened` take an open tensor.
 
 ### Between two cards
 

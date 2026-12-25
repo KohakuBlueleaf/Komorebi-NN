@@ -176,7 +176,8 @@ def models(theme):
         ),
         three,
         (300, 50, "ms"),
-        "The median of 20 steps, each waited for, under torch.autocast.",
+        "The median of 20 steps, each waited for; on two cards, of runs of 20 in a"
+        " row. Under torch.autocast.",
         [("one card / V100", 2)],
         220,
     )

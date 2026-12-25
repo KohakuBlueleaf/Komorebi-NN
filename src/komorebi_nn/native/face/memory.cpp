@@ -442,6 +442,9 @@ namespace knn::face {
             if (is_blank(src)) {
                 elements(src);
             }
+            if (!src.is_complex() && !self.is_complex() && widened(self, src)) {
+                return self;
+            }
             if (
                 is_blank(self) && fills(self) &&
                 self.scalar_type() == src.scalar_type() && self.sizes() == src.sizes()

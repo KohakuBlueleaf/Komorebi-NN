@@ -176,7 +176,7 @@ class Memory:
     def run_blocks(self, cores, block):
         """A move by blocks by the movers' own code: its accesses checked, counted."""
         at, base = ctypes.c_void_p(self.image.ctypes.data), ctypes.c_uint32(self.base)
-        areas, asked = self.areas[block], (ctypes.c_uint64 * 8)()
+        areas, asked = self.areas.get(block, []), (ctypes.c_uint64 * 8)()
         more = self.words(areas), len(areas) // 5, cores, block, len(block), asked
         fault = self.lib.nn_run_blocks(at, base, self.banks, *more)
         if fault:

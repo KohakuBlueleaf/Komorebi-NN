@@ -70,8 +70,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize` and `attention_backward` by their own
-  names);
+  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward` and
+  `normalize_backward` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -196,16 +196,25 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
-A composed input whose pages come again (a weight for each row, a channel's statistic in every
-line of an image) is composed once a core and kept in the L1 the batches leave free, up to 256
-pages. A kept page is overwritten only when no batch under way reads it. A product and the sum
-that alone reads it are one step, rounded once.
+A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
+composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
+32 elements of each output page begin; unpack brings them from there, and the vector unit spreads
+them over the 32 lines (`map/spread.hpp`): it loads four lines into each of four of its registers and
+transposes these, which makes four equal lines of one. This holds where a tile's 32 elements lie
+together (`is_row`, plan/map.hpp): rows of a multiple of 32 elements, or a single one, in either
+layout. In microseconds on one card, composed before and spread now: a [16, 1, 384] added to
+[16, 64, 384] in bf16 27 and 14, a [4, 1, 5120] to [4, 1024, 5120] in bf16 391 and 260, in fp32 864
+and 446; a single row added to 20,480 pages and more of fp32 takes 2 % longer than composed.
 
-A broadcast row (a weight) has as many different pages as the output has tile columns, and a core
-that takes whole tile rows would compose each of them for one use. So where it is quicker by the
-same estimate as a reduction's, a core takes a band: some neighbouring tile columns of many tile
-rows (`band_of`, plan/map.hpp). In microseconds a page of a core (bf16, 2 x 24 x 4096 x 64): x alone
-1.2, times a full bf16 operand 2.0, a full fp32 one 2.5, a broadcast column 2.5 to 2.8, a row 1.5.
+Another composed input whose pages come again (a weight for each row, a channel's statistic in
+every line of an image) is composed once a core and kept in the same way, up to 256 pages. A kept
+page is overwritten only when no batch under way reads it. A product and the sum that alone reads
+it are one step, rounded once.
+
+A row that has to be composed has as many different pages as the output has tile columns, and a
+core that takes whole tile rows would compose each of them for one use. So where it is quicker by
+the same estimate as a reduction's, a core takes a band: some neighbouring tile columns of many
+tile rows (`band_of`, plan/map.hpp).
 
 ### Where the results differ from float64
 
@@ -280,7 +289,18 @@ in one command. The matrix of scores never leaves the registers.
   heads is a view.
 - Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
   before and after. Every tile is cleared past its operand's end: its padding may be infinite.
-- A mask, causal, fp32 and fewer heads of k than of q are composed by torch (`Device::attends`).
+- Causal: a row's keys end at its diagonal tile, whose later keys get -1e30. The rest is not
+  computed.
+- A mask becomes tiles first: bf16 of a bool one, fp32 of one that is added, less each row's
+  largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
+  tiles lie in the registers before the products are added to them. A query that sees no key gives
+  0; one whose keys all have the same finite value, however low, gives their softmax.
+- Dropout: the row's tile of weights is drawn again for each tile, the numbers of the face's
+  composed form (`common/threefry.hpp`, `Weights` in attention.h), and set to 0 where they say so
+  before it meets v. The sum of P is taken before. The backward draws the same tile again.
+- Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
+- fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
+  512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 
@@ -290,7 +310,13 @@ in one command. The matrix of scores never leaves the registers.
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
 - A head is one core's. Where there are fewer heads than cores, its query rows are shared out, and
   a reduction adds what each core gives for dk and dv.
-- The sums of a head's keys must fit the arena (`Device::attends_backward`), else it is composed.
+- With dropout g v^T is taken over the kept weights, and dv = P^T g too; m needs nothing, as `out`
+  holds it.
+- Where heads of q share a head of k, one core takes them all in turn: their dk and dv are one sum.
+- The sums of dk and dv of the keys at hand fill at most half the arena. Longer keys are taken a
+  range a command, P from the same l and m, and a reduction adds the ranges' dq; 64 ranges at most.
+- Where both directions are asked and only one of them can be the kernel's, a call with dropout is
+  composed in both: the two number the weights of shared heads differently.
 
 One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which
 rounding it to bf16 is 1.7e-3:
@@ -376,6 +402,36 @@ nothing but y and the statistics is written.
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them.
+
+The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
+torch sees them through a view where a matrix has another number of rows.
+
+### Its gradients
+
+`normalize_backward` (`norm/row_grad.h`, planned by `plan/row_grad.hpp`) makes dx, dweight and dbias in one
+command, under the same conditions. A core holds a tile row of g and x with the forward's statistics.
+Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
+column; then it makes dx of the same pages. The columns' sums stay in L1 from row to row, the weight
+beside them. Of a matrix' last tile row with 16 rows or fewer only the upper half of a page crosses.
+
+A core without rows left sends its columns' sums on (`norm/sums.h`): to each core of its line of the grid
+a part, and what a core has added up of its part in pieces to the cores of its column. So each core adds
+about as many values as the result has, whatever the number of cores, and writes a piece of the
+result. Parts are added in the order of their senders, so the bits are the same every time.
+
+`aten::rms_norm` is torch's `_fused_rms_norm` here, whose gradient is this kernel without a mean.
+
+One P150A, microseconds a call in a chain; before, the gradients were reductions and maps
+of several commands:
+
+| Shape | dtype | forward | gradients |
+|---|---|---:|---:|
+| 128 x 65 x 256 | fp32 | 76 | 127 |
+| 128 x 65 x 256 | bf16 | 40 | 88 |
+| 4 x 1,024 x 1,280 | bf16 | 63 | 191 |
+
+Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
+dweight and dbias; in bf16 the results are within one rounding.
 
 ## A scatter
 
@@ -485,6 +541,17 @@ outputs, on the host; with `--card` the same on a card; with `--steps` random pr
 integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and
 `bench_map.py` print times. `test_reduce.py` plans random reductions, and with `--card` runs and
 judges them; `bench_reduce.py` prints their times.
+
+`tests/queue/poisoned.py` finds what reads memory nothing has written: every family at drawn
+shapes, with the cards' working memory as it is, filled with NaN and filled with 1e30, all three bit
+for bit the same (3,900 cases in 50 seconds). `--run nan SCRIPT` runs any script so.
+It is `komorebi_nn.poison(value)`: from then on a command fills the arena of the cores the next one
+takes, and a call's scratch storages are filled when they are made. `poison(value, only=n)` fills the arena
+before one command alone, which tells which one is at fault; where none is, it is the scratch.
+
+`tests/kernels/test_kept_pages.py` looks at the plans of reductions element by element, on the host in
+eight seconds: pages kept for their next use must hold what each page they stand for holds, and every core that
+shares a group must have a page of it. What it finds can be a plain wrong value, which no filling shows.
 
 ```sh
 export PYTHONPATH=src
