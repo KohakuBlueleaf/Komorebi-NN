@@ -46,7 +46,7 @@ namespace nn {
                 ++turn;
                 first_ = turns.first;
                 head_ = w_.head_number(turns.run);
-                ok = compute_.wait_front(ready_.a, 1) && (rows_ == 0 || prepare());
+                ok = wait(ready_.a) && (rows_ == 0 || prepare());
                 if (ok && w_.causal && turns.begins) {
                     clear_sums();
                 }
@@ -54,10 +54,7 @@ namespace nn {
                     clear_rows();  // some see none of these keys: their dq is 0
                 }
                 for (uint32_t i = 0; ok && i < blocks; ++i) {
-                    ok = (
-                        compute_.wait_front(ready_.b, 1) &&
-                        (!w_.masked || compute_.wait_front(ready_.words, 1))
-                    );
+                    ok = (wait(ready_.b) && (!w_.masked || wait(ready_.words)));
                     if (!ok) {
                         break;
                     }
@@ -77,14 +74,14 @@ namespace nn {
                         }
                     }
                     if (w_.masked) {
-                        cb_pop_front(ready_.words, 1);
+                        pop(ready_.words);
                     }
                     if (blocks > 1 || turns.ends) {
-                        cb_pop_front(ready_.b, 1);
+                        pop(ready_.b);
                         ++block;
                     }
                 }
-                cb_pop_front(ready_.a, 1);
+                pop(ready_.a);
                 ok = (
                     ok && (rows_ == 0 || (settled() && give_rows())) &&
                     (!turns.ends || gather_keys())
@@ -95,8 +92,136 @@ namespace nn {
         }
 
     private:
+        // One copy of each primitive used in several places, not one for each constant
+        // a caller gives: a part is read into a core when another kernel's lies there.
+
+        __attribute__((noipa)) void pack_wide(bool wide) {
+            AttentionUnit::pack_wide(wide);
+        }
+
+        __attribute__((noipa)) void pack_adds(bool adds) {
+            AttentionUnit::pack_adds(adds);
+        }
+
+        // The token buffers, as compute_ waits for and fills them.
+        __attribute__((noipa)) bool push(uint32_t buffer) {
+            if (!compute_.reserve_back(buffer, 1)) {
+                return false;
+            }
+            cb_push_back(buffer, 1);
+            return true;
+        }
+
+        __attribute__((noipa)) bool wait(uint32_t buffer) {
+            return compute_.wait_front(buffer, 1);
+        }
+
+        __attribute__((noipa)) void pop(uint32_t buffer) {
+            cb_pop_front(buffer, 1);
+        }
+
+        // AttentionUnit's, of these.
+        bool settled() {
+            if (!push(ready_.packed) || !wait(ready_.packed)) {
+                return false;
+            }
+            pop(ready_.packed);
+            return true;
+        }
+
+        // Unpack's part of a product is the same at every fidelity: one of it.
+        __attribute__((noipa)) void product_begin(
+            bool turned, uint32_t across, uint32_t inner
+        ) {
+#if defined(TRISC_UNPACK)
+            mm_no_mop_init_short_fidelity<MathFidelity::HiFi3>(
+                left_, right_, turned, across, 1, inner
+            );
+#else
+            AttentionUnit::product_begin(turned, across, inner);
+#endif
+        }
+
+        void product(
+            uint32_t a,
+            uint32_t b,
+            uint32_t to,
+            bool turned,
+            uint32_t across,
+            uint32_t inner
+        ) {
+#if defined(TRISC_UNPACK)
+            matmul_block_no_mop_fidelity<MathFidelity::HiFi3>(
+                left_, right_, a, b, to, turned, across, 1, inner
+            );
+#else
+            AttentionUnit::product(a, b, to, turned, across, inner);
+#endif
+        }
+
+        // Unpack's format of source A: fp32's, or bf16's.
+        __attribute__((noipa)) void unpack_wide(bool wide) {
+            reconfig_data_format_srca(wide ? right_ : wide_, wide ? wide_ : right_);
+        }
+
+        __attribute__((noipa)) void unpack_init(uint32_t buffer) {
+            copy_init(buffer);
+        }
+
+        __attribute__((noipa)) void load_wide(uint32_t from, uint32_t to) {
+            read_at(wide_, from);
+            copy_tile(wide_, 0, to);
+        }
+
+        // A row's fp32 tile into Dst tile 3, unpack's format bf16's before and after:
+        // run for every pair of tiles, so in one call.
+        __attribute__((noipa)) void load_row(uint32_t from) {
+            reconfig_data_format_srca(right_, wide_);
+            copy_init(wide_);
+            AttentionUnit::load_wide(from, 3);
+            reconfig_data_format_srca(wide_, right_);
+        }
+
+        // AttentionUnit's load_last and load_masks, of these.
+        void load_last(uint32_t which, uint32_t masks, uint32_t to) {
+            if (which != kLastKeys) {
+                read_at(right_, masks + which * kBf16Tile);
+                unpack_init(right_);
+                copy_tile(right_, 0, to);
+            }
+        }
+
+        void load_masks(uint32_t type, uint32_t from, uint32_t count) {
+            const bool wide = type == kFp32;
+            const uint32_t buffer = wide ? wide_ : right_;
+            if (wide) {
+                unpack_wide(true);
+            }
+            unpack_init(buffer);
+            read_at(buffer, from);
+#pragma GCC unroll 1
+            for (uint32_t i = 0; i < count; ++i) {
+                copy_tile(buffer, i, i);
+            }
+            if (wide) {
+                unpack_wide(false);
+            }
+        }
+
+        // Dst's tiles 0 .. count - 1 to the buffer's from `first` on.
+        __attribute__((noipa)) void pack_tiles(
+            uint32_t buffer, uint32_t first, uint32_t count
+        ) {
+#pragma GCC unroll 1
+            for (uint32_t i = 0; i < count; ++i) {
+                pack_tile<true>(i, buffer, first + i);
+            }
+        }
+
         // `count` bf16 tiles turned, tile (row, column) to place column rows + row.
-        void turn_tiles(uint32_t from, uint32_t to, uint32_t wide) {
+        __attribute__((noipa)) void turn_tiles(
+            uint32_t from, uint32_t to, uint32_t wide
+        ) {
             read_at(right_, from);
             write_at(left_, to);
             const uint32_t count = rows_ * wide;
@@ -135,7 +260,7 @@ namespace nn {
             pack_wide(true);
             for (uint32_t row = 0; row < rows_; ++row) {
                 tile_regs_acquire_math_clear();
-                copy_init(right_);
+                unpack_init(right_);
                 for (uint32_t i = 0; i < p_.value; ++i) {
                     read_at(right_, g_ + (row * p_.value + i) * kBf16Tile);
                     copy_tile(right_, 0, 0);
@@ -146,10 +271,7 @@ namespace nn {
                     math_end();
                     MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
                 }
-                reconfig_data_format_srca(right_, wide_);
-                copy_init(wide_);
-                load_wide(lse_ + row * kSumBytes, 3);
-                reconfig_data_format_srca(wide_, right_);
+                load_row(lse_ + row * kSumBytes);
                 math_begin();
                 MATH((vec::set_rows()));
                 math_end();
@@ -180,7 +302,7 @@ namespace nn {
         }
 
         // `count` tiles of sums made 0.
-        void zero(uint32_t at_sums, uint32_t count) {
+        __attribute__((noipa)) void zero(uint32_t at_sums, uint32_t count) {
             pack_wide(true);
             pack_adds(false);
             write_at(wide_, at_sums);
@@ -241,10 +363,7 @@ namespace nn {
 
         // Dst: the scores, g v^T, and the row's state in tile 3.
         void score(uint32_t row, uint32_t key) {
-            reconfig_data_format_srca(right_, wide_);
-            copy_init(wide_);
-            load_wide(state(row), 3);
-            reconfig_data_format_srca(wide_, right_);
+            load_row(state(row));
             load_last(
                 last_keys(  // the row counted from these keys' first
                     w_,
@@ -287,7 +406,7 @@ namespace nn {
 
         // One row of a product of `inner` tiles added to `columns` sums: b's tile
         // (i, j) at i stride + j.
-        void add_line(
+        __attribute__((noipa)) void add_line(
             uint32_t a,
             uint32_t b,
             uint32_t stride,
@@ -307,9 +426,7 @@ namespace nn {
                 tile_regs_commit();
                 tile_regs_wait();
                 write_at(wide_, sums + j * kSumBytes);
-                for (uint32_t i = 0; i < n; ++i) {
-                    pack_tile<true>(i, wide_, i);
-                }
+                pack_tiles(wide_, 0, n);
                 tile_regs_release_math_clear();
             }
         }
@@ -351,7 +468,9 @@ namespace nn {
         }
 
         // `count` tiles of sums as the result's, turned or not.
-        bool give(uint32_t from, uint32_t count, bool turned, bool wide) {
+        __attribute__((noipa)) bool give(
+            uint32_t from, uint32_t count, bool turned, bool wide
+        ) {
             if (!compute_.reserve_back(ready_.made, 1)) {  // the last one is written
                 return false;
             }
@@ -359,10 +478,10 @@ namespace nn {
             pack_adds(false);
             const uint32_t to = wide ? wide_ : left_;
             write_at(to, arena_ + p_.at_out);
-            reconfig_data_format_srca(right_, wide_);
+            unpack_wide(true);
             for (uint32_t at = 0; at < count; at += kDstTiles) {
                 const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
-                copy_init(wide_);
+                unpack_init(wide_);
                 tile_regs_acquire_math_clear();
                 for (uint32_t i = 0; i < n; ++i) {
                     load_wide(from + (at + i) * kSumBytes, i);
@@ -375,12 +494,10 @@ namespace nn {
                 }
                 tile_regs_commit();
                 tile_regs_wait();
-                for (uint32_t i = 0; i < n; ++i) {
-                    pack_tile<true>(i, to, at + i);
-                }
+                pack_tiles(to, at, n);
                 tile_regs_release_math_clear();
             }
-            reconfig_data_format_srca(wide_, right_);
+            unpack_wide(false);
             cb_push_back(ready_.made, 1);
             return true;
         }
@@ -401,10 +518,10 @@ namespace nn {
                 }
                 const uint32_t rounds = sum_rounds(p_);
                 for (uint32_t round = 0; round < rounds; ++round) {
-                    if (!compute_.wait_front(ready_.came, 1)) {
+                    if (!wait(ready_.came)) {
                         return false;
                     }
-                    cb_pop_front(ready_.came, 1);
+                    pop(ready_.came);
                     add_came(sum_round(p_, here_.strip.rank, round));
                     if (!settled() || !tell_summed()) {
                         return false;
@@ -424,11 +541,7 @@ namespace nn {
 
         // Tells mover B that the sums it sends, or has sent to it, are done with.
         bool tell_summed() {
-            if (!compute_.reserve_back(ready_.summed, 1)) {
-                return false;
-            }
-            cb_push_back(ready_.summed, 1);
-            return true;
+            return push(ready_.summed);
         }
 
         // The other cores' tiles `tiles` of the sums, added to this core's.
@@ -436,25 +549,23 @@ namespace nn {
             pack_wide(true);
             pack_adds(true);
             write_at(wide_, arena_ + p_.at_sums + tiles.first * kSumBytes);
-            reconfig_data_format_srca(right_, wide_);
+            unpack_wide(true);
             for (uint32_t rank = 0; rank < p_.strip; ++rank) {
                 if (rank == here_.strip.rank) {
                     continue;
                 }
                 const uint32_t from = arena_ + p_.at_came + rank * p_.chunk * kSumBytes;
-                copy_init(wide_);
+                unpack_init(wide_);
                 tile_regs_acquire_math_clear();
                 for (uint32_t i = 0; i < tiles.count; ++i) {
                     load_wide(from + i * kSumBytes, i);
                 }
                 tile_regs_commit();
                 tile_regs_wait();
-                for (uint32_t i = 0; i < tiles.count; ++i) {
-                    pack_tile<true>(i, wide_, i);
-                }
+                pack_tiles(wide_, 0, tiles.count);
                 tile_regs_release_math_clear();
             }
-            reconfig_data_format_srca(wide_, right_);
+            unpack_wide(false);
         }
 
         const AttentionBackward& p_;
@@ -466,7 +577,7 @@ namespace nn {
         uint32_t q_ = 0, g_ = 0, out_ = 0, lse_ = 0, k_ = 0, v_ = 0;
     };
 
-    __attribute__((noinline)) inline bool make_backward(
+    __attribute__((noipa)) inline bool make_backward(
         km::Compute& compute,
         uint32_t core,
         uint32_t arena,
