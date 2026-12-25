@@ -14,6 +14,11 @@ def is_available():
     return True
 
 
+#: torch.utils.checkpoint reads it to keep the generator's state for the recomputation;
+#: tt's generator is there before a card is open.
+_initialized = True
+
+
 def is_initialized():
     """True when the cards are open."""
     return _C.cards() > 0

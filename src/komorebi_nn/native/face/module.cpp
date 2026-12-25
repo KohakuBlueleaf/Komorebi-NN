@@ -283,7 +283,8 @@ namespace knn::face {
     }
 
     void naming::card_raises() {
-        const std::string name = c10::str("aten::", current_op());
+        const std::string op = current_op();
+        const std::string name = op.starts_with("komorebi_nn") ? op : "aten::" + op;
         if (first_without(name)) {
             TORCH_WARN(
                 name,

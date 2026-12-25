@@ -60,7 +60,8 @@ namespace knn {
         scatter,
         scan,
         sort,
-        nonzero
+        nonzero,
+        count_
     };
 
     // Whether the cards have a kernel for `call`: the one list, also for the host

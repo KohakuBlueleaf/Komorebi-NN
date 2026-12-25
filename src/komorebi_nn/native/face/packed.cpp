@@ -140,6 +140,7 @@ namespace knn::face {
         bool causal,
         double scale
     ) {
+        const naming::Scope scope("komorebi_nn.sdpa_varlen");
         const auto r = (
             bridge().attention(
                 heads_first(q),
@@ -168,6 +169,7 @@ namespace knn::face {
         bool causal,
         double scale
     ) {
+        const naming::Scope scope("komorebi_nn.sdpa_varlen");
         const auto g = bridge().attention_backward(
             heads_first(grad),
             heads_first(q),

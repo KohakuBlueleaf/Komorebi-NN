@@ -17,6 +17,7 @@ The host device runs these, and warns.
 | `adaptive_max_pool3d` | `nn.functional.adaptive_max_pool3d` |
 | `cumprod` | `cumprod`, `linalg.vander`, `masked.cumprod` |
 | `cumsum` | `cumsum`, `cumulative_trapezoid`, `logcumsumexp`, `masked.cumsum`, `masked_scatter`, `multinomial`, `repeat_interleave`, `unique`, `unique_consecutive` |
+| `komorebi_nn.sdpa_varlen` | `komorebi_nn.sdpa_varlen` |
 | `max_pool2d_with_indices` | `max_pool2d_with_indices_backward`, `nn.functional.max_pool1d`, `nn.functional.max_pool2d` |
 | `max_pool3d_with_indices` | `nn.functional.max_pool3d` |
 | `sort` | `argsort`, `isin`, `masked.median`, `median`, `mode`, `msort`, `nanmedian`, `nanquantile`, `quantile`, `sort`, `unique` |
