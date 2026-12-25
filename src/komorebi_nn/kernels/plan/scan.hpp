@@ -32,20 +32,9 @@ namespace nn::plan {
         call.n = from.sizes.back();
         call.pages = (call.count + kPageItems - 1) / kPageItems;
         std::tie(call.source, call.first) = in_rows(from, card, commands);
-        // written where they belong when that is rows in this order
         std::vector<std::pair<View, View>> after;
-        const auto made = [&](const View& target) {
-            const View to = last_of(target, dim);
-            if (dense_from(to) == 0) {
-                return to.store.address;
-            }
-            Store rows{0, to.store.type, false, to.sizes};
-            rows.address = scratch_of(rows, card);
-            after.push_back({View::whole(rows), to});
-            return rows.address;
-        };
-        call.values = made(out);
-        call.places = places ? made(*places) : 0;
+        call.values = made_in_rows(last_of(out, dim), card, after);
+        call.places = places ? made_in_rows(last_of(*places, dim), card, after) : 0;
         Command command;
         command.kernel = Kernel::scan;
         command.cores = std::min({card.cores, call.pages, kMostStates});

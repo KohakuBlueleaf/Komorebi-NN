@@ -213,15 +213,7 @@ namespace nn {
             return give(compute, done, at);
         }
         const uint32_t pages = (task.items + kPageItems - 1) >> kPageShift;
-        const uint32_t bytes = kPageItems << item_shift(call.made);
-        for (uint32_t i = 0; i < pages && bytes != 4096; ++i) {
-            narrowed(made + i * 4096, call.made);
-            copy_words(
-                reinterpret_cast<const uint32_t*>(made + i * 4096),
-                reinterpret_cast<uint32_t*>(made + i * bytes),
-                bytes >> 2
-            );
-        }
+        const uint32_t bytes = narrow_pages(made, pages, call.made);
         slots[0] = {made, task.page, pages, call.values, bytes, 0, 0, {}};
         settle_stores(made + pages * bytes - 4);
         if (!give(compute, done, at)) {

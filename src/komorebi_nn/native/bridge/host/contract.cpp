@@ -394,10 +394,7 @@ namespace knn::host {
             std::vector<double> y(shape.count(), -INFINITY), places(y.size(), -1);
             s.products([&](int64_t yp, int64_t xp, int64_t) {
                 const double v = x[xp];
-                if (
-                    places[yp] < 0 ||
-                    (!std::isnan(y[yp]) && (std::isnan(v) || v > y[yp]))
-                ) {
+                if (places[yp] < 0 || std::isnan(v) || v > y[yp]) {
                     y[yp] = v;
                     places[yp] = static_cast<double>(xp % plane);
                 }

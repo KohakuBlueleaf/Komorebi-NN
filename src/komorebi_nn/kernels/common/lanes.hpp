@@ -64,6 +64,20 @@ namespace nn {
         }
     }
 
+    // Pages of 32-bit elements side by side as pages of `type`; a page's bytes then.
+    inline uint32_t narrow_pages(uint32_t at, uint32_t pages, uint8_t type) {
+        const uint32_t bytes = kPageItems << item_shift(type);
+        for (uint32_t i = 0; i < pages && bytes != 4096; ++i) {
+            narrowed(at + i * 4096, type);
+            copy_words(
+                reinterpret_cast<const uint32_t*>(at + i * 4096),
+                reinterpret_cast<uint32_t*>(at + i * bytes),
+                bytes >> 2
+            );
+        }
+        return bytes;
+    }
+
 }  // namespace nn
 
 #endif
