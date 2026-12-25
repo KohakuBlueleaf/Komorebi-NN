@@ -84,7 +84,9 @@
  * a1 a2 the status page's NoC address, a3 the PCIe tile (x | y << 16) */
 
 /* a4 card | commands in flight << 8, a5 the first call's number, a6 the first line's
- * a7 a8 the error records' NoC address (inside 2 MiB) */
+ * a7 a8 the error records' NoC address (inside 2 MiB), a9 the offset from the thread's
+ * argument block of a word that is KNQ_GONE once the host's process is */
+#define KNQ_GONE 0x454E4F47u  /* the thread then ends and writes no host memory */
 #define KNQ_REGION_BLOCKS 0   /* the thread's region: KNQ_WINDOW blocks */
 #define KNQ_PLACE_BYTES 1088u /* a block's, copied by whole lines, in 64-byte steps */
 #define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_PLACE_BYTES)

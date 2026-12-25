@@ -307,6 +307,7 @@ uint32_t sim_card(const SimCard* card) {
     const auto records = reinterpret_cast<uint64_t>(card->records);
     serve.a7 = static_cast<uint32_t>(records);
     serve.a8 = static_cast<uint32_t>(records >> 32);
+    serve.a9 = KNQ_LIST_BYTES;  // the word behind the list
     const uint32_t result = kmx_program(&serve);
     nn_blocks_close();
     return result;

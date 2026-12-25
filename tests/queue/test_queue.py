@@ -172,6 +172,15 @@ def test_cards_that_stop_are_named(made):
         queue.fill(tensor, 0)
 
 
+def test_a_process_that_is_gone_is_not_written_to(made):
+    """The driver's word ends every card's thread, and none answers into the memory."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 26)
+    queue.fill(queue.empty(1, True), 0)
+    queue.wait(queue.last())
+    assert queue.gone()
+
+
 @pytest.mark.parametrize("cards, seed", [(1, 1), (2, 2), (3, 3), (4, 4)])
 def test_exchanges_equal_the_host_reference(made, cards, seed):
     """Random exchanges between every pair of placements (through_host.hpp)."""

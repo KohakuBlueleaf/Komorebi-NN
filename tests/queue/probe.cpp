@@ -137,6 +137,22 @@ namespace {
             return queue->call(name, reads, {&out, 1}, commands, crosses);
         }
 
+        // The process is gone, as the driver's word tells every card: whether the
+        // threads ended and wrote nothing into the status page any more.
+        bool gone() {
+            const uint8_t* status = sim->cards[0].status;
+            const std::vector<uint8_t> before(status, status + KNQ_STATUS_BYTES);
+            for (SimCard& card : sim->cards) {
+                const uint32_t word = KNQ_GONE;
+                std::memcpy(card.list + KNQ_LIST_BYTES, &word, sizeof(word));
+            }
+            for (auto& thread : sim->threads) {
+                thread.join();
+            }
+            sim->threads.clear();
+            return std::equal(before.begin(), before.end(), status);
+        }
+
         // What the session's own transfers leave in what they have of the channels.
         void session_writes() {
             for (SimCard& card : sim->cards) {
@@ -334,7 +350,7 @@ namespace {
             card.bank_bytes = bank_bytes;
             card.channel = channels[c];
             card.status = status;
-            card.list = sim->room(KNQ_LIST_BYTES);
+            card.list = sim->room(KNQ_LIST_BYTES + 64);
             card.most = most;
             card.first_call = static_cast<uint32_t>(first_call);
             card.first_line = first_line;
@@ -402,6 +418,7 @@ NB_MODULE(probe, m) {
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
         .def("alone", &Calls::alone)
         .def("session_writes", &Calls::session_writes)
+        .def("gone", &Calls::gone)
         .def("send", &Calls::send)
         .def("fail", &Calls::fail)
         .def("hang", &Calls::hang)

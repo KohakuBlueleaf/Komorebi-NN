@@ -1,6 +1,7 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import atexit
 import contextlib
 import copy
 import functools
@@ -244,6 +245,8 @@ class Cards:
             self.log.save()
             said(f"the cards did not open; the log: {self.log.path}")
             raise
+        # until close(): dropped unclosed, it would free memory the threads write into
+        atexit.register(self.close)
         self.log.save()
         if programs is families:  # what every session loads
             built_mark(len(cards)).touch()  # not open(): as Log.save
@@ -326,8 +329,8 @@ class Cards:
             bus = session.island(i).device.driver_device()[1]
             lane = native.Lane(bus, x, y, base + at, status.ctypes.data)
             self.lanes.append(lane)
-            stop = base + LAYOUT["KMX_LIM_STOP"]
-            self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
+            gone = LAYOUT["KMX_LIM_STOP"] + 4  # beside the word of the run's own stop
+            self.files[i].write_at_close((x, y), base + gone, WORDS["KNQ_GONE"])
             page, base, tile = lane.host()
             base += records
             self.run.island(i).submit(
@@ -343,6 +346,7 @@ class Cards:
                     FIRST,
                     base & 0xFFFFFFFF,
                     base >> 32,
+                    gone - LAYOUT["KMX_LIM_ARGS"],
                 ],
             )
             places.append(self._place(i, channel, bank))
@@ -425,6 +429,7 @@ class Cards:
     def close(self):
         """Stops the run and closes the cards: the queue made from this is closed. An
         interrupt waits until the cards are stopped."""
+        atexit.unregister(self.close)
         with uninterrupted():
             # the threads write into this process's memory while they run: a queue that
             # stood or was interrupted left them running, so they are stopped first
