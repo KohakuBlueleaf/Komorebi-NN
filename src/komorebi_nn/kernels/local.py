@@ -34,7 +34,7 @@ class Local(
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
     tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
-    @km.handler(overlay=True)
+    @km.handler
     def clear(self):
         """The words other cores write set to zero, once after the load."""
         km.cxx(

@@ -272,8 +272,8 @@ class Cards:
             session.island(i).transfer_chunk = None
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
-            self.run = session.load(
-                self._placed(), deadline=deadline, wait=deadline + 5.0
+            self.run = session.load(  # buffers: an added class has the arena's
+                self._placed(), deadline=deadline, wait=deadline + 5.0, buffers=0
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
