@@ -774,7 +774,8 @@ namespace knn {
             if (!there) {
                 throw Error(
                     "a download from card " + std::to_string(at) +
-                    " did not arrive: the call is done but its last bytes are not here" +
+                    " did not arrive: the call is done but its last bytes are not "
+                    "here" +
                     log_
                 );
             }
