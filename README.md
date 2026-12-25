@@ -8,7 +8,7 @@ kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` ru
 slow, for trying code; it warns where a card would raise. `examples/conv_block.py` is a block beside its answer on the CPU.
 `examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, `examples/classifier.py` a
 vision transformer that tells them apart, each in about two minutes. `examples/language.py` trains on the text of
-Python's manual and writes; its sampling needs `KOMOREBI_NN_CPU_FALLBACK=1`, since the cards have no `topk` and `cumsum` yet.
+Python's manual and writes; its sampling needs `KOMOREBI_NN_CPU_FALLBACK=1`, since the cards have no `cumsum` yet.
 
 ```python
 import torch
