@@ -69,6 +69,7 @@ namespace nn {
     public:
         static constexpr bool kPages = false;
         static constexpr uint32_t kTilesAStep = 4;  // the mover looks up between them
+        static constexpr uint32_t kRowsAStep = 4;
 
         // `self`: the NoC address of this core's L1.
         Gather(
@@ -87,8 +88,8 @@ namespace nn {
             zero_(arena + p.at_zero + lane * kZeroBytes),
             self_(self),
             line_(16u << item_shift(p.a.type)) {
-            if (lane >= p.lanes_a) {
-                return;  // no lane of the plan: past the zeros the source rows begin
+            if (lane >= p.hands) {
+                return;  // no hand of the plan: past the zeros the source rows begin
             }
             for (uint32_t at = 0; at < kZeroBytes; at += 4) {
                 *l1_words(zero_ + at) = 0;
@@ -140,7 +141,9 @@ namespace nn {
                     }
                     return true;
                 case kRows:
-                    read_row();
+                    for (uint32_t i = 0; i < kRowsAStep && state_ == kRows; ++i) {
+                        read_row();
+                    }
                     return true;
                 case kRowsCome:
                     if (landed(0)) {

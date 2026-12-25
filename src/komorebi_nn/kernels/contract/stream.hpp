@@ -24,9 +24,10 @@ namespace nn {
         uint32_t bytes;         // of a chunk at most
         uint32_t parts;         // of a chunk
         uint32_t part_bytes;    // of one at most
-        uint32_t stage;         // where lane 0 makes parts to hand on; lane 1 behind it
-        uint32_t stages;        // of a lane; 0: the caster makes all, in their places
+        uint32_t stage;         // where hand 0 makes parts to pass on; hand 1 behind it
+        uint32_t stages;        // of a hand; 0: the caster makes all, in their places
         uint32_t lanes;         // casters: one for every so many-th part, on its mover
+        uint32_t hands;         // movers of a core that make parts, the lanes' first
         uint32_t noc;           // of lane 0; lane 1's is the other
         uint32_t cells;
 
@@ -58,14 +59,14 @@ namespace nn {
             return (
                 stages == 0
                     ? caster(part % lanes)
-                    : group.core(part / lanes % group.count(), grid_x)
+                    : group.core(part / hands % group.count(), grid_x)
             );
         }
 
         // The word of a maker where the cores count `part`'s place freed.
         uint32_t free_at(uint32_t part) const {
-            const uint32_t lane = part % lanes;
-            return cell_at(cells, kFree) + (lane * kMostPlaces + place(part)) * 4;
+            const uint32_t hand = part % hands;
+            return cell_at(cells, kFree) + (hand * kMostPlaces + place(part)) * 4;
         }
     };
 
@@ -94,6 +95,7 @@ namespace nn {
             bytes,
             stage,
             strip.count > 1 ? stages : 0,
+            lanes,
             lanes,
             1,
             cells
@@ -188,8 +190,22 @@ namespace nn {
         uint64_t casters_[2] = {};       // each lane's
     };
 
+    // Whether all this mover's writes are acknowledged but those of results. The count
+    // of all is read first: a result acknowledged in between never hides a cast.
+    inline bool casts_landed() {
+        const uint32_t left = (
+            noc_nonposted_writes_acked[noc_index] -
+            NOC_STATUS_READ_REG(noc_index, NIU_MST_WR_ACK_RECEIVED)
+        );
+        return (
+            left ==
+            NOC_STATUS_READ_REG(noc_index, NIU_MST_REQS_OUTSTANDING_ID(kTagResults))
+        );
+    }
+
     // A lane's caster: sends the parts that are with it to the group's other cores, a
-    // multicast for each run of those that touch, one after the other.
+    // broadcast for each run of those that touch. No broadcast may meet another on its
+    // way: the caster is the core where its NoC enters the group.
     template <typename Core>
     class Caster {
     public:
@@ -235,6 +251,9 @@ namespace nn {
                 }
                 bytes_ = part(next_);
                 set_cell(route_.cells, kSend + lane_, next_ + 1);
+                invalidate_l1_cache();
+                static_cast<void>(cell(route_.cells, kSend + lane_));  // it is in L1
+                word_ = cell_at(route_.cells, kSend + lane_);
                 at_ = run_at_ = 0;
                 state_ = kData;
             }
@@ -259,43 +278,57 @@ namespace nn {
         static constexpr uint32_t kMostRuns = 30;
         static constexpr uint32_t kPacket = NOC_MAX_BURST_SIZE;
 
-        // Gives the NoC the part's packets, then its word, as it takes them: the mover
-        // asks for pages meanwhile.
+        // Gives the NoC the part and its word, run after run. A broadcast goes when the
+        // last one is acknowledged, a core's own packets as the NoC takes them: the
+        // mover asks for pages meanwhile.
         bool send() {
             bool goes = false;
-            while (state_ == kData && noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
-                goes = true;
-                if (at_ >= bytes_.count) {
-                    send_word();
-                    state_ = kWord;
-                    break;
-                }
-                const uint32_t left = bytes_.count - at_, at = bytes_.first + at_;
-                write(run_[run_at_], at, at, left < kPacket ? left : kPacket);
-                if (++run_at_ == runs_) {
-                    run_at_ = 0;
+            while (state_ == kData) {
+                const Run& run = run_[run_at_];
+                if (!run.one) {
+                    if (!casts_landed()) {
+                        return goes;
+                    }
+                    broadcast(run);
+                } else if (!noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
+                    return goes;
+                } else if (at_ < bytes_.count) {
+                    const uint32_t from = bytes_.first + at_;
+                    noc_async_write(from, run.noc + from, packet(at_));
                     at_ += kPacket;
+                    goes = true;
+                    continue;
+                } else {
+                    noc_async_write(word_, run.noc + valid_at(), 4);
+                }
+                goes = true;
+                at_ = 0;
+                if (++run_at_ == runs_) {
+                    state_ = kWord;
                 }
             }
             return goes;
         }
 
-        void send_word() {
-            const uint32_t word = kSend + lane_;
-            invalidate_l1_cache();
-            static_cast<void>(cell(route_.cells, word));  // the store is in L1
-            for (uint32_t i = 0; i < runs_; ++i) {
-                const uint32_t to = cell_at(route_.cells, valid_);
-                write(run_[i], cell_at(route_.cells, word), to, 4);
+        // The part's packets and its word to a rectangle, one linked transaction: this
+        // NoC may be asked for nothing else before its last request.
+        void broadcast(const Run& run) {
+            for (uint32_t at = 0; at < bytes_.count; at += kPacket) {
+                const uint32_t from = bytes_.first + at;
+                noc_async_write_multicast(
+                    from, run.noc + from, packet(at), run.others, true
+                );
             }
+            noc_async_write_multicast(word_, run.noc + valid_at(), 4, run.others);
         }
 
-        void write(const Run& run, uint32_t from, uint32_t to, uint32_t bytes) {
-            if (run.one) {
-                noc_async_write(from, run.noc + to, bytes);
-            } else {
-                noc_async_write_multicast(from, run.noc + to, bytes, run.others);
-            }
+        uint32_t packet(uint32_t at) const {
+            const uint32_t left = bytes_.count - at;
+            return left < kPacket ? left : kPacket;
+        }
+
+        uint32_t valid_at() const {
+            return cell_at(route_.cells, valid_);
         }
 
         void find_runs() {
@@ -353,7 +386,7 @@ namespace nn {
         enum State : uint32_t { kNone, kData, kWord } state_ = kNone;
 
         Band bytes_ = {};  // of the part: where, and how many
-        uint32_t at_ = 0, run_at_ = 0;
+        uint32_t at_ = 0, run_at_ = 0, word_ = 0;
         Run run_[kMostRuns];
     };
 
@@ -371,11 +404,11 @@ namespace nn {
             caster_(core, route, lane, total),
             lane_(lane),
             total_(total),
-            each_(route.makers() * route.lanes),
+            each_(route.makers() * route.hands),
             alone_(route.group.count() == 1),
             staged_(route.stages != 0) {
             own_ = landed_ = total_;
-            for (uint32_t i = 0; i < each_ && lane < route.lanes; i += route.lanes) {
+            for (uint32_t i = 0; i < each_ && lane < route.hands; i += route.hands) {
                 if (route.maker(i + lane) == core.args().me) {
                     own_ = landed_ = i + lane;
                 }
@@ -524,7 +557,7 @@ namespace nn {
 
         // The part to the caster's place, then its word.
         void hand(uint32_t bytes, uint32_t valid) {
-            const uint32_t to = route_.caster(lane_);
+            const uint32_t to = route_.caster(landed_ % route_.lanes);
             if (bytes != 0) {
                 noc_async_write(
                     made_at(landed_), core_.core_noc(to, place_at(landed_)), bytes

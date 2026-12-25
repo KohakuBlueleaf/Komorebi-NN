@@ -51,6 +51,7 @@ namespace nn {
             arena + (left ? p.stage_a : p.stage_b),
             left ? p.stages_a : p.stages_b,
             left ? p.lanes_a : p.lanes_b,
+            left ? p.hands : p.lanes_b,
             uint32_t(left ? p.swapped : 1 ^ p.swapped),
             left ? cells : cell_at(cells, kSide)
         };

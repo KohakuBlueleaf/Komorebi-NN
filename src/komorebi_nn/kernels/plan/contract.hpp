@@ -131,17 +131,17 @@ namespace nn::plan {
         const auto stage = [&](uint32_t lines, uint32_t parts, uint32_t line) {
             return uint64_t(part_tiles(lines * inner, parts)) * (line / inner);
         };
-        place(p.stage_a, stage(p.block_m, p.parts_a, line_a) * p.lanes_a * p.stages_a);
+        place(p.stage_a, stage(p.block_m, p.parts_a, line_a) * p.hands * p.stages_a);
         place(p.stage_b, stage(p.block_n, p.parts_b, line_b) * p.lanes_b * p.stages_b);
         if (p.gather) {
             const Copies::Need need = copies->need(p.block_m, p.block_t);
             p.raw_rows = copies->need(p.block_m, held_taps(p)).rows;
             p.table_pages = need.pages;
-            place(p.at_table, uint64_t(need.pages) * kTablePage * p.lanes_a);
-            place(p.at_zero, kZeroBytes * p.lanes_a);
+            place(p.at_table, uint64_t(need.pages) * kTablePage * p.hands);
+            place(p.at_zero, kZeroBytes * p.hands);
             place(
                 p.at_raw,
-                uint64_t(p.raw_rows) * p.block_c * tile_bytes(p.a.type) * p.lanes_a
+                uint64_t(p.raw_rows) * p.block_c * tile_bytes(p.a.type) * p.hands
             );
         }
         place(p.at_a, uint64_t(a) * p.slots_a);
@@ -235,7 +235,7 @@ namespace nn::plan {
         if (p.rect_x > 1 && p.rect_y > 1) {
             sends.b = cores > 1 ? cores * costs.sent : 0;
         } else {
-            sends.b = cast(p.rect_x > 1 ? 1 : wide, p.rect_y > 1 ? 1 : high);
+            sends.b = cast(p.columns_apart() ? 1 : wide, p.rows_apart() ? 1 : high);
         }
         return sends;
     }
@@ -334,7 +334,7 @@ namespace nn::plan {
 
         // A mover's own work: the caster's, or its share of the parts it makes.
         const double makers_a = (
-            std::min((p.stages_a ? double(column_bands(p)) : 1.0) * p.lanes_a, parts_a)
+            std::min((p.stages_a ? double(column_bands(p)) : 1.0) * p.hands, parts_a)
         );
         const double makers_b = std::min(double(p.lanes_b), parts_b);
         double make_a = a * costs.issue;
@@ -351,7 +351,7 @@ namespace nn::plan {
             );
         }
         e.movers = std::max(make_a / makers_a, make_b / makers_b);
-        if (p.lanes_a + p.lanes_b > 2) {
+        if (p.hands + p.lanes_b > 2) {
             e.movers = make_a / makers_a + make_b / makers_b;
         }
         const double cast_a = a * size_a / 2048 * sends.a / p.lanes_a;
@@ -483,11 +483,11 @@ namespace nn::plan {
             parts = (
                 gathers ? 1 : std::clamp(up(tiles, kPartTiles), 1u, kMostPlaces / in_l1)
             );
-            stages = !gathers || alone ? 0 : streamed > cores * lanes ? 2 : 1;
+            stages = !gathers || alone ? 0 : streamed > cores * p.hands ? 2 : 1;
             return part_tiles(tiles, parts) <= kMostTiles;
         };
         const uint32_t cores_a = column_bands(p), cores_b = row_bands(p);
-        p.keeps_rows = p.gather && cores_a == 1 && p.lanes_a == 1 && p.pieces > 1;
+        p.keeps_rows = p.gather && cores_a == 1 && p.hands == 1 && p.pieces > 1;
         return (
             one(
                 p.block_m,
@@ -521,7 +521,7 @@ namespace nn::plan {
         const double bytes_a = double(p.rows) * tile_bytes(p.a.type);
         const double bytes_b = double(p.columns) * tile_bytes(p.b.type);
         const bool through = straight(p);
-        const Sends sends = sends_of(p, card, costs);
+        Sends sends;
         const Hot hot = hot_of(p, card.banks);
         Product best = p;
         Estimate time;
@@ -541,9 +541,12 @@ namespace nn::plan {
             }
             return true;
         };
-        for (uint32_t lanes = 1; lanes < 4; ++lanes) {
+        for (uint32_t lanes = 1; lanes < 6; ++lanes) {
             p.lanes_a = lanes == 2 ? 2 : 1;
             p.lanes_b = lanes == 3 ? 2 : 1;
+            // Both movers make what one casts: a gathered chunk is passed to it.
+            p.hands = lanes == 2 || lanes == 4 ? 2 : 1;
+            p.apart = lanes == 5;
             if (lanes > 1 && chunks == 1) {
                 break;
             }
@@ -551,9 +554,14 @@ namespace nn::plan {
             // to a NoC.
             const bool single = p.rect_x > 1 && p.rect_y > 1;
             const bool casts_b = !single && row_bands(p) > copies_of_b(p);
-            if (lanes > 1 && casts_b && column_bands(p) > 1) {
-                break;
+            if (
+                (lanes > 1 && lanes < 4 && casts_b && column_bands(p) > 1) ||
+                (lanes == 4 && (!p.gather || column_bands(p) == 1)) ||
+                (p.apart && (column_bands(p) > 1 || p.cell_x == p.split_x))
+            ) {
+                continue;
             }
+            sends = sends_of(p, card, costs);
             // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
             // caster of a column reads by the first, one of a row by the other.
             p.swapped = (

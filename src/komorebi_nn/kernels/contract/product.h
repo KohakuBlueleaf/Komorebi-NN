@@ -76,6 +76,8 @@ namespace nn {
         uint8_t held_a, held_b;    // 1: one chunk serves all blocks of a run
         uint8_t swapped;           // 1: lane 0 of a is mover B, of b mover A
         uint8_t lanes_a, lanes_b;  // casters of a group, one on each mover's NoC
+        uint8_t hands;             // movers of a core that make parts of a
+        uint8_t apart;             // 1: each column of cores reads b for itself
         // Parts to be handed to the caster that each core of a group makes; 0: the
         // caster reads all, each into its own place.
         uint8_t stages_a, stages_b;
@@ -91,6 +93,16 @@ namespace nn {
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;
         uint32_t at_turned, at_turned_b;     // tiles compute transposes, or makes fp32
         uint32_t at_table, at_raw, at_zero;  // of a gather's lane 0; lane 1's behind
+
+        // Whether the cores that have the same columns touch only along a row, or down
+        // a column.
+        bool rows_apart() const {
+            return rect_x == 1 && rect_y > 1;
+        }
+
+        bool columns_apart() const {
+            return rect_y == 1 && (rect_x > 1 || apart);
+        }
     };
 
     static_assert(sizeof(Product) <= kBlockBytes);
@@ -131,10 +143,10 @@ namespace nn {
     // The groups that each read the columns of b that they share.
     inline uint32_t copies_of_b(const Product& p) {
         return (
-            p.rect_x == 1 && p.rect_y > 1
-                ? p.cell_y / p.rect_y / p.split_y
-                : p.rect_y == 1 && p.rect_x > 1
-                    ? p.cell_x / p.rect_x / p.split_x
+            p.columns_apart()
+                ? p.cell_x / p.rect_x / p.split_x
+                : p.rows_apart()
+                    ? p.cell_y / p.rect_y / p.split_y
                     : 1
         );
     }
@@ -214,8 +226,7 @@ namespace nn {
             a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
             // Of b's rows or columns of cores that do not touch, each reads its own: a
             // cast to one far off would cross others on its way.
-            const bool rows_apart = p.rect_x == 1 && p.rect_y > 1;
-            const bool columns_apart = p.rect_y == 1 && p.rect_x > 1;
+            const bool rows_apart = p.rows_apart(), columns_apart = p.columns_apart();
             b = {
                 columns_apart ? x : x - ax * p.rect_x,
                 rows_apart ? y : y - ay * p.rect_y,
