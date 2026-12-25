@@ -93,7 +93,9 @@ namespace nn {
         void read_tile(uint32_t at) {
             const uint32_t of_q = turns_.count * p_.head;
             const uint32_t of_g = turns_.count * p_.value;
-            const Pages& from = (at < of_q ? p_.q : at < of_q + of_g ? p_.g : p_.out);
+            const HeadPages& from = (
+                at < of_q              ? p_.q : at < of_q + of_g ? p_.g : p_.out
+            );
             const uint32_t wide = at < of_q ? p_.head : p_.value;
             const uint32_t n = (
                 at < of_q
@@ -189,7 +191,7 @@ namespace nn {
                 }
                 reading_ = true;
                 at_ = 0;
-                keys_ = keys_of(p_, block_);
+                keys_ = key_block(p_, block_);
             }
             const uint32_t pages = keys_.count * key_tiles(p_);
             if (at_ < pages) {
@@ -226,7 +228,7 @@ namespace nn {
 
         void read_tile(uint32_t at) {
             const uint32_t of_k = keys_.count * p_.head;
-            const Pages& from = at < of_k ? p_.k : p_.v;
+            const HeadPages& from = at < of_k ? p_.k : p_.v;
             const uint32_t wide = at < of_k ? p_.head : p_.value;
             const uint32_t n = at < of_k ? at : at - of_k;
             const uint32_t key = n / wide, column = n - key * wide;
@@ -321,7 +323,7 @@ namespace nn {
         }
 
     private:
-        void write(const Pages& to, uint32_t run, uint32_t row, uint32_t column) {
+        void write(const HeadPages& to, uint32_t run, uint32_t row, uint32_t column) {
             const uint32_t bytes = tile_bytes(to.type);
             const uint32_t page = (
                 batch_page(to, run) + static_cast<int32_t>(row) * to.row +
@@ -373,7 +375,7 @@ namespace nn {
         uint32_t words,
         uint32_t ready
     ) {
-        fill_tile(arena + p.at_mask, p.rest_keys == 0 ? 0 : 0xF149F149, p.rest_keys);
+        fill_last_keys(arena + p.at_mask, p.rest_keys, p.weights.causal);
         // -1e30 where a tile of logarithms holds none: their largest is the row's
         for (uint32_t i = 0; i < kSumBytes / 4; ++i) {
             l1_words(arena + p.at_blank)[i] = 0xF149F2CA;
@@ -394,7 +396,17 @@ namespace nn {
             return false;
         }
         BackwardRows<Core> rows(core, p, arena, ready);
-        return run_all(core, rows);
+        MaskBlocks<Core, AttentionBackward, BackwardTurns> masks(
+            core,
+            p,
+            BackwardTurns(p, core.args().me),
+            1,
+            p.rest_keys,
+            p.rest_rows,
+            arena,
+            words
+        );
+        return run_all(core, rows, masks);
     }
 
     // Mover B's part.

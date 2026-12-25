@@ -67,6 +67,8 @@ namespace knn {
         bool causal = false;
         double scale = 1;
         std::vector<int64_t> offsets_q, offsets_k;
+        double dropout = 0;
+        Draw draw{};  // of numbers for [Sq, B, H, Sk]
     };
 
     class Bridge {

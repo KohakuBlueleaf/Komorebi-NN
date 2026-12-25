@@ -13,6 +13,8 @@
 
 #if defined(TRISC_MATH) || defined(TRISC_PACK)
 
+#include "../common/threefry.hpp"
+#include "attention.h"
 #include "ckernel.h"
 #include "ckernel_ops.h"
 #include "cmath_common.h"
@@ -38,6 +40,8 @@ namespace nn::vec {
     // u in 512 .. 768 has the power's exponent and mantissa in its own: 2^(u - 639).
     constexpr float kLeast = 512.0f, kUnity = 639.0f;
     constexpr float kMoves = kUnity + 16;  // v moves when a power is above 2^16
+    // A row whose keys so far are all masked, their scores -1e30, has a v above this.
+    constexpr float kUnseen = 1e20f;
 
     inline void load_bits(uint32_t to, uint32_t bits) {
         TT_SFPLOADI(to, sfpi::SFPLOADI_MOD0_UPPER, bits >> 16);
@@ -148,14 +152,16 @@ namespace nn::vec {
             if constexpr (first) {
                 TTI_SFPMAD(L0, kFactor, L7, L1, 1);
             } else {
+                // as for the first keys, not by a difference: v may be 1e30
                 TTI_SFPLOAD(L1, 0, kStay, kState);
-                TTI_SFPMAD(L0, kFactor, L1, L2, 0);
-                TTI_SFPMAD(L2, kOne, L7, L3, 2);
-                TTI_SFPMOV(0, L2, L4, 0);
+                TTI_SFPMAD(L0, kFactor, L1, L4, 0);
+                TTI_SFPMAD(L0, kFactor, L7, L3, 1);
                 TTI_SFPGT(0, L5, L4, 8);
                 TTI_SFPOR(0, L4, L6, 0);
                 TTI_SFPAND(0, L4, L3, 0);
-                TTI_SFPMAD(L3, kOne, L1, L1, 1);
+                TTI_SFPNOT(0, L4, L4, 0);
+                TTI_SFPAND(0, L4, L1, 0);
+                TTI_SFPOR(0, L3, L1, 0);
             }
             TTI_SFPNOP;
             TTI_SFPSTORE(L1, 0, kStay, kState);
@@ -176,16 +182,23 @@ namespace nn::vec {
         }
     }
 
-    // Score tile t in place as 2^(s scale + v - 639): two vectors at a time.
-    template <uint32_t t>
+    // Score tile t in place as 2^(s scale + v - 639): two vectors at a time. `bounded`:
+    // at most 2^61, where v is too large to be exact.
+    template <uint32_t t, bool bounded>
     inline void power_tile() {
-        constexpr uint32_t body = 21;
+        constexpr uint32_t body = bounded ? 25 : 21;
         load_replay_buf<Exec>(0, body, [] {
             TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
             TTI_SFPLOAD(L0, 0, kStay, 0);
             TTI_SFPLOAD(L3, 0, kStay, 2);
             TTI_SFPMAD(L0, kFactor, L7, L0, 0);
             TTI_SFPMAD(L3, kFactor, L7, L3, 0);
+            if constexpr (bounded) {
+                TTI_SFPLOADI(L1, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);  // 700
+                TTI_SFPLOADI(L4, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);
+                TTI_SFPSWAP(0, L1, L0, 1);
+                TTI_SFPSWAP(0, L4, L3, 1);
+            }
             TTI_SFPSWAP(0, L0, kFloor, 1);
             TTI_SFPSWAP(0, L3, kFloor, 1);
             TTI_SFPSHFT(9, L0, L0, 5);
@@ -209,16 +222,16 @@ namespace nn::vec {
         }
     }
 
-    template <uint32_t tiles>
+    template <uint32_t tiles, bool bounded>
     inline void powers() {
         load_const(L6, kC0);
         math::clear_dst_reg_addr();
-        power_tile<0>();
+        power_tile<0, bounded>();
         if constexpr (tiles > 1) {
-            power_tile<1>();
+            power_tile<1, bounded>();
         }
         if constexpr (tiles > 2) {
-            power_tile<2>();
+            power_tile<2, bounded>();
         }
         math::clear_dst_reg_addr();
     }
@@ -258,8 +271,9 @@ namespace nn::vec {
         });
     }
 
-    // Tiles 0 .. tiles - 1 over tile 3, whose columns are all alike.
-    inline void divide(uint32_t tiles) {
+    // Tiles 0 .. tiles - 1 times `times` over tile 3, whose columns are all alike;
+    // `masked`: 0 in rows that saw no key, their v in tile 2.
+    inline void divide(uint32_t tiles, uint32_t times, bool masked) {
         each_band([&] {
             TTI_SFPLOAD(L7, 0, kStay, kState);
             TTI_SFPARECIP(0, L7, L1, 0);
@@ -267,6 +281,14 @@ namespace nn::vec {
             TTI_SFPMAD(L1, L2, L1, L1, 0);
             TTI_SFPMAD(L7, L1, kOne, L2, 1);
             TTI_SFPMAD(L1, L2, L1, L7, 0);
+            load_bits(L6, times);
+            TTI_SFPMUL(L7, L6, kZero, L7, 0);
+            if (masked) {
+                TTI_SFPLOAD(L3, 0, kStay, 128);
+                load_const(L4, kUnseen);
+                TTI_SFPGT(0, L3, L4, 8);  // all ones where v is below
+                TTI_SFPAND(0, L4, L7, 0);
+            }
 #pragma GCC unroll 1
             for (uint32_t i = 0; i < 4 * tiles; ++i) {
                 const uint32_t at = (i >> 2) * 64 + (i >> 1 & 1) * 16 + (i & 1) * 2;
@@ -278,7 +300,8 @@ namespace nn::vec {
     }
 
     // Rows' natural logarithms of sums of powers: tile 0 = ln2 (log2(sum in tile 0) +
-    // 639 - v), v in tile 1. log2 of a mantissa within 2e-5.
+    // 639 - v), v in tile 1; 1e30 in rows that saw no key, whose weights are then 0 in
+    // the gradients. log2 of a mantissa within 2e-5.
     inline void logarithms() {
         each_band([] {
             constexpr float series[] = {
@@ -306,12 +329,71 @@ namespace nn::vec {
             TTI_SFPMAD(L5, kOne, L7, L5, 2);
             load_const(L6, 0.69314718f);
             TTI_SFPMUL(L5, L6, kZero, L5, 0);
-            TTI_SFPNOP;
+            load_const(L6, kUnseen);
+            TTI_SFPGT(0, L6, L7, 8);  // where v is above
+            load_const(L6, 1e30f);
+            TTI_SFPAND(0, L7, L6, 0);
+            TTI_SFPNOT(0, L7, L7, 0);
+            TTI_SFPAND(0, L7, L5, 0);
+            TTI_SFPOR(0, L6, L5, 0);
             TTI_SFPSTORE(L5, 0, kStay, 0);
         });
     }
 
+    // Tile `to` zeroed where dropout takes the weights, whose first has number `first`.
+    // Rows begin at a pair of numbers, which one counter gives.
+    __attribute__((noinline)) inline void drop(
+        uint32_t to, uint32_t first, const Weights& w
+    ) {
+        const uint32_t row_pairs = w.row_step / 2;
+        {
+            const sfpi::vInt place = sfpi::vConstTileId;  // 16 row + column, even
+            sfpi::vInt pair = sfpi::shft(place & 14, -1);
+            v_if((place & 16) != 0) {
+                pair = pair + static_cast<int>(row_pairs);
+            }
+            v_endif;
+            v_if((place & 32) != 0) {
+                pair = pair + static_cast<int>(2 * row_pairs);
+            }
+            v_endif;
+            sfpi::l_reg[sfpi::LRegs::LReg3] = pair;
+        }
+        load_bits(L4, 0 - w.below);
+        load_bits(L5, w.key[0]);
+        load_bits(L6, w.key[1]);
+        load_bits(L7, third_key(w.key[0], w.key[1]));
+#pragma GCC unroll 1
+        for (uint32_t band = 0; band < 16; ++band) {  // four rows of a face each
+            const uint32_t row = (band & 3) * 4 + (band >> 3) * 16;
+            const uint32_t pair = (first / 2 + row * row_pairs + (band >> 2 & 1) * 8);
+            load_bits(L0, pair + w.counter[0]);
+            TTI_SFPIADD(0, L3, L0, kSame);
+            load_bits(L1, w.counter[1]);
+            threefry<L5>();
+            TTI_SFPSHFT(-8 & 0xFFF, L0, L0, 5);
+            TTI_SFPSHFT(-8 & 0xFFF, L1, L1, 5);
+            TTI_SFPIADD(0, L4, L0, sfpi::SFPIADD_MOD1_CC_GTE0);
+            TT_SFPSTORE(kZero, 0, kStay, 64 * to + 4 * band);
+            TTI_SFPENCC(3, 0, 0, 10);
+            TTI_SFPIADD(0, L4, L1, sfpi::SFPIADD_MOD1_CC_GTE0);
+            TT_SFPSTORE(kZero, 0, kStay, 64 * to + 4 * band + 2);
+            TTI_SFPENCC(3, 0, 0, 10);
+        }
+    }
+
     // ---- the gradients ----
+
+    // `bits`, an fp32, in every element of tile 2.
+    inline void fill_kept(uint32_t bits) {
+        load_bits(L0, bits);
+        each_band([] {
+            TTI_SFPSTORE(L0, 0, kStay, 128);
+            TTI_SFPSTORE(L0, 0, kStay, 130);
+            TTI_SFPSTORE(L0, 0, kStay, 144);
+            TTI_SFPSTORE(L0, 0, kStay, 146);
+        });
+    }
 
     // Tile 2 += tile 0 times tile 1, over the columns of each half face; the first time
     // =, as these loads see what Dst held before.
@@ -366,7 +448,8 @@ namespace nn::vec {
     }
 
     // Tile 1 = scale times tile 0 times (tile 1 - m), m in the state's left odd
-    // columns.
+    // columns; `drops`: tile 1 times tile 2 before, tile 0 times it after.
+    template <bool drops>
     inline void differences(uint32_t scale) {
         load_bits(L6, scale);
         each_band([] {
@@ -376,10 +459,20 @@ namespace nn::vec {
                 const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
                 TT_SFPLOAD(L0, 0, kStay, at);
                 TT_SFPLOAD(L1, 0, kStay, 64 + at);
-                TTI_SFPMAD(L1, kOne, L7, L1, 2);
+                if constexpr (drops) {
+                    TT_SFPLOAD(L2, 0, kStay, 128 + at);
+                    TTI_SFPMAD(L1, L2, L7, L1, 2);
+                    TTI_SFPMUL(L0, L2, kZero, L2, 0);
+                } else {
+                    TTI_SFPMAD(L1, kOne, L7, L1, 2);
+                }
                 TTI_SFPMUL(L0, L6, kZero, L0, 0);
                 TTI_SFPMUL(L0, L1, kZero, L0, 0);
-                TTI_SFPNOP;
+                if constexpr (drops) {
+                    TT_SFPSTORE(L2, 0, kStay, at);
+                } else {
+                    TTI_SFPNOP;
+                }
                 TT_SFPSTORE(L0, 0, kStay, 64 + at);
             }
         });

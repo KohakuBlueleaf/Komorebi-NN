@@ -503,7 +503,7 @@ namespace nn {
     }
 
     // `core`: this core's number on its card.
-    inline bool make_product(
+    __attribute__((noinline)) inline bool make_product(
         km::Compute& compute,
         uint32_t core,
         uint32_t arena,

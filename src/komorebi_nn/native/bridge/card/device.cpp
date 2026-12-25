@@ -615,14 +615,43 @@ namespace knn {
     namespace {
 
         void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
-            const bool plain = !how.mask && !how.causal && how.offsets_q.empty();
-            if (!plain || q.shape[1] != k.shape[1]) {
+            const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
+            if (!plain || q.shape[1] != k.shape[1] || how.scale < kLeastScale) {
                 throw Error(
-                    "attention: a mask, causal, packed sequences and shared heads of k "
-                    "and v do not run on the cards yet; compose it under "
-                    "torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
+                    "attention: a mask with causal, packed sequences, shared heads of "
+                    "k "
+                    "and v and a scale below 0.01 do not run on the cards yet; compose "
+                    "it under torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
                 );
             }
+        }
+
+        // Card `card`'s part of what a call asks of the weights; `mask` is kept there.
+        plan::Weighing weighing(
+            const Attention& how, const Operand& q, int card, plan::View& mask
+        ) {
+            plan::Weighing out;
+            if (how.mask) {
+                mask = view_of(how.mask, card);
+                out.mask = &mask;
+            }
+            out.causal = how.causal;
+            out.dropout = how.dropout;
+            out.draw = {how.draw.seed, how.draw.offset, false, list(how.draw.steps)};
+            const Dims first = q.start(card);
+            for (int i = 0; i < 3; ++i) {
+                out.draw.offset += static_cast<uint64_t>(first[i] * how.draw.steps[i]);
+            }
+            return out;
+        }
+
+        std::vector<Tensor> with_mask(
+            std::vector<Tensor> operands, const Operand& mask
+        ) {
+            if (mask) {
+                operands.push_back(mask.base);
+            }
+            return operands;
         }
 
     }  // namespace
@@ -653,13 +682,14 @@ namespace knn {
             operands.push_back(lse);
         }
         run("attention",
-            operands,
+            with_mask(operands, how.mask),
             [&](int c, const plan::Card& at, Commands& commands) {
                 if (q.local(c).count() == 0) {
                     return;
                 }
                 const plan::View sums = lse ? view_of(Operand(lse, cards()), c)
                                             : plan::View{};
+                plan::View mask;
                 plan::plan_attention(
                     view_of(q, c),
                     view_of(k, c),
@@ -667,6 +697,7 @@ namespace knn {
                     view_of(out, c),
                     lse ? &sums : nullptr,
                     how.scale,
+                    weighing(how, q, c, mask),
                     fidelity(),
                     at,
                     commands
@@ -688,21 +719,25 @@ namespace knn {
     ) {
         plain_attention(how, q, k);
         run("attention_backward",
-            {
-                grad.base,
-                q.base,
-                k.base,
-                v.base,
-                out.base,
-                lse.base,
-                dq.base,
-                dk.base,
-                dv.base
-            },
+            with_mask(
+                {
+                    grad.base,
+                    q.base,
+                    k.base,
+                    v.base,
+                    out.base,
+                    lse.base,
+                    dq.base,
+                    dk.base,
+                    dv.base
+                },
+                how.mask
+            ),
             [&](int c, const plan::Card& at, Commands& commands) {
                 if (q.local(c).count() == 0) {
                     return;
                 }
+                plan::View mask;
                 plan::plan_attention_backward(
                     view_of(grad, c),
                     view_of(q, c),
@@ -711,6 +746,7 @@ namespace knn {
                     view_of(out, c),
                     view_of(lse, c),
                     how.scale,
+                    weighing(how, q, c, mask),
                     fidelity(),
                     view_of(dq, c),
                     view_of(dk, c),

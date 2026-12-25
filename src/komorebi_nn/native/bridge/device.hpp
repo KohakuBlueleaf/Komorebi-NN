@@ -122,13 +122,20 @@ namespace knn {
     // to the scores. causal: query r sees keys 0 .. r. offsets_q / offsets_k (empty:
     // none): B is 1 and the sequence dim holds sequences back to back, the k-th from
     // offsets[k] to offsets[k + 1]; a query sees the keys of its own sequence, with
-    // causal the first min(Lk, r + 1 + Lk - Lq) of them.
+    // causal the first min(Lk, r + 1 + Lk - Lq) of them. dropout: a weight is 0 where
+    // its uniform number of `draw` is not below 1 - dropout, else over that; the
+    // numbers count keys, heads, the batch, then queries.
     struct Attention {
         Operand mask;
         bool causal = false;
         double scale = 1;
         std::vector<int64_t> offsets_q, offsets_k;
+        double dropout = 0;
+        Draw draw{};
     };
+
+    // The least scale the cards' attention takes.
+    constexpr double kLeastScale = 0.01;
 
     // Bytes on the fullest card.
     // Of matmul, conv, attention and their gradients: bridge.hpp's bounds.
@@ -166,8 +173,8 @@ namespace knn {
         }
 
         // Whether attention() runs for one head's q [Sq, D] and v [Sk, Dv]; `plain`:
-        // without a mask, causal, or fewer heads of k than of q. Else the face composes
-        // it of matmul and softmax.
+        // as many heads of k as of q, not both a mask and causal, a scale of 0.01 or
+        // more. Else the face composes it of matmul and softmax.
         virtual bool attends(DType, const Dims&, const Dims&, bool) const {
             return true;
         }

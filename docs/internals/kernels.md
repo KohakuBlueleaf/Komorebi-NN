@@ -245,7 +245,17 @@ in one command. The matrix of scores never leaves the registers.
   heads is a view.
 - Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
   before and after. Every tile is cleared past its operand's end: its padding may be infinite.
-- A mask, causal, fp32 and fewer heads of k than of q are composed by torch (`Device::attends`).
+- Causal: a row's keys end at its diagonal tile, whose later keys get -1e30. The rest is not
+  computed.
+- A mask becomes tiles first: bf16 of a bool one, fp32 of one that is added, less each row's
+  largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
+  tiles lie in the registers before the products are added to them. A query that sees no key gives
+  0; one whose keys all have the same finite value, however low, gives their softmax.
+- Dropout: the row's tile of weights is drawn again for each tile, the numbers of the face's
+  composed form (`common/threefry.hpp`, `Weights` in attention.h), and set to 0 where they say so
+  before it meets v. The sum of P is taken before. The backward draws the same tile again.
+- fp32, a mask beside causal, a scale below 0.01 and fewer heads of k than of q are composed of
+  matmul and softmax by the face (`Device::attends`).
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 
@@ -255,6 +265,8 @@ in one command. The matrix of scores never leaves the registers.
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
 - A head is one core's. Where there are fewer heads than cores, its query rows are shared out, and
   a reduction adds what each core gives for dk and dv.
+- With dropout g v^T is taken over the kept weights, and dv = P^T g too; m needs nothing, as `out`
+  holds it.
 - The sums of a head's keys must fit the arena (`Device::attends_backward`), else it is composed.
 
 One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which

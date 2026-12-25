@@ -9,24 +9,25 @@
 namespace nn {
 
     struct AttentionBackward {
-        Pages g, q, k, v, out, dq, dk, dv;  // their batches: `runs` heads; dk and dv:
-                                            // `parts` times as many
-        uint32_t lse;                       // bank address: a line a tile row
-        uint32_t runs, rows, keys;          // tile rows of a head's queries and keys
-        uint32_t parts;                     // cores that share a head's rows
+        // Their batches: `runs` heads; dk's and dv's `parts` times as many.
+        HeadPages g, q, k, v, out, dq, dk, dv;
+        uint32_t lse;               // bank address: a line a tile row
+        uint32_t runs, rows, keys;  // tile rows of a head's queries and keys
+        uint32_t parts;             // cores that share a head's rows
         uint32_t cores;
         uint32_t factor, scale;        // fp32: scale times log2(e), scale
         uint8_t rest_rows, rest_keys;  // of the last tile; 0: all 32
         uint8_t rest_head, rest_value;
         uint8_t head, value;  // tiles across: of q and k, of v
         uint8_t fidelity;
+        Weights weights;
         uint8_t block_rows, block_keys;  // at once
         uint8_t slots_rows, slots_keys;
         uint8_t results;  // tiles of dk and dv written at once
 
         // L1, in bytes from the arena's start.
         uint32_t at_mask, at_blank, at_lines, at_lse, at_rows, at_turned, at_state;
-        uint32_t at_p, at_d, at_dq, at_sums, at_keys, at_out;
+        uint32_t at_p, at_d, at_dq, at_sums, at_keys, at_out, at_masks;
     };
 
     static_assert(sizeof(AttentionBackward) <= kBlockBytes);
@@ -43,12 +44,6 @@ namespace nn {
     // Blocks of keys; one stays in L1 for all turns of a head.
     inline uint32_t key_blocks(const AttentionBackward& p) {
         return (p.keys + p.block_keys - 1) / p.block_keys;
-    }
-
-    inline Band keys_of(const AttentionBackward& p, uint32_t block) {
-        return ProductBlock::cut(
-            {0, p.keys}, false, block * p.block_keys, p.block_keys
-        );
     }
 
     // A core's turns, some rows of a head each.
