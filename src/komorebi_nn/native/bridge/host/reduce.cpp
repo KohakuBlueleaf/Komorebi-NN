@@ -333,6 +333,7 @@ namespace knn::host {
 
     Tensor HostDevice::nonzero(const Operand& in) {
         count("nonzero");
+        tell(Call::nonzero);
         const std::vector<double> x = read(in, 0);
         const int64_t n = std::count_if(x.begin(), x.end(), [](double v) {
             return v != 0;

@@ -57,6 +57,11 @@ namespace knn::host {
             return true;
         }
 
+        bool runs(Call call) const override {
+            asked() = call;
+            return true;
+        }
+
         std::vector<std::pair<std::string, int64_t>> counts() const override;
 
         void map(const Program&, Operands, Operands) override;
@@ -139,10 +144,18 @@ namespace knn::host {
 
         void count(const char* what, int64_t n = 1);
 
+        // Tells of `call` where no card has its kernel and nobody asked runs() just
+        // before: who asks has another way.
         void tell(Call call) const {
-            if (!on_cards(call) && card_raises_) {
+            const bool known = std::exchange(asked(), Call::count_) == call;
+            if (!on_cards(call) && !known && card_raises_) {
                 card_raises_();
             }
+        }
+
+        static Call& asked() {
+            thread_local Call last = Call::count_;
+            return last;
         }
 
         void multiplied(int card, int64_t n);

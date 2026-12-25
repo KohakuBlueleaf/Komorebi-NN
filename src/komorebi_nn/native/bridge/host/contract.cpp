@@ -156,6 +156,7 @@ namespace knn::host {
         const Operand& dx
     ) {
         count("conv_input_grad");
+        tell(Call::conv_input_grad);
         for (int c = 0; c < cards_; ++c) {
             const Dims& shape = dx.local(c);
             const Sizes s(shape, w_in.local(c), grad.local(c), window);
@@ -173,6 +174,7 @@ namespace knn::host {
         const Operand& grad, const Operand& x_in, const Window& window, const Tensor& dw
     ) {
         count("conv_weight_grad");
+        tell(Call::conv_weight_grad);
         for (int c = 0; c < cards_; ++c) {
             const Dims shape = dw.local(cards_, c);
             const Sizes s(x_in.local(c), shape, grad.local(c), window);
@@ -283,6 +285,9 @@ namespace knn::host {
         const Tensor& lse
     ) {
         count("attention");
+        if (!how.offsets_q.empty() && card_raises_) {  // no card takes packed ones
+            card_raises_();
+        }
         for (int c = 0; c < cards_; ++c) {
             const Scores s(q_in, k_in, how, c);
             const std::vector<double> v = read(v_in, c);
@@ -325,6 +330,7 @@ namespace knn::host {
         const Operand& dv
     ) {
         count("attention_backward");
+        tell(Call::attention_backward);
         for (int c = 0; c < cards_; ++c) {
             const Scores s(q_in, k_in, how, c);
             const std::vector<double> v = read(v_in, c), g = read(grad, c);

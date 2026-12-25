@@ -61,12 +61,18 @@ def lacking(op, dtype):
     return [c for c in calls if c is not None], [g for g in gradients if g is not None]
 
 
+def packed():
+    """The one function of komorebi_nn's own that no card runs."""
+    x = torch.randn(5, 2, 32, device="tt", requires_grad=True)
+    knn.sdpa_varlen(x, x, x, [0, 2, 5]).sum().backward()
+
+
 def main():
     """Runs every operator and writes the page."""
     left_out = SKIP - {"argsort"}
     names = [n for n in OPERATORS if n[0] != "_" and n[:5] != "torch"]
     names = [n for n in names if n not in left_out]
-    whole, some, needs, gradient, narrow = [], [], {}, [], []
+    whole, some, needs, gradient, narrow, integer = [], [], {}, [], [], []
     warnings.simplefilter("ignore")
     for name in names:
         op = OPERATORS[name]
@@ -82,8 +88,13 @@ def main():
                 needs.setdefault(kernel.split("::")[1].split(".")[0], []).append(name)
         elif any(gradients):
             gradient.append(name)
+        elif any("" in c for c in lacking(op, torch.int64)[0]):
+            integer.append(name)
         elif any("" in c for c in lacking(op, torch.complex64)[0]):
             narrow.append(name)
+
+    for kernel in attempt(packed):
+        needs[kernel] = ["komorebi_nn.sdpa_varlen"]
 
     def line(operators):
         return ", ".join(f"`{n}`" for n in sorted(operators))
@@ -96,6 +107,7 @@ def main():
         ("On no device", whole),
         ("With some arguments", some),
         ("Their gradient", gradient),
+        ("With integers", integer),
         ("With complex64", narrow),
     ):
         text += [f"\n## {title}\n\n{line(operators) or 'None.'}"]
