@@ -78,6 +78,7 @@ namespace {
 
     uint8_t* image = nullptr;
     uint32_t base = 0, banks = 8;
+    uint64_t bank_bytes = 0;  // not 0: the image is bank after bank of so many bytes
     std::vector<Area> areas;
     Counts counts;
     char wrong[256];
@@ -138,6 +139,9 @@ namespace {
             return nullptr;
         }
         const uint64_t at = address - base;
+        if (bank_bytes != 0) {
+            return image + bank * bank_bytes + at;
+        }
         return image + (at / 4096 * banks + bank) * 4096 + at % 4096;
     }
 
@@ -597,6 +601,11 @@ namespace {
 }  // namespace
 
 extern "C" {
+
+// The next calls' memory holds bank after bank, `each` bytes of one; 0: 4096 in turn.
+void nn_blocks_banks(uint64_t each) {
+    bank_bytes = each;
+}
 
 // Runs a move by blocks; the first fault, or null. more: the storages the call may
 // touch, five words each.
