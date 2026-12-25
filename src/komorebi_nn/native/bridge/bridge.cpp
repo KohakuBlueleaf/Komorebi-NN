@@ -450,6 +450,16 @@ namespace knn {
         return opened(partial, inputs[0].dtype());
     }
 
+    Tensor Bridge::widened(const Input& in) {
+        std::lock_guard<std::mutex> hold(terms_lock_);
+        const Tensor terms = static_cast<const Terms&>(*in.base.storage).terms;
+        if (!terms || terms.dtype != DType::fp32) {
+            return {};
+        }
+        open_bytes_ -= bytes_of(terms.dtype, terms.count());  // opened() counts them
+        return opened(terms, DType::fp32);
+    }
+
     // ---- operands ----
 
     Tensor Bridge::contiguous(const Operand& in) {
