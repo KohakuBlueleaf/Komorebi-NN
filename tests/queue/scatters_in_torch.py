@@ -143,6 +143,7 @@ def main():
     parser.add_argument("--cards", type=int, default=1)
     parser.add_argument("--cases", type=int, default=300)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--no-times", action="store_true", help="as for a prebuild")
     args = parser.parse_args()
     komorebi_nn.mesh(range(args.cards))
     wrong = 0
@@ -178,7 +179,8 @@ def main():
                 wrong += bad
                 told = f"cross_entropy {shape} {list(how)} {str(dtype)[6:]}"
                 print(f"{told}: loss {loss:.1e}, gradient {grad:.1e}", "WRONG" * bad)
-    times()
+    if not args.no_times:
+        times()
     komorebi_nn.close()
     return bool(wrong)
 

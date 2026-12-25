@@ -45,15 +45,14 @@ def train(model, data):
         if step == 10:  # the first steps make the optimizer's state
             komorebi_nn.synchronize()
             began = time.perf_counter()
-        out = model(x)
-        error = out.detach() - target
-        out.backward(error * (2 / error.numel()))  # of the mean square
+        loss = nn.functional.mse_loss(model(x).float(), target.float())
+        loss.backward()
         optimizer.step()
         optimizer.zero_grad()
-        losses.append(error)
+        losses.append(loss.detach())
     komorebi_nn.synchronize()
     seconds = (time.perf_counter() - began) / (len(data) - 10)
-    return [error.cpu().float().square().mean().item() for error in losses], seconds
+    return torch.stack(losses).tolist(), seconds
 
 
 def main():

@@ -67,44 +67,44 @@ namespace knn::face {
         return g;
     }
 
+    Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen) {
+        const at::Generator& g = gen && gen->defined() ? *gen : default_generator();
+        TORCH_CHECK(
+            g.device().type() == c10::DeviceType::PrivateUse1,
+            "Expected a 'tt' device type for generator but found '",
+            g.device().type(),
+            "'; make it with torch.Generator('tt')"
+        );
+        auto* own = static_cast<Generator*>(g.unsafeGetGeneratorImpl());
+        const uint64_t count = Bridge::random_count(shape);
+        const std::lock_guard<std::mutex> hold(own->mutex_);
+        // a draw starts at a pair, and the low word of its counter does not wrap
+        uint64_t from = own->used + (own->used & 1);
+        if ((from >> 1 & 0xFFFFFFFF) + count / 2 > uint64_t{1} << 32) {
+            from = ((from >> 33) + 1) << 33;
+        }
+        own->used = from + count;
+        return {own->key, from};
+    }
+
     namespace {
 
         using T = at::Tensor;
         using Ints = at::IntArrayRef;
 
-        // Numbers for `like`, of its sizes and placed as its values are.
-        Tensor draw(RandomKind kind, DType dtype, const T& like, const Gen& gen) {
-            const at::Generator& g = gen && gen->defined() ? *gen : default_generator();
-            TORCH_CHECK(
-                g.device().type() == c10::DeviceType::PrivateUse1,
-                "Expected a 'tt' device type for generator but found '",
-                g.device().type(),
-                "'; make it with torch.Generator('tt')"
-            );
-            auto* own = static_cast<Generator*>(g.unsafeGetGeneratorImpl());
-            const Dims shape = dims(like.sizes());
-            uint64_t from = 0;
-            {
-                std::lock_guard<std::mutex> hold(own->mutex_);
-                const uint64_t count = Bridge::random_count(shape);
-                from = own->used;
-                if (count && from >> 33 != (from + count - 1) >> 33) {
-                    from = (from + count - 1) >> 33 << 33;  // one high word a draw
-                }
-                own->used = from + count;
-            }
-            const Placement place = place_for(like, dtype, shape);
-            return bridge().random(kind, dtype, shape, own->key, from, place);
+        // A number for each element of the map, from `gen`.
+        Value draw(Map& m, RandomKind kind, const Gen& gen, bool halves = false) {
+            Draw how = next_draw(m.shape(), gen);
+            how.halves = halves;
+            return m.draw(kind, how);
         }
 
         // self = fn(draws), written through any view.
         template <class F>
-        T& drawn(T& self, RandomKind kind, const Gen& gen, F fn) {
+        T& drawn(T& self, RandomKind kind, const Gen& gen, F fn, bool halves = false) {
             if (self.numel()) {
-                const DType dtype = kind == RandomKind::bits ? DType::i32 : DType::fp32;
-                const Tensor r = draw(kind, dtype, self, gen);
                 Map m(self.sizes());
-                m.to(self, fn(m, m(r)));
+                m.to(self, fn(m, draw(m, kind, gen, halves)));
                 m.run();
             }
             return self;
@@ -127,15 +127,8 @@ namespace knn::face {
                 return mean == 0 ? self : self.add_(mean);
             }
             real(self, "normal_");
-            if (mean == 0 && std == 1 && self.numel()) {
-                settle(
-                    self,
-                    draw(RandomKind::normal, held_as(self.scalar_type()), self, gen)
-                );
-                return self;
-            }
             return drawn(self, RandomKind::normal, gen, [&](Map&, Value z) {
-                return z * std + mean;
+                return mean == 0 && std == 1 ? z : z * std + mean;
             });
         }
 
@@ -153,16 +146,13 @@ namespace knn::face {
                 " > to=",
                 to
             );
-            if (from == 0 && to == 1 && self.numel()) {
-                settle(
-                    self,
-                    draw(RandomKind::uniform, held_as(self.scalar_type()), self, gen)
-                );
-                return self;
-            }
-            return drawn(self, RandomKind::uniform, gen, [&](Map&, Value u) {
-                return u * (to - from) + from;
-            });
+            // rounded to nearest, a bf16 in [0, 1) would be 1 now and then
+            const bool unit = from == 0 && to == 1;
+            const auto spread = [&](Map&, Value u) {
+                return unit ? u : u * (to - from) + from;
+            };
+            const bool halves = unit && held_as(self.scalar_type()) == DType::bf16;
+            return drawn(self, RandomKind::uniform, gen, spread, halves);
         }
 
         T& normal_tensors_out(const T& mean, const T& std, Gen gen, T& out) {
@@ -290,7 +280,8 @@ namespace knn::face {
         T& randperm_out(int64_t n, Gen gen, T& out) {
             fit(out, {n});
             if (n) {
-                const Tensor keys = draw(RandomKind::bits, DType::i32, out, gen);
+                Map m(out);
+                const Input keys = m.held(DType::i32, draw(m, RandomKind::bits, gen));
                 settle(out, bridge().sort(keys, 0, false, n).second);
             }
             return out;
@@ -328,12 +319,9 @@ namespace knn::face {
                 return at.clamp_max(p.size(-1) - 1);
             }
             Map m(p.sizes());
-            const Tensor u = draw(RandomKind::uniform, DType::fp32, p, gen);
-            const Value weight = m.f(w);
+            const Value u = draw(m, RandomKind::uniform, gen), weight = m.f(w);
             const T keys = (
-                m.result(
-                    at::kFloat, where(weight == 0, -INFINITY, log1p(-m(u)) / weight)
-                )
+                m.result(at::kFloat, where(weight == 0, -INFINITY, log1p(-u) / weight))
             );
             return std::get<1>(at::topk(keys, count, -1));
         }
@@ -345,9 +333,8 @@ namespace knn::face {
                 return {x.clone(), at::ones(x.sizes(), x.options().dtype(at::kBool))};
             }
             const double keep = 1 - p;
-            const Tensor u = draw(RandomKind::uniform, DType::fp32, x, std::nullopt);
             Map m(x.sizes());
-            const Value kept = m(u) < keep;
+            const Value kept = draw(m, RandomKind::uniform, std::nullopt) < keep;
             const T y = (
                 m.make(x.scalar_type(), where(kept, m.f(x) * (keep ? 1 / keep : 0), 0))
             );

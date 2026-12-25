@@ -445,7 +445,7 @@ namespace nn::plan {
             in_types.push_back(input.store.type);
         }
         const uint8_t wide_type = integer ? kI32 : kFp32;
-        Lowering lowered(program, space.place.store, {}, in_types, {wide_type});
+        Lowering lowered(program, space.place.store, {}, {}, in_types, {wide_type});
         if (lowered.placed) {
             throw std::invalid_argument(
                 "a reduced program has no index leaves: give the places as an input"
@@ -638,7 +638,7 @@ namespace nn::plan {
             space.zones = {zone};
             head.zones = 1;
             Feed read(to.shape, fields, View::whole(to), fixed, card, commands);
-            const Lowering none(Program{}, to, {}, {}, {});
+            const Lowering none(Program{}, to, {}, {}, {}, {});
             add(to, read, writes, none, std::min<int64_t>(card.cores, space.groups));
         };
         if (!parts.empty()) {

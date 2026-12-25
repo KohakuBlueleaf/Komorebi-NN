@@ -154,8 +154,7 @@ view in its `Input`. `into` names a map writing in place.
 | scan, gather and map | `masked_scatter` |
 | sort | `sort` `topk` |
 | nonzero | `nonzero` |
-| random (a map of the elements' coordinates) | `rand` `randn` |
-| random and map | `native_dropout` |
+| map with a draw, a random number for each element | `rand` `randn` `native_dropout` |
 | random and sort | `randperm` |
 
 Without a kernel for scatter (`Device::runs`), a sum of floats along an index, an embedding's gradient among
@@ -186,7 +185,7 @@ What the torch side of Kohaku-TT calls, and what it becomes.
 | `scatter` `index_copy_rows` | `scatter` |
 | `cumsum` `cumprod` | `scan` |
 | `sort` `topk` | `sort` |
-| `uniform` `normal` `bernoulli` `philox_uniform` `philox_enabled` | `random`, with `map` |
+| `uniform` `normal` `bernoulli` `philox_uniform` `philox_enabled` | `map` with a draw |
 | `upload` `upload_auto` `upload_placed` `download` `empty` `empty_auto` | `upload`, `download`, `empty` with `placement_for` |
 | `distribute`, and `replicated` `converted` `conversions_of` `reduce_add` `reduce_linear` `mesh_rs` | `place`; copies kept inside `Bridge` |
 | `placement` `dtype` `device_sizes` | fields of `Tensor` |

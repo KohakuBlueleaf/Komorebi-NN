@@ -5,7 +5,7 @@
 #include <ATen/ExpandUtils.h>
 
 #include "bridge/placing.hpp"
-#include "face/op.hpp"
+#include "face/convolution.hpp"
 
 namespace knn::face {
     namespace {
@@ -204,17 +204,7 @@ namespace knn::face {
             const T each = batched(m.result(x.scalar_type(), v), n), in = batched(x, n);
             const T w = ones_for(in, p.kernel);
             const T g = (
-                make(
-                    bridge().conv_input_grad(
-                        input(each),
-                        input(w),
-                        dims(in.sizes()),
-                        p.window,
-                        in.size(1),
-                        held_as(x.scalar_type())
-                    ),
-                    x.scalar_type()
-                )
+                input_grad(each, w, in.sizes(), p.window, in.size(1), x.scalar_type())
             );
             settle(out, input(x.dim() == n + 1 ? g.squeeze(0) : g));
             return out;

@@ -14,6 +14,12 @@ namespace nn {
         kRow,
         kColumn,
         kMatrix,
+        // a random number of the element's own: a word, uniform, normal (c: a register
+        // of
+        // its own); a: the number of the draw's first scalar (DrawScalar)
+        kDrawBits,
+        kDrawUniform,
+        kDrawNormal,
         // the bits of a; a as the packer takes a bf16: rounded to nearest even, or one
         // already
         kCopy,
@@ -113,12 +119,29 @@ namespace nn {
         uint8_t code, dst, a, b, c;
     };
 
+    // A draw's scalars. An element's number within the draw is kFirst, its row times
+    // kRowStep, its column times kColumnStep and what its matrix adds: for each of
+    // kOuter sizes from the finest a (size, step). Dense rows: the element's place for
+    // a column.
+    enum DrawScalar : uint8_t {
+        kCounterLow,  // the first counter's words, each with its key's word added
+        kCounterHigh,
+        kKeyLow,
+        kKeyHigh,
+        kHalves,
+        kFirst,
+        kRowStep,
+        kColumnStep,
+        kOuter,
+        kDrawScalars
+    };
+
     // The steps that keep a value of their own in register c.
     constexpr bool needs_spare(uint8_t code) {
         return (
-            code == kErf || code == kErfc || code == kErfinv || code == kLgamma ||
-            code == kDigamma || code == kPow || code == kAsinh || code == kAcosh ||
-            code == kAtanh || code == kIdiv || code == kGcd
+            code == kDrawNormal || code == kErf || code == kErfc || code == kErfinv ||
+            code == kLgamma || code == kDigamma || code == kPow || code == kAsinh ||
+            code == kAcosh || code == kAtanh || code == kIdiv || code == kGcd
         );
     }
 

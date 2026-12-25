@@ -15,12 +15,12 @@ from pathlib import Path
 import komorebi as km
 from komorebi import abi
 from komorebi.builder import flags
-from komorebi.device import mock
+from komorebi.device import mock, remembered
 from komorebi.device import native as metal
 from komorebi.program import thread
 from komorebi.session import process
+from komorebi.session.dispatch.left import DriverFile
 
-from komorebi_nn.driver import DriverFile, take_back
 from komorebi_nn.kernels.kernels import Kernels
 
 HERE = Path(__file__).resolve().parent
@@ -71,6 +71,28 @@ def ports_file():
     used = [source, HERE / "native" / "queue" / "abi.h"]
     digest = hashlib.sha256(b"".join(file.read_bytes() for file in used)).hexdigest()
     return metal.cache_directory() / f"komorebi-nn-{digest[:16]}" / "_cards.abi3.so"
+
+
+def built_mark(count):
+    """The file that says everything a session over `count` cards loads is built: named
+    by what the builds are made from."""
+    tree = metal.metal_tree()
+    digest = hashlib.sha256(remembered.code_digest().encode())
+    for folder in (Path(km.__file__).parents[1] / "komorebi_native", HERE):
+        for file in sorted(folder.rglob("*")):
+            if file.is_file() and file.suffix not in (".pyc", ".so"):
+                digest.update(file.name.encode() + file.read_bytes())
+    library = tree / "build" / "lib" / "libtt_metal.so"
+    made = library.stat().st_mtime_ns if library.exists() else 0
+    digest.update(f"{tree} {made} {os.environ.get('TT_METAL_CACHE')}".encode())
+    name = f"komorebi-nn-built-{count}-{digest.hexdigest()[:16]}"
+    return metal.cache_directory() / name
+
+
+def built(count):
+    """Whether built_mark is there, and tt-metal's cache beside it still."""
+    cache = Path(os.environ.get("TT_METAL_CACHE") or Path.home() / ".cache")
+    return built_mark(count).exists() and any(cache.glob("tt-metal-cache*"))
 
 
 @functools.cache
@@ -167,12 +189,14 @@ class Cards:
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
-        self.first, started = not ports_file().exists(), time.monotonic()
+        self.first, started = not built(len(cards)), time.monotonic()
         if self.first:
             said(
                 "first use: building the card module and the kernels, once for this "
                 "install and tt-metal tree (a minute or two); later starts take seconds"
             )
+        if self.first and not mock.active():
+            said("`python -m komorebi_nn.prebuild` does this before a card is taken")
         try:
             with self.log.metal_lines():
                 self._open(programs, cards, memory, in_flight, deadline, session)
@@ -182,9 +206,12 @@ class Cards:
             said(f"the cards did not open; the log: {self.log.path}")
             raise
         self.log.save()
+        if programs is families:  # what every session loads
+            built_mark(len(cards)).touch()  # not open(): as Log.save
         if self.first:
             seconds = time.monotonic() - started
-            said(f"cards open ({seconds:.0f} s); the build's report: {self.log.path}")
+            what = "built" if mock.active() else "cards open"
+            said(f"{what} ({seconds:.0f} s); the build's report: {self.log.path}")
 
     def _step(self, number, what):
         """At a first use, says the step of four that begins."""
@@ -195,9 +222,6 @@ class Cards:
         self._step(1, "the card module")
         ports()
         if not mock.active():
-            words = ports().hart_words()
-            for card in cards:
-                take_back(card, words)
             # ordinary files: a dying process closes its last file first, and once those
             # that ask for power are gone the driver takes it from a running X280
             self.files = [DriverFile(card) for card in cards]
@@ -260,9 +284,6 @@ class Cards:
             self.lanes.append(lane)
             stop = base + LAYOUT["KMX_LIM_STOP"]
             self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
-            for end in native.router_ends(bus):  # a file holds one such word
-                self.files.append(DriverFile(session.cards[i], held=True))
-                self.files[-1].write_at_close(end[:2], *end[2:])
             page, base, tile = lane.host()
             base += records
             self.run.island(i).submit(

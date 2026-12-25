@@ -2,11 +2,9 @@
 // the rest, which is built without it. Addresses go through Python as numbers.
 #include <immintrin.h>
 #include <nanobind/nanobind.h>
-#include <nanobind/stl/map.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
-#include <nanobind/stl/vector.h>
 
 #include <cstring>
 #include <llrt/tt_cluster.hpp>
@@ -18,12 +16,8 @@
 #include <umd/device/tt_device/tt_device.hpp>
 #include <umd/device/types/io_window_config.hpp>
 
-#include "fabric/fabric_builder_context.hpp"
-#include "fabric/fabric_context.hpp"
 #include "impl/context/metal_context.hpp"
 #include "queue/abi.h"
-#include "tt_metal/fabric/experimental/x280/include/x280_hart_protocol.h"
-#include "tt-metalium/experimental/fabric/control_plane.hpp"
 
 namespace {
 
@@ -127,64 +121,6 @@ namespace {
         std::unique_ptr<tt::umd::SysmemBuffer> status_;
     };
 
-    // The words by which a program on an X280 is ended: addresses of core 0's records,
-    // then values.
-    std::map<std::string, uint64_t> hart_words() {
-        const uint64_t control = X280_HART_CONTROL_ADDR(0);
-        const uint64_t state = X280_HART_STATE_ADDR(0);
-        return {
-            {"RUN", control + X280_HART_CONTROL_RUN_VALUE_OFFSET},
-            {"COMMAND", control + X280_HART_CONTROL_COMMAND_OFFSET},
-            {"RAN", state + X280_HART_STATE_RUN_VALUE_OFFSET},
-            {"PHASE", state + X280_HART_STATE_PHASE_OFFSET},
-            {"STOP", X280_HART_COMMAND_STOP},
-            {"RETURN_ACK", X280_HART_COMMAND_RETURN_ACK},
-            {"RUNNING", X280_HART_PHASE_RUNNING_ACTIVE_FW},
-            {"RETURNED", X280_HART_PHASE_RETURNED_TO_IDLE},
-            {"IDLE", X280_HART_PHASE_IDLE}
-        };
-    }
-
-    // What ends the link routers of the card on bus `bus`, as tt-metal's own close
-    // does: (x, y, address, word) for each; none on a card opened alone.
-    std::vector<std::tuple<uint32_t, uint32_t, uint64_t, uint32_t>> router_ends(
-        uint32_t bus
-    ) {
-        auto& context = tt::tt_metal::MetalContext::instance();
-        std::vector<std::tuple<uint32_t, uint32_t, uint64_t, uint32_t>> ends;
-        if (context.get_fabric_config() == tt::tt_fabric::FabricConfig::DISABLED) {
-            return ends;
-        }
-        const int chip = chip_on(bus);
-        const auto& control = context.get_control_plane();
-        const auto
-            [
-                address, signal
-            ] = (
-                control.get_fabric_context()
-                               .get_builder_context()
-                .get_fabric_router_termination_address_and_signal()
-            );
-        const auto node = control.get_fabric_node_id_from_physical_chip_id(chip);
-        for (const auto& [channel, _] : control.get_active_fabric_eth_channels(node)) {
-            const auto logical = (
-                cluster().get_soc_desc(chip).get_eth_core_for_channel(
-                    channel, tt::CoordSystem::LOGICAL
-                )
-            );
-            const auto core = cluster().get_virtual_coordinate_from_logical_coordinates(
-                chip, {logical.x, logical.y}, tt::CoreType::ETH
-            );
-            ends.emplace_back(
-                static_cast<uint32_t>(core.x),
-                static_cast<uint32_t>(core.y),
-                address,
-                static_cast<uint32_t>(signal)
-            );
-        }
-        return ends;
-    }
-
 }  // namespace
 
 NB_MODULE(_cards, m) {
@@ -194,6 +130,4 @@ NB_MODULE(_cards, m) {
         .def("port", &Lane::port)
         .def("host", &Lane::host)
         .def("close", &Lane::close);
-    m.def("router_ends", &router_ends);
-    m.def("hart_words", &hart_words);
 }

@@ -1,6 +1,6 @@
 // Convolutions, transposed ones, and their gradients: by the device's kernels, or made
 // of convolutions and matrix products where it has none.
-#include "face/op.hpp"
+#include "face/convolution.hpp"
 
 namespace knn::face {
     namespace {
@@ -232,27 +232,30 @@ namespace knn::face {
             return dw.reshape(w_sizes).to(dtype);
         }
 
-        T input_grad(
-            const T& grad,
-            const T& w,
-            Ints x_sizes,
-            const Window& win,
-            int64_t groups,
-            at::ScalarType dtype
-        ) {
-            Bridge& b = bridge();
-            if (!b.device().runs(Call::conv_input_grad)) {
-                return composed_input_grad(grad, w, x_sizes, win, groups, dtype);
-            }
-            const DType held = held_as(dtype);
-            const Dims sizes = dims(x_sizes);
-            return (
-                make(
-                    b.conv_input_grad(input(grad), input(w), sizes, win, groups, held),
-                    dtype
-                )
-            );
+    }  // namespace
+
+    T input_grad(
+        const T& grad,
+        const T& w,
+        Ints x_sizes,
+        const Window& win,
+        int64_t groups,
+        at::ScalarType dtype
+    ) {
+        Bridge& b = bridge();
+        if (!b.device().runs(Call::conv_input_grad)) {
+            return composed_input_grad(grad, w, x_sizes, win, groups, dtype);
         }
+        const DType held = held_as(dtype);
+        const Dims sizes = dims(x_sizes);
+        return (
+            make(
+                b.conv_input_grad(input(grad), input(w), sizes, win, groups, held), dtype
+            )
+        );
+    }
+
+    namespace {
 
         T weight_grad(
             const T& grad,

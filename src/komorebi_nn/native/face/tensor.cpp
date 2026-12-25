@@ -850,6 +850,10 @@ namespace knn::face {
         return expr_.index(static_cast<int>(dim));
     }
 
+    Value Map::draw(RandomKind kind, const Draw& how) {
+        return expr_.draw(kind, how);
+    }
+
     void Map::whole(const at::Tensor& dst, Value v) {
         TORCH_CHECK(
             dst.sizes() == at::IntArrayRef(sizes_),
