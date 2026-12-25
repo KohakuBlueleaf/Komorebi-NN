@@ -71,7 +71,8 @@ namespace knn {
         limit_(spec.limit),
         next_(spec.first_call),
         reaped_(spec.first_call - 1),
-        open_(KNQ_LINES) {
+        open_(KNQ_LINES),
+        log_(spec.log.empty() ? "" : "; the log: " + spec.log) {
         if (spec.cards.empty() || spec.cards.size() > KNQ_CARDS) {
             throw Error("a queue is over 1 to 32 cards");
         }
@@ -368,6 +369,9 @@ namespace knn {
     void Queue::settle(uint64_t call) {
         Open& open = open_[call % KNQ_LINES];
         std::string failure = failure_of(call, open);
+        if (!failure.empty()) {
+            failure += log_;
+        }
         for (const Operand& read : open.reads) {
             if (failure.empty()) {
                 failure = read.fate->failure;
@@ -429,7 +433,7 @@ namespace knn {
     }
 
     void Queue::lose(std::string why) {
-        lost_ = std::move(why);
+        lost_ = std::move(why) + log_;
         for (uint64_t call = reaped_ + 1; call < next_; ++call) {
             for (const Operand& write : open_[call % KNQ_LINES].writes) {
                 if (write.fate->failure.empty()) {
@@ -715,7 +719,8 @@ namespace knn {
                 }
                 throw Error(
                     "a download from card " + std::to_string(at) +
-                    " did not arrive: the call is done but its last bytes are not here"
+                    " did not arrive: the call is done but its last bytes are not here" +
+                    log_
                 );
             }
         }

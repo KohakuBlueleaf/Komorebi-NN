@@ -53,6 +53,7 @@ namespace knn {
         // serves: until then its done word is 0, which can read as calls that are done.
         uint64_t first_call = 1;
         uint32_t first_line = 1;
+        std::string log;  // the log file a card's failure names; empty: none
     };
 
     // What one card runs for a call: a handler of a program on `cores` of its cores.
@@ -234,6 +235,7 @@ namespace knn {
         uint64_t reaped_;  // every call up to it is done and settled
         std::vector<Open> open_;
         std::string lost_;
+        std::string log_;  // "; the log: FILE" after what a card failed with, or empty
         bool closed_ = false;
     };
 
