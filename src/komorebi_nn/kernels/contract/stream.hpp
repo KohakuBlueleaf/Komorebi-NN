@@ -108,6 +108,9 @@ namespace nn {
             core_(core), route_(route), total_(total), tokens_(tokens) {
             core.produce(tokens);
             room_ = get_local_cb_interface(tokens).fifo_num_pages;
+            for (uint32_t lane = 0; lane < route.lanes; ++lane) {
+                casters_[lane] = core.core_noc(route.caster(lane), 0);
+            }
         }
 
         bool done() const {
@@ -164,10 +167,13 @@ namespace nn {
                 if (later >= total_) {
                     continue;
                 }
+                const uint32_t word = route_.free_at(later);
                 if (route_.group.count() == 1) {
-                    *l1_words(route_.free_at(later)) = 1;
+                    *l1_words(word) = 1;
+                } else if (route_.stages == 0) {
+                    noc_semaphore_inc(casters_[later % route_.lanes] + word, 1);
                 } else {
-                    count_at(core_, route_.maker(later), route_.free_at(later));
+                    count_at(core_, route_.maker(later), word);
                 }
             }
             set_cell(route_.cells, kUsed, freed_);
@@ -179,6 +185,7 @@ namespace nn {
         const uint32_t total_, tokens_;
         uint32_t room_;
         uint32_t next_ = 0, freed_ = 0;  // parts arrived, used by compute
+        uint64_t casters_[2] = {};       // each lane's
     };
 
     // A lane's caster: sends the parts that are with it to the group's other cores, a
@@ -193,7 +200,9 @@ namespace nn {
                 route.caster(lane) != core.args().me
             ) {
                 next_ = total_;
+                return;
             }
+            find_runs();
         }
 
         bool done() const {
@@ -203,62 +212,108 @@ namespace nn {
         void clear() {
         }
 
-        // Casts part next_, whose bytes lie at `at`, once it is here.
-        bool step(uint32_t at, uint32_t bytes) {
-            const uint32_t valid = kValid + route_.place(next_);
-            if (!sending_) {
-                if (cell(route_.cells, valid) != (kHanded | (next_ + 1))) {
-                    return false;
-                }
-                if (bytes != 0) {
-                    write(at, at, bytes);
-                }
-                const uint32_t word = kSend + lane_;
-                set_cell(route_.cells, word, next_ + 1);
-                invalidate_l1_cache();
-                static_cast<void>(cell(route_.cells, word));  // the store is in L1
-                write(cell_at(route_.cells, word), cell_at(route_.cells, valid), 4);
-                sending_ = true;
-                return true;
+        // Casts the next part once it is here: `part(number)` gives its place and
+        // bytes.
+        template <typename Part>
+        bool step(const Part& part) {
+            bool goes = false;
+            if (state_ == kWord && ncrisc_noc_nonposted_writes_sent(noc_index)) {
+                // Only now may compute use it here, and give its place back.
+                set_cell(route_.cells, valid_, next_ + 1);
+                NN_EVENT(kCast, next_);
+                state_ = kNone;
+                next_ += route_.lanes;
+                goes = true;
             }
-            if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
-                return false;
+            if (state_ == kNone) {
+                if (done()) {
+                    return goes;
+                }
+                valid_ = kValid + route_.place(next_);
+                if (cell(route_.cells, valid_) != (kHanded | (next_ + 1))) {
+                    return goes;
+                }
+                bytes_ = part(next_);
+                set_cell(route_.cells, kSend + lane_, next_ + 1);
+                at_ = run_at_ = 0;
+                state_ = kData;
             }
-            // Only now may compute use it here, and give its place back.
-            set_cell(route_.cells, valid, next_ + 1);
-            NN_EVENT(kCast, next_);
-            sending_ = false;
-            next_ += route_.lanes;
-            return true;
-        }
-
-        uint32_t next() const {
-            return next_;
+            return send() || goes;
         }
 
 #if defined(NN_WATCH)
         bool sending() const {
-            return sending_;
+            return state_ != kNone;
         }
 #endif
 
     private:
-        void write(uint32_t from, uint32_t to, uint32_t bytes) {
+        // Cores one send reaches: a rectangle, or one core.
+        struct Run {
+            uint64_t noc;
+            uint32_t others;
+            bool one;
+        };
+
+        // On a grid of 12 x 10: 2 x 2 rectangles' places, each sent its own.
+        static constexpr uint32_t kMostRuns = 30;
+        static constexpr uint32_t kPacket = NOC_MAX_BURST_SIZE;
+
+        // Gives the NoC the part's packets, then its word, as it takes them: the mover
+        // asks for pages meanwhile.
+        bool send() {
+            bool goes = false;
+            while (state_ == kData && noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
+                goes = true;
+                if (at_ >= bytes_.count) {
+                    send_word();
+                    state_ = kWord;
+                    break;
+                }
+                const uint32_t left = bytes_.count - at_, at = bytes_.first + at_;
+                write(run_[run_at_], at, at, left < kPacket ? left : kPacket);
+                if (++run_at_ == runs_) {
+                    run_at_ = 0;
+                    at_ += kPacket;
+                }
+            }
+            return goes;
+        }
+
+        void send_word() {
+            const uint32_t word = kSend + lane_;
+            invalidate_l1_cache();
+            static_cast<void>(cell(route_.cells, word));  // the store is in L1
+            for (uint32_t i = 0; i < runs_; ++i) {
+                const uint32_t to = cell_at(route_.cells, valid_);
+                write(run_[i], cell_at(route_.cells, word), to, 4);
+            }
+        }
+
+        void write(const Run& run, uint32_t from, uint32_t to, uint32_t bytes) {
+            if (run.one) {
+                noc_async_write(from, run.noc + to, bytes);
+            } else {
+                noc_async_write_multicast(from, run.noc + to, bytes, run.others);
+            }
+        }
+
+        void find_runs() {
             const Group& g = route_.group;
             const uint32_t high = g.step_y == 1 ? g.down : 1;
             for (uint32_t row = 0; row < g.down; row += high) {
                 for (uint32_t column = 0, wide; column < g.across; column += wide) {
-                    wide = run(column);
+                    wide = across(column);
                     const uint32_t first = (
                         g.core(row * g.across + column, route_.grid_x)
                     );
-                    write_run(from, to, bytes, first, wide, high);
+                    add_run(first, wide, high);
                 }
             }
         }
 
         // The columns from `column` on that one multicast covers.
-        uint32_t run(uint32_t column) const {
+        uint32_t across(uint32_t column) const {
             const Group& g = route_.group;
             if (g.step_x != 1) {
                 return 1;
@@ -273,14 +328,7 @@ namespace nn {
             return end - column;
         }
 
-        void write_run(
-            uint32_t from,
-            uint32_t to,
-            uint32_t bytes,
-            uint32_t first,
-            uint32_t wide,
-            uint32_t high
-        ) {
+        void add_run(uint32_t first, uint32_t wide, uint32_t high) {
             const uint32_t grid_x = route_.grid_x, me = core_.args().me;
             const uint32_t x = me % grid_x - first % grid_x;
             const uint32_t y = me / grid_x - first / grid_x;
@@ -288,19 +336,25 @@ namespace nn {
             if (others == 0) {
                 return;
             }
-            if (wide * high == 1) {
-                noc_async_write(from, core_.core_noc(first, to), bytes);
-                return;
-            }
-            const uint64_t all = rect_noc(core_, first, wide, high, grid_x, to);
-            noc_async_write_multicast(from, all, bytes, others);
+            const bool one = wide * high == 1;
+            run_[runs_++] = {
+                one ? core_.core_noc(first, 0)
+                    : rect_noc(core_, first, wide, high, grid_x, 0),
+                others,
+                one
+            };
         }
 
         Core& core_;
         const Route& route_;
         const uint32_t lane_, total_;
-        uint32_t next_;
-        bool sending_ = false;
+        uint32_t next_, valid_ = 0, runs_ = 0;
+
+        enum State : uint32_t { kNone, kData, kWord } state_ = kNone;
+
+        Band bytes_ = {};  // of the part: where, and how many
+        uint32_t at_ = 0, run_at_ = 0;
+        Run run_[kMostRuns];
     };
 
     // Makes a lane's parts by Fill (begin: its bytes or 0; issue until false; landed;
@@ -337,12 +391,16 @@ namespace nn {
                 return false;
             }
             invalidate_l1_cache();
-            bool goes = landed_ < total_ && (land() | issue());
-            if (!caster_.done()) {
-                const uint32_t next = caster_.next();
-                goes |= caster_.step(place_at(next), fill_.bytes(next));
+            bool goes = false;
+            while (landed_ != own_ && land()) {
+                goes = true;
             }
-            return goes;
+            if (!caster_.done()) {
+                goes |= caster_.step([&](uint32_t part) {
+                    return Band{place_at(part), fill_.bytes(part)};
+                });
+            }
+            return (own_ < total_ && issue()) || goes;
         }
 
         void clear() {
@@ -419,7 +477,6 @@ namespace nn {
                 NN_EVENT(kBegun, own_);
                 bytes_ = fill_.begin(own_, made_at(own_), which(own_));
                 issuing_ = true;
-                return true;
             }
             if (bytes_ == 0 || !fill_.issue()) {
                 filled_[which(own_)] = bytes_;
@@ -431,9 +488,6 @@ namespace nn {
 
         // The oldest part under way: in L1, then with its caster.
         bool land() {
-            if (landed_ == own_) {
-                return false;
-            }
             const uint32_t at = which(landed_);
             if (state_ == kFilling) {
                 if (filled_[at] != 0) {

@@ -70,18 +70,26 @@ namespace nn {
             each_(part_tiles(
                 (left ? p.block_m : p.block_n) * p.block_t * p.block_c, parts_
             )),
-            served_(served(p, left ? p.held_a : p.held_b)) {
+            served_(served(p, left ? p.held_a : p.held_b)),
+            chunk_(p, here, 0) {
         }
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
-            const Chunk chunk(p_, here_, number / parts_ * served_);
-            const Band tiles = tiles_of(chunk, number);
-            return tiles.count == 0 ? 0 : fill_.begin(chunk, tiles, to, place);
+            if (number / parts_ != at_) {
+                at_ = number / parts_;
+                chunk_ = Chunk(p_, here_, at_ * served_);
+            }
+            const Band tiles = tiles_of(fill_.lines(chunk_) * chunk_.inner(), number);
+            return tiles.count == 0 ? 0 : fill_.begin(chunk_, tiles, to, place);
         }
 
-        uint32_t bytes(uint32_t number) const {
-            const Chunk chunk(p_, here_, number / parts_ * served_);
-            return tiles_of(chunk, number).count * fill_.tile();
+        uint32_t bytes(uint32_t number) {
+            if (number / parts_ != sized_) {
+                sized_ = number / parts_;
+                const Chunk chunk(p_, here_, sized_ * served_);
+                size_ = fill_.lines(chunk) * chunk.inner();
+            }
+            return tiles_of(size_, number).count * fill_.tile();
         }
 
         // Bytes from a chunk's start to its part `part`.
@@ -102,15 +110,18 @@ namespace nn {
         }
 
     private:
-        Band tiles_of(const Chunk& chunk, uint32_t number) const {
-            const Band all{0, fill_.lines(chunk) * chunk.inner()};
-            return ProductBlock::cut(all, false, number % parts_ * each_, each_);
+        // Of a chunk of `tiles`, those of part `number`.
+        Band tiles_of(uint32_t tiles, uint32_t number) const {
+            return ProductBlock::cut({0, tiles}, false, number % parts_ * each_, each_);
         }
 
         const Product& p_;
         const Seat& here_;
         Fill& fill_;
         const uint32_t parts_, each_, served_;
+        Chunk chunk_;  // number at_, of the last part begun
+        uint32_t at_ = 0;
+        uint32_t sized_ = ~0u, size_ = 0;  // a chunk and its tiles, of the last cast
     };
 
     // Mover `mover`'s makers, lane 0 of one operand and lane 1 of the other, beside
