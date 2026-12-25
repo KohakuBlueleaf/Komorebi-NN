@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
+#include "../contract/product.h"
 
 namespace nn {
 
@@ -26,7 +27,8 @@ namespace nn {
         uint32_t width;                                 // its columns
         uint32_t eps, over;                             // fp32 bits; over: 1 / width
         uint32_t held;                                  // tile rows in L1 at once
-        uint32_t at_slots, at_lines, at_affine, at_factors, at_page, at_rows;
+        uint32_t ahead;                                 // batches a core reads at once
+        uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
         uint8_t type, weight_type, bias_type, flags;  // `type`: of x and y
 
         uint32_t page_bytes() const {
@@ -46,16 +48,43 @@ namespace nn {
             return flags & (kWeighted | kBiased);
         }
 
+        // What of a row comes from DRAM together: four tiles, then the one that ends
+        // early. The first ones in turn, from another in each row: another bank.
+        uint32_t whole_batches() const {
+            return (width / 32 + 3) / 4;
+        }
+
+        uint32_t batches() const {
+            return whole_batches() + (width % 32 != 0);
+        }
+
+        // The `i`-th batch of tiles of a row.
+        Band batch(uint32_t row, uint32_t i) const {
+            const uint32_t all = whole_batches(), tiles = width / 32;
+            if (i == all) {
+                return {tiles, 1};
+            }
+            const uint32_t first = (row + i) % all * 4;
+            return {first, tiles - first < 4 ? tiles - first : 4};
+        }
+
         // Pages of the weight, and of the bias.
         uint32_t affine_pages() const {
             return (width + kPageItems - 1) / kPageItems;
         }
     };
 
-    // A tile row in L1: where its pages are, its number, which of the held ones it is.
+    // A tile row in L1: where its pages are, its number, which of the held ones it is,
+    // and whether mover A, which has no other to read, writes some of its y.
     struct NormRow {
-        uint32_t data, row, seat, pad;
+        uint32_t data, row, seat, helped;
     };
+
+    // Whether mover A writes tiles 4 i .. 4 i + 3 of a helped row: 3 of 8, the shares
+    // at which the two networks to DRAM end together.
+    constexpr bool helps(uint32_t i) {
+        return (0x52 >> (i & 7) & 1) != 0;
+    }
 
     constexpr uint32_t kNormRowsAt = 256;  // the NormRows, after the block
     constexpr uint32_t kMostHeld = 3;

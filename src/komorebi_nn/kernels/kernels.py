@@ -409,11 +409,12 @@ class Kernels(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_groups<nn::GroupNorm>(
-                movement, block, at, work, drained, freed, rank
+                movement, block, at, get_write_ptr(cells), work, drained, freed, rank
             ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.work,
                 self.drained,
                 self.freed,
@@ -426,9 +427,9 @@ class Kernels(
         km.cxx(
             """
             #include "../../norm/group_compute.hpp"
-            nn::make_groups(compute, rank, {work, done, drained, ready_b});
+            nn::make_groups(compute, {work, done, drained});
             """,
-            takes=[self.work, self.done, self.drained, self.ready_b, rank],
+            takes=[self.work, self.done, self.drained],
         )
         km.cxx(
             """
@@ -440,7 +441,6 @@ class Kernels(
                 block,
                 get_write_ptr(arena),
                 get_write_ptr(cells),
-                rank,
                 done,
                 freed,
                 ready_b
@@ -452,7 +452,6 @@ class Kernels(
                 self.done,
                 self.freed,
                 self.ready_b,
-                rank,
                 self.left_a,
                 self.left_b,
             ],
@@ -470,11 +469,12 @@ class Kernels(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_groups<nn::GroupGrad>(
-                movement, block, at, work, drained, freed, rank
+                movement, block, at, get_write_ptr(cells), work, drained, freed, rank
             ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.work,
                 self.drained,
                 self.freed,
@@ -487,7 +487,7 @@ class Kernels(
         km.cxx(
             """
             #include "../../norm/group_grad_compute.hpp"
-            nn::make_group_gradients(compute, rank, {work, done, drained, ready_b});
+            nn::make_group_gradients(compute, rank, {work, done, drained}, ready_b);
             """,
             takes=[self.work, self.done, self.drained, self.ready_b, rank],
         )
@@ -501,7 +501,6 @@ class Kernels(
                 block,
                 get_write_ptr(arena),
                 get_write_ptr(cells),
-                rank,
                 done,
                 freed,
                 ready_b
@@ -513,7 +512,6 @@ class Kernels(
                 self.done,
                 self.freed,
                 self.ready_b,
-                rank,
                 self.left_a,
                 self.left_b,
             ],

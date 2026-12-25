@@ -263,7 +263,7 @@ namespace nn {
                     batch.data + areas_.inputs[i] +
                     at * (kPageItems << l1_shift(input.type))
                 );
-                if (input.reading == kDirect) {
+                if (input.reading <= kPaged) {
                     if (!pages(input, first, count, data)) {
                         return false;
                     }
@@ -396,9 +396,38 @@ namespace nn {
             return line;
         }
 
-        // Whole pages as they lie; those of a u8 go to the end of their place, from
-        // where pack widens them.
+        // Whole pages for the outputs' [first, first + count), a run of neighbours in
+        // the storage at a time.
         bool pages(
+            const MapInput& input, uint32_t first, uint32_t count, uint32_t data
+        ) {
+            while (count != 0) {
+                uint32_t page = first, n = count;
+                if (input.reading == kPaged) {
+                    const Jumps& jumps = (
+                        *reinterpret_cast<const Jumps*>(block_.scalars + input.item)
+                    );
+                    const uint32_t turn = first / jumps.run;
+                    const uint32_t in = first - turn * jumps.run;
+                    const uint32_t far = turn / jumps.count;
+                    page = (
+                        in + (turn - far * jumps.count) * jumps.step + far * jumps.far
+                    );
+                    n = least(count, jumps.run - in);
+                }
+                if (!neighbours(input, input.first + page, n, data)) {
+                    return false;
+                }
+                first += n;
+                count -= n;
+                data += n * (kPageItems << l1_shift(input.type));
+            }
+            return true;
+        }
+
+        // Pages [first, first + count) of the storage; those of a u8 go to the end of
+        // their place, from where pack widens them.
+        bool neighbours(
             const MapInput& input, uint32_t first, uint32_t count, uint32_t data
         ) {
             const bool widen = input.type == kU8;
@@ -418,11 +447,7 @@ namespace nn {
                     to = place + 3072;
                     lists_.add() = {to, place, kPageItems, 1, 1, 1, 0, 0};
                 }
-                noc_async_read(
-                    page_noc(input.address, first + input.first + i, bytes, 0),
-                    to,
-                    bytes
-                );
+                noc_async_read(page_noc(input.address, first + i, bytes, 0), to, bytes);
             }
             if (widen) {
                 lists_.close(0, false, kWiden);

@@ -356,14 +356,14 @@ class Cards:
 
     def _placed(self):
         """What is loaded: the program as one that others may take the place of on the
-        cores of every card (kernel.py)."""
+        cores of every card (own.py)."""
         if len(self.programs) != 1:
             return self.programs
-        from komorebi_nn import kernel  # noqa: PLC0415
+        from komorebi_nn import own as own_kernels  # noqa: PLC0415
 
         own = self.programs[0]
         if len(self.session.cards) == 1:  # Example's thread is planned on one card
-            own.ahead(kernel.example(self.session, own))
+            own.ahead(own_kernels.example(self.session, own))
         return {own: (0, self.session.graph.ranks)}
 
     def described(self, shape, dtype):
