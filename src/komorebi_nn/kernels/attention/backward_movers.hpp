@@ -66,6 +66,12 @@ namespace nn {
             return true;
         }
 
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return done() ? watch::kDone : reading_ ? watch::kDram : watch::kCompute;
+        }
+#endif
+
     private:
         uint32_t slot() const {
             return given_ % p_.slots_rows * p_.block_rows;
@@ -388,6 +394,23 @@ namespace nn {
             }
         }
 
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            if (done()) {
+                return watch::kDone;
+            }
+            return (
+                state_ == kRowsSent || state_ == kKeysSent
+                    ? watch::kSends
+                    : state_ == kArrive
+                        ? watch::kArrival
+                        : state_ == kEmpty
+                            ? watch::kPlace
+                            : watch::kCompute
+            );
+        }
+#endif
+
     private:
         enum State : uint32_t {
             kRows,
@@ -517,6 +540,7 @@ namespace nn {
         uint32_t words,
         uint32_t ready
     ) {
+        NN_PART();
         const BackwardSeat here(p, core.args().me);
         fill_last_keys(arena + p.at_mask, p.rest_keys, p.weights.causal);
         // -1e30 where a tile of logarithms holds none: their largest is the row's
@@ -560,6 +584,7 @@ namespace nn {
         uint32_t summed,
         uint32_t came
     ) {
+        NN_PART();
         const BackwardSeat here(p, core.args().me);
         if (!here.in) {
             return true;

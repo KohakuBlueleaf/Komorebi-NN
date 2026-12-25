@@ -473,6 +473,7 @@ namespace nn {
         const Formats& formats,
         const Ready& ready
     ) {
+        NN_PART();
         AttentionBackward p;
         if (!copy_words(compute, ready.words, p)) {
             return false;
