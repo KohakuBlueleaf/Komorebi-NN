@@ -71,6 +71,7 @@ namespace knn::host {
         void map(const Program&, Operands, Operands) override;
         void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void norms(NormTerm, Operands, const Tensor&) override;
+        void own(const OwnCall&, std::span<const Tensor>, const Tensor&) override;
         void softmax(const Operand&, int, bool, const Tensor&) override;
         void normalize(
             const Operand&,

@@ -1,10 +1,13 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import atexit
 import contextlib
+import copy
 import functools
 import hashlib
 import importlib.util
+import math
 import os
 import re
 import signal
@@ -222,6 +225,7 @@ class Cards:
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
         self.run = None
+        self.like = {}  # a small tensor of each dtype, for described()
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -241,6 +245,8 @@ class Cards:
             self.log.save()
             said(f"the cards did not open; the log: {self.log.path}")
             raise
+        # until close(): dropped unclosed, it would free memory the threads write into
+        atexit.register(self.close)
         self.log.save()
         if programs is families:  # what every session loads
             built_mark(len(cards)).touch()  # not open(): as Log.save
@@ -297,8 +303,8 @@ class Cards:
             session.island(i).transfer_chunk = TRANSFER_CHUNK
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
-            self.run = session.load(
-                self.programs, deadline=deadline, wait=deadline + 5.0
+            self.run = session.load(  # buffers: an added class has the arena's
+                self._placed(), deadline=deadline, wait=deadline + 5.0, buffers=0
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
@@ -308,7 +314,10 @@ class Cards:
             if "clear" in program.handlers:  # words its commands leave zero
                 self.run.wait(self.run.submit(program.handler("clear")))
         native, channels = ports(), [self._channel(i) for i in range(count)]
-        status = channels[0][: WORDS["KNQ_STATUS_BYTES"]]
+        own = WORDS["KNQ_CHANNEL_AT"]
+        for i in range(count):  # behind it the queue's words and staging
+            session.island(i).keep_channel(own)
+        status = channels[0][own : own + WORDS["KNQ_STATUS_BYTES"]]
         status[:] = 0
         places = []
         for i, channel in enumerate(channels):
@@ -320,8 +329,8 @@ class Cards:
             bus = session.island(i).device.driver_device()[1]
             lane = native.Lane(bus, x, y, base + at, status.ctypes.data)
             self.lanes.append(lane)
-            stop = base + LAYOUT["KMX_LIM_STOP"]
-            self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
+            gone = LAYOUT["KMX_LIM_STOP"] + 4  # beside the word of the run's own stop
+            self.files[i].write_at_close((x, y), base + gone, WORDS["KNQ_GONE"])
             page, base, tile = lane.host()
             base += records
             self.run.island(i).submit(
@@ -337,12 +346,35 @@ class Cards:
                     FIRST,
                     base & 0xFFFFFFFF,
                     base >> 32,
+                    gone - LAYOUT["KMX_LIM_ARGS"],
                 ],
             )
             places.append(self._place(i, channel, bank))
         self.run.send()
         self._serving(status, count)
         self.queue = (places, banks, 2 * deadline + 10.0)
+
+    def _placed(self):
+        """What is loaded: the program as one that others may take the place of on the
+        cores of every card (own.py)."""
+        if len(self.programs) != 1:
+            return self.programs
+        from komorebi_nn import own as own_kernels  # noqa: PLC0415
+
+        own = self.programs[0]
+        if len(self.session.cards) == 1:  # Example's thread is planned on one card
+            own.ahead(own_kernels.example(self.session, own))
+        return {own: (0, self.session.graph.ranks)}
+
+    def described(self, shape, dtype):
+        """A tensor of the queue's memory as a class is made for: its address comes
+        with every command."""
+        if dtype not in self.like:
+            self.like[dtype] = self.session.empty((32, 32), dtype, layout="tile")
+        tensor = copy.copy(self.like[dtype])
+        tensor.shape = tuple(shape)
+        tensor.pages = math.prod(shape) // 1024
+        return tensor
 
     def _room(self, most):
         """The bytes of every bank the arena takes (of `most` in all), and the banks."""
@@ -397,6 +429,7 @@ class Cards:
     def close(self):
         """Stops the run and closes the cards: the queue made from this is closed. An
         interrupt waits until the cards are stopped."""
+        atexit.unregister(self.close)
         with uninterrupted():
             # the threads write into this process's memory while they run: a queue that
             # stood or was interrupted left them running, so they are stopped first

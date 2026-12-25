@@ -64,9 +64,13 @@ namespace nn {
         );
     }
 
+    // `give` and `take` are one function for all kernels of a mover: each holds a wait
+    // and its give-up, and what the compiler copies into its callers grows with every
+    // one.
+
     // This CPU pushes a token, one word; false: gave up.
     template <typename Core>
-    inline bool give(Core& core, uint32_t buffer, uint32_t word) {
+    __attribute__((noinline)) bool give(Core& core, uint32_t buffer, uint32_t word) {
         core.produce(buffer);
         const uint32_t pages = get_local_cb_interface(buffer).fifo_num_pages;
         NN_SPAN(kRoom);
@@ -93,7 +97,7 @@ namespace nn {
 
     // The next token's word, taken out of the buffer; false: gave up.
     template <typename Core>
-    inline bool take(Core& core, uint32_t buffer, uint32_t& word) {
+    __attribute__((noinline)) bool take(Core& core, uint32_t buffer, uint32_t& word) {
         if (!await(core, buffer, 1)) {
             return false;
         }

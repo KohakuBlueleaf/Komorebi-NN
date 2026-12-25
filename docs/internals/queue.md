@@ -172,10 +172,18 @@ when it had its event. The host reads them as it settles the call. Off, it costs
 ## When a process dies
 
 The driver writes one word to the card when a process's file on it closes, a killed process's
-too, and before the process's memory is unmapped. The queue has it write the thread's stop
-word, so the thread ends within microseconds. The status page and the error records lie in the
-card's host channel: the driver's hugepage file, or, where an IOMMU translates the cards'
-addresses, memory of the process that the driver has pinned.
+too, and before the process's memory is unmapped. The queue has it write `KNQ_GONE` beside the
+thread's stop word: the thread ends at its next pass and, unlike at a stop, writes nothing more
+into the host's memory. The status page and the error records lie in the card's host channel: the
+driver's hugepage file, or, where an IOMMU translates the cards' addresses, memory of the process
+that the driver has pinned.
+
+Cards that nobody closed, a script's that raised half way, are closed at the interpreter's exit;
+until then what the threads write into stays (`Cards.close`).
+
+Komorebi's own transfers use the same channel, and one happens while the queue runs: a class added
+to the live run (`komorebi_nn.kernel`) is written through it. They keep to what lies before
+`KNQ_CHANNEL_AT` (`session.keep_channel`); the status page, the records and the staging follow it.
 
 Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
 the session's 1350, but for a file opened as one that asks for power itself (`held`). Komorebi's

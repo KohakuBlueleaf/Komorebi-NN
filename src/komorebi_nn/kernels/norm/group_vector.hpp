@@ -13,12 +13,14 @@
 
 namespace nn::groups {
 
-    constexpr uint32_t kTile = rows::kTile, kState = rows::kState;
+    // Registers: the sums of a tile column, and what makes its result; the tiles' are
+    // before them. So a batch of one may come between two of the other.
+    constexpr uint32_t kTile = rows::kTile, kState = 7, kMade = 6;
     constexpr uint32_t kFp32 = rows::kFp32, kBits = rows::kBits;
     constexpr uint32_t kNextBand = ADDR_MOD_5, kNextFaces = ADDR_MOD_6;
 
-    // The state register, by band: while tiles are added a value near a column's, the
-    // sums of the distances from it and of their squares; then what makes y.
+    // Their bands: a value near a column's, the sums of the distances from it and of
+    // their squares; and the factors of y.
     constexpr uint32_t kPivot = 0, kSum = 1, kSquares = 2;
     constexpr uint32_t kTimes = 0, kPlus = 1;
 
@@ -146,7 +148,7 @@ namespace nn::groups {
 
     template <bool half, uint32_t i>
     [[gnu::always_inline]] inline void make_columns(uint32_t tiles) {
-        constexpr uint32_t at = kState * kTile + rows::kColumns[i];
+        constexpr uint32_t at = kMade * kTile + rows::kColumns[i];
         TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, at + band_row(kTimes));
         TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, at + band_row(kPlus));
         constexpr uint32_t length = half ? 24 : 12;
@@ -174,8 +176,8 @@ namespace nn::groups {
         make_columns<half, 3>(tiles);
     }
 
-    // Of the gradients, whose registers have x from 0 on and g from kG on. The state:
-    // each column's mean, the sums of g and of g (x - mean); then what makes dx.
+    // Of the gradients, whose registers have x from 0 on and g from kG on. The bands:
+    // each column's mean, the sums of g and of g (x - mean); and what makes dx.
     constexpr uint32_t kG = kGradBatch;
     constexpr uint32_t kMean = 0, kSumG = 1, kSumGd = 2;
     constexpr uint32_t kTimesG = 1, kTimesD = 2, kLess = 3;
@@ -183,7 +185,7 @@ namespace nn::groups {
     // The state of vector `i` of columns in L2, L3, L4 and, with `all`, L6.
     template <uint32_t i, bool all>
     [[gnu::always_inline]] inline void load_state() {
-        constexpr uint32_t at = kState * kTile + rows::kColumns[i];
+        constexpr uint32_t at = (all ? kMade : kState) * kTile + rows::kColumns[i];
         TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, at + band_row(kMean));
         TTI_SFPLOAD(3, kFp32, ADDR_MOD_7, at + band_row(kSumG));
         TTI_SFPLOAD(4, kFp32, ADDR_MOD_7, at + band_row(kSumGd));

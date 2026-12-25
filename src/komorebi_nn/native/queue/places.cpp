@@ -27,7 +27,9 @@ namespace knn {
         double limit
     ) {
         QueueSpec spec;
-        spec.status = reinterpret_cast<volatile uint8_t*>(cards.at(0)[kChannel]);
+        spec.status = (
+            reinterpret_cast<volatile uint8_t*>(cards.at(0)[kChannel]) + KNQ_CHANNEL_AT
+        );
         spec.banks = banks;
         spec.limit = limit;
         for (const auto& at : cards) {

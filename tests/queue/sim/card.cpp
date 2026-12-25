@@ -52,6 +52,7 @@ namespace {
     std::mt19937_64 dice;
     std::deque<Job> jobs;
     std::deque<kmx_event> events;
+    bool own;  // the cores hold program CALL_OWN, else every other one
     uint32_t next_handle;
     alignas(64) uint8_t blocks[KNQ_REGION_BYTES];
 
@@ -204,6 +205,17 @@ namespace {
             jobs.erase(jobs.begin() + at);
             return;
         }
+        const uint32_t program = job.command.hdr >> 24;
+        const bool load = (job.command.hdr & 0xFF) == KM_HANDLER_LOAD;
+        if (job.step == 0 && (load ? at != 0 : (program == CALL_OWN) != own)) {
+            const uint32_t why = load ? KMX_REJECT_BUSY : 13u;  // as the dispatcher's
+            events.push_back({job.handle, KM_EVENT_REJECTED, why, 0});
+            jobs.erase(jobs.begin() + at);
+            return;
+        }
+        if (job.step == 0 && load) {
+            own = program == CALL_OWN;
+        }
         if (job.step == 0) {
             look(job);
         } else if (job.step < 3) {
@@ -295,6 +307,7 @@ uint32_t sim_card(const SimCard* card) {
     const auto records = reinterpret_cast<uint64_t>(card->records);
     serve.a7 = static_cast<uint32_t>(records);
     serve.a8 = static_cast<uint32_t>(records >> 32);
+    serve.a9 = KNQ_LIST_BYTES;  // the word behind the list
     const uint32_t result = kmx_program(&serve);
     nn_blocks_close();
     return result;

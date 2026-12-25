@@ -1016,6 +1016,25 @@ namespace knn {
         return partial ? combined(out, dtype, open) : out;
     }
 
+    Tensor Bridge::own(
+        const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape
+    ) {
+        ++counters_.calls;
+        std::vector<Tensor> from;
+        for (const Input& in : inputs) {
+            const Operand at = operand(in, kSame, Call::reduce, 0);
+            from.push_back(at.whole() ? at.base : contiguous(at));
+        }
+        const Tensor out = fresh(dtype, shape, kSame);
+        for (const Tensor& tensor : from) {
+            if (tensor.layout != Layout::tile || out.layout != Layout::tile) {
+                throw Error("a class of your own takes and gives tensors in tiles");
+            }
+        }
+        device_->own(call, from, out);
+        return out;
+    }
+
     Tensor Bridge::norms(NormTerm term, std::span<const Input> inputs) {
         // a card's own part of each where all are split so that every card has one
         bool split = true;

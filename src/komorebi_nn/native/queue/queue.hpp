@@ -125,6 +125,15 @@ namespace knn {
             bool crosses
         );
 
+        // Calls one after the other with no other call beside or between them: each
+        // waits for all before it, and every later call for the last one.
+        uint64_t alone(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::vector<std::optional<Command>>> calls
+        );
+
         // Fills pages [first, first + pages) of `out` on `card`: `fill` writes
         // them into the memory it is given before this returns.
         using Fill = std::function<void(uint8_t* to, uint64_t first, uint64_t pages)>;
@@ -207,6 +216,8 @@ namespace knn {
             std::optional<Uses>& after,
             Lock& lock
         );
+        // Waits until `calls` more fit in the list, whatever they are.
+        void make_room(size_t calls, Lock& lock);
         void store(
             int card,
             uint32_t lines,
@@ -256,6 +267,7 @@ namespace knn {
         double limit_;
         uint64_t next_;    // the next call's number
         uint64_t reaped_;  // every call up to it is done and settled
+        Uses barrier_;     // the last of alone()'s: every later call waits for it
         std::vector<Open> open_;
         std::string lost_;
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty

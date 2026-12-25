@@ -13,6 +13,9 @@
 /* a1 not 0: the thread (times.c) reads that tile's clock, as reading a3 */
 /* a2 not 0: the reader writes {tile, its notes} to the page a2 */
 
+/* The program whose load takes the cores from all the others, on the simulated card. */
+#define CALL_OWN 3u
+
 #define TIMES_AT 1024u /* of the status page: 16 bytes a STAMP, then two readings */
 #define TIMES_MOST 128u
 

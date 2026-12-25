@@ -111,6 +111,10 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::own(const OwnCall&, std::span<const Tensor>, const Tensor&) {
+        throw Unsupported("a class of your own runs on a card, not on the host");
+    }
+
     void HostDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
         count("reduce");
         for (int c = 0; c < cards_; ++c) {
