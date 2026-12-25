@@ -65,7 +65,7 @@ def draw(theme):
         ours = name == "product"
         edge, _, soft = c[FAMILY[name]]
         s.rect(36, y, 120, 26, edge if ours else soft, edge, rx=5)
-        ink = c["ink"] if ours else c["fg"]
+        ink = c["on"] if ours else c["fg"]
         s.text(96, y + 18, name, SMALL, ink, ours, anchor="middle")
     s.text(36, top + 306, "a processor in the", SMALL, c["mute"])
     s.text(36, top + 324, "card starts each call", SMALL, c["mute"])
@@ -88,7 +88,7 @@ def draw(theme):
         edge, _, soft = c[FAMILY[name]]
         y, on = gy + 12 + i * 35, name == "product"
         s.rect(zx + 12, y, zw - 24, 28, edge if on else soft, edge, rx=4)
-        ink = c["ink"] if on else c["fg"]
+        ink = c["on"] if on else c["fg"]
         s.text(zx + 24, y + 19, f"{name} kernel", SMALL, ink, on)
         if on:
             s.text(zx + zw - 24, y + 19, "runs", SMALL, ink, True, anchor="end")

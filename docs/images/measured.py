@@ -41,3 +41,21 @@ SCRIPT = [
     ("tt-xla", [("wait", 99.0), ("work", 31.1), ("wait", 37.0), ("work", 9.7)]),
     ("Komorebi-NN", [("wait", 7.4), ("work", 2.0), ("wait", None), ("work", None)]),
 ]
+
+# Operators of torch's own table by the kernel family each one needs, written by
+# docs/images/count_families.py. "view": runs nothing; "missing": raises on a card.
+FAMILIES = {
+    "map": 206,
+    "missing": 113,
+    "move": 38,
+    "normalize": 16,
+    "product": 59,
+    "random": 17,
+    "reduce": 94,
+    "scatter": 27,
+    "view": 93,
+}
+
+# A training step of examples/diffusion.py: (model, ms on one card, ms on two, MB that
+# cross the links a step).
+STEP_ON_CARDS = [("7.4 M", 234, 162, 0), ("32.6 M", 467, 310, 0)]

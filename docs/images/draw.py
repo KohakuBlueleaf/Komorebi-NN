@@ -7,7 +7,8 @@ from xml.sax.saxutils import escape
 
 REPO = Path(__file__).resolve().parents[2]
 
-# A hue is (line, fill, pale).
+# A hue is (line, fill, pale); "on" is the ink on a hue's line colour. No kernel family
+# has ink, lime or red: they are for what a figure tells apart besides.
 THEMES = {
     "light": {
         "bg": "#ffffff",
@@ -16,7 +17,7 @@ THEMES = {
         "box": "#f6f8fa",
         "line": "#d1d9e0",
         "cell": "#e4e9ee",
-        "ink": "#ffffff",
+        "on": "#ffffff",
         "orange": ("#bc4c00", "#ffc999", "#fff1e5"),
         "teal": ("#1b7c83", "#a6e0e3", "#dff5f5"),
         "purple": ("#8250df", "#d8c5fb", "#f1e8ff"),
@@ -25,6 +26,9 @@ THEMES = {
         "pink": ("#bf3989", "#f7c0de", "#ffeff7"),
         "gold": ("#9a6700", "#ffe27a", "#fff8c5"),
         "grey": ("#818b98", "#d5dde6", "#eef1f4"),
+        "ink": ("#32383f", "#afb8c1", "#eaeef2"),
+        "lime": ("#6b7f00", "#dbe88f", "#f4f8d9"),
+        "red": ("#c4173a", "#ffc1cc", "#ffebee"),
     },
     "dark": {
         "bg": "#0d1117",
@@ -33,7 +37,7 @@ THEMES = {
         "box": "#161b22",
         "line": "#3d444d",
         "cell": "#262c34",
-        "ink": "#0d1117",
+        "on": "#0d1117",
         "orange": ("#f0883e", "#7a4319", "#2d1a0c"),
         "teal": ("#39c5cf", "#14555a", "#0b2f33"),
         "purple": ("#a371f7", "#4a2f85", "#2a1a4d"),
@@ -42,6 +46,9 @@ THEMES = {
         "pink": ("#db61a2", "#7a2a57", "#3a1229"),
         "gold": ("#d29922", "#6b4e0a", "#3a2d0a"),
         "grey": ("#8b949e", "#3a424c", "#1c2128"),
+        "ink": ("#cdd5dd", "#5f6973", "#21262d"),
+        "lime": ("#b3cc3c", "#525f12", "#272d0b"),
+        "red": ("#ff6b81", "#7d1f32", "#3a0f19"),
     },
 }
 

@@ -6,7 +6,7 @@ from draw import Svg, write
 
 W = 880
 SMALL = 13.5
-ALONG_I, ALONG_K, ALONG_J, OUT = "blue", "gold", "pink", "orange"
+ALONG_I, ALONG_K, ALONG_J, OUT = "lime", "ink", "red", "orange"
 ROW = 128  # units a row of the figure is high
 
 
@@ -108,7 +108,16 @@ def cores(s, y):
             fill = c[hue][0 if both else 1] if hue else c["cell"]
             s.rect(gx + k * cw, y + 34 + r * ch, cw - 4, ch - 4, fill, rx=3)
     ry, cx = y + 34 + row * ch + ch / 2 - 2, gx + column * cw + cw / 2 - 2
-    s.path([(gx - 40, ry), (gx - 6, ry)], ALONG_I, 3)
+    bottom, right = y + 34 + 8 * ch + 12, gx + 12 * cw - 4
+    s.path([(gx - 14, y + 36), (gx - 14, bottom - 18)], ALONG_I, 2)
+    s.text(
+        gx - 14, bottom + 6, "i", 17, c[ALONG_I][0], True, mono=True, anchor="middle"
+    )
+    s.path([(gx + 2, bottom), (right - 20, bottom)], ALONG_J, 2)
+    s.text(
+        right - 6, bottom + 6, "j", 17, c[ALONG_J][0], True, mono=True, anchor="middle"
+    )
+    s.path([(gx - 60, ry), (gx - 22, ry)], ALONG_I, 3)
     s.path([(cx, y + 6), (cx, y + 29)], ALONG_J, 3)
     s.text(16, y + 22, "on the cores", 17, bold=True)
     s.text(16, ry - 5, "a row of cores shares", 14.5, c[ALONG_I][0], True)
@@ -127,7 +136,7 @@ def cores(s, y):
 
 def draw(theme):
     """The figure in one theme."""
-    height = 60 + 4 * ROW + 262
+    height = 60 + 4 * ROW + 274
     s = Svg(theme, W, height, "A matrix product and three convolutions are one form")
     c = s.c
     s.text(158, 34, "what is read", 15.5, c[ALONG_K][0], True)
