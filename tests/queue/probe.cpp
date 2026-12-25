@@ -285,6 +285,11 @@ namespace {
         spec.first_call = first_call;
         spec.first_line = first_line;
         sim->cards.resize(count);
+        // as a session's: it gives no call before every card's thread has said this
+        for (uint32_t c = 0; c < count; ++c) {
+            const auto done = static_cast<uint32_t>(first_call - 1);
+            std::memcpy(status + KNQ_S_DONE(c), &done, sizeof(done));
+        }
         for (uint32_t c = 0; c < count; ++c) {
             SimCard& card = sim->cards[c];
             card.card = c;
