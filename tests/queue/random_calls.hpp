@@ -224,17 +224,32 @@ namespace knn {
         Moves(Device& device, uint64_t seed) :
             device_(device),
             host_(host_device(device.cards(), int64_t(1) << 40)),
-            dice_(seed) {
+            dice_(seed),
+            bits_(seed + 1),
+            seed_(seed) {
         }
 
+        // Each call three times, of other values in other memory: the last by the plan
+        // kept of the second.
         std::string run(int count) {
             for (int turn = 0; turn < count; ++turn) {
-                const std::string wrong = one();
-                if (!wrong.empty()) {
-                    return "call " + std::to_string(turn) + ": " + wrong;
+                held_.clear();
+                for (int time = 0; time < 3; ++time) {
+                    dice_ = Dice(seed_ * 1000003 + turn);
+                    const std::string wrong = one();
+                    if (!wrong.empty()) {
+                        return "call " + std::to_string(turn) + ", time " +
+                            std::to_string(time) + ": " + wrong;
+                    }
                 }
             }
-            return {};
+            held_.clear();
+            for (const auto& [what, n] : device_.counts()) {
+                if (what == "kept_plans" && n >= count) {
+                    return {};
+                }
+            }
+            return "calls that came again did not go by a kept plan";
         }
 
     private:
@@ -252,7 +267,7 @@ namespace knn {
             const int64_t width = seen_bytes(dtype);
             std::vector<uint8_t> data(shape.count() * width + 1);
             for (int64_t e = 0; e < shape.count(); ++e) {
-                const uint64_t v = below ? dice_(0, below - 1) : dice_.bits();
+                const uint64_t v = below ? bits_(0, below - 1) : bits_.bits();
                 std::memcpy(&data[e * width], &v, width);
             }
             device_.upload(data.data(), s.here);
@@ -393,6 +408,7 @@ namespace knn {
                 host_->move(in.operand(in.there), reference);
                 what = "move";
             }
+            held_.push_back(out);
             const std::string wrong = differs(device_, out, *host_, reference);
             return (
                 wrong.empty()
@@ -405,7 +421,9 @@ namespace knn {
 
         Device& device_;
         std::unique_ptr<Device> host_;
-        Dice dice_;
+        Dice dice_, bits_;  // of the calls, of the values
+        uint64_t seed_;
+        std::vector<Tensor> held_;  // so that no two of a turn lie in the same place
     };
 
 }  // namespace knn

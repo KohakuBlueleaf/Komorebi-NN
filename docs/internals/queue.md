@@ -65,11 +65,30 @@ the family's planner (`kernels/plan/`) give its commands, finds the tensors each
 by their bank addresses, and gives the i-th commands of all cards to the queue as one call.
 Scratch a planner asks for is a storage, freed with the call and used again only after it.
 
+**Plans are kept.** A training step gives the same calls at every step, on other storages. So
+`run` keeps what a planner made, all but the addresses (`bridge/card/plans.hpp`):
+
+- A call's `CallKey` is everything its planner reads but the addresses: the operands' types,
+  shapes, views and placements, which of them are the same memory, the numbers of the call and a
+  map's program with its scalars. A call with a key met before gets that plan with its own
+  addresses, and new scratch.
+- Where a block holds an address is found, not declared. The call is planned a second time with
+  every storage at an address shifted by a number of its own: a word that differs by one of those
+  numbers is that storage's address, one that is the same is part of the plan, and with any other
+  the plan is not kept.
+- A plan is kept at a call's second time. Many calls have a number that is another at every step (an
+  optimizer's, a random draw's) and come once.
+- Products keep their plans themselves (`Products` in `kernels/plan/contract.hpp`).
+
+`counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
+them is planned anew too and must be the same, word for word: run a test so after a change to a
+planner or a key. `tests/queue/again.py` does it for every family at drawn shapes.
+
 A new family is three places:
 
 1. its kernels in `KERNELS` (`session.py`), in the order of `nn::plan::Kernel`: its class is
    loaded with the rest;
-2. the Device's method, with the planner's call inside `run`;
+2. the Device's method, with the planner's call inside `run` and all that it reads in the key;
 3. its views in `CardDevice::takes`.
 
 A call that has no kernel raises an error that names it. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
