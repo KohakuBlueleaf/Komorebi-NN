@@ -151,7 +151,8 @@ when it had its event. The host reads them as it settles the call. Off, it costs
 The driver writes one word to the card when a process's file on it closes, a killed process's
 too, and before the process's memory is unmapped. The queue has it write the thread's stop
 word, so the thread ends within microseconds. The status page and the error records lie in the
-driver's own hugepage, not in the process's memory.
+card's host channel: the driver's hugepage file, or, where an IOMMU translates the cards'
+addresses, memory of the process that the driver has pinned.
 
 Every opening of the driver's file sets the card's clocks anew, the X280's to 800 MHz instead of
 the session's 1350, but for a file opened as one that asks for power itself (`held`). Komorebi's

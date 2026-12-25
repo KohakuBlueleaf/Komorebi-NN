@@ -328,7 +328,7 @@ class Cards:
         if channel is None or channel.size < STAGING_LEAST:
             raise km.KomorebiError(
                 f"card {self.session.cards[i]}: no host channel: the queue needs one "
-                f"of {STAGING_LEAST >> 20} MiB or more (a 1 GiB hugepage a card)"
+                f"of {STAGING_LEAST >> 20} MiB or more (the driver maps 1 GiB a card at the open)"
             )
         return channel
 
