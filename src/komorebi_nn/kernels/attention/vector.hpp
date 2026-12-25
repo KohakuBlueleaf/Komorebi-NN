@@ -58,7 +58,8 @@ namespace nn::vec {
         TTI_SFPNOP;
     }
 
-    // The constants, and macro 2: a load, and the maximum of L0 and what it brought.
+    // The constants and the load macros: 2 for lane_maxima (a load, and the maximum),
+    // 0 and 1 for the power's loads (kFactor x + L7, then the floor).
     inline void begin(uint32_t factor) {
         set_const(kFloor, __builtin_bit_cast(uint32_t, kLeast));
         set_const(kFactor, factor);
@@ -67,7 +68,13 @@ namespace nn::vec {
         TTI_SFPSWAP(0, L0, 12, 1);
         TTI_SFPNOP;
         set_const(4 + 2, 0x84);
-        TTI_SFPCONFIG(0, 8, 1);
+        TTI_SFPMAD(kFactor, 0, L7, 12 + 1, 0);  // template 1
+        TTI_SFPSWAP(0, kFloor, 12 + 2, 9);      // template 2: VD the larger
+        TTI_SFPNOP;
+        set_const(4 + 0, 0x8596);
+        set_const(4 + 1, 0x859E);
+        // the floors wait for instructions issued, not for cycles, which may have gaps
+        TTI_SFPCONFIG(0x300, 8, 1);
         TTI_SFPNOP;
     }
 
@@ -75,6 +82,7 @@ namespace nn::vec {
     inline void end() {
         ckernel::sfpu::_restore_lconst_neg1_();
         TTI_SFPENCC(3, 0, 0, 10);
+        TTI_SFPCONFIG(0, 8, 1);  // the load macros' delays in cycles again
         TTI_SFPNOP;
     }
 
@@ -182,23 +190,21 @@ namespace nn::vec {
         }
     }
 
-    // Score tile t in place as 2^(s scale + v - 639): two vectors at a time. `bounded`:
-    // at most 2^61, where v is too large to be exact.
-    template <uint32_t t, bool bounded>
-    inline void power_tile() {
-        constexpr uint32_t body = bounded ? 25 : 21;
+    // As free_tile but at most 2^61, where v is too large to be exact: each vector's
+    // steps one after the other.
+    template <uint32_t t>
+    inline void bounded_tile() {
+        constexpr uint32_t body = 25;
         load_replay_buf<Exec>(0, body, [] {
             TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
             TTI_SFPLOAD(L0, 0, kStay, 0);
             TTI_SFPLOAD(L3, 0, kStay, 2);
             TTI_SFPMAD(L0, kFactor, L7, L0, 0);
             TTI_SFPMAD(L3, kFactor, L7, L3, 0);
-            if constexpr (bounded) {
-                TTI_SFPLOADI(L1, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);  // 700
-                TTI_SFPLOADI(L4, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);
-                TTI_SFPSWAP(0, L1, L0, 1);
-                TTI_SFPSWAP(0, L4, L3, 1);
-            }
+            TTI_SFPLOADI(L1, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);  // 700
+            TTI_SFPLOADI(L4, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);
+            TTI_SFPSWAP(0, L1, L0, 1);
+            TTI_SFPSWAP(0, L4, L3, 1);
             TTI_SFPSWAP(0, L0, kFloor, 1);
             TTI_SFPSWAP(0, L3, kFloor, 1);
             TTI_SFPSHFT(9, L0, L0, 5);
@@ -219,6 +225,67 @@ namespace nn::vec {
 #pragma GCC unroll 1
         for (uint32_t i = 1; i < 16; ++i) {
             TTI_REPLAY(0, body, 0, 0);
+        }
+    }
+
+    // Four rows of power_body, 18 issued instructions. Their two vectors' chains
+    // overlap: the second's ends at the start of the next four rows' turn.
+    constexpr uint32_t kLoadA = 0 << 2 | 0, kLoadB = 1 << 2 | 3;  // macro, then LReg
+
+    template <uint32_t t>
+    inline void power_body() {
+        constexpr uint32_t v = 64 * (3 - t) + 4;  // of the next four rows
+        TTI_SFPSHFT(9, L0, L0, 5);
+        TTI_SFPSETEXP(127, L0, L1, 1);
+        TTI_SFPLOAD(L7, 0, kStay, v);
+        TTI_SFPMUL(L1, L1, kZero, L2, 0);
+        TTI_SFPSHFT(9, L3, L3, 5);
+        TTI_SFPMAD(L2, kCube, kLinear, L2, 0);
+        TTI_SFPSETEXP(127, L3, L4, 1);
+        TTI_SFPMAD(L2, L1, L6, L2, 0);
+        TTI_SFPMUL(L4, L4, kZero, L5, 0);
+        TTI_SFPSETEXP(0, L2, L0, 2);
+        TTI_SFPMAD(L5, kCube, kLinear, L5, 0);
+        TTI_SFPSTORE(L0, 0, kStay, 0);
+        TTI_SFPMAD(L5, L4, L6, L5, 0);
+    }
+
+    // Score tile t in place as 2^(s scale + v - 639): two vectors at a time, each
+    // load's macro doing its multiply-add and floor while the chains go on.
+    template <uint32_t t>
+    inline void free_tile() {
+        TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
+        TT_SFPLOADMACRO(kLoadA, 0, kStay, 0);
+        TTI_SFPNOP;
+        TTI_SFPNOP;
+        TT_SFPLOADMACRO(kLoadB, 0, kStay, 2);
+        TTI_SFPNOP;
+        power_body<t>();
+        // The address is four rows behind, and moves on with the second vector's load.
+        // The last turn's load of v is past the tile and not used.
+        load_replay_buf<Exec>(0, 18, [] {
+            TT_SFPLOADMACRO(kLoadA, 0, kStay, 4);
+            TTI_SFPSETEXP(0, L5, L3, 2);  // of the four rows before
+            TTI_SFPSTORE(L3, 0, kStay, 2);
+            TT_SFPLOADMACRO(kLoadB, 0, kNext, 6);
+            TTI_SFPNOP;
+            power_body<t>();
+        });
+#pragma GCC unroll 1
+        for (uint32_t i = 2; i < 16; ++i) {
+            TTI_REPLAY(0, 18, 0, 0);
+        }
+        TTI_SFPSETEXP(0, L5, L3, 2);
+        TTI_SFPSTORE(L3, 0, kNext, 2);
+    }
+
+    // Score tile t; `bounded`: at most 2^61, where v is too large to be exact.
+    template <uint32_t t, bool bounded>
+    inline void power_tile() {
+        if constexpr (bounded) {
+            bounded_tile<t>();
+        } else {
+            free_tile<t>();
         }
     }
 
@@ -356,8 +423,23 @@ namespace nn::vec {
         });
     }
 
-    // Tile `to` zeroed where dropout takes the weights, whose first has number `first`.
-    // Rows begin at a pair of numbers, which one counter gives.
+    // Zero at `at` in the lanes whose half of a word, low or high, is not below the
+    // bound whose negative is in L4.
+    template <uint32_t word, bool high>
+    inline void zero_dropped(uint32_t at) {
+        if constexpr (high) {
+            TTI_SFPSHFT(-16 & 0xFFF, word, L2, 5);
+        } else {
+            TTI_SFPSHFT(16, word, L2, 5);
+            TTI_SFPSHFT(-16 & 0xFFF, L2, L2, 5);
+        }
+        TTI_SFPIADD(0, L4, L2, sfpi::SFPIADD_MOD1_CC_GTE0);
+        TT_SFPSTORE(kZero, 0, kStay, at);
+        TTI_SFPENCC(3, 0, 0, 10);
+    }
+
+    // Tile `to` zeroed where dropout takes the weights, from number `first` on. A left
+    // face's pair's counter decides it (low halves) and the pair 16 columns on (high).
     __attribute__((noinline)) inline void drop(
         uint32_t to, uint32_t first, const Weights& w
     ) {
@@ -380,21 +462,18 @@ namespace nn::vec {
         load_bits(L6, w.key[1]);
         load_bits(L7, third_key(w.key[0], w.key[1]));
 #pragma GCC unroll 1
-        for (uint32_t band = 0; band < 16; ++band) {  // four rows of a face each
-            const uint32_t row = (band & 3) * 4 + (band >> 3) * 16;
-            const uint32_t pair = (first / 2 + row * row_pairs + (band >> 2 & 1) * 8);
+        for (uint32_t band = 0; band < 8; ++band) {  // four rows of a left face each
+            const uint32_t row = (band & 3) * 4 + (band >> 2) * 16;
+            const uint32_t pair = first / 2 + row * row_pairs;
             load_bits(L0, pair + w.counter[0]);
             TTI_SFPIADD(0, L3, L0, kSame);
             load_bits(L1, w.counter[1]);
             threefry<L5>();
-            TTI_SFPSHFT(-8 & 0xFFF, L0, L0, 5);
-            TTI_SFPSHFT(-8 & 0xFFF, L1, L1, 5);
-            TTI_SFPIADD(0, L4, L0, sfpi::SFPIADD_MOD1_CC_GTE0);
-            TT_SFPSTORE(kZero, 0, kStay, 64 * to + 4 * band);
-            TTI_SFPENCC(3, 0, 0, 10);
-            TTI_SFPIADD(0, L4, L1, sfpi::SFPIADD_MOD1_CC_GTE0);
-            TT_SFPSTORE(kZero, 0, kStay, 64 * to + 4 * band + 2);
-            TTI_SFPENCC(3, 0, 0, 10);
+            const uint32_t at = 64 * to + (band >> 2) * 32 + (band & 3) * 4;
+            zero_dropped<L0, false>(at);
+            zero_dropped<L1, false>(at + 2);
+            zero_dropped<L0, true>(at + 16);
+            zero_dropped<L1, true>(at + 18);
         }
     }
 

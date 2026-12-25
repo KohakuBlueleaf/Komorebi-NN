@@ -6,7 +6,6 @@
 
 #include "../common/tokens.hpp"
 #include "blocks.h"
-#include "tickets.hpp"
 
 namespace nn {
 
@@ -83,33 +82,6 @@ namespace nn {
 
 namespace nn {
 
-    // A core's share of the blocks: its own ones first, then those it was given.
-    class Share {
-    public:
-        Share(const Blocks& p, uint32_t arena, uint32_t rank, uint32_t size) :
-            first_(p.batch != 0 ? p.own * rank : p.count * rank / size),
-            own_(p.batch != 0 ? p.own : p.count * (rank + 1) / size - first_),
-            numbers_(l1_words(arena + kNumbersAt)) {
-        }
-
-        uint32_t own() const {
-            return own_;
-        }
-
-        // The number of this core's block `index`.
-        uint32_t number(uint32_t index) const {
-            return index < own_ ? first_ + index : numbers_[index % kNumbers];
-        }
-
-        void set(uint32_t index, uint32_t number) {
-            numbers_[index % kNumbers] = number;
-        }
-
-    private:
-        const uint32_t first_, own_;
-        volatile tt_l1_ptr uint32_t* const numbers_;
-    };
-
     // The buffers of a command's tokens.
     struct BlockTokens {
         uint32_t work, ready, drained, freed;
@@ -123,8 +95,6 @@ namespace nn {
         const km::Block& block,
         uint32_t arena,
         const BlockTokens& tokens,
-        uint32_t words,
-        uint32_t slot,
         uint32_t rank,
         uint32_t size
     ) {
@@ -144,14 +114,8 @@ namespace nn {
         const uint32_t next = whole ? tokens.ready : tokens.work;
         core.consume(tokens.drained);
         core.consume(tokens.freed);
-        Share share(p, arena, rank, size);
-        Tickets<Core> tickets(core, words, slot, rank, arena + kAnswerAt);
-        const uint32_t shared = p.own * size;  // the first block given out
-        // Numbers held before there is room to read their blocks: none of large blocks,
-        // which another core may be free for.
-        const uint32_t ahead = s.rings > 2 ? p.batch : 0;
-        bool more = p.batch != 0;  // there may be some left
-        uint32_t known = share.own(), asked = 0, given = 0, read = 0, written = 0;
+        const BlockShare share(p, rank, size);
+        uint32_t asked = 0, given = 0, read = 0, written = 0;
         // Room for a block's source, and for its target where that is read too.
         const auto has_room = [&] {
             return (
@@ -201,21 +165,6 @@ namespace nn {
                 ++written;
             }
             read = whole ? written : read;
-            uint32_t ticket = 0;
-            if (tickets.asked() && tickets.came(ticket)) {
-                uint32_t number = shared + ticket * p.batch;
-                more = number < p.count;
-                moved = true;
-                for (uint32_t i = 0; i < p.batch && number < p.count; ++i) {
-                    share.set(known++, number++);
-                }
-            }
-            if (
-                more && !tickets.asked() && known - asked <= ahead &&
-                (ahead != 0 || has_room())
-            ) {
-                tickets.ask();
-            }
             if (
                 given < asked && given - written < p.to.rings &&
                 ncrisc_noc_read_with_transaction_id_flushed(
@@ -225,7 +174,7 @@ namespace nn {
                 ++given;
                 return give(core, next, given);
             }
-            if (asked < known && has_room()) {
+            if (asked < share.count && has_room()) {
                 const uint32_t tag = 1 + asked % s.rings;
                 noc_async_read_set_trid(tag);
                 bring(s, tag);
@@ -237,15 +186,12 @@ namespace nn {
             }
             return moved;
         };
-        while (more || written < known || read < known) {
+        while (written < share.count || read < share.count) {
             if (!core.wait(step)) {
                 return false;
             }
         }
         noc_async_read_set_trid(0);
-        if (p.batch != 0 && !tickets.close(rank, size)) {
-            return false;
-        }
         return give(core, next, kEnd);
     }
 
@@ -268,7 +214,7 @@ namespace nn {
             *reinterpret_cast<const Blocks*>(reinterpret_cast<uint32_t>(block.words))
         );
         const BlockSide& s = p.to;
-        const Share share(p, arena, rank, size);
+        const BlockShare share(p, rank, size);
         const uint32_t made = p.way == kWholePages ? ready : done;
         for (uint32_t word = 0;;) {
             if (!take(core, made, word)) {

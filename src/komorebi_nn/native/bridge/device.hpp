@@ -128,6 +128,20 @@ namespace knn {
     // causal the first min(Lk, r + 1 + Lk - Lq) of them. dropout: a weight is 0 where
     // its uniform number of `draw` is not below 1 - dropout, else over that; the
     // numbers count keys, heads, the batch, then queries.
+    // One command of a program that joined the run after its load, and what puts the
+    // device's own program back on the cores.
+    struct OwnCall {
+        struct Loaded {
+            uint32_t field = 0, record = 0;  // what a load of it names
+        };
+
+        Loaded own, device;
+        uint32_t handler = 0, cores = 0;  // its command
+        uint32_t clear = 0;               // the device's handler after its load
+        // -1 - k: the address of tensor k, the result behind the inputs
+        std::vector<int64_t> arguments;
+    };
+
     struct Attention {
         Operand mask;
         bool causal = false;
@@ -273,6 +287,10 @@ namespace knn {
         // partial gets this card's term.
         static constexpr size_t kMostNorms = 72;
         virtual void norms(NormTerm term, Operands inputs, const Tensor& out) = 0;
+        // A class of the user's own in Komorebi, its tensors whole and in tiles.
+        virtual void own(
+            const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+        ) = 0;
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out
         ) = 0;

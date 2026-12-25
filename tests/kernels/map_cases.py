@@ -133,7 +133,7 @@ def narrowed(rng, sizes):
         base = np.arange(int(np.prod(kept, dtype=np.int64))).reshape(kept)
         return base, base, [s // 8 for s in base.strides], 0
     order = rng.permutation(len(kept))
-    lows = rng.integers(0, 3, len(kept)) * rng.choice([1, 1, 16], len(kept))
+    lows = rng.integers(0, 3, len(kept)) * rng.choice([1, 1, 16, 32], len(kept))
     steps = rng.choice([1, 1, 1, 2], len(kept))
     whole = [int(a + n * s) for a, n, s in zip(lows, kept, steps, strict=True)]
     if np.prod(whole) > 20000 or np.prod([whole[i] for i in order[:-2]]) > 60:

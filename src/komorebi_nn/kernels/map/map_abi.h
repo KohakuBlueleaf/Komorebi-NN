@@ -37,12 +37,19 @@ namespace nn {
     // How an input's elements come to the outputs' places.
     enum Reading : uint8_t {
         kDirect,    // page p + first of the storage is page p of the outputs
+        kPaged,     // whole pages too, with jumps: Jumps at scalar number `item`
         kHeld,      // one element, number `item` of page `first`, for all
         kComposed,  // through a walk over its view
         // one line for all lines of a matrix, whose 32 elements for a tile lie side by
         // side; or in two faces of a tile, 16 in each
         kRowBeside,
         kRowFaces,
+    };
+
+    // Page p of the outputs is the storage's page first + p % run + step (p / run %
+    // count) + far (p / run / count): rows of tiles and matrices that are not in a row.
+    struct Jumps {
+        uint32_t run, step, count, far;
     };
 
     // Whether an input's source is in the block, and its pages' places in the batch.

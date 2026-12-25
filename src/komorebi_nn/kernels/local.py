@@ -30,14 +30,12 @@ class Local(
     # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
     # every handler. scatter's jobs for pack, from mover B:
     orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
-    # Words other cores write, which `clear` sets to zero once: scatter/scatter.h and
-    # move/tickets.hpp.
+    # Words other cores write, which `clear` sets to zero: scatter/scatter.h.
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
-    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
-    @km.handler(overlay=True)
+    @km.handler
     def clear(self):
-        """The words other cores write set to zero, once after the load."""
+        """The words other cores write set to zero, after every load."""
         km.cxx(
             """
             #include "../../common/tokens.hpp"
@@ -46,14 +44,14 @@ class Local(
             for (uint32_t i = 0; i < nn::kCells; ++i) {
                 nn::set_cell(get_write_ptr(cells), i, 0);
             }
-            for (uint32_t i = 0; i < 64; ++i) {
-                nn::l1_words(get_write_ptr(tickets))[i] = 0;
+            // from the core's own page of zeros: a store a word takes 9 us
+            const uint32_t to = get_write_ptr(mail);
+            for (uint32_t at = 0; at < nn::kMailBytes; at += MEM_ZEROS_SIZE) {
+                noc_async_read(get_noc_addr(MEM_ZEROS_BASE), to + at, MEM_ZEROS_SIZE);
             }
-            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
-                nn::l1_words(get_write_ptr(mail))[i] = 0;
-            }
+            noc_async_read_barrier();
             """,
-            takes=[self.cells, self.tickets, self.mail],
+            takes=[self.cells, self.mail],
             on="mover_a",
         )
 
@@ -118,10 +116,9 @@ class Local(
             #include "../../move/blocks.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            const uint32_t words = get_write_ptr(tickets), slot = km::slot(command);
             const nn::BlockTokens tokens{work, ready, drained, freed};
             return nn::read_blocks(
-                    movement, block, at, tokens, words, slot, rank, size
+                    movement, block, at, tokens, rank, size
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -130,7 +127,6 @@ class Local(
                 self.ready,
                 self.drained,
                 self.freed,
-                self.tickets,
                 rank,
                 size,
                 self.left_a,
@@ -389,6 +385,77 @@ class Local(
                 self.orders,
                 self.done,
                 rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def scatter_images(self):
+        """One nn::ScatterImage: each core sums its updates into an image of the target,
+        then the images are summed."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scatter/image_read.hpp"
+            return nn::read_image(
+                       movement,
+                       movement.block(command),
+                       get_write_ptr(arena),
+                       work,
+                       drained,
+                       rank,
+                       size,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../scatter/image_compute.hpp"
+            nn::apply_images(compute, rank, work, done, drained, orders);
+            """,
+            takes=[self.work, self.done, self.drained, self.orders, rank],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/sums.hpp"
+            #include "../../scatter/image.h"
+            const km::Block block = movement.block(command);
+            if (block.bytes != sizeof(nn::ScatterImage)) {
+                return false;
+            }
+            const nn::Sums sums = reinterpret_cast<const nn::ScatterImage*>(
+                reinterpret_cast<uint32_t>(block.words)
+            )->sums;
+            return nn::share_sums(
+                       movement,
+                       sums,
+                       get_write_ptr(arena),
+                       get_write_ptr(cells),
+                       done,
+                       orders
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.orders,
                 self.left_a,
                 self.left_b,
             ],

@@ -171,6 +171,24 @@ namespace nn {
         );
     }
 
+    // Both, for a kernel that has nothing else to do once its values are whole.
+    template <typename Core>
+    inline bool share_sums(
+        Core& core,
+        const Sums& s,
+        uint32_t arena,
+        uint32_t cells,
+        uint32_t done,
+        uint32_t came
+    ) {
+        uint32_t whole = 0;
+        if (!take(core, done, whole)) {
+            return false;
+        }
+        send_line(core, s, arena, cells);
+        return join_sums(core, s, arena, cells, done, came);
+    }
+
 }  // namespace nn
 
 #endif

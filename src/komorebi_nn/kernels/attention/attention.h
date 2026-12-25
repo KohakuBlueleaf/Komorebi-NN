@@ -33,7 +33,7 @@ namespace nn {
         uint8_t masked, causal;  // causal: query r sees keys 0 .. r
 
         // Dropout: a weight's number is its batch, head, query and key times the steps
-        // (even; a key's 1), and it is kept where that draw is below `below`, of 2^24.
+        // (even; a key's 1), and it is kept where that draw is below `below`, of 2^16.
         uint8_t drops;
         uint32_t heads;  // of a batch
         uint32_t batch_step, head_step, row_step;

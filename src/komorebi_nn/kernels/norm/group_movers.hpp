@@ -535,15 +535,7 @@ namespace nn {
                 reinterpret_cast<const Block*>(reinterpret_cast<uint32_t>(block.words))
                     ->sums
             );
-            uint32_t whole = 0;
-            if (sums.cores == 0) {
-                return true;
-            }
-            if (!take(core, done, whole)) {
-                return false;
-            }
-            send_line(core, sums, arena, cells);
-            return join_sums(core, sums, arena, cells, done, came);
+            return sums.cores == 0 || share_sums(core, sums, arena, cells, done, came);
         }
         return true;
     }

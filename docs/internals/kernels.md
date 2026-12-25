@@ -27,6 +27,13 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 All handlers are one program because a core holds the code, buffers and tables of every
 program of a load at once: as three programs, each with its own slots, they took 168 KB more.
 
+- The code of the families that nearly every call uses is always there: maps, reductions,
+  normalisations, products, attention, `blocks` and `send`. The others are written
+  `@km.handler(overlay=True)`: they take turns in one place, as large in each CPU's part as the
+  largest of them, and a core that does not hold the one a command names reads it from DRAM
+  first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
+  always there. A new family is an overlay unless a model's step changes to it at most of its
+  calls.
 - One arena, `arena`, laid out by each command itself. It is as large as the load on several
   cards allows with some 120 KB left, the code of three more handlers. An exchange uses it
   too: no command runs beside another on a core.
@@ -125,15 +132,12 @@ reads, but blocks are smaller, so more cores have work and a core waits less for
 planner makes each candidate and keeps the one of the least estimated time (`BlockPlanner::time`);
 under about 1 KB a read costs its bank as much as a longer one, which is what limits the cutting.
 
-The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
-mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
-rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
-command's first core and gets the old value, the number of its next blocks. The value an
-atomic returns is lost once in some 10^7 (Komorebi's hazards.md): a core that sees its add
-acknowledged and no number draws again and takes all numbers between its last and the new one,
-the lost one among them; what others made of these is written twice, with the same values. There
-are two words for each slot of the command ring, the count and the cores that draw no more; the
-first core zeroes both when that is all of them.
+Every core has an even share of the blocks, side by side, from the plan alone (`BlockShare`), and
+begins at another place of it, for cores that walk alike would meet in one bank. The cores far
+from the memory take up to 1.4 times the mean, so until 2026-12 the last half of the blocks was
+dealt while the command ran, by an atomic add whose old value was the number. That made large
+moves up to 15 % faster and was wrong: the value an atomic returns can be lost or spoiled
+(Komorebi's hazards.md), and then a block was not made. No kernel uses such a value.
 
 - Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
   block on when its reads are here and a place for what it makes is free.
@@ -221,6 +225,14 @@ pages is read as it lies, one element is read once, and any other view is compos
 of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
+
+A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
+with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
+`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
+flat tensor's rows taken as matrices. In microseconds on one card, before and now: `gelu` of a
+half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; of the lower half of 1 x
+2048 x 5120, 241 and 64; a sum of a half, 119 and 65. A view that is written is still made
+elsewhere and moved.
 
 A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
 composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
@@ -327,12 +339,30 @@ in one command. The matrix of scores never leaves the registers.
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0; one whose keys all have the same finite value, however low, gives their softmax.
-- Dropout: the row's tile of weights is drawn again for each tile, the numbers of the face's
-  composed form (`common/threefry.hpp`, `Weights` in attention.h), and set to 0 where they say so
-  before it meets v. The sum of P is taken before. The backward draws the same tile again.
+- Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
+  `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
+  they say so before it meets v. The sum of P is taken before. The backward draws the same tile
+  again. Which weights a seed drops is not what the composed form or the host drops for it: they
+  keep numbers of their own, at the same rate. `python docs/measure/dropout.py` reads the mask of
+  many calls and tells its rate and whether neighbours go together.
 - Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
 - fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
+
+Where the time goes, at HiFi2 (`python docs/measure/cores.py attention-4096 attention-1024 --fast`,
+one P150A):
+
+- 2 x 10 heads x 4096 x 4096 x 64 takes 1.73 ms, 855 cycles of a core for a tile of scores.
+- **Pack's thread fills first.** It issues the vector unit's work and every pack, while math makes
+  the next scores in the other half of Dst: the matrix unit works 0.19 of the time.
+- The vector unit works 430 of the 855 cycles: the powers about 290 (18 instructions for four
+  rows), the lanes' maxima and v about 130. With this power an attention cannot take much less than
+  half of what it takes now.
+- Beside it: the sums packed between the steps and v's flag read, 80; the last tile of powers, the
+  state and the packer's format switches, 70; a free slot of `stepped`, 45 (64 slots in place of 16
+  changed nothing). Some 200 more, around these in pack's thread, are not located.
+- 1024 x 1024 (0.27 to 0.32 ms) has too few rows a core to hide its start: the first blocks of
+  keys land 40 to 80 us in, and later on some cores than on others.
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 
@@ -538,7 +568,9 @@ In a turn:
 With nothing left to read mover A writes three of eight batches of y, which mover B alone would write at
 313 GB/s. It does not where tiles are read twice: its writes are on the NoC of cores that still read, and a
 cell that waits for these had its statistics 400 us after the others. Nor where a cell lies in one or two
-banks and cores have many tiles (`choose_writers`), which was measured and not explained.
+banks and cores have many tiles (`choose_writers`). That is measured and not understood: 1 x 512 x 256 x 256
+takes 362 us with mover A's writes and 310 without them, 1 x 512 x 128 x 128 99 and 82, while others gain up
+to 14 % by them.
 
 DRAM serves the grid's lines one after the other. A team's cores stand below one another in the grid, so
 that no cell waits for the last line alone. With one turn that stays in L1 they stand along a line, so that
@@ -546,7 +578,8 @@ the lines served first write while the others read, but only if a line's tiles l
 x 256 has a tile column a bank and takes 342 us so, 165 down the grid. The gradients (`norm/group_grad.h`) read
 two tensors and have two turns at most.
 
-The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and
+images of one row take reductions and maps.
 
 One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
 
