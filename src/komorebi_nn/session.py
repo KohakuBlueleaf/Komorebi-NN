@@ -197,6 +197,7 @@ class Cards:
         **session,
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
+        self.like = {}  # page_like()'s, by dtype
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -272,8 +273,8 @@ class Cards:
             session.island(i).transfer_chunk = None
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
-            self.run = session.load(
-                self.programs, deadline=deadline, wait=deadline + 5.0
+            self.run = session.load(  # buffers: an added class has the arena's
+                self._placed(), deadline=deadline, wait=deadline + 5.0, buffers=0
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
@@ -318,6 +319,25 @@ class Cards:
         self.run.send()
         self._serving(status, count)
         self.queue = (places, banks, 2 * deadline + 10.0)
+
+    def _placed(self):
+        """What is loaded: the program as one that others may take the place of on the
+        cores of every card (kernel.py)."""
+        if len(self.programs) != 1:
+            return self.programs
+        from komorebi_nn import kernel  # noqa: PLC0415
+
+        own = self.programs[0]
+        if len(self.session.cards) == 1:  # Example's thread is planned on one card
+            own.ahead(kernel.example(self.session, own))
+        return {own: (0, self.session.graph.ranks)}
+
+    def page_like(self, dtype):
+        """A buffer whose pages are a tile of `dtype`: how kernels find pages."""
+        if dtype not in self.like:
+            tensor = self.session.empty((32, 32), dtype, layout="tile")
+            self.like[dtype] = tensor.buffer
+        return self.like[dtype]
 
     def _room(self, most):
         """The bytes of every bank the arena takes (of `most` in all), and the banks."""
