@@ -63,8 +63,10 @@ namespace nn::plan {
             };
             p.kept = most.tiles;
             p.places = 0;
+            p.helps = 1;
             if (taken(p.kept, 0) > kArenaBytes) {
                 p.places = 8;
+                p.helps = 0;  // its writes are on the NoC of cores that still read
                 if (taken(0, p.places) > kArenaBytes) {
                     return false;
                 }
@@ -105,9 +107,11 @@ namespace nn::plan {
         return room.tiles(p, most, notes);
     }
 
-    // The tiles a core has of a turn that is worth its exchange: of 1 x 512 x 128 x 128
-    // (68 a core) two turns take 108 us, one 127 and four 133; of 2 x 1,280 x 32 x 32
-    // (21 a core) one 39, two 45 and four 56.
+    // The tiles a core reads in a turn that is worth its exchange: of 1 x 512 x 128 x
+    // 128 (68 a core) two turns take 108 us, one 127 and four 133; of 2 x 1,280 x 32 x
+    // 32 (21 a core) one 39, two 45 and four 56. The gradients read x and g, in two
+    // turns at most: of 2 x 640 x 64 x 64 (43 of each) two take 100 us and one 112, of
+    // 2 x 1,280 x 64 x 64 (85) two 173 and four 195.
     constexpr uint32_t kLeastOfTurn = 30;
 
     // The cells in so many turns: y of one is written while the next is read. Where not
@@ -121,30 +125,48 @@ namespace nn::plan {
         // they lie in all: 1 x 512 x 256 x 256 took 535 us in turns of half the banks,
         // 454 in one.
         const uint32_t apart = std::gcd(p.grid.wide, card.banks);
-        for (p.turns = std::min(cells, kMostTurns); p.turns > 1; --p.turns) {
+        for (
+            p.turns = std::min(cells, kMostTurns / p.tensors); p.turns > 1; --p.turns
+        ) {
             uint32_t least = p.grid.tiles();
             for (uint32_t t = 0; t < p.turns; ++t) {
                 least = std::min(least, p.turn(t).count);
             }
             if (
-                least >= kLeastOfTurn * p.grid.cores && least >= apart * p.grid.rows &&
-                lay() && p.places == 0
+                least * p.tensors >= kLeastOfTurn * p.grid.cores &&
+                least >= apart * p.grid.rows && lay() && p.places == 0
             ) {
                 return true;
             }
         }
-        // Of one turn that stays in L1 a cell's cores are of one line or two: those
-        // that DRAM serves first write while the others read (2 x 1,280 x 32 x 32: 31.5
-        // us, and 37 with cells of all lines). Else a cell is of all lines, so that
-        // none is late: 117 us and 129 of 2 x 320 x 128 x 128.
+        // Of one turn that stays in L1 a cell's cores are of one line or two, if a
+        // line's tiles lie in all banks: those that DRAM serves first write while the
+        // others read (2 x 1,280 x 32 x 32: 31.7 us, and 36.7 with cells of all lines).
+        // Else a cell is of all lines, so that none is late, and no bank only the last
+        // line's: 1 x 256 x 256 x 256, a tile column a bank, takes 204 us so and 342
+        // along.
         const uint32_t down = p.grid.down;
-        p.grid.down = 0;
-        const bool laid = lay();
-        if (laid && p.places == 0) {
-            return true;
+        if (card.columns * p.grid.tiles() >= apart * p.grid.rows * p.grid.cores) {
+            p.grid.down = 0;
+            const bool laid = lay();
+            if (laid && p.places == 0) {
+                return true;
+            }
         }
         p.grid.down = down;
         return lay();
+    }
+
+    // Mover A's writes, once it has nothing to read, save up to 14 %, but not where a
+    // cell lies in few banks, one or two of eight, and all banks are busy with many
+    // tiles: 1 x 256 x 256 x 256 takes 165 us without them and 207 with them, 1 x 512 x
+    // 128 x 128 83 and 99. Why was not measured; a guess is that both NoCs then fill
+    // the same bank's queue.
+    inline void choose_writers(GroupWork& p, const Card& card) {
+        const bool few = p.grid.wide % card.banks == 0 && 4 * p.grid.cell <= card.banks;
+        if (few && p.grid.tiles() >= 60 * p.grid.cores) {
+            p.helps = 0;
+        }
     }
 
     // Which dims of x are the images, their rows, the groups and a group's columns; -1:
@@ -340,6 +362,7 @@ namespace nn::plan {
         })) {
             return false;
         }
+        choose_writers(p, card);
 
         std::vector<std::pair<View, View>> after;
         const auto kept = [&](const View& whole, uint32_t& address) {

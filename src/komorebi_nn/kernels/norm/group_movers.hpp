@@ -421,10 +421,9 @@ namespace nn {
                 if (!room()) {
                     return;
                 }
-                // with nothing left to read this mover writes 3 of 8; not where tiles
-                // are read twice: its writes are on the NoC of cores that still read
+                // with nothing left to read this mover writes 3 of 8
                 const bool helps = (
-                    p_.places == 0 && !more_ && given_ == begun_ &&
+                    p_.helps && !more_ && given_ == begun_ &&
                     (0x52 >> (made_ & 7) & 1) != 0
                 );
                 (void)give(

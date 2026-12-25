@@ -80,7 +80,7 @@ namespace nn {
                     s,
                     arena,
                     part,
-                    here.group * s.across + j,
+                    s.core_of(here.group, j),
                     arena + s.at_came + here.member * s.part_room() * kUnitBytes,
                     cell_at(cells, kSumsAcross),
                     here.member
@@ -101,7 +101,6 @@ namespace nn {
         uint32_t done,
         uint32_t came
     ) {
-        NN_PART();
         const SumsSeat here(s, core.args().me);
         const uint32_t own = arena + s.at_own;
         const uint32_t across = cell_at(cells, kSumsAcross);
@@ -130,7 +129,7 @@ namespace nn {
                         s,
                         arena,
                         {here.part.first + piece.first, piece.count},
-                        j * s.across + here.member,
+                        s.core_of(j, here.member),
                         arena + s.at_piece + here.group * s.piece_room() * kUnitBytes,
                         down,
                         here.group
