@@ -74,25 +74,17 @@ class _Planned:
         options = {} if fidelity is None else {"fidelity": fidelity}
         self.made = made(cls, session, own, **options, **described, **constants)
         run.addon(self.made.lowered)
-        one = run.island(0) if hasattr(run, "island") else run
         everywhere = (0, session.graph.ranks)
-        field, _, _, record = one._load_words(self.made.lowered, everywhere)
-        back, _, _, own_record = one._load_words(own, everywhere)
+        # one command an island: the same but for its group, as both hold the same
+        load = run.command(self.made.lowered, everywhere)[0]
+        back = run.command(own, everywhere)[0]
+        call = run.island(0).command(
+            self.made.handler, self.made.group, self.made.arguments
+        )
         places = {id(tensor): -1 - i for i, tensor in enumerate(described.values())}
         given = [places.get(id(word), word) for word in self.made.arguments]
-        handler, group, *_ = one._submit_words(
-            self.made.handler,
-            self.made.group,
-            self.made.arguments,
-            exclusive=False,
-            result=False,
-            queued=False,
-            cluster=None,
-            block=None,
-            part=False,
-        )
-        self.own = (field, record, handler, group[1])
-        self.device = (back, own_record, own.handlers["clear"])
+        self.own = (load.program, load.words[0], call.handler, call.group[1])
+        self.device = (back.program, back.words[0], own.handlers["clear"])
         self.arguments = given
 
 
