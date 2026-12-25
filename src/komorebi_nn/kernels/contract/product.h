@@ -188,6 +188,27 @@ namespace nn {
         }
     };
 
+    // Calls each(first core, columns, rows) for the parts of a group one broadcast
+    // reaches: cores that touch, in one panel of the grid.
+    template <typename Each>
+    inline void each_run(
+        const Group& g, const uint8_t* panels, uint32_t grid_x, const Each& each
+    ) {
+        const uint32_t high = g.step_y == 1 ? g.down : 1;
+        for (uint32_t row = 0; row < g.down; row += high) {
+            for (uint32_t column = 0, end; column < g.across; column = end) {
+                end = g.step_x == 1 ? g.across : column + 1;
+                for (uint32_t i = 0; end > column + 1 && i < kPanels; ++i) {
+                    const uint32_t panel = panels[i];
+                    if (panel > g.x + column && panel < g.x + end) {
+                        end = panel - g.x;
+                    }
+                }
+                each(g.core(row * g.across + column, grid_x), end - column, high);
+            }
+        }
+    }
+
     // What core `core` of the grid does in a product.
     struct Seat {
         bool in;

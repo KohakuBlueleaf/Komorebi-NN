@@ -3,6 +3,7 @@
 #include "api.cpp"
 
 #include "../../src/komorebi_nn/kernels/plan/contract.hpp"
+#include "routes.hpp"
 
 constexpr uint32_t noc_index = 0;
 
@@ -174,6 +175,13 @@ static bool same_group(const nn::Group& x, const nn::Group& y, const nn::Product
         same && x.caster(0, p.grid_x) == y.caster(0, p.grid_x) &&
         x.caster(1, p.grid_x) == y.caster(1, p.grid_x)
     );
+}
+
+// 0, or 1 + a core of the product whose broadcast meets another's on its way.
+int nn_broadcasts_meet(uint32_t cores, const uint8_t* block) {
+    nn::Product p;
+    std::memcpy(&p, block, sizeof(p));
+    return routes::meet(p, cores);
 }
 
 // Runs a product on the host card; 0: done, else 1 + the core that went wrong.

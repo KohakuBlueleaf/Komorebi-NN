@@ -218,7 +218,14 @@ namespace nn {
                 next_ = total_;
                 return;
             }
-            find_runs();
+            each_run(
+                route.group,
+                route.panels,
+                route.grid_x,
+                [&](uint32_t first, uint32_t wide, uint32_t high) {
+                    add_run(first, wide, high);
+                }
+            );
         }
 
         bool done() const {
@@ -329,36 +336,6 @@ namespace nn {
 
         uint32_t valid_at() const {
             return cell_at(route_.cells, valid_);
-        }
-
-        void find_runs() {
-            const Group& g = route_.group;
-            const uint32_t high = g.step_y == 1 ? g.down : 1;
-            for (uint32_t row = 0; row < g.down; row += high) {
-                for (uint32_t column = 0, wide; column < g.across; column += wide) {
-                    wide = across(column);
-                    const uint32_t first = (
-                        g.core(row * g.across + column, route_.grid_x)
-                    );
-                    add_run(first, wide, high);
-                }
-            }
-        }
-
-        // The columns from `column` on that one multicast covers.
-        uint32_t across(uint32_t column) const {
-            const Group& g = route_.group;
-            if (g.step_x != 1) {
-                return 1;
-            }
-            uint32_t end = g.across;
-            for (uint32_t i = 0; i < kPanels && route_.panels[i] != 0xFF; ++i) {
-                const uint32_t panel = route_.panels[i];
-                if (panel > g.x + column && panel < g.x + end) {
-                    end = panel - g.x;
-                }
-            }
-            return end - column;
         }
 
         void add_run(uint32_t first, uint32_t wide, uint32_t high) {

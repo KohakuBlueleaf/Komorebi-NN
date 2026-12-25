@@ -291,7 +291,7 @@ other rows of its storage, which the movers gather by a table the planner made. 
 kernels asks which of the two it runs. An operand the movers cannot read this way is copied by
 a move first.
 
-- The cores of a row share a's chunks and those of a column b's: each is read or made once and
+- Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
   fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
   times the best plans found.
@@ -318,6 +318,29 @@ a move first.
 
 The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
 channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
+
+### Broadcasts that never meet
+
+The chip's documentation (tt-isa-documentation, `BlackholeA0/NoC/MemoryMap.md`,
+`NOC_CMD_PATH_RESERVE`) says of a broadcast that finds a router's channel held by another one,
+two or more hops from where it began, that it "can lose a flit and hang the NoC". Short of that,
+it is tried again after a random wait, which costs tens of microseconds. So no two broadcasts of
+a command that can be on their way together may pass one router of one NoC:
+
+- **One caster for a group of cores on each NoC, the core where that NoC enters the group**
+  (`Group::caster`): the first on NoC 0, which runs right and down, the last on NoC 1, which runs
+  left and up. A NoC runs one way round: a caster inside its group would send round the whole
+  row or column, through every other group there.
+- **One operand to a NoC** where both are cast: a row's way and a column's cross.
+- **A part and its word are one linked transaction**, and the next broadcast goes when the last
+  one is acknowledged: a core's own earlier one can hold the channel too. Inside a linked
+  transaction the mover asks that NoC for nothing else, or it would never start a request again.
+
+The commands of two calls cannot meet: a product and an attention run alone on their cores, and
+end when every core has the last word.
+
+`tests/kernels/routes.hpp` follows the ways of a product's broadcasts through the routers, and
+`test_contract.py` refuses a plan in which two casters' ways meet.
 
 ## An attention
 
