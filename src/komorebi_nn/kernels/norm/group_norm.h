@@ -212,8 +212,8 @@ namespace nn {
     constexpr uint32_t kTurnParts = 16;  // to A: this core's parts are whole
     constexpr uint32_t kTurnLine = 32;   // its line's have come; to A: and are joined
     constexpr uint32_t kTurnWhole = 48;  // all have come: the statistics
-    constexpr uint32_t kFreed = 64;      // to A: a batch that is read twice is added up
-    constexpr uint32_t kWords = 128;     // a batch's place is above
+    constexpr uint32_t kAddedTwice = 64;  // to A: a batch that is read twice is added up
+    constexpr uint32_t kPlaceWords = 128;  // a batch's place is above
 
     // What pack tells mover B: pages of y, `step` from each other, or statistics.
     struct GroupNote {

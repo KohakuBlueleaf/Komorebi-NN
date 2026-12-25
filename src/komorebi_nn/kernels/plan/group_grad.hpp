@@ -118,7 +118,7 @@ namespace nn::plan {
         p.tensors = 2;
         p.batch = kGradBatch;
         bool alone = true;
-        if (!lay_turns(p, card.columns, [&] {
+        if (!lay_turns(p, card, [&] {
             return lay_group_gradients(p, card, alone);
         })) {
             return false;

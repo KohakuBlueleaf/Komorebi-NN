@@ -221,7 +221,7 @@ namespace nn {
                 return true;
             }
             invalidate_l1_cache();
-            if (word < kWords) {
+            if (word < kPlaceWords) {
                 const uint32_t t = word % 16;
                 if (word < kTurnWhole) {
                     NN_EVENT(kStarts, t);

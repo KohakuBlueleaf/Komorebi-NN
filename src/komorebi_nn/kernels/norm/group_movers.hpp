@@ -194,10 +194,10 @@ namespace nn {
             uint32_t word = 0;
             while (unread(drained_) != 0) {
                 (void)take(core_, drained_, word);
-                if (word >= kWords) {  // a part of the result that is this mover's
+                if (word >= kPlaceWords) {  // a part of the result that is this mover's
                     write_note(*reinterpret_cast<const GroupNote*>(word));
                     ++written_;
-                } else if (word == kFreed) {
+                } else if (word == kAddedTwice) {
                     ++added_;
                 } else {
                     const uint32_t t = word % 16;
@@ -421,9 +421,11 @@ namespace nn {
                 if (!room()) {
                     return;
                 }
-                // with nothing left to read this mover writes 3 of 8
+                // with nothing left to read this mover writes 3 of 8; not where tiles
+                // are read twice: its writes are on the NoC of cores that still read
                 const bool helps = (
-                    !more_ && given_ == begun_ && (0x52 >> (made_ & 7) & 1) != 0
+                    p_.places == 0 && !more_ && given_ == begun_ &&
+                    (0x52 >> (made_ & 7) & 1) != 0
                 );
                 (void)give(
                     core_,

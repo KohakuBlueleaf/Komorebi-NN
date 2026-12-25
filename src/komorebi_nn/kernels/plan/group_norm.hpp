@@ -105,24 +105,31 @@ namespace nn::plan {
         return room.tiles(p, most, notes);
     }
 
-    // The tiles a core has of a turn that is worth its exchange: of 2 x 320 x 128 x 128
-    // (86 a core) four turns take 117 us and one 122, of 2 x 1,280 x 32 x 32 (21 a
-    // core) four take 52, two 41 and one 37 or less.
-    constexpr uint32_t kLeastOfTurn = 16;
+    // The tiles a core has of a turn that is worth its exchange: of 1 x 512 x 128 x 128
+    // (68 a core) two turns take 108 us, one 127 and four 133; of 2 x 1,280 x 32 x 32
+    // (21 a core) one 39, two 45 and four 56.
+    constexpr uint32_t kLeastOfTurn = 30;
 
     // The cells in so many turns: y of one is written while the next is read. Where not
     // all tiles stay in L1 there is one turn.
     template <typename Lay>
-    inline bool lay_turns(GroupWork& p, uint32_t columns, Lay lay) {
+    inline bool lay_turns(GroupWork& p, const Card& card, Lay lay) {
         const uint32_t cells = p.grid.images * p.grid.cells();
-        const bool whole = columns != 0 && p.grid.cores % columns == 0;
-        p.grid.down = whole ? p.grid.cores / columns : 0;
+        const bool whole = card.columns != 0 && p.grid.cores % card.columns == 0;
+        p.grid.down = whole ? p.grid.cores / card.columns : 0;
+        // A tile column lies in banks / apart of the banks. A turn is of so many that
+        // they lie in all: 1 x 512 x 256 x 256 took 535 us in turns of half the banks,
+        // 454 in one.
+        const uint32_t apart = std::gcd(p.grid.wide, card.banks);
         for (p.turns = std::min(cells, kMostTurns); p.turns > 1; --p.turns) {
             uint32_t least = p.grid.tiles();
             for (uint32_t t = 0; t < p.turns; ++t) {
                 least = std::min(least, p.turn(t).count);
             }
-            if (least >= kLeastOfTurn * p.grid.cores && lay() && p.places == 0) {
+            if (
+                least >= kLeastOfTurn * p.grid.cores && least >= apart * p.grid.rows &&
+                lay() && p.places == 0
+            ) {
                 return true;
             }
         }
@@ -328,7 +335,7 @@ namespace nn::plan {
         const float least = eps;
         std::memcpy(&p.eps, &least, 4);
         bool alone = true;
-        if (!lay_turns(p, card.columns, [&] {
+        if (!lay_turns(p, card, [&] {
             return lay_groups(p, alone);
         })) {
             return false;

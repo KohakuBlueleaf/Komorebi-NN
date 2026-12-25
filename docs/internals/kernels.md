@@ -451,8 +451,13 @@ has the cases); the floor is x read and y written at 495.6 GB/s:
 
 | Shape | Floor | Now |
 |---|---:|---:|
-| 2 x 1,024 x 1,280 | 21.2 | 34.6 |
-| 2 x 4,096 x 640 | 42.3 | 62.9 |
+| 1 x 1,024 x 1,280 | 10.6 | 23.2 |
+| 2 x 1,024 x 1,280 | 21.2 | 33.8 |
+| 1 x 4,096 x 640 | 21.2 | 34.2 |
+| 2 x 4,096 x 640 | 42.3 | 62.5 |
+
+A row has one core. One image of 1,280 columns has 32 rows, so 32 cores; its tiles on 96 cores, without the
+exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for.
 
 In a chain, with an earlier cut:
 
@@ -502,11 +507,13 @@ dweight and dbias; in bf16 the results are within one rounding.
 
 `normalize_groups` (`norm/group_norm.h`, planned by `plan/group_norm.hpp`) is `torch.nn.GroupNorm` on images
 whose channels are the tiles' columns, as a convolution leaves them. The smallest piece is a cell: the
-fewest tile columns that hold whole groups. The cells of all images come in up to four turns, so many
-that a core has at least 16 tiles of each: y of one turn is written while the next is read. The tiles of
-a turn are shared out evenly, each core's below one another in a tile column, and a core reads its tiles
-once and keeps them. Mover A schedules the core: it reads, tells compute what has landed, sends and hears
-the statistics, and says what to make next, so compute never waits for another core. In a turn:
+fewest tile columns that hold whole groups. The cells of all images come in up to four turns: y of one
+turn is written while the next is read. A core has at least 30 tiles of each turn, and a turn's tile columns
+lie in all banks: of an image 16 tiles wide each is in one bank, and turns of four columns would read from
+half the DRAM. The tiles of a turn are shared out evenly, each core's below one another in a tile column,
+and a core reads its tiles once and keeps them. Mover A schedules the core: it reads, tells compute what has
+landed, sends and hears the statistics, and says what to make next, so compute never waits for another core.
+In a turn:
 
 1. The vector unit adds up four tiles at a time as they land, by column: distances from a value near the
    column's, and their squares. Pack joins the columns of a group: elements, mean, squared distances.
@@ -515,20 +522,34 @@ the statistics, and says what to make next, so compute never waits for another c
 3. Pack makes one factor and one addend a column of the statistics, the weight and the bias, and the vector
    unit makes y of the tiles in L1. Of a run that does not fit, the rest is read a second time.
 
+With nothing left to read mover A writes three of eight batches of y, which mover B alone would write at
+313 GB/s. It does not where tiles are read twice: its writes are on the NoC of cores that still read, and a
+cell that waits for these had its statistics 400 us after the others.
+
 DRAM serves the grid's lines one after the other. With several turns, or tiles that are read twice, a
 team's cores stand below one another in the grid, so that no cell waits for the last line alone; with one
 turn that stays in L1 they stand along a line, so that the lines served first write while the others
-read. The statistics lie dense, an image's from a multiple of
-four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+read. The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
 
 One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
 
 | Shape | Floor | Now |
 |---|---:|---:|
-| 2 x 320 x 128 x 128 | 84.6 | 116.9 |
+| 2 x 320 x 128 x 128 | 84.6 | 108.8 |
 | 2 x 1,280 x 32 x 32 | 21.2 | 31.6 |
 
-In a chain, with an earlier cut in one turn; before, four commands or more:
+One P150A, bf16, microseconds a call in a chain, on images as a convolution leaves them; before, in one turn:
+
+| Shape | Before | Now |
+|---|---:|---:|
+| 1 x 512 x 128 x 128 | 129 | 109 |
+| 1 x 512 x 256 x 256 | 455 | 392 |
+| 1 x 256 x 512 x 512, tiles read twice | 777 | 743 |
+| 1 x 128 x 1,024 x 1,024, tiles read twice | 1,971 | 1,915 |
+| 2 x 640 x 64 x 64 | 81 | 70 |
+| 2 x 1,280 x 64 x 64 | 140 | 121 |
+
+In a chain, with the earlier cut; before it, four commands or more:
 
 | Shape | bf16 before | bf16 | fp32 before | fp32 |
 |---|---:|---:|---:|---:|

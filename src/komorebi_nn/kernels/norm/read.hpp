@@ -54,19 +54,34 @@ namespace nn {
         }
 
         bool run() {
-            const bool read = core_.wait([&] {
+            const bool done = core_.wait([&] {
                 return step();
             });
             noc_async_read_set_trid(0);
-            return read && give(core_, work_, kEnd) && finish();
+            return done && core_.flushed(km::kFlushSent, km::kStReader);
         }
 
     private:
-        // Whether all rows are with compute.
+        // Whether all rows are read and written: one wait for all, for each is long.
         bool step() {
             while (unread(freed_) != 0) {
                 cb_pop_front(freed_, 1);
                 ++written_;
+            }
+            if (unread(drained_) != 0) {  // a part of the last row that is this mover's
+                invalidate_l1_cache();
+                write_slot(
+                    *reinterpret_cast<const Slot*>(*l1_words(get_read_ptr(drained_)))
+                );
+                cb_pop_front(drained_, 1);
+                ++written_;
+            }
+            if (given_ == own_.count * batches_) {
+                if (!ended_ && unread(work_) != depth_) {
+                    push(kEnd);
+                    ended_ = true;
+                }
+                return ended_ && written_ == rows_ * writes_;
             }
             give_landed();
             if (begun_ == rows_ * batches_) {
@@ -79,7 +94,7 @@ namespace nn {
             } else if (begun_ - given_ < p_.ahead) {
                 begin_batch();
             }
-            return given_ == own_.count * batches_;
+            return false;
         }
 
         void begin_row() {
@@ -101,12 +116,9 @@ namespace nn {
             const Band tiles = p_.batch(row.row, i);
             NN_EVENT(kBegun, begun_);
             noc_async_read_set_trid(tag(begun_));
+            const uint32_t page = p_.x_page + row.row * p_.wide;
             for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
-                noc_async_read_one_packet(
-                    page_noc(p_.x, p_.x_page + row.row * p_.wide + t, bytes, 0),
-                    row.data + t * bytes,
-                    bytes
-                );
+                read_page(p_.x, page + t, bytes, row.data + t * bytes, bytes);
             }
             ++begun_;
         }
@@ -128,13 +140,10 @@ namespace nn {
                 const uint32_t page = kPageItems << shift;
                 for (uint32_t i = 0; i < p_.affine_pages(); ++i) {
                     const uint32_t rest = ((p_.width << shift) + 63 & ~63u) - i * page;
-                    noc_async_read_one_packet(
-                        page_noc(
-                            which == 0 ? p_.weight : p_.bias,
-                            (which == 0 ? p_.weight_page : p_.bias_page) + i,
-                            page,
-                            0
-                        ),
+                    read_page(
+                        which == 0 ? p_.weight : p_.bias,
+                        (which == 0 ? p_.weight_page : p_.bias_page) + i,
+                        page,
                         to + i * 4096,
                         rest < page ? rest : page
                     );
@@ -154,35 +163,26 @@ namespace nn {
             NormRow* const row = row_at(of % p_.held);
             if (ends) {
                 row->helped = of + 1 == own_.count;
-                helped_ = row->helped;
                 invalidate_l1_cache();
             }
             NN_EVENT(kLanded, given_);
-            (void)give(core_, work_, reinterpret_cast<uint32_t>(row));
+            push(reinterpret_cast<uint32_t>(row));
             ++given_;
         }
 
-        // Writes its share of the last row's y, and waits for mover B's.
-        bool finish() {
-            uint32_t left = 0;
-            for (uint32_t i = 0; helped_ && i < p_.groups(); ++i) {
-                left += helps(i);
-            }
-            const uint32_t all = rows_ * writes_ - left;
-            return core_.wait([&] {
-                if (unread(freed_) != 0) {
-                    cb_pop_front(freed_, 1);
-                    ++written_;
-                }
-                if (unread(drained_) != 0) {
-                    uint32_t at = 0;
-                    (void)take(core_, drained_, at);
-                    write_slot(*reinterpret_cast<const Slot*>(at));
-                    --left;
-                }
-                return left == 0 && written_ == all;
-            }) &&
-                core_.flushed(km::kFlushSent, km::kStReader);
+        // Starts to read `count` bytes of a page of `bytes`: one place for all, for the
+        // address and the command are long.
+        __attribute__((noinline)) static void read_page(
+            uint32_t address, uint32_t page, uint32_t bytes, uint32_t to, uint32_t count
+        ) {
+            noc_async_read_one_packet(page_noc(address, page, bytes, 0), to, count);
+        }
+
+        // A word to compute, where there is room for it.
+        void push(uint32_t word) {
+            *l1_words(get_write_ptr(work_)) = word;
+            invalidate_l1_cache();
+            cb_push_back(work_, 1);
         }
 
         NormRow* row_at(uint32_t seat) const {
@@ -202,7 +202,7 @@ namespace nn {
         const uint32_t arena_, work_, drained_, freed_;
         const Band own_;                   // rows
         const uint32_t batches_, writes_;  // of a row
-        bool values_ = false, helped_ = false;
+        bool values_ = false, ended_ = false;
         uint32_t depth_;
         uint32_t rows_ = 0;               // begun
         uint32_t begun_ = 0, given_ = 0;  // batches

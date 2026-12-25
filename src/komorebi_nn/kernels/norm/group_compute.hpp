@@ -78,7 +78,7 @@ namespace nn {
                         PACK((fold_batch(p, arena, batch)));
                     },
                     [&] {
-                        PACK((give(compute, tokens.drained, kFreed)));
+                        PACK((give(compute, tokens.drained, kAddedTwice)));
                     }
                 );
             },

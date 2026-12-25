@@ -129,7 +129,7 @@ namespace nn {
             tiles_in(row, first, tiles, at);
 #if defined(TRISC_MATH)
             _llk_math_eltwise_sfpu_start_(0);
-            if (p_.scaled() && at == 0) {
+            if (at == 0) {
                 rows::spread_factors(
                     first % 32,
                     least(p_.wide - first, 4),
@@ -137,13 +137,7 @@ namespace nn {
                     (p_.weight_type == kBf16 ? 1 : 0) | (p_.bias_type == kBf16 ? 2 : 0)
                 );
             }
-            if (p_.scaled()) {
-                wide_ ? rows::apply<false, true>(at, tiles)
-                      : rows::apply<true, true>(at, tiles);
-            } else {
-                wide_ ? rows::apply<false, false>(at, tiles)
-                      : rows::apply<true, false>(at, tiles);
-            }
+            wide_ ? rows::apply<false>(at, tiles) : rows::apply<true>(at, tiles);
             _llk_math_dest_section_done_<kSync, true>();
 #endif
         }
@@ -181,11 +175,12 @@ namespace nn {
         ) {
             const bool keeps = first == 0 && p_.flags & (kKeepMean | kKeepRstd);
             _llk_packer_wait_for_math_done_();
-            if (keeps) {
-                pack_page(rows_state, arena_ + p_.at_page, true);
-            }
-            for (uint32_t i = 0; i < tiles; ++i) {
-                pack_page((first & 2) + i, row.data + (first + i) * bytes_, wide_);
+            for (uint32_t i = keeps ? 0 : 1; i <= tiles; ++i) {  // 0: the statistics
+                pack_page(
+                    i == 0 ? rows_state : (first & 2) + i - 1,
+                    i == 0 ? arena_ + p_.at_page : row.data + (first + i - 1) * bytes_,
+                    i == 0 || wide_
+                );
             }
             // the statistics stay for the row's other tiles
             _llk_pack_dest_section_done_<kSync, true, false>();
@@ -277,7 +272,8 @@ namespace nn {
         invalidate_l1_cache();
         const RowNorm& p = *reinterpret_cast<const RowNorm*>(arena);
         RowCompute rows(p, arena);
-        const auto next = [&] {  // a batch of tiles has landed: its row
+        // a batch of tiles has landed: its row
+        const auto next = [&]() __attribute__((noinline)) {
             const bool here = take(compute, work, word) && word != kEnd;
             invalidate_l1_cache();
             return here;
