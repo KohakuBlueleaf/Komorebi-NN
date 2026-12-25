@@ -551,6 +551,7 @@ namespace nn::plan {
         command.reads = {from.store.address};
         if (pick.limit) {
             command.reads.push_back(pick.view.store.address);
+            command.indexed = true;
         }
         command.writes = {to.store.address};
         command.block = bytes_of(move);

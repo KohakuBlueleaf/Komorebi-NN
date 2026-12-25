@@ -11,6 +11,10 @@ namespace nn {
     constexpr uint32_t kPageShift = 10;
     constexpr uint32_t kMostLoops = 14;
     constexpr uint32_t kBlockBytes = 1024;  // the runtime's most for a command's block
+    // Where a command tells an index outside its dim: behind its block, wherever that
+    // ends, KNQ_OUTSIDE_AT of queue/abi.h; the words are made here in the arena.
+    constexpr uint32_t kOutsideAt = 1024;
+    constexpr uint32_t kOutsideMade = kArenaBytes - 64;
 
     // An element's type on the card, numbered as the bridge's DType.
     enum Type : uint8_t { kBf16, kFp32, kI32, kU8, kBfp8, kBfp4 };
