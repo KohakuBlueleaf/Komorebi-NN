@@ -323,7 +323,7 @@ A wrong kernel does not stop a training. It makes it a little worse, and nobody 
 from the smallest to the largest:
 
 **One operator at a time.** PyTorch tests its own backends with a table of operators and samples: ordinary shapes, empty
-ones, broadcasts, views with odd strides, special values. Of these samples 38,738 ran on the cards and were compared
+ones, broadcasts, views with odd strides, special values. In the last full run 38,738 samples ran on the cards and were compared
 with the CPU. None is wrong. In 17 a sum cancels almost to zero, and what is left is bfloat16's rounding. Another 22,081
 are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner. It does not find an
 error that is small everywhere and always points the same way.

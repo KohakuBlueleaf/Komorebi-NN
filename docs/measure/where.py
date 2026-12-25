@@ -114,16 +114,21 @@ def main():
         share, idle = shares(begun, ended)
         family, call = collections.Counter(), collections.Counter()
         count, often = collections.Counter(), collections.Counter(names)
+        within = {}  # a call's time by family
         for of, by, part in zip(rows[:, 1], names, share, strict=True):
             kind = kinds.get(int(of) & 0xFF, "pull")
-            family[FAMILIES.get(kind, kind)] += part
-            count[FAMILIES.get(kind, kind)] += 1
+            kind = FAMILIES.get(kind, kind)
+            family[kind] += part
+            count[kind] += 1
             call[by] += part
+            within.setdefault(by, collections.Counter())[kind] += part
         whole = share.sum() + idle
         lines = [f"step\t{whole / 1e3:.2f}\t{len(rows)}"]
         lines += [f"{f}\t{t / 1e3:.2f}\t{count[f]}" for f, t in family.most_common()]
         lines += [f"nothing runs\t{idle / 1e3:.2f}\t0", ""]
-        lines += [f"{t / 1e3:.2f}\t{often[c]}\t{c}" for c, t in call.most_common(12)]
+        for c, t in call.most_common(12):
+            most = within[c].most_common(1)[0][0]
+            lines.append(f"{t / 1e3:.2f}\t{often[c]}\t{most}\t{c}")
         (folder / f"where-{name}.txt").write_text("\n".join(lines) + "\n")
         print(name, *lines, sep="\n", flush=True)
         del step
