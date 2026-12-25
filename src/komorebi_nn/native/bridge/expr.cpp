@@ -40,6 +40,8 @@ namespace knn {
             {"div", 2, Takes::f},
             {"pow", 2, Takes::f},
             {"atan2", 2, Takes::f},
+            {"silu_grad_short", 2, Takes::f},
+            {"gelu_grad_short", 2, Takes::f},
             {"sqrt", 1, Takes::f},
             {"rsqrt", 1, Takes::f},
             {"recip", 1, Takes::f},

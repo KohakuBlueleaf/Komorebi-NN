@@ -118,6 +118,10 @@ namespace knn {
     CallKey& CallKey::alike(std::span<const Tensor> operands) {
         add(operands.size());
         for (size_t k = 0; k < operands.size(); ++k) {
+            for (size_t other = 0; other < k; ++other) {
+                const Tensor &a = operands[other], &b = operands[k];
+                keeps_ = keeps_ && (a.storage != b.storage || a.offset == b.offset);
+            }
             const size_t first = number_of(operands[k], operands);
             if (first != k) {
                 add(k << 32 | first);
@@ -136,8 +140,9 @@ namespace knn {
 
     // ---- operands ----
 
-    uint32_t Views::shift(size_t storage) {  // whole lines, as addresses are
-        return static_cast<uint32_t>(mixed(storage + 1)) & ~uint32_t{63};
+    uint32_t Views::shift(size_t storage) {
+        constexpr uint32_t kLargestPage = kPageElements * 4;
+        return static_cast<uint32_t>(mixed(storage + 1)) / kLargestPage * kLargestPage;
     }
 
     nn::plan::View Views::operator()(const Operand& operand, bool factor) const {
@@ -168,6 +173,18 @@ namespace knn {
     }
 
     // ---- what is kept ----
+
+    size_t KeptPlan::bytes() const {
+        size_t all = sizeof(*this) + key.size() * 8 + scratch.size() * sizeof(Scratch);
+        for (const Step& step : steps) {
+            all += sizeof(step) + step.parts.size() * sizeof(step.parts[0]);
+            all += (step.reads.size() + step.writes.size()) * 4;
+            for (const auto& part : step.parts) {
+                all += part ? part->block.size() * 4 + part->places.size() * 8 : 0;
+            }
+        }
+        return all;
+    }
 
     std::shared_ptr<KeptPlan> learn(
         const CardCommands& made,
@@ -287,7 +304,12 @@ namespace knn {
         return std::exchange(seen_[hash % kMost], hash) == hash;
     }
 
-    void KeptPlans::add(std::shared_ptr<const KeptPlan> plan, const CallKey& key) {
+    void KeptPlans::add(std::shared_ptr<KeptPlan> plan, const CallKey& key) {
+        if (!plan) {
+            plan = std::make_shared<KeptPlan>();
+            plan->learned = false;
+        }
+        plan->key = key.words();
         const std::lock_guard hold(lock_);
         if (plans_.size() >= kMost) {
             plans_.clear();

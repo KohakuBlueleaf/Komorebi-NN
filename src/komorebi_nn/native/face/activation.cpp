@@ -84,6 +84,7 @@ namespace knn::face {
         T& gelu_backward_out(
             const T& grad, const T& x, std::string_view approximate, T& out
         ) {
+            const bool half = in_halves(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
                 if (approximate == "tanh") {
@@ -93,8 +94,23 @@ namespace knn::face {
                     const Value dt = (v * v * 0.134145 + 1.0) * 0.79788456080286536;
                     return g * ((t + 1.0) + v * (1.0 - t * t) * dt) * 0.5;
                 }
+                if (half) {
+                    return gelu_grad_short(g, v);
+                }
                 const Value density = exp(v * v * -0.5) * 0.3989422804014327;
                 return g * (erfc(v * -0.70710678118654752) * 0.5 + v * density);
+            });
+        }
+
+        T& silu_backward_out(const T& grad, const T& x, T& out) {
+            const bool half = in_halves(x, out);
+            return each(x, out, [&](Map& m) {
+                const Value v = m.f(x), g = m.f(grad);
+                if (half) {
+                    return silu_grad_short(g, v);
+                }
+                const Value s = sigmoid(v);
+                return g * s * (v * (1.0 - s) + 1.0);
             });
         }
 
@@ -408,6 +424,36 @@ namespace knn::face {
             return loss_backward(grad, sizes, reduction, out, [&](Map& m) {
                 return min(max(m.f(x) - m.f(y), -delta), delta);
             });
+        }
+
+        // Their functional forms: a loss has the dtype torch's arithmetic of input
+        // and target gives, a gradient its input's.
+        T mse(const T& x, const T& y, int64_t reduction) {
+            T out = blank({0}, at::result_type(x, y));
+            mse_out(x, y, reduction, out);
+            return out;
+        }
+
+        T smooth_l1(const T& x, const T& y, int64_t reduction, double beta) {
+            T out = blank({0}, at::result_type(x, y));
+            smooth_l1_out(x, y, reduction, beta, out);
+            return out;
+        }
+
+        T smooth_l1_backward(
+            const T& grad, const T& x, const T& y, int64_t reduction, double beta
+        ) {
+            T out = blank({0}, x.scalar_type());
+            smooth_l1_backward_out(grad, x, y, reduction, beta, out);
+            return out;
+        }
+
+        T huber_backward(
+            const T& grad, const T& x, const T& y, int64_t reduction, double delta
+        ) {
+            T out = blank({0}, x.scalar_type());
+            huber_backward_out(grad, x, y, reduction, delta, out);
+            return out;
         }
 
         T& bce_out(
@@ -733,6 +779,8 @@ namespace knn::face {
         op(m, "elu.out", &elu_out);
         op(m, "elu_backward.grad_input", &elu_backward_out);
         op(m, "silu.out", &silu_out);
+        op(m, "silu_backward.grad_input", &silu_backward_out);
+        op_new(m, "silu_backward", &silu_backward_out);
         op(m, "gelu.out", &gelu_out);
         op(m, "gelu_backward.grad_input", &gelu_backward_out);
         op(m, "glu.out", &glu_out);
@@ -771,10 +819,6 @@ namespace knn::face {
         backward(m, "tanh_backward.grad_input", [](Value g, Value y) {
             return g * (1.0 - y * y);
         });
-        backward(m, "silu_backward.grad_input", [](Value g, Value x) {
-            const Value s = sigmoid(x);
-            return g * s * (x * (1.0 - s) + 1.0);
-        });
         backward(m, "hardsigmoid_backward.grad_input", [](Value g, Value x) {
             return where((x > -3.0) & (x < 3.0), g / 6.0, 0);
         });
@@ -784,13 +828,17 @@ namespace knn::face {
         });
 
         op(m, "mse_loss.out", &mse_out);
+        op(m, "mse_loss", &mse);
         op(m, "mse_loss_backward.grad_input", &mse_backward_out);
         op_new(m, "mse_loss_backward", &mse_backward_out);
         op(m, "smooth_l1_loss.out", &smooth_l1_out);
+        op(m, "smooth_l1_loss", &smooth_l1);
         op(m, "smooth_l1_loss_backward.grad_input", &smooth_l1_backward_out);
+        op(m, "smooth_l1_loss_backward", &smooth_l1_backward);
         op(m, "huber_loss.out", &huber_out);
         op_new(m, "huber_loss", &huber_out);
         op(m, "huber_loss_backward.out", &huber_backward_out);
+        op(m, "huber_loss_backward", &huber_backward);
         op(m, "binary_cross_entropy.out", &bce_out);
         op_new(m, "binary_cross_entropy", &bce_out);
         op(m, "binary_cross_entropy_backward.grad_input", &bce_backward_out);

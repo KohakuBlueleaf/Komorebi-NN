@@ -11,6 +11,7 @@
 #include <random>
 #include <sys/mman.h>
 #include <ucontext.h>
+#include <unordered_set>
 #include <vector>
 
 #define tt_l1_ptr
@@ -73,6 +74,8 @@ namespace {
         std::vector<Access> tagged[16], sent;
         uint32_t tag = 0;
         bool added = false;  // an add whose answer is not here yet
+        bool lost = false;   // and never comes, or late
+        std::vector<uint32_t> late;
         uint32_t answer = 0, answer_at = 0;
         Zone source, target, copy_from, copy_to;
     };
@@ -92,7 +95,11 @@ namespace {
     Tile tiles[kMostCores];
     Tile* here = tiles;  // the core of the CPU that runs
     uint32_t cores_used = 0, slot_used = 0;
-    uint32_t block_bytes = 0;  // of a block's source pages
+    uint32_t block_bytes = 0;              // of a block's source pages
+    bool keeps = false;                    // Blocks::keep
+    std::unordered_set<uint64_t> written;  // the command's pages
+    // An answer was lost: a page may be written twice, the values are the reference's.
+    bool any_lost = false;
 
     // The first fault of a command, kept.
     bool check(bool fine, const char* format, ...) {
@@ -237,6 +244,11 @@ namespace km {
 
     inline void atomic_return_reset(uint32_t, uint32_t) {
     }
+
+    inline uint32_t wall() {
+        static uint32_t clock = 0;
+        return clock += 100;
+    }
 }  // namespace km
 
 constexpr uint32_t noc_index = 0, noc_mode = 0, write_at_cmd_buf = 0;
@@ -292,12 +304,13 @@ inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes
     const uint32_t tag = here->tag;
     const Zone& source = here->source;
     const Zone ring{source.at + (tag - 1) * block_bytes, block_bytes};
+    const bool kept = keeps && here->target.holds(to, bytes);  // the target's old page
     ++counts.reads;
     counts.read_bytes += bytes;
     if (
         !sound(access, 64) || dram(access, false) == nullptr ||
         !check(
-            tag != 0 && source.holds(to, bytes) && ring.holds(to, bytes),
+            tag != 0 && (kept || (source.holds(to, bytes) && ring.holds(to, bytes))),
             "read of %u bytes to arena byte %d with tag %u",
             bytes,
             int(to - source.at),
@@ -350,7 +363,8 @@ inline void noc_async_write_one_packet(uint32_t from, uint64_t to, uint32_t byte
             here->target.holds(from, bytes),
             "write from arena byte %d",
             int(from - here->target.at)
-        )
+        ) &&
+        check(written.insert(to).second || any_lost, "a page is written twice")
     ) {
         here->sent.push_back(access);
     }
@@ -389,6 +403,30 @@ inline void noc_fast_atomic_increment(
         here->added = true;
         here->answer = value++;
         here->answer_at = answer_at;
+        if (!here->late.empty() && dice() % 2 == 0) {  // it comes in this one's place
+            word_at(answer_at) = here->late.back();
+            here->late.pop_back();
+        }
+        here->lost = dice() % 8 == 0;  // on a card one in some 10^7
+        any_lost = any_lost || here->lost;
+    }
+}
+
+inline bool ncrisc_noc_nonposted_atomics_flushed(uint32_t) {
+    return !here->added;
+}
+
+// Adds to a word of a core and returns nothing: the cores that draw no more.
+inline void noc_semaphore_inc(uint64_t to, uint32_t by) {
+    const uint32_t core = to >> 32 & 0xFFFFFF, offset = to;
+    if (check(
+        (to & kTile) != 0 && core < cores_used && by == 1 &&
+            offset == here->words - here->arena + 4 * (kWords / 2 + slot_used),
+        "a count at core %u, byte %u of its L1",
+        core,
+        offset
+    )) {
+        ++word_at(tiles[core].words + 4 * (kWords / 2 + slot_used));
     }
 }
 
@@ -512,6 +550,7 @@ namespace {
         const uint32_t arena = tile.arena;
         const bool tables = p.way != kTurnTiles && p.way != kWholePages && p.nests == 0;
         block_bytes = p.from.slots * p.from.bytes;
+        keeps = p.keep != 0;
         const uint32_t made = p.to.slots * p.to.bytes;
         tile.source = {arena + p.from.at, p.from.rings * block_bytes};
         tile.target = {arena + p.to.at, p.to.rings * made};
@@ -586,6 +625,7 @@ namespace {
             under_way.clear();
         }
         tile.sent.clear();
+        tile.late.clear();
         tile.tag = 0;
         tile.added = false;
     }
@@ -656,8 +696,10 @@ const char* nn_run_blocks(
     }
     wrong[0] = 0;
     counts = {};
+    written.clear();
+    any_lost = false;
     cores_used = cores;
-    slot_used = (slot_used + 1) % kWords;
+    slot_used = (slot_used + 1) % (kWords / 2);
     idle = 0;
     left.clear();
     for (uint32_t rank = 0; rank < cores; ++rank) {
@@ -710,7 +752,11 @@ const char* nn_run_blocks(
         running = left[dice() % left.size()];
         here = &tiles[running / kCpus];
         if (here->added && dice() % 4 == 0) {
-            word_at(here->answer_at) = here->answer;
+            if (!here->lost) {
+                word_at(here->answer_at) = here->answer;
+            } else if (dice() % 2 == 0) {
+                here->late.push_back(here->answer);
+            }
             here->added = false;
         }
         swapcontext(&all, &cpus[running]);

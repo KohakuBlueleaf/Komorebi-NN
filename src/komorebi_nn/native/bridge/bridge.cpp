@@ -553,9 +553,6 @@ namespace knn {
     }
 
     Operand Bridge::weight(const Input& in, Placement at) {
-        if (!is_whole(in)) {
-            return operand(in, at, Call::conv, 1);
-        }
         usable(in);
         at = normal(at);
         Dims order;
@@ -564,6 +561,10 @@ namespace knn {
         }
         order.push_back(1);
         order.push_back(0);
+        if (!is_whole(in)) {  // for this call alone
+            const Tensor laid = contiguous(permuted(located(in, at), order));
+            return permuted(Operand(laid, cards_), inverse(order));
+        }
         Tensor laid = copy_of(in.base, permuted(at, order), order);
         if (laid) {
             ++counters_.copies_used;
@@ -1015,6 +1016,25 @@ namespace knn {
         return partial ? combined(out, dtype, open) : out;
     }
 
+    Tensor Bridge::own(
+        const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape
+    ) {
+        ++counters_.calls;
+        std::vector<Tensor> from;
+        for (const Input& in : inputs) {
+            const Operand at = operand(in, kSame, Call::reduce, 0);
+            from.push_back(at.whole() ? at.base : contiguous(at));
+        }
+        const Tensor out = fresh(dtype, shape, kSame);
+        for (const Tensor& tensor : from) {
+            if (tensor.layout != Layout::tile || out.layout != Layout::tile) {
+                throw Error("a class of your own takes and gives tensors in tiles");
+            }
+        }
+        device_->own(call, from, out);
+        return out;
+    }
+
     Tensor Bridge::norms(NormTerm term, std::span<const Input> inputs) {
         // a card's own part of each where all are split so that every card has one
         bool split = true;
@@ -1066,6 +1086,15 @@ namespace knn {
     }
 
     namespace {
+
+        // Whether a normalisation may be one over the rows and groups of columns of
+        // images.
+        bool grouped(const Dims& shape, uint32_t dims) {
+            return (
+                shape.size() == 4 &&
+                (dims == 0b1010 || dims == 0b0110 || dims == 0b1100)
+            );
+        }
 
         // The ways of a normalisation over `dims`: split along another dim; or, where x
         // is split along one of them already, in steps with the statistics combined.
@@ -1218,6 +1247,13 @@ namespace knn {
         ) {
             lines[rows] = (stats[rows] + 31) / 32 * 32;
         }
+        // an image's, of groups of columns, begin at every fourth: DRAM takes 16 bytes
+        if (grouped(shape, dims)) {
+            const int groups = dims == 0b1010 ? 2 : dims == 0b0110 ? 3 : 1;
+            if (at.kind != Placement::kSplit || at.at != groups) {
+                lines[groups] = (stats[groups] + 3) / 4 * 4;
+            }  // else a card would have other groups' than of x
+        }
         const auto statistic = [&] {
             return Input(fresh(f, lines, at), View{stats, lines.strides(), 0});
         };
@@ -1315,10 +1351,12 @@ namespace knn {
         }
         const Call call = Call::normalize_backward;
         const bool terms = split && (summed >> at.at & 1);
+        // of groups of columns they are a line to the caller, a value a channel
+        const bool line = grouped(shape, dims) && (summed & dims) != 0;
         auto grad_out = [&](bool asked) {
             return !asked ? Tensor{}
                 : terms   ? fresh(f, affine, Placement::partial())
-                          : fresh(like, affine, beside(affine, at));
+                          : fresh(like, affine, beside(affine, at), line);
         };
         auto read = [&](const Input& in, int position) {
             return in ? operand(in, beside(in.shape(), at), call, position) : Operand{};

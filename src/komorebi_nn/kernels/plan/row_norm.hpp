@@ -81,11 +81,11 @@ namespace nn::plan {
         const float over = 1.0 / double(p.width), least = eps;
         std::memcpy(&p.over, &over, 4);
         std::memcpy(&p.eps, &least, 4);
-        // a row is one core's, 0.8 us a page: few long ones are quicker as reductions
-        // and maps on all cores, 4.6 us a page of an even share and 83 more
+        // a row is one core's, 10 us and 0.46 a page: few long ones are quicker as
+        // reductions and maps on all cores, 83 us and 2.8 a page of an even share
         const double most = double((p.rows + card.cores - 1) / card.cores) * p.wide;
         const double even = double(p.rows) * p.wide / card.cores;
-        if (0.8 * most > 83 + 4.6 * even) {
+        if (0.46 * most > 73 + 2.8 * even) {
             return false;
         }
         p.flags |= kKeepRstd | (mean != nullptr ? kKeepMean | kCentred : 0);
@@ -98,7 +98,6 @@ namespace nn::plan {
         room(p.at_lines, kMostHeld * 256);
         room(p.at_page, 4096);
         room(p.at_affine, p.scaled() ? 2 * 4096 * uint64_t(p.affine_pages()) : 0);
-        room(p.at_factors, p.scaled() ? 4096 * uint64_t(p.groups()) : 0);
         p.at_rows = at;
         const uint64_t row = uint64_t(p.wide) * p.page_bytes();
         if (at + row > kArenaBytes) {
@@ -122,7 +121,8 @@ namespace nn::plan {
         kept(&rstd, p.rstd);
         Command command;
         command.kernel = Kernel::normalize;
-        command.cores = std::min(card.cores, p.rows);
+        p.ahead = 2;  // batches: with 8 the last core has its tiles 3 us later
+        command.cores = card.cores;  // which has which rows: common/place.h
         command.reads = {p.x};
         if (weight != nullptr) {
             command.reads.push_back(p.weight);

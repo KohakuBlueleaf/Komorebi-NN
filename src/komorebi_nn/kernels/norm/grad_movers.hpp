@@ -12,24 +12,6 @@
 
 namespace nn {
 
-    // Starts to read `count` fp32 of a dense storage from element `first` on; returns
-    // where the first one will be: DRAM is read by 64 bytes from a multiple of 64.
-    inline uint32_t read_values(
-        uint32_t address, uint32_t first, uint32_t count, uint32_t to
-    ) {
-        uint32_t at = first * 4 & ~63u;
-        const uint32_t found = to + (first * 4 - at), end = (first + count) * 4;
-        while (at < end) {
-            const uint32_t page = at / 4096, in = at % 4096;
-            uint32_t bytes = (end - at + 63) & ~63u;
-            bytes = bytes < 4096 - in ? bytes : 4096 - in;
-            noc_async_read(page_noc(address, page, 4096, in), to, bytes);
-            at += bytes;
-            to += bytes;
-        }
-        return found;
-    }
-
     // The tile rows of core `rank` of `size`.
     template <typename Core>
     __attribute__((noinline)) bool read_gradients(

@@ -73,6 +73,14 @@ def norm(rows, channels):
     return lambda: F.layer_norm(x, (channels,), w, b)
 
 
+def groups(channels, size):
+    """A group norm of 2 images, as a convolution leaves them."""
+    x = tensor(2, size * size, channels).transpose(1, 2)
+    x = x.reshape(2, channels, size, size)
+    w, b = tensor(channels), tensor(channels)
+    return lambda: F.group_norm(x, 32, w, b)
+
+
 CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "up-1280": lambda: linear(1024, 1280, 10240),
     "down-1280": lambda: linear(1024, 5120, 1280),
@@ -85,9 +93,15 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "attention-4096": lambda: attention(10, 4096, 4096),
     "attention-text": lambda: attention(20, 1024, 77),
     "gelu": lambda: elementwise(lambda x, _: F.gelu(x), 1024, 5120),
+    "silu": lambda: elementwise(lambda x, _: F.silu(x), 1024, 5120),
+    "gelu-backward": lambda: elementwise(torch.ops.aten.gelu_backward, 1024, 5120),
+    "silu-backward": lambda: elementwise(torch.ops.aten.silu_backward, 1024, 5120),
     "mul": lambda: elementwise(torch.mul, 1024, 5120),
     "add": lambda: elementwise(torch.add, 1024, 1280),
     "norm": lambda: norm(1024, 1280),
+    "norm-640": lambda: norm(4096, 640),
+    "groups-320": lambda: groups(320, 128),
+    "groups-1280": lambda: groups(1280, 32),
     "conv-1280": lambda: convolution(1280, 1280, 32),
     "conv-640": lambda: convolution(640, 640, 64),
     "conv-320": lambda: convolution(320, 320, 128),

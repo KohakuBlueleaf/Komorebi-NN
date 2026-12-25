@@ -522,58 +522,86 @@ namespace nn::plan {
         return command;
     }
 
-    // The copy as two moves by blocks over tiles that have the target's neighbours down
-    // their rows, the source's along. False: there is none, or none in less than
-    // `least`.
-    inline bool through_tiles(
-        const std::vector<int64_t>& sizes,
-        View from,
-        View to,
+    // through_tiles() with the source's longest run along the tiles between and the
+    // target's neighbours down; turned: that run down, the target's rows along.
+    inline bool through_these(
+        const std::vector<Turn>& turns,
+        const View& from,
+        const View& to,
+        bool turned,
         const Card& card,
         double least,
         std::vector<Command>& commands
     ) {
-        std::vector<Turn> turns;
-        Pick none;
-        if (!turns_of(sizes, from, to, none, turns) || turns.size() < 2) {
-            return false;
-        }
-        cut_turns(turns, to, true);
-        // the target's neighbours are the last turn; the source's go after them
-        const auto along = std::find_if(
-            turns.begin(), turns.end() - 1, [](const Turn& turn) {
-                return turn.from == 1;
+        std::vector<Turn> order = turns, run;
+        const int64_t next = turned ? to.store.width() : 1;
+        const auto found = std::find_if(
+            order.begin(), order.end(), [&](const Turn& turn) {
+                return turn.to == next;
             }
         );
-        if (turns.back().to != 1 || along == turns.end() - 1) {
+        if (found == order.end()) {
             return false;
         }
-        std::rotate(along, along + 1, turns.end());
-        const int64_t down = turns[turns.size() - 2].size, across = turns.back().size;
-        const int64_t tiles = (down + 31) / 32 * ((across + 31) / 32) * kPageItems;
-        if (tiles * 2 > down * across * 3) {
-            return false;  // mostly padding
+        const Turn across = *found;
+        order.erase(found);
+        int64_t along = 1;
+        for (size_t i = 0; i < order.size();) {
+            if (std::llabs(order[i].from) != along) {
+                ++i;
+                continue;
+            }
+            along *= order[i].size;
+            run.insert(run.begin(), order[i]);
+            order.erase(order.begin() + i);
+            i = 0;
+        }
+        if (run.empty()) {
+            return false;
         }
         Store between{0, from.store.type, true, {}};
-        View first = from, second = to;
-        first.sizes.clear();
-        first.strides.clear();
-        second.strides.clear();
-        for (const Turn& turn : turns) {
+        for (const Turn& turn : order) {
             between.shape.push_back(turn.size);
-            first.strides.push_back(turn.from);
-            second.strides.push_back(turn.to);
         }
-        first.sizes = second.sizes = between.shape;
+        between.shape.push_back(turned ? along : across.size);
+        between.shape.push_back(turned ? across.size : along);
+        const int64_t pages = pages_of(between);
+        if (pages * kPageItems * 2 > between.count() * 3 &&
+            pages > int64_t{4} * card.cores) {
+            return false;  // much, and mostly padding
+        }
+        if (!turned) {
+            order.push_back(across);
+        }
+        order.insert(order.end(), run.begin(), run.end());
+        if (turned) {
+            order.push_back(across);
+        }
+        std::vector<int64_t> sizes, first, second;
+        int64_t start = from.offset;
+        for (const Turn& turn : order) {
+            sizes.push_back(turn.size);
+            first.push_back(std::llabs(turn.from));
+            second.push_back(turn.to);
+            start += std::min<int64_t>(turn.from, 0) * (turn.size - 1);
+        }
+        const View filled{between, sizes, View::whole({0, 0, true, sizes}).strides, 0};
+        View read = filled;
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (order[i].from < 0) {
+                read.offset += (sizes[i] - 1) * read.strides[i];
+                read.strides[i] *= -1;
+            }
+        }
         const auto plan = [&](const View& a, const View& b) -> std::optional<Blocks> {
             Move move;
-            if (shape_move(a.sizes, a, b, {}, move) != Shape::direct) {
+            if (shape_move(sizes, a, b, {}, move) != Shape::direct) {
                 return std::nullopt;
             }
             return BlockPlanner(move, card, false).plan();
         };
-        std::optional<Blocks> into = plan(first, View::whole(between));
-        std::optional<Blocks> out = plan(View::whole(between), second);
+        std::optional<Blocks> into = plan({from.store, sizes, first, start}, filled);
+        std::optional<Blocks> out = plan(read, {to.store, sizes, second, to.offset});
         if (
             !into || !out ||
             BlockPlanner::time(*into, card) + BlockPlanner::time(*out, card) >= least
@@ -584,6 +612,31 @@ namespace nn::plan {
         commands.push_back(command_of(*into, card));
         commands.push_back(command_of(*out, card));
         return true;
+    }
+
+    // The copy as two moves by blocks with tiles between them. False: there is none, or
+    // none in less time than `least`.
+    inline bool through_tiles(
+        const std::vector<int64_t>& sizes,
+        View from,
+        View to,
+        const Card& card,
+        double least,
+        std::vector<Command>& commands
+    ) {
+        std::vector<Turn> turns;
+        Pick none;
+        if (!turns_of(sizes, from, to, none, turns)) {
+            return false;
+        }
+        cut_turns(turns, to, true);
+        return (
+            through_these(turns, from, to, false, card, least, commands) ||
+            (
+                to.store.tiles &&
+                through_these(turns, from, to, true, card, least, commands)
+            )
+        );
     }
 
     // What an element of a gather's index picks (PickWay): the target's columns lie
@@ -695,7 +748,7 @@ namespace nn::plan {
         std::memcpy(&all, command.block.data(), sizeof(all));
         std::memcpy(&more, next.block.data(), sizeof(more));
         all.own = more.own = all.batch = more.batch = 0;
-        if (!add_part(all, more, card)) {
+        if (all.keep || more.keep || !add_part(all, more, card)) {
             return false;
         }
         command.cores = std::min(card.cores, all.count);

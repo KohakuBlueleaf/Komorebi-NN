@@ -353,10 +353,14 @@ namespace nn::plan {
 
     // How many cores take an even share of the pages, and the cost of the busiest: a
     // group that several have pages of is joined by parts they send one another.
+    // `bytes`: read for a page.
     inline void share(
-        Space& space, const std::vector<PageCost>& inputs, int64_t cores
+        Space& space, const std::vector<PageCost>& inputs, double bytes, int64_t cores
     ) {
         constexpr double kParts = 2, kPart = 0.6;  // sending them; a line of one
+        // measured, in the time a core gathers a page of kEach: a page of a line or
+        // less; the bytes all cores read; a part's line joined, its core waited for
+        constexpr double kFew = 0.55, kMemory = 228 * 1024, kJoined = 1.25;
         const int64_t each = (
             space.shape == kEach
                 ? kPageItems
@@ -370,6 +374,8 @@ namespace nn::plan {
         space.values = each * space.bundle;
         const int64_t pages = space.groups * space.pages;
         space.cost = INFINITY;
+        double least = INFINITY;
+        const double page = space.shape == kEach ? 1 : kFew;
         const int64_t unit = space.bundle * space.pages;
         for (const bool whole : {true, false}) {
             const int64_t units = whole ? parts_of(pages, unit) : pages;
@@ -377,11 +383,16 @@ namespace nn::plan {
             const int64_t share = parts_of(units, some) * (whole ? unit : 1);
             const int64_t senders = std::min(some, parts_of(unit, share) + 1);
             const double lines = std::max(senders, parts_of(space.values, 32));
-            const double cost = (
-                cost_of(inputs, double(share)) + (whole ? 0 : kParts + kPart * lines)
+            const double read = cost_of(inputs, double(share));
+            space.cost = (
+                std::min(space.cost, read + (whole ? 0 : kParts + kPart * lines))
             );
-            if (cost < space.cost) {
-                space.cost = cost;
+            const double time = (
+                std::max(read * page, pages * bytes / kMemory) + read / 4 +
+                (whole ? 0 : kParts + kJoined * lines)
+            );
+            if (time < least) {
+                least = time;
                 space.cores = some;
                 space.whole = whole;
             }
@@ -456,10 +467,13 @@ namespace nn::plan {
                 }
             }
             std::vector<PageCost> costs;
+            double bytes = 0;
             for (const View& input : inputs) {
                 costs.push_back(cost_of(spread(input, axes.sizes), space.place));
+                const bool shared = costs.back().each < 1;  // one page serves many
+                bytes += shared ? 0 : kPageItems << item_shift(input.store.type);
             }
-            share(space, costs, cores);
+            share(space, costs, bytes, cores);
             if (best == nullptr || space.cost < best->cost) {
                 best = &space;
             }

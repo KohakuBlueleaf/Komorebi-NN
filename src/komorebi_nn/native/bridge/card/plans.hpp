@@ -24,7 +24,18 @@
 namespace knn {
 
     // All a plan depends on but the addresses, as words. Two calls of one key have the
-    // same plan: whatever a planner reads must be added.
+    // same plan, so whatever a planner reads must be here:
+    // - the call's name, operands and numbers: each method of CardDevice adds its own;
+    // - which operands are the same memory: alike(). Two that share a storage at
+    //   different places may overlap, which no word says: such a call is not kept;
+    // - the products' precision, which a user sets at any time: CardDevice::run;
+    // - nothing of the cards: their cores, columns and banks stay while a CardDevice
+    //   lives, and it has its own plans. While poison() is on no plan is kept or used.
+    //   A profile times the commands and does not change them. The planners read no
+    //   environment and have no state of their own but Products, which are not kept
+    //   here.
+    // Of the addresses themselves a planner may read one thing, whether two lie whole
+    // pages apart: CardDevice::concat adds that.
     class CallKey {
     public:
         CallKey() {
@@ -73,7 +84,8 @@ namespace knn {
             return *this;
         }
 
-        // Which of `operands` are the same memory.
+        // Which of `operands` are the same memory; keeps() is false from then on where
+        // two share a storage at different places.
         CallKey& alike(std::span<const Tensor> operands);
 
         uint64_t hash() const;
@@ -107,6 +119,7 @@ namespace knn {
             return tensor ? &held_.emplace_back((*this)(tensor)) : nullptr;
         }
 
+        // Whole pages of any type, so that what lies pages apart still does.
         static uint32_t shift(size_t storage);
 
         const int card;
@@ -146,13 +159,18 @@ namespace knn {
         std::vector<uint64_t> key;
         std::vector<Scratch> scratch;
         std::vector<Step> steps;
+        bool learned = true;  // false: this call is planned every time
+
+        size_t bytes() const;
     };
 
     using CardCommands = std::vector<std::vector<nn::plan::Command>>;
 
     // The plan `made` with its addresses told apart by `moved`, the same call planned
     // at addresses shift(k) further. Null where a word is neither the same in both nor
-    // one storage's address: such a plan is not kept.
+    // one storage's address: such a plan is not kept. It works on what it is given
+    // alone, so two threads may learn one call at once: the later plan replaces its
+    // equal.
     std::shared_ptr<KeptPlan> learn(
         const CardCommands& made,
         const CardCommands& moved,
@@ -167,7 +185,8 @@ namespace knn {
         std::shared_ptr<const KeptPlan> find(const CallKey& key);
         // Whether the key has been here; it has from now on.
         bool again(const CallKey& key);
-        void add(std::shared_ptr<const KeptPlan> plan, const CallKey& key);
+        // plan: null for a call that cannot be learned, which is remembered too.
+        void add(std::shared_ptr<KeptPlan> plan, const CallKey& key);
 
     private:
         static constexpr size_t kMost = 4096;

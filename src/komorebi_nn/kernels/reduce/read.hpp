@@ -100,6 +100,7 @@ namespace nn {
             if (parts == 0) {
                 return true;
             }
+            NN_SPAN(kIdle);
             if (!this->core_.wait([&] {
                 invalidate_l1_cache();
                 return cell(cells, kParts) == parts;
@@ -439,6 +440,7 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
+        NN_PART();
         if (!keep_block(block, arena)) {
             return false;
         }

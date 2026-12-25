@@ -12,6 +12,7 @@ import komorebi as km
 import numpy as np
 
 from komorebi_nn.kernels.kernels import Kernels
+from komorebi_nn.session import families
 
 PRODUCT = 4  # plan.hpp's Kernel
 HANDLERS = [
@@ -61,7 +62,7 @@ def main():
         arena.write(image)
         us = [None] * len(calls)
         marks.append(("load", time.time()))
-        run = session.load(Kernels(session=session, form="runtime"))
+        run = session.load(families(session))  # as the device loads them
         marks.append(("run", time.time()))
         try:
             run.wait(run.submit(Kernels.clear))

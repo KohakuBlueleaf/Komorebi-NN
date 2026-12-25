@@ -255,13 +255,13 @@ namespace knn {
                 return alike ? made[k].address + Views::shift(operands.size() + k) : 0;
             }
         );
-        if (!alike || asked != made.size()) {
-            return;
+        alike = alike && asked == made.size();
+        const auto kept = alike ? learn(planned, moved, operands, made) : nullptr;
+        if (check_plans_) {
+            count(kept ? "plans.learned" : "plans.not learned");
+            count("plans.bytes", kept ? kept->bytes() : 0);
         }
-        if (const auto kept = learn(planned, moved, operands, made)) {
-            kept->key = key.words();
-            plans_.add(kept, key);
-        }
+        plans_.add(kept, key);
     }
 
     void CardDevice::repeat(
@@ -348,10 +348,15 @@ namespace knn {
     ) {
         count(name);
         const int n = cards();
-        const bool keeps = key.keeps() && poison_ < 0;
+        bool keeps = key.keeps() && poison_ < 0;
         if (keeps) {
             key.add(std::string_view(name)).add(precision.load()).alike(operands);
-            if (const auto kept = plans_.find(key)) {
+            keeps = key.keeps();
+        }
+        std::shared_ptr<const KeptPlan> kept;
+        if (keeps) {
+            kept = plans_.find(key);
+            if (kept && kept->learned) {
                 count("kept_plans");
                 return repeat(name, std::move(operands), *kept, plan);
             }
@@ -368,7 +373,12 @@ namespace knn {
         for (const Commands& commands : planned) {
             most = std::max(most, commands.size());
         }
-        if (keeps && plans_.again(key)) {
+        if (check_plans_) {
+            count(
+                !keeps ? "plans.no key" : kept ? "plans.cannot be learned" : "plans.new"
+            );
+        }
+        if (keeps && !kept && plans_.again(key)) {
             const size_t given = operands.size() - made.size();
             keep_plan(key, std::span(operands).first(given), planned, made, plan);
         }
@@ -485,12 +495,23 @@ namespace knn {
 
     void CardDevice::concat(Operands inputs, int dim, const Operand& out) {
         std::vector<Tensor> operands{out.base};
+        CallKey key = CallKey::of(dim, inputs, out);
         for (const Operand& in : inputs) {
             operands.push_back(in.base);
         }
+        for (int c = 0; c < cards(); ++c) {  // parts whole pages apart go together
+            std::vector<int64_t> within;
+            for (const Operand& in : inputs) {
+                within.push_back(
+                    address(in.base, c) % bytes_of(in.dtype(), kPageElements)
+                );
+                const auto first = std::ranges::find(within, within.back());
+                key.add(first - within.begin());
+            }
+        }
         run("concat",
             std::move(operands),
-            CallKey::of(dim, inputs, out),
+            std::move(key),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 std::vector<plan::View> parts;
                 for (const Operand& in : inputs) {
@@ -661,6 +682,46 @@ namespace knn {
     }
 
     static_assert(Device::kMostNorms == plan::kMostTensors);
+
+    // Its program's turn on every worker: loaded, run, and the device's loaded back.
+    void CardDevice::own(
+        const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+    ) {
+        count("own");
+        std::vector<Tensor> tensors(inputs.begin(), inputs.end());
+        tensors.push_back(out);
+        std::vector<std::vector<std::optional<Command>>> calls(4);
+        for (int c = 0; c < cards(); ++c) {
+            const auto load_of = [&](const OwnCall::Loaded& program) {
+                Command load;
+                load.handler = KM_HANDLER_LOAD;
+                load.program = program.field;
+                load.cores = workers(c);
+                load.args[0] = program.record;
+                return load;
+            };
+            Command run;
+            run.handler = call.handler;
+            run.program = call.own.field;
+            run.cores = call.cores;
+            for (size_t i = 0; i < call.arguments.size(); ++i) {
+                const int64_t given = call.arguments[i];
+                run.args.at(i) = (
+                    given < 0 ? address(tensors.at(-1 - given), c)
+                              : static_cast<uint32_t>(given)
+                );
+            }
+            Command clear;
+            clear.handler = call.clear;
+            clear.program = call.device.field;
+            clear.cores = workers(c);
+            calls[0].push_back(load_of(call.own));
+            calls[1].push_back(run);
+            calls[2].push_back(load_of(call.device));
+            calls[3].push_back(clear);
+        }
+        queue_->alone("own", inputs, {&out, 1}, calls);
+    }
 
     void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
         std::vector<Tensor> all{out};

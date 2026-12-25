@@ -24,34 +24,39 @@ class Local(
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
     ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
-    cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
+    cells: km.L1[km.u32, 1, 320] = km.own(push=None, raw=True)  # contract/cells.hpp
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
     # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
     # every handler. scatter's jobs for pack, from mover B:
     orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
-    # Words other cores write, which `clear` sets to zero once: scatter/scatter.h and
+    # Words other cores write, which `clear` sets to zero: scatter/scatter.h and
     # move/tickets.hpp.
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
     tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
-    @km.handler(overlay=True)
+    @km.handler
     def clear(self):
-        """The words other cores write set to zero, once after the load."""
+        """The words other cores write set to zero, after every load."""
         km.cxx(
             """
             #include "../../common/tokens.hpp"
             #include "../../contract/cells.hpp"
             #include "../../scatter/scatter.h"
+            static_assert(nn::kCells * nn::kCellBytes <= kFieldCellsPageBytes);
             for (uint32_t i = 0; i < nn::kCells * nn::kCellBytes / 4; ++i) {
                 nn::l1_words(get_write_ptr(cells))[i] = 0;
             }
+            volatile tt_l1_ptr uint32_t* asked = nn::l1_words(get_write_ptr(tickets));
             for (uint32_t i = 0; i < 64; ++i) {
-                nn::l1_words(get_write_ptr(tickets))[i] = 0;
+                asked[i] = 0;
             }
-            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
-                nn::l1_words(get_write_ptr(mail))[i] = 0;
+            // from the core's own page of zeros: a store a word takes 9 us
+            const uint32_t to = get_write_ptr(mail);
+            for (uint32_t at = 0; at < nn::kMailBytes; at += MEM_ZEROS_SIZE) {
+                noc_async_read(get_noc_addr(MEM_ZEROS_BASE), to + at, MEM_ZEROS_SIZE);
             }
+            noc_async_read_barrier();
             """,
             takes=[self.cells, self.tickets, self.mail],
             on="mover_a",
@@ -290,12 +295,14 @@ class Local(
             #include "../../norm/read.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_rows(movement, block, at, work, freed, rank, size) &&
-                nn::leave(movement, left_a, left_b);
+            return nn::read_rows(
+                    movement, block, at, work, drained, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
                 self.work,
+                self.drained,
                 self.freed,
                 rank,
                 size,
@@ -307,9 +314,9 @@ class Local(
         km.cxx(
             """
             #include "../../norm/compute.hpp"
-            nn::make_rows(compute, work, done);
+            nn::make_rows(compute, work, done, drained);
             """,
-            takes=[self.work, self.done],
+            takes=[self.work, self.done, self.drained],
         )
         km.cxx(
             """
@@ -387,6 +394,77 @@ class Local(
                 self.orders,
                 self.done,
                 rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def scatter_images(self):
+        """One nn::ScatterImage: each core sums its updates into an image of the target,
+        then the images are summed."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scatter/image_read.hpp"
+            return nn::read_image(
+                       movement,
+                       movement.block(command),
+                       get_write_ptr(arena),
+                       work,
+                       drained,
+                       rank,
+                       size,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../scatter/image_compute.hpp"
+            nn::apply_images(compute, rank, work, done, drained, orders);
+            """,
+            takes=[self.work, self.done, self.drained, self.orders, rank],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/sums.hpp"
+            #include "../../scatter/image.h"
+            const km::Block block = movement.block(command);
+            if (block.bytes != sizeof(nn::ScatterImage)) {
+                return false;
+            }
+            const nn::Sums sums = reinterpret_cast<const nn::ScatterImage*>(
+                reinterpret_cast<uint32_t>(block.words)
+            )->sums;
+            return nn::share_sums(
+                       movement,
+                       sums,
+                       get_write_ptr(arena),
+                       get_write_ptr(cells),
+                       done,
+                       orders
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.orders,
                 self.left_a,
                 self.left_b,
             ],

@@ -1,13 +1,18 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import atexit
 import contextlib
+import copy
 import functools
 import hashlib
 import importlib.util
+import math
 import os
 import re
+import signal
 import sys
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -45,12 +50,17 @@ KERNELS = [
     "nonzero",
     "pool",
     "normalize_backward",
+    "normalize_groups",
+    "normalize_groups_backward",
     "poison",
+    "scatter_images",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 # The arena is one stretch of every bank whatever its page. Komorebi's own transfers keep
 # room for two of the largest page in each core's L1, so it is a small one.
 ARENA_PAGE = 16 << 10
+# what a core moves at once to or from the host: a tensor's largest page is as fast
+TRANSFER_CHUNK = 4 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
 STAGING_LEAST = 64 << 20
@@ -180,6 +190,23 @@ def refuse_held(cards):
             )
 
 
+@contextlib.contextmanager
+def uninterrupted():
+    """Ctrl-C waits until the block ends, on the main thread: a card must not be left
+    running when its process goes."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    came = []
+    before = signal.signal(signal.SIGINT, lambda *_: came.append(True))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before or signal.SIG_DFL)
+        if came:
+            signal.raise_signal(signal.SIGINT)
+
+
 class Cards:
     """The programs `programs(session)` returns, loaded on `cards` with
     the queue's thread, `memory` bytes of each card (0: all) as one arena. `queue` is
@@ -197,6 +224,8 @@ class Cards:
         **session,
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
+        self.run = None
+        self.like = {}  # a small tensor of each dtype, for described()
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -216,6 +245,8 @@ class Cards:
             self.log.save()
             said(f"the cards did not open; the log: {self.log.path}")
             raise
+        # until close(): dropped unclosed, it would free memory the threads write into
+        atexit.register(self.close)
         self.log.save()
         if programs is families:  # what every session loads
             built_mark(len(cards)).touch()  # not open(): as Log.save
@@ -268,12 +299,12 @@ class Cards:
         bank, banks = self._room(memory)
         shape = (bank // ARENA_PAGE * banks, ARENA_PAGE // 4)
         self.arena = session.empty(shape, "uint32", copy=True)  # one on every card
-        for i in range(count):  # tensors go by the queue, never by those transfers
-            session.island(i).transfer_chunk = None
+        for i in range(count):  # the bytes a core moves at once, to or from the host
+            session.island(i).transfer_chunk = TRANSFER_CHUNK
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
-            self.run = session.load(
-                self.programs, deadline=deadline, wait=deadline + 5.0
+            self.run = session.load(  # buffers: an added class has the arena's
+                self._placed(), deadline=deadline, wait=deadline + 5.0, buffers=0
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
@@ -283,7 +314,10 @@ class Cards:
             if "clear" in program.handlers:  # words its commands leave zero
                 self.run.wait(self.run.submit(program.handler("clear")))
         native, channels = ports(), [self._channel(i) for i in range(count)]
-        status = channels[0][: WORDS["KNQ_STATUS_BYTES"]]
+        own = WORDS["KNQ_CHANNEL_AT"]
+        for i in range(count):  # behind it the queue's words and staging
+            session.island(i).keep_channel(own)
+        status = channels[0][own : own + WORDS["KNQ_STATUS_BYTES"]]
         status[:] = 0
         places = []
         for i, channel in enumerate(channels):
@@ -295,8 +329,8 @@ class Cards:
             bus = session.island(i).device.driver_device()[1]
             lane = native.Lane(bus, x, y, base + at, status.ctypes.data)
             self.lanes.append(lane)
-            stop = base + LAYOUT["KMX_LIM_STOP"]
-            self.files[i].write_at_close((x, y), stop, LAYOUT["KMX_STOP_WORD"])
+            gone = LAYOUT["KMX_LIM_STOP"] + 4  # beside the word of the run's own stop
+            self.files[i].write_at_close((x, y), base + gone, WORDS["KNQ_GONE"])
             page, base, tile = lane.host()
             base += records
             self.run.island(i).submit(
@@ -312,12 +346,35 @@ class Cards:
                     FIRST,
                     base & 0xFFFFFFFF,
                     base >> 32,
+                    gone - LAYOUT["KMX_LIM_ARGS"],
                 ],
             )
             places.append(self._place(i, channel, bank))
         self.run.send()
         self._serving(status, count)
         self.queue = (places, banks, 2 * deadline + 10.0)
+
+    def _placed(self):
+        """What is loaded: the program as one that others may take the place of on the
+        cores of every card (own.py)."""
+        if len(self.programs) != 1:
+            return self.programs
+        from komorebi_nn import own as own_kernels  # noqa: PLC0415
+
+        own = self.programs[0]
+        if len(self.session.cards) == 1:  # Example's thread is planned on one card
+            own.ahead(own_kernels.example(self.session, own))
+        return {own: (0, self.session.graph.ranks)}
+
+    def described(self, shape, dtype):
+        """A tensor of the queue's memory as a class is made for: its address comes
+        with every command."""
+        if dtype not in self.like:
+            self.like[dtype] = self.session.empty((32, 32), dtype, layout="tile")
+        tensor = copy.copy(self.like[dtype])
+        tensor.shape = tuple(shape)
+        tensor.pages = math.prod(shape) // 1024
+        return tensor
 
     def _room(self, most):
         """The bytes of every bank the arena takes (of `most` in all), and the banks."""
@@ -370,23 +427,30 @@ class Cards:
             time.sleep(0.0001)
 
     def close(self):
-        """Stops the run and closes the cards: the queue made from this is closed."""
-        for lane in self.lanes:  # mapped memory goes back before the card does
-            lane.close()
-        self.lanes = []
-        for file in self.files:
-            file.write_at_close(None, 0, 0)
-        if self.session is not None:
-            try:
-                self.session.close()
-            except BaseException:
-                said(f"the cards did not close cleanly; the log: {self.log.path}")
-                raise
-            finally:
-                self.log.save()
-        for file in self.files:  # after the session: closing one sets the clocks anew
-            file.close()
-        self.files = []
+        """Stops the run and closes the cards: the queue made from this is closed. An
+        interrupt waits until the cards are stopped."""
+        atexit.unregister(self.close)
+        with uninterrupted():
+            # the threads write into this process's memory while they run: a queue that
+            # stood or was interrupted left them running, so they are stopped first
+            if self.run is not None and not self.run.stopped:
+                self.run.abort()
+            for lane in self.lanes:  # mapped memory goes back before the card does
+                lane.close()
+            self.lanes = []
+            for file in self.files:
+                file.write_at_close(None, 0, 0)
+            if self.session is not None:
+                try:
+                    self.session.close()
+                except BaseException:
+                    said(f"the cards did not close cleanly; the log: {self.log.path}")
+                    raise
+                finally:
+                    self.log.save()
+            for file in self.files:  # after the session: closing one sets clocks anew
+                file.close()
+            self.files = []
 
     def __enter__(self):
         return self

@@ -26,6 +26,7 @@ namespace nn {
 
     struct Ready {
         uint32_t words, a, b, packed, summed, came, made;
+        uint32_t stepped = 0;  // of an attention: pack's powers of one step are in L1
         uint32_t bias = 0, made_a = 0;  // a product's: then `made` is mover B's
     };
 
