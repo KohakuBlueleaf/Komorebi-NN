@@ -63,7 +63,8 @@ namespace knn::face {
                 return default_generator();
             }
 
-            at::Generator getNewGenerator(c10::DeviceIndex) const override {
+            at::Generator getNewGenerator(c10::DeviceIndex index) const override {
+                only_device(index);
                 return at::make_generator<Generator>();
             }
 
@@ -127,11 +128,7 @@ namespace knn::face {
             }
 
             void setDevice(c10::Device d) const override {
-                TORCH_CHECK(
-                    d.index() <= 0,
-                    "tt has one device, tt:0 (its cards work as one); got ",
-                    d
-                );
+                only_device(d.index());
             }
 
             void uncheckedSetDevice(c10::Device) const noexcept override {
