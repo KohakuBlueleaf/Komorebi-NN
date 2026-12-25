@@ -457,7 +457,8 @@ has the cases); the floor is x read and y written at 495.6 GB/s:
 | 2 x 4,096 x 640 | 42.3 | 62.5 |
 
 A row has one core. One image of 1,280 columns has 32 rows, so 32 cores; its tiles on 96 cores, without the
-exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for.
+exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for: the 88 cores
+without a row are no loss.
 
 In a chain, with an earlier cut:
 
