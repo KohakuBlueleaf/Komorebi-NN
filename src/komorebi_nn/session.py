@@ -241,7 +241,7 @@ class Cards:
 
     def kernels(self):
         """KERNELS as the native side names them, the exchange's behind them."""
-        return [self.kernel(handler) for handler in [*KERNELS, "fetch"]]
+        return [self.kernel(handler) for handler in [*KERNELS, "send"]]
 
     def _load(self, programs, memory, in_flight, deadline):
         session, count = self.session, len(self.session.cards)

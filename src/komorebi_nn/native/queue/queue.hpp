@@ -100,13 +100,23 @@ namespace knn {
         std::shared_ptr<CardStorage> allocate(std::span<const uint64_t> bytes);
 
         // Queues a call, commands[c] on card c, or nothing there; returns its number.
-        // crosses: it reads other cards' parts of `reads`. A tensor may be null.
+        // crosses: it works on other cards' parts of them. A tensor may be null.
         uint64_t call(
             const char* name,
             std::span<const Tensor> reads,
             std::span<const Tensor> writes,
             std::span<const std::optional<Command>> commands,
             bool crosses = false
+        );
+
+        // Calls on the same tensors that do not wait for each other, only for those
+        // before the first: no two work on one page. Returns the last one's number.
+        uint64_t together(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            std::span<const std::vector<std::optional<Command>>> calls,
+            bool crosses
         );
 
         // Fills pages [first, first + pages) of `out` on `card`: `fill` writes
@@ -183,6 +193,7 @@ namespace knn {
             std::span<const Tensor> writes,
             std::span<const std::optional<Command>> commands,
             bool crosses,
+            std::optional<Uses>& after,
             Lock& lock
         );
         void store(

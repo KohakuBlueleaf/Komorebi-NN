@@ -1,6 +1,7 @@
 #include "bridge/card/memory.hpp"
 
 #include <algorithm>
+#include <numeric>
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
@@ -12,7 +13,12 @@ namespace knn {
     namespace {
 
         constexpr int64_t kTileSide = 32;
-        constexpr int64_t kFetchCores = 32;  // more ask faster than the links bring
+        constexpr int64_t kCopyCores = 64;  // of a copy on one card
+        // A line across the links takes the time of this many bytes besides its own:
+        // many short runs are packed into one.
+        constexpr int64_t kLineBytes = 600 << 10;
+        // Terms of fewer pages are packed side by side and cross as one tensor.
+        constexpr int64_t kPackedPages = 512;
         constexpr size_t kStretches = KNQ_BLOCK_WORDS * 4 / sizeof(nn::Stretch);
 
         // Where a box lies in a grid stored in row-major order: `runs` runs of `run`
@@ -50,8 +56,8 @@ namespace knn {
 
     }  // namespace
 
-    CardMemory::CardMemory(std::shared_ptr<Queue> queue, uint32_t fetch) :
-        queue_(std::move(queue)), fetch_(fetch) {
+    CardMemory::CardMemory(std::shared_ptr<Queue> queue, uint32_t send) :
+        queue_(std::move(queue)), send_(send) {
     }
 
     // ---- tensors ----
@@ -206,47 +212,50 @@ namespace knn {
         };
     }
 
-    void CardMemory::fetch(
-        const Tensor& in,
-        const Tensor& out,
-        const std::vector<std::optional<Fetch>>& parts
+    void CardMemory::send(
+        const Tensor& in, const Tensor& out, std::span<const Sends> turns
     ) {
         const auto bytes = static_cast<uint32_t>(bytes_of(in.dtype, kPageElements));
-        std::vector<std::optional<Command>> commands(cards());
+        std::vector<std::vector<std::optional<Command>>> calls;
         bool crosses = false;
-        for (int c = 0; c < cards(); ++c) {
-            if (!parts[c]) {
-                continue;
+        for (const Sends& parts : turns) {
+            auto& commands = calls.emplace_back(cards());
+            for (int c = 0; c < cards(); ++c) {
+                if (!parts[c]) {
+                    continue;
+                }
+                const Send& part = *parts[c];
+                const int64_t pages = part.here.pages * part.here.runs;
+                // one run on one side takes the other side's cut
+                const int64_t run = std::min(part.here.pages, part.there.pages);
+                const auto step = [&](const Runs& side) {
+                    return static_cast<uint32_t>(side.runs == 1 ? run : side.step);
+                };
+                const bool across = part.to != c;
+                Command command;
+                command.handler = send_ & 0xFF;
+                command.program = send_ >> 8;
+                command.first = across ? workers(c) : 0;
+                command.cores = static_cast<uint32_t>(
+                    across ? 1 : std::min<int64_t>({pages, kCopyCores, workers(c)})
+                );
+                command.args = {
+                    address(in, c),
+                    static_cast<uint32_t>(pages),
+                    address(out, part.to),
+                    static_cast<uint32_t>(part.to),
+                    bytes,
+                    static_cast<uint32_t>(part.here.first),
+                    static_cast<uint32_t>(part.there.first),
+                    static_cast<uint32_t>(run),
+                    step(part.here),
+                    step(part.there),
+                };
+                crosses = crosses || across;
+                commands[c] = command;
             }
-            const Fetch& part = *parts[c];
-            const int64_t pages = part.here.pages * part.here.runs;
-            // one run on one side takes the other side's cut
-            const int64_t run = std::min(part.here.pages, part.there.pages);
-            const auto step = [&](const Runs& side) {
-                return static_cast<uint32_t>(side.runs == 1 ? run : side.step);
-            };
-            Command command;
-            command.handler = fetch_ & 0xFF;
-            command.program = fetch_ >> 8;
-            command.cores = static_cast<uint32_t>(
-                std::min<int64_t>({pages, kFetchCores, queue_->cores(c)})
-            );
-            command.args = {
-                address(out, c),
-                static_cast<uint32_t>(pages),
-                address(in, part.from),
-                static_cast<uint32_t>(part.from),
-                bytes,
-                static_cast<uint32_t>(part.here.first),
-                static_cast<uint32_t>(part.there.first),
-                static_cast<uint32_t>(run),
-                step(part.here),
-                step(part.there),
-            };
-            crosses = crosses || part.from != c;
-            commands[c] = command;
         }
-        queue_->call("exchange", {&in, 1}, {&out, 1}, commands, crosses);
+        queue_->together("exchange", {&in, 1}, {&out, 1}, calls, crosses);
     }
 
     // `boxes[c]` of `tensor` as card c holds it; a card whose box is empty has none.
@@ -267,12 +276,14 @@ namespace knn {
     }
 
     // Each card c takes what card c + `turn` holds of its part of `out`.
-    void CardMemory::round(const Tensor& in, const Tensor& out, int turn) {
+    void CardMemory::round(
+        const Tensor& in, const Tensor& out, int turn, std::vector<Sends>& whole
+    ) {
         const int rank = in.shape.size(), n = cards();
         std::vector<Box> wanted(n);
         Dims most = Dims::filled(rank, 0);
         bool any = false, direct = in.layout == out.layout;
-        std::vector<std::optional<Fetch>> parts(n);
+        Sends parts(n);
         for (int c = 0; c < n; ++c) {
             const int from = (c + turn) % n;
             Box& box = wanted[c];
@@ -294,20 +305,25 @@ namespace knn {
             for (int d = 0; d < rank; ++d) {
                 most[d] = std::max(most[d], box.size[d]);
             }
-            const auto there = runs_of(in, from, box), here = runs_of(out, c, box);
+            const auto here = runs_of(in, from, box), there = runs_of(out, c, box);
             direct = (
                 direct && there && here &&
                 (there->runs == here->runs || there->runs == 1 || here->runs == 1)
             );
             if (direct) {
-                parts[c] = Fetch{from, *there, *here};
+                const int64_t runs = std::max(there->runs, here->runs);
+                const int64_t bytes = (
+                    here->pages * here->runs * bytes_of(in.dtype, kPageElements)
+                );
+                direct = turn == 0 || (runs - 1) * kLineBytes <= bytes;
+                parts[from] = Send{c, *here, *there};
             }
         }
         if (!any) {
             return;
         }
         if (direct) {
-            fetch(in, out, parts);
+            whole.push_back(std::move(parts));
             return;
         }
         if (turn == 0) {
@@ -325,13 +341,13 @@ namespace knn {
             given[from] = wanted[c];
             packs[from] = {zero, wanted[c].size};
             gots[c] = {zero, wanted[c].size};
-            parts[c].reset();
+            parts[from].reset();
             if (wanted[c].size.count() != 0) {
-                parts[c] = Fetch{from, {0, pages}, {0, pages}};
+                parts[from] = Send{c, {0, pages}, {0, pages}};
             }
         }
         write(WriteOp::put, part_of(packed, packs), part_of(in, given));
-        fetch(packed, got, parts);
+        send(packed, got, {&parts, 1});
         write(WriteOp::put, part_of(out, wanted), part_of(got, gots));
     }
 
@@ -371,7 +387,11 @@ namespace knn {
             out.placement == Placement::same() && in.layout == out.layout
         ) {
             const Runs all{0, Pages(out, n, 0).count()};
-            fetch(in, out, {static_cast<size_t>(n), Fetch{in.placement.at, all, all}});
+            std::vector<Sends> turns(n, Sends(n));
+            for (int c = 0; c < n; ++c) {
+                turns[c][in.placement.at] = Send{c, all, all};
+            }
+            send(in, out, turns);
             return;
         }
         // what every card holds each has at home
@@ -379,71 +399,57 @@ namespace knn {
             in.placement.kind == Placement::kSame ||
             in.placement.kind == Placement::kPartial
         );
+        std::vector<Sends> whole;
         for (int turn = 0; turn < (home ? 1 : n); ++turn) {
-            round(in, out, turn);
+            round(in, out, turn, whole);
+        }
+        if (!whole.empty()) {
+            send(in, out, whole);
         }
     }
 
     void CardMemory::listed(
-        std::span<const Tensor> parts, const Tensor& shares, int turn, bool packs
+        std::span<const Tensor> parts, const Tensor& whole, bool packs
     ) {
-        const int n = cards();
-        const auto bytes = static_cast<uint32_t>(bytes_of(shares.dtype, kPageElements));
-        std::vector<int64_t> first{0};  // the page each part begins at, and the end
+        const auto bytes = static_cast<uint32_t>(bytes_of(whole.dtype, kPageElements));
+        std::vector<int64_t> pages;
         for (const Tensor& part : parts) {
-            first.push_back(first.back() + Pages(part, n, 0).count());
+            pages.push_back(Pages(part, cards(), 0).count());
         }
-        std::vector<int64_t> done(n, 0);
-        for (bool more = true; more;) {  // as many commands as the longest list takes
-            more = false;
-            std::vector<std::optional<Command>> commands(n);
-            std::vector<std::vector<nn::Stretch>> lists(n);
-            for (int c = 0; c < n; ++c) {
-                const int from = (c + turn) % n;
-                const Range share = extent(first.back(), n, packs ? c : from);
-                const int64_t begin = share.begin + done[c];
-                int64_t at = begin;
-                const int64_t end = share.begin + share.size;
-                auto k = (
-                    static_cast<size_t>(
-                        std::upper_bound(first.begin(), first.end(), at) -
-                        first.begin() - 1
-                    )
-                );
-                for (; at < end && lists[c].size() < kStretches; ++k) {
-                    const int64_t pages = std::min(first[k + 1], end) - at;
-                    if (pages != 0) {
+        int64_t first = 0;
+        for (size_t k = 0; k < parts.size();) {  // as many commands as the list takes
+            const size_t end = std::min(parts.size(), k + kStretches);
+            const int64_t count = (
+                std::accumulate(pages.begin() + k, pages.begin() + end, int64_t(0))
+            );
+            std::vector<std::optional<Command>> commands(cards());
+            std::vector<std::vector<nn::Stretch>> lists(cards());
+            for (int c = 0; c < cards() && count != 0; ++c) {
+                for (size_t i = k; i < end; ++i) {
+                    if (pages[i] != 0) {
                         lists[c].push_back({
-                            address(parts[k], packs ? from : c),
-                            static_cast<uint32_t>(at - first[k]),
-                            static_cast<uint32_t>(pages)
+                            address(parts[i], c),
+                            static_cast<uint32_t>(pages[i])
                         });
                     }
-                    at += pages;
                 }
-                if (at == begin) {
-                    continue;
-                }
-                const auto offset = static_cast<uint32_t>(done[c]);
-                done[c] += at - begin;
-                more = more || at < end;
                 Command command;
-                command.handler = fetch_ & 0xFF;
-                command.program = fetch_ >> 8;
+                command.handler = send_ & 0xFF;
+                command.program = send_ >> 8;
                 command.cores = static_cast<uint32_t>(
-                    std::min<int64_t>({at - begin, kFetchCores, queue_->cores(c)})
+                    std::min<int64_t>({count, kCopyCores, workers(c)})
                 );
                 command.args = {
-                    packs ? address(shares, c) : 0,
-                    static_cast<uint32_t>(at - begin),
-                    packs ? 0 : address(shares, from),
-                    static_cast<uint32_t>(from),
+                    packs ? 0 : address(whole, c),
+                    static_cast<uint32_t>(count),
+                    packs ? address(whole, c) : 0,
+                    static_cast<uint32_t>(c),
                     bytes,
-                    packs ? offset : 0,
-                    packs ? 0 : offset,
+                    static_cast<uint32_t>(packs ? 0 : first),
+                    static_cast<uint32_t>(packs ? first : 0),
                     0,
                     0,
-                    packs ? nn::kListedThere : nn::kListedHere,
+                    packs ? nn::kListedHere : nn::kListedThere,
                 };
                 command.block = {
                     reinterpret_cast<const uint32_t*>(lists[c].data()),
@@ -451,67 +457,129 @@ namespace knn {
                 };
                 commands[c] = command;
             }
-            if (first.back() != 0) {
-                const std::span<const Tensor> whole{&shares, 1};
+            if (count != 0) {
+                const std::span<const Tensor> some = parts.subspan(k, end - k);
+                const std::span<const Tensor> all{&whole, 1};
                 queue_->call(
-                    "exchange",
-                    packs ? parts : whole,
-                    packs ? whole : parts,
-                    commands,
-                    turn != 0
+                    "exchange", packs ? some : all, packs ? all : some, commands
                 );
             }
+            first += count;
+            k = end;
         }
     }
 
-    // Each card adds up an equal share of all the pages, padding and all, then the
-    // shares are gathered: no element crosses twice more than it has to, every card has
-    // the same sums, and many small tensors take as many commands as one.
-    void CardMemory::combine(
-        std::span<const Tensor> terms, std::span<const Tensor> sums
-    ) {
-        count("exchange");
+    // Each card adds up an equal share of the pages, padding and all, and sends it to
+    // the others: every card has the same sum.
+    void CardMemory::add_up(const Tensor& term, const Tensor& sum) {
         const int n = cards();
-        int64_t pages = 0;
-        for (const Tensor& term : terms) {
-            pages += Pages(term, n, 0).count();
-        }
-        const DType held = terms[0].dtype, result = sums[0].dtype;
-        const auto how = terms[0].placement.combine;
-        const auto shares = [&](DType dtype) {
-            const Dims tiles{pages, kTileSide, kTileSide};
-            return make(dtype, Layout::tile, tiles, Placement::split(0));
+        const int64_t pages = Pages(term, n, 0).count();
+        // the pages in order, whatever the shape and the layout
+        const auto paged = [&](Tensor t) {
+            t.layout = Layout::tile;
+            t.shape = {pages, kTileSide, kTileSide};
+            t.placement = Placement::same();
+            return t;
         };
-        std::vector<Operand> given;
-        for (int turn = 0; turn < n; ++turn) {
-            const Tensor share = shares(held);
-            listed(terms, share, turn, true);
-            given.emplace_back(share, n);
+        const Tensor terms = paged(term), sums = paged(sum);
+        std::vector<Box> share(n);
+        for (int c = 0; c < n; ++c) {
+            const Range range = extent(pages, n, c);
+            share[c] = {{range.begin, 0, 0}, {range.size, kTileSide, kTileSide}};
+        }
+        // each card's part to the one `turn` before it: that card's share, or its own
+        const auto shares = [&](int turn, bool own, bool packed) {
+            Sends parts(n);
+            for (int c = 0; c < n; ++c) {
+                const int to = (c + n - turn) % n;
+                const Range range = extent(pages, n, own ? c : to);
+                if (range.size != 0) {
+                    parts[c] = Send{
+                        to,
+                        {range.begin, range.size},
+                        {packed ? 0 : range.begin, range.size}
+                    };
+                }
+            }
+            return parts;
+        };
+        std::vector<Operand> given{part_of(terms, share)};
+        for (int turn = 1; turn < n; ++turn) {
+            const Tensor got = (
+                make(terms.dtype, Layout::tile, terms.shape, Placement::split(0))
+            );
+            const Sends parts = shares(turn, false, true);
+            send(terms, got, {&parts, 1});
+            given.emplace_back(got, n);
         }
         while (given.size() > 1) {
             const size_t taken = std::min<size_t>(given.size(), kMapInputs);
             const bool last = taken == given.size();
-            Expr sum;
-            Value value = sum.input(held);
+            Expr all;
+            Value value = all.input(terms.dtype);
             for (size_t i = 1; i < taken; ++i) {
-                const Value next = sum.input(held);
-                value = (
-                    how == Placement::kSum
-                        ? value + next
-                        : how == Placement::kMax
-                            ? max(value, next)
-                            : min(value, next)
-                );
+                const Value next = all.input(terms.dtype);
+                switch (term.placement.combine) {
+                    case Placement::kSum:
+                        value = value + next;
+                        break;
+                    case Placement::kMax:
+                        value = max(value, next);
+                        break;
+                    default: value = min(value, next);
+                }
             }
-            sum.output(value);
-            const Operand to(shares(last ? result : held), n);
-            map(sum.lower(), {given.data(), taken}, {&to, 1});
+            all.output(value);
+            const Operand to = (
+                last
+                    ? part_of(sums, share)
+                    : Operand(
+                        make(terms.dtype, Layout::tile, terms.shape, Placement::split(0)),
+                        n
+                    )
+            );
+            map(all.lower(), {given.data(), taken}, {&to, 1});
             given.erase(given.begin(), given.begin() + taken);
             given.insert(given.begin(), to);
         }
-        for (int turn = 0; turn < n; ++turn) {
-            listed(sums, given[0].base, turn, false);
+        std::vector<Sends> turns;
+        for (int turn = 1; turn < n; ++turn) {
+            turns.push_back(shares(turn, true, false));
         }
+        send(sums, sums, turns);
+    }
+
+    // A large tensor is added up where it lies; the small ones side by side, as one.
+    void CardMemory::combine(
+        std::span<const Tensor> terms, std::span<const Tensor> sums
+    ) {
+        count("exchange");
+        std::vector<Tensor> small, results;
+        int64_t pages = 0;
+        for (size_t k = 0; k < terms.size(); ++k) {
+            const int64_t own = Pages(terms[k], cards(), 0).count();
+            if (own >= kPackedPages) {
+                add_up(terms[k], sums[k]);
+            } else if (own != 0) {
+                small.push_back(terms[k]);
+                results.push_back(sums[k]);
+                pages += own;
+            }
+        }
+        if (small.size() < 3) {  // packing takes as long as their lines
+            for (size_t k = 0; k < small.size(); ++k) {
+                add_up(small[k], results[k]);
+            }
+            return;
+        }
+        const Dims shape{pages, kTileSide, kTileSide};
+        const Tensor packed = (
+            make(terms[0].dtype, Layout::tile, shape, terms[0].placement)
+        );
+        const Tensor sum = make(sums[0].dtype, Layout::tile, shape, Placement::same());
+        listed(small, packed, true);
+        add_up(packed, sum);
+        listed(results, sum, false);
     }
 
     // ---- the calls' ends, memory, counts ----
