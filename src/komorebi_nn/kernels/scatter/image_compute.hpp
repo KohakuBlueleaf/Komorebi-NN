@@ -91,6 +91,7 @@ namespace nn {
 #if !defined(NN_HOST_CARD)
         const ScatterImage& call = *reinterpret_cast<const ScatterImage*>(arena);
         const Sums sums = call.sums;
+        PACK((give(compute, done, 1)));  // its image is whole
         add_sums(compute, sums, core, arena, done, came);
 #endif
     }
