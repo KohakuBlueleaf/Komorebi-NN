@@ -480,7 +480,6 @@ the optimizer and the averaged weights are elementwise arithmetic.
 
 | | |
 |---|---|
-| Known to be wrong | the gradient of `nn.LayerNorm`'s weight in float32 on some shapes, seen on `[7, 1, 300]`: being repaired |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
 | Less exact | the gradients of attention for queries and keys when its scores are large: 1 % off at scores around 30, 4 % around 300 |

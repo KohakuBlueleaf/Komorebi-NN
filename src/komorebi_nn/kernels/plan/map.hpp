@@ -588,6 +588,11 @@ namespace nn::plan {
                     const uint32_t whole = pages * kPageItems;
                     if (i == 0 && c[i].to > 0) {
                         c[i].size = (whole + c[i].to - 1) / c[i].to;
+                    } else if (c[i].to > 0 && c[i - 1].to % c[i].to == 0) {
+                        // up to the next turn, where that begins a page of its own
+                        c[i].size = (
+                            std::max<uint32_t>(c[i].size, c[i - 1].to / c[i].to)
+                        );
                     }
                     spans.push_back({c[i].to, c[i].size});
                 }
@@ -614,6 +619,14 @@ namespace nn::plan {
             Span span = spans[i];
             while (i + 1 < spans.size() && spans[i + 1].step == span.step * span.size) {
                 span.size *= spans[++i].size;
+            }
+            // pages are numbered by turns that follow each other with nothing between
+            const auto apart = [&](const Loop& loop) {
+                const int64_t turn = span.step * span.size;
+                return loop.to >= turn && loop.to % turn != 0;
+            };
+            if (!move.to.tiles && std::any_of(c, c + move.loops_c, apart)) {
+                continue;
             }
             const int64_t part = (
                 move.to.tiles ? 1 : std::gcd(span.step, int64_t(kPageItems))

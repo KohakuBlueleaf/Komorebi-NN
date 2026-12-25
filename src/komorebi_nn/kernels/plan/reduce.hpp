@@ -349,7 +349,14 @@ namespace nn::plan {
         space.cost = (
             cost_of(inputs, double(parts_of(space.groups, cores) * space.pages))
         );
-        const int64_t most = std::min(cores / space.groups, space.pages);
+        // a turn that begins inside a page may lie in a page more than another: every
+        // core has one of the fewest
+        const int64_t pages = (
+            space.shape == kPeriod
+                ? parts_of(space.period.turn, kPageItems)
+                : space.pages
+        );
+        const int64_t most = std::min(cores / space.groups, pages);
         for (int64_t shares = 2; shares <= most; ++shares) {
             const int64_t joined = joined_of(space, shares), left = shares / joined;
             if (shares != joined * left) {
