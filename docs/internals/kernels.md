@@ -377,9 +377,9 @@ of several commands:
 
 | Shape | dtype | forward | gradients |
 |---|---|---:|---:|
-| 128 x 65 x 256 | fp32 | 75 | 127 |
+| 128 x 65 x 256 | fp32 | 76 | 127 |
 | 128 x 65 x 256 | bf16 | 40 | 88 |
-| 4 x 1,024 x 1,280 | bf16 | 64 | 195 |
+| 4 x 1,024 x 1,280 | bf16 | 63 | 191 |
 
 Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
 dweight and dbias; in bf16 the results are within one rounding.
