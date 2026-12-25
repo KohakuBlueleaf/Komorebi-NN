@@ -27,7 +27,7 @@ FIRST = 1  # the first call and the first line
 LAYOUT = thread.layout()
 # the handler of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its handlers in kernels.py, here and in that list
-KERNELS = ["copy", "pages", "map", "reduce", "product", "attention", "normalize"]
+KERNELS = ["copy", "pages", "map", "reduce", "product", "attention", "normalize", "scatter"]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 ARENA_PAGE = 64 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)

@@ -88,7 +88,18 @@ namespace knn {
         ) override;
 
         bool runs(Call call) const override {
-            return call != Call::conv_input_grad && call != Call::conv_weight_grad;
+            switch (call) {
+                case Call::conv_input_grad:
+                case Call::conv_weight_grad:
+                case Call::attention_backward:
+                case Call::max_pool:
+                case Call::scan:
+                case Call::sort:
+                case Call::nonzero:
+                    return false;
+                default:
+                    return true;
+            }
         }
 
         // The kernel reads and writes tiles. A matrix that fills half of its tiles lies
@@ -97,7 +108,9 @@ namespace knn {
             DType dtype, const Dims& q, const Dims& v, bool plain
         ) const override {
             const auto tiles = [](int64_t rows, int64_t columns) {
-                return columns % 32 == 0 && rows > 1 && (rows + 31) / 32 * 32 <= 2 * rows;
+                return (
+                    columns % 32 == 0 && rows > 1 && (rows + 31) / 32 * 32 <= 2 * rows
+                );
             };
             return (
                 plain && dtype == DType::bf16 && tiles(q[0], q[1]) &&
