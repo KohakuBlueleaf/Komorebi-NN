@@ -23,6 +23,7 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
+        NN_PART();
         if (block.bytes != sizeof(RowGrad)) {
             return false;
         }
@@ -59,6 +60,7 @@ namespace nn {
             const uint32_t x = arena + p.at_rows + seat * 2 * p.wide * bytes;
             const uint32_t g = x + p.wide * bytes, first = row * p.wide;
             uint32_t tile = start;
+            NN_EVENT(kBegun, row);
             for (uint32_t i = 0; i < p.wide; ++i) {
                 const uint32_t at = tile * bytes;
                 noc_async_read(
@@ -87,9 +89,10 @@ namespace nn {
                     )
                 );
             }
-            if (!core.flushed(km::kFlushReads, km::kStReader)) {
+            if (!NN_TIMED(kReads, core.flushed(km::kFlushReads, km::kStReader))) {
                 return false;
             }
+            NN_EVENT(kLanded, row);
             invalidate_l1_cache();
             const uint32_t state = arena + p.at_state + seat * kStateBytes;
             // a band's rows past the last are 0: math adds up whole bands

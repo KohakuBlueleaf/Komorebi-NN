@@ -261,6 +261,7 @@ namespace nn {
     __attribute__((noinline)) void make_gradients(
         km::Compute& compute, uint32_t core, uint32_t work, uint32_t done, uint32_t came
     ) {
+        NN_PART();
         uint32_t arena = 0, word = 0;
         if (!take(compute, work, arena)) {
             return;
@@ -303,9 +304,11 @@ namespace nn {
                 return true;
 #endif
             };
+            NN_EVENT(kStarts, piece.row);
             if (!step.run(compute, piece, made)) {
                 break;
             }
+            NN_EVENT(kEnds, piece.row);
         }
         step.finish(compute);
     }

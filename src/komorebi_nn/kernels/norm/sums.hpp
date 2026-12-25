@@ -50,6 +50,7 @@ namespace nn {
         uint32_t done,
         uint32_t came
     ) {
+        NN_PART();
         const SumsSeat here(s, core.args().me);
         const uint32_t own = arena + s.at_own;
         const uint32_t across = cell_at(cells, kSumsAcross);
@@ -58,6 +59,7 @@ namespace nn {
         if (!take(core, done, word)) {
             return false;
         }
+        NN_EVENT(kCast, 0);
         for (uint32_t i = 1; i <= s.across; ++i) {  // not all to the same core first
             const uint32_t j = (here.member + i) % s.across;
             const Band part = band(s.units(), s.across, j);
@@ -86,6 +88,7 @@ namespace nn {
                 !take(core, done, word)) {
                 return false;
             }
+            NN_EVENT(kCast, 1);
             for (uint32_t i = 1; i < here.groups; ++i) {
                 const uint32_t j = (here.group + i) % here.groups;
                 const Band piece = band(here.part.count, here.groups, j);
@@ -115,6 +118,7 @@ namespace nn {
                 !take(core, done, word)) {
                 return false;
             }
+            NN_EVENT(kCast, 2);
             const uint32_t first = here.part.first + here.piece.first;
             for (uint32_t unit = first; unit < first + here.piece.count; ++unit) {
                 const uint32_t which = unit / s.each, at = unit - which * s.each;
