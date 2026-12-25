@@ -1690,11 +1690,27 @@ namespace knn {
     ) {
         usable(onto);
         require(value.dtype() == onto.dtype, "write: the dtypes differ");
-        const Input from = expanded(value, view.sizes);
-        ++counters_.calls;
+        Input from = expanded(value, view.sizes);
         if (view.sizes.count() == 0) {
+            ++counters_.calls;
             return onto;
         }
+        const Rounds rounds = op == WriteOp::add ? rounds_of(view) : Rounds{};
+        if (rounds.count > 1) {
+            if (from.base.storage == onto.storage) {
+                from = move(from);
+            }
+            Tensor sums = onto;
+            for (int64_t k = 0; k < rounds.count; ++k) {
+                Input part = from;
+                part.view = every(from.view, rounds.dim, k, rounds.count);
+                sums = write(
+                    op, sums, every(view, rounds.dim, k, rounds.count), part
+                );
+            }
+            return sums;
+        }
+        ++counters_.calls;
         const Operand to = target({onto, view});
         const bool apart = (
             value.base.storage == to.base.storage &&

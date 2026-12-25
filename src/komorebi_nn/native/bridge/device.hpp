@@ -320,8 +320,7 @@ namespace knn {
         // out = the elements of `in`, any view.
         virtual void move(const Operand& in, const Tensor& out) = 0;
         // Writes `value` through `target`, any view, in place; what the view leaves out
-        // keeps its value, inside a page too. add: elements that share a place are
-        // summed. put: the view does not overlap itself.
+        // keeps its value, inside a page too. The view does not overlap itself.
         virtual void write(WriteOp op, const Operand& target, const Operand& value) = 0;
         // `in` itself in another shape of the same count, sharing its storage, when
         // each card's part holds its elements in the same places so (row: always); else
