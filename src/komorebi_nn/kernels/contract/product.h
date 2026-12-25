@@ -48,6 +48,7 @@ namespace nn {
         uint32_t runs;    // products one after the other, spread over the cells
         uint32_t matrix;  // tile rows of one matrix of a and out
         uint32_t rest;    // elements of the last channel tile; 0: all 32
+        uint32_t each;    // of every so many channels, where they are several matrices'
 
         // Cells of cell_x x cell_y cores, each with some runs or some rows of one run,
         // cut in bands; split_x x split_y neighbours share the channels of a sum.

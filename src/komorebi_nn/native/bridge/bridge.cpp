@@ -1364,6 +1364,45 @@ namespace knn {
         return out;
     }
 
+    Tensor Bridge::summed_matmul(
+        const Input& a, const Input& b, DType dtype, bool open
+    ) {
+        const Dims &as = a.shape(), &bs = b.shape();
+        if (as.size() != 3 || bs.size() != 3 || as[0] != bs[0] || as[2] != bs[1]) {
+            refuse(
+                "summed_matmul: a is [t, m, k] and b [t, k, n], not " + as.str() +
+                " and " + bs.str()
+            );
+        }
+        const Dims shape{as[1], bs[2]};
+        if (shape.count() == 0 || as[0] == 0 || as[2] == 0) {
+            return filled(dtype, shape, 0);
+        }
+        const Placement s0 = Placement::split(0), s1 = Placement::split(1);
+        const Placement s2 = Placement::split(2);
+        const auto sum = static_cast<double>(bytes_of(DType::fp32, shape.count()));
+        const std::vector<Way> ways{
+            {{s0, s0}, Placement::partial(), share(as[0]), sum, open},
+            {{s1, kSame}, s0, share(as[1])},
+            {{kSame, s2}, s1, share(bs[2])},
+            {{kSame, kSame}, kSame}
+        };
+        const Input inputs[] = {a, b};
+        const Way way = (
+            choose(
+                ways,
+                inputs,
+                static_cast<double>(shape.count()) * as[0] * as[2] / rates_.multiplies
+            )
+        );
+        const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
+        const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
+        const bool partial = way.out.kind == Placement::kPartial;
+        const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
+        device_->matmul(from_a, from_b, {}, out);
+        return partial ? combined(out, dtype, open) : out;
+    }
+
     Input Bridge::conv(
         const Input& x,
         const Input& w,

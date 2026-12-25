@@ -244,8 +244,8 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                                     chunk.channels.first + k % chunk.channels.count
                                 );
                                 if (
-                                    c_tile * 32 + x >=
-                                    p.channels * 32 - (32 - p.rest) % 32
+                                    p.rest != 0 && x >= p.rest &&
+                                    (c_tile + 1) % p.each == 0
                                 ) {
                                     continue;  // compute masks it, or b is zero there
                                 }

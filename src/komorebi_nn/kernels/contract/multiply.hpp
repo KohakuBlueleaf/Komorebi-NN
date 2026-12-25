@@ -220,9 +220,6 @@ namespace nn {
                 b = to;
             }
             const uint32_t channels = chunk.channels.count;
-            const uint32_t rest = (
-                chunk.channels.first + channels == p_.channels ? p_.rest : 0
-            );
             const uint32_t left = formats_.a[1], right = formats_.b[1];
             reconfig_data_format_srca(left);
             pack_reconfig_data_format(formats_.sums);
@@ -241,8 +238,9 @@ namespace nn {
                     for (uint32_t k = 0; k < inner; ++k) {
                         copy_tile(left, k, 0);
                         copy_tile(right, k * columns, 1);
-                        if (rest != 0 && k % channels == channels - 1) {
-                            MATH((mask_columns(rest)));
+                        const uint32_t channel = chunk.channels.first + k % channels;
+                        if (p_.rest != 0 && (channel + 1) % p_.each == 0) {
+                            MATH((mask_columns(p_.rest)));
                         }
                         MATH((add_products(pass)));
                     }
