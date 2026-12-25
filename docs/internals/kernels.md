@@ -514,6 +514,10 @@ It is `komorebi_nn.poison(value)`: from then on a command fills the arena of the
 takes, and a call's scratch storages are filled when they are made. `poison(value, only=n)` fills the arena
 before one command alone, which tells which one is at fault; where none is, it is the scratch.
 
+`tests/kernels/test_kept_pages.py` looks at the plans of reductions element by element, on the host in
+eight seconds: pages kept for their next use must hold what each page they stand for holds, and every core that
+shares a group must have a page of it. What it finds can be a plain wrong value, which no filling shows.
+
 ```sh
 export PYTHONPATH=src
 python tests/kernels/test_move.py --cases 3000
