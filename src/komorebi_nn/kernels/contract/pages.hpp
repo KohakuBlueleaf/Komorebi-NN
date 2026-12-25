@@ -41,13 +41,8 @@ namespace nn {
     constexpr uint32_t kTagB = kTagA + kMostSlots;
     constexpr uint32_t kTagGather = 9;
     constexpr uint32_t kTagBias = 10;
-
-    // Whether a chunk has tiles of a maker's operand: the other operand is not asked,
-    // for other cores of the strip may have tiles where the maker has none.
-    template <typename Fill>
-    inline bool holds(const Fill& fill, const Chunk& chunk) {
-        return fill.lines(chunk) * chunk.inner() != 0;
-    }
+    constexpr uint32_t kTagResults = 11;  // of writes
+    static_assert(kTagB + kMostSlots <= kTagGather && kTagResults < 16);
 
     // Reads chunks of whole pages, those at one place under a transaction id of their
     // own: a chunk's lines are rows of a, or columns of b.
@@ -68,8 +63,14 @@ namespace nn {
             return left_ ? chunk.block.rows.count : chunk.block.columns.count;
         }
 
-        uint32_t begin(const Chunk& chunk, uint32_t to, uint32_t place) {
-            const Band& lines = left_ ? chunk.block.rows : chunk.block.columns;
+        uint32_t tile() const {
+            return bytes_;
+        }
+
+        // Begins to read lines `some` of the chunk's to `to`.
+        uint32_t begin(const Chunk& chunk, Band some, uint32_t to, uint32_t place) {
+            const Band& all = left_ ? chunk.block.rows : chunk.block.columns;
+            const Band lines{all.first + some.first, some.count};
             place_ = place;
             part_ = &parts_[place];
             *part_ = {chunk.channels, chunk.taps, lines, chunk.block.run, to};
@@ -136,16 +137,9 @@ namespace nn {
         uint32_t tile(
             const Part& part, uint32_t line, uint32_t tap, uint32_t channel
         ) const {
-            const uint32_t k = tap * part.channels.count + channel;
-            return (
-                part.to +
-                bytes_ *
-                    (
-                        left_
-                            ? line * part.taps.count * part.channels.count + k
-                            : k * part.lines.count + line
-                    )
-            );
+            const uint32_t channels = part.channels.count;
+            const uint32_t k = tap * channels + channel;
+            return part.to + bytes_ * (line * part.taps.count * channels + k);
         }
 
         void start_line() {

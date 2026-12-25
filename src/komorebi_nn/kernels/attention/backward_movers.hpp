@@ -163,13 +163,22 @@ namespace nn {
     };
 
     // Reads blocks of keys and values, k's tiles [key][head], then v's: a Maker's
-    // fill. A core of a strip makes every strip.count-th of the chunks.
+    // fill.
     class BackwardKeys {
     public:
         static constexpr bool kPages = true;
 
         BackwardKeys(const AttentionBackward& p, const BackwardSeat& here) :
             p_(p), heads_(here.heads), blocks_(key_blocks(p)) {
+        }
+
+        uint32_t bytes(uint32_t number) const {
+            return key_block(p_, number % blocks_).count * key_tiles(p_) * kBf16Tile;
+        }
+
+        // A chunk is one part.
+        uint32_t offset(uint32_t, uint32_t) const {
+            return 0;
         }
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
@@ -256,9 +265,8 @@ namespace nn {
         uint32_t place_ = 0, at_ = 0;
     };
 
-    // Writes each turn's dq, and after a head of k's last turn its dk and dv: first
-    // the strip's cores send each other their parts of each other's tiles, then each
-    // writes its own.
+    // Writes each turn's dq, and after a head of k's last turn its dk and dv, which the
+    // strip's cores sum by sending each other their parts.
     template <typename Core>
     class BackwardResults {
     public:
@@ -492,19 +500,20 @@ namespace nn {
         uint32_t arena,
         uint32_t cells
     ) {
-        return {
-            here.strip,
-            {1, {here.strip.count}},
-            here.core_of(p, 0),
-            p.grid_x,
-            arena + p.at_keys,
-            p.slots_keys,
-            p.block_keys * key_tiles(p) * kBf16Tile,
-            arena + p.at_stage,
-            p.stages,
-            p.lanes,
-            cells
-        };
+        return (
+            whole_chunks(
+                here.strip,
+                here.x,
+                p.grid_x,
+                arena + p.at_keys,
+                p.slots_keys,
+                p.block_keys * key_tiles(p) * kBf16Tile,
+                arena + p.at_stage,
+                p.stages,
+                p.lanes,
+                cells
+            )
+        );
     }
 
     // Mover A's part.
@@ -568,7 +577,7 @@ namespace nn {
         const uint32_t total = key_chunks(p, here);
         Receiver<Core> keys(core, route, total, ready);
         BackwardKeys blocks(p, here);
-        Maker<Core, BackwardKeys> maker(core, route, blocks, 0, total, p.slots_keys);
+        Maker<Core, BackwardKeys> maker(core, route, blocks, 0, total);
         BackwardResults<Core> results(core, p, here, arena, cells, made, summed, came);
         return (
             run_all(core, keys, results, maker) &&

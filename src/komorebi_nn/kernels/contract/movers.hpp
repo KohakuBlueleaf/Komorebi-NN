@@ -31,67 +31,77 @@ namespace nn {
         return true;
     }
 
-    // A row's strip in parts: where a panel of the grid begins, a multicast ends.
-    inline Parts row_parts(const Product& p, const Strip& strip) {
-        Parts parts{0, {}};
-        for (uint32_t i = 0; i < kPanels && p.panels[i] != 0xFF; ++i) {
-            if (p.panels[i] > strip.first && p.panels[i] < strip.first + strip.count) {
-                parts.ends[parts.count++] = p.panels[i] - strip.first;
-            }
-        }
-        parts.ends[parts.count++] = strip.count;
-        return parts;
-    }
-
-    inline Route route_a(
-        const Product& p, const Seat& here, uint32_t arena, uint32_t cells
+    // The way of a (`left`) or b; p outlives it.
+    inline Route route_of(
+        const Product& p, const Seat& here, uint32_t arena, uint32_t cells, bool left
     ) {
+        const Pages& pages = left ? p.a : p.b;
+        const uint32_t lines = left ? p.block_m : p.block_n;
+        const uint32_t parts = left ? p.parts_a : p.parts_b;
+        const uint32_t line = p.block_t * p.block_c * tile_bytes(pages.type);
         return {
-            here.a,
-            row_parts(p, here.a),
-            here.y * p.grid_x + here.a.first,
-            1,
-            arena + p.at_a,
-            p.slots_a,
-            uint32_t(p.block_m) * p.block_t * p.block_c * tile_bytes(p.a.type),
-            arena + p.stage_a,
-            p.stages_a,
-            p.lanes_a,
-            cells
-        };
-    }
-
-    inline Route route_b(
-        const Product& p, const Seat& here, uint32_t arena, uint32_t cells
-    ) {
-        return {
-            here.b,
-            {1, {here.b.count}},
-            here.b.first * p.grid_x + here.x,
+            left ? here.a : here.b,
             p.grid_x,
-            arena + p.at_b,
-            p.slots_b,
-            uint32_t(p.block_n) * p.block_t * p.block_c * tile_bytes(p.b.type),
-            arena + p.stage_b,
-            p.stages_b,
-            p.lanes_b,
-            cell_at(cells, kSide)
+            p.panels,
+            arena + (left ? p.at_a : p.at_b),
+            left ? p.slots_a : p.slots_b,
+            lines * line,
+            parts,
+            part_lines(lines, parts) * line,
+            arena + (left ? p.stage_a : p.stage_b),
+            left ? p.stages_a : p.stages_b,
+            left ? p.lanes_a : p.lanes_b,
+            uint32_t(left ? p.swapped : 1 ^ p.swapped),
+            left ? cells : cell_at(cells, kSide)
         };
     }
 
-    // A Pager or a Gather as a Maker's fill: chunk `number` of this core's.
+    // A Pager or a Gather as a Maker's fill: part `number` of an operand's stream.
     template <typename Fill>
     class Chunks {
     public:
         static constexpr bool kPages = Fill::kPages;
 
-        Chunks(const Product& p, const Seat& here, Fill& fill) :
-            p_(p), here_(here), fill_(fill) {
+        Chunks(const Product& p, const Seat& here, Fill& fill, bool left) :
+            p_(p),
+            here_(here),
+            fill_(fill),
+            parts_(left ? p.parts_a : p.parts_b),
+            each_(part_lines(left ? p.block_m : p.block_n, parts_)),
+            served_(served(p, left ? p.held_a : p.held_b)) {
         }
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
-            const Chunk chunk(p_, here_, number);
-            return holds(fill_, chunk) ? fill_.begin(chunk, to, place) : 0;
+            const uint32_t at = number / parts_;
+            const Chunk chunk(p_, here_, at * served_);
+            const uint32_t first = (number - at * parts_) * each_;
+            const Band lines = ProductBlock::cut(
+                {0, fill_.lines(chunk)}, false, first, each_
+            );
+            return (
+                lines.count * chunk.inner() == 0
+                    ? 0
+                    : fill_.begin(chunk, lines, to, place)
+            );
+        }
+
+        uint32_t bytes(uint32_t number) const {
+            const uint32_t at = number / parts_;
+            const Chunk chunk(p_, here_, at * served_);
+            const uint32_t first = (number - at * parts_) * each_;
+            return ProductBlock::cut({0, fill_.lines(chunk)}, false, first, each_)
+                       .count *
+                chunk.inner() * fill_.tile();
+        }
+
+        // Bytes from a chunk's start to its part `part`.
+        uint32_t offset(uint32_t part, uint32_t number) const {
+            return (
+                part == 0
+                    ? 0
+                    : part * each_ * Chunk(p_, here_, number * served_).inner() *
+                        fill_.tile()
+            );
         }
 
         bool issue() {
@@ -110,9 +120,11 @@ namespace nn {
         const Product& p_;
         const Seat& here_;
         Fill& fill_;
+        const uint32_t parts_, each_, served_;
     };
 
-    // A mover's makers, lane 0 of one operand and lane 1 of the other, beside `rest`.
+    // Mover `mover`'s makers, lane 0 of one operand and lane 1 of the other, beside
+    // `rest`.
     template <typename Core, typename... Rest>
     inline bool make_chunks(
         Core& core,
@@ -120,28 +132,27 @@ namespace nn {
         const Seat& here,
         const Route& a,
         const Route& b,
-        uint32_t lane_a,
+        uint32_t mover,
         uint32_t arena,
         Rest&... rest
     ) {
-        const uint32_t total = chunks_of(p);
+        const uint32_t lane_a = mover ^ p.swapped;
         Pager pages_b(p, p.b, false);
-        Chunks<Pager> chunks_b(p, here, pages_b);
+        Chunks<Pager> chunks_b(p, here, pages_b, false);
         Maker<Core, Chunks<Pager>> maker_b(
-            core, b, chunks_b, 1 - lane_a, total, p.ahead
+            core, b, chunks_b, 1 - lane_a, parts_of(p, false)
         );
+        const uint32_t total = parts_of(p, true);
         if (p.gather) {
             const uint64_t self = core.core_noc(core.args().me, 0);
             Gather rows(p, here, arena, self, lane_a);
-            Chunks<Gather> chunks_a(p, here, rows);
-            Maker<Core, Chunks<Gather>> maker_a(
-                core, a, chunks_a, lane_a, total, p.ahead
-            );
+            Chunks<Gather> chunks_a(p, here, rows, true);
+            Maker<Core, Chunks<Gather>> maker_a(core, a, chunks_a, lane_a, total);
             return run_all(core, rest..., maker_b, maker_a);
         }
         Pager pages_a(p, p.a, true);
-        Chunks<Pager> chunks_a(p, here, pages_a);
-        Maker<Core, Chunks<Pager>> maker_a(core, a, chunks_a, lane_a, total, p.ahead);
+        Chunks<Pager> chunks_a(p, here, pages_a, true);
+        Maker<Core, Chunks<Pager>> maker_a(core, a, chunks_a, lane_a, total);
         return run_all(core, rest..., maker_b, maker_a);
     }
 
@@ -154,7 +165,8 @@ namespace nn {
         uint32_t arena,
         uint32_t cells,
         uint32_t words,
-        uint32_t ready
+        uint32_t ready,
+        uint32_t made
     ) {
         NN_PART();
         if (!give(core, words, at) || !core.wait([&] {
@@ -166,11 +178,12 @@ namespace nn {
         if (!here.in) {
             return true;
         }
-        const Route a = route_a(p, here, arena, cells);
-        const Route b = route_b(p, here, arena, cells);
-        Receiver<Core> chunks(core, a, chunks_of(p), ready);
+        const Route a = route_of(p, here, arena, cells, true);
+        const Route b = route_of(p, here, arena, cells, false);
+        Receiver<Core> chunks(core, a, parts_of(p, true), ready);
+        Results<Core> results(core, p, here, arena, made, true);
         return (
-            make_chunks(core, p, here, a, b, 0, arena, chunks) &&
+            make_chunks(core, p, here, a, b, 0, arena, chunks, results) &&
             core.flushed(km::kFlushAtomics, km::kStReader)
         );
     }
@@ -190,12 +203,16 @@ namespace nn {
         if (!here.in) {
             return true;
         }
-        const Route a = route_a(p, here, arena, cells);
-        const Route b = route_b(p, here, arena, cells);
-        Receiver<Core> chunks(core, b, chunks_of(p), ready);
-        Results<Core> results(core, p, here, arena, cells, tokens);
+        const Route a = route_of(p, here, arena, cells, true);
+        const Route b = route_of(p, here, arena, cells, false);
+        Receiver<Core> chunks(core, b, parts_of(p, false), ready);
+        Biases<Core> biases(core, p, here, arena, tokens.bias);
+        Shares<Core> shares(core, p, here, arena, cells, tokens);
+        Results<Core> results(core, p, here, arena, tokens.made, false);
         return (
-            make_chunks(core, p, here, a, b, 1, arena, chunks, results) &&
+            make_chunks(
+                core, p, here, a, b, 1, arena, chunks, biases, shares, results
+            ) &&
             core.flushed(km::kFlushAtomics, km::kStWriter)
         );
     }

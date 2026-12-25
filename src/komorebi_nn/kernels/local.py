@@ -43,8 +43,8 @@ class Local(
             #include "../../common/tokens.hpp"
             #include "../../contract/cells.hpp"
             #include "../../scatter/scatter.h"
-            for (uint32_t i = 0; i < nn::kCells; ++i) {
-                nn::set_cell(get_write_ptr(cells), i, 0);
+            for (uint32_t i = 0; i < nn::kCells * nn::kCellBytes / 4; ++i) {
+                nn::l1_words(get_write_ptr(cells))[i] = 0;
             }
             for (uint32_t i = 0; i < 64; ++i) {
                 nn::l1_words(get_write_ptr(tickets))[i] = 0;

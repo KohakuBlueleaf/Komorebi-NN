@@ -1,8 +1,10 @@
-// Mover B's part after the sums: a group's cores exchange their sums, each block's bias
-// comes to L1, and finished tiles go to their pages.
+// What the movers of a product do beside bringing a and b: blocks' bias comes to L1,
+// the cores with shares of one band exchange their sums, and results go to their pages.
 #pragma once
 
 #include <stdint.h>
+
+#include <algorithm>
 
 #include "../common/watch.hpp"
 #include "cells.hpp"
@@ -13,15 +15,206 @@
 namespace nn {
 
     struct Tokens {
+        uint32_t bias;    // mover B: the next bias is here
         uint32_t summed;  // pack: this core's sums of a block are whole
-        uint32_t came;    // mover B: the bias is here; then the others' sums are
-        uint32_t made;    // pack: the block's result is ready to be written
+        uint32_t came;    // mover B: the others' sums are here
+        uint32_t made;    // pack: a block's result is ready to be written
     };
 
+    // The bias of the columns of each block, or once of all blocks where they have the
+    // same: rows for the vector unit to spread, or for a product with ones (`joined`).
     template <typename Core>
-    class Results {
+    class Biases {
     public:
-        Results(
+        Biases(
+            Core& core,
+            const Product& p,
+            const Seat& here,
+            uint32_t arena,
+            uint32_t token
+        ) :
+            p_(p),
+            here_(here),
+            self_(core.core_noc(core.args().me, 0)),
+            ones_(arena + p.at_bias),
+            tiles_(ones_ + (p.joined ? kOnesBytes : 0)),
+            raw_(tiles_ + bias_places(p) * p.block_n * tile_bytes(p.bias.type)),
+            token_(token),
+            total_(p.biased && here.share == 0 ? blocks_of(p) / bias_serves(p) : 0),
+            state_(p.joined ? kClean : kRead) {
+            core.produce(token);
+        }
+
+        bool done() const {
+            return number_ == total_;
+        }
+
+        void clear() {
+        }
+
+        bool step() {
+            if (done()) {
+                return false;
+            }
+            switch (state_) {
+                case kClean:
+                    clean();
+                    state_ = kCleaned;
+                    return true;
+                case kRead:
+                    if (unread(token_) == bias_places(p_)) {
+                        return false;
+                    }
+                    read();
+                    state_ = kComes;
+                    return true;
+                default:
+                    if (!ncrisc_noc_read_with_transaction_id_flushed(
+                        noc_index, kTagBias
+                    )) {
+                        return false;
+                    }
+                    invalidate_l1_cache();
+                    if (state_ == kCleaned) {
+                        for (uint32_t row = 0; row < 32; ++row) {
+                            halves(ones_)[first_of(row, true)] = 0x3F80;
+                        }
+                        state_ = kRead;
+                        return true;
+                    }
+                    lay_out();
+                    cb_push_back(token_, 1);
+                    ++number_;
+                    state_ = kRead;
+                    return true;
+            }
+        }
+
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return (
+                done()
+                    ? watch::kDone
+                    : state_ == kRead
+                        ? watch::kCompute
+                        : watch::kDram
+            );
+        }
+#endif
+
+    private:
+        static volatile tt_l1_ptr uint16_t* halves(uint32_t at) {
+            return reinterpret_cast<volatile tt_l1_ptr uint16_t*>(at);
+        }
+
+        // Element [i, 0] of a tile, or [0, i].
+        static uint32_t first_of(uint32_t i, bool down) {
+            return down ? (i >> 4) * 512 + (i & 15) * 16 : (i >> 4) * 256 + (i & 15);
+        }
+
+        // Zeros in the tile of ones and the bias' tiles: a piece, copied to the others.
+        void clean() {
+            const uint32_t end = raw_, piece = 512;
+            for (uint32_t i = 0; i < piece; i += 4) {
+                *l1_words(ones_ + i) = 0;
+            }
+            invalidate_l1_cache();
+            static_cast<void>(*l1_words(ones_ + piece - 4));  // the stores are in L1
+            noc_async_read_set_trid(kTagBias);
+            for (uint32_t to = ones_ + piece; to < end; to += piece) {
+                noc_async_read_one_packet(self_ + ones_, to, piece);
+            }
+            noc_async_read_set_trid(0);
+        }
+
+        uint32_t tile(uint32_t j) const {
+            const uint32_t place = number_ % bias_places(p_);
+            return tiles_ + (place * p_.block_n + j) * tile_bytes(p_.bias.type);
+        }
+
+        uint32_t raw(uint32_t j) const {
+            return raw_ + (number_ % bias_places(p_) * p_.block_n + j) * kRawBytes;
+        }
+
+        void read() {
+            block_ = ProductBlock(p_, here_, number_ * bias_serves(p_));
+            const uint32_t bytes = tile_bytes(p_.bias.type);
+            const int32_t first = batch_page(p_.bias, block_.run);
+            noc_async_read_set_trid(kTagBias);
+            for (uint32_t j = 0; j < block_.columns.count; ++j) {
+                const uint32_t page = (
+                    first +
+                    static_cast<int32_t>(block_.columns.first + j) * p_.bias.column
+                );
+                const uint32_t to = p_.joined ? raw(j) : tile(j);
+                if (p_.biased == kBiasLine) {
+                    const uint32_t some = bytes / 32, in = page % 32 * some;
+                    noc_async_read_one_packet(
+                        page_noc(p_.bias.address, page / 32, bytes, in), to, some
+                    );
+                    continue;
+                }
+                const uint64_t from = page_noc(p_.bias.address, page, bytes, 0);
+                if (p_.joined) {  // row 0 of the upper faces
+                    noc_async_read_one_packet(from, to, 32);
+                    noc_async_read_one_packet(from + 512, to + 64, 32);
+                } else {
+                    noc_async_read_one_packet(from, to, bytes);
+                }
+            }
+            noc_async_read_set_trid(0);
+        }
+
+        void lay_out() {
+            const bool lies = p_.biased == kBiasLine;
+            for (uint32_t j = 0; j < block_.columns.count; ++j) {
+                if (!p_.joined) {
+                    spread_line(tile(j), lies);
+                    continue;
+                }
+                const uint32_t to = tile(j), from = raw(j);
+                for (uint32_t i = 0; i < 32; ++i) {
+                    halves(to)[first_of(i, p_.b.turned)] = (halves(
+                        from
+                    )[i + (lies || i < 16 ? 0 : 16)]);
+                }
+            }
+        }
+
+        // Row 0 of the upper faces also in rows 1 to 3: the vector unit loads four.
+        void spread_line(uint32_t tile, bool lies) const {
+            const uint32_t line = 16u << item_shift(p_.bias.type);
+            for (uint32_t i = 0; lies && i < line; i += 4) {
+                *l1_words(tile + 16 * line + i) = *l1_words(tile + line + i);
+            }
+            for (uint32_t side = 0; side < 2; ++side) {
+                const uint32_t at = tile + side * 16 * line;
+                for (uint32_t i = 0; i < line; i += 4) {
+                    const uint32_t word = *l1_words(at + i);
+                    *l1_words(at + line + i) = word;
+                    *l1_words(at + 2 * line + i) = word;
+                    *l1_words(at + 3 * line + i) = word;
+                }
+            }
+        }
+
+        enum State : uint32_t { kClean, kCleaned, kRead, kComes };
+
+        const Product& p_;
+        const Seat& here_;
+        const uint64_t self_;
+        const uint32_t ones_, tiles_, raw_, token_, total_;
+        uint32_t number_ = 0;
+        ProductBlock block_{p_, here_, 0};
+        State state_;
+    };
+
+    // The cores that share a band's channels give each other their sums: each adds the
+    // others' to its own of its share of every block's tiles.
+    template <typename Core>
+    class Shares {
+    public:
+        Shares(
             Core& core,
             const Product& p,
             const Seat& here,
@@ -34,12 +227,11 @@ namespace nn {
             here_(here),
             arena_(arena),
             cells_(cells),
-            tokens_(tokens),
-            total_(blocks_of(p)) {
-            core.produce(tokens.came);
-            core.consume(tokens.summed);
-            core.consume(tokens.made);
-            start();
+            summed_(tokens.summed),
+            came_(tokens.came),
+            total_(here.shares > 1 ? blocks_of(p) : 0) {
+            core.consume(summed_);
+            core.produce(came_);
         }
 
         bool done() const {
@@ -47,7 +239,6 @@ namespace nn {
         }
 
         void clear() {
-            set_cell(cells_, kEmptied, 0);
         }
 
         bool step() {
@@ -56,29 +247,15 @@ namespace nn {
             }
             invalidate_l1_cache();
             switch (state_) {
-                case kBias:
-                    read_bias();
-                    state_ = kBiasComes;
-                    return true;
-                case kBiasComes:
-                    if (!ncrisc_noc_read_with_transaction_id_flushed(
-                        noc_index, kTagBias
-                    )) {
-                        return false;
-                    }
-                    spread_bias();
-                    cb_push_back(tokens_.came, 1);
-                    state_ = here_.shares > 1 ? kSummed : kMade;
-                    return true;
                 case kSummed:
                     if (
-                        unread(tokens_.summed) == 0 || unread(tokens_.came) != 0 ||
+                        unread(summed_) == 0 ||
                         (number_ != 0 && cell(cells_, kEmptied) != here_.shares - 1)
                     ) {
                         return false;
                     }
                     set_cell(cells_, kEmptied, 0);
-                    send_sums();
+                    send();
                     state_ = kOthers;
                     return true;
                 case kOthers:
@@ -89,123 +266,56 @@ namespace nn {
                         return false;
                     }
                     set_cell(cells_, kArrived, 0);
-                    cb_pop_front(tokens_.summed, 1);
-                    state_ = kCame;
-                    return true;
-                case kCame:
-                    cb_push_back(tokens_.came, 1);
-                    state_ = kMade;
-                    return true;
-                case kMade:
-                    if (unread(tokens_.made) == 0) {
-                        return false;
-                    }
-                    write_tiles();
-                    state_ = kWritten;
+                    cb_pop_front(summed_, 1);
+                    cb_push_back(came_, 1);
+                    state_ = kAdded;
                     return true;
                 default:
-                    if (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
+                    if (unread(came_) != 0) {
                         return false;
                     }
-                    cb_pop_front(tokens_.made, 1);
-                    NN_EVENT(kWritten, number_);
+                    for (
+                        uint32_t s = 0; number_ + 1 < total_ && s < here_.shares; ++s
+                    ) {
+                        if (s != here_.share) {  // their sums here are added
+                            count(core_, here_.peer(p_, s), cells_, kEmptied);
+                        }
+                    }
                     ++number_;
-                    start();
+                    state_ = kSummed;
                     return true;
             }
         }
 
 #if defined(NN_WATCH)
         uint32_t why() const {
-            constexpr uint32_t whys[] = {
-                watch::kDram,
-                watch::kDram,
-                watch::kCompute,
-                watch::kArrival,
-                watch::kCompute,
-                watch::kCompute,
-                watch::kSends
-            };
-            return done() ? watch::kDone : whys[state_];
+            return (
+                done()
+                    ? watch::kDone
+                    : state_ == kOthers
+                        ? watch::kArrival
+                        : watch::kCompute
+            );
         }
 #endif
 
     private:
-        void start() {
-            block_ = ProductBlock(p_, here_, number_);
-            own_ = band(block_.tiles(), here_.shares, here_.share);
-            state_ = (
-                p_.biased && here_.share == 0
-                    ? kBias
-                    : here_.shares > 1
-                        ? kSummed
-                        : kMade
-            );
-        }
-
-        void read_bias() {
-            const uint32_t bytes = tile_bytes(p_.bias.type);
-            const int32_t first = batch_page(p_.bias, block_.run);
-            noc_async_read_set_trid(kTagBias);
-            for (uint32_t j = 0; j < block_.tiles() && j < block_.columns.count; ++j) {
-                const uint32_t page = (
-                    first +
-                    static_cast<int32_t>(block_.columns.first + j) * p_.bias.column
-                );
-                const uint32_t to = arena_ + p_.at_bias + j * bytes;
-                if (p_.biased == kBiasLine) {
-                    const uint32_t some = bytes / 32, in = page % 32 * some;
-                    noc_async_read_one_packet(
-                        page_noc(p_.bias.address, page / 32, bytes, in), to, some
-                    );
-                } else {
-                    noc_async_read_one_packet(
-                        page_noc(p_.bias.address, page, bytes, 0), to, bytes
-                    );
-                }
-            }
-            noc_async_read_set_trid(0);
-        }
-
-        // Row 0 of the upper faces also in rows 1 to 3: the vector unit loads four.
-        void spread_bias() {
-            invalidate_l1_cache();
-            const uint32_t line = 16u << item_shift(p_.bias.type);
-            const uint32_t bytes = tile_bytes(p_.bias.type);
-            for (uint32_t j = 0; j < block_.tiles() && j < block_.columns.count; ++j) {
-                const uint32_t tile = arena_ + p_.at_bias + j * bytes;
-                for (uint32_t i = 0; p_.biased == kBiasLine && i < line; i += 4) {
-                    *l1_words(tile + 16 * line + i) = *l1_words(tile + line + i);
-                }
-                for (uint32_t side = 0; side < 2; ++side) {
-                    const uint32_t at = tile + side * 16 * line;
-                    for (uint32_t i = 0; i < line; i += 4) {
-                        const uint32_t word = *l1_words(at + i);
-                        *l1_words(at + line + i) = word;
-                        *l1_words(at + 2 * line + i) = word;
-                        *l1_words(at + 3 * line + i) = word;
-                    }
-                }
-            }
-        }
-
-        // To each core of the group the sums of its share of the block's tiles.
-        void send_sums() {
-            const uint32_t place = (
-                (uint32_t(p_.block_m) * p_.block_n + here_.shares - 1) / here_.shares
-            );
+        // To each core of the band the sums of its share of the block's tiles.
+        void send() {
+            const uint32_t tiles = ProductBlock(p_, here_, number_).tiles();
             for (uint32_t s = 0; s < here_.shares; ++s) {
                 if (s == here_.share) {
                     continue;
                 }
                 const uint32_t peer = here_.peer(p_, s);
-                const Band theirs = band(block_.tiles(), here_.shares, s);
+                const Band theirs = band(tiles, here_.shares, s);
                 if (theirs.count != 0) {
+                    const uint32_t to = (
+                        arena_ + p_.at_came + here_.share * place_tiles(p_) * kSumBytes
+                    );
                     noc_async_write(
                         arena_ + p_.at_sum + theirs.first * kSumBytes,
-                        core_.core_noc(
-                            peer, arena_ + p_.at_came + here_.share * place * kSumBytes
-                        ),
+                        core_.core_noc(peer, to),
                         theirs.count * kSumBytes
                     );
                 }
@@ -213,46 +323,158 @@ namespace nn {
             }
         }
 
-        void write_tiles() {
+        enum State : uint32_t { kSummed, kOthers, kAdded };
+
+        Core& core_;
+        const Product& p_;
+        const Seat& here_;
+        const uint32_t arena_, cells_, summed_, came_, total_;
+        uint32_t number_ = 0;
+        State state_ = kSummed;
+    };
+
+    // Writes the blocks' results that this mover has to write.
+    template <typename Core>
+    class Results {
+    public:
+        Results(
+            Core& core,
+            const Product& p,
+            const Seat& here,
+            uint32_t arena,
+            uint32_t made,
+            bool by_a
+        ) :
+            p_(p),
+            here_(here),
+            at_(arena + p.at_out + (by_a ? 0 : p.places_a) * place_bytes()),
+            places_(by_a ? std::max<uint32_t>(p.places_a, 1) : p.places_b),
+            made_(made),
+            total_(blocks_of(p)),
+            by_a_(by_a) {
+            core.consume(made);
+            skip();
+        }
+
+        // Compute rounds the results up to all places, for its next command's begin
+        // where the buffer does.
+        bool done() const {
+            return number_ == total_ && written_ % places_ == 0 && landed_;
+        }
+
+        void clear() {
+        }
+
+        bool step() {
+            if (done()) {
+                return false;
+            }
+            if (state_ == kMade) {
+                if (number_ == total_ && written_ % places_ == 0) {
+                    landed_ = (
+                        ncrisc_noc_nonposted_write_with_transaction_id_flushed(
+                            noc_index, kTagResults
+                        )
+                    );
+                    return landed_;
+                }
+                if (unread(made_) == 0) {
+                    return false;
+                }
+                if (number_ == total_) {
+                    cb_pop_front(made_, kMadeTokens / places_);
+                    ++written_;
+                    return true;
+                }
+                begin();
+                state_ = kWriting;
+                return true;
+            }
+            if (state_ == kWriting) {
+                if (!write_some()) {
+                    state_ = kLeaves;
+                }
+                return true;
+            }
+            if (!ncrisc_noc_nonposted_write_with_transaction_id_sent(
+                noc_index, kTagResults
+            )) {
+                return false;
+            }
+            left();
+            state_ = kMade;
+            return true;
+        }
+
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return (
+                done()
+                    ? watch::kDone
+                    : state_ == kMade
+                        ? watch::kCompute
+                        : watch::kSends
+            );
+        }
+#endif
+
+    private:
+        uint32_t place_bytes() const {
+            return place_tiles(p_) * tile_bytes(p_.out.type);
+        }
+
+        void begin() {
+            block_ = ProductBlock(p_, here_, number_);
+            const Band own = band(block_.tiles(), here_.shares, here_.share);
+            tile_ = own.first;
+            end_ = own.first + own.count;
+            from_ = at_ + written_ % places_ * place_bytes();
+        }
+
+        // Some of the block's tiles; false: the last has gone.
+        bool write_some() {
             const uint32_t bytes = tile_bytes(p_.out.type), wide = block_.columns.count;
-            const uint32_t end = own_.first + own_.count;
-            uint32_t at = arena_ + p_.at_out;
-            for (uint32_t tile = own_.first; tile < end; ++tile, at += bytes) {
-                const uint32_t i = tile / wide, j = tile - i * wide;
+            for (uint32_t n = 0; n < 4 && tile_ < end_; ++n, ++tile_, from_ += bytes) {
+                const uint32_t i = tile_ / wide, j = tile_ - i * wide;
                 const uint32_t page = (
                     batch_page(p_.out, block_.run) +
                     static_cast<int32_t>(block_.rows.first + i) * p_.out.row +
                     static_cast<int32_t>(block_.columns.first + j) * p_.out.column
                 );
-                noc_async_write(at, page_noc(p_.out.address, page, bytes, 0), bytes);
+                noc_async_write_one_packet_with_trid(
+                    from_, page_noc(p_.out.address, page, bytes, 0), bytes, kTagResults
+                );
             }
-            for (uint32_t s = 0; number_ + 1 < total_ && s < here_.shares; ++s) {
-                if (s != here_.share) {  // their sums here are added
-                    count(core_, here_.peer(p_, s), cells_, kEmptied);
-                }
+            noc_async_write_set_trid(0);
+            return tile_ < end_;
+        }
+
+        // The block's result is on its way: its place is free.
+        void left() {
+            cb_pop_front(made_, kMadeTokens / places_);
+            NN_EVENT(kWritten, number_);
+            ++written_;
+            ++number_;
+            skip();
+        }
+
+        void skip() {
+            while (number_ < total_ && written_by_a(p_, number_) != by_a_) {
+                ++number_;
             }
         }
 
-        enum State : uint32_t {
-            kBias,
-            kBiasComes,
-            kSummed,
-            kOthers,
-            kCame,
-            kMade,
-            kWritten
-        };
+        enum State : uint32_t { kMade, kWriting, kLeaves };
 
-        Core& core_;
         const Product& p_;
         const Seat& here_;
-        const uint32_t arena_, cells_;
-        const Tokens tokens_;
-        const uint32_t total_;
-        uint32_t number_ = 0;
+        const uint32_t at_, places_, made_, total_;
+        const bool by_a_;
+        uint32_t number_ = 0, written_ = 0;  // blocks of all, of this mover's
         ProductBlock block_{p_, here_, 0};
-        Band own_{};
+        uint32_t tile_ = 0, end_ = 0, from_ = 0;
         State state_ = kMade;
+        bool landed_ = false;  // all results are in the DRAM
     };
 
 }  // namespace nn

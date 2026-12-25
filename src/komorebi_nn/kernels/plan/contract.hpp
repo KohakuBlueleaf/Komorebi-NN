@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <initializer_list>
@@ -29,36 +30,28 @@ namespace nn::plan {
         double share = 230;                     // a tile of sums, from core to core
     };
 
-    // What the parts of a product take, in a core's clock cycles, fitted to the times
-    // of 12300 plans of 68 products on a Blackhole card (docs/internals/kernels.md).
+    // What the parts of a product take, in a core's clock cycles.
     struct Costs {
         double phases[4] = {32, 48, 64, 3600};  // a tile product, by Fidelity
         double chunk = 599;                     // the start of a chunk
         double part = 67.1;                     // of a chunk's part of one subblock
         double turn = 90;                       // a tile of a transposed in L1
         double finish = 77.1;                   // a tile of sums to its result
-        double exchange = 4036;                 // sums between a group's cores, a block
+        double begin = 64;                      // a tile of sums that begins as a bias
+        double exchange = 4036;                 // sums between a band's cores, a block
         double share = 451;                     // a tile of sums, from core to core
-        double start = 14060;                   // a command, its first read and its end
-        double dram = 360;                      // bytes a cycle, all banks together
-        double gathered = 1.40;                 // of a byte of a tile read by its faces
-        double read = 667;                      // a bf16 tile, by the mover that waits
-        double copy = 37.4;                     // a run of rows copied in L1
-        double clear = 678;                     // a tile's padding made zero
-        double cast = 75.9;                     // a bf16 tile's way over a NoC
-        // Compute, the DRAM, the movers and the casts run side by side: their time is
-        // the norm of this order of theirs, the DRAM's counted at `beside_dram`.
-        double beside = 2.79, beside_dram = 0.67;
-        double ring = 29.6;      // a tile cast along a row where other cells cast too
-        double crossing = 29.6;  // a tile cast where rows and columns share a NoC
-        // Reads that wait in one bank, less what the slots cover of it, in chunks.
-        double hot = 0.38, slack = 1.0;
-        double drift = 0.54;  // cells do not stay in step: they meet in a bank by chance
-        double flood = 0.17;  // of the reads all makers begin together
-        double tail = 1.03;   // of a block's writes: the last one's come after them all
-        double stall = 0.92;  // the same where the next block waits for them
-        double room = 0.52;   // and where it has a place of its own
-        double bias = 4729;   // a block's bias, read once the block before is written
+        double start = 11000;                   // a command, its first read and its end
+        // Bytes a cycle: the DRAM's, and what each mover's NoC reads and writes.
+        double dram = 326, read_a = 313, read_b = 182, write_a = 132, write_b = 232;
+        double gathered = 1.40;  // of a byte of a tile read by its faces
+        double issue = 70;       // a page, by the mover that asks for it
+        double read = 667;       // a tile read by its faces
+        double copy = 37.4;      // a run of rows copied in L1
+        double clear = 678;      // a tile's padding made zero
+        // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
+        double down = 66, along = 86, over = 110, sent = 40;
+        double beside = 4;  // the order of the norm of what runs side by side
+        double hot = 0.38;  // of the reads that wait in one bank
     };
 
     struct Estimate {
@@ -75,27 +68,45 @@ namespace nn::plan {
         return p.keeps_rows ? p.taps : p.block_t;
     }
 
+    // Whether a block is one chunk that is packed as the result, as multiply.hpp says.
+    inline bool straight(const Product& p) {
+        return (
+            p.groups * p.pieces == 1 && p.split_x * p.split_y == 1 &&
+            p.fidelity != kVector && (!p.biased || p.joined)
+        );
+    }
+
     // Lays the blocks of `p` out in `arena` bytes; false: they do not fit.
     inline bool lay_out(Product& p, uint32_t arena, Copies* copies) {
         const uint32_t block = p.block_m * p.block_n;
         const uint32_t shares = p.split_x * p.split_y;
-        const uint32_t a = p.block_m * p.block_t * p.block_c * tile_bytes(p.a.type);
-        const uint32_t b = p.block_n * p.block_t * p.block_c * tile_bytes(p.b.type);
-        const bool cast_a = p.split_x == 1 && p.cell_x > 1;
-        const bool cast_b = p.split_y == 1 && p.cell_y > 1;
+        const uint32_t inner = p.block_t * p.block_c;
+        const uint32_t line_a = inner * tile_bytes(p.a.type);
+        const uint32_t line_b = inner * tile_bytes(p.b.type);
+        const uint32_t a = p.block_m * line_a, b = p.block_n * line_b;
         uint64_t at = 0;
         const auto place = [&](uint32_t& where, uint64_t bytes) {
             where = static_cast<uint32_t>(at);
             at += (bytes + 63) / 64 * 64;
         };
-        place(p.at_sum, uint64_t(block) * 4096);
+        place(p.at_sum, straight(p) ? 0 : uint64_t(block) * kSumBytes);
         p.at_out = p.at_sum;
         if (!p.in_place) {
-            place(p.at_out, uint64_t(up(block, shares)) * tile_bytes(p.out.type));
+            place(
+                p.at_out,
+                uint64_t(p.places_a + p.places_b) * place_tiles(p) *
+                    tile_bytes(p.out.type)
+            );
         }
-        place(p.at_bias, p.biased ? p.block_n * tile_bytes(p.bias.type) : 0);
-        place(p.at_came, shares > 1 ? uint64_t(up(block, shares)) * shares * 4096 : 0);
-        const uint32_t inner = p.block_t * p.block_c;
+        const uint32_t biases = p.biased ? bias_places(p) * p.block_n : 0;
+        place(
+            p.at_bias,
+            uint64_t(biases) * (tile_bytes(p.bias.type) + (p.joined ? kRawBytes : 0)) +
+                (p.joined ? kOnesBytes : 0)
+        );
+        place(
+            p.at_came, shares > 1 ? uint64_t(place_tiles(p)) * shares * kSumBytes : 0
+        );
         const bool wide = p.fidelity == kVector;
         place(
             p.at_turned,
@@ -111,8 +122,11 @@ namespace nn::plan {
                 ? uint64_t(p.block_n) * inner * kSumBytes
                 : 0
         );
-        place(p.stage_a, cast_a ? uint64_t(a) * p.lanes_a * p.stages_a : 0);
-        place(p.stage_b, cast_b ? uint64_t(b) * p.lanes_b * p.stages_b : 0);
+        const auto stage = [&](uint32_t lines, uint32_t parts, uint32_t line) {
+            return uint64_t(part_lines(lines, parts)) * line;
+        };
+        place(p.stage_a, stage(p.block_m, p.parts_a, line_a) * p.lanes_a * p.stages_a);
+        place(p.stage_b, stage(p.block_n, p.parts_b, line_b) * p.lanes_b * p.stages_b);
         if (p.gather) {
             const Copies::Need need = copies->need(p.block_m, p.block_t);
             p.raw_rows = copies->need(p.block_m, held_taps(p)).rows;
@@ -129,299 +143,224 @@ namespace nn::plan {
         return at <= arena;
     }
 
-    // Tiles of sums of the fullest core.
+    // Tiles of sums of the fullest core, and the channel tiles of each.
     inline double sums_of(const Product& p) {
         return (
-            double(up(p.rows, row_bands(p))) * up(p.columns, p.cell_x / p.split_x) *
-            p.turns
+            double(up(p.rows, row_bands(p))) * up(p.columns, column_bands(p)) * p.turns
         );
     }
 
-    // The cycles of its chunks, however they are brought.
-    inline double chunks_time(const Product& p, const Costs& costs) {
-        const double k = double(up(p.channels, p.split_x * p.split_y)) * p.taps;
+    inline double inner_of(const Product& p) {
+        return double(up(p.channels, p.split_x * p.split_y)) * p.taps;
+    }
+
+    // The cycles of a core's compute.
+    inline double compute_of(const Product& p, const Costs& costs) {
+        const double sums = sums_of(p), k = inner_of(p), shares = p.split_x * p.split_y;
         const double parts = (
             (p.block_m % p.sub_m ? 2 : 1) * (p.block_n % p.sub_n ? 2 : 1)
         );
-        const double turned = (
-            p.a.turned ? up(p.rows, row_bands(p)) * k * p.turns * p.across : 0
-        );
-        return (
-            sums_of(p) * k * costs.phases[p.fidelity] + turned * costs.turn +
+        double cycles = (
+            sums * (k + p.joined) * costs.phases[p.fidelity] +
             chunks_of(p) * (costs.chunk + parts * costs.part)
         );
-    }
-
-    // And of all its compute.
-    inline double compute_of(const Product& p, const Costs& costs) {
-        const double sums = sums_of(p), shares = p.split_x * p.split_y;
-        const double cycles = chunks_time(p, costs) + sums / shares * costs.finish;
-        return (
-            shares == 1
-                ? cycles
-                : cycles + blocks_of(p) * costs.exchange + sums * costs.share
-        );
-    }
-
-    // The time of things that run side by side.
-    inline double beside(std::initializer_list<double> times, const Costs& costs) {
-        double sum = 0;
-        for (const double time : times) {
-            sum += std::pow(time, costs.beside);
+        if (p.a.turned) {
+            cycles += (up(p.rows, row_bands(p)) * k * p.turns * p.across * costs.turn);
         }
-        return std::pow(sum, 1 / costs.beside);
+        if (p.biased && !p.joined) {
+            cycles += sums * costs.begin;
+        }
+        if (!straight(p)) {
+            cycles += sums / shares * costs.finish;
+        }
+        if (shares > 1) {
+            cycles += blocks_of(p) * costs.exchange + sums * costs.share;
+        }
+        return cycles;
     }
 
-    // The DRAM's cycles for `tiles` of `type`.
-    inline double bytes_of(double tiles, uint8_t type, const Costs& costs) {
-        return tiles * tile_bytes(type) / costs.dram;
+    // The multicasts of `wide` columns of the grid from `first` on.
+    inline uint32_t runs_across(uint32_t first, uint32_t wide, const Card& card) {
+        return 1 +
+            std::count_if(card.panels.begin(), card.panels.end(), [&](uint32_t x) {
+                return x > first && x < first + wide;
+            });
     }
 
-    // The cycles of all results' writes, and of what a core waits for its blocks'.
-    inline double writes_of(const Product& p, const Costs& costs) {
-        return bytes_of(double(p.runs) * p.rows * p.columns, p.out.type, costs);
-    }
-
-    inline double waits_of(const Product& p, const Costs& costs, double stall) {
-        const double blocks = blocks_of(p);
-        return (
-            writes_of(p, costs) / blocks * (costs.tail + stall * (blocks - 1)) +
-            (p.biased ? blocks * costs.bias : 0)
-        );
-    }
-
-    // The tiles of a and of b that a core's chunk holds, and the strips that read them:
-    // one cast over a strip is read once a strip, else by each core that needs it.
-    struct Reads {
-        double a, b, strips_a, strips_b;
+    // The cycles a caster takes to send a bf16 tile to its group: of a, a rectangle; of
+    // b, the same place in all rectangles of an area.
+    struct Sends {
+        double a = 0, b = 0;
     };
 
-    inline Reads reads_of(const Product& p) {
-        const double inner = double(p.block_t) * p.block_c;
-        const double cores = double(p.cells) * p.cell_x * p.cell_y;
-        return {
-            p.block_m * inner,
-            p.block_n * inner,
-            cores / (p.split_x == 1 ? p.cell_x : 1),
-            cores / (p.split_y == 1 ? p.cell_y : 1)
+    inline Sends sends_of(const Product& p, const Card& card, const Costs& costs) {
+        const auto most = [&](uint32_t wide) {
+            uint32_t runs = 1;
+            for (uint32_t x = 0; x + wide <= p.cells_x * p.cell_x; x += wide) {
+                runs = std::max(runs, runs_across(x, wide, card));
+            }
+            return runs;
         };
-    }
-
-    // The most multicasts one chunk of a takes to its strip.
-    inline uint32_t parts_of(const Product& p, const Card& card) {
-        uint32_t parts = 1;
-        for (uint32_t cell = 0; cell < p.cells_x; ++cell) {
-            const uint32_t first = cell * p.cell_x, end = first + p.cell_x;
-            parts = std::max<uint32_t>(
-                parts,
-                1 +
-                    std::count_if(
-                        card.panels.begin(), card.panels.end(), [&](uint32_t x) {
-                            return x > first && x < end;
-                        }
-                    )
+        const auto cast = [&](uint32_t wide, uint32_t high) {
+            return (
+                wide * high == 1
+                    ? 0.0
+                    : wide == 1
+                        ? costs.down
+                        : most(wide) * (high == 1 ? costs.along : costs.over)
             );
+        };
+        const uint32_t wide = p.cell_x / p.split_x, high = p.cell_y / p.split_y;
+        const uint32_t cores = wide / p.rect_x * (high / p.rect_y);
+        Sends sends{cast(p.rect_x, p.rect_y), 0};
+        if (p.rect_x == 1 && p.rect_y == 1) {
+            sends.b = cast(wide, high);
+        } else if (p.rect_x == 1) {  // some rows, a multicast each
+            sends.b = cast(wide, 1) * (high / p.rect_y);
+        } else if (p.rect_y == 1 && wide == p.rect_x) {
+            sends.b = cast(1, high);
+        } else {
+            sends.b = cores > 1 ? cores * costs.sent : 0;
         }
-        return parts;
+        return sends;
     }
 
-    // The bf16 tiles a core's strips cast: a's and b's, the same with all cells of the
-    // row or column, whose NoC is one ring, and the most a strip's makers send.
-    struct Casts {
-        double a, b, ring_a, ring_b, most;
-        bool beside;  // other cells cast an a in this row
-    };
-
-    inline Casts casts_of(const Product& p, const Card& card) {
-        const Reads r = reads_of(p);
-        const double chunks = chunks_of(p);
-        const bool cast_a = p.split_x == 1 && p.cell_x > 1;
-        const bool cast_b = p.split_y == 1 && p.cell_y > 1;
-        const uint32_t in_row = std::min(p.cells_x, p.cells);
-        Casts c{};
-        c.a = cast_a ? r.a * chunks * tile_bytes(p.a.type) / 2048 : 0;
-        c.b = cast_b ? r.b * chunks * tile_bytes(p.b.type) / 2048 : 0;
-        c.ring_a = c.a * in_row;
-        c.ring_b = c.b * up(p.cells, p.cells_x);
-        c.most = std::max(cast_a ? c.a * parts_of(p, card) : 0, c.b);
-        c.beside = cast_a && in_row > 1;
-        return c;
-    }
-
-    // What no way to bring the chunks of `p` is shorter than: compute, the casts,
-    // and the DRAM without the rows a gather reads.
-    inline double least_of(const Product& p, const Card& card, const Costs& costs) {
-        const Reads r = reads_of(p);
-        const double chunks = chunks_of(p);
-        const double dram = (
-            (p.gather ? 0 : bytes_of(r.a * r.strips_a * chunks, p.a.type, costs)) +
-            bytes_of(r.b * r.strips_b * chunks, p.b.type, costs) + writes_of(p, costs)
-        );
-        const Casts c = casts_of(p, card);
-        // Makers on both movers share a ring's casts between the two NoCs.
-        const double casts = std::max({c.most, c.ring_a / 2, c.ring_b / 2});
-        const double loop = beside(
-            {compute_of(p, costs), dram * costs.beside_dram, casts * costs.cast}, costs
-        );
-        return (
-            costs.start + loop + waits_of(p, costs, costs.room) +
-            (c.beside ? c.a * costs.ring : 0)
-        );
-    }
-
-    // How much longer the banks take for one chunk's reads by all strips than if each
-    // had as many: tiles a multiple of the banks apart lie in one.
-    struct Hot {
-        double a, b;
-    };
-
-    inline Hot hot_of(const Product& p, uint32_t banks, const Costs& costs) {
-        constexpr uint32_t kMost = 32;  // banks counted
-        using Counts = std::array<double, kMost>;
-        banks = std::min(banks, kMost);
+    // How much longer one chunk's reads by all cores take than if every bank had as
+    // many: `lines` lines `line` pages apart, `inner` pages `along` apart in each.
+    inline double hot_of(
+        uint32_t lines, int32_t line, uint32_t inner, int32_t along, uint32_t banks
+    ) {
+        std::vector<double> of_lines(banks), of_inner(banks), all(banks);
         const auto bank = [&](int64_t page) {
-            return static_cast<uint32_t>((page % banks + banks) % banks);
+            return static_cast<size_t>((page % banks + banks) % banks);
         };
-        const auto join = [&](Counts& to, const Counts& x, const Counts& y, double by) {
-            for (uint32_t i = 0; i < banks; ++i) {
-                for (uint32_t j = 0; x[i] != 0 && j < banks; ++j) {
-                    to[(i + j) % banks] += x[i] * y[j] * by;
-                }
-            }
-        };
-        const auto most = [&](const Counts& counts) {
-            double sum = 0, top = 0;
-            for (uint32_t i = 0; i < banks; ++i) {
-                sum += counts[i];
-                top = std::max(top, counts[i]);
-            }
-            return sum == 0 ? 1.0 : top * banks / sum;
-        };
-        const uint32_t bands_n = p.cell_x / p.split_x, high = p.cell_y / p.split_y;
-        const uint32_t shares = p.split_x * p.split_y;
-        const double times_a = p.split_x == 1 ? 1 : bands_n;
-        const double times_b = p.split_y == 1 ? 1 : high;
-        Counts columns{}, all_a{}, all_b{}, one{};  // one: the first cell's reads of a
-        for (uint32_t i = 0; i < bands_n; ++i) {
-            const Band own = band(p.columns, bands_n, i);
-            for (uint32_t j = 0; j < own.count && j < p.block_n; ++j) {
-                columns[bank(int64_t(own.first + j) * p.b.column)] += 1;
+        for (uint32_t i = 0; i < std::min(lines, 1024u); ++i) {
+            of_lines[bank(int64_t(i) * line)] += 1;
+        }
+        for (uint32_t i = 0; i < inner; ++i) {
+            of_inner[bank(int64_t(i) * along)] += 1;
+        }
+        double sum = 0;
+        for (uint32_t i = 0; i < banks; ++i) {
+            for (uint32_t j = 0; j < banks; ++j) {
+                all[(i + j) % banks] += of_lines[i] * of_inner[j];
+                sum += of_lines[i] * of_inner[j];
             }
         }
-        for (uint32_t cell = 0; cell < p.cells; ++cell) {
-            Counts rows{};
-            for (uint32_t i = 0; i < high; ++i) {
-                const Band own = (
-                    band(p.rows, row_bands(p), i + (p.runs == 1 ? cell * high : 0))
-                );
-                for (uint32_t j = 0; j < own.count && j < p.block_m; ++j) {
-                    rows[bank(int64_t(own.first + j) * p.a.row)] += 1;
-                }
-            }
-            for (uint32_t share = 0; share < shares; ++share) {
-                const Band own = band(p.channels, shares, share);
-                Counts channels_a{}, channels_b{};
-                const uint32_t first = cell * p.groups / p.cells * p.block_c;
-                for (uint32_t c = first; c < own.count && c < first + p.block_c; ++c) {
-                    const int64_t channel = own.first + c;
-                    channels_a[bank(channel * p.a.column)] += 1;
-                    for (uint32_t t = 0; t < p.block_t && t < p.taps; ++t) {
-                        channels_b[bank(channel * p.b.row + int64_t(t) * p.b.tap)] += 1;
-                    }
-                }
-                join(all_a, rows, channels_a, times_a);
-                if (cell == 0) {
-                    join(one, rows, channels_a, times_a);
-                }
-                join(all_b, columns, channels_b, times_b);
-            }
-        }
-        const double chance = (
-            p.cells == 1 ? 1 : 1 + (most(one) - 1) * costs.drift / std::sqrt(p.cells)
-        );
-        return {std::max(most(all_a), chance), most(all_b)};
+        return *std::max_element(all.begin(), all.end()) * banks / sum;
     }
 
-    // The time of `p`, its blocks chosen.
+    struct Hot {
+        double a = 1, b = 1;
+    };
+
+    inline Hot hot_of(const Product& p, uint32_t banks) {
+        return {
+            p.gather ? 1 : hot_of(p.rows, p.a.row, p.block_c, p.a.column, banks),
+            hot_of(p.columns, p.b.column, p.block_c, p.b.row, banks)
+        };
+    }
+
+    // The time of `p`, its blocks and their feed chosen.
     inline Estimate estimate(
         const Product& p,
         const Card& card,
         const Costs& costs,
         const Hot& hot,
+        const Sends& sends,
         Copies* copies
     ) {
-        const bool cast_a = p.split_x == 1 && p.cell_x > 1;
-        const bool cast_b = p.split_y == 1 && p.cell_y > 1;
-        const double chunks = chunks_of(p);
-        const Reads r = reads_of(p);
+        const double shares = p.split_x * p.split_y, cells = p.cells;
+        const double groups_a = cells * row_bands(p) * shares;
+        const double groups_b = cells * column_bands(p) * shares;
+        const double inner = double(p.block_t) * p.block_c, k = inner_of(p);
+        const double size_a = tile_bytes(p.a.type), size_b = tile_bytes(p.b.type);
+        const double parts_a = parts_of(p, true), parts_b = parts_of(p, false);
         Estimate e;
         e.compute = compute_of(p, costs);
 
-        // Tiles read for a chunk of a: its own, or the source rows of its taps once.
-        const double rows = p.gather ? copies->need(p.block_m, held_taps(p)).read : 0;
-        const double read_a = p.gather ? rows * p.block_c / p.pieces : r.a;
-        const double faces = p.gather ? costs.gathered : 1;
-        const double one_a = faces * bytes_of(read_a * r.strips_a, p.a.type, costs);
-        const double one_b = bytes_of(r.b * r.strips_b, p.b.type, costs);
-        const double reads = (one_a + one_b) * chunks;
-        const double longest = std::max(one_a * hot.a, one_b * hot.b) * chunks;
-        e.dram = std::max(reads + writes_of(p, costs), longest);
-
-        // What the busier mover has to do: a strip's makers take turns.
-        const double size_a = tile_bytes(p.a.type) / 2048.0;
-        const double size_b = tile_bytes(p.b.type) / 2048.0;
-        const double makers_a = std::min((cast_a ? p.cell_x : 1.0) * p.lanes_a, chunks);
-        const double makers_b = std::min((cast_b ? p.cell_y : 1.0) * p.lanes_b, chunks);
-        const double runs = p.gather ? 2 * copies->runs() * costs.copy : 0;
-        const double make_a = (
-            (read_a * size_a * costs.read + r.a * runs) * chunks / makers_a
+        // Tiles that come to a core, and are read for all cores.
+        const double a = (
+            up(p.rows, row_bands(p)) * k * p.turns * (p.held_a ? 1 : p.across)
         );
-        const double make_b = r.b * size_b * costs.read * chunks / makers_b;
-        const double results = (sums_of(p) / (p.split_x * p.split_y) * costs.read);
-        e.movers = (
-            std::max(
-                make_a + (p.lanes_b > 1 ? make_b : 0),
-                make_b + (p.lanes_a > 1 ? make_a : 0) + results
+        const double b = (
+            up(p.columns, column_bands(p)) * k * p.turns * (p.held_b ? 1 : p.down)
+        );
+        double whole_a = (
+            double(p.rows) * p.channels * p.taps * p.runs * (p.held_a ? 1 : p.across)
+        );
+        const double whole_b = (
+            double(p.columns) * p.channels * p.taps * p.runs * (p.held_b ? 1 : p.down)
+        );
+        const double chunks_a = parts_a / p.parts_a;
+        if (p.gather) {
+            const double rows = copies->need(p.block_m, held_taps(p)).read;
+            whole_a = (
+                rows * p.block_c / p.pieces * chunks_a * groups_a * costs.gathered
+            );
+        }
+        const double bytes_a = whole_a * size_a * (1 + (hot.a - 1) * costs.hot);
+        const double bytes_b = whole_b * size_b * (1 + (hot.b - 1) * costs.hot);
+        const double out = double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
+        e.dram = (bytes_a + bytes_b + out) / costs.dram;
+
+        // Each mover's NoC: what it reads, and the results it writes.
+        const bool left_first = !p.swapped;
+        const double by_b = p.lanes_a == 2 ? bytes_a / 2 : left_first ? 0 : bytes_a;
+        const double of_b = p.lanes_b == 2 ? bytes_b / 2 : left_first ? bytes_b : 0;
+        const double noc_a = (
+            (bytes_a + bytes_b - by_b - of_b) / costs.read_a +
+            out * p.by_a / 8 / costs.write_a
+        );
+        const double noc_b = (
+            (by_b + of_b) / costs.read_b + out * (8 - p.by_a) / 8 / costs.write_b
+        );
+
+        // A mover's own work: the caster's, or its share of the parts it makes.
+        const double makers_a = (
+            std::min((p.stages_a ? double(column_bands(p)) : 1.0) * p.lanes_a, parts_a)
+        );
+        const double makers_b = std::min(double(p.lanes_b), parts_b);
+        double make_a = a * costs.issue;
+        if (p.gather) {
+            make_a = (
+                whole_a / groups_a * costs.read + a * 2 * copies->runs() * costs.copy
+            );
+        }
+        double make_b = b * costs.issue;
+        if (p.rest != 0 && p.fidelity != kVector) {
+            make_b += (
+                p.block_n * p.block_t * std::ceil(double(p.block_c) / p.each) *
+                chunks_of(p) * (32 - p.rest) / 28 * costs.clear
+            );
+        }
+        e.movers = std::max(make_a / makers_a, make_b / makers_b);
+        if (p.lanes_a + p.lanes_b > 2) {
+            e.movers = make_a / makers_a + make_b / makers_b;
+        }
+        const double cast_a = a * size_a / 2048 * sends.a / p.lanes_a;
+        const double cast_b = b * size_b / 2048 * sends.b / p.lanes_b;
+
+        // Compute waits for the first chunks, and the last block's writes for it.
+        const double first = (
+            (
+                p.block_m * inner * size_a * groups_a +
+                p.block_n * inner * size_b * groups_b
             )
         );
-        if (p.rest != 0 && p.fidelity != kVector) {
-            const double ends = (
-                p.block_n * p.block_t * std::ceil(double(p.block_c) / p.each)
-            );
-            e.movers += (
-                std::ceil(ends * chunks / makers_b) * (32 - p.rest) / 28 * costs.clear
-            );
+        const double begins = std::min(first, bytes_a + bytes_b) / costs.dram;
+        const double blocks = blocks_of(p), writes = out / costs.dram / blocks;
+        const double stalls = p.in_place ? (blocks - 1) * writes : 0;
+        double sum = 0;
+        for (
+            const double time :
+            {e.compute, e.dram - begins, noc_a, noc_b, e.movers, cast_a, cast_b}
+        ) {
+            sum += std::pow(std::max(time, 0.0), costs.beside);
         }
-
-        const Casts c = casts_of(p, card);
-        const double noc_0 = c.ring_a / p.lanes_a + (p.lanes_b > 1 ? c.ring_b / 2 : 0);
-        const double noc_1 = c.ring_b / p.lanes_b + (p.lanes_a > 1 ? c.ring_a / 2 : 0);
-        const double casts = std::max({noc_0, noc_1, c.most});
-        double waits = c.beside ? c.a * costs.ring : 0;
-        if (cast_a && cast_b && p.lanes_a > 1) {
-            waits += (c.a / 2 + c.b) * costs.crossing;
-        }
-        if (cast_a && cast_b && p.lanes_b > 1) {
-            waits += (c.b / 2 + c.a) * costs.crossing;
-        }
-
-        // A chunk of a waits for its bank longer than the chunks before it last.
-        const double group = p.keeps_rows ? p.pieces : 1;
-        const double covered = cast_a ? p.slots_a : cast_b ? p.slots_b : kMostSlots;
-        const double chunk = chunks_time(p, costs) / chunks;
-        waits += (
-            costs.hot * chunks / group *
-            std::max(one_a * hot.a * group - costs.slack * (covered - 1) * chunk, 0.0)
+        e.cycles = (
+            costs.start + begins + std::pow(sum, 1 / costs.beside) + stalls + writes
         );
-        const double begun = p.gather || !cast_a ? (cast_a ? makers_a : p.lanes_a) : 2;
-        const double first = p.gather && p.keeps_rows ? one_a * p.pieces : one_a;
-        waits += costs.flood * std::min(begun * first + 2 * one_b, reads);
-
-        const double all = beside(
-            {e.compute, e.dram * costs.beside_dram, e.movers, casts * costs.cast}, costs
-        );
-        const double stall = p.in_place || p.biased ? costs.stall : costs.room;
-        e.cycles = (costs.start + all + waits + waits_of(p, costs, stall));
         return e;
     }
 
@@ -439,7 +378,10 @@ namespace nn::plan {
     ) {
         std::vector<std::pair<uint32_t, uint32_t>> sizes;
         uint32_t last = 0;
-        for (const uint32_t inner : {32u, 24u, 16u, 12u, 8u, 6u, 4u, 3u, 2u, 1u}) {
+        for (
+            const uint32_t inner :
+            {128u, 80u, 64u, 48u, 40u, 32u, 24u, 16u, 12u, 8u, 6u, 4u, 3u, 2u, 1u}
+        ) {
             const uint32_t c = std::min(channels, inner / taps);
             if (c != 0 && c != last) {
                 sizes.push_back({taps, c});
@@ -454,29 +396,86 @@ namespace nn::plan {
         return sizes;
     }
 
-    // The shortest way to bring the operands of `p` that fits and takes less than
-    // `most` (else 1e30): slots, and which movers make the chunks.
+    // Sets how the chunks of `p` come, with `slots` of a streamed operand. False: a
+    // part has too many tiles.
+    inline bool feed(Product& p, uint32_t slots) {
+        const uint32_t inner = p.block_t * p.block_c, chunks = chunks_of(p);
+        const auto one = [&](
+            uint32_t lines,
+            uint32_t cores,
+            bool held,
+            bool gathers,
+            uint32_t lanes,
+            uint8_t& in_l1,
+            uint8_t& parts,
+            uint8_t& stages
+        ) {
+            const uint32_t streamed = held ? p.turns : chunks;
+            const bool alone = cores == 1;
+            in_l1 = (
+                std::min(
+                    held
+                        ? 2u
+                        : gathers && alone
+                            ? lanes + 1
+                            : slots,
+                    streamed
+                )
+            );
+            const uint32_t most = std::min(lines, kMostPlaces / in_l1);
+            parts = gathers ? 1 : std::clamp(up(lines * inner, 32), 1u, most);
+            stages = !gathers || alone ? 0 : streamed > cores * lanes ? 2 : 1;
+            return part_lines(lines, parts) * inner <= kMostTiles;
+        };
+        const uint32_t cores_a = column_bands(p), cores_b = row_bands(p);
+        p.keeps_rows = p.gather && cores_a == 1 && p.lanes_a == 1 && p.pieces > 1;
+        return (
+            one(
+                p.block_m,
+                cores_a,
+                p.held_a,
+                p.gather,
+                p.lanes_a,
+                p.slots_a,
+                p.parts_a,
+                p.stages_a
+            ) &&
+            one(
+                p.block_n,
+                cores_b,
+                p.held_b,
+                false,
+                p.lanes_b,
+                p.slots_b,
+                p.parts_b,
+                p.stages_b
+            )
+        );
+    }
+
+    // The shortest way to bring the operands of `p` and take its results that fits and
+    // takes less than `most` (else 1e30).
     inline Estimate bring(
         Product& p, const Card& card, const Costs& costs, Copies* copies, double most
     ) {
-        const bool cast_a = p.split_x == 1 && p.cell_x > 1;
-        const uint32_t chunks = chunks_of(p);
+        const uint32_t blocks = blocks_of(p), chunks = chunks_of(p);
+        const double bytes_a = double(p.rows) * tile_bytes(p.a.type);
+        const double bytes_b = double(p.columns) * tile_bytes(p.b.type);
+        const bool through = straight(p);
+        const Sends sends = sends_of(p, card, costs);
+        const Hot hot = hot_of(p, card.banks);
         Product best = p;
         Estimate time;
         time.cycles = most;
-        Hot hot{0, 0};  // counted for one that would win with even banks
-        p.ahead = 2;
-        const bool one = blocks_of(p) == 1;  // its sums become the result with no wait
-        const auto consider = [&](bool in_place) {
-            p.in_place = in_place;
+        p.held_a = (
+            p.groups * p.pieces == 1 && p.down == 1 && p.across > 1 && !p.a.turned
+        );
+        p.held_b = p.groups * p.pieces == 1 && p.across == 1 && p.down > 1;
+        const auto consider = [&] {
             if (!lay_out(p, kArenaBytes, copies)) {
                 return false;
             }
-            Estimate now = estimate(p, card, costs, {1, 1}, copies);
-            if (now.cycles < time.cycles) {
-                hot = hot.a == 0 ? hot_of(p, card.banks, costs) : hot;
-                now = estimate(p, card, costs, hot, copies);
-            }
+            const Estimate now = estimate(p, card, costs, hot, sends, copies);
             if (now.cycles < time.cycles) {
                 time = now;
                 best = p;
@@ -489,18 +488,33 @@ namespace nn::plan {
             if (lanes > 1 && chunks == 1) {
                 break;
             }
-            p.keeps_rows = p.gather && !cast_a && p.lanes_a == 1 && p.pieces > 1;
+            // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
+            // caster of a column reads by the first, one of a row by the other.
+            p.swapped = (
+                !p.gather &&
+                (p.rect_x > 1 && p.rect_y > 1 ? bytes_b > bytes_a : p.rect_x > 1)
+            );
             bool in_sums = false;  // the result in the sums' place was weighed
-            for (const uint32_t slots : {4u, 3u, 2u, 1u}) {  // 1: two slots and one
-                                                             // stage
-                const uint32_t held = std::max(slots, 2u);
-                const uint32_t made = p.gather ? p.lanes_a + 1u : held;
-                p.slots_a = std::min(cast_a ? held : made, chunks);
-                p.slots_b = std::min(held, chunks);
-                p.stages_a = slots > 1 && chunks > p.cell_x * p.lanes_a ? 2 : 1;
-                p.stages_b = 1;
-                in_sums = in_sums || consider(true);
-                if (one ? in_sums : consider(false)) {
+            for (const uint32_t slots : {8u, 6u, 4u, 3u, 2u}) {
+                if (!feed(p, slots)) {
+                    break;
+                }
+                p.by_a = p.places_a = 0;
+                p.places_b = p.in_place = 1;
+                in_sums = in_sums || (!through && consider());
+                p.in_place = 0;
+                if (blocks == 1) {
+                    if (through ? consider() : in_sums) {
+                        break;
+                    }
+                    continue;
+                }
+                p.places_b = 2;
+                const bool fits = consider();
+                if (fits) {
+                    p.by_a = 3;
+                    p.places_a = 1;
+                    consider();
                     break;
                 }
             }
@@ -512,16 +526,35 @@ namespace nn::plan {
         return time;
     }
 
-    // Whether some way to bring the chunks of `p` can fit: the smallest is tried.
-    inline bool can_fit(Product p, Copies* copies) {
-        if (uint64_t(p.block_m) * p.block_n * kSumBytes > kArenaBytes) {
-            return false;
+    // What no way to bring the chunks of `p` is shorter than.
+    inline double least_of(const Product& p, const Costs& costs) {
+        const double k = double(p.channels) * p.taps * p.runs;
+        const bool held = p.groups * p.pieces == 1;
+        const double again_a = held && p.down == 1 ? 1 : p.across;
+        const double again_b = held && p.across == 1 ? 1 : p.down;
+        const double reads = (
+            (p.gather ? 0 : p.rows * k * again_a * tile_bytes(p.a.type)) +
+            p.columns * k * again_b * tile_bytes(p.b.type)
+        );
+        const double out = double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
+        const double dram = (reads + out) / costs.dram;
+        return (
+            costs.start + std::max(compute_of(p, costs), dram) +
+            out / costs.dram / blocks_of(p)
+        );
+    }
+
+    // Keeps the whole result in L1 after the command where there is room.
+    inline void keep_result(Product& p, Copies* copies) {
+        Product q = p;
+        q.stays = 1;
+        const uint32_t blocks = blocks_of(p);
+        if (blocks > 1) {
+            q.places_b = std::bit_ceil(std::min(blocks, 2 * kMadeTokens));
         }
-        const uint32_t chunks = chunks_of(p);
-        p.slots_a = p.slots_b = std::min(2u, chunks);
-        p.lanes_a = p.lanes_b = p.stages_a = p.stages_b = p.in_place = 1;
-        p.keeps_rows = 0;
-        return lay_out(p, kArenaBytes, copies);
+        if (q.by_a == 0 && blocks <= kMadeTokens && lay_out(q, kArenaBytes, copies)) {
+            p = q;
+        }
     }
 
     // The best blocks for the cores of `p`; its cycles are 1e30 where none take less
@@ -530,49 +563,65 @@ namespace nn::plan {
         Product& p, const Card& card, const Costs& costs, Copies* copies, double most
     ) {
         const uint32_t m = up(p.rows, row_bands(p));
-        const uint32_t n = up(p.columns, p.cell_x / p.split_x);
+        const uint32_t n = up(p.columns, column_bands(p));
         const uint32_t c = up(p.channels, p.split_x * p.split_y);
-        const auto sizes = chunk_sizes(p.taps, c);
         Product best = p;
         Estimate time;
         time.cycles = most;
+        // False: the blocks do not fit.
+        const auto consider = [&](
+            uint32_t down, uint32_t across, uint32_t taps, uint32_t channels
+        ) {
+            Product q = p;
+            if (up(m, down) > 255 || up(n, across) > 255 || channels > 255) {
+                return false;
+            }
+            q.block_m = up(m, down);
+            q.block_n = up(n, across);
+            q.down = up(m, q.block_m);
+            q.across = up(n, q.block_n);
+            subblock(q);
+            q.block_t = taps;
+            q.block_c = channels;
+            q.pieces = up(p.taps, taps);
+            q.groups = up(c, channels);
+            if (least_of(q, costs) >= time.cycles) {
+                return true;  // not weighed: too slow
+            }
+            const Estimate now = bring(q, card, costs, copies, time.cycles);
+            if (now.cycles < time.cycles) {
+                time = now;
+                best = q;
+            }
+            return now.cycles < 1e30;
+        };
+        for (const auto& [taps, channels] : chunk_sizes(p.taps, c)) {
+            if (taps == p.taps && channels == c) {  // one operand is held, one streams
+                for (
+                    uint32_t steps = 1; steps <= std::max(m, n); steps += up(steps, 4)
+                ) {
+                    if (steps <= m) {
+                        consider(steps, 1, taps, channels);
+                    }
+                    if (steps <= n && steps > 1) {
+                        consider(1, steps, taps, channels);
+                    }
+                }
+            }
+        }
+        const auto sizes = chunk_sizes(p.taps, c);
         for (uint32_t down = 1; down <= m; down += up(down, 4)) {
             bool fitted = false;
             for (uint32_t across = 1; across <= n && !fitted; across += up(across, 4)) {
-                if (up(m, down) > 255 || up(n, across) > 255) {
-                    continue;
-                }
-                Product q = p;
-                q.block_m = up(m, down);
-                q.block_n = up(n, across);
-                q.down = up(m, q.block_m);
-                q.across = up(n, q.block_n);
-                subblock(q);
                 for (const auto& [taps, channels] : sizes) {
-                    q.block_t = taps;
-                    q.block_c = channels;
-                    q.pieces = up(p.taps, taps);
-                    q.groups = up(c, channels);
-                    q.in_place = blocks_of(q) == 1;
-                    if (std::max(q.block_m, q.block_n) * taps * channels > kMostTiles) {
+                    if (taps == p.taps && channels == c && down * across > 1) {
                         continue;
                     }
-                    const bool ends = (
-                        !fitted && taps * channels >= std::min(c * p.taps, 8u)
+                    const bool fits = consider(down, across, taps, channels);
+                    // Smaller blocks are not tried where a chunk of some size fits.
+                    fitted = (
+                        fitted || (fits && taps * channels >= std::min(c * p.taps, 8u))
                     );
-                    const bool slow = least_of(q, card, costs) >= time.cycles;
-                    if ((slow && !ends) || !can_fit(q, copies)) {
-                        continue;
-                    }
-                    fitted = fitted || ends;  // smaller blocks are not tried
-                    if (slow) {
-                        continue;
-                    }
-                    const Estimate now = bring(q, card, costs, copies, time.cycles);
-                    if (now.cycles < time.cycles) {
-                        time = now;
-                        best = q;
-                    }
                 }
             }
             if (fitted && down > 1) {
@@ -586,62 +635,134 @@ namespace nn::plan {
         return time;
     }
 
+    // How a cell's cores are cut: `rows` x `columns` bands and `shares` of the
+    // channels.
+    struct Cut {
+        uint8_t cell_x, cell_y, rect_x, rect_y, split_x, split_y;
+        double sends;
+        uint32_t cells;
+    };
+
+    // The best layout of each cut a grid holds: the most cells, then the fewest sends.
+    inline std::map<std::array<uint32_t, 3>, Cut> cuts_of(
+        const Card& card, const Costs& costs, bool one
+    ) {
+        std::map<std::array<uint32_t, 3>, Cut> cuts;
+        const uint32_t high = card.cores / card.columns;
+        const auto divisors = [](uint32_t n, auto each) {
+            for (uint32_t d = 1; d <= n; ++d) {
+                if (n % d == 0) {
+                    each(d);
+                }
+            }
+        };
+        const auto weigh = [&](const Cut& cut) {
+            Product p{};
+            p.cell_x = cut.cell_x;
+            p.cell_y = cut.cell_y;
+            p.rect_x = cut.rect_x;
+            p.rect_y = cut.rect_y;
+            p.split_x = cut.split_x;
+            p.split_y = cut.split_y;
+            p.cells_x = one ? 1 : card.columns / cut.cell_x;
+            const Sends sends = sends_of(p, card, costs);
+            Cut now = cut;
+            now.sends = sends.a + sends.b;
+            now.cells = one ? 1 : p.cells_x * (high / cut.cell_y);
+            const std::array<uint32_t, 3> key{
+                row_bands(p), column_bands(p), uint32_t(cut.split_x) * cut.split_y
+            };
+            const auto [at, added] = cuts.emplace(key, now);
+            if (
+                !added &&
+                (
+                    now.cells > at->second.cells ||
+                    (now.cells == at->second.cells && now.sends < at->second.sends)
+                )
+            ) {
+                at->second = now;
+            }
+        };
+        for (uint32_t x = 1; x <= card.columns; ++x) {
+            for (uint32_t y = 1; y <= high; ++y) {
+                divisors(x, [&](uint32_t rx) {
+                    divisors(y, [&](uint32_t ry) {
+                        divisors(x / rx, [&](uint32_t sx) {
+                            divisors(y / ry, [&](uint32_t sy) {
+                                const auto u8 = [](uint32_t v) {
+                                    return static_cast<uint8_t>(v);
+                                };
+                                weigh({
+                                    u8(x),
+                                    u8(y),
+                                    u8(rx),
+                                    u8(ry),
+                                    u8(sx),
+                                    u8(sy),
+                                    0,
+                                    0
+                                });
+                            });
+                        });
+                    });
+                });
+            }
+        }
+        return cuts;
+    }
+
     // Fills the cores and blocks of `p`, whose whole is set, with the shortest form.
     inline Estimate choose(
         Product& p, const Card& card, const Costs& costs, Copies* copies
     ) {
-        const uint32_t high = card.cores / card.columns;
         Product best = p;
         Estimate time;
-        for (uint32_t cell_x = card.columns; cell_x > 0; --cell_x) {
-            for (uint32_t cell_y = high; cell_y > 0; --cell_y) {
-                const uint32_t most = card.columns / cell_x * (high / cell_y);
-                const uint32_t cells = std::min(p.runs == 1 ? p.rows : p.runs, most);
-                for (uint32_t split_x = 1; split_x <= cell_x; ++split_x) {
-                    for (uint32_t split_y = 1; split_y <= cell_y; ++split_y) {
-                        const uint32_t bands_n = cell_x / split_x;
-                        const uint32_t bands_m = (
-                            cell_y / split_y * (p.runs == 1 ? cells : 1)
-                        );
-                        if (
-                            cell_x % split_x || cell_y % split_y ||
-                            bands_n > p.columns || bands_m > p.rows ||
-                            split_x * split_y > p.channels
-                        ) {
-                            continue;
-                        }
-                        // Bound: the products of the fullest core alone.
-                        const double turns = up(p.runs, cells);
-                        const double least = (
-                            costs.start +
-                            costs.phases[p.fidelity] * turns * up(p.rows, bands_m) *
-                                up(p.columns, bands_n) *
-                                up(p.channels, split_x * split_y) * p.taps
-                        );
-                        if (least >= time.cycles || turns > 65535) {
-                            continue;
-                        }
-                        Product q = p;
-                        q.grid_x = card.columns;
-                        q.cells_x = card.columns / cell_x;
-                        q.cells = cells;
-                        q.cell_x = cell_x;
-                        q.cell_y = cell_y;
-                        q.split_x = split_x;
-                        q.split_y = split_y;
-                        q.turns = up(p.runs, cells);
-                        const Estimate now = (
-                            best_blocks(q, card, costs, copies, time.cycles)
-                        );
-                        if (now.cycles < time.cycles) {
-                            time = now;
-                            best = q;
-                        }
-                    }
-                }
+        // The least each cut can take, by the products of its fullest core alone.
+        std::vector<std::pair<double, Product>> all;
+        for (const auto& [bands, cut] : cuts_of(card, costs, p.runs == 1)) {
+            const auto [rows, columns, shares] = bands;
+            const uint32_t cells = std::min(p.runs, cut.cells);
+            const double turns = up(p.runs, cells);
+            if (
+                rows > p.rows || columns > p.columns || shares > p.channels ||
+                turns > 65535
+            ) {
+                continue;
+            }
+            Product q = p;
+            q.grid_x = card.columns;
+            q.cells_x = p.runs == 1 ? 1 : card.columns / cut.cell_x;
+            q.cells = cells;
+            q.cell_x = cut.cell_x;
+            q.cell_y = cut.cell_y;
+            q.rect_x = cut.rect_x;
+            q.rect_y = cut.rect_y;
+            q.split_x = cut.split_x;
+            q.split_y = cut.split_y;
+            q.turns = turns;
+            const double least = (
+                costs.phases[p.fidelity] * turns * up(p.rows, rows) *
+                up(p.columns, columns) * up(p.channels, shares) * p.taps
+            );
+            all.push_back({costs.start + least, q});
+        }
+        std::sort(all.begin(), all.end(), [](const auto& x, const auto& y) {
+            return x.first < y.first;
+        });
+        for (auto& [least, q] : all) {
+            if (least >= time.cycles) {
+                break;
+            }
+            const Estimate now = best_blocks(q, card, costs, copies, time.cycles);
+            if (now.cycles < time.cycles) {
+                time = now;
+                best = q;
             }
         }
         p = best;
+        if (time.cycles < 1e30) {
+            keep_result(p, copies);
+        }
         return time;
     }
 
@@ -930,6 +1051,10 @@ namespace nn::plan {
         const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
         p.fidelity = wide ? kVector : fidelity;
         p.each = p.each == 0 ? p.channels : p.each;
+        p.joined = (
+            p.biased && p.fidelity != kVector && p.a.type == kBf16 &&
+            p.b.type == kBf16 && p.bias.type == kBf16
+        );
         // Past the channels' end one operand's elements are made zero; compute does it
         // to both on the vector unit.
         const bool packed = p.b.type == kBfp8 || p.b.type == kBfp4;

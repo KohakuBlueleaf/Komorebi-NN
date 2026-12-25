@@ -283,6 +283,16 @@ namespace nn {
             p_(p), turns_(p, here) {
         }
 
+        uint32_t bytes(uint32_t number) const {
+            const Band keys = key_block(p_, number % p_.blocks);
+            return block_tiles(p_, keys.count) * kBf16Tile;
+        }
+
+        // A chunk is one part.
+        uint32_t offset(uint32_t, uint32_t) const {
+            return 0;
+        }
+
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
             const uint32_t turn = number / p_.blocks;
             for (; turned_ <= turn; ++turned_) {
@@ -463,19 +473,20 @@ namespace nn {
     inline Route route_k(
         const Attention& p, const AttentionSeat& here, uint32_t arena, uint32_t cells
     ) {
-        return {
-            here.strip,
-            {1, {here.strip.count}},
-            here.strip.first * p.grid_x + here.x,
-            p.grid_x,
-            arena + p.at_k,
-            p.slots_k,
-            block_tiles(p, p.block_keys) * kBf16Tile,
-            arena + p.at_stage,
-            p.stages,
-            p.lanes,
-            cells
-        };
+        return (
+            whole_chunks(
+                here.strip,
+                here.x,
+                p.grid_x,
+                arena + p.at_k,
+                p.slots_k,
+                block_tiles(p, p.block_keys) * kBf16Tile,
+                arena + p.at_stage,
+                p.stages,
+                p.lanes,
+                cells
+            )
+        );
     }
 
     // Mover A's part.
@@ -510,7 +521,7 @@ namespace nn {
             core, p, Turns(p, here), p.strip, p.rest, 0, arena, words
         );
         KeyBlocks blocks(p, here);
-        Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total, p.slots_k);
+        Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total);
         return (
             run_all(core, queries, masks, maker) &&
             core.flushed(km::kFlushAtomics, km::kStReader)
@@ -536,7 +547,7 @@ namespace nn {
         const uint32_t total = turns_of(p, here) * p.blocks;
         Receiver<Core> keys(core, route, total, ready);
         KeyBlocks blocks(p, here);
-        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total, p.slots_k);
+        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total);
         Attended<Core> results(core, p, here, arena, made);
         return (
             run_all(core, keys, results, maker) &&

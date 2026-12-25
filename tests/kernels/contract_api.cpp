@@ -92,13 +92,19 @@ namespace {
         });
     }
 
+    // A chunk made part by part, `each` lines in one, as the makers do.
     template <typename Fill>
-    void fill_all(Fill& fill, const nn::Chunk& chunk, uint32_t at) {
-        fill.begin(chunk, at, 0);
-        while (fill.issue()) {
-            ;
+    void fill_all(Fill& fill, const nn::Chunk& chunk, uint32_t each, uint32_t at) {
+        const uint32_t lines = fill.lines(chunk);
+        const uint32_t line = chunk.inner() * fill.tile();
+        for (uint32_t first = 0; first < lines && line != 0; first += each) {
+            const nn::Band some{first, std::min(each, lines - first)};
+            fill.begin(chunk, some, at + first * line, 0);
+            while (fill.issue()) {
+                ;
+            }
+            fill.finish(0);
         }
-        fill.finish(0);
     }
 
 }  // namespace
@@ -159,6 +165,18 @@ int nn_exclusive(int i) {
     return commands[i].exclusive;
 }
 
+// Whether two cores' groups have the same cores, and casters.
+static bool same_group(const nn::Group& x, const nn::Group& y, const nn::Product& p) {
+    bool same = x.count() == y.count();
+    for (uint32_t i = 0; same && i < x.count(); ++i) {
+        same = x.core(i, p.grid_x) == y.core(i, p.grid_x);
+    }
+    return (
+        same && x.caster(0, p.grid_x) == y.caster(0, p.grid_x) &&
+        x.caster(1, p.grid_x) == y.caster(1, p.grid_x)
+    );
+}
+
 // Runs a product on the host card; 0: done, else 1 + the core that went wrong.
 int nn_host_product(uint32_t cores, const uint8_t* block) {
     static uint8_t* const l1 = (
@@ -188,23 +206,30 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         std::vector<bool> summed(nn::blocks_of(p));
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {
             const nn::Chunk chunk(p, here, at);
-            // The cores of a strip make its chunks in turns, each by its own seat; the
-            // table and the rows are the same for all of a's.
+            // Any core of a group reads a chunk for it, by its own seat.
             const uint32_t to_a = arena + p.at_a, to_b = arena + p.at_b;
-            const uint32_t x = here.a.first + at % here.a.count;
-            const uint32_t y = here.b.first + at % here.b.count;
-            const nn::Seat of_a(p, here.y * p.grid_x + x);
-            const nn::Seat of_b(p, y * p.grid_x + here.x);
-            const nn::Chunk left(p, of_a, at), right(p, of_b, at);
+            const uint32_t x = at % here.a.count(), y = at % here.b.count();
+            const nn::Seat of_a(p, here.a.core(x, p.grid_x));
+            const nn::Seat of_b(p, here.b.core(y, p.grid_x));
+            if (!same_group(here.a, of_a.a, p) || !same_group(here.b, of_b.b, p)) {
+                return 1 + core;  // two cores of a group disagree on who casts
+            }
+            // One chunk may serve many blocks: then the first block's.
+            const uint32_t for_a = (
+                at / nn::served(p, p.held_a) * nn::served(p, p.held_a)
+            );
+            const uint32_t for_b = (
+                at / nn::served(p, p.held_b) * nn::served(p, p.held_b)
+            );
+            const nn::Chunk left(p, of_a, for_a), right(p, of_b, for_b);
             std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
-            if (p.gather && nn::holds(rows, left)) {
-                fill_all(rows, left, to_a);
-            } else if (!p.gather && nn::holds(pages_a, left)) {
-                fill_all(pages_a, left, to_a);
+            const uint32_t lines_a = nn::part_lines(p.block_m, p.parts_a);
+            if (p.gather) {
+                fill_all(rows, left, p.block_m, to_a);
+            } else {
+                fill_all(pages_a, left, lines_a, to_a);
             }
-            if (nn::holds(pages_b, right)) {
-                fill_all(pages_b, right, to_b);
-            }
+            fill_all(pages_b, right, nn::part_lines(p.block_n, p.parts_b), to_b);
             if (chunk.empty()) {
                 continue;
             }
@@ -217,7 +242,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                     );
                     for (uint32_t j = 0; j < n_tiles; ++j) {
                         open_tile(
-                            to_b + (k * n_tiles + j) * nn::tile_bytes(p.b.type), p.b, b
+                            to_b + (j * k_tiles + k) * nn::tile_bytes(p.b.type), p.b, b
                         );
                         const size_t tile = (
                             (

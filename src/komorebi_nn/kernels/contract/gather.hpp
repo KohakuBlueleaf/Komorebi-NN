@@ -99,7 +99,12 @@ namespace nn {
             return chunk.block.rows.count;
         }
 
-        uint32_t begin(const Chunk& chunk, uint32_t to, uint32_t) {
+        uint32_t tile() const {
+            return line_ * 64;
+        }
+
+        // Begins to make a whole chunk at `to`.
+        uint32_t begin(const Chunk& chunk, Band, uint32_t to, uint32_t) {
             to_ = to;
             channels_ = chunk.channels;
             left_ = chunk.block.rows.count * chunk.taps.count;
