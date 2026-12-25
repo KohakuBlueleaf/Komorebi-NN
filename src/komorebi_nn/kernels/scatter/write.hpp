@@ -41,7 +41,9 @@ namespace nn {
             entries_(reinterpret_cast<Entry*>(arena + call.at_store)),
             links_(reinterpret_cast<uint16_t*>(entries_ + call.store)),
             buckets_(reinterpret_cast<Bucket*>(arena + call.at_buckets)),
-            touched_list_(reinterpret_cast<uint16_t*>(buckets_ + call.buckets)) {
+            touched_list_(reinterpret_cast<uint16_t*>(buckets_ + call.buckets)),
+            sum_key_(l1_words(arena + kSumsAt)),
+            sum_place_(l1_words(arena + kSumsAt + kPartials * 4)) {
         }
 
         bool run() {
@@ -106,6 +108,7 @@ namespace nn {
         bool own() {
             struct Coming {
                 uint32_t first, count;  // the block's entries here
+                uint32_t sums;          // of rows among them, still at the sender
             };
 
             Coming coming[kBlocksAtOnce];
@@ -118,7 +121,7 @@ namespace nn {
                 })) {
                     return false;
                 }
-                uint32_t n = 0;
+                uint32_t n = 0, sums_coming = 0;
                 for (
                     ; n < kBlocksAtOnce && next + n < call_.blocks && here(next + n);
                     ++n
@@ -131,23 +134,26 @@ namespace nn {
                             break;
                         }
                         coming[n].count = entries_used_ - coming[n].first;
+                        coming[n].sums = 0;
                         continue;
                     }
                     const uint32_t at = (entries_used_ + 1) & ~1u;
-                    if (at + count > call_.store) {
+                    const uint32_t mine = count & 0xFFFFF, sums = count >> 20;
+                    if (at + mine > call_.store || sums_coming + sums > free_sums()) {
                         break;
                     }
-                    if (count != 0) {
+                    if (mine != 0) {
                         noc_async_read(
                             sender_noc(b, start * sizeof(Entry)),
                             static_cast<uint32_t>(
                                 reinterpret_cast<uintptr_t>(entries_ + at)
                             ),
-                            count * sizeof(Entry)
+                            mine * sizeof(Entry)
                         );
                     }
-                    coming[n] = {at, count};
-                    entries_used_ = at + count;
+                    coming[n] = {at, mine, sums};
+                    sums_coming += sums;
+                    entries_used_ = at + mine;
                 }
                 if (n == 0) {
                     if (!apply()) {
@@ -159,9 +165,25 @@ namespace nn {
                     return false;
                 }
                 invalidate_l1_cache();
+                if (sums_coming != 0) {
+                    for (uint32_t k = 0; k < n; ++k) {
+                        if (coming[k].sums != 0) {
+                            take_rows(next + k, coming[k].first, coming[k].count);
+                        }
+                    }
+                    if (!core_.flushed(km::kFlushReads, km::kStWriter)) {
+                        return false;
+                    }
+                    invalidate_l1_cache();
+                }
+                if (summed_ && !merge_sums(coming, n)) {
+                    return false;
+                }
                 for (uint32_t k = 0; k < n; ++k) {
                     for (uint32_t e = 0; e < coming[k].count; ++e) {
-                        chain(coming[k].first + e);
+                        if (entries_[coming[k].first + e].key != kNoEntry) {
+                            chain(coming[k].first + e);
+                        }
                     }
                 }
                 if (!answer(next, n)) {
@@ -169,7 +191,7 @@ namespace nn {
                 }
                 next += n;
             }
-            return apply();
+            return apply() && (!call_.resident || finish());
         }
 
         uint64_t sender_noc(uint32_t b, uint32_t offset) const {
@@ -183,15 +205,28 @@ namespace nn {
             );
         }
 
+        // The sums of rows that entries of block `b` name, out of its sender's L1.
+        void take_rows(uint32_t b, uint32_t first, uint32_t count) {
+            for (uint32_t e = first; e < first + count; ++e) {
+                if (!(entries_[e].key & kSummed)) {
+                    continue;
+                }
+                const uint32_t at = take_sum();
+                noc_async_read(
+                    sender_noc(b, entries_[e].word), at, call_.partial_bytes
+                );
+                entries_[e].word = at;
+                summed_ = true;
+            }
+        }
+
         // This core's pages of a summed block; false: they do not fit yet.
         bool take_sums(uint32_t b, uint32_t first, uint32_t groups, uint32_t& entry) {
             uint32_t mine = 0;
             for (uint32_t g = first; g < first + groups; ++g) {
                 mine += g % call_.owners == rank_;
             }
-            if (
-                sums_used_ + mine > call_.partials || entries_used_ + mine > call_.store
-            ) {
+            if (mine > free_sums() || entries_used_ + mine > call_.store) {
                 return false;
             }
             entry = entries_used_;
@@ -199,16 +234,102 @@ namespace nn {
                 if (g % call_.owners != rank_) {
                     continue;
                 }
-                const uint32_t at = (
-                    arena_ + call_.at_partials + sums_used_ * kPartialBytes
-                );
+                const uint32_t at = take_sum();
                 noc_async_read(
                     sender_noc(b, (g - first) * kPartialBytes), at, kPartialBytes
                 );
                 entries_[entries_used_++] = {
                     kSummed | (g / call_.owners) << kPageShift, at
                 };
-                ++sums_used_;
+                summed_ = true;
+            }
+            return true;
+        }
+
+        // ---- sums that have come ----
+
+        uint32_t free_sums() const {
+            return call_.partials - __builtin_popcount(taken_sums_);
+        }
+
+        // A free place for one: its L1 address.
+        uint32_t take_sum() {
+            const uint32_t i = __builtin_ctz(~taken_sums_);
+            taken_sums_ |= 1u << i;
+            return arena_ + call_.at_partials + i * call_.partial_bytes;
+        }
+
+        // Elements of the sum an entry of a key names.
+        uint32_t sum_length(uint32_t key) const {
+            if (call_.place == kAtElement || call_.place == kAtColumn) {
+                return kPageItems;
+            }
+            return (
+                call_.place == kAtRow
+                    ? cols_of((key & ~kSummed) >> kPageShift)
+                    : longest_piece()
+            );
+        }
+
+        // One sum a row (of pages: a group) stays; pack adds into it the others that
+        // came for the same, whose places are free again, so that the owner applies
+        // its entries no more often than its store asks.
+        template <typename Coming>
+        bool merge_sums(const Coming* coming, uint32_t n) {
+            RowSumJob* job = reinterpret_cast<RowSumJob*>(arena_ + kMergeAt);
+            uint32_t merged = 0;
+            job->rows = 1;
+            job->fresh = 0;
+            job->wide = 1;
+            job->sums = arena_ + call_.at_partials;
+            job->stride = call_.partial_bytes;
+            for (uint32_t k = 0; k < n; ++k) {
+                for (uint32_t e = 0; e < coming[k].count; ++e) {
+                    Entry& entry = entries_[coming[k].first + e];
+                    if (!(entry.key & kSummed)) {
+                        continue;
+                    }
+                    const uint32_t place = (
+                        (entry.word - job->sums) / call_.partial_bytes
+                    );
+                    uint32_t i = 0;
+                    while (i < sums_ && sum_key_[i] != entry.key) {
+                        ++i;
+                    }
+                    if (i == sums_) {
+                        sum_key_[sums_] = entry.key;
+                        sum_place_[sums_++] = place;
+                        continue;
+                    }
+                    job->row[merged] = {
+                        entry.word, sum_place_[i], sum_length(entry.key)
+                    };
+                    entry.key = kNoEntry;
+                    if (++merged == kRowsAtOnce) {
+                        if (!add_sums(job, merged)) {
+                            return false;
+                        }
+                        merged = 0;
+                    }
+                }
+            }
+            summed_ = false;
+            return merged == 0 || add_sums(job, merged);
+        }
+
+        bool add_sums(RowSumJob* job, uint32_t count) {
+            job->count = count;
+            invalidate_l1_cache();
+            const uint32_t word = (
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(job))
+            );
+            if (!give(core_, orders_, word | kSumJob | kForOwner) || !wait_done(1)) {
+                return false;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                taken_sums_ &= (
+                    ~(1u << (job->row[i].from - job->sums) / call_.partial_bytes)
+                );
             }
             return true;
         }
@@ -300,22 +421,31 @@ namespace nn {
             return arena_ + call_.at_slots + slot * call_.slot_bytes;
         }
 
-        // The reads of a group's target, and its job but for the entries.
-        void read_target(uint32_t g, uint32_t slot) {
+        // A group's job but for where its pages lie in L1.
+        void job_for(uint32_t g, uint32_t slot) {
             ApplyJob& job = job_of(slot);
             job = {slot_at(slot), buckets_[g].head, buckets_[g].count};
             job.group = g;
-            job.flags = kJobFirst | kJobLast;
-            const Pages pages = pages_of(g);
-            const uint32_t bytes = page_bytes();
             if (call_.place == kAtRow) {
                 job.cols = cols_of(g);
                 for (uint32_t e = job.entry, k = 0; k < job.count; e = links_[e], ++k) {
                     job.rows |= 1u << (entries_[e].key & 31);
                 }
-                job.few = __builtin_popcount(job.rows) <= kFewRows;
+            }
+        }
+
+        // The reads of a group's target; `whole`: all of its pages, to stay.
+        void read_target(uint32_t g, uint32_t slot, bool whole) {
+            job_for(g, slot);
+            ApplyJob& job = job_of(slot);
+            job.flags = kJobFirst | kJobLast;
+            job.widen = job.narrow = job.rows;
+            const Pages pages = pages_of(g);
+            const uint32_t bytes = page_bytes();
+            if (call_.place == kAtRow) {
+                job.few = !whole && __builtin_popcount(job.rows) <= kFewRows;
             } else {
-                job.few = call_.place != kAtRun && job.count < kFewLines;
+                job.few = !whole && call_.place != kAtRun && job.count < kFewLines;
                 for (
                     uint32_t e = job.entry, k = 0; job.few && k < job.count;
                     e = links_[e], ++k
@@ -392,6 +522,11 @@ namespace nn {
             for (; count != 0; --count, e = links_[e]) {
                 uint32_t from = entries_[e].word;
                 const uint32_t off = entries_[e].key & (kPageItems - 1);
+                if (entries_[e].key & kSummed) {  // its sum is in L1 already
+                    const uint32_t length = fixed != 0 ? fixed : longest_piece();
+                    entries_[e].key = kSummed | length << kPageShift | off;
+                    continue;
+                }
                 uint32_t length = fixed;
                 if (length == 0) {  // of a dense run: to its unit's end or the page's
                     const uint32_t done = (from - call_.source_first) % call_.run;
@@ -473,6 +608,9 @@ namespace nn {
         // Every group with entries gets them, two halves of the slots in turn: while
         // pack works on one, the other's reads are under way.
         bool apply() {
+            if (call_.resident) {
+                return apply_resident();
+            }
             const uint32_t half = call_.slots / 2;
             const uint32_t room = call_.rows_bytes / 2 & ~63u;
             uint32_t pending[2] = {0, 0};
@@ -486,7 +624,7 @@ namespace nn {
                         break;
                     }
                     const uint32_t slot = side * half + n;
-                    read_target(g, slot);
+                    read_target(g, slot, false);
                     if (call_.rows_bytes != 0) {
                         read_runs(g, buckets_[g].head, buckets_[g].count, rows, used);
                     }
@@ -525,40 +663,106 @@ namespace nn {
             if (!core_.flushed(km::kFlushWrites, km::kStWriter)) {
                 return false;
             }
-            for (uint32_t k = 0; k < touched_; ++k) {
-                buckets_[touched_list_[k]] = {};
-            }
-            touched_ = entries_used_ = sums_used_ = 0;
+            forget();
             return true;
         }
 
-        bool long_group(uint32_t g) {
+        // The store is empty again.
+        void forget() {
+            for (uint32_t k = 0; k < touched_; ++k) {
+                buckets_[touched_list_[k]] = {};
+            }
+            touched_ = entries_used_ = sums_ = taken_sums_ = 0;
+        }
+
+        // The groups stay: group g in slot g, read once, written by finish().
+        bool apply_resident() {
+            for (uint32_t t = 0; t < touched_; ++t) {
+                const uint32_t g = touched_list_[t];
+                const bool fresh = !(held_[g >> 5] >> (g & 31) & 1);
+                if (fresh) {
+                    held_[g >> 5] |= 1u << (g & 31);
+                    read_target(g, g, true);
+                } else {
+                    job_for(g, g);
+                }
+                ApplyJob& job = job_of(g);
+                job.flags = fresh ? kJobFirst : 0;
+                job.widen = job.narrow = 0;
+                if (call_.place == kAtRow) {
+                    job.widen = job.rows & ~widened_[g];
+                    widened_[g] |= job.rows;
+                }
+                if (!by_pieces(g, g, job.flags, 0)) {
+                    return false;
+                }
+            }
+            forget();
+            return true;
+        }
+
+        bool finish() {
+            for (uint32_t g = 0; g < call_.buckets; ++g) {
+                if (!(held_[g >> 5] >> (g & 31) & 1)) {
+                    continue;
+                }
+                ApplyJob& job = job_of(g);
+                job.count = 0;
+                job.flags = kJobLast;
+                job.widen = 0;
+                job.narrow = job.rows = call_.place == kAtRow ? widened_[g] : 0;
+                if (!push(g) || !wait_done(1)) {
+                    return false;
+                }
+                write_group(g);
+            }
+            return core_.flushed(km::kFlushWrites, km::kStWriter);
+        }
+
+        // Group g's entries applied to its slot alone, as many runs at a time as the
+        // rows buffer holds; `first` and `last` go to the first and the last piece.
+        bool by_pieces(uint32_t g, uint32_t slot, uint32_t first, uint32_t last) {
+            ApplyJob& job = job_of(slot);
             const uint32_t rows = arena_ + call_.at_rows;
             const uint32_t length = (
                 call_.place == kAtRow ? cols_of(g) : longest_piece()
             );
-            const uint32_t most = call_.rows_bytes / (((length << item_) + 127) & ~63u);
-            read_target(g, 0);
-            ApplyJob& job = job_of(0);
+            const uint32_t most = (
+                call_.rows_bytes == 0
+                    ? buckets_[g].count
+                    : call_.rows_bytes / (((length << item_) + 127) & ~63u)
+            );
+            const uint32_t widen = job.widen, narrow = job.narrow;
             uint32_t e = job.entry;
-            for (uint32_t left = job.count; left != 0;) {
+            for (uint32_t left = buckets_[g].count; left != 0;) {
                 const uint32_t count = least(left, most);
-                uint32_t used = 0;
-                const uint32_t after = read_runs(g, e, count, rows, used);
+                uint32_t used = 0, after = e;
+                if (call_.rows_bytes != 0) {
+                    after = read_runs(g, e, count, rows, used);
+                }
                 if (!core_.flushed(km::kFlushReads, km::kStWriter)) {
                     return false;
                 }
+                const bool begins = left == buckets_[g].count, ends = left == count;
                 job.entry = e;
                 job.count = count;
-                job.flags = (
-                    (left == buckets_[g].count ? kJobFirst : 0) |
-                    (left == count ? kJobLast : 0)
-                );
-                if (!push(0) || !wait_done(1)) {
+                job.flags = (begins ? first : 0) | (ends ? last : 0);
+                job.widen = begins ? widen : 0;
+                job.narrow = ends ? narrow : 0;
+                if (!push(slot) || !wait_done(1)) {
                     return false;
                 }
                 e = after;
                 left -= count;
+            }
+            return true;
+        }
+
+        // A group whose rows do not fit a half: read, applied and written alone.
+        bool long_group(uint32_t g) {
+            read_target(g, 0, false);
+            if (!by_pieces(g, 0, kJobFirst, kJobLast)) {
+                return false;
             }
             write_group(0);
             return core_.flushed(km::kFlushSent, km::kStWriter);
@@ -572,7 +776,16 @@ namespace nn {
         uint16_t* const links_;
         Bucket* const buckets_;
         uint16_t* const touched_list_;
-        uint32_t entries_used_ = 0, sums_used_ = 0, touched_ = 0;
+        uint32_t entries_used_ = 0, touched_ = 0;
+        // sums that have come: which places are taken, and the one of each row
+        uint32_t taken_sums_ = 0, sums_ = 0;
+
+        bool summed_ = false;  // some came since the last merge
+        // of each sum that stays: its key and its place, in the arena
+        volatile tt_l1_ptr uint32_t* const sum_key_;
+        volatile tt_l1_ptr uint32_t* const sum_place_;
+        // of groups that stay: which have a slot's pages, and their widened rows
+        uint32_t held_[2] = {0, 0}, widened_[2] = {0, 0};
         bool ended_ = false;
     };
 
