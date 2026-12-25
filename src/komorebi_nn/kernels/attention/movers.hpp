@@ -100,6 +100,12 @@ namespace nn {
             return true;
         }
 
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return done() ? watch::kDone : reading_ ? watch::kDram : watch::kCompute;
+        }
+#endif
+
     private:
         const Attention& p_;
         const uint32_t arena_, ready_;
@@ -237,10 +243,17 @@ namespace nn {
                 return false;
             }
             cb_pop_front(made_, 1);
+            NN_EVENT(kWritten, left_);
             written_ = false;
             --left_;
             return true;
         }
+
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return done() ? watch::kDone : written_ ? watch::kSends : watch::kCompute;
+        }
+#endif
 
     private:
         void write() {
@@ -317,6 +330,7 @@ namespace nn {
         uint32_t words,
         uint32_t ready
     ) {
+        NN_PART();
         const AttentionSeat here(p, core.args().me);
         if (here.in) {
             fill_tile(arena + p.at_ones, 0x3F803F80, 0);
@@ -351,6 +365,7 @@ namespace nn {
         uint32_t ready,
         uint32_t made
     ) {
+        NN_PART();
         const AttentionSeat here(p, core.args().me);
         if (!here.in) {
             return true;

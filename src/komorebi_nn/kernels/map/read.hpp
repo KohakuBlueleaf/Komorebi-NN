@@ -158,7 +158,8 @@ namespace nn {
         bool hand(Batch& batch) {
             ++out_;
             return (
-                core_.flushed(km::kFlushReads, km::kStReader) && lists_.flush() &&
+                NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader)) &&
+                lists_.flush() &&
                 give(
                     core_, tokens_.work, reinterpret_cast<uint32_t>(&batch) | kWorkBatch
                 )
@@ -415,6 +416,7 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
+        NN_PART();
         if (!keep_block(block, arena)) {
             return false;
         }

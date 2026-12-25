@@ -180,6 +180,7 @@ namespace nn {
             UNPACK((compute.handed(ckernel::ThreadId::PackThreadId)));
             invalidate_l1_cache();
             Batch& batch = *reinterpret_cast<Batch*>(word & ~3u);
+            NN_EVENT(kStarts, batch.first);
             map.run(batch);
 #if defined(TRISC_PACK)
             if (!map.finish(compute, batch, done)) {
@@ -196,6 +197,7 @@ namespace nn {
     inline void run_block(
         km::Compute& compute, const MapTokens& tokens, uint32_t done
     ) {
+        NN_PART();
         for (;;) {
             uint32_t word = 0;
             if (!take(compute, tokens.work, word)) {
