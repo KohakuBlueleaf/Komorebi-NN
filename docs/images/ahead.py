@@ -1,5 +1,6 @@
 """docs/images/ahead-{light,dark}.svg: when Python gives the calls of one training
-step and when the card runs them: the whole step, then 31 calls. python docs/images/ahead.py
+step and when the card runs them: the whole step, then 31 calls.
+python docs/images/ahead.py
 """
 
 import measured

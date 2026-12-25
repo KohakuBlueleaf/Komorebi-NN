@@ -77,9 +77,7 @@ def draw(theme):
     )
     s.text(W - 16, 36, "both then take the same step", SMALL, c["mute"], anchor="end")
     s.add(f'<path d="M16,326 H{W - 16}" stroke="{c["line"]}"/>')
-    s.text(16, 358, "when the second card pays", 17, bold=True)
-    if measured.DRAFT:
-        s.text(W - 16, 358, "draft", SMALL, c["pink"][0], True, anchor="end")
+    s.text(16, 358, "a step on one card and on two", 17, bold=True)
     half = (W - 32 - 40) / 2
     for i, (name, one, two, _) in enumerate(measured.STEP_ON_CARDS):
         bars(s, 16 + i * (half + 40), 394, half, name, (one, two))

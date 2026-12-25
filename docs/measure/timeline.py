@@ -27,7 +27,13 @@ NOTES, NOTES_AT, TICKS = 32768, 65536, 50.0  # ticks of the card's clock a micro
 STAGES = ("forward", "backward", "clip", "update")
 STEPS = 6
 FIRST, CALLS = 62, 31  # of the step, for the figure's closer look
-LETTERS = {"copy": "v", "pages": "v", "attention_backward": "a", "attention": "a"}
+LETTERS = {
+    "copy": "v",
+    "pages": "v",
+    "pull": "v",  # an upload: Komorebi's own
+    "attention_backward": "a",
+    "attention": "a",
+}
 
 
 def prepare(folder):
@@ -196,7 +202,7 @@ def write(folder):
     mine = slice(k * calls, (k + 1) * calls)
     begun, ended, given = begun[mine], ended[mine], kept["at"][:steps][mine]
     marks, zero = kept["marks"][k], kept["marks"][k][0]
-    kind = [kinds[str(h & 0xFF)] for h in rows[mine, 1]]
+    kind = [kinds.get(str(h & 0xFF), "pull") for h in rows[mine, 1]]
     letter = [LETTERS.get(name, name[0]) for name in kind]
     # the band: which family worked most in each of so many equal times
     whole, cuts = spans[k], 180

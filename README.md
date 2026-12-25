@@ -11,19 +11,20 @@ call of any shape runs at once, with nothing to compile and nothing to capture. 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/teaser-dark.svg">
-  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: lines of examples/diffusion.py, the device argument whose default is tt, the loss, backward and the optimizer's step; a linear layer, attention, a norm and a GELU, each in the colour of the kernel it runs; a batch of 160 images after steps of 128, with nothing to compile; and komorebi_nn.mesh([0, 1]) for two cards. The card runs it by itself: Python gives calls and goes on, the calls wait in a queue in the card, 120 cores all work on one product; one training step as a band of its kernels; a diffusion model's step on one card, on two and on a V100. What comes out: a 1024 x 1024 picture of an autumn lake with a red gate, four small pictures learned on the card beside the same four learned on a V100, and four measured numbers.">
+  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: lines of examples/diffusion.py, the device argument whose default is tt, the loss, backward and the optimizer's step; a linear layer, attention, a norm and a GELU, each in the colour of the kernel it runs; a batch of 160 images after steps of 128, with nothing to compile; and komorebi_nn.mesh([0, 1]) for two cards. The card runs it by itself: Python gives calls and goes on, the calls wait in a queue in the card, 120 cores all work on one product; one training step on two lines of time, where Python has given the forward pass after 9 ms and the card ends it after 28, of 98 in all; the step of a larger model on one card, on two and on a V100. What comes out: a 1024 x 1024 picture of an autumn lake with a red gate, four small pictures learned on the card beside the same four learned on a V100, and four measured numbers.">
 </picture>
 
 *Left, real lines of the examples, in the colour of the kernel each one runs. Middle, the card: Python only gives the
-calls, a queue in the card starts them. Right, what came out of it.*
+calls, a queue in the card starts them; in the step, Python's time is above and the card's below. Right, what came out
+of it.*
 
 | Program | Komorebi-NN | TT-NN | tt-xla | V100 |
 |---|---:|---:|---:|---:|
 | Matrix product, 1024 x 1024 x 1024 | **41 µs** † | 92 µs † | *open* | |
 | SDXL U-Net, a step with guidance, 1024 x 1024 | **275 ms** † | *open* | *open* | |
 | SDXL VAE, decoding 1024 x 1024 | **198 ms** † | *open* | 3.1 s, not finite † | |
-| Training a diffusion transformer, 32.6 M parameters, a step of 128 images | **0.47 s** † | *open* | *open* | 0.70 s † |
-| Training a vision transformer, 300 steps of 128 images | **15.3 s** † | *open* | *open* | 41.2 s † |
+| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | **98 ms** | *open* | *open* | 227 ms |
+| The same with 32.6 M parameters | **276 ms** | *open* | *open* | 665 ms |
 
 † *Draft: from earlier runs, not all measured the same way; each is replaced by its row in docs/measured.md.*
 
@@ -156,7 +157,7 @@ each one, and [operators](docs/internals/operators.md) lists what is missing.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-dark.svg">
-  <img src="docs/images/ahead-light.svg" width="880" alt="One training step of 1,468 calls on two lines of time, 98 ms long. Python gives the forward pass in 7 ms, the card ends it after 28; in the backward pass the list is full and Python stays 272 calls ahead; both reach the end of the step together. Below, 31 calls of the forward pass: Python gives them in 0.8 ms, the card runs them over 6 ms, one kernel close after the other.">
+  <img src="docs/images/ahead-light.svg" width="880" alt="One training step of 1,464 calls on two lines of time, 98 ms long. Python gives the forward pass in 9 ms, the card ends it after 28; in the backward pass the list is full and Python stays 284 calls ahead; both reach the end of the step together. Below, 31 calls of the forward pass: Python gives them in 1 ms, the card runs them over 7 ms, one kernel close after the other.">
 </picture>
 
 *A step of `examples/diffusion.py`, 7.4 M parameters. Python is done with the forward pass while the card is at its
@@ -168,8 +169,10 @@ What does cost is asking for a value (`loss.item()`, a print): Python waits for 
 
 ## Two cards are one device
 
-> *Figure 6, to be drawn: one training step on two cards; what each holds, what crosses the links, the time for a small
-> and a large model.*
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">
+  <img src="docs/images/cards-light.svg" width="880" alt="One training step of 128 images on two cards. Each card holds its half of the batch, all the parameters and the gradients of its half; arrows both ways between them add the gradients over the four links, 26 MB a step for the small model. Below, the time of a step: 7.4 M parameters, 98 ms on one card and 66 on two, 1.49 times as fast; 32.6 M, 276 and 180 ms, 1.53 times as fast.">
+</picture>
 
 *Parameters are on both cards, the batch is split, and the gradients are added over the links between them.*
 
@@ -177,8 +180,12 @@ After `komorebi_nn.mesh([0, 1])`, or with `KOMOREBI_NN_CARDS=2`, both cards are 
 split over them where that takes less time, parameters are kept on each, and random numbers are the same as on one card.
 `shard`, `replicate`, `colwise` and `rowwise` place a tensor by hand, and `placement(x)` tells where one is.
 
-A second card pays when a step has work enough. A transformer of 5 M parameters on images of 65 tokens trained 1.3 times
-as fast on two cards with 128 images a step, and 1.6 times with 512.
+What a second card gives depends on how much a step computes beside what it exchanges:
+
+| Diffusion transformer, a step of 128 images | One card | Two cards | | Over the links |
+|---|---:|---:|---:|---:|
+| 7.4 M parameters | 98 ms | **66 ms** | 1.49 x | 26 MB |
+| 32.6 M parameters | 276 ms | **180 ms** | 1.53 x | 151 MB |
 
 ## Right numbers
 

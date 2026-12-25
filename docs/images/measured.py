@@ -18,59 +18,59 @@ WORDS_THAT_DIFFER = [
 # when it is full. CLOSER: 31 calls in a row, (operator, family, given, begun, ended),
 # in us.
 # timeline begins
-STEP_MS = 98.3
+STEP_MS = 97.7
 STEP = (
-    "vmmmmmmmmmmmmammmmmmmmmmmmmmammmmmmmmmmmmmmammpmmmvvmrmrmmmm"
-    "rmmrmmavvrmrvmrmmmmrmrmmpavrmmvmrmmmmrmmmmravvrmrmvmmmmmmmrm"
-    "mavvrmmvmrpmmmrmrmmpavrrmrvmmmmmrmmrmravvrmrmmmmmmmmmmvvmmmm"
+    "vmvmmmmmmmmmmammmmmmmmmmmmmmammmmmmmmmmmmmmammpmmmvvmmvmmmmm"
+    "rmmrmmpvvrmmvmmpmmmrmmvmravvrmrmmvrrrrmmrmmpavrrmvmmpmmmmmrm"
+    "mravrmmvmmpmmmrmmrmravvrmrmmrpmmrmmrmmavvrmrmvvrmmmmmmvvmmmm"
 )
 STAGES = [
-    ("forward", 0.0, 6.8, 0.5, 28.2),
-    ("backward", 6.8, 67.4, 24.9, 92.3),
-    ("clip", 67.4, 92.7, 92.0, 96.7),
-    ("update", 92.7, 95.8, 96.6, 98.3),
+    ("forward", 0.0, 8.8, 0.5, 28.2),
+    ("backward", 8.8, 67.3, 24.9, 91.7),
+    ("clip", 67.3, 92.1, 91.6, 96.3),
+    ("update", 92.1, 96.2, 96.2, 97.7),
 ]
-STEP_CALLS = 1468
+STEP_CALLS = 1464
 LIST_LINES = 2041
-LIST_CALLS = 272
-WAITED_FOR_PYTHON_MS = 0.37
+LIST_CALLS = 284
+WAITED_FOR_PYTHON_MS = 0.53
 CLOSER = [
-    ("linear", "p", 0, 2368, 2689),
-    ("gelu", "m", 28, 2695, 3242),
-    ("_to_copy", "m", 52, 66, 193),
-    ("_to_copy", "m", 65, 173, 397),
-    ("linear", "p", 83, 3250, 3516),
-    ("mul", "m", 115, 3522, 3627),
-    ("add", "m", 138, 3637, 3844),
-    ("silu", "m", 167, 185, 404),
-    ("_to_copy", "m", 187, 202, 413),
-    ("_to_copy", "m", 198, 389, 538),
-    ("_to_copy", "m", 210, 408, 545),
-    ("linear", "p", 228, 3850, 3967),
-    ("native_layer_norm", "n", 286, 3852, 4048),
-    ("add", "m", 323, 3974, 4080),
-    ("mul", "m", 347, 4082, 4287),
-    ("add", "m", 364, 4294, 4496),
-    ("_to_copy", "m", 404, 423, 556),
-    ("_to_copy", "m", 419, 536, 562),
-    ("_to_copy", "m", 431, 4503, 4631),
-    ("linear", "p", 447, 4636, 4883),
-    ("_scaled_dot_product_fused_attention_overrideable", "a", 501, 4889, 5243),
-    ("_to_copy", "m", 556, 1292, 1414),
-    ("_to_copy", "m", 571, 1294, 1420),
-    ("linear", "p", 590, 5251, 5370),
-    ("mul", "m", 622, 5376, 5487),
-    ("add", "m", 646, 5496, 5705),
-    ("native_layer_norm", "n", 678, 5711, 5899),
-    ("add", "m", 712, 4059, 4092),
-    ("mul", "m", 738, 5905, 6109),
-    ("add", "m", 758, 6115, 6319),
-    ("_to_copy", "m", 781, 2374, 2703),
+    ("linear", "p", 0, 2856, 3120),
+    ("mul", "m", 39, 3126, 3244),
+    ("add", "m", 68, 3253, 3459),
+    ("silu", "m", 103, 108, 169),
+    ("_to_copy", "m", 127, 133, 176),
+    ("_to_copy", "m", 144, 150, 182),
+    ("_to_copy", "m", 159, 171, 194),
+    ("linear", "p", 183, 3466, 3553),
+    ("native_layer_norm", "n", 259, 3467, 3658),
+    ("add", "m", 307, 3559, 3686),
+    ("mul", "m", 357, 3688, 3891),
+    ("add", "m", 389, 3897, 4102),
+    ("_to_copy", "m", 425, 772, 903),
+    ("_to_copy", "m", 443, 773, 910),
+    ("_to_copy", "m", 459, 4108, 4237),
+    ("linear", "p", 484, 4242, 4475),
+    ("_scaled_dot_product_fused_attention_overrideable", "a", 555, 4480, 4823),
+    ("_to_copy", "m", 619, 899, 1017),
+    ("_to_copy", "m", 638, 900, 1023),
+    ("linear", "p", 662, 4831, 4949),
+    ("mul", "m", 703, 4954, 5069),
+    ("add", "m", 731, 5077, 5286),
+    ("native_layer_norm", "n", 769, 5293, 5479),
+    ("add", "m", 811, 3667, 3697),
+    ("mul", "m", 844, 5485, 5689),
+    ("add", "m", 872, 5695, 5900),
+    ("_to_copy", "m", 907, 1978, 2305),
+    ("_to_copy", "m", 925, 1979, 2312),
+    ("_to_copy", "m", 939, 5907, 6034),
+    ("linear", "p", 965, 6040, 6358),
+    ("gelu", "m", 994, 6363, 6912),
 ]
 # timeline ends
 
 # A training step of examples/diffusion.py with 32.6 M parameters, seconds.
-TRAINING = [("one card", 0.467), ("two cards", 0.31), ("V100", 0.70)]
+TRAINING = [("one card", 0.276), ("two cards", 0.181), ("V100", 0.665)]
 
 # Kohaku-XL Zeta, 1024 x 1024, 28 steps, bf16, one card.
 PICTURE_SECONDS = 9.3
@@ -115,7 +115,7 @@ FAMILIES = {
 
 # A training step of examples/diffusion.py: (model, ms on one card, ms on two, MB that
 # cross the links a step).
-STEP_ON_CARDS = [("7.4 M", 234, 162, 0), ("32.6 M", 467, 310, 0)]
+STEP_ON_CARDS = [("7.4 M", 97.8, 65.6, 25.9), ("32.6 M", 275.6, 180.5, 151.4)]
 
 # Torch's own samples of every operator on one card: run, refused by name, differing by
 # bf16's rounding in sums that cancel, wrong.
