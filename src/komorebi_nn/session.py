@@ -2,9 +2,11 @@
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
 import contextlib
+import copy
 import functools
 import hashlib
 import importlib.util
+import math
 import os
 import re
 import sys
@@ -197,7 +199,7 @@ class Cards:
         **session,
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
-        self.like = {}  # page_like()'s, by dtype
+        self.like = {}  # a small tensor of each dtype, for described()
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -332,12 +334,15 @@ class Cards:
             own.ahead(kernel.example(self.session, own))
         return {own: (0, self.session.graph.ranks)}
 
-    def page_like(self, dtype):
-        """A buffer whose pages are a tile of `dtype`: how kernels find pages."""
+    def described(self, shape, dtype):
+        """A tensor of the queue's memory as a class is made for: its address comes
+        with every command."""
         if dtype not in self.like:
-            tensor = self.session.empty((32, 32), dtype, layout="tile")
-            self.like[dtype] = tensor.buffer
-        return self.like[dtype]
+            self.like[dtype] = self.session.empty((32, 32), dtype, layout="tile")
+        tensor = copy.copy(self.like[dtype])
+        tensor.shape = tuple(shape)
+        tensor.pages = math.prod(shape) // 1024
+        return tensor
 
     def _room(self, most):
         """The bytes of every bank the arena takes (of `most` in all), and the banks."""

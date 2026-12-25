@@ -21,11 +21,11 @@
     y = matmul(x, w)
 """
 
+import importlib
 import threading
 
 import komorebi as km
 import torch
-from komorebi.device.tensor import Tensor as Described
 
 from komorebi_nn import _C
 
@@ -62,30 +62,15 @@ def example(session, own):
     return made(Example, session, own, x=x, w=w, y=y).lowered
 
 
-class _Pages:
-    """The buffer of a tensor in the queue's memory: a class is planned for its shape,
-    and given its address with every command."""
-
-    address = 0
-
-    def __init__(self, like, tiles):
-        self.page_size, self.num_pages = like.page_size, tiles
-        self.aligned_page_size = like.aligned_page_size
-        self.size = tiles * like.page_size
-        self.accessor_args = like.accessor_args
-
-
 class _Planned:
     """A kernel's class made for some shapes: a program of the open run."""
 
     def __init__(self, cards, cls, tensors, constants, fidelity):
         session, run, own = cards.session, cards.run, cards.programs[0]
-        described = {}
-        for name, (shape, dtype) in tensors.items():
-            tiles = shape.numel() // 1024
-            like = cards.page_like(DTYPES[dtype])
-            pages = _Pages(like, tiles)
-            described[name] = Described(pages, shape, DTYPES[dtype], "tile")
+        described = {
+            name: cards.described(shape, DTYPES[dtype])
+            for name, (shape, dtype) in tensors.items()
+        }
         options = {} if fidelity is None else {"fidelity": fidelity}
         self.made = made(cls, session, own, **options, **described, **constants)
         run.addon(self.made.lowered)
@@ -144,8 +129,7 @@ class Kernel:
         return self._plan(tensors)[0]
 
     def _plan(self, tensors):
-        from komorebi_nn import device  # noqa: PLC0415
-
+        device = importlib.import_module("komorebi_nn.device")  # not the function
         dtype = self.dtype or tensors[0].dtype
         shape = torch.Size(self.shape(*tensors))
         constants = {
