@@ -158,8 +158,8 @@ namespace nn::plan {
 
         static constexpr int kNone = -1;
 
-        // The least run worth a vector instruction of its own.
-        static constexpr int64_t kLeastRun = 8;
+        // Of runs worth a vector instruction each.
+        static constexpr int64_t kMostRunsAPage = 128;
 
         bool read_loops() {
             const Side &from = move_.from, &to = move_.to;
@@ -176,18 +176,27 @@ namespace nn::plan {
                 Turns turns{loop.size, {}, {}, 1};
                 for (uint32_t axis = 0; axis < 3; ++axis) {
                     if (steps[axis] != 0) {
-                        if (turns.from.step != 0 || (steps[axis] < 0 && !whole_)) {
+                        if (turns.from.step != 0) {
                             return false;
                         }
                         turns.from = {axis, steps[axis]};
                     }
                 }
-                if (turns.from.step == 0 && !whole_) {
-                    return false;
-                }
                 const bool on_m = i < move_.loops_m;
                 const bool on_r = !on_m && i < move_.loops_m + move_.loops_r;
                 turns.to = {uint32_t(on_m ? kAxisM : on_r ? kAxisR : kAxisC), loop.to};
+                if (turns.from.step < 0 && !whole_) {
+                    if (!on_m) {
+                        return false;
+                    }
+                    const int32_t last = loop.size - 1;
+                    Place& at = move_.from.at;
+                    int32_t* const places[3] = {&at.m, &at.r, &at.c};
+                    *places[turns.from.axis] += last * turns.from.step;
+                    move_.to.at.m += last * turns.to.step;
+                    turns.from.step *= -1;
+                    turns.to.step *= -1;
+                }
                 loops_.push_back(turns);
             }
             return whole_ || !loops_.empty();
@@ -231,7 +240,14 @@ namespace nn::plan {
             } else {
                 return false;
             }
-            return loops_[run_].turns >= kLeastRun;
+            const int64_t pages = (
+                int64_t(move_.count_m) * move_.count_tr * move_.count_tc
+            );
+            int64_t runs = 1;
+            for (size_t i = 0; i < loops_.size(); ++i) {
+                runs *= int(i) == run_ ? 1 : loops_[i].turns;
+            }
+            return runs <= pages * kMostRunsAPage;
         }
 
         // Whether each target page is one source page turned, the inner two loops alone
@@ -375,7 +391,8 @@ namespace nn::plan {
                 count *= extent(from, axis, false);
             }
             for (const Turns& loop : loops_) {
-                count *= fine(from, from ? loop.from : loop.to) ? 1 : loop.each;
+                const Along& along = from ? loop.from : loop.to;
+                count *= along.step == 0 || fine(from, along) ? 1 : loop.each;
             }
             return count;
         }
@@ -617,7 +634,7 @@ namespace nn::plan {
                 const Turns& loop = loops_[i];
                 const Along& along = from ? loop.from : loop.to;
                 slots_[from][i] = 0;
-                if (fine(from, along) || loop.each == 1) {
+                if (along.step == 0 || fine(from, along) || loop.each == 1) {
                     continue;
                 }
                 slots_[from][i] = slot;
@@ -747,7 +764,7 @@ namespace nn::plan {
             return true;
         }
 
-        const Move& move_;
+        Move move_;  // its reversed loops the other way round on both sides
         const Card& card_;
         const bool whole_;
         std::vector<Turns> loops_;

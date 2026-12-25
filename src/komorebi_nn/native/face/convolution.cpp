@@ -25,7 +25,7 @@ namespace knn::face {
 
         T product(
             const T& x,
-            const T& w,
+            const Input& w,
             const OptTensor& bias,
             const Window& win,
             int64_t groups,
@@ -33,9 +33,7 @@ namespace knn::face {
         ) {
             const DType held = held_as(dtype);
             return (
-                make(
-                    bridge().conv(image(x), input(w), input(bias), win, groups, held), dtype
-                )
+                make(bridge().conv(image(x), w, input(bias), win, groups, held), dtype)
             );
         }
 
@@ -123,14 +121,16 @@ namespace knn::face {
             }
             T spread = grad;
             if (grad.sizes() != Ints(sizes)) {
-                spread = at::zeros(sizes, grad.options());
+                auto last = sizes;  // zeros [N, .., C], the order images lie in
+                last.erase(last.begin() + 1);
+                last.push_back(out);
+                spread = at::zeros(last, grad.options()).movedim(-1, 1);
                 T places = spread;
                 for (int i = 0; i < n; ++i) {
                     places = places.slice(i + 2, 0, std::nullopt, win.stride[i]);
                 }
                 places.copy_(grad);
             }
-            std::vector<int64_t> turned;
             for (int i = 0; i < n; ++i) {
                 const int64_t reach = win.dilation[i] * (w.size(i + 2) - 1);
                 const int64_t low = reach - win.pad_low[i];
@@ -143,19 +143,23 @@ namespace knn::face {
                 spread = spread.narrow(i + 2, first, end - first);
                 under.pad_low[i] = std::max<int64_t>(low, 0);
                 under.pad_high[i] = std::max<int64_t>(high, 0);
-                if (w.size(i + 2) > 1) {
-                    turned.push_back(i + 2);
-                }
             }
-            auto split = w.sizes().vec();
-            split[0] /= groups;
-            split.insert(split.begin(), groups);
-            auto joined = w.sizes().vec();
-            joined[0] = in;
-            joined[1] = out / groups;
-            T kernel = w.reshape(split).transpose(1, 2).reshape(joined);
-            kernel = turned.empty() ? kernel : kernel.flip(turned);
-            return product(spread, kernel, {}, under, groups, dtype);
+            T kernel = w.transpose(0, 1);
+            if (groups > 1) {
+                auto split = w.sizes().vec(), joined = split;
+                split[0] /= groups;
+                split.insert(split.begin(), groups);
+                joined[0] = in;
+                joined[1] = out / groups;
+                kernel = w.reshape(split).transpose(1, 2).reshape(joined);
+            }
+            Input turned = input(kernel);
+            for (int d = 2; d < n + 2; ++d) {
+                turned.view
+                    .offset += ((turned.view.sizes[d] - 1) * turned.view.strides[d]);
+                turned.view.strides[d] *= -1;
+            }
+            return product(spread, turned, {}, under, groups, dtype);
         }
 
         // The gradient of a weight of `w_sizes`: a product of `grad` and, for each of
@@ -205,22 +209,23 @@ namespace knn::face {
                     inside.copy_(padded);
                     padded = zeros;
                 }
-                std::vector<T> parts;
-                for (int64_t tap = 0; tap < taps; ++tap) {
-                    T part = padded;
-                    int64_t left = tap;
-                    for (int64_t i = n - 1; i >= 0; --i) {
-                        const int d = static_cast<int>(i);
-                        const int64_t first = left % window[i] * win.dilation[d];
-                        const int64_t span = win.stride[d] * (grad.size(i + 2) - 1) + 1;
-                        part = part.slice(i + 1, first, first + span, win.stride[d]);
-                        left /= window[i];
-                    }
-                    // [N, .., C] as [groups, N, .., C / groups]
-                    part = part.unflatten(-1, {groups, in}).movedim(-2, 0);
-                    parts.push_back(part);
+                // every window at once, [N, .., C, ..window], a view of the image
+                T windows = padded;
+                for (int i = 0; i < n; ++i) {
+                    const int64_t reach = win.dilation[i] * (window[i] - 1) + 1;
+                    windows = (
+                        windows.narrow(
+                            i + 1, 0, win.stride[i] * (grad.size(i + 2) - 1) + reach
+                        )
+                    );
+                    windows = windows.unfold(i + 1, reach, win.stride[i]);
+                    windows = windows.slice(-1, 0, std::nullopt, win.dilation[i]);
                 }
-                met = at::stack(parts, -2).reshape({groups, rows, taps * in});
+                // as [groups, N, .., ..window, C / groups]
+                windows = windows.unflatten(n + 1, {groups, in})
+                              .movedim(n + 1, 0)
+                              .movedim(n + 2, -1);
+                met = windows.reshape({groups, rows, taps * in});
             }
             const T sums = channels_last(grad)
                                .reshape({rows, groups, out / groups})
@@ -323,7 +328,7 @@ namespace knn::face {
                 return blank(sizes, dtype);
             }
             if (!transposed) {
-                return product(x, w, bias, win, groups, dtype);
+                return product(x, input(w), bias, win, groups, dtype);
             }
             if (!given(bias)) {
                 return input_grad(x, w, sizes, win, groups, dtype);
@@ -358,7 +363,7 @@ namespace knn::face {
             }
             const auto dtype = x.scalar_type();
             if (wanted[0]) {
-                dx = transposed ? product(grad, w, {}, win, groups, dtype)
+                dx = transposed ? product(grad, input(w), {}, win, groups, dtype)
                                 : input_grad(grad, w, x.sizes(), win, groups, dtype);
                 // An output_padding of a stride or more reaches past x.
                 for (int64_t i = 2; i < x.dim(); ++i) {
