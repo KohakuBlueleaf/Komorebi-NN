@@ -93,8 +93,24 @@ before the others. A weight is gathered once a training step.
 | move, write, a view as an operand | where the base is, when the view keeps each card's elements on it |
 
 A term is held in fp32 whatever the result's dtype, and the combined sum is rounded
-once, so two cards give a bf16 result as good as one card's. `partial` never leaves
-a call.
+once, so two cards give a bf16 result as good as one card's.
+
+### Gradients are summed together
+
+A product, a reduction and the gradients of a weight or a bias may leave their result *open*: placed
+`partial`, each card with its own term (`placement()` says `Partial(sum)`). The first read of any
+open tensor sums the terms of all of them, in the same few commands for one tensor or a hundred:
+each card takes its share of all the pages from every card (`fetch` with a list of tensors),
+adds the shares up in fp32, rounds once and gives its share back to every card. So a training step's
+backward exchanges nothing, and the optimizer, a norm or a clip sums once.
+
+- Adding two open tensors and scaling one by a number work on the terms and stay open: gradients
+  accumulate without an exchange. Everything else is a read, also writing a part in place.
+- A result that dies or is overwritten before it is read is never summed.
+- The terms are held in fp32, at most 256 MiB of them on a card; then they are summed.
+
+Below the face (`closed()`, `on_terms()` in `face/tensor.cpp`) only `Bridge::closed`, `has_terms` and
+`on_terms` take an open tensor.
 
 ## Every Core ATen operator
 

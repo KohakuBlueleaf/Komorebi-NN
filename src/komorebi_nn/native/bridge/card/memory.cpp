@@ -5,6 +5,7 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/expr.hpp"
+#include "kernels/exchange/exchange.h"
 
 namespace knn {
 
@@ -12,6 +13,7 @@ namespace knn {
 
         constexpr int64_t kTileSide = 32;
         constexpr int64_t kFetchCores = 32;  // more ask faster than the links bring
+        constexpr size_t kStretches = KNQ_BLOCK_WORDS * 4 / sizeof(nn::Stretch);
 
         // Where a box lies in a grid stored in row-major order: `runs` runs of `run`
         // places side by side; null when it is not such.
@@ -340,12 +342,21 @@ namespace knn {
             exchange(from, to);
             return;
         }
-        count("exchange");
         const int n = cards();
         if (in.placement.kind == Placement::kPartial && n > 1) {
-            combine(in, out);
+            const bool whole = (
+                out.placement == Placement::same() && out.layout == in.layout
+            );
+            const Tensor sum = (
+                whole ? out : make(out.dtype, in.layout, in.shape, Placement::same())
+            );
+            combine({&in, 1}, {&sum, 1});
+            if (!whole) {
+                exchange(sum, out);
+            }
             return;
         }
+        count("exchange");
         if (in.dtype != out.dtype) {
             const Tensor cast = make(out.dtype, out.layout, in.shape, in.placement);
             Expr same;
@@ -373,82 +384,133 @@ namespace knn {
         }
     }
 
-    // Each card adds up an equal share of the pages, then the shares are gathered: no
-    // element crosses twice more than it has to, and every card has the same sum.
-    void CardMemory::combine(const Tensor& in, const Tensor& out) {
+    void CardMemory::listed(
+        std::span<const Tensor> parts, const Tensor& shares, int turn, bool packs
+    ) {
         const int n = cards();
-        const int64_t pages = Pages(in, n, 0).count();
-        const Dims flat{
-            pages, kTileSide, kTileSide
-        };  // the pages as tiles, padding and all
-        const Tensor terms{in.dtype, Layout::tile, Placement::same(), flat, in.storage};
-        std::vector<Operand> given;
-        given.emplace_back(terms, n);
-        given[0].placement = Placement::split(0);
-        for (int c = 0; c < n; ++c) {
-            const Range share = extent(pages, n, c);
-            given[0].views[c].sizes[0] = share.size;
-            given[0].views[c].offset = share.begin * kPageElements;
+        const auto bytes = static_cast<uint32_t>(bytes_of(shares.dtype, kPageElements));
+        std::vector<int64_t> first{0};  // the page each part begins at, and the end
+        for (const Tensor& part : parts) {
+            first.push_back(first.back() + Pages(part, n, 0).count());
         }
-        for (int turn = 1; turn < n; ++turn) {
-            const Tensor term = make(in.dtype, Layout::tile, flat, Placement::split(0));
-            std::vector<std::optional<Fetch>> parts(n);
+        std::vector<int64_t> done(n, 0);
+        for (bool more = true; more;) {  // as many commands as the longest list takes
+            more = false;
+            std::vector<std::optional<Command>> commands(n);
+            std::vector<std::vector<nn::Stretch>> lists(n);
             for (int c = 0; c < n; ++c) {
-                const Range share = extent(pages, n, c);
-                if (share.size != 0) {
-                    parts[c] = Fetch{
-                        (c + turn) % n, {share.begin, share.size}, {0, share.size}
-                    };
+                const int from = (c + turn) % n;
+                const Range share = extent(first.back(), n, packs ? c : from);
+                const int64_t begin = share.begin + done[c];
+                int64_t at = begin;
+                const int64_t end = share.begin + share.size;
+                auto k = (
+                    static_cast<size_t>(
+                        std::upper_bound(first.begin(), first.end(), at) -
+                        first.begin() - 1
+                    )
+                );
+                for (; at < end && lists[c].size() < kStretches; ++k) {
+                    const int64_t pages = std::min(first[k + 1], end) - at;
+                    if (pages != 0) {
+                        lists[c].push_back({
+                            address(parts[k], packs ? from : c),
+                            static_cast<uint32_t>(at - first[k]),
+                            static_cast<uint32_t>(pages)
+                        });
+                    }
+                    at += pages;
                 }
+                if (at == begin) {
+                    continue;
+                }
+                const auto offset = static_cast<uint32_t>(done[c]);
+                done[c] += at - begin;
+                more = more || at < end;
+                Command command;
+                command.handler = fetch_ & 0xFF;
+                command.program = fetch_ >> 8;
+                command.cores = static_cast<uint32_t>(
+                    std::min<int64_t>({at - begin, kFetchCores, queue_->cores(c)})
+                );
+                command.args = {
+                    packs ? address(shares, c) : 0,
+                    static_cast<uint32_t>(at - begin),
+                    packs ? 0 : address(shares, from),
+                    static_cast<uint32_t>(from),
+                    bytes,
+                    packs ? offset : 0,
+                    packs ? 0 : offset,
+                    0,
+                    0,
+                    packs ? nn::kListedThere : nn::kListedHere,
+                };
+                command.block = {
+                    reinterpret_cast<const uint32_t*>(lists[c].data()),
+                    lists[c].size() * sizeof(nn::Stretch) / 4
+                };
+                commands[c] = command;
             }
-            fetch(terms, term, parts);
-            given.emplace_back(term, n);
+            if (first.back() != 0) {
+                const std::span<const Tensor> whole{&shares, 1};
+                queue_->call(
+                    "exchange",
+                    packs ? parts : whole,
+                    packs ? whole : parts,
+                    commands,
+                    turn != 0
+                );
+            }
+        }
+    }
+
+    // Each card adds up an equal share of all the pages, padding and all, then the
+    // shares are gathered: no element crosses twice more than it has to, every card has
+    // the same sums, and many small tensors take as many commands as one.
+    void CardMemory::combine(
+        std::span<const Tensor> terms, std::span<const Tensor> sums
+    ) {
+        count("exchange");
+        const int n = cards();
+        int64_t pages = 0;
+        for (const Tensor& term : terms) {
+            pages += Pages(term, n, 0).count();
+        }
+        const DType held = terms[0].dtype, result = sums[0].dtype;
+        const auto how = terms[0].placement.combine;
+        const auto shares = [&](DType dtype) {
+            const Dims tiles{pages, kTileSide, kTileSide};
+            return make(dtype, Layout::tile, tiles, Placement::split(0));
+        };
+        std::vector<Operand> given;
+        for (int turn = 0; turn < n; ++turn) {
+            const Tensor share = shares(held);
+            listed(terms, share, turn, true);
+            given.emplace_back(share, n);
         }
         while (given.size() > 1) {
             const size_t taken = std::min<size_t>(given.size(), kMapInputs);
             const bool last = taken == given.size();
             Expr sum;
-            Value value = sum.input(in.dtype);
+            Value value = sum.input(held);
             for (size_t i = 1; i < taken; ++i) {
-                const Value next = sum.input(in.dtype);
+                const Value next = sum.input(held);
                 value = (
-                    in.placement.combine == Placement::kSum
+                    how == Placement::kSum
                         ? value + next
-                        : in.placement.combine == Placement::kMax
+                        : how == Placement::kMax
                             ? max(value, next)
                             : min(value, next)
                 );
             }
             sum.output(value);
-            const Operand to(
-                make(
-                    last ? out.dtype : in.dtype, Layout::tile, flat, Placement::split(0)
-                ),
-                n
-            );
+            const Operand to(shares(last ? result : held), n);
             map(sum.lower(), {given.data(), taken}, {&to, 1});
             given.erase(given.begin(), given.begin() + taken);
             given.insert(given.begin(), to);
         }
-        const bool whole = (
-            out.placement.kind != Placement::kSplit && out.layout == in.layout
-        );
-        const Tensor gathered = (
-            whole ? out : make(out.dtype, in.layout, in.shape, Placement::same())
-        );
-        exchange(
-            given[0].base,
-            Tensor{
-                out.dtype,
-                Layout::tile,
-                gathered.placement,
-                flat,
-                gathered.storage,
-                gathered.offset
-            }
-        );
-        if (!whole) {
-            exchange(gathered, out);
+        for (int turn = 0; turn < n; ++turn) {
+            listed(sums, given[0].base, turn, false);
         }
     }
 

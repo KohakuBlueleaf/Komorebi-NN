@@ -282,6 +282,13 @@ namespace knn::face {
             const T& self, const T& other, const S& alpha, T& out, double sign
         ) {
             fit(out, at::infer_size(self.sizes(), other.sizes()));
+            const auto sum = [&](Value a, Value b) {
+                b = alpha.equal(1) ? b : b * alpha.toDouble();
+                return sign < 0 ? a - b : a + b;
+            };
+            if (!alpha.isComplex() && on_terms(out, self, &other, sum)) {
+                return out;
+            }
             Map m(out);
             if (alpha.isComplex()) {
                 return add_scaled(self, other.mul(alpha), 1, out, sign);
@@ -317,7 +324,25 @@ namespace knn::face {
             return at::sub(other, self, alpha);
         }
 
+        // out = `t` scaled by a number, on its terms where it is open.
+        bool scaled(const T& t, const T& by, T& out, bool divides) {
+            if (t.is_cpu() || !Bridge::is_open(storage_of(t).base)) {
+                return false;
+            }
+            const auto n = number(by);
+            if (!n || n->isComplex()) {
+                return false;
+            }
+            fit(out, t.sizes());
+            return on_terms(out, t, nullptr, [&](Value v, Value) {
+                return divides ? v / n->toDouble() : v * n->toDouble();
+            });
+        }
+
         T& mul_out(const T& self, const T& other, T& out) {
+            if (scaled(self, other, out, false) || scaled(other, self, out, false)) {
+                return out;
+            }
             if (!out.is_complex()) {
                 return binary(
                     self,
@@ -339,6 +364,9 @@ namespace knn::face {
         }
 
         T& div_out(const T& self, const T& other, T& out) {
+            if (scaled(self, other, out, true)) {
+                return out;
+            }
             if (
                 other.is_cpu() && other.dim() == 0 && other.item().equal(1) &&
                 out.scalar_type() == self.scalar_type()

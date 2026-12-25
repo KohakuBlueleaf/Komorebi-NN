@@ -10,10 +10,11 @@ from komorebi_nn import _C
 
 
 def placement(tensor):
-    """ "Replicated", or "Sharded(dim=d)" with d a dim of `tensor`."""
+    """ "Replicated", or "Sharded(dim=d)" with d a dim of `tensor`; "Partial(sum)" for a
+    gradient that each card holds its own term of until it is read."""
     place = _C.placement(tensor)
-    if place == "same":
-        return "Replicated"
+    if place in ("same", "partial"):
+        return "Replicated" if place == "same" else "Partial(sum)"
     return place.replace("split(", "Sharded(dim=")
 
 

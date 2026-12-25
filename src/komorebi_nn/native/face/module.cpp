@@ -212,8 +212,11 @@ namespace knn::face {
 
         // ---- placement ----
 
-        // "same", or the dim of `t` it is split on.
+        // "same", the dim of `t` it is split on, or "partial": a term on each card.
         std::string placement(const T& t) {
+            if (bridge().has_terms(storage_of(t).base)) {
+                return "partial";
+            }
             const Input in = elements(t);
             const Placement p = in.base.placement;
             if (bridge().cards() == 1 || p == Placement::same()) {

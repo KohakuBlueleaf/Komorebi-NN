@@ -22,12 +22,14 @@ namespace knn {
     std::vector<View> parts_of(const View& view, Placement at, int cards);
 
     // One way to run a call: where it wants each input, where its result is, the part
-    // of the work its busiest card does, and the bytes exchanged for the result.
+    // of the work its busiest card does, and the bytes exchanged for the result; open:
+    // together with those of other results, later.
     struct Way {
         std::vector<Placement> inputs;
         Placement out;
         double part = 1;
         double bytes = 0;
+        bool open = false;
     };
 
     // The common shape of two that broadcast; raises naming both when they do not.
