@@ -278,10 +278,7 @@ namespace knn::host {
 
         int64_t checked(double index, int64_t n) {
             if (index < 0 || index >= static_cast<double>(n)) {
-                throw Error(
-                    "the index " + std::to_string(static_cast<int64_t>(index)) +
-                    " is outside a dim of size " + std::to_string(n)
-                );
+                throw Error(outside(static_cast<int64_t>(index), n));
             }
             return static_cast<int64_t>(index);
         }
@@ -377,6 +374,10 @@ namespace knn::host {
 
     void HostDevice::multiplied(int card, int64_t n) {
         count(("multiplies.card" + std::to_string(card)).c_str(), n);
+    }
+
+    std::vector<Timed> HostDevice::time(bool) {
+        throw Error("the host device runs no card: there are no times to take");
     }
 
     std::vector<std::pair<std::string, int64_t>> HostDevice::counts() const {
