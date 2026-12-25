@@ -323,6 +323,7 @@ def main():
     )
     parser.add_argument("--die", type=float, default=0, help="killed after so long")
     parser.add_argument("--exchanges", type=int, default=0, help="random ones")
+    parser.add_argument("--combines", type=int, default=0, help="terms at once")
     parser.add_argument("--moves", type=int, default=0, help="random ones over views")
     parser.add_argument("--hangs", action="store_true")
     parser.add_argument("--bulk", action="store_true")
@@ -338,7 +339,9 @@ def main():
         sys.exit("on_cards.py opens a card: run it through the card queue")
     cards = [int(card) for card in options.cards.split(",")]
     probe = None if mock.active() else builds.module(options.build)
-    own = options.moves or options.exchanges  # the device's kernels, not the test's
+    own = (
+        options.moves or options.exchanges or options.combines
+    )  # the device's kernels, not the test's
     start = time.perf_counter()
     with (
         session.Cards(
@@ -370,7 +373,7 @@ def main():
             for _ in range(options.rounds if options.calls else 0):
                 replay(probe, calls, options)
                 options.seed += 1
-        for name in ("exchanges", "moves"):
+        for name in ("exchanges", "combines", "moves"):
             if count := getattr(options, name):
                 began = time.perf_counter()
                 run = getattr(probe, name)

@@ -67,7 +67,7 @@ namespace knn::face {
 
         // The bytes of a storage as host memory of its logical dtype.
         T host_bytes(const T& any) {
-            TtStorage& st = storage_of(any);
+            TtStorage& st = closed(any);
             if (st.pending.defined()) {
                 return st.pending;
             }
@@ -106,6 +106,7 @@ namespace knn::face {
             if (self.numel() == 0) {
                 return self;
             }
+            overwritten(self);
             Map m(self);
             if (self.is_complex()) {
                 const auto z = value.toComplexDouble();
@@ -638,6 +639,24 @@ namespace knn::face {
             return out;
         }
 
+        // torch's own concatenates along the first dim and views the result: on several
+        // cards that is mostly the dim they are split on.
+        T stack(at::TensorList tensors, int64_t dim) {
+            TORCH_CHECK(!tensors.empty(), "stack expects a non-empty TensorList");
+            std::vector<T> parts;
+            for (const T& t : tensors) {
+                TORCH_CHECK(
+                    t.sizes() == tensors[0].sizes(),
+                    "stack expects each tensor to be equal size, but got ",
+                    tensors[0].sizes(),
+                    " and ",
+                    t.sizes()
+                );
+                parts.push_back(t.unsqueeze(dim));
+            }
+            return at::cat(parts, dim);
+        }
+
         // ---- as the bridge's dtypes ----
 
         // Reads the bits as another dtype of the same size; the view of other sizes is
@@ -709,6 +728,8 @@ namespace knn::face {
         op(m, "repeat", &repeat);
         op(m, "roll", &roll);
         op(m, "cat.out", &cat_out);
+        op(m, "stack", &stack);
+        op_out(m, "stack.out", &stack);
     }
 
 }  // namespace knn::face

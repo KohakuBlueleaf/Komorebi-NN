@@ -61,7 +61,7 @@ namespace knn::face {
             settle(
                 out,
                 bridge().matmul(
-                    input(a), input(b), input(bias), held_as(out.scalar_type())
+                    input(a), input(b), input(bias), held_as(out.scalar_type()), true
                 )
             );
         }
@@ -311,16 +311,14 @@ namespace knn::face {
                     over,
                     ranked(w, static_cast<int>(x.dim())),
                     dims(affine),
-                    wanted
+                    wanted,
+                    true
                 )
             );
-            const auto out = [&](const Input& t, bool want, at::ScalarType type) {
-                return want ? make(t, type) : T();
-            };
             return {
-                out(g.x, wanted[0], x.scalar_type()),
-                out(g.weight, wanted[1], like),
-                out(g.bias, wanted[2], like)
+                wanted[0] ? make(g.x, x.scalar_type()) : T(),
+                wanted[1] ? make(g.weight, affine, like) : T(),
+                wanted[2] ? make(g.bias, affine, like) : T()
             };
         }
 

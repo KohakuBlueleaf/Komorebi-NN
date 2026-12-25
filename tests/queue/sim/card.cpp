@@ -58,6 +58,11 @@ namespace {
         return out;
     }
 
+    // The list of a fetch; read only by one that has one.
+    const nn::Stretch* pieces(const km_command_t& c) {
+        return reinterpret_cast<const nn::Stretch*>(blocks + c.a7 % sizeof(blocks));
+    }
+
     // The bytes a command writes, from memory as it is now.
     void look(Job& job) {
         const km_command_t& c = job.command;
@@ -70,9 +75,11 @@ namespace {
         } else if (c.hdr >> 24 == 1) {  // the exchange
             job.out.resize(uint64_t(c.a1) * c.a4);
             for (uint32_t at = 0; at < c.a1; ++at) {
-                const uint32_t from = nn::PageRun(at, 1, c.a6, c.a7, c.a9).page;
+                const nn::PageAt from = nn::place_of(c, pieces(c), true, at, 1);
                 std::memcpy(
-                    &job.out[uint64_t(at) * c.a4], page(c.a3, c.a2, c.a4, from), c.a4
+                    &job.out[uint64_t(at) * c.a4],
+                    page(c.a3, from.address, c.a4, from.page),
+                    c.a4
                 );
             }
         } else if (handler == KM_HANDLER_PULL) {
@@ -140,10 +147,12 @@ namespace {
         for (
             uint64_t p = second ? pages / 2 : 0; p < (second ? pages : pages / 2); ++p
         ) {
-            const uint64_t to = (
-                fetch ? nn::PageRun(p, 1, c.a5, c.a7, c.a8).page : first + p
+            const nn::PageAt to = fetch
+                ? nn::place_of(c, pieces(c), false, p, 1)
+                : nn::PageAt{c.a0, static_cast<uint32_t>(first + p), 1};
+            std::memcpy(
+                page(sim->card, to.address, bytes, to.page), &job.out[p * bytes], bytes
             );
-            std::memcpy(page(sim->card, c.a0, bytes, to), &job.out[p * bytes], bytes);
         }
     }
 
