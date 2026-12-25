@@ -226,6 +226,10 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256 x 256: where both heights are
+multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`; `in_rows` for the
+layout of what is made of them).
+
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
 `narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
@@ -568,7 +572,9 @@ In a turn:
 With nothing left to read mover A writes three of eight batches of y, which mover B alone would write at
 313 GB/s. It does not where tiles are read twice: its writes are on the NoC of cores that still read, and a
 cell that waits for these had its statistics 400 us after the others. Nor where a cell lies in one or two
-banks and cores have many tiles (`choose_writers`), which was measured and not explained.
+banks and cores have many tiles (`choose_writers`). That is measured and not understood: 1 x 512 x 256 x 256
+takes 362 us with mover A's writes and 310 without them, 1 x 512 x 128 x 128 99 and 82, while others gain up
+to 14 % by them.
 
 DRAM serves the grid's lines one after the other. A team's cores stand below one another in the grid, so
 that no cell waits for the last line alone. With one turn that stays in L1 they stand along a line, so that
@@ -576,7 +582,8 @@ the lines served first write while the others read, but only if a line's tiles l
 x 256 has a tile column a bank and takes 342 us so, 165 down the grid. The gradients (`norm/group_grad.h`) read
 two tensors and have two turns at most.
 
-The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and
+images of one row take reductions and maps.
 
 One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
 
