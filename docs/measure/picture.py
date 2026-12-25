@@ -33,6 +33,9 @@ def main():
     parser.add_argument("--out", default="picture.png")
     parser.add_argument("--against", help="a picture to compare with")
     args = parser.parse_args()
+    if args.device == "tt":
+        import komorebi_nn  # noqa: F401, PLC0415
+
     dtype = getattr(torch, args.dtype)
     pipe = StableDiffusionXLPipeline.from_pretrained(args.model, torch_dtype=dtype)
     pipe.set_progress_bar_config(disable=True)

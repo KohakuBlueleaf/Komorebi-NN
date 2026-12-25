@@ -1,0 +1,134 @@
+"""Where one card's time goes in a step of the models of models.py: by kernel family,
+and by the calls that take most of it. It needs the library that notes when each command
+begins and ends, which timeline.py makes in FOLDER:
+
+    python docs/measure/timeline.py prepare FOLDER             (no card; some minutes)
+    python docs/measure/where.py FOLDER unet vae vit32 dit     (one card)
+
+Writes FOLDER/where-<model>.txt. While several commands run beside each other, each is
+given an equal share of the time, so that the parts add up to the step."""
+
+import argparse
+import collections
+import ctypes
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from timeline import NOTES, NOTES_AT, TICKS, kernels, opened  # noqa: E402
+
+FAMILIES = {
+    "copy": "move",
+    "pages": "move",
+    "pull": "move",
+    "send": "exchange",
+    "attention_backward": "attention",
+}
+
+
+def shares(begun, ended):
+    """Each command's share of the time, and the time in which none ran."""
+    order = np.argsort(np.concatenate([begun, ended]), kind="stable")
+    times = np.concatenate([begun, ended])[order]
+    count, running = len(begun), set()
+    share, idle = np.zeros(count), 0.0
+    for place, at, until in zip(order, times, [*times[1:], times[-1]], strict=True):
+        if place < count:
+            running.add(place)
+        else:
+            running.discard(place - count)
+        if not running:
+            idle += until - at
+        for one in running:
+            share[one] += (until - at) / len(running)
+    return share, idle
+
+
+def called(func, args):
+    """An operator and the shapes of its tensors, as one line."""
+    import torch  # noqa: PLC0415
+
+    shapes = [list(x.shape) for x in args if isinstance(x, torch.Tensor)]
+    name = re.sub(r"^_+|_overrideable$|^native_", "", func.overloadpacket.__name__)
+    return name + " " + ", ".join(" x ".join(map(str, s)) or "1" for s in shapes)
+
+
+def main():
+    """Runs each model and writes its two tables."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("names", nargs="+")
+    parser.add_argument("--sdxl", default="KBlueLeaf/Kohaku-XL-Zeta")
+    args = parser.parse_args()
+    folder = args.folder.resolve()
+    noting, places = opened(folder)
+    import models  # noqa: PLC0415
+    import torch  # noqa: PLC0415
+    from torch.utils._python_dispatch import TorchDispatchMode  # noqa: PLC0415
+
+    import komorebi_nn  # noqa: PLC0415
+
+    args.device = "tt"
+    channel = places[0][6]
+    done = ctypes.c_uint32.from_address(channel)
+    notes = (ctypes.c_uint32 * (4 * NOTES)).from_address(channel + NOTES_AT)
+    notes = np.ctypeslib.as_array(notes).reshape(-1, 4)
+    queue = sys.modules["komorebi_nn.device"]._open
+    kinds = {queue.kernel(k) & 0xFF: k for k in kernels()}
+
+    class Named(TorchDispatchMode):
+        """Notes which operator gave each command."""
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            komorebi_nn.synchronize()
+            before = done.value
+            out = func(*args, **(kwargs or {}))
+            komorebi_nn.synchronize()
+            names.extend([called(func, args)] * (done.value - before))
+            return out
+
+    for name in args.names:
+        make, batch, trains = models.MODELS[name]
+        torch.manual_seed(0)
+        step, names = make(batch)(args, torch.bfloat16), []
+        with torch.set_grad_enabled(trains):
+            for _ in range(4):
+                step()
+            with Named():
+                step()
+            komorebi_nn.synchronize()
+            first = done.value
+            step()
+            komorebi_nn.synchronize()
+        numbers = np.arange(first + 1, done.value + 1)
+        rows = notes[numbers % NOTES].copy()
+        if not np.array_equal(rows[:, 0], numbers) or len(rows) != len(names):
+            raise SystemExit(f"{name}: {len(rows)} notes for {len(names)} commands")
+        # from the first command's begin; the card's counter may wrap
+        begun = (rows[:, 2] - rows[0, 2]).astype(np.int32) / TICKS
+        ended = (rows[:, 3] - rows[0, 2]).astype(np.int32) / TICKS
+        share, idle = shares(begun, ended)
+        family, call = collections.Counter(), collections.Counter()
+        count, often = collections.Counter(), collections.Counter(names)
+        for of, by, part in zip(rows[:, 1], names, share, strict=True):
+            kind = kinds.get(int(of) & 0xFF, "pull")
+            family[FAMILIES.get(kind, kind)] += part
+            count[FAMILIES.get(kind, kind)] += 1
+            call[by] += part
+        whole = share.sum() + idle
+        lines = [f"step\t{whole / 1e3:.2f}\t{len(rows)}"]
+        lines += [f"{f}\t{t / 1e3:.2f}\t{count[f]}" for f, t in family.most_common()]
+        lines += [f"nothing runs\t{idle / 1e3:.2f}\t0", ""]
+        lines += [f"{t / 1e3:.2f}\t{often[c]}\t{c}" for c, t in call.most_common(12)]
+        (folder / f"where-{name}.txt").write_text("\n".join(lines) + "\n")
+        print(name, *lines, sep="\n", flush=True)
+        del step
+    komorebi_nn.close()
+
+
+if __name__ == "__main__":
+    main()
