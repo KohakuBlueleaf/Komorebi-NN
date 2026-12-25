@@ -325,36 +325,42 @@ on two cards should end where it ends on one. Should. How would one know?
 
 ## Is it right?
 
-A wrong kernel does not stop a training. It makes it a little worse, and nobody notices. So three things are compared,
+A wrong kernel does not stop a training. It makes it a little worse, and nobody notices. So four things are compared,
 from the smallest to the largest:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/right-dark.svg">
+  <img src="docs/images/right-light.svg" width="880" alt="Four panels. First: torch's own samples of every operator as a bar, 38,738 run on the cards and none is wrong, 22,081 are refused by name. Second: the error of eight single calls against float64 on a logarithmic axis: the card's lie on bfloat16's own rounding, 0.0017, only an attention at 0.0024; a V100's in float16 are at 0.0002 to 0.0003, TT-NN's at its fastest settings between 0.0016 and 0.011. Third: the right answers of a classifier after each of five epochs, on one card, two cards and a V100 in bfloat16 and in float16: four curves on each other that end between 62.0 and 62.9 percent. Fourth: one SDXL picture, a red gate in an autumn lake, drawn four times from the same noise, with two details and the difference from the V100's in float32: 3.1 of 255 for the card in bfloat16, 3.0 for the V100 in bfloat16, 0.8 in float16; in bfloat16 bars of the gate are missing on both devices, and the card's stone is taller.">
+</picture>
+
+*None of the samples is wrong, single calls are off by bfloat16's rounding or little more, a training ends where a
+V100's does, and a picture is as far from the float32 one as a V100's in the same format.*
 
 **One operator at a time.** PyTorch tests its own backends with a table of operators and samples: ordinary shapes, empty
 ones, broadcasts, views with odd strides, special values. In the last full run 38,738 samples ran on the cards and were
 compared with the CPU. None is wrong. In 17 a sum cancels almost to zero, and what is left is bfloat16's rounding.
-Another 22,081 are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner, among
-the shapes it has. It does not find an error that is small everywhere and always points the same way.
+Another 22,081 are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner among
+the shapes it has, and only there: a gradient that is wrong on some other shapes got through, and is [listed
+below](#what-it-does-not-do-yet).
 
-**A whole training.** That kind of error adds up over steps. So the same script trains on a card and on a V100, and
-both are asked about images they have not seen. [classifier.py](examples/classifier.py), a vision transformer on
-CIFAR-10, right answers after each epoch:
+**One call, to the last bit it has.** The samples allow a tolerance, so an error that is small everywhere and always
+points the same way would pass. Larger calls are therefore held against float64. Products, norms and maps are as near as
+bfloat16 can write the answer down; an attention is off by 1.4 times that.
 
-| Epoch | 1 | 2 | 3 | 4 | 5 | Loss at the end |
-|---|---:|---:|---:|---:|---:|---:|
-| One card, bfloat16 | 41.9 % | 51.3 % | 57.6 % | 61.4 % | 62.8 % | 1.0595 |
-| Two cards, bfloat16 | 40.6 % | 52.0 % | 58.0 % | 60.8 % | 62.0 % | 1.0683 |
-| V100, bfloat16 | 41.0 % | 52.3 % | 58.1 % | 61.3 % | 62.9 % | 1.0588 |
-| V100, float16 | 43.7 % | 53.1 % | 57.8 % | 60.6 % | 62.7 % | 1.0555 |
-
-One run each; two runs on one device differ as much.
+**A whole training.** What is left could still add up over steps. So the same script,
+[classifier.py](examples/classifier.py), a vision transformer on CIFAR-10, trains on a card, on two and on a V100, and
+each is asked about images it has not seen. After five epochs 62.8 % of the answers are right on one card and 62.9 % on
+the V100. It is one run each: an earlier one on one card was up to 2.2 points away from this one in the first three
+epochs.
 
 **A whole model.** SDXL draws a picture in 28 steps, each on the result of the one before, from the same noise on every
 device. The reference is a V100 in float32. A pixel of the card's picture in bfloat16 is 3.1 of 255 away from it on
-average, and one of the V100's, also in bfloat16, 3.0: the distance is the format's, not the card's. In float16, which
-has three more bits, the V100 comes to 0.8.
+average, and one of the V100's, also in bfloat16, 3.0: the distance is the format's, not the card's. It is not the same
+picture, though. Small things settle differently in bfloat16, bars of the gate on both devices, the shape of a stone on
+the card. In float16, which has three more bits, the V100 comes to 0.8.
 
-Beyond that, products, attention and norms are checked against float64, and each family's page in [the
-kernels](docs/internals/kernels.md) gives its bounds and the largest error seen. If the numbers are right, one question
-is left: how fast is it?
+Each family's page in [the kernels](docs/internals/kernels.md) gives its bounds and the largest error seen. If the
+numbers are right, one question is left: how fast is it?
 
 ## Results
 

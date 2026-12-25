@@ -506,6 +506,32 @@ MATRIX_UNITS = 2048 / 3 * 120 * 1350
 # examples/classifier.py, both in bfloat16: right answers in % after each epoch.
 RIGHT_CARD = [41.9, 51.3, 57.6, 61.4, 62.8]
 RIGHT_V100 = [41.0, 52.3, 58.1, 61.3, 62.9]
+# The same with two cards and with a V100 in float16: (name, colour, dash, right
+# answers, the loss on the held-out images at the end).
+CLASSIFIER = [
+    ("one card, bf16", "a", None, RIGHT_CARD, 1.0595),
+    ("two cards, bf16", "p", None, [40.6, 52.0, 58.0, 60.8, 62.0], 1.0683),
+    ("V100, bf16", "g", None, RIGHT_V100, 1.0588),
+    ("V100, fp16", "g", "4 3", [43.7, 53.1, 57.8, 60.6, 62.7], 1.0555),
+]
+# Torch's own samples of every operator (tests/face/operators_on_cards.py): run on the
+# cards, refused by name, run with only bf16's rounding left of a sum that cancels.
+SAMPLES = (38738, 22081, 17)
+# The operators of docs/measured.md whose error is shown; bf16's own rounding, its rms.
+ERRORS_SHOWN = (
+    "matmul 1024",
+    "conv2d 3x3, 512",
+    "attention 1 x 8 x 4096",
+    "layer norm",
+    "group norm",
+    "softmax",
+    "gelu",
+    "sum",
+)
+BF16_ROUNDING = 1.7e-3
+# Mean distance of a pixel from the V100's picture in float32, of 255
+# (docs/measure/picture.py): the card's in bf16, the V100's in bf16, in fp16.
+PIXELS_APART = (3.1, 3.0, 0.8)
 # The plans of docs/measure/plans.cpp for examples/diffusion.py, 128 images. Rows and
 # keys are tiles of a head; a strip is two cores, one under the other. SPOTS: where a
 # core of the gradient keeps what, bytes from the arena's start.
