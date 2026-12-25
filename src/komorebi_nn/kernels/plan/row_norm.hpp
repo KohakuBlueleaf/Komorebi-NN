@@ -135,6 +135,11 @@ namespace nn::plan {
             command.writes.push_back(p.mean);
         }
         append(command.block, &p, 1);
+        command.cuts = {[p, size = command.cores](uint32_t rank, Patches& made) {
+            const uint32_t first = p.rows * rank / size;
+            const uint32_t rows = p.rows * (rank + 1) / size - first;
+            made.add(p.y_page + first * p.wide, rows * p.wide);
+        }};
         commands.push_back(std::move(command));
         for (const auto& [made, view] : after) {
             plan_move(view.sizes, made, view, card, commands);
