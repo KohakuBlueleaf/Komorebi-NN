@@ -6,6 +6,8 @@
 #include <c10/core/impl/DeviceGuardImplInterface.h>
 #include <torch/csrc/utils/pybind.h>
 
+#include <set>
+
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
 #include "face/op.hpp"
@@ -208,6 +210,21 @@ namespace knn::face {
         }
     }
 
+    void naming::card_raises() {
+        static std::mutex lock;
+        static std::set<std::string> told;
+        const std::string name = c10::str("aten::", current_op());
+        std::lock_guard<std::mutex> hold(lock);
+        if (told.insert(name).second) {
+            TORCH_WARN(
+                name,
+                " has no kernel on a card: it runs here, on the host device, and "
+                "raises "
+                "there unless KOMOREBI_NN_CPU_FALLBACK=1"
+            );
+        }
+    }
+
     namespace {
 
         // ---- placement ----
@@ -292,7 +309,9 @@ namespace knn::face {
         m.def(
             "open_host",
             [](int cards, int64_t split_from, int64_t memory) {
-                open_bridge(host_device(cards, memory), split_from);
+                open_bridge(
+                    host_device(cards, memory, &naming::card_raises), split_from
+                );
             },
             free
         );

@@ -247,6 +247,7 @@ namespace knn::host {
         ScanOp op, const Operand& in, int dim, const Tensor& out, const Tensor& indices
     ) {
         count("scan");
+        tell(Call::scan);
         const bool integer = !is_float(in.dtype());
         for (int c = 0; c < cards_; ++c) {
             const Dims& shape = in.local(c);
@@ -288,6 +289,7 @@ namespace knn::host {
         const Tensor& indices
     ) {
         count("sort");
+        tell(Call::sort);
         for (int c = 0; c < cards_; ++c) {
             const Dims& shape = in.local(c);
             const std::vector<double> x = read(in, c);

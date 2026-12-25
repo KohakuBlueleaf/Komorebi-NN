@@ -28,7 +28,7 @@ namespace knn {
 
         void move(const Operand& in, const Tensor& out) override;
         void write(WriteOp op, const Operand& target, const Operand& value) override;
-        void concat(Operands inputs, int dim, const Tensor& out) override;
+        void concat(Operands inputs, int dim, const Operand& out) override;
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;
@@ -85,18 +85,7 @@ namespace knn {
         ) override;
 
         bool runs(Call call) const override {
-            switch (call) {
-                case Call::conv_input_grad:
-                case Call::conv_weight_grad:
-                case Call::attention_backward:
-                case Call::max_pool:
-                case Call::scan:
-                case Call::sort:
-                case Call::nonzero:
-                    return false;
-                default:
-                    return true;
-            }
+            return on_cards(call);
         }
 
         // The kernel reads and writes tiles. A matrix that fills half of its tiles lies

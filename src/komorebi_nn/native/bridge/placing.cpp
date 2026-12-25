@@ -1,6 +1,7 @@
 #include "bridge/placing.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace knn {
     namespace {
@@ -162,6 +163,58 @@ namespace knn {
         return order;
     }
 
+    bool channels_last(const View& view) {
+        const Dims &shape = view.sizes, order = order_of(view);
+        const int rank = shape.size();
+        if (rank < 4 || shape[1] == 1 || shape.count() == shape[0] * shape[1]) {
+            return false;
+        }
+        const Dims last = image_order(rank);
+        int k = 0;
+        for (int d : last) {
+            if (shape[d] == 1) {
+                continue;
+            }
+            while (shape[static_cast<int>(order[k])] == 1) {
+                ++k;
+            }
+            if (order[k++] != d) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    Dims pixel_rows(const Dims& shape) {
+        const int64_t channels = shape.back(), images = shape[0];
+        const int64_t all = shape.count(), one = images * channels;
+        return {images, one ? all / one : 0, channels};
+    }
+
+    std::optional<Placement> pixel_rows(Placement at, int rank) {
+        if (at.kind != Placement::kSplit || at.at == 0) {
+            return at;
+        }
+        return at.at == rank - 1 ? std::optional(Placement::split(2)) : std::nullopt;
+    }
+
+    bool in_pixel_rows(const Input& in) {
+        const Dims &sizes = in.view.sizes, &steps = in.view.strides;
+        const Dims& base = in.base.shape;
+        const int rank = sizes.size(), n = base.size();
+        if (n < 2 || !channels_last(in.view) || steps[1] != 1) {
+            return false;
+        }
+        int64_t pixels = 1;
+        for (int d = rank - 1; d > 1; --d) {
+            if (sizes[d] != 1 && steps[d] != pixels * base.back()) {
+                return false;
+            }
+            pixels *= sizes[d];
+        }
+        return base[n - 2] % pixels == 0;
+    }
+
     Dims inverse(const Dims& order) {
         Dims back = order;
         for (int k = 0; k < order.size(); ++k) {
@@ -192,7 +245,7 @@ namespace knn {
         return order;
     }
 
-    Dims common_order(std::span<const Input> inputs, const Dims& shape) {
+    const Input* leading(std::span<const Input> inputs, const Dims& shape) {
         const Dims plain = plain_order(shape.size());
         for (const Input& in : inputs) {
             bool full = in && in.view.sizes == shape;
@@ -200,10 +253,15 @@ namespace knn {
                 full = shape[i] == 1 || in.view.strides[i] != 0;
             }
             if (full && !(order_of(in.view) == plain)) {
-                return order_of(in.view);
+                return &in;
             }
         }
-        return plain;
+        return nullptr;
+    }
+
+    Dims common_order(std::span<const Input> inputs, const Dims& shape) {
+        const Input* lead = leading(inputs, shape);
+        return lead ? order_of(lead->view) : plain_order(shape.size());
     }
 
     Dims permuted(const Dims& d, const Dims& order) {
@@ -314,6 +372,40 @@ namespace knn {
             }
         }
         return true;
+    }
+
+    Rounds rounds_of(const View& view) {
+        std::vector<int> dims;
+        for (int i = 0; i < view.sizes.size(); ++i) {
+            if (view.sizes[i] > 1) {
+                dims.push_back(i);
+            }
+        }
+        const auto step = [&](int i) {
+            return std::abs(view.strides[i]);
+        };
+        std::sort(dims.begin(), dims.end(), [&](int a, int b) {
+            return step(a) < step(b);
+        });
+        int64_t reach = 0;  // from the first to the last element of the dims before
+        for (const int i : dims) {
+            if (step(i) == 0) {
+                return {i, view.sizes[i]};
+            }
+            if (step(i) <= reach) {
+                return {i, std::min(reach / step(i) + 1, view.sizes[i])};
+            }
+            reach += (view.sizes[i] - 1) * step(i);
+        }
+        return {};
+    }
+
+    View every(const View& view, int dim, int64_t first, int64_t step) {
+        View out = view;
+        out.sizes[dim] = (view.sizes[dim] - first + step - 1) / step;
+        out.strides[dim] *= step;
+        out.offset += first * view.strides[dim];
+        return out;
     }
 
     bool is_whole(const Input& in) {

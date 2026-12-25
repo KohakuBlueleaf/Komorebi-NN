@@ -2,8 +2,10 @@
 
 namespace knn {
 
-    std::unique_ptr<Device> host_device(int cards, int64_t bytes) {
-        return std::make_unique<host::HostDevice>(cards, bytes);
+    std::unique_ptr<Device> host_device(
+        int cards, int64_t bytes, std::function<void()> card_raises
+    ) {
+        return std::make_unique<host::HostDevice>(cards, bytes, std::move(card_raises));
     }
 
 }  // namespace knn
@@ -252,12 +254,12 @@ namespace knn::host {
         }
     }
 
-    void HostDevice::concat(Operands inputs, int dim, const Tensor& out) {
+    void HostDevice::concat(Operands inputs, int dim, const Operand& out) {
         count("concat");
-        const int64_t w = width(out.dtype);
+        const int64_t w = width(out.dtype());
         for (int c = 0; c < cards_; ++c) {
-            const Part to(out, cards_, c);
-            int64_t first = 0;
+            const Part to(out, c);
+            int64_t first = to.first;
             for (const Operand& in : inputs) {
                 const Part from(in, c);
                 each<2>(from.shape, {to.strides, from.strides}, [&](int64_t, auto at) {

@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -61,6 +62,23 @@ namespace knn {
         sort,
         nonzero
     };
+
+    // Whether the cards have a kernel for `call`: the one list, also for the host
+    // device, which has them all and tells where a card would raise.
+    constexpr bool on_cards(Call call) {
+        switch (call) {
+            case Call::conv_input_grad:
+            case Call::conv_weight_grad:
+            case Call::attention_backward:
+            case Call::max_pool:
+            case Call::scan:
+            case Call::sort:
+            case Call::nonzero:
+                return false;
+            default:
+                return true;
+        }
+    }
 
     // How fast one card works, for choosing where a call runs. Estimates: a way of
     // running a call takes its busiest card's work over the rate, plus for each
@@ -120,8 +138,8 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
-        // Whether there is a kernel for `call`; asked of the convolutions' gradients
-        // and of scatter's sums, which the face else makes of conv and matmul.
+        // Whether there is a kernel for `call`; asked of the convolutions' gradients,
+        // which the face else makes of conv and matmul.
         virtual bool runs(Call) const {
             return true;
         }
@@ -320,8 +338,7 @@ namespace knn {
         // out = the elements of `in`, any view.
         virtual void move(const Operand& in, const Tensor& out) = 0;
         // Writes `value` through `target`, any view, in place; what the view leaves out
-        // keeps its value, inside a page too. add: elements that share a place are
-        // summed. put: the view does not overlap itself.
+        // keeps its value, inside a page too. The view does not overlap itself.
         virtual void write(WriteOp op, const Operand& target, const Operand& value) = 0;
         // `in` itself in another shape of the same count, sharing its storage, when
         // each card's part holds its elements in the same places so (row: always); else
@@ -329,7 +346,7 @@ namespace knn {
         virtual Tensor relabel(
             const Tensor& in, const Dims& shape, Placement placement
         ) = 0;
-        virtual void concat(Operands inputs, int dim, const Tensor& out) = 0;
+        virtual void concat(Operands inputs, int dim, const Operand& out) = 0;
         // out[.., i, ..] = in[.., index[.., i, ..], ..] along `dim`. index: i32, in's
         // rank; its other dims are in's, or 1 (one index for a whole row, plane, ..).
         // An index outside 0 .. n - 1 fails the call, naming the index and n.
@@ -372,6 +389,9 @@ namespace knn {
     };
 
     // The reference: host memory, `cards` pretended cards of `bytes` each.
-    std::unique_ptr<Device> host_device(int cards, int64_t bytes);
+    // `card_raises` is called before a call that raises on a card.
+    std::unique_ptr<Device> host_device(
+        int cards, int64_t bytes, std::function<void()> card_raises = {}
+    );
 
 }  // namespace knn
