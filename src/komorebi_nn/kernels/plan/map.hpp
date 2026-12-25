@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <optional>
 
 #include "../map/map_abi.h"
 #include "move.hpp"
@@ -15,6 +16,9 @@ namespace nn::plan {
     enum class Op : uint8_t {
         input,
         index,
+        draw_bits,
+        draw_uniform,
+        draw_normal,
         add,
         sub,
         mul,
@@ -89,11 +93,19 @@ namespace nn::plan {
         uint8_t dst = 0, a = 0, b = 0, c = 0;
     };
 
+    // As the bridge's knn::Draw: `steps` along each dimension of the output.
+    struct Draw {
+        uint64_t seed, offset;
+        bool halves;
+        std::vector<int64_t> steps;
+    };
+
     struct Program {
         std::vector<Step> steps;
         std::vector<uint8_t> outputs;  // operands
         std::vector<bool> integer;     // the outputs' kinds
         std::vector<double> scalars;   // each of the kind of the step that uses it
+        std::vector<Draw> draws;
     };
 
     // The code of an operation on f or i operands.
@@ -115,7 +127,7 @@ namespace nn::plan {
     }
 
     inline int operands_of(uint8_t code) {
-        if (code <= kMatrix) {
+        if (code <= kDrawNormal) {
             return 0;
         }
         if (code == kWhere || (code >= kMulAdd && code <= kSubMul)) {
@@ -141,20 +153,90 @@ namespace nn::plan {
         return bits;
     }
 
+    // The steps of elements of `sizes` as steps along the dimensions of a storage that
+    // holds them in order, each of its dimensions one or several of theirs; none where
+    // those do not go on from one another.
+    inline std::optional<std::vector<int64_t>> steps_on(
+        const std::vector<int64_t>& shape,
+        const std::vector<int64_t>& sizes,
+        const std::vector<int64_t>& steps
+    ) {
+        std::vector<int64_t> out(shape.size(), 0);
+        size_t i = sizes.size();
+        for (size_t d = shape.size(); d-- > 0;) {
+            int64_t held = 1;
+            while (held < shape[d] && i > 0) {
+                --i;
+                if (sizes[i] == 1) {
+                    continue;
+                }
+                if (held == 1) {
+                    out[d] = steps[i];
+                } else if (steps[i] != out[d] * held) {
+                    return std::nullopt;
+                }
+                held *= sizes[i];
+            }
+            if (held != shape[d]) {
+                return std::nullopt;
+            }
+        }
+        return out;
+    }
+
+    // Runs of (size, step), from the finest, of dimensions [0, end) of a shape.
+    inline std::vector<std::pair<int64_t, int64_t>> runs_of(
+        const std::vector<int64_t>& shape, const std::vector<int64_t>& steps, size_t end
+    ) {
+        std::vector<std::pair<int64_t, int64_t>> runs;
+        for (size_t i = end; i-- > 0;) {
+            if (shape[i] == 1) {
+                continue;
+            }
+            if (!runs.empty() && steps[i] == runs.back().first * runs.back().second) {
+                runs.back().first *= shape[i];
+            } else {
+                runs.push_back({shape[i], steps[i]});
+            }
+        }
+        return runs;
+    }
+
+    // Whether the elements' numbers in every draw are a linear form of their places in
+    // the storage's pages.
+    inline bool draws_on(
+        const Program& program, const Store& store, const std::vector<int64_t>& sizes
+    ) {
+        for (const Draw& draw : program.draws) {
+            const auto steps = steps_on(store.shape, sizes, draw.steps);
+            if (
+                !steps ||
+                (
+                    !store.tiles &&
+                    runs_of(store.shape, *steps, store.shape.size()).size() > 1
+                )
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // The steps math runs, made from a program: leaves of places spelt out, spare
     // registers given, outputs in registers and bf16 ones rounded.
     class Lowering {
     public:
-        // `to`: the outputs' geometry, `first`: where this card's part begins in each
-        // dimension, `types`: of the inputs and of the outputs.
+        // `to`: the outputs' geometry, of `sizes` elements, `first`: where this card's
+        // part begins in each dimension, then the types of the inputs and the outputs.
         Lowering(
             const Program& program,
             const Store& to,
+            const std::vector<int64_t>& sizes,
             const std::vector<int64_t>& first,
             const std::vector<uint8_t>& inputs,
             const std::vector<uint8_t>& outputs
         ) :
-            program_(program), to_(to), first_(first) {
+            program_(program), to_(to), sizes_(sizes), first_(first) {
             std::array<bool, kMapRegisters> short_f{};  // the register holds a bf16
             for (const Step& step : program.steps) {
                 const uint8_t code = code_of(step.op, step.integer);
@@ -166,6 +248,22 @@ namespace nn::plan {
                 if (step.op == Op::index) {
                     index(step.dst, step.a);
                     short_f[step.dst] = false;
+                    continue;
+                }
+                if (step.op >= Op::draw_bits && step.op <= Op::draw_normal) {
+                    const Draw& draw = program.draws.at(step.a);
+                    const uint8_t kind = (
+                        static_cast<uint8_t>(step.op) -
+                        static_cast<uint8_t>(Op::draw_bits)
+                    );
+                    steps.push_back({
+                        static_cast<uint8_t>(kDrawBits + kind),
+                        step.dst,
+                        drawn(draw),
+                        0,
+                        0
+                    });
+                    short_f[step.dst] = draw.halves;
                     continue;
                 }
                 const int count = operands_of(code);
@@ -225,6 +323,44 @@ namespace nn::plan {
                 return given;
             }
             return scalar(bits_of(program_.scalars.at(given & ~kScalarBit), integer));
+        }
+
+        // The scalars of a draw, side by side: the number of the first.
+        uint8_t drawn(const Draw& draw) {
+            const std::vector<int64_t> on = *steps_on(to_.shape, sizes_, draw.steps);
+            const size_t rank = on.size();
+            uint64_t from = draw.offset;
+            for (size_t i = 0; i < first_.size(); ++i) {
+                from += uint64_t(first_[i]) * uint64_t(draw.steps[i]);
+            }
+            const uint32_t low = uint32_t(draw.seed), high = uint32_t(draw.seed >> 32);
+            uint32_t made[kDrawScalars] = {
+                uint32_t(from >> 1) + low,
+                uint32_t(from >> 33) + high,
+                low,
+                high,
+                draw.halves,
+                uint32_t(from & 1)
+            };
+            std::vector<std::pair<int64_t, int64_t>> outer;
+            if (to_.tiles) {
+                made[kRowStep] = rank > 1 ? on[rank - 2] : 0;
+                made[kColumnStep] = rank > 0 ? on[rank - 1] : 0;
+                outer = runs_of(to_.shape, on, rank > 2 ? rank - 2 : 0);
+            } else {
+                const auto run = runs_of(to_.shape, on, rank);
+                made[kColumnStep] = run.empty() ? 0 : run[0].second;
+                made[kRowStep] = 16 * made[kColumnStep];
+            }
+            made[kOuter] = outer.size();
+            const size_t at = scalars.size();
+            scalars.insert(scalars.end(), made, made + kDrawScalars);
+            for (const auto& [size, step] : outer) {
+                scalars.push_back(uint32_t(size));
+                scalars.push_back(uint32_t(step));
+            }
+            placed = true;
+            return static_cast<uint8_t>(at);
         }
 
         // The coordinate along dimension `dim` of the outputs.
@@ -396,7 +532,7 @@ namespace nn::plan {
 
         const Program& program_;
         const Store& to_;
-        const std::vector<int64_t>& first_;
+        const std::vector<int64_t>&sizes_, &first_;
     };
 
     // The view's page that is the first page of `place`'s storage, when its pages are
@@ -900,6 +1036,11 @@ namespace nn::plan {
             place.store.shape = sizes;
             place = View::whole(place.store);
         }
+        if (!draws_on(program, place.store, sizes)) {
+            place.store.shape = sizes;
+            place.store.tiles = true;
+            place = View::whole(place.store);
+        }
         const Store to = place.store;
         if (to.count() == 0) {
             return;
@@ -914,7 +1055,7 @@ namespace nn::plan {
         for (const View& output : outputs) {
             out_types.push_back(output.store.type);
         }
-        const Lowering lowered(program, to, first, in_types, out_types);
+        const Lowering lowered(program, to, sizes, first, in_types, out_types);
         uint32_t page_bytes = 0;
         for (size_t k = 0; k < outputs.size(); ++k) {
             const uint8_t type = out_types[k];

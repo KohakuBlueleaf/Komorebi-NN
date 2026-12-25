@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <map>
-#include <numbers>
 
 #include "bridge/placing.hpp"
 
@@ -758,6 +756,20 @@ namespace knn {
             aligned.push_back(with_rank(usable(in), out_shape.size()));
         }
 
+        const uint64_t drawn = random_count(out_shape);
+        for (const Draw& draw : program.draws) {
+            require(
+                draw.offset % 2 == 0 &&
+                    (draw.offset >> 1 & 0xFFFFFFFF) + drawn / 2 <= uint64_t{1} << 32,
+                "map: a draw's offset is odd, or its counter's low word wraps"
+            );
+        }
+        Dims even = out_shape;
+        if (!even.empty()) {
+            even[even.size() - 1] = (even.back() + 1) / 2 * 2;
+        }
+        const Dims steps = even.strides();
+
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
@@ -776,6 +788,9 @@ namespace knn {
         }
         for (Input& to : into) {
             to = permuted(to, order);
+        }
+        for (Draw& draw : program.draws) {
+            draw.steps = permuted(steps, order);
         }
         for (Step& s : program.steps) {
             if (s.op == Op::index) {
@@ -2000,68 +2015,12 @@ namespace knn {
             (kind == RandomKind::bits) == (dtype == DType::i32),
             "random: bits are i32, uniform and normal floats"
         );
-        Expr x;
-        std::map<uint32_t, Value> made;
-        const auto word = [&](uint32_t bits) {
-            const auto [at, fresh] = made.try_emplace(bits);
-            if (fresh) {
-                at->second = x.scalar(static_cast<int32_t>(bits), Kind::i);
-            }
-            return at->second;
-        };
-        const auto shifted = [&](Value v, int by) {  // zeros come in
-            return (v >> word(by)) & word(~0u >> by);
-        };
-
-        const uint32_t k0 = static_cast<uint32_t>(seed);
-        const uint32_t k1 = static_cast<uint32_t>(seed >> 32);
-        const uint32_t key[] = {k0, k1, 0x1BD11BDAu ^ k0 ^ k1};
-        Value odd = word(0), a = word(static_cast<uint32_t>(offset >> 1) + key[0]);
-        Value b = word(static_cast<uint32_t>(offset >> 33) + key[1]);
-        int64_t pairs = 1;  // from one element to the next along the dim
-        for (int i = shape.size() - 1; i >= 0; --i) {
-            const bool last = i == shape.size() - 1;
-            if (shape[i] > 1) {
-                Value at = x.index(i);
-                if (last) {
-                    odd = at & word(1);
-                    at = at >> word(1);
-                }
-                a = a + at * word(static_cast<uint32_t>(pairs));
-            }
-            pairs *= last ? (shape[i] + 1) / 2 : shape[i];
-        }
-        constexpr int turns[] = {13, 15, 26, 6, 17, 29, 16, 24};
-        for (uint32_t round = 0; round < 13; ++round) {
-            const int turn = turns[round % 8];
-            a = a + b;
-            b = ((b << word(turn)) | shifted(b, 32 - turn)) ^ a;
-            if (round % 4 == 3) {
-                const uint32_t s = round / 4 + 1;
-                a = a + word(key[s % 3]);
-                b = b + word(key[(s + 1) % 3] + s);
-            }
-        }
-
-        const auto fraction = [&](Value w) {
-            return x.apply(Op::to_f, shifted(w, 8));
-        };
-        constexpr double unit = 0x1p-24;
-        Value v = where(odd, b, a);
-        if (kind == RandomKind::uniform) {
-            v = fraction(v) * unit;
-            if (dtype == DType::bf16) {
-                v = x.apply(Op::bits_i, v) & word(0xFFFF0000u);
-                v = x.apply(Op::bits_f, v);
-            }
-        } else if (kind == RandomKind::normal) {
-            const Value r = sqrt(log((fraction(a) + 1) * unit) * -2);
-            const Value t = fraction(b) * (2 * std::numbers::pi * unit);
-            v = r * where(odd, sin(t), cos(t));
-        }
-        x.output(v);
-        const Input out(empty(dtype, shape, placement));
-        return map(x, {}, std::array{dtype}, &shape, std::array{out})[0].base;
+        const Tensor out = empty(dtype, shape, placement);
+        Expr e;
+        e.output(e.draw(kind, {seed, offset, dtype == DType::bf16}));
+        const Input into(out);
+        map(e, {}, {&dtype, 1}, &shape, {&into, 1});
+        return out;
     }
 
 }  // namespace knn

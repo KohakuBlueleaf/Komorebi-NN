@@ -154,6 +154,13 @@ namespace knn::face {
         Value i(double v);
         // The coordinate along `dim` (torch's numbering), an i.
         Value index(int64_t dim);
+        // A random number for each element.
+        Value draw(RandomKind kind, const Draw& how);
+
+        // The sizes drawn for, a complex result's pairs with them.
+        const Dims& shape() const {
+            return shape_;
+        }
 
         // Writes `v` into `dst`, of the map's sizes.
         void to(const at::Tensor& dst, Value v);

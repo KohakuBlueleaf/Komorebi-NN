@@ -78,6 +78,14 @@ namespace knn {
                 to.integer.push_back(kind == Kind::i);
             }
             to.scalars = from.scalars;
+            for (const Draw& draw : from.draws) {
+                to.draws.push_back({
+                    draw.seed,
+                    draw.offset,
+                    draw.halves,
+                    list(draw.steps)
+                });
+            }
             return to;
         }
 
