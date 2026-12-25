@@ -73,19 +73,19 @@
 <text x="708.0" y="175.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">1.9</text>
 <text x="800.0" y="175.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">35.2 ms</text>
 <text x="187.0" y="210.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="end" xml:space="preserve">diffusion, training</text>
-<text x="187.0" y="224.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#9198a1" text-anchor="end" xml:space="preserve">1,464 commands</text>
-<rect x="196.0" y="198.0" width="251.7" height="26.0" rx="1" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
-<text x="322.3" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">47</text>
-<rect x="448.7" y="198.0" width="85.6" height="26.0" rx="1" fill="#14555a" stroke="#39c5cf" stroke-width="1"/>
-<text x="491.9" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">16</text>
-<rect x="535.2" y="198.0" width="81.8" height="26.0" rx="1" fill="#6b4e0a" stroke="#d29922" stroke-width="1"/>
-<text x="576.6" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">15</text>
-<rect x="618.0" y="198.0" width="58.5" height="26.0" rx="1" fill="#6b3a14" stroke="#f0883e" stroke-width="1"/>
-<text x="647.8" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">11</text>
-<rect x="677.5" y="198.0" width="26.1" height="26.0" rx="1" fill="#4a2f85" stroke="#a371f7" stroke-width="1"/>
-<text x="691.0" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">5.0</text>
-<rect x="704.6" y="198.0" width="7.1" height="26.0" rx="1" fill="#1b5e2e" stroke="#3fb950" stroke-width="1"/>
-<text x="800.0" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">98.7 ms</text>
+<text x="187.0" y="224.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#9198a1" text-anchor="end" xml:space="preserve">1,412 commands</text>
+<rect x="196.0" y="198.0" width="254.8" height="26.0" rx="1" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
+<text x="323.9" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">44</text>
+<rect x="451.8" y="198.0" width="83.1" height="26.0" rx="1" fill="#6b4e0a" stroke="#d29922" stroke-width="1"/>
+<text x="493.8" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">15</text>
+<rect x="535.9" y="198.0" width="70.4" height="26.0" rx="1" fill="#14555a" stroke="#39c5cf" stroke-width="1"/>
+<text x="571.6" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">12</text>
+<rect x="607.3" y="198.0" width="61.2" height="26.0" rx="1" fill="#6b3a14" stroke="#f0883e" stroke-width="1"/>
+<text x="638.4" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">11</text>
+<rect x="669.5" y="198.0" width="27.8" height="26.0" rx="1" fill="#4a2f85" stroke="#a371f7" stroke-width="1"/>
+<text x="683.9" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="middle" xml:space="preserve">5.0</text>
+<rect x="698.3" y="198.0" width="17.4" height="26.0" rx="1" fill="#1b5e2e" stroke="#3fb950" stroke-width="1"/>
+<text x="800.0" y="215.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">92.7 ms</text>
 <text x="30.0" y="264.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#9198a1" text-anchor="start" xml:space="preserve">In a bar: ms. The gap at its end: no command runs.</text>
 <text x="30.0" y="308.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#cdd5dd" text-anchor="start" xml:space="preserve">SDXL U-Net: the longest</text>
 <text x="395.0" y="308.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#9198a1" text-anchor="end" xml:space="preserve">ms</text>
@@ -140,19 +140,19 @@
 <text x="395.0" y="632.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">3.6</text>
 <text x="435.0" y="492.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#cdd5dd" text-anchor="start" xml:space="preserve">diffusion, a training step: the longest</text>
 <text x="800.0" y="492.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#9198a1" text-anchor="end" xml:space="preserve">ms</text>
-<text x="435.0" y="513.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">layer_norm_backward 128 x 256 x 256, … (65)</text>
-<rect x="435.0" y="517.0" width="319.0" height="7.0" rx="1" fill="#14555a" stroke="#39c5cf" stroke-width="1"/>
-<text x="800.0" y="524.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">8.4</text>
-<text x="435.0" y="540.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">linear_backward 128 x 256 x 256, 128 x 256 x 768, … (36)</text>
-<rect x="435.0" y="544.0" width="265.8" height="7.0" rx="1" fill="#6b4e0a" stroke="#d29922" stroke-width="1"/>
-<text x="800.0" y="551.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">7.0</text>
-<text x="435.0" y="567.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">gelu_backward 128 x 256 x 1024, 128 x 256 x 1024 (6)</text>
-<rect x="435.0" y="571.0" width="239.2" height="7.0" rx="1" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
-<text x="800.0" y="578.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">6.3</text>
+<text x="435.0" y="513.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">linear_backward 128 x 256 x 256, 128 x 256 x 768, … (36)</text>
+<rect x="435.0" y="517.0" width="319.0" height="7.0" rx="1" fill="#6b4e0a" stroke="#d29922" stroke-width="1"/>
+<text x="800.0" y="524.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">7.0</text>
+<text x="435.0" y="540.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">gelu_backward 128 x 256 x 1024, 128 x 256 x 1024 (6)</text>
+<rect x="435.0" y="544.0" width="305.3" height="7.0" rx="1" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
+<text x="800.0" y="551.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">6.7</text>
+<text x="435.0" y="567.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">sum 128 x 256 x 256 (77)</text>
+<rect x="435.0" y="571.0" width="282.5" height="7.0" rx="1" fill="#14555a" stroke="#39c5cf" stroke-width="1"/>
+<text x="800.0" y="578.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">6.2</text>
 <text x="435.0" y="594.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">mul 128 x 256 x 256, 128 x 1 x 256 (38)</text>
-<rect x="435.0" y="598.0" width="182.3" height="7.0" rx="1" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
-<text x="800.0" y="605.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">4.8</text>
-<text x="435.0" y="621.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">sum 128 x 256 x 256 (77)</text>
-<rect x="435.0" y="625.0" width="182.3" height="7.0" rx="1" fill="#14555a" stroke="#39c5cf" stroke-width="1"/>
+<rect x="435.0" y="598.0" width="232.4" height="7.0" rx="1" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
+<text x="800.0" y="605.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">5.1</text>
+<text x="435.0" y="621.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">linear_backward 128 x 256 x 256, 128 x 256 x 1024, … (30)</text>
+<rect x="435.0" y="625.0" width="218.7" height="7.0" rx="1" fill="#14555a" stroke="#39c5cf" stroke-width="1"/>
 <text x="800.0" y="632.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">4.8</text>
 </svg>

@@ -259,7 +259,7 @@ def panel_parts(s, y):
     each = 82
     height = 40 + each * len(measured.SHARED_OUT) + 57 + 52
     said = "the images are shared out, the parameters and Python are not"
-    panel_frame(s, y, height, said, "docs/measure/steps.py --profile", LINK)
+    panel_frame(s, y, height, said, "docs/measure/steps.py --shares", LINK)
     room = END - LEFT - 150
     for k, (images, one, two) in enumerate(measured.SHARED_OUT):
         top = y + 40 + each * k
@@ -291,7 +291,8 @@ def panel_gain(s, y):
     c, rows = s.c, measured.GAIN
     each, top = 25, y + 68
     height = 68 + each * len(rows) + 46
-    said = "large batches gain up to 1.85 times, small ones nothing"
+    most = max(one / two for *_, one, two in rows)
+    said = f"large batches gain up to {most:.2f} times, small ones nothing"
     panel_frame(s, y, height, said, "examples/", LINK)
     x0, x1 = LEFT + 356, END - 60
     scale = (x1 - x0) / 2
@@ -331,11 +332,11 @@ def panel_gain(s, y):
             True,
             anchor="end",
         )
-    least, most = measured.SMALL_SPREAD
+    runs, least, most = measured.SMALL_SPREAD
     s.text(
         LEFT,
         y + height - 12,
-        "Medians without the profile. With 32 images the host decides: eight runs on"
+        f"Medians without the profile. With 32 images the host decides: {runs} runs on"
         f" two cards took {least} to {most} ms.",
         12,
         c["mute"],

@@ -140,7 +140,7 @@ def panel_spent(s, y):
     c, spent = s.c, [row for row in measured.SPENT if row[1] >= 0.5]
     each, top = 31, y + 66
     height = 66 + each * len(measured.ONE_CALL) + 28
-    said = "half of the step is maps; the card is quicker at products"
+    said = "nearly half of the step is maps; the card is quicker at products"
     panel_frame(s, y, height, said, "docs/measure/where.py, operators.py", X280)
     s.text(LEFT, top - 14, f"where the {measured.STEP_MS:.0f} ms go", 12, None, True)
     s.text(LEFT + 330, top - 14, "calls", 12, c["mute"], anchor="end")
@@ -163,7 +163,8 @@ def panel_spent(s, y):
     s.text(x, top - 14, "one call", 12, None, True)
     s.text(middle - 8, top - 14, "V100 is quicker", 12, c["mute"], anchor="end")
     s.text(middle + 8, top - 14, "the card is", 12, c["mute"])
-    for k, (name, sizes, family, ours, theirs) in enumerate(measured.ONE_CALL):
+    for k, (name, sizes, family, row) in enumerate(measured.ONE_CALL):
+        ours, _, theirs = measured.OPERATORS_US[row]
         ry, times = top + each * k, theirs / ours
         s.text(x, ry + 9, name, 12)
         s.text(x, ry + 21, sizes, 11, c["mute"])

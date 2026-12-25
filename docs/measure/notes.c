@@ -12,7 +12,7 @@ static int noted_poll(kmx_event* event);
 #undef kmx_submit
 #undef kmx_poll
 
-#define NOTES_AT 65536u /* in the host channel */
+#define NOTES_AT 131072u /* in the host channel */
 #define NOTES 32768u
 
 typedef struct {

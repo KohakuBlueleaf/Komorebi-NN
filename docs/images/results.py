@@ -176,8 +176,8 @@ def models(theme):
         ),
         three,
         (300, 50, "ms"),
-        "The median of 20 steps, each waited for; on two cards, of runs of 20 in a"
-        " row. Under torch.autocast.",
+        "The median of 20 steps, each waited for; on two cards, of three such runs."
+        " Under torch.autocast.",
         [("one card / V100", 2)],
         220,
     )
@@ -231,13 +231,13 @@ def operators(theme):
             "Matrix products and convolutions",
             ("matmul 128", "matmul 32", "matmul 1024", "conv2d"),
             (600, 100, "µs"),
-            "Black: the matrix units at HiFi3, or DRAM at 495.6 GB/s if longer.",
+            "The mark: the matrix units at HiFi3, or DRAM at 495.6 GB/s if longer.",
         ),
         (
             "Large products and attention",
             ("matmul 4096", "attention"),
             (2000, 400, "µs"),
-            "Attention with a causal mask has no kernel yet: torch composes it.",
+            "A causal attention computes only the key tiles that a query may see.",
         ),
         (
             "Norms, functions, sums",

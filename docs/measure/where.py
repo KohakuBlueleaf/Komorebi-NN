@@ -27,6 +27,7 @@ FAMILIES = {
     "pull": "move",
     "send": "exchange",
     "attention_backward": "attention",
+    "normalize_backward": "normalize",
 }
 
 
