@@ -380,6 +380,30 @@ order throughout: digits are placed in order, and a merge takes the first run's 
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
 
+## A running sum
+
+`plan_scan` (`plan/scan.hpp`) gives the running sum, product, maximum or minimum along one
+dimension, which becomes the last of dense rows. A core makes a range of the result's pages
+on its pack CPU, one element after the other in 32 bits, and rounds what it writes once. The
+range may begin inside a line, so a core first needs what the line comes to before it. Where
+a line is no longer than a range, the core reads the line from its start and writes only its
+own part. Where it is longer, a command before makes every core run over its range and leave
+what its last line comes to there, 64 bytes a core; each core then joins those of the cores
+before it, back to the line's start. Of equal maxima the last one's place counts, and a NaN
+stays.
+
+`tests/queue/scans_in_torch.py` compares them with float64 on the CPU, samples tokens from a
+distribution, and prints what they cost.
+
+## The places of what is not 0
+
+`plan_nonzero` (`plan/nonzero.hpp`) takes two rounds, since the size of the result is a value.
+A command counts what each page of the source has; the sum of the counts is the one number
+the host waits for. It makes the result, dense rows of 32-bit places, and a second command
+gives each core a range of its pages: the core adds up the counts until it meets its first
+place, reads only the source's pages that hold its own, lists the elements found in vectors
+and writes their places along each dimension. `scans_in_torch.py` compares this too.
+
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction

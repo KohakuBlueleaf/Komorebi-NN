@@ -461,7 +461,7 @@ NOTHING_RAN_MS = 1.8
 
 # A training step of examples/diffusion.py with 32.6 M parameters, 128 images, ms
 # (docs/measure/steps.py): the cards in bf16, the V100 in fp16.
-TRAINING = [("one card", 275), ("two cards", 176), ("V100, fp16", 178)]
+TRAINING = [("one card", 274), ("two cards", 177), ("V100, fp16", 178)]
 
 # The teaser's cards: what, how, on one card, its best rival, whether the card is the
 # faster (docs/measure/models.py, operators.py; the picture: picture.py).
@@ -474,14 +474,6 @@ CARDS = [
     ("training step", "7.4 M parameters", "98 ms", "V100 61 ms", False),
 ]
 
-
-# One script from its start, seconds: the SDXL VAE decodes ten latents at 1024 px, then
-# ten at 512 px. Spans are (what, seconds): "wait" for the start and the first call,
-# "work" for the calls after it. None: not measured.
-SCRIPT = [
-    ("tt-xla", [("wait", 99.0), ("work", 31.1), ("wait", 37.0), ("work", 9.7)]),
-    ("Komorebi-NN", [("wait", 7.4), ("work", 2.0), ("wait", None), ("work", None)]),
-]
 
 # Operators of torch's own table by the kernel family each one needs, written by
 # docs/images/count_families.py. "view": runs nothing; "missing": raises on a card.
@@ -498,17 +490,6 @@ FAMILIES = {
     "view": 93,
 }
 
-# Torch's own samples of every operator on one card: run, refused by name, differing by
-# bf16's rounding in sums that cancel, wrong.
-SAMPLES = (38738, 22081, 17, 0)
-# The mean loss of every 50 steps of docs/measure/losses.py, and the held-out loss at
-# the end: card, V100.
-LOSS_CARD = [0.3, 0.2, 0.17]
-LOSS_V100 = [0.3, 0.2, 0.17]
-HELD_OUT = (0.1507, 0.1504)
-# Mean distance of a picture's pixels from the V100's in float32, of 255, both in bf16:
-# the card's, the V100's.
-PIXELS_APART = (5.6, 5.1)
 # Products and convolutions in bf16 on one card, called from torch, the image as a
 # convolution leaves it (docs/measure/operators.py): (size, what, multiplications, us).
 # MATRIX_UNITS: multiplications a microsecond that 120 cores' matrix units do at 1,350
@@ -521,17 +502,9 @@ PRODUCT_TIMES = [
     ("1280 to 1280, 32 x 32", "3 x 3 convolution", 9 * 1280**2 * 32**2, 253),
 ]
 MATRIX_UNITS = 2048 / 3 * 120 * 1350
-# The V100's loss over 3,000 steps of docs/measure/losses.py, the mean of every 50; the
-# card's is not measured yet.
-# fmt: off
-TEASER_LOSS = [
-    1.209, 0.625, 0.309, 0.239, 0.213, 0.197, 0.186, 0.178, 0.175, 0.174, 0.17, 0.168,
-    0.166, 0.164, 0.165, 0.165, 0.163, 0.162, 0.161, 0.16, 0.16, 0.16, 0.158, 0.158,
-    0.158, 0.159, 0.158, 0.158, 0.157, 0.156, 0.156, 0.157, 0.156, 0.157, 0.156, 0.155,
-    0.155, 0.155, 0.155, 0.154, 0.153, 0.154, 0.156, 0.155, 0.154, 0.153, 0.153, 0.153,
-    0.153, 0.152, 0.154, 0.153, 0.153, 0.152, 0.153, 0.152, 0.152, 0.152, 0.153, 0.153,
-]
-# fmt: on
+# examples/classifier.py, both in bfloat16: right answers in % after each epoch.
+RIGHT_CARD = [41.9, 51.3, 57.6, 61.4, 62.8]
+RIGHT_V100 = [41.0, 52.3, 58.1, 61.3, 62.9]
 # The plans of docs/measure/plans.cpp for examples/diffusion.py, 128 images. Rows and
 # keys are tiles of a head; a strip is two cores, one under the other. SPOTS: where a
 # core of the gradient keeps what, bytes from the arena's start.

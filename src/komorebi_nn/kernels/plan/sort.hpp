@@ -21,15 +21,7 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         const size_t rank = in.sizes.size();
-        const auto last = [&](const View& view) {  // `dim` after the others
-            View turned = view;
-            for (size_t i = dim; i + 1 < rank; ++i) {
-                std::swap(turned.sizes[i], turned.sizes[i + 1]);
-                std::swap(turned.strides[i], turned.strides[i + 1]);
-            }
-            return turned;
-        };
-        const View from = last(in), to = last(out);
+        const View from = last_of(in, dim), to = last_of(out, dim);
         const int64_t n = from.sizes.back(), keep = to.sizes.back();
         int64_t lines = 1;
         for (size_t i = 0; i + 1 < rank; ++i) {
@@ -118,7 +110,7 @@ namespace nn::plan {
             plan_move(target.sizes, made, target, card, commands);
         };
         lay(values, to);
-        lay(order, last(places));
+        lay(order, last_of(places, dim));
     }
 
 }  // namespace nn::plan

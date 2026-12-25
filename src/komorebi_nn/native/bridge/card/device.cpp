@@ -13,8 +13,10 @@
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
+#include "kernels/plan/nonzero.hpp"
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/reduce.hpp"
+#include "kernels/plan/scan.hpp"
 #include "kernels/plan/scatter.hpp"
 #include "kernels/plan/sort.hpp"
 #include "komorebi/abi/km_abi.h"
@@ -265,6 +267,8 @@ namespace knn {
             case Call::gather:
             case Call::scatter:
             case Call::sort:
+            case Call::scan:
+            case Call::nonzero:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -748,8 +752,25 @@ namespace knn {
             });
     }
 
-    void CardDevice::scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) {
-        missing("scan");
+    static_assert(
+        static_cast<int>(nn::ScanOp::kRunLeast) == static_cast<int>(ScanOp::min)
+    );
+
+    void CardDevice::scan(
+        ScanOp op, const Operand& in, int dim, const Tensor& out, const Tensor& indices
+    ) {
+        run("scan", given({in.base, out, indices}), [&](int c, auto&... at) {
+            CardViews seen{cards(), c};
+            const plan::View* const places = seen(indices);
+            plan::plan_scan(
+                static_cast<nn::ScanOp>(op),
+                view_of(in, c),
+                dim,
+                *seen(out),
+                places,
+                at...
+            );
+        });
     }
 
     void CardDevice::sort(
@@ -775,8 +796,35 @@ namespace knn {
             });
     }
 
-    Tensor CardDevice::nonzero(const Operand&) {
-        missing("nonzero");
+    Tensor CardDevice::nonzero(const Operand& in) {
+        const Placement same = Placement::same();
+        const auto rows = [&](const Dims& shape) {
+            return empty(DType::i32, shape, same, true);
+        };
+        const Tensor counts = rows({plan::counts_of(in.shape.count())});
+        Tensor out;
+        const auto find = [&](std::vector<Tensor> operands) {
+            run("nonzero", std::move(operands), [&](int c, auto&... at) {
+                CardViews seen{cards(), c};
+                const plan::View* const places = seen(out);
+                plan::plan_nonzero(
+                    view_of(in, c),
+                    seen(counts)->store,
+                    places ? &places->store : nullptr,
+                    at...
+                );
+            });
+        };
+        find({in.base, counts});
+        const Tensor sum = rows({1});
+        reduce(ReduceOp::sum, Operand(counts, cards()), 1, 0, sum);
+        int32_t found = 0;
+        download(sum, &found);
+        out = rows({found, in.shape.size()});
+        if (out.count() != 0) {
+            find({in.base, counts, out});
+        }
+        return out;
     }
 
 }  // namespace knn

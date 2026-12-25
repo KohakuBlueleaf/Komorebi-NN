@@ -333,28 +333,31 @@ def middle_column(s, x, w):
     bars(s, ix, y + 36, iw)
 
 
-def losses(s, x, y, w):
-    """The loss of 3,000 steps."""
-    c, curve = s.c, measured.TEASER_LOSS
-    high, low, top = 78, 0.14, 0.32
-    s.text(x, y + 12, "loss", 13, None, True)
+def answers(s, x, y, w):
+    """The right answers of a classifier after each epoch, on both devices."""
+    c = s.c
+    high, low, top = 78, 38, 66
+    s.text(x, y + 12, "right, %", 13, None, True)
     left, base = x + 30, y + 24 + high
-    scale = high / (top - low)
-    for v in (0.15, 0.2, 0.25, 0.3):
+    scale, step = high / (top - low), (w - 46) / 4
+    for v in (40, 50, 60):
         gy = base - (v - low) * scale
         s.line(left, gy, x + w, gy, c["line"], 1, head=False)
-        s.text(left - 5, gy + 4, f"{v:.2f}", 11, c["mute"], anchor="end")
-    points = [
-        (left + (i + 0.5) / len(curve) * (w - 30), base - (v - low) * scale)
-        for i, v in enumerate(curve)
-        if v < top
-    ]
-    d = " L".join(f"{px:.1f},{py:.1f}" for px, py in points)
-    s.add(f'<path d="M{d}" fill="none" stroke="{c["g"][0]}" stroke-width="3"/>', 2)
-    s.text(x + w, base - high + 20, "to step 3,000", 11, c["mute"], anchor="end")
+        s.text(left - 5, gy + 4, str(v), 11, c["mute"], anchor="end")
+    for hue, curve in (("g", measured.RIGHT_V100), ("a", measured.RIGHT_CARD)):
+        points = [
+            (left + 8 + i * step, base - (v - low) * scale) for i, v in enumerate(curve)
+        ]
+        d = " L".join(f"{px:.1f},{py:.1f}" for px, py in points)
+        s.add(
+            f'<path d="M{d}" fill="none" stroke="{c[hue][0]}" stroke-width="2.5"/>', 2
+        )
+        for px, py in points:
+            s.add(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3" fill="{c[hue][0]}"/>')
+    s.text(x + w, base - 20, "classifier.py, 5 epochs", 11, c["mute"], anchor="end")
     # the two curves' names, clear of the grid's lines
-    for k, (said, hue) in enumerate((("V100, bf16", "g"), ("card: open", "a"))):
-        near = x + w - 88 * (1 - k) - width(said, 12, True)
+    for k, (said, hue) in enumerate((("V100", "g"), ("card", "a"))):
+        near = x + w - 60 * (1 - k) - width(said, 12, True)
         s.rect(near - 18, y + 5, 12, 5, c[hue][0], rx=2)
         s.text(near, y + 12, said, 12, c[hue][0], True)
     return base + 8
@@ -383,7 +386,7 @@ def right_column(s, x, w):
         s.text(x + w, y + side / 2 + 4, label, 12.5, None, True, anchor="end")
         y += side + 4
     s.text(x, y + 12, "examples/diffusion.py, on each in bf16", 12, c["mute"])
-    y = losses(s, x, y + 22, w) + 6
+    y = answers(s, x, y + 22, w) + 6
     each = (H - 16 - y + 6) / len(measured.CARDS)
     for what, how, value, beside, ahead in measured.CARDS:
         s.rect(x, y, w, each - 6, c["box"], c["line"])
@@ -405,7 +408,6 @@ def draw(theme):
     s.text(lx, 36, "you write", 22, None, True)
     s.text(mx, 36, "the card runs it by itself", 22, c["a"][0], True)
     s.text(rx, 36, "what comes out", 22, None, True)
-    s.text(W - 16, 36, "draft", 12.5, c["p"][0], True, anchor="end")
     rows = sum(len(spec[3]) for spec in BLOCKS)
     room = H - 16 - TOP - rows * STEP - len(BLOCKS) * (HEADER + 7)
     y = TOP

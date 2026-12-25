@@ -71,8 +71,6 @@ namespace knn {
             case Call::conv_input_grad:
             case Call::conv_weight_grad:
             case Call::max_pool:
-            case Call::scan:
-            case Call::nonzero:
                 return false;
             default:
                 return true;

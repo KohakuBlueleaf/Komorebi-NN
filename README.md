@@ -12,31 +12,26 @@ early development.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/teaser-dark.svg">
-  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 98 ms on three lines, Python, X280 1 and the cores, and the step of a larger model: 275 ms on one card, 176 on two, 178 on a V100 in float16. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, a loss curve, and six measured numbers, each beside its fastest rival: four where the card is ahead and two, a large matrix product and a training step, where it is behind.">
+  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 98 ms on three lines, Python, X280 1 and the cores, and the step of a larger model: 275 ms on one card, 176 on two, 178 on a V100 in float16. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, the right answers of a classifier after each epoch on both, and six measured numbers, each beside its fastest rival: four where the card is ahead and two, a large matrix product and a training step, where it is behind.">
 </picture>
 
 *Left, lines of the examples and of a kernel. Middle, the card while it runs one of them, the linear layer of the
-attention: the cores, banks and arrows are those of the real plan. Right, what came out of it. This page is a draft:
-what is marked open is not measured yet.*
+attention: the cores, banks and arrows are those of the real plan. Right, what came out of it.*
 
-| Program | Komorebi-NN | Two cards | TT-NN | tt-xla | V100, fp16 |
-|---|---:|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **272 ms** | | *open* | *open* | 299 ms |
-| SDXL VAE, decoding 1024 x 1024 | **196 ms** | | *open* | 3.1 s, not finite † | 262 ms |
-| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98 ms | 66 ms | *open* | *open* | **61 ms** |
-| The same with 32.6 M parameters | 275 ms | **176 ms** | *open* | *open* | **178 ms** |
-| Matrix product, 1024 x 1024 x 1024 | 43 µs | | **31 µs** | *open* | 42 µs |
+| Program | One card | Two cards | V100 |
+|---|---:|---:|---:|
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **272 ms** | | 299 ms |
+| SDXL VAE, decoding 1024 x 1024 | **196 ms** | | 262 ms |
+| An SDXL picture, 28 steps, from the prompt to the host | **8.2 s** | | 9.1 s |
+| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98 ms | 66 ms | **61 ms** |
+| The same with 32.6 M parameters | 274 ms | **177 ms** | 178 ms |
 
-† *Draft: from an earlier run; replaced by its row in docs/measured.md.*
-
-**Pictures are made faster on one card than on a V100. Training is not, today:** a step on one card takes about one and
-a half times as long as on a V100, and two cards are about even with it. [Where the time of a step
-goes](#python-runs-ahead) shows why. A single product is TT-NN's when its settings are chosen for the shape.
+**Pictures are made faster on one card than on a V100. Training is not, today:** a step of these on one card takes about
+one and a half times as long, and two cards are about even with a V100; small models lose by more. [Where the time of a
+step goes](#python-runs-ahead) says why, and [Results](#results) has the rows we lose, against TT-NN too.
 
 One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results.
-Komorebi-NN, tt-xla and the V100 run the same PyTorch script; TT-NN runs Tenstorrent's own version of the model, written
-for the card by hand, or for a single operator the fastest of the settings tried. A result that is wrong is said to be
-wrong, and its time does not count. Details: [measured](docs/measured.md).
+Both run the same PyTorch script. The conditions are in [measured](docs/measured.md).
 
 ## Have it in five minutes
 
@@ -90,8 +85,7 @@ there and details are not; the pictures of a longer training are under [Results]
 
 [mlp.py](examples/mlp.py) trains a small network on the card and on the CPU from the same start, their losses side by
 side. [classifier.py](examples/classifier.py) trains a vision transformer on the same images, and
-[language.py](examples/language.py) a transformer on the text of Python's manual; its sampling needs
-`KOMOREBI_NN_CPU_FALLBACK=1`, since the cards have no `cumsum` yet.
+[language.py](examples/language.py) a transformer on the text of Python's manual, from which it then writes.
 
 **In your own script** three things matter:
 
@@ -334,19 +328,24 @@ on two cards should end where it ends on one. Should. How would one know?
 A wrong kernel does not stop a training. It makes it a little worse, and nobody notices. So three things are compared,
 from the smallest to the largest:
 
-> *Figure 7, to be drawn: torch's own samples on the cards; the loss of card and V100 over 3,000 steps; a picture and
-> its difference from the float32 reference.*
-
 **One operator at a time.** PyTorch tests its own backends with a table of operators and samples: ordinary shapes, empty
-ones, broadcasts, views with odd strides, special values. Of these samples 38,738 † ran on the cards and were compared
+ones, broadcasts, views with odd strides, special values. In the last full run 38,738 samples ran on the cards and were compared
 with the CPU. None is wrong. In 17 a sum cancels almost to zero, and what is left is bfloat16's rounding. Another 22,081
 are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner. It does not find an
 error that is small everywhere and always points the same way.
 
-**A long training.** That kind of error adds up over steps. So the diffusion model is trained for 3,000 steps from the
-same weights with the same batches and the same noise, on the V100 and on a card, and the two losses are laid over each
-other. Both compute in bfloat16. On images it has not seen, the V100's model ends at 0.1515. *The card's: not measured
-yet.*
+**A whole training.** That kind of error adds up over steps. So the same script trains on a card and on a V100, and
+both are asked about images they have not seen. [classifier.py](examples/classifier.py), a vision transformer on
+CIFAR-10, right answers after each epoch:
+
+| Epoch | 1 | 2 | 3 | 4 | 5 | Loss at the end |
+|---|---:|---:|---:|---:|---:|---:|
+| One card, bfloat16 | 41.9 % | 51.3 % | 57.6 % | 61.4 % | 62.8 % | 1.0595 |
+| Two cards, bfloat16 | 40.6 % | 52.0 % | 58.0 % | 60.8 % | 62.0 % | 1.0683 |
+| V100, bfloat16 | 41.0 % | 52.3 % | 58.1 % | 61.3 % | 62.9 % | 1.0588 |
+| V100, float16 | 43.7 % | 53.1 % | 57.8 % | 60.6 % | 62.7 % | 1.0555 |
+
+One run each; two runs on one device differ as much.
 
 **A whole model.** SDXL draws a picture in 28 steps, each on the result of the one before, from the same noise on every
 device. The reference is a V100 in float32. A pixel of the card's picture in bfloat16 is 3.1 of 255 away from it on
@@ -355,40 +354,128 @@ has three more bits, the V100 comes to 0.8.
 
 Beyond that, products, attention and norms are checked against float64, and each family's page in [the
 kernels](docs/internals/kernels.md) gives its bounds and the largest error seen. If the numbers are right, one question
-is left: how fast is it beside the other ways to use the same card?
-
-## Beside TT-NN and tt-xla
-
-A step time says how fast a program is once it runs. Someone who changes a model all day also waits for the first step,
-and again after each new shape.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/beside-dark.svg">
-  <img src="docs/images/beside-light.svg" width="880" alt="One script from its start on two devices: ten SDXL pictures decoded at 1024 pixels, then ten at 512. On tt-xla a long wait for the first call, a short stretch of work, a second wait at the new shape, and work again, about three minutes in all. On Komorebi-NN the ten pictures at 1024 pixels are done within ten seconds, drawn again below at a larger scale: opening the card and the first call, then the ten pictures.">
-</picture>
-
-*From the start of the program, not from the first fast step. Pale is waiting, full is work. A draft, put together from
-separate runs; tt-xla's pictures there are not finite. Not in the picture: Komorebi-NN builds its kernels once for an
-install, a minute or two.*
-
-[TT-NN](https://github.com/tenstorrent/tt-metal) is Tenstorrent's library of operators: a model is written for it by
-hand. [tt-xla](https://github.com/tenstorrent/tt-xla) compiles a PyTorch model for the shapes it is given. The tables,
-with the first call, a step, a new shape and the error of each side, and the rows Komorebi-NN loses, are in
-[measured](docs/measured.md).
+is left: how fast is it?
 
 ## Results
 
-> *The tables, and the 80 pictures of `examples/diffusion.py` after 3,000 steps, card beside V100.*
+One card is a Blackhole P150A in bfloat16. The V100 is measured in float16, its faster format: it has no bfloat16 of its
+own. Both run the same script, and a time is a median after a warm-up. In bold, the fastest of a row; the rows we lose
+are here too. All of it, with the commands, the versions and the machine's load: [measured](docs/measured.md).
+
+### Whole models
+
+| Program, ms a step | Batch | One card | Two cards | V100 | Card / V100 |
+|---|---|---:|---:|---:|---:|
+| SDXL U-Net, a step with guidance | 2 latents | **271.6** | – | 298.9 | 0.91 |
+| SDXL VAE, decoding | 1 latent | **195.6** | – | 262.3 | 0.75 |
+| ViT-B/16, 32 images | 32 images | 35.6 | – | **24.6** | 1.45 |
+| ViT-B/16, one image | 1 image | **5.8** | – | 8.5 | 0.68 |
+| Diffusion transformer, 7.4 M | 128 images | 97.7 | 65.9 | **60.8** | 1.61 |
+| Diffusion transformer, 32.6 M | 128 images | 274.1 | **176.7** | 178.3 | 1.54 |
+| Vision transformer, 4.8 M | 256 images | 79.6 | – | **26.0** | 3.06 |
+| Language model, 4.8 M | 64 x 256 characters | 162.8 | – | **26.1** | 6.24 |
+| ResNet-18, 11.2 M | 128 images | 184.1 | – | **18.9** | 9.74 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
+  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 272 ms on one card and 299 on a V100, the VAE 196 and 262, ViT-B/16 on 32 images 35.6 and 24.6, on one image 5.8 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 97.7 ms on one card, 65.9 on two, 60.8 on the V100; of 32.6 M 274, 177 and 178; a vision transformer 79.6 and 26.0, a language model 163 and 26.1, ResNet-18 184 and 18.9. One SDXL picture from the prompt to the host: 8.23 s on the card, 9.08 on the V100.">
+</picture>
+
+*A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward, the
+clipping and AdamW. A dash: not measured yet.*
+
+The card is ahead on the SDXL models and on a single image. In training one card is behind a V100, and two are level with it
+on the diffusion transformers. The language model's attention has a causal mask, for which there is no kernel yet. What
+holds ResNet-18 back is not known yet.
+
+| Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
+|---|---:|---:|---:|---:|
+| one card, bf16 | 8.23 | 284.7 | 220 | 3.14 |
+| V100, fp16 | 9.08 | 300.4 | 622 | 0.83 |
+
+*One SDXL picture: 28 steps with guidance. Pixels apart: the mean distance to the V100's float32 picture, of 255.*
+
+### Single operators
+
+Called from Python, one after another. TT-NN is Tenstorrent's own library on the same card: with its tensors in DRAM, as
+ours are, and at its fastest, which may keep them in the cores' own memory, split as one shape needs it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-operators-dark.svg">
+  <img src="docs/images/results-operators-light.svg" width="880" alt="Bars for 24 operators in four panels: Komorebi-NN, TT-NN at its fastest, a V100, and a black mark for the least time the card could take. Against the V100 the card is ahead in most products and convolutions, such as 883 against 1,747 microseconds for a product of 4096 cubed. Against TT-NN it is ahead in attention, 1,022 against 2,230 for 4,096 tokens, in gather and in sort, and behind in the others. Far behind both: attention with a causal mask, 3,044 against 171 and 102; a permute, 2,238 against 150 and 194; an embedding, 981 against 50 and 24.">
+</picture>
+
+*Microseconds a call. The two columns at the right are our time over theirs: under 1, in bold, we are faster.*
+
+| Operator, µs a call | Komorebi-NN | TT-NN, in DRAM | TT-NN, fastest | V100, fp16 |
+|---|---:|---:|---:|---:|
+| matmul 128 x 896 x 128 | 19.7 | 18.7 | **17.7** | 24.5 |
+| matmul 32 x 4096 x 4096 | 96.1 | **84.2** | **84.2** | 88.2 |
+| matmul 1024 x 1024 x 1024 | 43.3 | 42.8 | **31.0** | 42.1 |
+| matmul 2048 x 2048 x 2048 | **145.0** | – | – | 246.1 |
+| matmul 4096 x 4096 x 4096 | 882.9 | **830.1** | **830.1** | 1,747 |
+| conv2d 3x3, 320 ch, 64 x 64 | 168.7 | 99.3 | **79.8** | 202.9 |
+| conv2d 3x3, 512 ch, 64 x 64 | 229.6 | 152.7 | **131.7** | 283.1 |
+| conv2d 3x3, 1280 ch, 32 x 32 | 253.4 | 199.8 | **180.0** | 605.8 |
+| conv2d 3x3, 320 ch, 128 x 128 | 326.0 | 282.5 | **249.5** | 544.1 |
+| attention 1 x 8 x 1024 x 64 | 116.6 | 202.9 | 202.9 | **114.0** |
+| attention 1 x 8 x 4096 x 64 | **1,022** | 2,230 | 2,230 | 1,374 |
+| attention 1 x 8 x 1024 x 64, causal | 3,044 | 170.8 | 170.8 | **101.8** |
+| layer norm 4 x 1024 x 1280 | 87.8 | 100.5 | 39.3 | **37.8** |
+| group norm 1 x 320 x 128 x 128 | 294.1 | 1,393 | 230.6 | **182.6** |
+| softmax 8 x 1024 x 1024 | 598.7 | 168.1 | 141.2 | **51.2** |
+| gelu 2 x 1024 x 5120 | 197.5 | 184.7 | 183.1 | **46.1** |
+| add 2 x 1024 x 5120 | 149.3 | 150.6 | **11.4** | 65.0 |
+| sum 8 x 1024 x 1024 over dim 1 | 110.7 | 73.3 | 51.2 | **29.0** |
+| concat two 1 x 320 x 128 x 128, dim 1 | 120.6 | 114.5 | **40.5** | 45.9 |
+| permute 2 x 320 x 128 x 128 to 0231 | 2,238 | 848.1 | **149.9** | 194.2 |
+| transpose 4096 x 4096 | 478.4 | **178.6** | **178.6** | 319.2 |
+| embedding 8 x 512 of 32000 x 1024 | 980.6 | 53.9 | 50.3 | **24.0** |
+| gather 1024 of 8 x 32000, dim 1 | 116.7 | 348.2 | 188.1 | **14.0** |
+| sort 8 x 32000 | 748.8 | 3,163 | 2,837 | **109.6** |
+| topk 50 of 8 x 32000 | 335.9 | 184.0 | 179.1 | **104.9** |
+
+What costs most today: attention with a causal mask has no kernel of its own and is composed from other calls, and an
+embedding, a permute and a softmax are far from what the card could do.
+
+### Where a step's time goes
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-where-dark.svg">
+  <img src="docs/images/results-where-light.svg" width="880" alt="A bar for each of four models, cut by kernel family. SDXL U-Net, 271.8 ms: products 121, maps 68, attention 51, normalisations 11. SDXL VAE, 197.9 ms: products 104, maps 60, reductions 18, attention 9.7. ViT-B/16 on 32 images, 35.2 ms: products 20, maps 7.6, attention 3.0. A training step of the diffusion transformer, 98.7 ms: maps 47, reductions 16, moves 15, products 11, attention 5.0. Below, the five longest calls of each.">
+</picture>
+
+*By the card's own clock, at the begin and the end of every command. Below, the longest calls with the shapes of their
+tensors, the number of commands in brackets, in the colour of the family that takes most of the call.*
+
+| ms | Step | Commands | product | map | attention | normalize | reduce | move | nothing runs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SDXL U-Net | 271.8 | 1879 | 121.3 | 68.3 | 51.4 | 11.2 | 6.4 | 2.3 | 11.0 |
+| SDXL VAE | 197.9 | 243 | 103.8 | 59.6 | 9.7 | 0 | 17.6 | 6.7 | 0.4 |
+| ViT-B/16, 32 images | 35.2 | 202 | 20.3 | 7.6 | 3.0 | 1.9 | 0 | 1.9 | 0.5 |
+| diffusion, training | 98.7 | 1464 | 11.0 | 46.7 | 5.0 | 1.5 | 16.0 | 15.3 | 3.1 |
+
+In a step of the U-Net almost half the time is products. In a training step of a small model it is maps: the gradients, the
+optimizer and the averaged weights are elementwise arithmetic.
+
+### When the batch grows
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-batch-dark.svg">
+  <img src="docs/images/results-batch-light.svg" width="880" alt="Images a second against the batch, 16 to 1024. Diffusion transformer of 7.4 M parameters: one card from 528 to 1,628, the V100 from 748 to 2,556. Vision transformer of 4.8 M: one card from 627 to 3,871, the V100 from 860 to 12,752.">
+</picture>
+
+*Training on one card and on a V100. The card's throughput grows slowly from 256 images on.*
 
 ## What it does not do yet
 
 | | |
 |---|---|
-| Without a kernel on the cards | `cumsum`, `cumprod`, max pooling, and what is made of them |
+| Without a kernel on the cards | max pooling |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
-| Slow so far | the gradients of an attention with 4,096 keys, which are not one kernel yet |
+| Slow so far | attention with a causal or other mask, the gradients of attention with 4,096 keys, trainings of convolutions, `permute`, `softmax`, `embedding` |
 | Cards | one or two Blackhole P150A |
 | Install | from source; no wheel on PyPI yet |
 

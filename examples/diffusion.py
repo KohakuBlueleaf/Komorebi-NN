@@ -1,56 +1,20 @@
 """Trains a small diffusion transformer on CIFAR-10 from nothing and draws its classes:
 python examples/diffusion.py [--device cuda]. It is a rectified flow: the network learns
-the velocity from noise to image, and a picture is that velocity followed from noise."""
+the velocity from noise to image, and a picture is that velocity followed from noise.
+It needs Pillow. KOMOREBI_NN_CARDS=2 in the environment trains on two cards."""
 
 import argparse
 import copy
 import math
-import tarfile
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn.functional as F
+from cifar import CLASSES, Cifar
 from PIL import Image
 from torch import nn
-from torch.utils.data import DataLoader, Dataset
-
-URL = "https://www.cs.toronto.edu/~kriz/cifar-10-binary.tar.gz"
-CLASSES = 10
-
-
-class Cifar(Dataset):
-    """CIFAR-10's images in [-1, 1] and their labels, downloaded once into `folder`;
-    those for training are flipped at random."""
-
-    def __init__(self, folder, train):
-        self.train = train
-        files = Path(folder) / "cifar-10-batches-bin"
-        if not files.exists():
-            files.parent.mkdir(parents=True, exist_ok=True)
-            packed = files.parent / "cifar-10-binary.tar.gz"
-            torch.hub.download_url_to_file(URL, str(packed))
-            with tarfile.open(packed) as tar:
-                tar.extractall(files.parent, filter="data")
-        names = (
-            [f"data_batch_{n}.bin" for n in range(1, 6)]
-            if train
-            else ["test_batch.bin"]
-        )
-        rows = np.concatenate([np.fromfile(files / n, np.uint8) for n in names])
-        rows = torch.from_numpy(rows.reshape(-1, 1 + 3 * 32 * 32))
-        self.labels = rows[:, 0].long()
-        self.images = rows[:, 1:].reshape(-1, 3, 32, 32)
-
-    def __len__(self):
-        return len(self.labels)
-
-    def __getitem__(self, i):
-        image = self.images[i].float() / 127.5 - 1
-        if self.train and torch.rand(()) < 0.5:
-            image = image.flip(-1)
-        return image, self.labels[i]
+from torch.utils.data import DataLoader
 
 
 class Block(nn.Module):

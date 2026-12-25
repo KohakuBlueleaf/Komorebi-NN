@@ -104,16 +104,6 @@ namespace nn {
         }
     }
 
-    inline void copy_words(const uint32_t* from, uint32_t* to, uint32_t n) {
-        while (n != 0) {
-            const size_t vl = __riscv_vsetvl_e32m4(n);
-            __riscv_vse32_v_u32m4(to, __riscv_vle32_v_u32m4(from, vl), vl);
-            from += vl;
-            to += vl;
-            n -= vl;
-        }
-    }
-
     inline void count_up(uint32_t* to, uint32_t first, uint32_t n) {
         while (n != 0) {
             const size_t vl = __riscv_vsetvl_e32m4(n);
