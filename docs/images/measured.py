@@ -479,14 +479,15 @@ CARDS = [
 # docs/images/count_families.py. "view": runs nothing; "missing": raises on a card.
 FAMILIES = {
     "map": 204,
-    "missing": 101,
+    "missing": 83,
     "move": 38,
     "normalize": 16,
     "product": 59,
     "random": 18,
     "reduce": 96,
+    "scan": 16,
     "scatter": 27,
-    "sort": 11,
+    "sort": 13,
     "view": 93,
 }
 

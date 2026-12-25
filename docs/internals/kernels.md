@@ -404,6 +404,20 @@ gives each core a range of its pages: the core adds up the counts until it meets
 place, reads only the source's pages that hold its own, lists the elements found in vectors
 and writes their places along each dimension. `scans_in_torch.py` compares this too.
 
+## Max pooling
+
+`plan_pool` (`plan/pool.hpp`) takes one to three dimensions, the image and the results in
+dense rows with the channels last. A core makes a range of the results' pages: mover A brings
+the rows of the source under a piece of a row of the result, and the pack CPU goes through
+each window with a vector of channels at a time. It compares integers in the order of the
+floats, so that the first of equal values gives the place, and a NaN, the last one, wins as in
+torch. A piece whose rows do not fit L1 is folded in several tasks, a row too wide in parts.
+
+The gradient is a scatter of the result's gradient to the places. The result's pages bound the
+cores at work: a pooling over whole images gives few, and is slow for its size.
+`tests/queue/pools_in_torch.py` compares values, places and gradients with the CPU's, trains a
+small network on both and prints what a pooling costs.
+
 ## Softmax and the normalisations
 
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction

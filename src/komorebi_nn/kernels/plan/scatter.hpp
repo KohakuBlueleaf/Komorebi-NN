@@ -47,6 +47,20 @@ namespace nn::plan {
         return {rows.address, 0};
     }
 
+    // Where a kernel writes `to` as dense rows from a page's start: there, or in rows
+    // of their own that `after` takes with where they go.
+    inline uint32_t made_in_rows(
+        const View& to, const Card& card, std::vector<std::pair<View, View>>& after
+    ) {
+        if (dense_from(to) == 0) {
+            return to.store.address;
+        }
+        Store rows{0, to.store.type, false, to.sizes};
+        rows.address = scratch_of(rows, card);
+        after.push_back({View::whole(rows), to});
+        return rows.address;
+    }
+
     // target[.., index[.., i, ..], ..] op= source[.., i, ..] along `dim`; the index has
     // the target's rank, its other sizes the target's or 1.
     inline void plan_scatter(

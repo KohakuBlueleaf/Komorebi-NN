@@ -11,11 +11,7 @@ The host device runs these, and warns.
 
 | Without a kernel | Raises in |
 |---|---|
-| `adaptive_max_pool2d` | `nn.functional.adaptive_max_pool1d`, `nn.functional.adaptive_max_pool2d` |
-| `adaptive_max_pool3d` | `nn.functional.adaptive_max_pool3d` |
 | `komorebi_nn.sdpa_varlen` | `komorebi_nn.sdpa_varlen` |
-| `max_pool2d_with_indices` | `max_pool2d_with_indices_backward`, `nn.functional.max_pool1d`, `nn.functional.max_pool2d` |
-| `max_pool3d_with_indices` | `nn.functional.max_pool3d` |
 
 ## On no device
 

@@ -219,7 +219,7 @@ The other families are simpler, and most of torch is made of them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/families-dark.svg">
-  <img src="docs/images/families-light.svg" width="880" alt="Two panels. First: torch's own table of 663 operators as areas: 562 run. Maps 204, reductions 96, views that need no kernel 93, products 59, moves 38, scatters 27, random numbers 18, norms 16, sorts 11; hatched, 101 that are missing, such as svd, inv and det. Second: eight small pieces of the card, one for each family, with the cores the planner lights for one call and arrows for what they read and write: maps, reductions, norms, moves, scatters, sorts, exchanges between cards, and views, which make no call; each with its measured time.">
+  <img src="docs/images/families-light.svg" width="880" alt="Two panels. First: torch's own table of 663 operators as areas: 580 run. Maps 204, reductions 96, views that need no kernel 93, products 59, moves 38, scatters 27, random numbers 18, norms 16, scans 16, sorts 13; hatched, 83 that are missing, such as svd, inv and det. Second: eight small pieces of the card, one for each family, with the cores the planner lights for one call and arrows for what they read and write: maps, reductions, norms, moves, scatters, sorts, exchanges between cards, and views, which make no call; each with its measured time.">
 </picture>
 
 *Above, each operator of PyTorch's own test table under the family that does its main work; the hatched part has no
@@ -329,10 +329,10 @@ A wrong kernel does not stop a training. It makes it a little worse, and nobody 
 from the smallest to the largest:
 
 **One operator at a time.** PyTorch tests its own backends with a table of operators and samples: ordinary shapes, empty
-ones, broadcasts, views with odd strides, special values. In the last full run 38,738 samples ran on the cards and were compared
-with the CPU. None is wrong. In 17 a sum cancels almost to zero, and what is left is bfloat16's rounding. Another 22,081
-are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner. It does not find an
-error that is small everywhere and always points the same way.
+ones, broadcasts, views with odd strides, special values. In the last full run 38,738 samples ran on the cards and were
+compared with the CPU. None is wrong. In 17 a sum cancels almost to zero, and what is left is bfloat16's rounding.
+Another 22,081 are refused by name, for want of a kernel or a dtype. This finds a wrong formula or a wrong corner, among
+the shapes it has. It does not find an error that is small everywhere and always points the same way.
 
 **A whole training.** That kind of error adds up over steps. So the same script trains on a card and on a V100, and
 both are asked about images they have not seen. [classifier.py](examples/classifier.py), a vision transformer on
@@ -471,11 +471,11 @@ optimizer and the averaged weights are elementwise arithmetic.
 
 | | |
 |---|---|
-| Without a kernel on the cards | max pooling |
+| Known to be wrong | the gradient of `nn.LayerNorm`'s weight in float32 on some shapes, seen on `[7, 1, 300]`: being repaired |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
-| Slow so far | attention with a causal or other mask, the gradients of attention with 4,096 keys, trainings of convolutions, `permute`, `softmax`, `embedding` |
+| Slow so far | attention with a causal or other mask, the gradients of attention with 4,096 keys, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling |
 | Cards | one or two Blackhole P150A |
 | Install | from source; no wheel on PyPI yet |
 
