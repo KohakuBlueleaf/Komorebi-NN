@@ -1,6 +1,7 @@
-"""Attention with causal, a mask and dropout, forward and backward, by the device's kernel
-against the face's composed form, which a call with both a mask and causal gets: the same
-weights dropped, element for element. KOMOREBI_NN_DEVICE=cards, through the card queue.
+"""Attention with causal, a mask and dropout, forward and backward, by the device's
+kernel against the face's composed form, which a call with both a mask and causal gets:
+the same weights dropped, element for element. KOMOREBI_NN_DEVICE=cards, through the
+card queue.
 """
 
 import argparse
@@ -58,7 +59,7 @@ def with_causal(mask):
 
 
 def less_largest(mask):
-    """The same mask with each row's largest value at 0: fp32 scores keep their digits."""
+    """The mask with each row's largest value at 0: fp32 scores keep their digits."""
     if mask.dtype == torch.bool:
         return mask
     most = mask.amax(-1, keepdim=True).clamp(min=torch.finfo(torch.float32).min)
@@ -75,11 +76,32 @@ def run(qkv, grad, mask, causal, dropout, seed):
     return [out.detach(), *torch.autograd.grad(out, qkv, grad)]
 
 
+def drops_alike(mask):
+    """Whether a gradient drops the weights its output dropped, far into the generator's
+    numbers. With v and its gradient the identity both show which weights were kept."""
+    state = (0).to_bytes(8, "little") + (2**33 + 1000).to_bytes(8, "little")
+    torch.tt.set_rng_state(torch.tensor(list(state), dtype=torch.uint8))
+    q = torch.zeros(1, 1, 64, 64, dtype=torch.bfloat16, device="tt")
+    eye = torch.eye(64, dtype=torch.bfloat16).expand(1, 1, 64, 64).contiguous()
+    v = eye.to("tt").requires_grad_()
+    out = torch.ops.aten._scaled_dot_product_fused_attention_overrideable(
+        q, q, v, mask, 0.1, True
+    )[0]
+    out.backward(eye.to("tt"))
+    seen = torch.ones(64, 64, dtype=torch.bool).tril()
+    return torch.equal((out.cpu() != 0) & seen, (v.grad.cpu().mT != 0) & seen)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dropouts", nargs="+", type=float, default=[0.0, 0.1, 0.5])
     args = p.parse_args()
     wrong, count = 0, 0
+    # by the kernel, and composed, which a mask with causal gets
+    for mask in (None, torch.ones(64, 64, dtype=torch.bool, device="tt")):
+        if not drops_alike(mask):
+            wrong += 1
+            print(f"mask {mask is not None}: the gradient drops other weights")
     for shape, kind, share in itertools.product(SHAPES, MASKS, args.dropouts):
         batch, heads, rows, keys, deep, value = shape
         dice = torch.Generator().manual_seed(count)
@@ -110,9 +132,8 @@ def main():
         if off or not max(far) < MOST:
             wrong += 1
             print(f"{shape} {kind} {share}: away {far}, weights not alike {off}")
-    print(
-        f"{count} cases, {wrong} wrong; {komorebi_nn.fallback_counts() or 'no fallback'}"
-    )
+    fallbacks = komorebi_nn.fallback_counts() or "no fallback"
+    print(f"{count + 2} cases, {wrong} wrong; {fallbacks}")
     raise SystemExit(bool(wrong))
 
 

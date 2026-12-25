@@ -330,8 +330,13 @@ namespace knn::face {
                 call.draw = next_draw(
                     {rows, q.size(0), k.size(1), k.size(2)}, std::nullopt
                 );
-                seed = at::scalar_tensor(static_cast<int64_t>(call.draw.seed));
-                offset = at::scalar_tensor(static_cast<int64_t>(call.draw.offset));
+                // int64: a scalar tensor is float32 unless told, which rounds them
+                seed = (
+                    at::scalar_tensor(static_cast<int64_t>(call.draw.seed), at::kLong)
+                );
+                offset = (
+                    at::scalar_tensor(static_cast<int64_t>(call.draw.offset), at::kLong)
+                );
             }
             if (kernel(&Bridge::attends, q, k, v, call)) {
                 const bool with_sums = (
