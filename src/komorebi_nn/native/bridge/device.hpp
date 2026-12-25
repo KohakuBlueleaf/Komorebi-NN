@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -61,6 +62,23 @@ namespace knn {
         sort,
         nonzero
     };
+
+    // Whether the cards have a kernel for `call`: the one list, also for the host
+    // device, which has them all and tells where a card would raise.
+    constexpr bool on_cards(Call call) {
+        switch (call) {
+            case Call::conv_input_grad:
+            case Call::conv_weight_grad:
+            case Call::attention_backward:
+            case Call::max_pool:
+            case Call::scan:
+            case Call::sort:
+            case Call::nonzero:
+                return false;
+            default:
+                return true;
+        }
+    }
 
     // How fast one card works, for choosing where a call runs. Estimates: a way of
     // running a call takes its busiest card's work over the rate, plus for each
@@ -371,6 +389,9 @@ namespace knn {
     };
 
     // The reference: host memory, `cards` pretended cards of `bytes` each.
-    std::unique_ptr<Device> host_device(int cards, int64_t bytes);
+    // `card_raises` is called before a call that raises on a card.
+    std::unique_ptr<Device> host_device(
+        int cards, int64_t bytes, std::function<void()> card_raises = {}
+    );
 
 }  // namespace knn

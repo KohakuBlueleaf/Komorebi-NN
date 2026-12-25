@@ -85,18 +85,7 @@ namespace knn {
         ) override;
 
         bool runs(Call call) const override {
-            switch (call) {
-                case Call::conv_input_grad:
-                case Call::conv_weight_grad:
-                case Call::attention_backward:
-                case Call::max_pool:
-                case Call::scan:
-                case Call::sort:
-                case Call::nonzero:
-                    return false;
-                default:
-                    return true;
-            }
+            return on_cards(call);
         }
 
         // The kernel reads and writes tiles. A matrix that fills half of its tiles lies
