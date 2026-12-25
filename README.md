@@ -267,17 +267,17 @@ are here too. All of it, with the commands, the versions and the machine's load:
 
 ### Whole models
 
-| Program | Batch | One card | Two cards | V100 | Card / V100 |
+| Program, ms a step | Batch | One card | Two cards | V100 | Card / V100 |
 |---|---|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | **271.6** ms | not measured yet | 298.9 ms | 0.91 |
-| SDXL VAE, decoding | 1 latent | **195.6** ms | not measured yet | 262.3 ms | 0.75 |
-| ViT-B/16, 32 images | 32 images | 35.6 ms | not measured yet | **24.6** ms | 1.45 |
-| ViT-B/16, one image | 1 image | **5.8** ms | not measured yet | 8.5 ms | 0.68 |
-| Diffusion transformer, 7.4 M | 128 images | 97.7 ms | 65.9 ms | **60.8** ms | 1.61 |
-| Diffusion transformer, 32.6 M | 128 images | 274.1 ms | **176.7** ms | 178.3 ms | 1.54 |
-| Vision transformer, 4.8 M | 256 images | 79.6 ms | not measured yet | **26.0** ms | 3.06 |
-| Language model, 4.8 M | 64 x 256 characters | 162.8 ms | not measured yet | **26.1** ms | 6.24 |
-| ResNet-18, 11.2 M | 128 images | 184.1 ms | not measured yet | **18.9** ms | 9.74 |
+| SDXL U-Net, a step with guidance | 2 latents | **271.6** | not measured yet | 298.9 | 0.91 |
+| SDXL VAE, decoding | 1 latent | **195.6** | not measured yet | 262.3 | 0.75 |
+| ViT-B/16, 32 images | 32 images | 35.6 | not measured yet | **24.6** | 1.45 |
+| ViT-B/16, one image | 1 image | **5.8** | not measured yet | 8.5 | 0.68 |
+| Diffusion transformer, 7.4 M | 128 images | 97.7 | 65.9 | **60.8** | 1.61 |
+| Diffusion transformer, 32.6 M | 128 images | 274.1 | **176.7** | 178.3 | 1.54 |
+| Vision transformer, 4.8 M | 256 images | 79.6 | not measured yet | **26.0** | 3.06 |
+| Language model, 4.8 M | 64 x 256 characters | 162.8 | not measured yet | **26.1** | 6.24 |
+| ResNet-18, 11.2 M | 128 images | 184.1 | not measured yet | **18.9** | 9.74 |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
@@ -352,12 +352,12 @@ embedding, a permute and a softmax are far from what the card could do.
 *By the card's own clock, at the begin and the end of every command. Below, the longest calls with the shapes of their
 tensors, the number of commands in brackets, in the colour of the family that takes most of the call.*
 
-| ms | Step | Commands | product | map | attention | normalize | reduce | move | scatter | nothing runs |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SDXL U-Net | 271.8 | 1879 | 121.3 | 68.3 | 51.4 | 11.2 | 6.4 | 2.3 | 0 | 11.0 |
-| SDXL VAE | 197.9 | 243 | 103.8 | 59.6 | 9.7 | 0 | 17.6 | 6.7 | 0 | 0.4 |
-| ViT-B/16, 32 images | 35.2 | 202 | 20.3 | 7.6 | 3.0 | 1.9 | 0 | 1.9 | 0 | 0.5 |
-| diffusion, training | 98.7 | 1464 | 11.0 | 46.7 | 5.0 | 1.5 | 16.0 | 15.3 | 0.0 | 3.1 |
+| ms | Step | Commands | product | map | attention | normalize | reduce | move | nothing runs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SDXL U-Net | 271.8 | 1879 | 121.3 | 68.3 | 51.4 | 11.2 | 6.4 | 2.3 | 11.0 |
+| SDXL VAE | 197.9 | 243 | 103.8 | 59.6 | 9.7 | 0 | 17.6 | 6.7 | 0.4 |
+| ViT-B/16, 32 images | 35.2 | 202 | 20.3 | 7.6 | 3.0 | 1.9 | 0 | 1.9 | 0.5 |
+| diffusion, training | 98.7 | 1464 | 11.0 | 46.7 | 5.0 | 1.5 | 16.0 | 15.3 | 3.1 |
 
 In a step of the U-Net almost half the time is products. In a training step of a small model it is maps: the gradients, the
 optimizer and the averaged weights are elementwise arithmetic.
