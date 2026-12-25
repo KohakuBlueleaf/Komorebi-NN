@@ -1,4 +1,5 @@
 // Matrix products, normalisation, softmax and multi-head attention.
+#include <numeric>
 #include <c10/core/GradMode.h>
 
 #include "face/op.hpp"
@@ -208,6 +209,15 @@ namespace knn::face {
             return out;
         }
 
+        // Matrices of rows side by side, [t, s, c], where flattening them would copy:
+        // s is no whole tiles, and little of the last one is padding.
+        T matrices_of(const T& x) {
+            const int64_t s = x.dim() < 3 ? 0 : x.size(-2), c = x.size(-1);
+            const bool copies = s % 32 != 0 && s >= 16 && x.is_contiguous();
+            const int64_t t = copies && c ? x.numel() / (s * c) : 0;
+            return t > 1 && t <= 4096 ? x.view({t, s, c}) : T();
+        }
+
         std::tuple<T, T, T> linear_backward(
             const T& x, const T& grad, const T& w, Mask3 wanted
         ) {
@@ -218,14 +228,27 @@ namespace knn::face {
             if (wanted[0]) {
                 dx = at::matmul(g, one);
             }
-            const T rows = g.reshape({n, one.size(0)});
-            if (wanted[1]) {
-                dw = at::mm(rows.t(), x.reshape({n, one.size(1)})).reshape(w.sizes());
+            const T gs = matrices_of(g), xs = gs.defined() ? matrices_of(x) : T();
+            if (wanted[1] && xs.defined()) {
+                dw = (
+                    make(
+                        bridge().summed_matmul(
+                            input(gs.mT()), input(xs), held_as(x.scalar_type()), true
+                        ),
+                        x.scalar_type()
+                    )
+                );
+            } else if (wanted[1]) {
+                dw = at::mm(
+                    g.reshape({n, one.size(0)}).t(), x.reshape({n, one.size(1)})
+                );
             }
             if (wanted[2]) {
-                db = w.dim() == 1 ? rows.sum() : rows.sum(0);
+                std::vector<int64_t> all(g.dim() - 1);
+                std::iota(all.begin(), all.end(), 0);
+                db = w.dim() == 1 ? g.sum() : all.empty() ? g.clone() : g.sum(all);
             }
-            return {dx, dw, db};
+            return {dx, wanted[1] ? dw.reshape(w.sizes()) : dw, db};
         }
 
         // ---- normalisation ----

@@ -13,10 +13,12 @@ namespace knn::host {
             const std::vector<double> b = read(b_in, c);
             const std::vector<double> add = read(bias, c);
             std::vector<double> y(shape.count(), 0);
-            const int rank = shape.size(), rb = bs.size();
-            const int64_t m = shape[rank - 2], n = shape[rank - 1], k = as[rank - 1];
-            multiplied(c, shape.count() * k);
-            const Dims lead(shape.begin(), shape.end() - 2);
+            const int rank = as.size(), rb = bs.size();
+            const int64_t m = as[rank - 2], n = bs[rb - 1], k = as[rank - 1];
+            const bool sums = shape.size() < rank;  // of the matrices' products
+            const Dims& all = sums ? as : shape;
+            const Dims lead(all.begin(), all.end() - 2);
+            multiplied(c, lead.count() * m * n * k);
             const Dims lead_a(as.begin(), as.end() - 2),
                 lead_b(bs.begin(), bs.end() - 2);
             const Dims step_a = spread(lead_a, lead);
@@ -26,7 +28,7 @@ namespace knn::host {
             each<2>(lead, {step_a, step_b}, [&](int64_t matrix, auto at) {
                 const double* pa = a.data() + at[0] * m * k;
                 const double* pb = b.data() + at[1] * k * n;
-                double* py = y.data() + matrix * m * n;
+                double* py = y.data() + (sums ? 0 : matrix * m * n);
                 for (int64_t i = 0; i < m; ++i) {
                     for (int64_t j = 0; j < k; ++j) {
                         const double v = pa[i * k + j];
