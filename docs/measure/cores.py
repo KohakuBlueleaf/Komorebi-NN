@@ -96,6 +96,16 @@ def norm(rows, channels):
     return lambda: F.layer_norm(x, (channels,), w, b)
 
 
+def norm_backward(rows, channels):
+    """The gradients of `norm`: x's, the weight's and the bias'."""
+    x, w, b = tensor(2, rows, channels), tensor(channels), tensor(channels)
+    g = tensor(2, rows, channels)
+    _, mean, rstd = torch.native_layer_norm(x, (channels,), w, b, 1e-5)
+    return lambda: torch.ops.aten.native_layer_norm_backward(
+        g, x, (channels,), mean, rstd, w, b, (True, True, True)
+    )
+
+
 def groups(channels, size):
     """A group norm of 2 images, as a convolution leaves them."""
     x = tensor(2, size * size, channels).transpose(1, 2)
@@ -126,6 +136,8 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "add": lambda: elementwise(torch.add, 1024, 1280),
     "norm": lambda: norm(1024, 1280),
     "norm-640": lambda: norm(4096, 640),
+    "norm-backward": lambda: norm_backward(1024, 1280),
+    "norm-backward-640": lambda: norm_backward(4096, 640),
     "groups-320": lambda: groups(320, 128),
     "groups-1280": lambda: groups(1280, 32),
     "conv-1280": lambda: convolution(1280, 1280, 32),

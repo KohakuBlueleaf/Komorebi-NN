@@ -276,7 +276,7 @@ namespace nn::plan {
         image.sums.each = side.pages * (kPageItems * 4 / kUnitBytes);
         image.sums.results = 1;
         image.sums.result[0] = {call.target, 0, call.type, {}};
-        lay_sums(image.sums, cores, card.columns, at);
+        lay_sums(image.sums, cores, card.columns, false, at);
         if (at > kOutsideMade) {
             return false;
         }

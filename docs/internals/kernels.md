@@ -487,7 +487,8 @@ has the cases); the floor is x read and y written at 495.6 GB/s:
 | 2 x 4,096 x 640 | 42.3 | 62.5 |
 
 A row has one core. One image of 1,280 columns has 32 rows, so 32 cores; its tiles on 96 cores, without the
-exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for.
+exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for: the 88 cores
+without a row are no loss.
 
 In a chain, with an earlier cut:
 
@@ -511,18 +512,30 @@ torch sees them through a view where a matrix has another number of rows.
 command, under the same conditions but the last: few long rows are quicker so too, up to the longest
 that fit the arena (one tile row of 96 tiles in bf16: 211 us, and 271 in pieces). A core holds a tile row of g and x with the forward's statistics.
 Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
-column; then it makes dx of the same pages. The columns' sums stay in L1 from row to row, the weight
-beside them. Of a matrix' last tile row with 16 rows or fewer only the upper half of a page crosses.
+column, a pair of tile columns at a time as they land; then it makes dx of the same pages. The columns' sums
+stay in L1 from row to row, the weight beside them, a strip for each pair: the vector unit makes them of the
+weight's page at a core's first row, and at its last adds up their four rows into pages of sums. Of a matrix'
+last tile row with 16 rows or fewer only the upper half of a page crosses.
 
-A core without rows left sends its columns' sums on (`norm/sums.h`): to each core of its line of the grid
-a part, and what a core has added up of its part in pieces to the cores of its column. So each core adds
-about as many values as the result has, whatever the number of cores, and writes a piece of the
-result. Parts are added in the order of their senders, so the bits are the same every time.
+These sums leave the core before it makes dx (`norm/sums.h`). A group is a column of the grid: each core sends
+the four of its group that DRAM serves first a part, and these send each other group's core of their number a
+piece of what they have added up. With fewer rows than cores these four have none, else they are done with
+theirs first, so that nobody waits for a core that still makes dx. Parts are added in the order of their
+senders, so the bits are the same every time.
+
+One P150A, bf16, HiFi2, with weight and bias, microseconds of one command alone; the floor is x and g read
+and dx written at 495.6 GB/s:
+
+| Shape | Floor | Now |
+|---|---:|---:|
+| 2 x 1,024 x 1,280 | 31.7 | 65.4 |
+| 2 x 4,096 x 640 | 63.5 | 105.9 |
+
+Of a row of 1,280 columns the vector unit takes about 13 us for dx, unpack 7 and pack 5, one after the other.
 
 `aten::rms_norm` is torch's `_fused_rms_norm` here, whose gradient is this kernel without a mean.
 
-One P150A, microseconds a call in a chain; before, the gradients were reductions and maps
-of several commands:
+In a chain, with an earlier cut; before, the gradients were reductions and maps of several commands:
 
 | Shape | dtype | forward | gradients |
 |---|---|---:|---:|
@@ -554,12 +567,16 @@ In a turn:
 
 With nothing left to read mover A writes three of eight batches of y, which mover B alone would write at
 313 GB/s. It does not where tiles are read twice: its writes are on the NoC of cores that still read, and a
-cell that waits for these had its statistics 400 us after the others.
+cell that waits for these had its statistics 400 us after the others. Nor where a cell lies in one or two
+banks and cores have many tiles (`choose_writers`), which was measured and not explained.
 
-DRAM serves the grid's lines one after the other. With several turns, or tiles that are read twice, a
-team's cores stand below one another in the grid, so that no cell waits for the last line alone; with one
-turn that stays in L1 they stand along a line, so that the lines served first write while the others
-read. The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+DRAM serves the grid's lines one after the other. A team's cores stand below one another in the grid, so
+that no cell waits for the last line alone. With one turn that stays in L1 they stand along a line, so that
+the lines served first write while the others read, but only if a line's tiles lie in all banks: 1 x 256 x 256
+x 256 has a tile column a bank and takes 342 us so, 165 down the grid. The gradients (`norm/group_grad.h`) read
+two tensors and have two turns at most.
+
+The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
 
 One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
 
