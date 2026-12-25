@@ -380,6 +380,10 @@ namespace knn::host {
         throw Error("the host device runs no card: there are no times to take");
     }
 
+    void HostDevice::poison(std::optional<uint32_t>, std::optional<int64_t>) {
+        throw Error("the host device has no cores whose memory could be filled");
+    }
+
     std::vector<std::pair<std::string, int64_t>> HostDevice::counts() const {
         std::lock_guard<std::mutex> hold(lock_);
         return {counts_.begin(), counts_.end()};

@@ -19,6 +19,7 @@ from komorebi_nn.device import (
     memory_stats,
     mesh,
     open,
+    poison,
     reset_fallback_counts,
     synchronize,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "open",
     "place",
     "placement",
+    "poison",
     "profile",
     "replicate",
     "reset_fallback_counts",

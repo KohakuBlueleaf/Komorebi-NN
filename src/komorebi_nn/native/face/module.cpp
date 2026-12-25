@@ -6,6 +6,7 @@
 #include <c10/core/impl/DeviceGuardImplInterface.h>
 #include <sys/syscall.h>
 #include <torch/csrc/autograd/function.h>
+#include <pybind11/stl.h>
 #include <torch/csrc/utils/pybind.h>
 #include <unistd.h>
 
@@ -471,6 +472,10 @@ namespace knn::face {
                 );
             }
             return rows;
+        });
+        // a word and a command's number, or None: Device::poison
+        m.def("poison", [](std::optional<uint32_t> word, std::optional<int64_t> only) {
+            bridge().device().poison(word, only);
         });
         m.def("counters", [] {
             const auto& c = bridge().counters();

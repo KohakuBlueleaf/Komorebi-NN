@@ -27,7 +27,8 @@ namespace nn::plan {
         sort,
         scan,
         nonzero,
-        pool
+        pool,
+        poison  // CardDevice::poison alone
     };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs

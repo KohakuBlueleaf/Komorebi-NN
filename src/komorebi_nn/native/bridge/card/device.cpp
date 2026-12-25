@@ -1,6 +1,7 @@
 #include "bridge/card/device.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -176,6 +177,54 @@ namespace knn {
         return at;
     }
 
+    void CardDevice::poison(std::optional<uint32_t> word, std::optional<int64_t> only) {
+        poison_only_ = only.value_or(-1);
+        poisonable_ = 0;
+        poison_ = word ? static_cast<int64_t>(*word) : -1;
+    }
+
+    void CardDevice::fill_arenas(const std::vector<std::optional<Command>>& commands) {
+        const uint32_t kernel = kernels_.at(static_cast<size_t>(plan::Kernel::poison));
+        std::vector<std::optional<Command>> fills(commands.size());
+        for (size_t c = 0; c < commands.size(); ++c) {
+            if (commands[c]) {
+                Command& fill = fills[c].emplace();
+                fill.handler = kernel & 0xFF;
+                fill.program = kernel >> 8;
+                fill.cores = commands[c]->cores;
+                fill.args[0] = static_cast<uint32_t>(poison_.load());
+            }
+        }
+        queue_->wait(queue_->last());
+        const int64_t number = poisonable_++, only = poison_only_;
+        if (only < 0 || only == number) {
+            queue_->wait(queue_->call("poison", {}, {}, fills));
+        }
+    }
+
+    // The first of the commands that use the scratch.
+    void CardDevice::fill_scratch(
+        uint32_t address, uint64_t bytes, uint32_t page_bytes, Commands& commands
+    ) {
+        const auto word = static_cast<uint32_t>(poison_.load());
+        const DType type = (
+            page_bytes == bytes_of(DType::fp32, kPageElements)
+                ? DType::fp32
+                : page_bytes == bytes_of(DType::bf16, kPageElements)
+                    ? DType::bf16
+                    : DType::u8
+        );
+        const plan::Store store{
+            address,
+            static_cast<uint8_t>(type),
+            false,
+            {static_cast<int64_t>(bytes / page_bytes) * kPageElements}
+        };
+        const plan::Card at{workers(0), queue_->banks(), {}, 0, {}};
+        const double value = type == DType::u8 ? 127 : std::bit_cast<float>(word);
+        fill(plan::View::whole(store), value, at, commands);
+    }
+
     void CardDevice::run(
         const char* name, std::vector<Tensor> operands, const Planner& plan
     ) {
@@ -191,7 +240,13 @@ namespace knn {
                 between.shape = {pages * kPageElements};
                 between.storage = queue_->allocate(bytes);
                 operands.push_back(between);
-                return address(between, c);
+                const uint32_t to = address(between, c);
+                if (poison_ >= 0 && poison_only_ < 0) {
+                    fill_scratch(
+                        to, bytes[c] * queue_->banks(), page_bytes, planned[c]
+                    );
+                }
+                return to;
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
@@ -255,6 +310,9 @@ namespace knn {
                 commands[c] = command;
                 name_all(from.reads, c, reads);
                 name_all(from.writes, c, writes);
+            }
+            if (poison_ >= 0) {
+                fill_arenas(commands);
             }
             queue_->call(name, reads, writes, commands);
         }
