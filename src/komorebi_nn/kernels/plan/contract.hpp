@@ -639,9 +639,9 @@ namespace nn::plan {
         const RowAxis& inner = source.axes.back();
         const size_t outer = source.axes.size() - 1;
         if (
-            source.taps() != 1 || !inner.plain() || source.first % 32 ||
-            (inner.step != 1 && inner.extent != 1) || outer > kBatchLoops ||
-            (outer != 0 && inner.room % 32)
+            source.matrix != 0 || source.taps() != 1 || !inner.plain() ||
+            source.first % 32 || (inner.step != 1 && inner.extent != 1) ||
+            outer > kBatchLoops || (outer != 0 && inner.room % 32)
         ) {
             return false;
         }
@@ -698,6 +698,7 @@ namespace nn::plan {
                     key.insert(key.end(), from, from + sizeof(value));
                 };
                 add(source->first);
+                add(source->matrix);
                 for (const RowAxis& x : source->axes) {
                     for (
                         const int64_t value :
@@ -1024,7 +1025,6 @@ namespace nn::plan {
         p.runs = groups;
 
         // Each batch and spatial dimension is an axis of the rows.
-        const bool pitched = out.shape.size() > 2;
         const auto rows_of = [&](const View& view, int64_t held, RowSource& source) {
             source.axes.clear();
             std::vector<int64_t> strides;
@@ -1044,9 +1044,7 @@ namespace nn::plan {
                 source.axes.push_back(axis);
                 strides.push_back(view.strides[d]);
             }
-            if (pitched) {
-                source.axes.back().room = int64_t(up(sizes[rank - 1], 32)) * 32;
-            }
+            source.matrix = out.height();
             return source_rows(view, strides, held, source, p.a);
         };
         RowSource source;
@@ -1118,15 +1116,15 @@ namespace nn::plan {
         if (bias) {
             set_bias(p, *bias, groups, card, commands);
         }
-        const int64_t line = source.axes.back().room, lines = rows / line;
+        const int64_t inside = out.height(), line = int64_t(up(inside, 32)) * 32;
+        const int64_t matrices = out.count() / (inside * outputs);
         const Estimate time = (
             plan_product(p, &source, fidelity, card, products, commands)
         );
         if (aside) {
-            const int64_t inside = pitched ? sizes[rank - 1] : line;
             const View from{
                 result,
-                {lines, inside, groups, wide},
+                {matrices, inside, groups, wide},
                 {line * wide, wide, rows * wide, 1},
                 0
             };

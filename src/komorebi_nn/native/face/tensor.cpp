@@ -161,11 +161,17 @@ namespace knn::face {
             return out;
         }
 
+        // The shape a storage that `t` fills has: t's in the order its dims lie, an
+        // image's channels last as a matrix of its pixels.
+        Dims stored_shape(const View& v) {
+            const Dims order = order_of(v), shape = permuted(v.sizes, order);
+            return channels_last(v.sizes, order) ? pixel_rows(shape) : shape;
+        }
+
         // The elements of a storage laid in row-major order; when `t` covers it, in the
         // shape `t` lies in, so that `t` is read as it is from then on.
         Tensor laid(const at::Tensor& t, const Input& base) {
-            const View v = view_of(t);
-            const Dims shape = permuted(v.sizes, order_of(v));
+            const Dims shape = stored_shape(view_of(t));
             if (!fills(t) || shape == base.shape()) {
                 return bridge().move(base);
             }
@@ -199,7 +205,7 @@ namespace knn::face {
             const View v = view_of(t);
             Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(element))};
             if (fills(t)) {
-                shape = permuted(v.sizes, order_of(v));
+                shape = stored_shape(v);
             }
             const DType held = held_as(logical);
             const Placement place = place_for(t, held, shape);
@@ -483,11 +489,14 @@ namespace knn::face {
     }
 
     Placement place_for(const at::Tensor& t, DType dtype, const Dims& shape) {
-        return (
-            storage_of(t).everywhere
-                ? Placement::same()
-                : bridge().placement_for(dtype, shape)
-        );
+        if (storage_of(t).everywhere) {
+            return Placement::same();
+        }
+        const View v = view_of(t);
+        const bool image = shape.size() == 3 && channels_last(v.sizes, order_of(v));
+        const Placement at = bridge().placement_for(dtype, shape);
+        // one image's pixels stay together: its channels are split
+        return image && at == Placement::split(1) ? Placement::split(2) : at;
     }
 
     void keep_everywhere(const at::Tensor& t, bool on) {
@@ -601,7 +610,7 @@ namespace knn::face {
             return in;
         }
         const Input own = permuted(in, order_of(view_of(t)));
-        if (own.view == View::whole(own.base.shape)) {
+        if (in_pixel_rows(in) || own.view == View::whole(own.base.shape)) {
             return in;
         }
         st.base = laid(t, st.base);

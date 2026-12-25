@@ -363,9 +363,11 @@ namespace knn {
         // operand() before the device is asked whether it takes the view.
         Operand located(const Input& in, Placement at);
         Operand relabeled(const Operand& in);
-        // An image operand: as it lies where the device takes it, else channels last;
-        // and a new one, [N, C, ..] seen of a channels last tensor.
+        // An image operand: as it lies where the device takes it, else channels last.
         Operand image(const Input& in, Placement at, Call call, int position);
+        // A new image [N, .., C] and one [N, C, ..], both seen of the matrix [N,
+        // pixels, C]: whole tiles whatever the width, and flattening it is a view.
+        Input fresh_image(DType dtype, const Dims& shape, Placement at);
         Operand new_image(DType dtype, const Dims& shape, Placement at);
         // A convolution's weight [O, I, ..] from its kept copy [.., I, O]: tiles that a
         // product reads in place.

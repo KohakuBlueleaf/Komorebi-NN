@@ -314,12 +314,11 @@ namespace knn {
             });
     }
 
-    void CardDevice::concat(Operands inputs, int dim, const Tensor& out) {
-        std::vector<Tensor> operands{out};
+    void CardDevice::concat(Operands inputs, int dim, const Operand& out) {
+        std::vector<Tensor> operands{out.base};
         for (const Operand& in : inputs) {
             operands.push_back(in.base);
         }
-        const Operand whole(out, cards());
         run("concat",
             std::move(operands),
             [&](int c, const plan::Card& at, Commands& commands) {
@@ -327,7 +326,7 @@ namespace knn {
                 for (const Operand& in : inputs) {
                     parts.push_back(view_of(in, c));
                 }
-                plan::plan_concat(parts, dim, view_of(whole, c), at, commands);
+                plan::plan_concat(parts, dim, view_of(out, c), at, commands);
             });
     }
 

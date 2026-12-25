@@ -28,7 +28,7 @@ namespace knn {
 
         void move(const Operand& in, const Tensor& out) override;
         void write(WriteOp op, const Operand& target, const Operand& value) override;
-        void concat(Operands inputs, int dim, const Tensor& out) override;
+        void concat(Operands inputs, int dim, const Operand& out) override;
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;
@@ -97,7 +97,9 @@ namespace knn {
             DType dtype, const Dims& q, const Dims& v, bool plain
         ) const override {
             const auto tiles = [](int64_t rows, int64_t columns) {
-                return columns % 32 == 0 && rows > 1 && (rows + 31) / 32 * 32 <= 2 * rows;
+                return (
+                    columns % 32 == 0 && rows > 1 && (rows + 31) / 32 * 32 <= 2 * rows
+                );
             };
             return (
                 plain && dtype == DType::bf16 && tiles(q[0], q[1]) &&

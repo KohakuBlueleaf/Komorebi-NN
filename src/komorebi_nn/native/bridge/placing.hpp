@@ -1,6 +1,7 @@
 // Where a view of a placed tensor lies, and the ways a call can be placed.
 #pragma once
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -50,12 +51,22 @@ namespace knn {
     // Dims of size 1 keep their place; an expanded or flipped view has the plain order.
     Dims order_of(const View& view);
     // The order a call over `shape` runs in and gives its result in: that of the first
-    // input that is not broadcast and not row-major; row-major without one.
+    // input that is not broadcast and not row-major; row-major without one (null).
+    const Input* leading(std::span<const Input> inputs, const Dims& shape);
     Dims common_order(std::span<const Input> inputs, const Dims& shape);
     Dims plain_order(int rank);
     // Channels last: 0, 2, .., 1.
     Dims image_order(int rank);
     Dims inverse(const Dims& order);
+
+    // Whether dims in `order`, those of size 1 aside, are an image's channels last.
+    bool channels_last(const Dims& shape, const Dims& order);
+    // Channels last [N, .., C] as the matrix an image is stored as, a row a pixel; and
+    // where a placement of the first splits it: by N or C, else nowhere.
+    Dims pixel_rows(const Dims& shape);
+    std::optional<Placement> pixel_rows(Placement at, int rank);
+    // Whether an image [N, C, ..] lies so: a row of its base is a pixel.
+    bool in_pixel_rows(const Input& image);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);
