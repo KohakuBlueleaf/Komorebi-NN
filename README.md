@@ -55,9 +55,17 @@ kmr prebuild --cards 0 your_script.py
 It builds on a pretended card and runs the script once, its tensors computed on the CPU, so give it a short one. Name
 the cards the script will use (`--cards 0,1` for two).
 
+What is built is kept in two folders, and a later run finds it when it looks in the same ones:
+
+- Komorebi's cache: `KMR_CACHE`; unset, `build/komorebi` in a Komorebi clone installed with `-e`, else
+  `~/.cache/komorebi`;
+- tt-metal's cache: `~/.cache/tt-metal-cache`, or under `TT_METAL_CACHE`.
+
+With neither variable set, a prebuild and a run use the same folders. When a job queue or a wrapper sets one for the
+run, set it for the prebuild too.
+
 What the build and tt-metal report, the kernel and L1 tables and tt-metal's log lines, goes to
-`komorebi-nn-card<N>.log` in Komorebi's cache (`KMR_CACHE`, else `build/komorebi` in the Komorebi clone), written anew
-by each process; a card that does not open prints the file's path. Komorebi's own examples print their report, which is
+`komorebi-nn-card<N>.log` in Komorebi's cache, written anew by each process; a card that does not open prints the file's path. Komorebi's own examples print their report, which is
 what they are for; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set, tt-metal's lines go there instead.
 
 ## Several cards
