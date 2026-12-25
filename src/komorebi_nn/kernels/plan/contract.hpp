@@ -34,13 +34,15 @@ namespace nn::plan {
     struct Costs {
         double phases[4] = {32, 48, 64, 3600};  // a tile product, by Fidelity
         double chunk = 599;                     // the start of a chunk
-        double part = 67.1;                     // of a chunk's part of one subblock
-        double turn = 90;                       // a tile of a transposed in L1
-        double finish = 77.1;                   // a tile of sums to its result
-        double begin = 64;                      // a tile of sums that begins as a bias
-        double exchange = 4036;                 // sums between a band's cores, a block
-        double share = 451;                     // a tile of sums, from core to core
-        double start = 11000;                   // a command, its first read and its end
+        double step = 100;       // the least of a subblock's products with one of k
+        double sum = 68;         // a tile of sums loaded and packed, a chunk
+        double packed = 150;     // a tile packed as the result at once
+        double turn = 90;        // a tile of a transposed in L1
+        double finish = 77.1;    // a tile of sums to its result
+        double begin = 64;       // a tile of sums that begins as a bias
+        double exchange = 4036;  // sums between a band's cores, a block
+        double share = 451;      // a tile of sums, from core to core
+        double start = 11000;    // a command, its first read and its end
         // Bytes a cycle: the DRAM's, and what each mover's NoC reads and writes.
         double dram = 326, read_a = 313, read_b = 182, write_a = 132, write_b = 232;
         double gathered = 1.40;  // of a byte of a tile read by its faces
@@ -161,12 +163,25 @@ namespace nn::plan {
     // The cycles of a core's compute.
     inline double compute_of(const Product& p, const Costs& costs) {
         const double sums = sums_of(p), k = inner_of(p), shares = p.split_x * p.split_y;
-        const double parts = (
-            (p.block_m % p.sub_m ? 2 : 1) * (p.block_n % p.sub_n ? 2 : 1)
+        // One of k with a block, by its subblocks, some of them smaller at the edges.
+        const auto step = [&](uint32_t high, uint32_t wide) {
+            const double tiles = double(high) * wide;
+            return (
+                tiles == 0 ? 0 : std::max(tiles * costs.phases[p.fidelity], costs.step)
+            );
+        };
+        const uint32_t down = p.block_m / p.sub_m, high = p.block_m % p.sub_m;
+        const uint32_t across = p.block_n / p.sub_n, wide = p.block_n % p.sub_n;
+        const double steps = (
+            down * across * step(p.sub_m, p.sub_n) + across * step(high, p.sub_n) +
+            down * step(p.sub_m, wide) + step(high, wide)
         );
+        const double tiles = double(p.block_m) * p.block_n;
+        const double full = sums / (blocks_of(p) * tiles);  // of the blocks, a share
+        const double each = straight(p) ? costs.packed : costs.sum;
         double cycles = (
-            sums * (k + p.joined) * costs.phases[p.fidelity] +
-            chunks_of(p) * (costs.chunk + parts * costs.part)
+            full * blocks_of(p) * (k + p.joined) * steps +
+            chunks_of(p) * (costs.chunk + full * tiles * each)
         );
         if (p.a.turned) {
             cycles += (up(p.rows, row_bands(p)) * k * p.turns * p.across * costs.turn);
