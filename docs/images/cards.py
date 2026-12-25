@@ -29,7 +29,7 @@ def panel_two(s, y):
     c = s.c
     pitch, tile = 22, 19
     span = 17 * pitch - (pitch - tile)
-    top = y + 122
+    top = y + 141
     apart = END - LEFT - 2 * span
     frags = [
         Frag(
@@ -69,16 +69,22 @@ def panel_two(s, y):
             ),
             (
                 "loss.backward()",
+                False,
+                "each its images'",
+                "gradients, not added up yet",
+            ),
+            (
+                "nn.utils.clip_grad_norm_(model.parameters(), 1.0)",
                 True,
-                "sum",
-                "a gradient that is read is added up over the links",
+                "one sum",
+                "of the weights' gradients, over the links",
             ),
         ),
         limit=END,
     )
     for k, frag in enumerate(frags):
-        s.text(frag.x, y + 112, f"card {k}", 12, None, True)
-        s.text(frag.x + 48, y + 112, "118 cores work, 2 carry", 12, c["mute"])
+        s.text(frag.x, y + 131, f"card {k}", 12, None, True)
+        s.text(frag.x + 48, y + 131, "118 cores work, 2 carry", 12, c["mute"])
         hot = {core_at(i): "a" for i in range(118)}
         hot[(8, 3)] = "a"
         carry = frag.box(*core_at(117))
@@ -182,8 +188,8 @@ def panel_sum(s, y):
     s.text(
         LEFT,
         y + height - 12,
-        "Adding two such gradients, or scaling one, needs no exchange: each card works"
-        " on its terms.",
+        "Adding two such gradients, scaling one or casting it to fp32 needs no"
+        " exchange: each card works on its terms.",
         12,
         c["mute"],
     )
@@ -215,8 +221,8 @@ def panel_crossing(s, y):
     s.text(
         LEFT,
         y + height - 10,
-        "Under autocast the cast of a weight's gradient back to fp32 is what reads it."
-        " The step has 7.4 M parameters.",
+        "The clip is the first to read the weights' gradients, so it sums them all."
+        " 7.4 M parameters, 128 images.",
         12,
         c["mute"],
     )
@@ -224,115 +230,107 @@ def panel_crossing(s, y):
 
 
 def panel_parts(s, y):
-    """The parts of a step on one card and on two."""
+    """Where a step's time goes on one card and on two."""
     c = s.c
-    height = 40 + 82 * len(measured.PARTS) + 22
-    said = "the images are shared out, the parameters are not"
-    panel_frame(s, y, height, said, "docs/measure/steps.py", LINK)
-    hues = {"forward": "w", "backward": "m", "clip": "y", "update": "g"}
-    for k, (model, parts) in enumerate(measured.PARTS):
-        top = y + 40 + 82 * k
-        whole = sum(one for _, one, _ in parts)
-        scale = (END - LEFT - 150) / whole
-        s.text(LEFT, top + 14, f"{model} parameters", 12, None, True)
-        for row in range(2):
+    each, foot = 82, 52
+    height = 40 + each * len(measured.SHARED_OUT) + foot
+    said = "the images are shared out, the parameters and Python are not"
+    panel_frame(s, y, height, said, "docs/measure/steps.py --profile", LINK)
+    kinds = (
+        ("work on the images", "w"),
+        ("norm, AdamW, average", "y"),
+        ("exchanges", LINK),
+        ("waiting for Python", "e"),
+        ("between calls", "g"),
+    )
+    for k, (images, *cards) in enumerate(measured.SHARED_OUT):
+        top = y + 40 + each * k
+        scale = (END - LEFT - 150) / sum(cards[0])
+        s.text(LEFT, top + 14, f"{images} images", 12, None, True)
+        for row, times in enumerate(cards):
             x, ry = LEFT + 96, top + 22 + 25 * row
             s.text(LEFT, ry + 15, ("one card", "two cards")[row], 12)
-            for name, *times in parts:
-                wide = times[row] * scale
-                s.rect(x, ry, wide - 1, 21, c[hues[name]][0], rx=0)
-                said = f"{name} {times[row]:.0f}"
-                if width(said) + 8 < wide:
-                    s.text(x + 5, ry + 15, said, 12, c["ink"])
-                elif wide > 18:
+            for (_, hue), took in zip(kinds, times, strict=True):
+                wide = took * scale
+                if took:
+                    s.rect(x, ry, max(wide - 1, 1.2), 21, c[hue][0], rx=0)
+                if wide > 26:
+                    said = f"{took:.0f}"
                     s.text(
-                        x + wide / 2,
-                        ry + 15,
-                        f"{times[row]:.0f}",
-                        11,
-                        c["ink"],
-                        anchor="middle",
+                        x + wide / 2, ry + 15, said, 12, c["ink"], True, anchor="middle"
                     )
                 x += wide
-            total = sum(times[row] for _, *times in parts)
-            s.text(x + 8, ry + 15, f"{total:.0f} ms", 12, None, True)
-    x = LEFT
-    for name, hue in hues.items():
-        s.rect(x, y + height - 21, 11, 11, c[hue][0], rx=2)
-        s.text(x + 16, y + height - 11, name, 12, c["mute"])
-        x += 34 + width(name)
+            s.text(x + 8, ry + 15, f"{sum(times):.0f} ms", 12, None, True)
+    x, ky = LEFT, y + height - 39
+    for name, hue in kinds:
+        s.rect(x, ky, 11, 11, c[hue][0], rx=2)
+        s.text(x + 16, ky + 10, name, 12)
+        x += 36 + width(name)
     s.text(
-        END, y + height - 11, "ms, each part waited for", 12, c["mute"], anchor="end"
+        LEFT,
+        y + height - 10,
+        "Timed with the profile on. Even with 4 images a step on two cards takes"
+        f" {measured.FOUR_IMAGES} ms: so long does Python need to give its calls.",
+        12,
+        c["mute"],
     )
     return height
 
 
 def panel_gain(s, y):
-    """The step's time on one card over that on two, by batch and model."""
-    c = s.c
-    height = 330
-    said = "what the second card gives grows with the work a card has"
-    panel_frame(s, y, height, said, "docs/measure/steps.py", LINK)
-    x0, x1, y0, y1 = LEFT + 40, LEFT + 392, y + 268, y + 46
-    low, high = 0.8, 2.1
-    sizes = [32, 64, 128, 256, 512]
-
-    def at(k, gain):
-        return (
-            x0 + 24 + k * (x1 - x0 - 48) / (len(sizes) - 1),
-            y0 - (gain - low) / (high - low) * (y0 - y1),
-        )
-
-    for gain in (1, 1.25, 1.5, 1.75, 2):
-        gy = at(0, gain)[1]
-        strong = gain in (1, 2)
-        s.line(
-            x0,
-            gy,
-            x1,
-            gy,
-            c["mute" if strong else "line"],
-            1,
-            "5 3" if strong else None,
-            head=False,
-        )
-        s.text(x0 - 6, gy + 4, f"{gain:g} x", 12, c["mute"], anchor="end")
-    s.text(x0 + 6, at(0, 2)[1] - 6, "two cards twice as fast", 12, c["mute"])
-    for k, size in enumerate(sizes):
-        s.text(at(k, 1)[0], y0 + 18, str(size), 12, c["mute"], anchor="middle")
-    s.text((x0 + x1) / 2, y0 + 36, "images a step", 12, c["mute"], anchor="middle")
-    table = LEFT + 424
-    for x, name in (
-        (0, "ms a step"),
-        (136, "images"),
-        (200, "one"),
-        (262, "two"),
-        (END - table, ""),
+    """The time of a step on one card and on two, and one over the other."""
+    c, rows = s.c, measured.GAIN
+    each, top = 25, y + 68
+    height = 68 + each * len(rows) + 46
+    said = "large batches gain up to 1.85 times, small ones nothing"
+    panel_frame(s, y, height, said, "examples/", LINK)
+    x0, x1 = LEFT + 356, END - 60
+    scale = (x1 - x0) / 2
+    for x, name, anchor in (
+        (LEFT + 262, "one, ms", "end"),
+        (LEFT + 330, "two, ms", "end"),
+        (LEFT, "a step of", "start"),
     ):
+        s.text(x, y + 48, name, 12, c["mute"], anchor=anchor)
+    base = top + each * len(rows) - 6
+    for times in (1, 2):
+        gx = x0 + times * scale
+        s.line(gx, y + 54, gx, base, c["mute"], 1, "5 3", head=False)
         s.text(
-            table + x, y + 48, name, 12, c["mute"], anchor="start" if x == 0 else "end"
+            gx,
+            y + 48,
+            ("as fast as one", "twice as fast")[times - 1],
+            12,
+            c["mute"],
+            anchor="middle",
         )
-    ry = y + 68
-    if not measured.GAIN:
-        s.text(table, ry, "not measured yet", 12, c["mute"])
-    for (model, times), hue in zip(measured.GAIN, (LINK, "m", "a"), strict=False):
-        points = []
-        for size, one, two in times:
-            px, py = at(sizes.index(size), one / two)
-            points.append((px, py))
-        for a, b in zip(points, points[1:], strict=False):
-            s.line(*a, *b, hue, 2.2, head=False)
-        for px, py in points:
-            s.add(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="{c[hue][0]}"/>', 2)
-        s.rect(table, ry - 10, 11, 11, c[hue][0], rx=2)
-        s.text(table + 16, ry, model, 12, c[hue][0], True)
-        for size, one, two in times:
-            s.text(table + 136, ry, str(size), 12, anchor="end")
-            s.text(table + 200, ry, f"{one:.0f}", 12, anchor="end")
-            s.text(table + 262, ry, f"{two:.0f}", 12, None, True, anchor="end")
-            s.text(END, ry, f"{one / two:.2f} x", 12, c[hue][0], anchor="end")
-            ry += 16
-        ry += 6
+    for k, (program, size, one, two) in enumerate(rows):
+        ry = top + each * k
+        gain = one / two
+        s.text(LEFT, ry + 9, program, 12, mono=True)
+        s.text(LEFT + 112, ry + 9, size, 12, c["mute"])
+        s.text(LEFT + 262, ry + 9, f"{one:.0f}", 12, anchor="end")
+        s.text(LEFT + 330, ry + 9, f"{two:.0f}", 12, None, True, anchor="end")
+        hue = LINK if gain > 1 else "g"
+        s.rect(x0, ry - 4, gain * scale, 17, c[hue][0], rx=2)
+        s.text(
+            x0 + gain * scale - 8,
+            ry + 9,
+            f"{gain:.2f} x",
+            12,
+            c["ink"],
+            True,
+            anchor="end",
+        )
+    least, most = measured.SMALL_SPREAD
+    s.text(
+        LEFT,
+        y + height - 12,
+        "Medians without the profile. With 32 images the host decides: eight runs on"
+        f" two cards took {least} to {most} ms.",
+        12,
+        c["mute"],
+    )
     return height
 
 
@@ -345,8 +343,8 @@ def draw(theme):
         bottom + 2,
         [(LINK, "over the links"), ("group", "a core"), ("dram", "DRAM bank")],
         [
-            "Two P150A cards on one host, joined by four links. Times are of"
-            " examples/diffusion.py's step.",
+            "Two P150A cards on one host, joined by four links. Unless another is"
+            " named, the step is that of examples/diffusion.py.",
         ],
     )
     return s.finish(int(end + 8))

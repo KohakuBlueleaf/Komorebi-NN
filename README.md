@@ -24,17 +24,17 @@ with the times where a V100 or TT-NN is faster in red.*
 | SDXL U-Net, a step with guidance, 1024 x 1024 | **272&nbsp;ms** | | 299&nbsp;ms |
 | SDXL VAE, decoding 1024 x 1024 | **196&nbsp;ms** | | 262&nbsp;ms |
 | An SDXL picture, 28 steps, from the prompt to the host | **8.2&nbsp;s** | | 9.1&nbsp;s |
-| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98&nbsp;ms | 66&nbsp;ms | **61&nbsp;ms** |
+| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 98&nbsp;ms | 64&nbsp;ms | **61&nbsp;ms** |
 | The same with 32.6 M parameters | 274&nbsp;ms | **177&nbsp;ms** | 178&nbsp;ms |
 
 **Pictures are made faster on one card than on a V100. Training is not, today:** a step of these on one card takes about
 one and a half times as long, and two cards are about even with a V100; small models lose by more. [Where the time of a
 step goes](#python-runs-ahead) says why, and [Results](#results) has the rows we lose, against TT-NN too.
 
-One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results. It
-is a 32 GB board with 72 compute units where a usual V100 has 80, and with faster memory, 1,133 GB a second against 898:
-a usual one should be somewhat faster in products and slower in additions, so read a difference of 10 % as even. Both run
-the same PyTorch script. The conditions are in [measured](docs/measured.md).
+One card is a Blackhole P150A, in bfloat16. The V100 computes in float16, its fastest format that gives right results.
+It is a 32 GB board with 72 compute units where a usual V100 has 80, and with faster memory, 1,133 GB a second against
+898: a usual one should be somewhat faster in products and slower in additions, so read a difference of 10 % as even.
+Both run the same PyTorch script. The conditions are in [measured](docs/measured.md).
 
 ## Have it in five minutes
 
@@ -286,7 +286,35 @@ why the memory of a step is what the program holds at one time, not what is on i
 has caught up, and then the card waits for Python to run ahead again. The example keeps its losses as tensors and prints
 their mean every few hundred steps.
 
-So one card is kept busy to within half a millisecond a step. To go faster, there must be more of it.
+**And your step?** `komorebi_nn.profile()` tells where its time goes, by the cards' own clocks:
+
+```python
+with komorebi_nn.profile(steps=20) as p:
+    for _ in range(20):
+        step()
+print(p)  # p.save("trace.json") writes every command for ui.perfetto.dev
+```
+
+For the step above, on one card, the first of its lines and the last two:
+
+```
+99.27 ms, a step of 20, on 1 card
+operator                                                   commands   card 0, ms     %
+sum                                                             178        12.20  12.3
+mul                                                             175        10.70  10.8
+linear_backward                                                  48         9.20   9.3
+add                                                              67         8.34   8.4
+native_layer_norm_backward                                       65         8.29   8.4
+...
+idle: no call given yet                                                     1.17   1.2
+idle: between calls                                                         1.38   1.4
+```
+
+"Idle: no call given yet" is the time in which nothing ran and the card did not have the next call: it waited for your
+program. If that line is large, a faster kernel would not help; a larger batch does, or fewer places where Python asks
+for a value.
+
+So one card is kept busy but for about a millisecond a step. To go faster, there must be more of it.
 
 ## Two cards are one device
 
@@ -300,11 +328,12 @@ komorebi_nn.mesh([0, 1])
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">
-  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: 27 exchanges sum the gradients of weights, with 19 of the 26 megabytes, and 14 gather small tensors. Fourth: the parts of a step on one card and on two for models of 7.4 and 32.6 million parameters: forward and backward about 0.6 times as long, clip and update as before or longer. Fifth: how many times as fast two cards are against the images in a step for three models, below or near 1 with 32 images and rising towards 2.">
+  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two, for 32, 128 and 512 images: the work on the images falls from 320 to 169 milliseconds with 512 images, the norm, AdamW and the average take 4 to 5 on one card and on two, the exchanges 1, and with 32 images two cards wait 9 of 41 milliseconds for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.60 for the language model, 1.56 for the classifier, 1.53 with 128 images, 0.93 with 32.">
 </picture>
 
-*Two cards, joined by four links, on the same training step: each takes half of the images, and what crosses is mostly
-the weights' gradients. The second card gives little for 32 images and 1.8 times the speed for 512.*
+*Two cards, joined by four links, on the same training step: each takes half of the images, and the gradients of all
+weights cross in one sum. A large batch is 1.85 times as fast on two cards; a small one gains nothing, because Python
+sets the pace.*
 
 **Nobody says how to split.** Before each call the device compares the ways to share it: every card doing all of it, or
 each a half along one of its dimensions, with the exchange that this may need now or later. It takes the one with the
@@ -314,14 +343,17 @@ by hand, and `placement(x)` says where one is.
 
 **A gradient can wait to be summed.** Each card has the gradients of its own images, and the true gradient is their sum.
 The device does not add them at once. It notes that the tensor is a sum still to be made, and makes it when somebody
-reads the number, for all such tensors in one go. In this training autocast reads them early, when it turns the gradient
-of a weight back into float32, which is why they take 27 exchanges in a step and not one. The other 14 gather small
-tensors that are quicker to work on whole.
+reads the number, for all such tensors in one go. In this training that is the clip: autocast has turned each weight's
+gradient back into float32 by then, which works on each card's part. So the gradients of the weights cross in one
+exchange. Another 14 gather small tensors that are quicker to work on whole. All of them together keep the cards busy
+for about a millisecond.
 
-**What the second card gives** depends on how much of the step belongs to the images. The forward and backward passes
-are shorter by a third or more. The clipping and the optimizer work on parameters, which both cards hold, so they do not
-get shorter; in the larger model they even take longer. With 32 images there is little to share, and the small model's
-step is slower on two cards than on one; with 512 it is 1.8 times as fast.
+**What the second card gives** depends on how much of the step belongs to the images. With 512 of them a step falls from
+329 to 178 ms, 1.85 times as fast: the work on the images is nearly halved. What belongs to the parameters, the norm of
+the gradients, AdamW and the average, takes 4 to 5 ms on one card and on two, since both hold them all. Nor does Python
+get faster. It needs about 40 ms to give the calls of this step, whatever the batch: a step of 4 images takes 43 ms on
+two cards. One card is done with 32 images in 41 ms, so there a second one gains nothing. With 128 images it is 98
+against 64 ms.
 
 Random numbers do not depend on how many cards there are, and a sum is made in float32 and rounded once, so a training
 on two cards should end where it ends on one. Should. How would one know?

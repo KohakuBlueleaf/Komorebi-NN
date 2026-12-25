@@ -556,71 +556,36 @@ FAMILY_US = {
     "map": 121, "reduce": 120, "normalize": 107, "move": 288, "scatter": 842,
     "sort": 3435, "exchange": 73.7,
 }  # fmt: skip
-# docs/measure/exchanges.py, a step of 7.4 M parameters on two cards: (stage, operator,
-# what crosses, exchanges, MB in all).
+# A step of 7.4 M parameters and 128 images on two cards, docs/measure/exchanges.py:
+# (stage, operator, what crosses, exchanges, MB in all).
 EXCHANGED = [
-    ("backward", "_to_copy", "weights' gradients, summed", 27, 19.23),
+    ("clip", "_foreach_norm", "all weights' gradients, summed", 1, 19.23),
     ("backward", "linear_backward", "of small layers, gathered", 10, 3.41),
     ("backward", "convolution_backward", "the images, gathered", 1, 0.79),
     ("backward", "embedding_dense_backward", "of the labels, gathered", 1, 0.13),
     ("forward", "mse_loss", "pictures, gathered", 1, 1.57),
     ("forward", "_to_copy", "images, gathered", 1, 0.79),
 ]
-# docs/measure/steps.py --steps 6, on two cards --steps 10 or more: (model, [(images, ms
-# on one card, on two)]).
+# docs/measure/steps.py --profile, 7.4 M parameters, ms a step: (images, on one card, on
+# two), each the work on the images, the norm of the gradients with AdamW and the
+# average, the exchanges, the wait for Python, the rest.
+SHARED_OUT = [
+    (32, (34.51, 4.8, 0, 5.0, 1.5), (24.9, 4.9, 0.8, 8.6, 1.8)),
+    (128, (91.1, 4.4, 0, 1.2, 2.6), (54.7, 4.6, 0.9, 2.1, 5.4)),
+    (512, (319.6, 4.3, 0, 2.4, 2.9), (168.7, 4.5, 1.0, 0.7, 3.5)),
+]
+# The same steps without the profile, and two more examples: (program, images or texts,
+# ms on one card, on two), medians; the least and the most of the eight runs on two
+# cards with 32 images; a step of 4 images on two cards.
 GAIN = [
-    (
-        "7.4 M",
-        [
-            (32, 40.7, 43.0),
-            (64, 60.7, 47.2),
-            (128, 97.7, 65.6),
-            (256, 174.2, 102.5),
-            (512, 329.2, 181.6),
-        ],
-    ),
-    (
-        "32.6 M",
-        [
-            (32, 97.6, 88.9),
-            (64, 158.2, 119.6),
-            (128, 273.9, 176.3),
-            (256, 511.2, 291.1),
-            (512, 967.0, 528.2),
-        ],
-    ),
-    (
-        "76.7 M",
-        [
-            (32, 170.4, 140.7),
-            (64, 276.9, 195.3),
-            (128, 493.4, 301.1),
-            (256, 907.9, 519.3),
-        ],
-    ),
+    ("diffusion.py", "512 images", 328.6, 178.0),
+    ("language.py", "64 texts", 163, 102),
+    ("classifier.py", "256 images", 79.2, 50.9),
+    ("diffusion.py", "128 images", 98.1, 64.1),
+    ("diffusion.py", "32 images", 41.0, 44.3),
 ]
-# docs/measure/steps.py: the parts of a step, each waited for, ms: (part, one card,
-# two).
-PARTS = [
-    (
-        "7.4 M",
-        [
-            ("forward", 27.5, 16.0),
-            ("backward", 65.1, 41.8),
-            ("clip", 5.7, 5.8),
-            ("update", 4.4, 3.6),
-        ],
-    ),
-    (
-        "32.6 M",
-        [
-            ("forward", 76.6, 46.4),
-            ("backward", 183.7, 111.3),
-            ("clip", 10.6, 15.6),
-            ("update", 7.7, 9.7),
-        ],
-    ),
-]
+SMALL_SPREAD = (37, 67)
+FOUR_IMAGES = 43
 # examples/diffusion.py --every 100 on one card: (step, the mean loss of the last 100,
 # the loss on held-out images), and the run's parts in order, seconds.
 FIRST_RUN = [
