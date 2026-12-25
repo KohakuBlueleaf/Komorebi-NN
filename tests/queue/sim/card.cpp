@@ -24,6 +24,7 @@ extern "C" int nn_host_run(
 );
 // The moves by blocks, all cores at once (tests/kernels/movers.cpp).
 extern "C" void nn_blocks_banks(uint64_t each);
+extern "C" void nn_blocks_close();
 extern "C" const char* nn_run_blocks(
     uint8_t* bytes,
     uint32_t from,
@@ -294,6 +295,8 @@ uint32_t sim_card(const SimCard* card) {
     const auto records = reinterpret_cast<uint64_t>(card->records);
     serve.a7 = static_cast<uint32_t>(records);
     serve.a8 = static_cast<uint32_t>(records >> 32);
-    return kmx_program(&serve);
+    const uint32_t result = kmx_program(&serve);
+    nn_blocks_close();
+    return result;
 }
 }

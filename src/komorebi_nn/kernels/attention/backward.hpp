@@ -15,20 +15,20 @@ namespace nn {
         BackwardAttender(
             km::Compute& compute,
             const AttentionBackward& p,
-            uint32_t core,
+            const BackwardSeat& here,
             uint32_t arena,
             const Formats& formats,
             const Ready& ready
         ) :
             AttentionUnit(compute, arena, p.fidelity, formats, ready),
             p_(p),
-            core_(core) {
+            here_(here) {
         }
 
         bool run() {
             begin(p_.factor);
             const uint32_t blocks = key_blocks(p_);
-            BackwardTurns turns(p_, core_);
+            BackwardTurns turns(p_, here_);
             uint32_t turn = 0, block = 0, masks = 0;
             bool ok = true;
             while (ok && turns.next()) {
@@ -46,11 +46,11 @@ namespace nn {
                 ++turn;
                 first_ = turns.first;
                 head_ = w_.head_number(turns.run);
-                ok = compute_.wait_front(ready_.a, 1) && prepare();
+                ok = compute_.wait_front(ready_.a, 1) && (rows_ == 0 || prepare());
                 if (ok && w_.causal && turns.begins) {
                     clear_sums();
                 }
-                if (ok && w_.causal && first_ < p_.key_first) {
+                if (ok && w_.causal && first_ < p_.key_first && rows_ != 0) {
                     clear_rows();  // some see none of these keys: their dq is 0
                 }
                 for (uint32_t i = 0; ok && i < blocks; ++i) {
@@ -69,7 +69,7 @@ namespace nn {
                             kBf16Tile
                     );
                     v_ = k_ + keys_.count * p_.head * kBf16Tile;
-                    if (seen(rows_ - 1) != 0) {
+                    if (rows_ != 0 && seen(rows_ - 1) != 0) {
                         ok = weigh() && settled();
                         if (ok) {
                             add_rows(i != 0);
@@ -85,7 +85,10 @@ namespace nn {
                     }
                 }
                 cb_pop_front(ready_.a, 1);
-                ok = ok && settled() && give_rows() && (!turns.ends || give_keys());
+                ok = (
+                    ok && (rows_ == 0 || (settled() && give_rows())) &&
+                    (!turns.ends || gather_keys())
+                );
             }
             end();
             return ok;
@@ -388,22 +391,75 @@ namespace nn {
             return give(arena_ + p_.at_dq, rows_ * p_.head, false, wide);
         }
 
-        // Parts of a head are fp32 terms of sums still to be made.
-        bool give_keys() {
-            const uint32_t all = p_.keys * key_tiles(p_);
-            for (uint32_t at = 0; at < all; at += p_.results) {
-                const uint32_t n = all - at < p_.results ? all - at : p_.results;
+        // After a head of k's last turn: the strip's sums of the tiles this core owns
+        // added to its own, and dk and dv's of them made.
+        bool gather_keys() {
+            const Band own = band(sum_tiles(p_), p_.strip, here_.strip.rank);
+            if (p_.strip > 1) {
+                if (!settled() || !tell_summed()) {
+                    return false;
+                }
+                const uint32_t rounds = sum_rounds(p_);
+                for (uint32_t round = 0; round < rounds; ++round) {
+                    if (!compute_.wait_front(ready_.came, 1)) {
+                        return false;
+                    }
+                    cb_pop_front(ready_.came, 1);
+                    add_came(sum_round(p_, here_.strip.rank, round));
+                    if (!settled() || !tell_summed()) {
+                        return false;
+                    }
+                }
+            }
+            const uint32_t end = own.first + own.count;
+            for (uint32_t at = own.first; at < end; at += p_.results) {
+                const uint32_t n = end - at < p_.results ? end - at : p_.results;
                 const uint32_t from = arena_ + p_.at_sums + at * kSumBytes;
-                if (!give(from, n, true, p_.dk.type == kFp32)) {
+                if (!give(from, n, true, false)) {
                     return false;
                 }
             }
             return true;
         }
 
+        // Tells mover B that the sums it sends, or has sent to it, are done with.
+        bool tell_summed() {
+            if (!compute_.reserve_back(ready_.summed, 1)) {
+                return false;
+            }
+            cb_push_back(ready_.summed, 1);
+            return true;
+        }
+
+        // The other cores' tiles `tiles` of the sums, added to this core's.
+        void add_came(const Band& tiles) {
+            pack_wide(true);
+            pack_adds(true);
+            write_at(wide_, arena_ + p_.at_sums + tiles.first * kSumBytes);
+            reconfig_data_format_srca(right_, wide_);
+            for (uint32_t rank = 0; rank < p_.strip; ++rank) {
+                if (rank == here_.strip.rank) {
+                    continue;
+                }
+                const uint32_t from = arena_ + p_.at_came + rank * p_.chunk * kSumBytes;
+                copy_init(wide_);
+                tile_regs_acquire_math_clear();
+                for (uint32_t i = 0; i < tiles.count; ++i) {
+                    load_wide(from + i * kSumBytes, i);
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+                for (uint32_t i = 0; i < tiles.count; ++i) {
+                    pack_tile<true>(i, wide_, i);
+                }
+                tile_regs_release_math_clear();
+            }
+            reconfig_data_format_srca(wide_, right_);
+        }
+
         const AttentionBackward& p_;
         const Weights& w_ = p_.weights;
-        const uint32_t core_;
+        const BackwardSeat& here_;
         uint32_t rows_ = 0, first_ = 0, head_ = 0;  // of the turn; its head's number
         Band keys_{0, 0};                           // of the block
         uint32_t masks_ = 0;
@@ -421,7 +477,10 @@ namespace nn {
         if (!copy_words(compute, ready.words, p)) {
             return false;
         }
-        return BackwardAttender(compute, p, core, arena, formats, ready).run();
+        const BackwardSeat here(p, core);
+        return (
+            !here.in || BackwardAttender(compute, p, here, arena, formats, ready).run()
+        );
     }
 
 }  // namespace nn

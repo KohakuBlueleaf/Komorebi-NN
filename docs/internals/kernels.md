@@ -316,11 +316,14 @@ in one command. The matrix of scores never leaves the registers.
   asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
-- A head is one core's. Where there are fewer heads than cores, its query rows are shared out, and
-  a reduction adds what each core gives for dk and dv.
+- Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
+  cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
+  of them and cast to all. At a head's end each core of the strip is sent the others' parts of
+  the tiles of dk and dv it owns, four at a time, adds them to its own and writes them: nothing
+  of dk and dv goes through DRAM twice.
 - With dropout g v^T is taken over the kept weights, and dv = P^T g too; m needs nothing, as `out`
   holds it.
-- Where heads of q share a head of k, one core takes them all in turn: their dk and dv are one sum.
+- Where heads of q share a head of k, a strip takes them all in turn: their dk and dv are one sum.
 - The sums of dk and dv of the keys at hand fill at most half the arena. Longer keys are taken a
   range a command, P from the same l and m, and a reduction adds the ranges' dq; 64 ranges at most.
 - Where both directions are asked and only one of them can be the kernel's, a call with dropout is

@@ -16,9 +16,13 @@ namespace nn {
     class BackwardRows {
     public:
         BackwardRows(
-            Core& core, const AttentionBackward& p, uint32_t arena, uint32_t ready
+            Core& core,
+            const AttentionBackward& p,
+            const BackwardSeat& here,
+            uint32_t arena,
+            uint32_t ready
         ) :
-            p_(p), arena_(arena), ready_(ready), turns_(p, core.args().me) {
+            p_(p), arena_(arena), ready_(ready), turns_(p, here) {
             core.produce(ready);
             more_ = turns_.next();
         }
@@ -158,135 +162,132 @@ namespace nn {
         bool more_ = false, reading_ = false;
     };
 
-    // Reads the blocks of keys and values, k's tiles [key][head], then v's.
-    template <typename Core>
+    // Reads blocks of keys and values, k's tiles [key][head], then v's: a Maker's
+    // fill. A core of a strip makes every strip.count-th of the chunks.
     class BackwardKeys {
     public:
-        BackwardKeys(
-            Core& core, const AttentionBackward& p, uint32_t arena, uint32_t ready
-        ) :
-            p_(p),
-            arena_(arena),
-            ready_(ready),
-            blocks_(key_blocks(p)),
-            turns_(p, core.args().me) {
-            core.produce(ready);
-            more_ = turns_.next();
+        static constexpr bool kPages = true;
+
+        BackwardKeys(const AttentionBackward& p, const BackwardSeat& here) :
+            p_(p), heads_(here.heads), blocks_(key_blocks(p)) {
         }
 
-        bool done() const {
-            return !more_;
-        }
-
-        void clear() {
-        }
-
-        bool step() {
-            if (!more_) {
-                return false;
-            }
-            if (!reading_) {
-                if (unread(ready_) == p_.slots_keys) {
-                    return false;
-                }
-                reading_ = true;
-                at_ = 0;
-                keys_ = key_block(p_, block_);
-            }
-            const uint32_t pages = keys_.count * key_tiles(p_);
-            if (at_ < pages) {
-                noc_async_read_set_trid(kTagB);
-                for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
-                    read_tile(at_);
-                }
-                noc_async_read_set_trid(0);
-                return true;
-            }
-            if (!ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagB)) {
-                return false;
-            }
-            finish();
-            cb_push_back(ready_, 1);
-            ++given_;
-            reading_ = false;
-            if (++block_ == blocks_) {
-                block_ = 0;
-                do {  // one block stays for all turns of its head
-                    more_ = turns_.next();
-                } while (more_ && blocks_ == 1 && !turns_.begins);
-            }
-            return true;
-        }
-
-    private:
-        uint32_t tile(uint32_t at) const {
-            const uint32_t slot = (
-                given_ % p_.slots_keys * p_.block_keys * key_tiles(p_)
+        uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
+            const uint32_t each = (
+                blocks_ == 1 ? 1 : p_.share * head_turns(p_) * blocks_
             );
-            return arena_ + p_.at_keys + (slot + at) * kBf16Tile;
+            const uint32_t head = number / each;
+            place_ = place;
+            to_[place] = to;
+            heads_at_[place] = heads_.first + head;
+            keys_[place] = key_block(p_, number % blocks_);
+            at_ = 0;
+            return keys_[place].count * key_tiles(p_) * kBf16Tile;
         }
 
-        void read_tile(uint32_t at) {
-            const uint32_t of_k = keys_.count * p_.head;
-            const HeadPages& from = at < of_k ? p_.k : p_.v;
-            const uint32_t run = turns_.run / p_.share;
-            const uint32_t wide = at < of_k ? p_.head : p_.value;
-            const uint32_t n = at < of_k ? at : at - of_k;
-            const uint32_t key = n / wide, column = n - key * wide;
-            const uint32_t page = (
-                batch_page(from, run) +
-                static_cast<int32_t>(keys_.first + key) * from.row +
-                static_cast<int32_t>(column) * from.column
-            );
-            noc_async_read_one_packet(
-                page_noc(from.address, page, kBf16Tile, 0), tile(at), kBf16Tile
+        bool issue() {
+            const Band& keys = keys_[place_];
+            const uint32_t of_k = keys.count * p_.head;
+            const uint32_t tiles = keys.count * key_tiles(p_);
+            noc_async_read_set_trid(kTagB + place_);
+            for (uint32_t i = 0; i < 8 && at_ < tiles; ++i, ++at_) {
+                const HeadPages& from = at_ < of_k ? p_.k : p_.v;
+                const uint32_t wide = at_ < of_k ? p_.head : p_.value;
+                const uint32_t n = at_ < of_k ? at_ : at_ - of_k;
+                const uint32_t key = n / wide, column = n - key * wide;
+                const uint32_t page = (
+                    batch_page(from, heads_at_[place_]) +
+                    static_cast<int32_t>(keys.first + key) * from.row +
+                    static_cast<int32_t>(column) * from.column
+                );
+                noc_async_read_one_packet(
+                    page_noc(from.address, page, kBf16Tile, 0),
+                    to_[place_] + at_ * kBf16Tile,
+                    kBf16Tile
+                );
+            }
+            noc_async_read_set_trid(0);
+            return at_ < tiles;
+        }
+
+        bool landed(uint32_t place) const {
+            return (
+                ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagB + place)
             );
         }
 
         // Zeroes the columns past the head's, and the last tile's rows past the last
         // key.
-        void finish() {
-            const uint32_t values = keys_.count * p_.head;
-            for (uint32_t i = 0; i < keys_.count; ++i) {
+        void finish(uint32_t place) {
+            const Band& keys = keys_[place];
+            const uint32_t values = keys.count * p_.head;
+            for (uint32_t i = 0; i < keys.count; ++i) {
                 if (p_.rest_head != 0) {
                     const uint32_t last = (i + 1) * p_.head - 1;
-                    clear_tile(tile(last), 1, p_.rest_head, false);
+                    clear_tile(tile(place, last), 1, p_.rest_head, false);
                 }
                 if (p_.rest_value != 0) {
                     const uint32_t last = values + (i + 1) * p_.value - 1;
-                    clear_tile(tile(last), 1, p_.rest_value, false);
+                    clear_tile(tile(place, last), 1, p_.rest_value, false);
                 }
             }
-            if (p_.rest_keys == 0 || keys_.first + keys_.count != p_.keys) {
+            if (p_.rest_keys == 0 || keys.first + keys.count != p_.keys) {
                 return;
             }
-            const uint32_t of_k = keys_.count * p_.head;
             for (uint32_t i = 0; i < p_.head; ++i) {
-                clear_tile(tile(of_k - 1 - i), 1, p_.rest_keys, true);
+                clear_tile(tile(place, values - 1 - i), 1, p_.rest_keys, true);
             }
             for (uint32_t i = 0; i < p_.value; ++i) {
-                const uint32_t last = keys_.count * key_tiles(p_) - 1;
-                clear_tile(tile(last - i), 1, p_.rest_keys, true);
+                const uint32_t last = keys.count * key_tiles(p_) - 1;
+                clear_tile(tile(place, last - i), 1, p_.rest_keys, true);
             }
         }
 
+    private:
+        uint32_t tile(uint32_t place, uint32_t at) const {
+            return to_[place] + at * kBf16Tile;
+        }
+
         const AttentionBackward& p_;
-        const uint32_t arena_, ready_, blocks_;
-        BackwardTurns turns_;
-        Band keys_{0, 0};
-        uint32_t block_ = 0, given_ = 0, at_ = 0;
-        bool more_ = false, reading_ = false;
+        const Band heads_;
+        const uint32_t blocks_;
+        Band keys_[kMostSlots] = {};
+        uint32_t to_[kMostSlots] = {}, heads_at_[kMostSlots] = {};
+        uint32_t place_ = 0, at_ = 0;
     };
 
-    // Writes each turn's dq, and after a head's last turn its dk and dv, as made.
+    // Writes each turn's dq, and after a head of k's last turn its dk and dv: first
+    // the strip's cores send each other their parts of each other's tiles, then each
+    // writes its own.
     template <typename Core>
     class BackwardResults {
     public:
         BackwardResults(
-            Core& core, const AttentionBackward& p, uint32_t arena, uint32_t made
+            Core& core,
+            const AttentionBackward& p,
+            const BackwardSeat& here,
+            uint32_t arena,
+            uint32_t cells,
+            uint32_t made,
+            uint32_t summed,
+            uint32_t came
         ) :
-            p_(p), arena_(arena), made_(made), turns_(p, core.args().me) {
+            core_(core),
+            p_(p),
+            here_(here),
+            arena_(arena),
+            cells_(cells),
+            made_(made),
+            summed_(summed),
+            came_(came),
+            own_(band(sum_tiles(p), p.strip, here.strip.rank)),
+            rounds_(sum_rounds(p)),
+            turns_(p, here) {
             core.consume(made);
+            if (p.strip > 1) {
+                core.consume(summed);
+                core.produce(came);
+            }
             more_ = turns_.next();
         }
 
@@ -301,29 +302,142 @@ namespace nn {
             if (!more_) {
                 return false;
             }
-            if (!written_) {
-                if (unread(made_) == 0) {
-                    return false;
-                }
-                at_ < 0 ? write_rows() : write_keys();
-                written_ = true;
-                return true;
+            invalidate_l1_cache();
+            switch (state_) {
+                case kRows:
+                    if (turns_.count != 0) {
+                        if (unread(made_) == 0) {
+                            return false;
+                        }
+                        write_rows();
+                        state_ = kRowsSent;
+                        return true;
+                    }
+                    turned();
+                    return true;
+                case kRowsSent:
+                    if (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
+                        return false;
+                    }
+                    cb_pop_front(made_, 1);
+                    turned();
+                    return true;
+                case kWhole:  // this core's sums are whole
+                    if (unread(summed_) == 0) {
+                        return false;
+                    }
+                    cb_pop_front(summed_, 1);
+                    round_ = 0;
+                    state_ = kSend;
+                    return true;
+                case kSend:
+                    send();
+                    state_ = kArrive;
+                    return true;
+                case kArrive:
+                    if (
+                        cell(cells_, kArrived) != p_.strip - 1u ||
+                        !ncrisc_noc_nonposted_writes_sent(noc_index)
+                    ) {
+                        return false;
+                    }
+                    set_cell(cells_, kArrived, 0);
+                    cb_push_back(came_, 1);
+                    state_ = kAdded;
+                    return true;
+                case kAdded:
+                    if (unread(summed_) == 0) {
+                        return false;
+                    }
+                    cb_pop_front(summed_, 1);
+                    for (uint32_t r = 0; r < p_.strip; ++r) {
+                        if (r != here_.strip.rank) {
+                            count(core_, here_.core_of(p_, r), cells_, kEmptied);
+                        }
+                    }
+                    state_ = kEmpty;
+                    return true;
+                case kEmpty:
+                    if (cell(cells_, kEmptied) != p_.strip - 1u) {
+                        return false;
+                    }
+                    set_cell(cells_, kEmptied, 0);
+                    state_ = ++round_ < rounds_ ? kSend : kKeys;
+                    at_ = own_.first;
+                    return true;
+                case kKeys:
+                    if (at_ == own_.first + own_.count) {
+                        next_turn();
+                        return true;
+                    }
+                    if (unread(made_) == 0) {
+                        return false;
+                    }
+                    write_keys();
+                    state_ = kKeysSent;
+                    return true;
+                default:
+                    if (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
+                        return false;
+                    }
+                    cb_pop_front(made_, 1);
+                    at_ += p_.results;
+                    at_ = at_ < own_.first + own_.count ? at_ : own_.first + own_.count;
+                    state_ = kKeys;
+                    return true;
             }
-            if (!ncrisc_noc_nonposted_writes_flushed(noc_index)) {
-                return false;
-            }
-            cb_pop_front(made_, 1);
-            written_ = false;
-            const int32_t all = p_.keys * key_tiles(p_);
-            at_ = at_ < 0 ? 0 : at_ + p_.results;
-            if (!turns_.ends || at_ >= all) {
-                at_ = -1;
-                more_ = turns_.next();
-            }
-            return true;
         }
 
     private:
+        enum State : uint32_t {
+            kRows,
+            kRowsSent,
+            kWhole,
+            kSend,
+            kArrive,
+            kAdded,
+            kEmpty,
+            kKeys,
+            kKeysSent
+        };
+
+        // After a turn's rows: the head's keys, or the next turn.
+        void turned() {
+            if (!turns_.ends) {
+                next_turn();
+                return;
+            }
+            at_ = own_.first;
+            state_ = p_.strip > 1 ? kWhole : kKeys;
+        }
+
+        void next_turn() {
+            more_ = turns_.next();
+            state_ = kRows;
+        }
+
+        // The other cores' tiles of this round, to their places at them.
+        void send() {
+            for (uint32_t r = 0; r < p_.strip; ++r) {
+                if (r == here_.strip.rank) {
+                    continue;
+                }
+                const uint32_t to = here_.core_of(p_, r);
+                const Band theirs = sum_round(p_, r, round_);
+                if (theirs.count != 0) {
+                    const uint32_t place = (
+                        p_.at_came + here_.strip.rank * p_.chunk * kSumBytes
+                    );
+                    noc_async_write(
+                        arena_ + p_.at_sums + theirs.first * kSumBytes,
+                        core_.core_noc(to, arena_ + place),
+                        theirs.count * kSumBytes
+                    );
+                }
+                count(core_, to, cells_, kArrived);
+            }
+        }
+
         void write(const HeadPages& to, uint32_t run, uint32_t row, uint32_t column) {
             const uint32_t bytes = tile_bytes(to.type);
             const uint32_t page = (
@@ -346,27 +460,52 @@ namespace nn {
         // Tiles at_ on of dk's [head][keys] and dv's [value][keys].
         void write_keys() {
             from_ = arena_ + p_.at_out;
-            const uint32_t all = p_.keys * key_tiles(p_);
-            const uint32_t run = (
-                turns_.part * (p_.runs / p_.share) + turns_.run / p_.share
-            );
-            for (uint32_t i = 0; i < p_.results && at_ + i < all; ++i) {
+            const uint32_t end = own_.first + own_.count;
+            for (uint32_t i = 0; i < p_.results && at_ + i < end; ++i) {
                 const uint32_t column = (at_ + i) / p_.keys;
                 const uint32_t key = at_ + i - column * p_.keys;
                 const bool value = column >= p_.head;
                 write(
-                    value ? p_.dv : p_.dk, run, key, value ? column - p_.head : column
+                    value ? p_.dv : p_.dk,
+                    turns_.head,
+                    key,
+                    value ? column - p_.head : column
                 );
             }
         }
 
+        Core& core_;
         const AttentionBackward& p_;
-        const uint32_t arena_, made_;
+        const BackwardSeat& here_;
+        const uint32_t arena_, cells_, made_, summed_, came_;
+        const Band own_;  // the tiles of a head's sums this core writes
+        const uint32_t rounds_;
         BackwardTurns turns_;
-        int32_t at_ = -1;  // -1: the turn's rows; then the tile of dk and dv
-        uint32_t from_ = 0;
-        bool more_ = false, written_ = false;
+        uint32_t at_ = 0, round_ = 0, from_ = 0;
+        State state_ = kRows;
+        bool more_ = false;
     };
+
+    inline Route route_backward(
+        const AttentionBackward& p,
+        const BackwardSeat& here,
+        uint32_t arena,
+        uint32_t cells
+    ) {
+        return {
+            here.strip,
+            {1, {here.strip.count}},
+            here.core_of(p, 0),
+            p.grid_x,
+            arena + p.at_keys,
+            p.slots_keys,
+            p.block_keys * key_tiles(p) * kBf16Tile,
+            arena + p.at_stage,
+            p.stages,
+            p.lanes,
+            cells
+        };
+    }
 
     // Mover A's part.
     template <typename Core>
@@ -378,13 +517,14 @@ namespace nn {
         uint32_t words,
         uint32_t ready
     ) {
+        const BackwardSeat here(p, core.args().me);
         fill_last_keys(arena + p.at_mask, p.rest_keys, p.weights.causal);
         // -1e30 where a tile of logarithms holds none: their largest is the row's
         for (uint32_t i = 0; i < kSumBytes / 4; ++i) {
             l1_words(arena + p.at_blank)[i] = 0xF149F2CA;
         }
         static_cast<void>(*l1_words(arena + p.at_blank + kSumBytes - 4));
-        const uint32_t tiles = uint32_t(p.slots_rows) * p.block_rows;
+        const uint32_t tiles = here.in ? uint32_t(p.slots_rows) * p.block_rows : 0;
         for (uint32_t i = 0; i < tiles; ++i) {
             noc_async_read(
                 core.core_noc(core.args().me, arena + p.at_blank),
@@ -398,16 +538,12 @@ namespace nn {
             })) {
             return false;
         }
-        BackwardRows<Core> rows(core, p, arena, ready);
+        if (!here.in) {
+            return true;
+        }
+        BackwardRows<Core> rows(core, p, here, arena, ready);
         MaskBlocks<Core, AttentionBackward, BackwardTurns> masks(
-            core,
-            p,
-            BackwardTurns(p, core.args().me),
-            1,
-            p.rest_keys,
-            p.rest_rows,
-            arena,
-            words
+            core, p, BackwardTurns(p, here), 1, p.rest_keys, p.rest_rows, arena, words
         );
         return run_all(core, rows, masks);
     }
@@ -418,12 +554,26 @@ namespace nn {
         Core& core,
         const AttentionBackward& p,
         uint32_t arena,
+        uint32_t cells,
         uint32_t ready,
-        uint32_t made
+        uint32_t made,
+        uint32_t summed,
+        uint32_t came
     ) {
-        BackwardKeys<Core> keys(core, p, arena, ready);
-        BackwardResults<Core> results(core, p, arena, made);
-        return run_all(core, keys, results);
+        const BackwardSeat here(p, core.args().me);
+        if (!here.in) {
+            return true;
+        }
+        const Route route = route_backward(p, here, arena, cells);
+        const uint32_t total = key_chunks(p, here);
+        Receiver<Core> keys(core, route, total, ready);
+        BackwardKeys blocks(p, here);
+        Maker<Core, BackwardKeys> maker(core, route, blocks, 0, total, p.slots_keys);
+        BackwardResults<Core> results(core, p, here, arena, cells, made, summed, came);
+        return (
+            run_all(core, keys, results, maker) &&
+            core.flushed(km::kFlushAtomics, km::kStWriter)
+        );
     }
 
 }  // namespace nn
