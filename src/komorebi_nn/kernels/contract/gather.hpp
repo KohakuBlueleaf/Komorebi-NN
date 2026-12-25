@@ -81,6 +81,9 @@ namespace nn {
             zero_(arena + p.at_zero + lane * kZeroBytes),
             self_(self),
             line_(16u << item_shift(p.a.type)) {
+            if (lane >= p.lanes_a) {
+                return;  // no lane of the plan: past the zeros the source rows begin
+            }
             for (uint32_t at = 0; at < kZeroBytes; at += 4) {
                 *l1_words(zero_ + at) = 0;
             }

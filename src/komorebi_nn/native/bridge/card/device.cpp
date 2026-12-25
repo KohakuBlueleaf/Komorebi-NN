@@ -456,19 +456,6 @@ namespace knn {
         );
     }
 
-    // Made by the host reference and uploaded: no kernel draws yet.
-    void CardDevice::random(
-        RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-    ) {
-        count("random");
-        const auto host = host_device(1, int64_t(1) << 40);
-        const Tensor made = host->empty(out.dtype, out.shape, Placement::same());
-        host->random(kind, seed, offset, made);
-        std::vector<uint8_t> data(out.count() * 4);  // an element is 4 bytes or fewer
-        host->download(made, data.data());
-        upload(data.data(), out);
-    }
-
     // ---- reductions ----
 
     static_assert(
