@@ -33,7 +33,7 @@ namespace nn {
             );
         }
 
-        uint32_t stat_place(uint32_t held, uint32_t which) const {
+        uint32_t stat_place(uint32_t held, uint32_t which) const {  // held: seat's
             return at_stats + (2 * held + which) * stat_bytes;
         }
     };

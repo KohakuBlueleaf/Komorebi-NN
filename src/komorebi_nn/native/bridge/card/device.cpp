@@ -684,6 +684,46 @@ namespace knn {
 
     static_assert(Device::kMostNorms == plan::kMostTensors);
 
+    // Its program's turn on every worker: loaded, run, and the device's loaded back.
+    void CardDevice::own(
+        const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+    ) {
+        count("own");
+        std::vector<Tensor> tensors(inputs.begin(), inputs.end());
+        tensors.push_back(out);
+        std::vector<std::vector<std::optional<Command>>> calls(4);
+        for (int c = 0; c < cards(); ++c) {
+            const auto load_of = [&](const OwnCall::Loaded& program) {
+                Command load;
+                load.handler = KM_HANDLER_LOAD;
+                load.program = program.field;
+                load.cores = workers(c);
+                load.args[0] = program.record;
+                return load;
+            };
+            Command run;
+            run.handler = call.handler;
+            run.program = call.own.field;
+            run.cores = call.cores;
+            for (size_t i = 0; i < call.arguments.size(); ++i) {
+                const int64_t given = call.arguments[i];
+                run.args.at(i) = (
+                    given < 0 ? address(tensors.at(-1 - given), c)
+                              : static_cast<uint32_t>(given)
+                );
+            }
+            Command clear;
+            clear.handler = call.clear;
+            clear.program = call.device.field;
+            clear.cores = workers(c);
+            calls[0].push_back(load_of(call.own));
+            calls[1].push_back(run);
+            calls[2].push_back(load_of(call.device));
+            calls[3].push_back(clear);
+        }
+        queue_->alone("own", inputs, {&out, 1}, calls);
+    }
+
     void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
         std::vector<Tensor> all{out};
         for (const Operand& in : inputs) {

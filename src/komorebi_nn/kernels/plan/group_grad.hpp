@@ -14,12 +14,13 @@ namespace nn::plan {
         p.share = (sizeof(GroupLevel) * groups + 15) / 16 * 16;
         p.stat_bytes = (4 * groups + 63) / 64 * 64 + 64;
         GroupRoom room{kGroupGradHeadBytes};
-        room(p.at_affine, p.weighted ? kAffineBytes * uint64_t(most.columns) : 0);
-        room(p.at_stats, 2 * uint64_t(p.stat_bytes) * most.cells);
+        room(p.at_teams, sizeof(GroupTeams) * p.turns);
+        room(p.at_affine, p.weighted ? kAffineBytes * uint64_t(p.columns) : 0);
+        room(p.at_stats, 2 * uint64_t(p.stat_bytes) * p.cells);
         room(p.at_page, 4096);
-        room(p.at_factors, 4096 * uint64_t(most.columns));
-        room(p.at_parts, uint64_t(p.share) * most.cells);
-        room(p.at_came, 2 * uint64_t(p.share) * p.senders);
+        room(p.at_factors, 4096 * uint64_t(p.columns));
+        room(p.at_parts, uint64_t(p.share) * p.cells);
+        room(p.at_came, 2 * p.turns * uint64_t(p.share) * p.senders);
         if (room.at > kArenaBytes) {
             return false;
         }
@@ -117,7 +118,9 @@ namespace nn::plan {
         p.tensors = 2;
         p.batch = kGradBatch;
         bool alone = true;
-        if (!lay_group_gradients(p, card, alone)) {
+        if (!lay_turns(p, card, [&] {
+            return lay_group_gradients(p, card, alone);
+        })) {
             return false;
         }
         command.kernel = Kernel::normalize_groups_backward;

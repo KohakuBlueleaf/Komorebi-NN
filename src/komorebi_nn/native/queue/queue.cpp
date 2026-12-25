@@ -251,6 +251,47 @@ namespace knn {
         return next_ - 1;
     }
 
+    uint64_t Queue::alone(
+        const char* name,
+        std::span<const Tensor> reads,
+        std::span<const Tensor> writes,
+        std::span<const std::vector<std::optional<Command>>> calls
+    ) {
+        Lock lock(mutex_);
+        make_room(calls.size(), lock);  // no later wait lets another thread's call in
+        const bool several = cards_.size() > 1;
+        uint32_t bits = ~0u;
+        for (const auto& commands : calls) {
+            const uint64_t before = next_ - 1;
+            std::optional<Uses> after = Uses{before, bits, several ? before : 0};
+            const uint64_t number = (
+                give(name, reads, writes, commands, several, after, lock)
+            );
+            barrier_ = {number, 1, several ? number : 0};
+            bits = 1;
+        }
+        return barrier_.last;
+    }
+
+    void Queue::make_room(size_t calls, Lock& lock) {
+        require_alive();
+        reap();
+        constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
+        const auto room = [&] {  // in the list, and for the calls' records
+            const uint64_t taken = next_ - 1 - reaped_;
+            uint32_t used = 0;
+            if (taken != 0) {
+                const Open& oldest = open_[(reaped_ + 1) % KNQ_LINES];
+                used = cards_[0].line - oldest.line;
+            }
+            return used + calls * kMost <= KNQ_LINES;
+        };
+        if (!room()) {
+            until(lock, room);
+            require_alive();
+        }
+    }
+
     uint64_t Queue::give(
         const char* name,
         std::span<const Tensor> reads,
@@ -269,29 +310,14 @@ namespace knn {
                 );
             }
         }
-        require_alive();
-        reap();
-        constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
-        const auto room = [&] {  // in the list, and for the call's record
-            const uint64_t taken = next_ - 1 - reaped_;
-            uint32_t used = 0;
-            if (taken != 0) {
-                const Open& oldest = open_[(reaped_ + 1) % KNQ_LINES];
-                used = cards_[0].line - oldest.line;
-            }
-            return used + kMost <= KNQ_LINES;
-        };
-        if (!room()) {
-            until(lock, room);
-            require_alive();
-        }
+        make_room(1, lock);
         const uint64_t number = next_++;
         const auto storage_of = [](const Tensor& tensor) {
             return static_cast<CardStorage*>(tensor.storage.get());
         };
         const bool first = !after;  // of those that go together
         if (first) {
-            after.emplace();
+            after = barrier_;
             for (const Tensor& tensor : reads) {
                 if (tensor) {
                     after->merge(storage_of(tensor)->writes_);

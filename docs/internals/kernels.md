@@ -27,6 +27,13 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 All handlers are one program because a core holds the code, buffers and tables of every
 program of a load at once: as three programs, each with its own slots, they took 168 KB more.
 
+- The code of the families that nearly every call uses is always there: maps, reductions,
+  normalisations, products, attention, `blocks` and `send`. The others are written
+  `@km.handler(overlay=True)`: they take turns in one place, as large in each CPU's part as the
+  largest of them, and a core that does not hold the one a command names reads it from DRAM
+  first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
+  always there. A new family is an overlay unless a model's step changes to it at most of its
+  calls.
 - One arena, `arena`, laid out by each command itself. It is as large as the load on several
   cards allows with some 120 KB left, the code of three more handlers. An exchange uses it
   too: no command runs beside another on a core.
@@ -218,6 +225,14 @@ pages is read as it lies, one element is read once, and any other view is compos
 of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
+
+A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
+with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
+`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
+flat tensor's rows taken as matrices. In microseconds on one card, before and now: `gelu` of a
+half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; of the lower half of 1 x
+2048 x 5120, 241 and 64; a sum of a half, 119 and 65. A view that is written is still made
+elsewhere and moved.
 
 A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
 composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
@@ -434,8 +449,29 @@ by plan/row_norm.hpp). A core holds whole tile rows. Math adds up each row's dis
 pivot, the mean of 8 of its elements, and their squares, in 8 columns side by side; it folds the 8
 by turning the vector, and leaves `times` and `plus` of y = x times + plus in a register that no
 other page replaces. Then it brings the row again from L1, four tiles at a time with one page of
-the weight's and the bias' values for them, and pack writes y over x. x is read from DRAM once and
-nothing but y and the statistics is written.
+the weight's and the bias' values for them, which the vector unit spreads over the page's rows by
+its 4 x 4 transpose, and pack writes y over x. x is read from DRAM once and nothing but y and the
+statistics is written.
+
+Mover A reads x before the weight and the bias, two batches of four tiles at a time: with eight under
+way the last core has its tiles 3 us later. The rows are dealt by `common/place.h`: every core the same
+number, and one more on the cores that DRAM serves first, which are the grid's last line and then
+upwards. So the plan knows which core makes a row: `dealt(rows, rank, cores)`.
+
+One P150A, bf16, HiFi2, weight and bias, microseconds of one command alone (`docs/measure/cores.py`
+has the cases); the floor is x read and y written at 495.6 GB/s:
+
+| Shape | Floor | Now |
+|---|---:|---:|
+| 1 x 1,024 x 1,280 | 10.6 | 23.2 |
+| 2 x 1,024 x 1,280 | 21.2 | 33.8 |
+| 1 x 4,096 x 640 | 21.2 | 34.2 |
+| 2 x 4,096 x 640 | 42.3 | 62.5 |
+
+A row has one core. One image of 1,280 columns has 32 rows, so 32 cores; its tiles on 96 cores, without the
+exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for.
+
+In a chain, with an earlier cut:
 
 | bf16, one card | Reductions and maps | `normalize` |
 |---|---:|---:|
@@ -446,7 +482,7 @@ nothing but y and the statistics is written.
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
-takes 109 us so and 96 us in pieces, one of 96 tiles 84 and 94.
+takes 69 us so and 108 in pieces, and by the plan's estimate one of about 170 tiles as long in both.
 
 The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
 torch sees them through a view where a matrix has another number of rows.
@@ -483,8 +519,13 @@ dweight and dbias; in bf16 the results are within one rounding.
 
 `normalize_groups` (`norm/group_norm.h`, planned by `plan/group_norm.hpp`) is `torch.nn.GroupNorm` on images
 whose channels are the tiles' columns, as a convolution leaves them. The smallest piece is a cell: the
-fewest tile columns that hold whole groups. The tiles of all images are shared out evenly, each core's
-below one another in a tile column, and a core reads its tiles once and keeps them:
+fewest tile columns that hold whole groups. The cells of all images come in up to four turns: y of one
+turn is written while the next is read. A core has at least 30 tiles of each turn, and a turn's tile columns
+lie in all banks: of an image 16 tiles wide each is in one bank, and turns of four columns would read from
+half the DRAM. The tiles of a turn are shared out evenly, each core's below one another in a tile column,
+and a core reads its tiles once and keeps them. Mover A schedules the core: it reads, tells compute what has
+landed, sends and hears the statistics, and says what to make next, so compute never waits for another core.
+In a turn:
 
 1. The vector unit adds up four tiles at a time as they land, by column: distances from a value near the
    column's, and their squares. Pack joins the columns of a group: elements, mean, squared distances.
@@ -493,11 +534,34 @@ below one another in a tile column, and a core reads its tiles once and keeps th
 3. Pack makes one factor and one addend a column of the statistics, the weight and the bias, and the vector
    unit makes y of the tiles in L1. Of a run that does not fit, the rest is read a second time.
 
-A team's cores stand below one another in the grid, because DRAM serves the grid's lines one after the
-other: so no cell waits for the last line alone. The statistics lie dense, an image's from a multiple of
-four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+With nothing left to read mover A writes three of eight batches of y, which mover B alone would write at
+313 GB/s. It does not where tiles are read twice: its writes are on the NoC of cores that still read, and a
+cell that waits for these had its statistics 400 us after the others.
 
-One P150A, microseconds a call in a chain, 32 groups, weight and bias; before, four commands or more:
+DRAM serves the grid's lines one after the other. With several turns, or tiles that are read twice, a
+team's cores stand below one another in the grid, so that no cell waits for the last line alone; with one
+turn that stays in L1 they stand along a line, so that the lines served first write while the others
+read. The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+
+One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
+
+| Shape | Floor | Now |
+|---|---:|---:|
+| 2 x 320 x 128 x 128 | 84.6 | 108.8 |
+| 2 x 1,280 x 32 x 32 | 21.2 | 31.6 |
+
+One P150A, bf16, microseconds a call in a chain, on images as a convolution leaves them; before, in one turn:
+
+| Shape | Before | Now |
+|---|---:|---:|
+| 1 x 512 x 128 x 128 | 129 | 109 |
+| 1 x 512 x 256 x 256 | 455 | 392 |
+| 1 x 256 x 512 x 512, tiles read twice | 777 | 743 |
+| 1 x 128 x 1,024 x 1,024, tiles read twice | 1,971 | 1,915 |
+| 2 x 640 x 64 x 64 | 81 | 70 |
+| 2 x 1,280 x 64 x 64 | 140 | 121 |
+
+In a chain, with the earlier cut; before it, four commands or more:
 
 | Shape | bf16 before | bf16 | fp32 before | fp32 |
 |---|---:|---:|---:|---:|

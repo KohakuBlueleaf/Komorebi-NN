@@ -46,7 +46,12 @@
 #define KNQ_INDEXED 0x40u /* with KNQ_COMMAND: it tells an index outside its dim */
 #define KNQ_TIMED 0x80u   /* with KNQ_COMMAND: its times are told (KNQ_TIMES) */
 
-/* The status page: 4 KiB of host memory that every card's thread maps. */
+/* A card's host channel: the session's own transfers have what is before this (a class
+ * added to the live run is written through them), the queue what follows. */
+#define KNQ_CHANNEL_AT 1048576u
+
+/* The status page: 4 KiB at KNQ_CHANNEL_AT of the first card's channel, which every
+ * card's thread maps. */
 /* a 64-bit word: calls up to its low half are done, */
 #define KNQ_S_DONE(c) (8u * (c))
 /* and call k after that where bit k % 32 of its high half is set */
@@ -55,8 +60,8 @@
 
 /* In a card's host channel: its error records, the calls' times behind them, and the
  * queue's staging to the end. */
-#define KNQ_RECORDS_AT 4096u
-#define KNQ_STAGING_AT 131072u
+#define KNQ_RECORDS_AT (KNQ_CHANNEL_AT + 4096u)
+#define KNQ_STAGING_AT (KNQ_CHANNEL_AT + 131072u)
 
 /* A card's error records: call n's is n, what | detail << 8, a word, one more. */
 #define KNQ_RECORD(n) ((n) % KNQ_LINES * 16u)
@@ -87,7 +92,9 @@
  * a1 a2 the status page's NoC address, a3 the PCIe tile (x | y << 16) */
 
 /* a4 card | commands in flight << 8, a5 the first call's number, a6 the first line's
- * a7 a8 the error records' NoC address (inside 2 MiB) */
+ * a7 a8 the error records' NoC address (inside 2 MiB), a9 the offset from the thread's
+ * argument block of a word that is KNQ_GONE once the host's process is */
+#define KNQ_GONE 0x454E4F47u  /* the thread then ends and writes no host memory */
 #define KNQ_REGION_BLOCKS 0   /* the thread's region: KNQ_WINDOW blocks */
 #define KNQ_PLACE_BYTES 1088u /* a block's, copied by whole lines, in 64-byte steps */
 #define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_PLACE_BYTES)

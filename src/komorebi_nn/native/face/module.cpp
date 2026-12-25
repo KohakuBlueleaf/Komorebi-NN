@@ -525,6 +525,35 @@ namespace knn::face {
         m.def("place_", &place_, free);
         m.def("block_float_", &block_float_, free);
         m.def("format_of", &format_of, free);
+        // a class of the user's own in Komorebi: komorebi_nn/own.py
+        m.def(
+            "own",
+            [](
+                const std::vector<at::Tensor>& tensors,
+                const std::vector<int64_t>& sizes,
+                at::ScalarType dtype,
+                const std::array<uint32_t, 4>& own,
+                const std::array<uint32_t, 3>& device,
+                std::vector<int64_t> arguments
+            ) {
+                const naming::Scope scope("komorebi_nn.kernel");
+                OwnCall call;
+                call.own = {own[0], own[1]};
+                call.handler = own[2];
+                call.cores = own[3];
+                call.device = {device[0], device[1]};
+                call.clear = device[2];
+                call.arguments = std::move(arguments);
+                std::vector<Input> in;
+                for (const at::Tensor& t : tensors) {
+                    in.push_back(input(t));
+                }
+                return make(
+                    Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                );
+            },
+            free
+        );
         m.def("packed_attention", &packed_attention, free);
         m.def("packed_attention_backward", &packed_attention_backward, free);
     }

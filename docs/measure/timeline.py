@@ -22,8 +22,9 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-STAGING = "#define KNQ_STAGING_AT 131072u"
-NOTES, NOTES_AT, TICKS = 32768, 131072, 50.0  # ticks of the card's clock a microsecond
+STAGING = "#define KNQ_STAGING_AT (KNQ_CHANNEL_AT + 131072u)"
+# ticks: of the card's clock a microsecond
+NOTES, NOTES_AT, TICKS = 32768, (1 << 20) + 131072, 50.0
 STAGES = ("forward", "backward", "clip", "update")
 STEPS = 6
 TIMES = 121  # of the two curves over the step
@@ -51,7 +52,8 @@ def prepare(folder):
     text = abi.read_text()
     if STAGING not in text:
         raise SystemExit(f"{abi} has no line {STAGING!r}: where does staging begin?")
-    abi.write_text(text.replace(STAGING, "#define KNQ_STAGING_AT 1048576u"))
+    behind = STAGING.replace("131072u", "1048576u")
+    abi.write_text(text.replace(STAGING, behind))
     build = [sys.executable, "setup.py", "build_ext", "--inplace"]
     subprocess.run(build, cwd=folder, check=True)
     noting = [str(HERE / "given.c"), "-o", str(folder / "given.so")]

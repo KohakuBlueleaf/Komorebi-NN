@@ -30,12 +30,12 @@ class Local(
     # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
     # every handler. scatter's jobs for pack, from mover B:
     orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
-    # Words other cores write, which `clear` sets to zero once: scatter/scatter.h.
+    # Words other cores write, which `clear` sets to zero: scatter/scatter.h.
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
 
-    @km.handler(overlay=True)
+    @km.handler
     def clear(self):
-        """The words other cores write set to zero, once after the load."""
+        """The words other cores write set to zero, after every load."""
         km.cxx(
             """
             #include "../../common/tokens.hpp"
@@ -44,9 +44,12 @@ class Local(
             for (uint32_t i = 0; i < nn::kCells; ++i) {
                 nn::set_cell(get_write_ptr(cells), i, 0);
             }
-            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
-                nn::l1_words(get_write_ptr(mail))[i] = 0;
+            // from the core's own page of zeros: a store a word takes 9 us
+            const uint32_t to = get_write_ptr(mail);
+            for (uint32_t at = 0; at < nn::kMailBytes; at += MEM_ZEROS_SIZE) {
+                noc_async_read(get_noc_addr(MEM_ZEROS_BASE), to + at, MEM_ZEROS_SIZE);
             }
+            noc_async_read_barrier();
             """,
             takes=[self.cells, self.mail],
             on="mover_a",
@@ -310,12 +313,14 @@ class Local(
             }
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_rows(movement, block, at, work, freed, rank, size) &&
-                nn::leave(movement, left_a, left_b);
+            return nn::read_rows(
+                    movement, block, at, work, drained, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
                 self.work,
+                self.drained,
                 self.freed,
                 rank,
                 size,
@@ -327,9 +332,9 @@ class Local(
         km.cxx(
             """
             #include "../../norm/compute.hpp"
-            nn::make_rows(compute, work, done);
+            nn::make_rows(compute, work, done, drained);
             """,
-            takes=[self.work, self.done],
+            takes=[self.work, self.done, self.drained],
         )
         km.cxx(
             """

@@ -433,7 +433,8 @@ static volatile uint8_t* host_window(
     return window != 0 && noc_verify_tlb_2m(slot, &programmed) == 0 ? window : 0;
 }
 
-/* SERVE: the list until its END, the run's stop, or what breaks it. */
+/* SERVE: the list until its END, the run's stop, the end of the host's process, or what
+ * breaks it. */
 static uint32_t serve(const km_command_t* command) {
     queue_t* queue = &g_queue;
     queue->status = (host_window(STATUS_WINDOW, command->a3, command->a1, command->a2));
@@ -454,10 +455,19 @@ static uint32_t serve(const km_command_t* command) {
     queue->ahead = ~0u;
     publish(queue);
     say(queue, KNQ_STATE_SERVING, 0u, 0u);
+    const volatile uint32_t*
+        gone = ((const volatile uint32_t*)((uintptr_t)kmx_args_get() + command->a9));
     uint32_t idle = 0;
     int going = KMX_OK;
     while (going != KMX_BAD && !(queue->ending && queue->done == queue->taken)) {
         x280_fence_ir();
+        if (*gone == KNQ_GONE) { /* no word to the host, and no further command */
+            *(volatile uint32_t*)(
+                (uintptr_t)kmx_args_get() + KMX_LIM_STOP
+            ) = (KMX_STOP_WORD);
+            x280_fence_iorw();
+            break;
+        }
         int moved = event(queue);
         going = moved;
         if (moved == KMX_OK) { /* what waited for it, before the next entry's copy */
@@ -485,7 +495,7 @@ static uint32_t serve(const km_command_t* command) {
             }
         }
     }
-    if (going != KMX_BAD) {
+    if (going != KMX_BAD && *gone != KNQ_GONE) {
         say(queue, KNQ_STATE_ENDED, 0u, queue->done);
     }
     x280_fence_iorw();
