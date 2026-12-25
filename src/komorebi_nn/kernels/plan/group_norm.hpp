@@ -3,6 +3,7 @@
 #pragma once
 
 #include <numeric>
+#include <optional>
 
 #include "../norm/group_norm.h"
 #include "map.hpp"
@@ -10,27 +11,32 @@
 
 namespace nn::plan {
 
-    // The most that a run has of each thing, and sends about; what L1 is laid out for.
+    // The most that a core has of each thing, and sends about; what L1 is laid out for.
     struct GroupMost {
-        uint32_t columns = 0, cells = 0, tiles = 0;
+        uint32_t tiles = 0;
         bool alone = true;  // no core tells another of anything
 
         explicit GroupMost(GroupWork& p) {
             uint32_t lines = 0, senders = 0;
+            p.columns = p.cells = 0;
             for (uint32_t run = 0; run < p.grid.cores; ++run) {
-                const GroupSeat here(p, run);
-                const uint32_t from = p.grid.column_of(here.first);
-                columns = std::max(columns, p.grid.column_of(here.end - 1) + 1 - from);
-                cells = std::max(cells, here.last_cell - here.first_cell + 1);
-                tiles = std::max(tiles, here.end - here.first);
-                for (uint32_t side = 0; side < here.sides; ++side) {
-                    const Team team = p.grid.team_of(here.cell(side));
-                    if (team.count == 1) {
-                        continue;
+                std::optional<GroupTeams> before;
+                for (uint32_t t = 0; t < p.turns; ++t) {
+                    const GroupTeams now(p, t, run, before ? &before->here : nullptr);
+                    const GroupSeat& here = now.here;
+                    p.columns = std::max(p.columns, here.place(here.ends) + 1);
+                    p.cells = std::max(p.cells, here.held(here.last_cell) + 1);
+                    tiles = std::max(tiles, here.held_tiles());
+                    for (const GroupTeams::Side& side : now.sides) {
+                        if (side.shared) {
+                            const Team& team = side.team;
+                            const uint32_t last = team.length_of(team.lines() - 1);
+                            alone = false;
+                            lines = std::max(lines, team.lines());
+                            senders = std::max(senders, last);
+                        }
                     }
-                    alone = false;
-                    lines = std::max(lines, team.lines());
-                    senders = std::max(senders, team.length_of(team.lines() - 1));
+                    before = now;
                 }
             }
             p.senders = senders + lines;
@@ -46,7 +52,7 @@ namespace nn::plan {
             at += (bytes + 63) / 64 * 64;
         }
 
-        // The rest for tiles, with `notes` before theirs: each batch has a descriptor
+        // The rest for tiles, with `notes` after theirs: each batch has a descriptor
         // and a note, each tile that stays its pages. False: they do not fit.
         bool tiles(GroupWork& p, const GroupMost& most, uint32_t notes) {
             const uint64_t set = p.set_bytes();
@@ -80,18 +86,58 @@ namespace nn::plan {
         alone = most.alone;
         uint32_t notes = 0;
         for (uint32_t run = 0; run < p.grid.cores; ++run) {
-            notes = std::max(notes, GroupSeat(p, run).notes(p));
+            uint32_t own = 0;
+            for (uint32_t t = 0; t < p.turns; ++t) {
+                own += GroupSeat(p, t, run, nullptr).notes(p);
+            }
+            notes = std::max(notes, own);
         }
         const uint32_t groups = p.cell_groups(), told = (groups + 3) / 4 * 4;
         p.share = sizeof(GroupPart) * groups;
         GroupRoom room{kGroupHeadBytes};
-        room(p.at_affine, p.weighted ? 2 * kAffineBytes * uint64_t(most.columns) : 0);
+        room(p.at_teams, sizeof(GroupTeams) * p.turns);
+        room(p.at_affine, p.weighted ? 2 * kAffineBytes * uint64_t(p.columns) : 0);
         room(p.at_page, 4096);
-        room(p.at_factors, 4096 * uint64_t(most.columns));
-        room(p.at_parts, uint64_t(p.share) * most.cells);
-        room(p.at_lines, 2 * 4 * uint64_t(most.cells) * told);
-        room(p.at_came, 2 * uint64_t(p.share) * p.senders);
+        room(p.at_factors, 4096 * uint64_t(p.columns));
+        room(p.at_parts, uint64_t(p.share) * p.cells);
+        room(p.at_lines, 2 * 4 * uint64_t(p.cells) * told);
+        room(p.at_came, 2 * p.turns * uint64_t(p.share) * p.senders);
         return room.tiles(p, most, notes);
+    }
+
+    // The tiles a core has of a turn that is worth its exchange: of 2 x 320 x 128 x 128
+    // (86 a core) four turns take 117 us and one 122, of 2 x 1,280 x 32 x 32 (21 a
+    // core) four take 52, two 41 and one 37 or less.
+    constexpr uint32_t kLeastOfTurn = 16;
+
+    // The cells in so many turns: y of one is written while the next is read. Where not
+    // all tiles stay in L1 there is one turn.
+    template <typename Lay>
+    inline bool lay_turns(GroupWork& p, uint32_t columns, Lay lay) {
+        const uint32_t cells = p.grid.images * p.grid.cells();
+        const bool whole = columns != 0 && p.grid.cores % columns == 0;
+        p.grid.down = whole ? p.grid.cores / columns : 0;
+        for (p.turns = std::min(cells, kMostTurns); p.turns > 1; --p.turns) {
+            uint32_t least = p.grid.tiles();
+            for (uint32_t t = 0; t < p.turns; ++t) {
+                least = std::min(least, p.turn(t).count);
+            }
+            if (least >= kLeastOfTurn * p.grid.cores && lay() && p.places == 0) {
+                return true;
+            }
+        }
+        // Of one turn that stays in L1 a cell's cores are of one line or two: those
+        // that DRAM serves first write while the others read (2 x 1,280 x 32 x 32: 31.5
+        // us, and 37 with cells of all lines). Else a cell is of all lines, so that
+        // none is late: 117 us and 129 of 2 x 320 x 128 x 128.
+        const uint32_t down = p.grid.down;
+        p.grid.down = 0;
+        const bool laid = lay();
+        if (laid && p.places == 0) {
+            return true;
+        }
+        p.grid.down = down;
+        return lay();
     }
 
     // Which dims of x are the images, their rows, the groups and a group's columns; -1:
@@ -203,12 +249,13 @@ namespace nn::plan {
                 uint32_t(rows / height) * p.high,
                 wide,
                 std::min(cell, wide),
+                0,
+                0,
                 0
             };
+            p.grid.count = p.grid.tiles();
+            p.ahead = 2;
             p.grid.cores = std::min(card.cores, p.grid.tiles());
-            if (card.columns != 0 && p.grid.cores % card.columns == 0) {
-                p.grid.down = p.grid.cores / card.columns;
-            }
         }
 
     private:
@@ -281,7 +328,9 @@ namespace nn::plan {
         const float least = eps;
         std::memcpy(&p.eps, &least, 4);
         bool alone = true;
-        if (!lay_groups(p, alone)) {
+        if (!lay_turns(p, card.columns, [&] {
+            return lay_groups(p, alone);
+        })) {
             return false;
         }
 

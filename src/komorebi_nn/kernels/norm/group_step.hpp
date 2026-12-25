@@ -16,14 +16,14 @@ namespace nn {
 
     // The buffers' numbers.
     struct GroupTokens {
-        uint32_t work, done, drained, came;
+        uint32_t work, done, drained;
     };
 
-    // Register 7 keeps what a tile column has; the tiles come to 0 and on, those of g
-    // after `batch` of x.
+    // Register 7 keeps the sums of a tile column, 6 what makes a result of one; the
+    // tiles come to 0 and on, those of g after `batch` of x.
     class GroupStep : public Registers<DstSync::SyncFull> {
         static constexpr DstSync kSync = DstSync::SyncFull;
-        static constexpr uint32_t kStateAt = 7;  // rows::kState
+        static constexpr uint32_t kStateAt = 7, kMadeAt = 6;  // groups::kState, kMade
 
     public:
         GroupStep(const GroupWork& p, uint32_t arena) :
@@ -49,7 +49,7 @@ namespace nn {
                 open_ = true;
             }
             if (columns != 0 && batch.flags & kColumnBegins) {
-                state_in(columns);
+                state_in(columns, kStateAt);
             }
             tiles_in(batch);
 #if defined(TRISC_MATH)
@@ -68,7 +68,7 @@ namespace nn {
             if (ends) {
                 pack_page(kStateAt, arena_ + p_.at_page, true);
             }
-            section_packed(ends);
+            _llk_pack_dest_section_done_<kSync, true, false>();
             if (ends) {
                 TTI_STALLWAIT(p_stall::STALL_THCON, p_stall::PACK);
                 ckernel::tensix_sync();
@@ -84,9 +84,12 @@ namespace nn {
         // Makes the result of a batch: `vectors()` on math, `factors` as the state.
         template <typename Vectors>
         void make(const GroupBatch& batch, uint32_t factors, Vectors vectors) {
-            MATH((_llk_math_wait_for_dest_available_<kSync>()));
+            if (!open_) {
+                MATH((_llk_math_wait_for_dest_available_<kSync>()));
+            }
+            open_ = false;
             if (batch.flags & kColumnBegins) {
-                state_in(factors);
+                state_in(factors, kMadeAt);
             }
             tiles_in(batch);
 #if defined(TRISC_MATH)
@@ -98,8 +101,19 @@ namespace nn {
             for (uint32_t i = 0; i < batch.count; ++i) {
                 pack_page(i, batch.data + i * bytes_, wide_);
             }
-            section_packed(batch.flags & kColumnEnds);
+            _llk_pack_dest_section_done_<kSync, true, false>();
 #endif
+        }
+
+        // After the last batch: the registers are 0, as the next handler takes them.
+        void finish() {
+            if (!open_) {
+                MATH((_llk_math_wait_for_dest_available_<kSync>()));
+            }
+            MATH((_llk_math_dest_section_done_<kSync, true>()));
+            PACK((_llk_packer_wait_for_math_done_()));
+            PACK((_llk_pack_dest_section_done_<kSync, true>()));
+            leave();
         }
 
     private:
@@ -109,10 +123,10 @@ namespace nn {
             )));
         }
 
-        void state_in(uint32_t page) {
+        void state_in(uint32_t page, uint32_t to) {
             vectors_done();
             UNPACK((bring(page, true)));
-            MATH((brought(kStateAt, true)));
+            MATH((brought(to, true)));
         }
 
         void tiles_in(const GroupBatch& batch) {
@@ -125,65 +139,130 @@ namespace nn {
             }
         }
 
-#if defined(TRISC_PACK)
-        // The registers are math's again; what a tile column keeps stays to its end.
-        void section_packed(bool last) {
-            if (last) {
-                _llk_pack_dest_section_done_<kSync, true>();
-            } else {
-                _llk_pack_dest_section_done_<kSync, true, false>();
-            }
-        }
-#endif
-
         const GroupWork& p_;
         const uint32_t arena_, bytes_;
         const bool wide_;    // 32 bits an element
         bool open_ = false;  // the registers are math's
     };
 
-    // The cells this core shares, their parts joined over all their cores: `join(side,
-    // from, count, self)` on pack, of the senders from place `from` on.
-    template <typename Join>
-    inline bool join_groups(
-        km::Compute& compute,
-        const GroupWork& p,
-        const GroupTeams& teams,
-        const GroupTokens& tokens,
-        Join join
-    ) {
-        uint32_t word = 0;
-        for (const auto& side : teams.sides) {
-            if (side.shared) {
-                PACK((give(compute, tokens.done, 1)));
-            }
-        }
-        for (uint32_t hop = 0; hop < 2; ++hop) {
-            for (uint32_t side = 0; side < 2; ++side) {
-                const auto& [team, seat, shared] = teams.sides[side];
-                if (!shared || (hop == 1 && seat.lines == 1)) {
-                    continue;
-                }
-                if (!take(compute, tokens.came, word)) {
-                    return false;
-                }
-#if defined(TRISC_PACK)
-                if (hop == 0) {
-                    join(side, 0, seat.length, seat.place);
-                    give(compute, tokens.done, 1);
-                } else {
-                    join(side, p.senders - seat.lines, seat.lines, seat.line);
-                }
-#endif
-            }
-        }
-        return true;
+    // What a mover is told of a batch's result.
+    inline GroupNote note_of(const GroupWork& p, const GroupBatch& batch) {
+        const uint32_t bytes = p.page_bytes(), page = p.y_page + batch.page;
+        return {batch.data, p.y, page, batch.count, p.grid.wide, bytes, 0, bytes};
     }
 
-    // What mover B is told of a batch's result.
-    inline GroupNote note_of(const GroupWork& p, const GroupBatch& batch) {
-        const uint32_t bytes = p.page_bytes(), page = p.y_page + p.page_of(batch.tile);
-        return {batch.data, p.y, page, batch.count, p.grid.wide, bytes, 0, bytes};
+    // A core's part of a turn and who shares it, as mover A left them.
+    inline const GroupTeams& teams_of(const GroupWork& p, uint32_t arena, uint32_t t) {
+        return reinterpret_cast<const GroupTeams*>(arena + p.at_teams)[t];
+    }
+
+    // Pack's pages in L1 are whole before unpack reads them.
+    inline void pages_made(km::Compute& compute) {
+        PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
+        UNPACK(((void)compute.handed(ckernel::ThreadId::PackThreadId)));
+    }
+
+#if defined(TRISC_PACK)
+    // The parts of a turn's shared cells joined, those of a line (hop 0) or of the
+    // lines: `join(cell's place, where the others' are, count, self)`.
+    template <typename Join>
+    inline void join_turn(
+        const GroupWork& p,
+        uint32_t arena,
+        const GroupTeams& teams,
+        uint32_t t,
+        uint32_t hop,
+        Join join
+    ) {
+        for (uint32_t side = 0; side < 2; ++side) {
+            const auto& [team, seat, shared] = teams.sides[side];
+            if (!shared || (hop == 1 && seat.lines == 1)) {
+                continue;
+            }
+            const uint32_t held = teams.here.held(teams.here.cell(side));
+            const uint32_t from = arena + p.came(t, side);
+            if (hop == 0) {
+                join(held, from, seat.length, seat.place);
+            } else {
+                const uint32_t after = (p.senders - seat.lines) * p.share;
+                join(held, from + after, seat.lines, seat.line);
+            }
+        }
+    }
+#endif
+
+    // What a core does as mover A's words come: `begins(turn)` before its first batch,
+    // `adds(batch)`, `joins(turn, hop)`, `ends(turn)` once its statistics are here,
+    // `makes(batch)`. False: gave up.
+    template <
+        typename Begins,
+        typename Adds,
+        typename Joins,
+        typename Ends,
+        typename Makes>
+    inline bool run_words(
+        km::Compute& compute,
+        uint32_t arena,
+        const GroupTokens& tokens,
+        const GroupWork& p,
+        Begins begins,
+        Adds adds,
+        Joins joins,
+        Ends ends,
+        Makes makes
+    ) {
+        uint32_t word = 0;
+        uint32_t begun = 0;  // turns
+        for (;;) {
+            if (!take(compute, tokens.work, word)) {
+                return false;
+            }
+            if (word == kEnd) {
+                return true;
+            }
+            invalidate_l1_cache();
+            if (word < kWords) {
+                const uint32_t t = word % 16;
+                if (word < kTurnWhole) {
+                    NN_EVENT(kStarts, t);
+                    PACK((joins(t, 0)));
+                    PACK((give(compute, tokens.drained, kTurnLine + t)));
+                } else {
+                    PACK((joins(t, 1)));
+                    ends(t);
+                    pages_made(compute);
+                    NN_EVENT(kEnds, t);
+                }
+                continue;
+            }
+            const uint32_t at = word & ~15u;
+            const GroupBatch batch = *reinterpret_cast<const GroupBatch*>(at);
+            if ((word & kMakes) == 0) {
+                if (batch.turn == begun) {
+                    begins(begun++);
+                }
+                adds(batch);
+                if (batch.flags & kTurnEnds) {
+                    PACK((give(compute, tokens.drained, kTurnParts + batch.turn)));
+                }
+                continue;
+            }
+            makes(batch);
+#if defined(TRISC_PACK)
+            GroupNote* const note = (
+                reinterpret_cast<GroupNote*>(arena + p.at_notes) +
+                (at - (arena + p.at_batches)) / sizeof(GroupBatch)
+            );
+            *note = note_of(p, batch);
+            if (!give(
+                compute,
+                word & kHelped ? tokens.drained : tokens.done,
+                reinterpret_cast<uint32_t>(note)
+            )) {
+                return false;
+            }
+#endif
+        }
     }
 
 }  // namespace nn

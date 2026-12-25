@@ -7,6 +7,7 @@
 
 #include "affine.hpp"
 #include "group_grad.h"
+#include "group_parts.hpp"
 #include "group_step.hpp"
 #include "sums.hpp"
 
@@ -39,25 +40,18 @@ namespace nn {
             p_(p),
             arena_(arena),
             here_(here),
-            begin_(p.grid.column_of(here.first)),
-            past_(p.grid.column_of(here.end - 1) + 1) {
+            begin_(here.begins),
+            past_(here.ends + 1) {
         }
 
-        // The tile columns' pages, with sums of 0, and no sums yet of anything.
+        // The pages of a turn's tile columns, with sums of 0.
         __attribute__((noinline)) void begin() const {
-            const uint32_t cells = here_.last_cell - here_.first_cell + 1;
-            clear(arena_ + p_.at_parts, cells * p_.share);
-            if (p_.sums.cores != 0) {
-                clear(arena_ + p_.sums.at_own, p_.sums.units() * kUnitBytes);
-            }
             const uint32_t weight = p_.weighted ? arena_ + p_.at_affine : 0;
             for (uint32_t column = begin_; column < past_; ++column) {
                 float* const page = page_of(column);
-                const uint32_t held = (
-                    p_.grid.cell_of(column * p_.grid.rows) - here_.first_cell
-                );
-                const float* const means = stats(held, 0);
-                const float* const rstds = stats(held, 1);
+                const uint32_t cell = p_.grid.cell_of(column * p_.grid.rows);
+                const float* const means = stats(cell, 0);
+                const float* const rstds = stats(cell, 1);
                 each_column(column, [&](uint32_t i, uint32_t group) {
                     const uint32_t at = (i >> 4) * 256 + (i & 15);
                     page[at] = means[group];
@@ -65,7 +59,7 @@ namespace nn {
                 });
                 settle_stores(reinterpret_cast<uint32_t>(page + 800));
                 const uint32_t line = (
-                    weight == 0 ? 0 : weight + (column - begin_) * kAffineBytes
+                    weight == 0 ? 0 : weight + here_.place(column) * kAffineBytes
                 );
                 for (uint32_t half = 0; half < 2; ++half) {
                     float* const to = page + half * 256;
@@ -116,7 +110,7 @@ namespace nn {
             }
             settle_stores(reinterpret_cast<uint32_t>(alongs() + 31));
             const uint32_t cell = p_.grid.cell_of(column * p_.grid.rows);
-            GroupLevel* const to = parts(cell - here_.first_cell);
+            GroupLevel* const to = parts(here_.held(cell));
             const uint32_t first = first_group(cell);
             const uint32_t columns = least_of(32, p_.channels - base);
             for (uint32_t at = 0; at < columns;) {
@@ -130,17 +124,12 @@ namespace nn {
             settle_stores(reinterpret_cast<uint32_t>(to) + p_.share - 4);
         }
 
-        // The parts of a shared cell from `count` senders, this core's own as number
-        // `self`, added in their order: every core gets the same bits.
+        // The parts at `came` of a shared cell from `count` senders, this core's own as
+        // number `self`, added in their order: every core gets the same bits.
         __attribute__((noinline)) void join(
-            uint32_t side, uint32_t from, uint32_t count, uint32_t self
+            uint32_t held, uint32_t came, uint32_t count, uint32_t self
         ) const {
-            invalidate_l1_cache();
-            const uint32_t held = here_.cell(side) - here_.first_cell;
             const uint32_t own = arena_ + p_.at_parts + held * p_.share;
-            const uint32_t came = (
-                arena_ + p_.at_came + (side * p_.senders + from) * p_.share
-            );
             for (uint32_t at = 0; at < p_.share; at += 64) {
                 const uint32_t n = least_of((p_.share - at) / 4, 16);
                 Values sum = __riscv_vfmv_v_f_f32m4(0.0f, n);
@@ -164,7 +153,7 @@ namespace nn {
             const float over = __builtin_bit_cast(float, p_.over);
             for (uint32_t column = begin_; column < past_; ++column) {
                 const uint32_t cell = p_.grid.cell_of(column * p_.grid.rows);
-                const GroupLevel* const from = parts(cell - here_.first_cell);
+                const GroupLevel* const from = parts(here_.held(cell));
                 each_column(column, [&](uint32_t i, uint32_t group) {
                     levels()[i] = from[group].level;
                     alongs()[i] = from[group].along;
@@ -217,15 +206,6 @@ namespace nn {
             return p_.groups_of(cell - cell / cells * cells).first;
         }
 
-        static void clear(uint32_t from, uint32_t bytes) {
-            const auto none = __riscv_vmv_v_x_u32m4(0, 16);
-            for (uint32_t at = 0; at < bytes; at += 64) {
-                const uint32_t n = least_of((bytes - at) / 4, 16);
-                __riscv_vse32_v_u32m4(reinterpret_cast<uint32_t*>(from + at), none, n);
-            }
-            settle_stores(from + bytes - 4);
-        }
-
         // Four equal rows of a band.
         static void spread(float* to, Values values) {
             for (uint32_t row = 0; row < 64; row += 16) {
@@ -270,9 +250,9 @@ namespace nn {
         }
 
         // The values of a cell's groups as DRAM gave them.
-        const float* stats(uint32_t held, uint32_t which) const {
-            const uint32_t in = p_.stat_first(here_.first_cell + held, which) % 16;
-            const uint32_t at = arena_ + p_.stat_place(held, which);
+        const float* stats(uint32_t cell, uint32_t which) const {
+            const uint32_t in = p_.stat_first(cell, which) % 16;
+            const uint32_t at = arena_ + p_.stat_place(here_.held(cell), which);
             return reinterpret_cast<const float*>(at) + in;
         }
 
@@ -285,7 +265,7 @@ namespace nn {
         float* page_of(uint32_t column) const {
             return (
                 reinterpret_cast<float*>(
-                    arena_ + p_.at_factors + (column - begin_) * 4096
+                    arena_ + p_.at_factors + here_.place(column) * 4096
                 )
             );
         }
@@ -314,95 +294,90 @@ namespace nn {
     };
 #endif
 
-    // Pack's pages in L1 are whole before unpack reads them.
-    inline void pages_made(km::Compute& compute) {
-        PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
-        UNPACK(((void)compute.handed(ckernel::ThreadId::PackThreadId)));
+#if defined(TRISC_PACK)
+    // The sums of the tile column a batch ends.
+    inline void fold_batch(
+        const GroupGrad& p, uint32_t arena, const GroupBatch& batch
+    ) {
+        const GroupSeat& here = teams_of(p, arena, batch.turn).here;
+        GroupLevels(p, arena, here).fold(here.column(batch.column));
     }
+#endif
 
     __attribute__((noinline)) void make_group_gradients(
-        km::Compute& compute, uint32_t core, const GroupTokens& tokens
+        km::Compute& compute, uint32_t core, const GroupTokens& tokens, uint32_t came
     ) {
-        uint32_t arena = 0, word = 0;
+        NN_PART();
+        uint32_t arena = 0;
         if (!take(compute, tokens.work, arena)) {
             return;
         }
         invalidate_l1_cache();
         const GroupGrad& p = *reinterpret_cast<const GroupGrad*>(arena);
-        const GroupTeams teams(p, p.grid.run_of(core));
-        const uint32_t column = p.grid.column_of(teams.here.first);
-#if defined(TRISC_PACK)
-        const GroupLevels levels(p, arena, teams.here);
-#endif
         GroupStep step(p, arena);
-        bool begun = false, joined = false, whole = false;
-        for (;;) {
-            if (!take(compute, tokens.work, word)) {
-                break;
-            }
-            if (word == kEnd) {
-                whole = true;
-                break;
-            }
-            invalidate_l1_cache();
-            const GroupBatch batch = (
-                *reinterpret_cast<const GroupBatch*>(word & ~kMakes)
-            );
-            if (!begun) {  // the statistics and the weight came before the first batch
-                PACK((levels.begin()));
+        const bool whole = run_words(
+            compute,
+            arena,
+            tokens,
+            p,
+            [&](uint32_t t) {  // its statistics and weights came before its first batch
+#if defined(TRISC_PACK)
+                if (t == 0) {
+                    clear_parts(p, arena);
+                    if (p.sums.cores != 0) {
+                        clear_words(arena + p.sums.at_own, p.sums.units() * kUnitBytes);
+                    }
+                }
+                GroupLevels(p, arena, teams_of(p, arena, t).here).begin();
+#endif
                 pages_made(compute);
-                begun = true;
-            }
-            const uint32_t which = p.grid.column_of(batch.tile) - column;
-            const uint32_t page = arena + p.at_factors + which * 4096;
-            if ((word & kMakes) == 0) {
+            },
+            [&](const GroupBatch& batch) {
                 step.add(
                     batch,
-                    page,
+                    arena + p.at_factors + batch.column * 4096,
                     [&] {
                         MATH((gather_batch(p, batch)));
                     },
                     [&] {
-                        PACK((levels.fold(p.grid.column_of(batch.tile))));
+                        PACK((fold_batch(p, arena, batch)));
                     },
                     [&] {
-                        PACK((give(compute, tokens.drained, 1)));
+                        PACK((give(compute, tokens.drained, kFreed)));
                     }
                 );
-                continue;
-            }
-            if (!joined) {
-                const auto join = [&](
-                    uint32_t side, uint32_t from, uint32_t count, uint32_t self
-                ) {
-                    PACK((levels.join(side, from, count, self)));
-                };
-                if (!join_groups(compute, p, teams, tokens, join)) {
-                    break;
-                }
-                PACK((levels.make_factors()));
-                pages_made(compute);
-                joined = true;
-            }
-            step.make(batch, page, [&] {
-                MATH((apply_batch(p, batch)));
-            });
+            },
+            [&](uint32_t t, uint32_t hop) {
 #if defined(TRISC_PACK)
-            const uint32_t at = (word & ~kMakes) - (arena + p.at_batches);
-            GroupNote* const note = (
-                reinterpret_cast<GroupNote*>(arena + p.at_notes) +
-                at / sizeof(GroupBatch)
-            );
-            *note = note_of(p, batch);
-            if (!give(compute, tokens.done, reinterpret_cast<uint32_t>(note))) {
-                break;
-            }
+                const GroupTeams& teams = teams_of(p, arena, t);
+                const GroupLevels levels(p, arena, teams.here);
+                join_turn(
+                    p,
+                    arena,
+                    teams,
+                    t,
+                    hop,
+                    [&](uint32_t held, uint32_t from, uint32_t count, uint32_t self) {
+                        levels.join(held, from, count, self);
+                    }
+                );
 #endif
-        }
-        step.leave();
+            },
+            [&](uint32_t t) {
+                PACK(
+                    (GroupLevels(p, arena, teams_of(p, arena, t).here).make_factors())
+                );
+            },
+            [&](const GroupBatch& batch) {
+                step.make(batch, arena + p.at_factors + batch.column * 4096, [&] {
+                    MATH((apply_batch(p, batch)));
+                });
+            }
+        );
+        step.finish();
         PACK((give(compute, tokens.done, kEnd)));
         if (whole && p.sums.cores != 0) {
-            add_sums(compute, p.sums, core, arena, tokens.done, tokens.came);
+            add_sums(compute, p.sums, core, arena, tokens.done, came);
         }
     }
 

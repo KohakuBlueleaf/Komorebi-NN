@@ -10,7 +10,9 @@
 
 namespace nn::rows {
 
-    constexpr uint32_t kFactors = 6, kState = 7;  // registers, x's are before them
+    // Registers, x's are before them; the weight and the bias are pages as DRAM has
+    // them.
+    constexpr uint32_t kFactors = 4, kWeight = 5, kBias = 6, kState = 7;
     constexpr uint32_t kNextTile = ADDR_MOD_6, kNextBand = ADDR_MOD_5;
     constexpr uint32_t kTile = kVectors * kRows;  // rows of a register
     constexpr uint32_t kColumns[4] = {0, 2, 16, 18};
@@ -177,32 +179,95 @@ namespace nn::rows {
             store(state(kPlus), -(load_f(state(kMean)) * rstd));
             store(state(kTimes), rstd);
         });
+        sfpi::vConstIntPrgm0 = 0x8000;  // the square root is done with it
     }
 
-    // One vector of columns of tile `tile`, for all bands: y in x's place, a bf16 as
-    // the packer takes it, rounded to nearest. L3 and L4 hold the weight and the bias.
+    // Four values that stand below one another in L`to` .. L`to + 3`, each: 8 columns
+    // of rows `at` .. `at + 3` of a register; `none` where there is no weight, or no
+    // bias.
+    template <uint32_t to>
+    [[gnu::always_inline]] inline void load_four(
+        bool there, bool half, uint32_t at, uint32_t none
+    ) {
+        if (!there) {
+            TT_SFPLOADI(to, sfpi::SFPLOADI_MOD0_FLOATB, none);
+            TT_SFPLOADI(to + 1, sfpi::SFPLOADI_MOD0_FLOATB, none);
+            TT_SFPLOADI(to + 2, sfpi::SFPLOADI_MOD0_FLOATB, none);
+            TT_SFPLOADI(to + 3, sfpi::SFPLOADI_MOD0_FLOATB, none);
+            return;
+        }
+        const uint32_t format = half ? kBits : kFp32;
+        TT_SFPLOAD(to, format, ADDR_MOD_7, at);
+        TT_SFPLOAD(to + 1, format, ADDR_MOD_7, at);
+        TT_SFPLOAD(to + 2, format, ADDR_MOD_7, at);
+        TT_SFPLOAD(to + 3, format, ADDR_MOD_7, at);
+        if (half) {
+            TTI_SFPSHFT(16, 0, to, 1);
+            TTI_SFPSHFT(16, 0, to + 1, 1);
+            TTI_SFPSHFT(16, 0, to + 2, 1);
+            TTI_SFPSHFT(16, 0, to + 3, 1);
+        }
+    }
+
+    // For tiles 0 .. tiles - 1, tile `first` and on of the 32 of a page of values: the
+    // weight's 16 values of each half in 4 equal rows, then the bias'. Of four equal
+    // registers the transpose of rows and registers makes each row four times.
+    __attribute__((noinline)) void spread_factors(
+        uint32_t first, uint32_t tiles, uint32_t there, uint32_t halves
+    ) {
+#pragma GCC unroll 0
+        for (uint32_t i = 0; i < (tiles + 1) / 2 * 4; i += 2) {  // two tiles' even, odd
+                                                                 // columns
+            const uint32_t pair = i >> 2 << 1, odd = i & 2;
+            const uint32_t row = (first + pair) * 2 + odd;
+            load_four<0>(there & 1, halves & 1, kWeight * kTile + row, 0x3F80);
+            load_four<4>(there & 2, halves & 2, kBias * kTile + row, 0);
+            TTI_SFPTRANSP(0, 0, 0, 0);
+            const uint32_t to = kFactors * kTile + pair * 16 + odd;
+            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to);
+            TT_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 8);
+            TT_SFPSTORE(2, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 16);
+            TT_SFPSTORE(3, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 24);
+            TT_SFPSTORE(4, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 4);
+            TT_SFPSTORE(5, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 12);
+            TT_SFPSTORE(6, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 20);
+            TT_SFPSTORE(7, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 28);
+        }
+    }
+
+    // The even and the odd columns of a tile's half from row `x` on, for all bands: y
+    // in x's place, a bf16 as the packer takes it, rounded to nearest. L4 and L5 hold
+    // the even ones' weight and bias, L6 and L7 the odd ones'. Neither waits for its
+    // sums: the other's instruction is between.
     template <bool half, bool scaled>
     [[gnu::always_inline]] inline void apply_columns(uint32_t x) {
-        constexpr uint32_t length = 5 + 3 * half + scaled;
+        constexpr uint32_t length = 8 + 4 * half + 2 * scaled;
         constexpr uint32_t row = kState * kTile;
+        constexpr uint32_t rounding = p_sfpu::LREG12;  // vConstIntPrgm0
         TTI_REPLAY(0, length, 1, 1);
         TT_SFPLOAD(0, (half ? kBits : kFp32), ADDR_MOD_7, x);
+        TT_SFPLOAD(1, (half ? kBits : kFp32), ADDR_MOD_7, x + 2);
         if constexpr (half) {
             TTI_SFPSHFT(16, 0, 0, 1);
+            TTI_SFPSHFT(16, 0, 1, 1);
         }
-        TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, row + kTimes);
-        TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, row + kPlus);
-        TTI_SFPMAD(0, 1, 2, 0, 0);
+        TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, row + kTimes);
+        TTI_SFPLOAD(3, kFp32, ADDR_MOD_7, row + kPlus);
+        TTI_SFPMAD(0, 2, 3, 0, 0);
+        TTI_SFPMAD(1, 2, 3, 1, 0);
         if constexpr (scaled) {
-            TTI_SFPMAD(0, 3, 4, 0, 0);
+            TTI_SFPMAD(0, 4, 5, 0, 0);
+            TTI_SFPMAD(1, 6, 7, 1, 0);
         }
         if constexpr (half) {
-            TTI_SFPNOP;  // the sum does not wait for the product by itself
-            TTI_SFPIADD(0, 5, 0, sfpi::SFPIADD_MOD1_CC_NONE);
-            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_HI16, kNextBand, x);
-        } else {
-            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, kNextBand, x);
+            TTI_SFPIADD(0, rounding, 0, sfpi::SFPIADD_MOD1_CC_NONE);
+            TTI_SFPIADD(0, rounding, 1, sfpi::SFPIADD_MOD1_CC_NONE);
         }
+        constexpr uint32_t format = (
+            half ? sfpi::SFPSTORE_MOD0_FMT_HI16 : sfpi::SFPSTORE_MOD0_FMT_FP32
+        );
+        TT_SFPSTORE(0, format, ADDR_MOD_7, x);
+        TT_SFPSTORE(1, format, kNextBand, x + 2);
 #pragma GCC unroll 7
         for (uint32_t band = 1; band < 8; ++band) {
             if (band == 4) {
@@ -214,25 +279,19 @@ namespace nn::rows {
         ckernel::math::clear_dst_reg_addr();
     }
 
-    // Tiles 0 .. tiles - 1 made y.
+    // Tiles `first` .. `first + tiles - 1` made y.
     template <bool half, bool scaled>
-    __attribute__((noinline)) void apply(uint32_t tiles) {
-        if constexpr (half) {
-            TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);
-        }
+    __attribute__((noinline)) void apply(uint32_t first, uint32_t tiles) {
 #pragma GCC unroll 0
-        for (uint32_t tile = 0; tile < tiles; ++tile) {
-#pragma GCC unroll 0
-            for (uint32_t i = 0; i < 4; ++i) {
-                if constexpr (scaled) {
-                    const uint32_t at = (
-                        kFactors * kTile + tile * 16 + (i >> 1) * 8 + (i & 1) * 2
-                    );
-                    TT_SFPLOAD(3, kFp32, ADDR_MOD_7, at);
-                    TT_SFPLOAD(4, kFp32, ADDR_MOD_7, at + 4);
-                }
-                apply_columns<half, scaled>(tile * kTile + kColumns[i]);
+        for (uint32_t side = 2 * first; side < 2 * (first + tiles); ++side) {
+            if constexpr (scaled) {
+                const uint32_t at = kFactors * kTile + side * 8;
+                TT_SFPLOAD(4, kFp32, ADDR_MOD_7, at);
+                TT_SFPLOAD(5, kFp32, ADDR_MOD_7, at + 4);
+                TT_SFPLOAD(6, kFp32, ADDR_MOD_7, at + 2);
+                TT_SFPLOAD(7, kFp32, ADDR_MOD_7, at + 6);
             }
+            apply_columns<half, scaled>((side >> 1) * kTile + (side & 1) * 16);
         }
     }
 

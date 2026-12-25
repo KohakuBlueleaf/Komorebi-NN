@@ -290,12 +290,14 @@ class Local(
             #include "../../norm/read.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_rows(movement, block, at, work, freed, rank, size) &&
-                nn::leave(movement, left_a, left_b);
+            return nn::read_rows(
+                    movement, block, at, work, drained, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
                 self.work,
+                self.drained,
                 self.freed,
                 rank,
                 size,
@@ -307,9 +309,9 @@ class Local(
         km.cxx(
             """
             #include "../../norm/compute.hpp"
-            nn::make_rows(compute, work, done);
+            nn::make_rows(compute, work, done, drained);
             """,
-            takes=[self.work, self.done],
+            takes=[self.work, self.done, self.drained],
         )
         km.cxx(
             """

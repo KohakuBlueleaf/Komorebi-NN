@@ -35,38 +35,39 @@ namespace nn {
     }
 #endif
 
-    __attribute__((noinline)) void make_groups(
-        km::Compute& compute, uint32_t core, const GroupTokens& tokens
+#if defined(TRISC_PACK)
+    // The sums of the tile column a batch ends.
+    inline void fold_batch(
+        const GroupNorm& p, uint32_t arena, const GroupBatch& batch
     ) {
-        uint32_t arena = 0, word = 0;
+        const GroupSeat& here = teams_of(p, arena, batch.turn).here;
+        GroupParts(p, arena, here)
+            .fold(here.column(batch.column), batch.tile + batch.count);
+    }
+#endif
+
+    __attribute__((noinline)) void make_groups(
+        km::Compute& compute, const GroupTokens& tokens
+    ) {
+        NN_PART();
+        uint32_t arena = 0;
         if (!take(compute, tokens.work, arena)) {
             return;
         }
         invalidate_l1_cache();
         const GroupNorm& p = *reinterpret_cast<const GroupNorm*>(arena);
-        const GroupTeams teams(p, p.grid.run_of(core));
-        const uint32_t column = p.grid.column_of(teams.here.first);
-#if defined(TRISC_PACK)
-        const GroupParts parts(p, arena, teams.here);
-        parts.clear();
-        // the statistics' notes, then one for each batch's descriptor
-        uint32_t note = arena + p.at_notes;
-        const uint32_t notes = note + teams.here.notes(p) * sizeof(GroupNote);
-        const auto tell = [&](const GroupNote& what) {
-            *reinterpret_cast<GroupNote*>(note) = what;
-            const uint32_t at = note;
-            note += sizeof(GroupNote);
-            return give(compute, tokens.done, at);
-        };
-#endif
+        // the statistics' notes stand after those of the batches
+        uint32_t line = arena + p.at_lines;
+        uint32_t note = arena + p.at_notes + (p.kept + p.places) * sizeof(GroupNote);
+        PACK((clear_parts(p, arena)));
         GroupStep step(p, arena);
-        bool joined = false;
-        while (take(compute, tokens.work, word) && word != kEnd) {
-            invalidate_l1_cache();
-            const GroupBatch batch = (
-                *reinterpret_cast<const GroupBatch*>(word & ~kMakes)
-            );
-            if ((word & kMakes) == 0) {
+        (void)run_words(
+            compute,
+            arena,
+            tokens,
+            p,
+            [](uint32_t) {},
+            [&](const GroupBatch& batch) {
                 step.add(
                     batch,
                     0,
@@ -74,50 +75,48 @@ namespace nn {
                         MATH((add_batch(p, batch)));
                     },
                     [&] {
-                        PACK((parts.fold(
-                            p.grid.column_of(batch.tile), batch.tile + batch.count
-                        )));
+                        PACK((fold_batch(p, arena, batch)));
                     },
                     [&] {
-                        PACK((give(compute, tokens.drained, 1)));
+                        PACK((give(compute, tokens.drained, kFreed)));
                     }
                 );
-                continue;
-            }
-            if (!joined) {
-                const auto join = [&](
-                    uint32_t side, uint32_t from, uint32_t count, uint32_t self
-                ) {
-                    PACK((parts.join(side, from, count, self)));
-                };
-                if (!join_groups(compute, p, teams, tokens, join)) {
-                    break;
-                }
+            },
+            [&](uint32_t t, uint32_t hop) {
 #if defined(TRISC_PACK)
+                const GroupTeams& teams = teams_of(p, arena, t);
+                const GroupParts parts(p, arena, teams.here);
+                join_turn(
+                    p,
+                    arena,
+                    teams,
+                    t,
+                    hop,
+                    [&](uint32_t held, uint32_t from, uint32_t count, uint32_t self) {
+                        parts.join(held, from, count, self);
+                    }
+                );
+#endif
+            },
+            [&](uint32_t t) {
+#if defined(TRISC_PACK)
+                const GroupParts parts(p, arena, teams_of(p, arena, t).here);
                 parts.end();
                 parts.make_factors();
-                if (!parts.tell(tell)) {
-                    break;
-                }
-                compute.hand(ckernel::ThreadId::UnpackThreadId, 1);
-#elif defined(TRISC_UNPACK)
-                (void)compute.handed(ckernel::ThreadId::PackThreadId);
+                (void)parts.tell(line, [&](const GroupNote& what) {
+                    *reinterpret_cast<GroupNote*>(note) = what;
+                    note += sizeof(GroupNote);
+                    return give(compute, tokens.done, note - sizeof(GroupNote));
+                });
 #endif
-                joined = true;
+            },
+            [&](const GroupBatch& batch) {
+                step.make(batch, arena + p.at_factors + batch.column * 4096, [&] {
+                    MATH((make_batch(p, batch)));
+                });
             }
-            const uint32_t which = p.grid.column_of(batch.tile) - column;
-            step.make(batch, arena + p.at_factors + which * 4096, [&] {
-                MATH((make_batch(p, batch)));
-            });
-#if defined(TRISC_PACK)
-            const uint32_t at = (word & ~kMakes) - (arena + p.at_batches);
-            note = notes + at / sizeof(GroupBatch) * sizeof(GroupNote);
-            if (!tell(note_of(p, batch))) {
-                break;
-            }
-#endif
-        }
-        step.leave();
+        );
+        step.finish();
         PACK((give(compute, tokens.done, kEnd)));
     }
 
