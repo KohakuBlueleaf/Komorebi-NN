@@ -388,12 +388,12 @@ are here too. All of it, with the commands, the versions and the machine's load:
   <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 272 ms on one card and 299 on a V100, the VAE 196 and 262, ViT-B/16 on 32 images 35.6 and 24.6, on one image 5.8 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 97.7 ms on one card, 65.9 on two, 60.8 on the V100; of 32.6 M 274, 177 and 178; a vision transformer 79.6 and 26.0, a language model 163 and 26.1, ResNet-18 184 and 18.9. One SDXL picture from the prompt to the host: 8.23 s on the card, 9.08 on the V100.">
 </picture>
 
-*A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward, the
-clipping and AdamW. A dash: not measured yet.*
+*A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward,
+the clipping and AdamW. A dash: not measured yet.*
 
-The card is ahead on the SDXL models and on a single image. In training one card is behind a V100, and two are level with it
-on the diffusion transformers. The language model's attention has a causal mask, for which there is no kernel yet. What
-holds ResNet-18 back is not known yet.
+The card is ahead on the SDXL models and on a single image. In training one card is behind a V100, and two are level
+with it on the diffusion transformers. The language model's attention has a causal mask, for which there is no kernel
+yet. What holds ResNet-18 back is not known yet.
 
 | Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
 |---|---:|---:|---:|---:|
@@ -462,8 +462,8 @@ tensors, the number of commands in brackets, in the colour of the family that ta
 | ViT-B/16, 32 images | 35.2 | 202 | 20.3 | 7.6 | 3.0 | 1.9 | 0 | 1.9 | 0.5 |
 | diffusion, training | 98.7 | 1464 | 11.0 | 46.7 | 5.0 | 1.5 | 16.0 | 15.3 | 3.1 |
 
-In a step of the U-Net almost half the time is products. In a training step of a small model it is maps: the gradients, the
-optimizer and the averaged weights are elementwise arithmetic.
+In a step of the U-Net almost half the time is products. In a training step of a small model it is maps: the gradients,
+the optimizer and the averaged weights are elementwise arithmetic.
 
 ### When the batch grows
 
