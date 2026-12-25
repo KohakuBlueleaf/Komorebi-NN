@@ -7,8 +7,6 @@
 #include <torch/csrc/autograd/function.h>
 #include <torch/csrc/utils/pybind.h>
 
-#include <set>
-
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
 #include "face/op.hpp"
@@ -244,21 +242,6 @@ namespace knn::face {
                 ": it runs here, on the host device, and raises there unless "
                 "KOMOREBI_NN_CPU_FALLBACK=1; komorebi_nn.fallback_counts() counts the "
                 "calls"
-            );
-        }
-    }
-
-    void naming::card_raises() {
-        static std::mutex lock;
-        static std::set<std::string> told;
-        const std::string name = c10::str("aten::", current_op());
-        std::lock_guard<std::mutex> hold(lock);
-        if (told.insert(name).second) {
-            TORCH_WARN(
-                name,
-                " has no kernel on a card: it runs here, on the host device, and "
-                "raises "
-                "there unless KOMOREBI_NN_CPU_FALLBACK=1"
             );
         }
     }
