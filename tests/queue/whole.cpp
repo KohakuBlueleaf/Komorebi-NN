@@ -9,4 +9,5 @@
 #include "bridge/host/map.cpp"
 #include "bridge/host/reduce.cpp"
 #include "bridge/host/storage.cpp"
+#include "bridge/numerics.cpp"
 #include "bridge/placing.cpp"
