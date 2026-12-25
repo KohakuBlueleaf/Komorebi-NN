@@ -48,7 +48,9 @@ KERNELS = [
     "poison",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
-ARENA_PAGE = 64 << 10
+# The arena is one stretch of every bank whatever its page. Komorebi's own transfers keep
+# room for two of the largest page in each core's L1, so it is a small one.
+ARENA_PAGE = 16 << 10
 # left in every bank for what a load puts there (its parts, tables and regions)
 LOAD_ROOM = 128 << 20
 STAGING_LEAST = 64 << 20
@@ -263,6 +265,8 @@ class Cards:
         bank, banks = self._room(memory)
         shape = (bank // ARENA_PAGE * banks, ARENA_PAGE // 4)
         self.arena = session.empty(shape, "uint32", copy=True)  # one on every card
+        for i in range(count):  # tensors go by the queue, never by those transfers
+            session.island(i).transfer_chunk = None
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
             self.run = session.load(

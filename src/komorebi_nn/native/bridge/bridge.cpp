@@ -450,6 +450,16 @@ namespace knn {
         return opened(partial, inputs[0].dtype());
     }
 
+    Tensor Bridge::widened(const Input& in) {
+        std::lock_guard<std::mutex> hold(terms_lock_);
+        const Tensor terms = static_cast<const Terms&>(*in.base.storage).terms;
+        if (!terms || terms.dtype != DType::fp32) {
+            return {};
+        }
+        open_bytes_ -= bytes_of(terms.dtype, terms.count());  // opened() counts them
+        return opened(terms, DType::fp32);
+    }
+
     // ---- operands ----
 
     Tensor Bridge::contiguous(const Operand& in) {
@@ -1621,6 +1631,24 @@ namespace knn {
             }
         }
 
+        // A call's how for the device, its draw's steps those of [B, H, Sq, Sk].
+        Attention as_asked(
+            const AttentionCall& how, const Operand& mask, const Dims& q, int64_t keys
+        ) {
+            Draw draw = how.draw;
+            const int64_t head = (keys + 1) / 2 * 2, batch = q[1] * head;
+            draw.steps = {batch, head, q[0] * batch, 1};
+            return {
+                mask,
+                how.causal,
+                how.scale,
+                how.offsets_q,
+                how.offsets_k,
+                how.dropout,
+                draw
+            };
+        }
+
         double attention_work(const Input& q, const Input& k, const Input& v) {
             return (
                 static_cast<double>(q.shape().count()) * k.shape()[2] *
@@ -1674,7 +1702,7 @@ namespace knn {
         for (int n = 0; n < 4; ++n) {
             from[n] = operand(inputs[n], way.inputs[n], Call::attention, n);
         }
-        const Attention a{from[3], how.causal, how.scale, how.offsets_q, how.offsets_k};
+        const Attention a = as_asked(how, from[3], qs, k.shape()[2]);
         const Tensor lse = with_lse ? fresh(f, rows, way.out) : Tensor{};
         if (Input heads = joined_heads(q, shape, way.out)) {
             const Operand out = located(heads, way.out);
@@ -1721,7 +1749,7 @@ namespace knn {
         for (int n = 0; n < 7; ++n) {
             from[n] = operand(inputs[n], way.inputs[n], Call::attention_backward, n);
         }
-        const Attention a{from[6], how.causal, how.scale, how.offsets_q, how.offsets_k};
+        const Attention a = as_asked(how, from[6], q.shape(), k.shape()[2]);
         const Call call = Call::attention_backward;
         Operand grads[3];
         Input made[3];

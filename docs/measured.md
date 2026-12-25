@@ -40,10 +40,10 @@ Milliseconds a step.
 | SDXL VAE, decoding | 1 latent | **195.6** | not measured yet | 262.3 | 0.75 | not measured yet | not measured yet |
 | ViT-B/16, 32 images | 32 images | 35.6 | not measured yet | **24.6** | 1.45 | not measured yet | not measured yet |
 | ViT-B/16, one image | 1 image | **5.8** | not measured yet | 8.5 | 0.68 | not measured yet | not measured yet |
-| Diffusion transformer, 7.4 M | 128 images | 97.7 | 65.9 | **60.8** | 1.61 | not measured yet | not measured yet |
-| Diffusion transformer, 32.6 M | 128 images | 274.1 | **176.7** | 178.3 | 1.54 | not measured yet | not measured yet |
-| Vision transformer, 4.8 M | 256 images | 79.6 | not measured yet | **26.0** | 3.06 | not measured yet | not measured yet |
-| Language model, 4.8 M | 64 x 256 characters | 162.8 | not measured yet | **26.1** | 6.24 | not measured yet | not measured yet |
+| Diffusion transformer, 7.4 M | 128 images | 97.7 | 64.1 | **60.8** | 1.61 | not measured yet | not measured yet |
+| Diffusion transformer, 32.6 M | 128 images | 274.1 | not measured yet | **178.3** | 1.54 | not measured yet | not measured yet |
+| Vision transformer, 4.8 M | 256 images | 79.6 | 50.9 | **26.0** | 3.06 | not measured yet | not measured yet |
+| Language model, 4.8 M | 64 x 256 characters | 162.8 | 102 | **26.1** | 6.24 | not measured yet | not measured yet |
 | ResNet-18, 11.2 M | 128 images | 184.1 | not measured yet | **18.9** | 9.74 | not measured yet | not measured yet |
 
 - The SDXL model is Kohaku-XL Zeta at 1024 x 1024. A step with guidance runs two latents at once. The U-Net's and the VAE's
@@ -52,6 +52,9 @@ Milliseconds a step.
 - The trainings are those of [examples](../examples) on random data: forward, backward, the clipping of the gradients and
   AdamW, under `torch.autocast`. In float16 the V100 also runs the loss scaler, as a script has to. ResNet-18 is the usual
   one for images of 32 x 32, with batch norm.
+- **Two cards** are measured in runs of 20 steps in a row. 64.1 is the median of eight runs from 62.3 to 66.6, and 50.9
+  of eight from 50.3 to 53.9; one card took 98.1 and 79.2 that way. The language model's is what
+  [language.py](../examples/language.py) prints, in one run: 102 on two cards, 163 on one.
 - **Does float16 learn as well?** The 7.4 M diffusion transformer trained 600 steps on a V100, the batches of
   `docs/measure/losses.py` in both formats: the loss
   on held-out images, 0.1661, is the same within 0.0001, and no step was skipped.

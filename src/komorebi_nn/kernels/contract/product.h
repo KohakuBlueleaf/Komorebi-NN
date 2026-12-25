@@ -256,7 +256,8 @@ namespace nn {
     }
 
     // The page of batch `n`, its dimensions row-major.
-    inline int32_t batch_page(const Pages& pages, uint32_t n) {
+    template <typename Batched>
+    inline int32_t batch_page(const Batched& pages, uint32_t n) {
         int32_t page = pages.first;
         for (uint32_t i = pages.loops; i-- > 0;) {
             const uint32_t next = n / pages.sizes[i];

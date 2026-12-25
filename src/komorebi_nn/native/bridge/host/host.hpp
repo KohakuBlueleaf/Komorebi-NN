@@ -2,9 +2,11 @@
 // each call done when it returns. Plain loops: sums in float64, a map's steps in fp32.
 #pragma once
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -336,5 +338,8 @@ namespace knn::host {
                 : a * b
         );
     }
+
+    // Threefry-2x32 of 13 rounds: the two words of a counter's pair of numbers.
+    std::array<uint32_t, 2> threefry(uint64_t counter, uint64_t seed);
 
 }  // namespace knn::host

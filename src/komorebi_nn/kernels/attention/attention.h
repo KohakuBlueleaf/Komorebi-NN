@@ -13,13 +13,78 @@ namespace nn {
     constexpr uint32_t kLineBytes = 128;  // a tile row's logarithms, fp32
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
 
+    // Pages of a batch of heads: two loops at most, so that a command's words stay few.
+    struct HeadPages {
+        uint32_t address;
+        int32_t first, row, column;
+        uint32_t sizes[2];
+        int32_t steps[2];
+        uint8_t type, loops;
+    };
+
+    // What a head's weights are besides softmax(scale q k^T).
+    struct Weights {
+        // Added to the scores, already over the scale: a head's [rows][keys], bf16 or
+        // fp32 tiles; -1e30 where a query does not see a key.
+        HeadPages mask;
+        uint8_t masked, causal;  // causal: query r sees keys 0 .. r
+
+        // Dropout: a weight's number is its batch, head, query and key times the steps
+        // (even; a key's 1), and it is kept where that draw is below `below`, of 2^24.
+        uint8_t drops;
+        uint32_t heads;  // of a batch
+        uint32_t batch_step, head_step, row_step;
+        uint32_t counter[2], key[2];
+        uint32_t below;
+        uint32_t times;  // fp32: of the weights kept
+
+        uint32_t head_number(uint32_t run) const {
+            return run / heads * batch_step + run % heads * head_step;
+        }
+
+        // The number of a tile's first weight.
+        uint32_t number(uint32_t head_first, uint32_t row, uint32_t key) const {
+            return head_first + 32 * (row * row_step + key);
+        }
+
+        // Key tiles that a tile row of queries sees any of.
+        uint32_t seen(uint32_t row, uint32_t keys) const {
+            return causal && row < keys ? row + 1 : keys;
+        }
+
+        // Tile rows of the mask for `rows` of queries: one where they are all alike.
+        uint32_t mask_rows(uint32_t rows) const {
+            return mask.row == 0 ? 1 : rows;
+        }
+    };
+
+    // The tiles at at_mask that are added to the scores of a row's last keys: keys past
+    // the end, those after the query, both.
+    enum LastKeys : uint8_t { kRestKeys, kLaterKeys, kRestAndLater, kLastKeys };
+
+    // Which of them key tile `key` of tile row `row` needs; kLastKeys: none.
+    inline uint32_t last_keys(
+        const Weights& w, uint32_t row, uint32_t key, uint32_t keys, uint32_t rest
+    ) {
+        const bool later = w.causal && key == row;
+        const bool past = rest != 0 && key + 1 == keys && !w.masked;
+        return (
+            later
+                ? (past ? kRestAndLater : kLaterKeys)
+                : past
+                    ? kRestKeys
+                    : kLastKeys
+        );
+    }
+
     struct Attention {
-        Pages q, k, v, out;         // their batches: the heads, `runs` of them
+        HeadPages q, k, v, out;     // their batches: the heads, `runs` of them
         uint32_t runs, rows, keys;  // tile rows of one head's queries and keys
         uint32_t rest;              // keys of the last key tile; 0: all 32
         uint32_t rest_head;         // columns of q's last tile; 0: all 32
         uint32_t lse;  // bank address of the rows' logarithms, a line a tile row; or 0
-        uint32_t scale;       // fp32: of a score, times log2(e)
+        uint32_t scale;  // fp32: of a score, times log2(e)
+        Weights weights;
         uint8_t head, value;  // tiles across: of q and k, of v
         uint8_t fidelity;
 
@@ -37,6 +102,7 @@ namespace nn {
         // L1, in bytes from the arena's start.
         uint32_t at_q, at_k, at_stage, at_ones, at_mask, at_p, at_state, at_sum, at_out;
         uint32_t at_lse, at_line;
+        uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
     };
 
     static_assert(sizeof(Attention) <= kBlockBytes);
@@ -47,10 +113,28 @@ namespace nn {
         return keys * (uint32_t(p.head) + p.value);
     }
 
-    inline Band key_block(const Attention& p, uint32_t block) {
+    // Of an attention, or of its gradients.
+    template <typename Shape>
+    inline Band key_block(const Shape& p, uint32_t block) {
         return ProductBlock::cut(
             {0, p.keys}, false, block * p.block_keys, p.block_keys
         );
+    }
+
+    // Where the mask's tiles of block `number` of a core's lie, [rows][keys].
+    constexpr uint32_t kMaskSlots = 2;
+
+    template <typename Shape>
+    inline uint32_t mask_bytes(const Shape& p) {
+        const uint32_t tiles = p.weights.mask_rows(p.block_rows) * p.block_keys;
+        return (
+            p.weights.masked ? kMaskSlots * tiles * tile_bytes(p.weights.mask.type) : 0
+        );
+    }
+
+    template <typename Shape>
+    inline uint32_t mask_slot(const Shape& p, uint32_t number) {
+        return p.at_masks + number % kMaskSlots * (mask_bytes(p) / kMaskSlots);
     }
 
     // What core `core` of the grid does.

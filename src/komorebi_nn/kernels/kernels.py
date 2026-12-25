@@ -16,7 +16,8 @@ class Kernels(
     after the load, before any product."""
 
     cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
-    words: km.L1[km.u32, 1, 4] = km.own(push="mover_a", raw=True)  # the command's
+    # The command's block; of an attention, then blocks of its mask.
+    words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
     # Tokens: a chunk of a, of b; sums packed, whole, come; a block's result made.
     ready_a: km.L1[km.u32, 8, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 8, 4] = km.own(push="mover_b", raw=True)
