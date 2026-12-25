@@ -4,10 +4,12 @@
     python docs/measure/steps.py --device tt --cards 2
     python docs/measure/steps.py --device cuda
     python docs/measure/steps.py --device tt --steps 6 --batch 32 64 128 256 512
+    python docs/measure/steps.py --width 256 --depth 6 --profile [--cards 2]
 
 Each model runs the example's own step on images that are ready. The time is the median
 of --steps steps after half as many, each waited for, and that of as many given in a
-row. Then the parts of a step, each waited for."""
+row. Then the parts of a step, each waited for. --profile: komorebi_nn.profile() over
+the steps in a row, and nothing else."""
 
 import argparse
 import collections
@@ -34,6 +36,7 @@ def main():
     parser.add_argument("--batch", type=int, nargs="+", default=[128])
     parser.add_argument("--width", type=int, nargs="+", default=[256, 384])
     parser.add_argument("--depth", type=int, nargs="+", default=[6, 12])
+    parser.add_argument("--profile", action="store_true", help="what the cards do")
     args = parser.parse_args()
     models = list(zip(args.width, args.depth, strict=True))
     device = args.device
@@ -73,6 +76,12 @@ def main():
         for _ in range(args.steps // 2):
             step(go_on)
         wait()
+        if args.profile:
+            with komorebi_nn.profile(steps=args.steps) as p:
+                for _ in range(args.steps):
+                    step(go_on)
+            print(p, flush=True)
+            continue
         each = []
         for _ in range(args.steps):
             began = time.perf_counter()
