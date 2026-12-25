@@ -16,6 +16,7 @@
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/reduce.hpp"
 #include "kernels/plan/scatter.hpp"
+#include "kernels/plan/sort.hpp"
 #include "komorebi/abi/km_abi.h"
 
 namespace knn {
@@ -255,6 +256,7 @@ namespace knn {
             case Call::concat:
             case Call::gather:
             case Call::scatter:
+            case Call::sort:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -742,8 +744,27 @@ namespace knn {
         missing("scan");
     }
 
-    void CardDevice::sort(const Operand&, int, bool, const Tensor&, const Tensor&) {
-        missing("sort");
+    void CardDevice::sort(
+        const Operand& in,
+        int dim,
+        bool descending,
+        const Tensor& out,
+        const Tensor& indices
+    ) {
+        const Operand values(out, cards()), places(indices, cards());
+        run("sort",
+            {in.base, out, indices},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                plan::plan_sort(
+                    view_of(in, c),
+                    dim,
+                    descending,
+                    view_of(values, c),
+                    view_of(places, c),
+                    at,
+                    commands
+                );
+            });
     }
 
     Tensor CardDevice::nonzero(const Operand&) {

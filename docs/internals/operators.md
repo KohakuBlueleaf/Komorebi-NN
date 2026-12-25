@@ -19,8 +19,6 @@ The host device runs these, and warns.
 | `cumsum` | `cumsum`, `cumulative_trapezoid`, `logcumsumexp`, `masked.cumsum`, `masked_scatter`, `multinomial`, `repeat_interleave`, `unique`, `unique_consecutive` |
 | `max_pool2d_with_indices` | `max_pool2d_with_indices_backward`, `nn.functional.max_pool1d`, `nn.functional.max_pool2d` |
 | `max_pool3d_with_indices` | `nn.functional.max_pool3d` |
-| `sort` | `argsort`, `isin`, `masked.median`, `median`, `mode`, `msort`, `nanmedian`, `nanquantile`, `quantile`, `sort`, `unique` |
-| `topk` | `kthvalue`, `multinomial`, `topk` |
 
 ## On no device
 
@@ -32,7 +30,7 @@ The host device runs these, and warns.
 
 ## Their gradient
 
-`index_fill`, `masked_select`, `prod`
+`masked_select`, `prod`
 
 ## With complex64
 

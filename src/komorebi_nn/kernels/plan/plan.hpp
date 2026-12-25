@@ -23,7 +23,8 @@ namespace nn::plan {
         attention,
         normalize,
         scatter,
-        attention_backward
+        attention_backward,
+        sort
     };
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
