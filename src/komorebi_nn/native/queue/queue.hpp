@@ -181,6 +181,9 @@ namespace knn {
                 uint32_t turn = 0;   // which of its commands; 0: none
                 uint32_t after = 0;  // none: the calls it waited for, as KNQ_E_AFTER
                 bool over = false;   // and those on other cards
+                // bit d: the card's d-th command before it is left by all its cores
+                // once this one is (0 where the thread waited: not known here)
+                uint32_t behind = 0;
             };
 
             std::array<Part, KNQ_WINDOW> parts{};
@@ -229,9 +232,15 @@ namespace knn {
             const Command* command,
             bool timed
         );
-        // Bit d: the card's d-th command before its next one, needed by it for `after`.
-        // None: a call it waits for did, without a command here, wait for another card.
-        static std::optional<uint32_t> before(
+
+        struct Before {
+            uint32_t turns = 0;  // bit d: the d-th command before it, less those these imply
+            uint32_t behind = 0;  // these, and those they waited for themselves
+        };
+
+        // What the card's next command waits for, for `after`. None: a call it waits
+        // for did, without a command here, wait for another card.
+        static std::optional<Before> before(
             const Card& card, uint64_t call, uint32_t after, bool all
         );
         Command transfer(

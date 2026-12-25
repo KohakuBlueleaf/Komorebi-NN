@@ -376,17 +376,19 @@ namespace knn {
         return number;
     }
 
-    std::optional<uint32_t> Queue::before(
+    std::optional<Queue::Before> Queue::before(
         const Card& card, uint64_t call, uint32_t after, bool all
     ) {
-        uint32_t turns = 0;
+        Before before;
         for (uint32_t back = 1; back < KNQ_WINDOW && back < call; ++back) {
             const uint32_t place = (call - back) % KNQ_WINDOW;
             const Card::Part& part = card.parts[place];
             if (part.turn != 0) {
                 // cores that write into one another's memory: all must have left it
-                if (all || after >> place & 1) {
-                    turns |= 1u << (card.commands + 1 - part.turn);
+                const uint32_t turn = card.commands + 1 - part.turn;
+                if ((all || after >> place & 1) && !(before.behind >> turn & 1)) {
+                    before.turns |= 1u << turn;
+                    before.behind |= 1u << turn | part.behind << turn;
                 }
             } else if (after >> place & 1) {  // no core did it: what it waited for
                 if (part.over) {
@@ -395,7 +397,7 @@ namespace knn {
                 after |= part.after;
             }
         }
-        return turns;
+        return before;
     }
 
     void Queue::store(
@@ -417,7 +419,7 @@ namespace knn {
         if (command && command->indexed) {
             kind |= KNQ_INDEXED;
         }
-        std::optional<uint32_t> before;
+        std::optional<Before> before;
         if (command && command->chained && cards == 0) {
             before = (
                 Queue::before(card, call, after, command->flags & KM_FLAG_EXCLUSIVE)
@@ -428,7 +430,7 @@ namespace knn {
         }
         card.commands += command != nullptr;
         card.parts[call % KNQ_WINDOW] = {
-            command ? card.commands : 0, after, cards != 0
+            command ? card.commands : 0, after, cards != 0, before ? before->behind : 0
         };
         if (command && timed) {
             kind |= KNQ_TIMED;
@@ -457,7 +459,7 @@ namespace knn {
                 put(KNQ_E_ARGUMENTS + i, command->args[i]);
             }
             if (before) {
-                put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, *before);
+                put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before->turns);
             }
             for (uint32_t i = 0; i < command->block.size(); ++i) {
                 put(KNQ_E_BODY + i, command->block[i]);

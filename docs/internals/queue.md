@@ -61,7 +61,8 @@ one card is *chained*: the thread gives it at once, and its cores wait before th
 write (`nn::enter`). The queue writes into the command which of the card's commands before it
 those are, as distances: bit *d* for the *d*-th before it. A core reads from the first core of its
 row whether every core has left that command, its writes acknowledged. A command whose cores
-write into one another's memory (`exclusive`) waits so for all before it. For a call that waits
+write into one another's memory (`exclusive`) waits so for all before it. A command that one of
+these has itself waited for is not asked for again (`Queue::before`). For a call that waits
 for another card (rule 2), and for a transfer, the thread waits, and with it what comes after.
 A call that has no command on a card is looked through there: who waits for it waits for what it
 waited for. Nobody can wait in a ring: a core waits only for commands before its own, and
