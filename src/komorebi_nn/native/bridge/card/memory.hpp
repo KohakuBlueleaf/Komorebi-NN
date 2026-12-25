@@ -107,7 +107,7 @@ namespace knn {
 
         uint32_t send_;  // the handler, its program << 8
         mutable std::mutex mutex_;
-        std::map<std::string, int64_t> counts_;
+        std::map<std::string, int64_t, std::less<>> counts_;
     };
 
 }  // namespace knn

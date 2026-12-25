@@ -95,15 +95,6 @@ namespace nn::plan {
         return view.offset == 0 && step == view.store.count();
     }
 
-    // What a call does with an operand: a move (concat, gather and write are moves), a
-    // map's input or the output it writes in place, a reduction's input.
-    enum class Use : uint8_t { move, map, map_output, reduce };
-
-    // Whether the plan of such a call reads (or writes) the view as it lies: all do.
-    inline bool takes(Use, const View&) {
-        return true;
-    }
-
     // A card. `scratch` gives a storage's bank address, for values between two commands
     // of a plan; the caller frees it after the last command that names it.
     struct Card {
