@@ -114,7 +114,23 @@ def times():
     p = torch.randint(0, 1 << 20, (1 << 20,)).to("tt")
     one = torch.randn(4096, 1).to("tt", d)
     loss = F.cross_entropy(x.requires_grad_(), t)
+    vocabulary = torch.zeros(32000, 1024).to("tt", d)
+    some = torch.randint(0, 32000, (4096,)).to("tt")
+    few = torch.randint(0, 65, (4096,)).to("tt")
+    wide = torch.zeros(1 << 24).to("tt")
+    spread = torch.randint(0, 1 << 24, (1 << 20,)).to("tt")
+    crowded = spread % 1024
     listed = {
+        "an embedding's gradient, 4096 rows into 32000 x 1024": lambda: (
+            vocabulary.index_add_(0, some, rows[:4096])
+        ),
+        "the same, into 65 of its rows": lambda: vocabulary.index_add_(
+            0, few, rows[:4096]
+        ),
+        "2^20 numbers added to 2^24 places": lambda: wide.scatter_add_(0, spread, n),
+        "2^20 numbers added to one page of them": lambda: wide.scatter_add_(
+            0, crowded, n
+        ),
         "index_add of 32768 rows into 50000 x 1024": lambda: table.index_add(
             0, words, rows
         ),

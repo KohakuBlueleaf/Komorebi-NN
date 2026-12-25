@@ -26,7 +26,13 @@ class Local(
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
-    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)  # move/tickets.hpp
+    # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
+    # every handler. scatter's jobs for pack, from mover B:
+    orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
+    # Words other cores write, which `clear` sets to zero once: scatter/scatter.h and
+    # move/tickets.hpp.
+    mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
+    tickets: km.L1[km.u32, 1, 64] = km.own(push=None, raw=True)
 
     @km.handler
     def clear(self):
@@ -34,11 +40,15 @@ class Local(
         km.cxx(
             """
             #include "../../common/tokens.hpp"
+            #include "../../scatter/scatter.h"
             for (uint32_t i = 0; i < 64; ++i) {
                 nn::l1_words(get_write_ptr(tickets))[i] = 0;
             }
+            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
+                nn::l1_words(get_write_ptr(mail))[i] = 0;
+            }
             """,
-            takes=[self.tickets],
+            takes=[self.tickets, self.mail],
             on="mover_a",
         )
 
@@ -300,27 +310,31 @@ class Local(
 
     @km.handler
     def scatter(self):
-        """One nn::Scatter, the command's block."""
+        """One nn::Scatter, the command's block: mover A sends, mover B takes in."""
         rank = self.rank
-        size = self.size
         km.cxx(
             """
             #include "../../common/leave.hpp"
             #include "../../scatter/read.hpp"
-            const km::Block block = movement.block(command);
-            const uint32_t at = get_write_ptr(arena);
-            const uint64_t outside = nn::outside_noc(command);
-            return nn::read_scatter(
-                       movement, block, at, work, drained, freed, rank, size, outside)
-                && nn::leave(movement, left_a, left_b);
+            return nn::send_scatter(
+                       movement,
+                       movement.block(command),
+                       command.sequence,
+                       km::first(command),
+                       get_write_ptr(arena),
+                       get_write_ptr(mail),
+                       ready,
+                       drained,
+                       rank,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
-                self.work,
+                self.mail,
+                self.ready,
                 self.drained,
-                self.freed,
                 rank,
-                size,
                 self.left_a,
                 self.left_b,
             ],
@@ -329,20 +343,37 @@ class Local(
         km.cxx(
             """
             #include "../../scatter/compute.hpp"
-            nn::apply_updates(compute, work, done, drained);
+            nn::apply_scatter(compute, orders, done, drained);
             """,
-            takes=[self.work, self.done, self.drained],
+            takes=[self.orders, self.done, self.drained],
         )
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return nn::leave(movement, left_a, left_b);
+            #include "../../scatter/write.hpp"
+            return nn::own_scatter(
+                       movement,
+                       movement.block(command),
+                       command.sequence,
+                       km::first(command),
+                       get_write_ptr(arena),
+                       get_write_ptr(mail),
+                       ready,
+                       orders,
+                       done,
+                       rank
+                   ) && nn::leave(movement, left_a, left_b);
             """,
-            takes=[self.done, self.freed, self.left_a, self.left_b],
+            takes=[
+                self.arena,
+                self.mail,
+                self.ready,
+                self.orders,
+                self.done,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
             on="mover_b",
         )
 

@@ -1,5 +1,5 @@
-// Mover A's part of a scatter: scans the index for the updates of its windows and
-// brings the target's pages they touch and their sources.
+// Mover A's part of a scatter, the sender: blocks of the index made into entries sorted
+// by the core that owns their group, or summed into pages where they crowd a few.
 #pragma once
 
 #include <stdint.h>
@@ -8,495 +8,518 @@
 #include "../common/walk.hpp"
 #include "scatter.h"
 
+#if !defined(COMPILE_FOR_TRISC)
+
 namespace nn {
 
+    // A DRAM array read forward, a few of its pages in L1.
     template <typename Core>
-    class ScatterReader {
+    class Stream {
     public:
-        ScatterReader(
+        Stream(
+            Core& core,
+            uint32_t bank,
+            uint32_t l1,
+            uint32_t window,
+            uint32_t item,
+            uint32_t elements
+        ) :
+            core_(core),
+            bank_(bank),
+            l1_(l1),
+            window_(window),
+            item_(item),
+            pages_((elements + kPageItems - 1) >> kPageShift) {
+        }
+
+        // Where element `j` lies in L1; false: gave up.
+        bool at(uint32_t j, uint32_t& address) {
+            if (j - first_ >= held_ && !load(j)) {
+                return false;
+            }
+            address = l1_ + ((j - first_) << item_);
+            return true;
+        }
+
+        // Elements from `j` on that lie in the window, `j` among them.
+        uint32_t left(uint32_t j) const {
+            return held_ - (j - first_);
+        }
+
+    private:
+        __attribute__((noinline)) bool load(uint32_t j) {
+            const uint32_t page = j >> kPageShift, bytes = kPageItems << item_;
+            const uint32_t count = least(pages_ - page, window_);
+            for (uint32_t i = 0; i < count; ++i) {
+                noc_async_read(
+                    page_noc(bank_, page + i, bytes, 0), l1_ + i * bytes, bytes
+                );
+            }
+            if (!core_.flushed(km::kFlushReads, km::kStReader)) {
+                return false;
+            }
+            invalidate_l1_cache();
+            first_ = page << kPageShift;
+            held_ = count << kPageShift;
+            return true;
+        }
+
+        Core& core_;
+        const uint32_t bank_, l1_, window_, item_, pages_;
+        uint32_t first_ = 0, held_ = 0;
+    };
+
+    template <typename Core>
+    class ScatterSender {
+    public:
+        ScatterSender(
             Core& core,
             const Scatter& call,
+            uint32_t sequence,
+            uint32_t first_core,
             uint32_t arena,
-            uint32_t work,
+            uint32_t mail,
+            uint32_t ready,
             uint32_t drained,
-            uint32_t freed,
+            uint32_t rank,
             uint64_t outside
         ) :
             core_(core),
             call_(call),
+            sequence_(sequence),
+            first_core_(first_core),
             arena_(arena),
-            work_(work),
+            mail_(mail),
+            ready_(ready),
             drained_(drained),
-            freed_(freed),
-            item_(item_shift(call.type)),
-            outside_(outside) {
-            begin();
+            rank_(rank),
+            outside_(outside),
+            magic_(call.owners > 1 ? uint32_t(0xFFFFFFFFu / call.owners) + 1 : 0),
+            index_(
+                core,
+                call.index,
+                arena + call.at_read,
+                call.window,
+                2,
+                call.index_first + (call.shared ? call.per : call.lines * call.per)
+            ),
+            source_(
+                core,
+                call.source,
+                arena + call.at_read + call.window * 4096,
+                call.window,
+                item_shift(call.type),
+                call.source_first + (call.constant ? 1 : call.lines * call.per)
+            ) {
+            const uint32_t made = call.block * call.pieces;
+            keys_ = (
+                arena + call.at_read +
+                call.window * 4096 *
+                    (call.place == kAtElement || call.place == kAtColumn ? 2 : 1)
+            );
+            values_ = keys_ + made * 4;
+            whose_ = values_ + made * 4;
+            notices_ = (whose_ + made + 15) & ~15u;  // a write's ends agree modulo 16
         }
 
-        // Windows [first, end).
-        bool run(uint32_t first, uint32_t end) {
-            const uint32_t bands = (call_.wide + call_.columns - 1) / call_.columns;
-            // the core's own range, in windows of whole rows
-            low_ = first / bands * call_.rows * (call_.tiles ? 32 : call_.wide << 10);
-            high_ = (
-                (end + bands - 1) / bands * call_.rows *
-                (call_.tiles ? 32 : call_.wide << 10)
-            );
-            again_ = end - first > bands;
-            for (uint32_t w = first; w < end; ++w) {
-                if (!open(w) || !(call_.tiles ? tiles() : dense()) || !close()) {
+        bool run() {
+            uint32_t made = 0;
+            for (
+                uint32_t b = rank_; rank_ < call_.senders && b < call_.blocks;
+                b += call_.senders, ++made
+            ) {
+                const uint32_t held = made % kBlocksHeld;
+                if (
+                    made >= kBlocksHeld &&
+                    !wait_taken(held, b - kBlocksHeld * call_.senders)
+                ) {
+                    return false;
+                }
+                if (!make(b, held)) {
                     return false;
                 }
             }
-            return (
-                give(core_, work_, kEnd) && settle(owed_[0] + owed_[1]) &&
-                (filled_ == 0 || drain())
-            );
+            // the core keeps its blocks until every owner has taken them
+            for (
+                uint32_t m = made > kBlocksHeld ? made - kBlocksHeld : 0; m < made; ++m
+            ) {
+                if (!wait_taken(m % kBlocksHeld, rank_ + m * call_.senders)) {
+                    return false;
+                }
+            }
+            return give(core_, ready_, kEnd);
         }
 
     private:
-        // ---- windows ----
+        // ---- a block ----
 
-        bool open(uint32_t number) {
-            half_ ^= 1;
-            if (!settle(owed_[half_])) {
+        __attribute__((noinline)) bool make(uint32_t b, uint32_t held) {
+            const uint32_t first = b * call_.block;
+            const uint32_t n = least(call_.units - first, call_.block);
+            count_ = 0;
+            low_ = 0xFFFFFFFFu;
+            high_ = 0;
+            if (!collect(first, n)) {
                 return false;
             }
-            owed_[half_] = 0;
-            window_ = (
-                reinterpret_cast<ScatterWindow*>(
-                    arena_ + kScatterWindowsAt + half_ * sizeof(ScatterWindow)
-                )
+            const bool element = call_.place == kAtElement || call_.place == kAtColumn;
+            const uint32_t span = count_ == 0 ? 0 : high_ - low_ + 1;
+            // a put's last and a product's inf and 0 keep the index's order: not summed
+            if (
+                element && call_.op != kProduct && call_.op != kPut && span != 0 &&
+                span <= kMostSpan && count_ >= kSumsAPage * span
+            ) {
+                return combine(b, held, span);
+            }
+            return sort(b, held);
+        }
+
+        // keys_, values_ and whose_ of the units from `first` on: global group << 10 |
+        // place, the entry's word, its owner; counts_ how many an owner has.
+        __attribute__((noinline)) bool collect(uint32_t first, uint32_t n) {
+            for (uint32_t o = 0; o < call_.owners; ++o) {
+                counts_[o] = 0;
+            }
+            if (call_.place == kAtElement || call_.place == kAtColumn) {
+                return collect_elements(first, n);
+            }
+            return collect_runs(first, n);
+        }
+
+        // An element's units, in stretches that lie in one line and in the windows.
+        __attribute__((noinline)) bool collect_elements(uint32_t u, uint32_t n) {
+            uint32_t l = u / call_.per, i = u - l * call_.per;
+            const uint32_t item = item_shift(call_.type);
+            const uint32_t matrix_pages = call_.wide * ((call_.height + 31) / 32);
+            while (n != 0) {
+                const uint32_t at_index = call_.index_first + (call_.shared ? i : u);
+                const uint32_t at_source = (
+                    call_.source_first + (call_.constant ? 0 : u)
+                );
+                uint32_t index = 0, source = 0;
+                if (!index_.at(at_index, index) || !source_.at(at_source, source)) {
+                    return false;
+                }
+                uint32_t run = least(n, call_.per - i);
+                run = least(run, index_.left(at_index));
+                run = call_.constant ? run : least(run, source_.left(at_source));
+                Stretch stretch{index, source, call_.constant ? 0 : 1u << item, run};
+                if (call_.place == kAtElement) {
+                    stretch.base = l * call_.size;
+                } else {
+                    const uint32_t matrix = l / call_.height;
+                    const uint32_t row = l - matrix * call_.height;
+                    stretch.base = matrix * matrix_pages + (row >> 5) * call_.wide;
+                    stretch.row = (row & 16) << 5 | (row & 15) << 4;
+                }
+                if (call_.place == kAtElement) {
+                    item == 2       ? take_elements<2, false>(stretch)
+                        : item == 1 ? take_elements<1, false>(stretch)
+                                    : take_elements<0, false>(stretch);
+                } else {
+                    item == 2       ? take_elements<2, true>(stretch)
+                        : item == 1 ? take_elements<1, true>(stretch)
+                                    : take_elements<0, true>(stretch);
+                }
+                u += run;
+                i += run;
+                n -= run;
+                if (i == call_.per) {
+                    i = 0;
+                    ++l;
+                }
+            }
+            return true;
+        }
+
+        // Updates side by side in the index and the source.
+        struct Stretch {
+            uint32_t index, source, step, count;  // L1 addresses; the source's step
+            uint32_t base = 0, row = 0;  // the place of x = 0; of a column, its row's
+        };
+
+        template <uint32_t item, bool column>
+        __attribute__((noinline)) void take_elements(const Stretch& stretch) {
+            const uint32_t* index = (
+                reinterpret_cast<const uint32_t*>(uintptr_t(stretch.index))
             );
-            const uint32_t bands = (call_.wide + call_.columns - 1) / call_.columns;
-            const uint32_t turn = number / bands;
-            first_row_ = turn * call_.rows;
-            first_column_ = (number - turn * bands) * call_.columns;
-            data_ = arena_ + kWindowsAt + half_ * kWindowPages * 4096;
-            page_ = first_row_ * call_.wide + first_column_;
-            touched_[0] = touched_[1] = 0;
-            return true;
-        }
-
-        // The window ends with the tasks at hand.
-        bool close() {
-            if ((touched_[0] | touched_[1]) == 0) {
-                half_ ^= 1;  // nothing landed: its place stays free
-                return true;
-            }
-            *window_ = {
-                data_,
-                page_,
-                arena_ + kScatterSlotsAt + half_ * kWindowPages * 64,
-                {touched_[0], touched_[1]},
-                {}
+            uint32_t source = stretch.source;
+            const uint32_t step = stretch.step, base = stretch.base, row = stretch.row;
+            const uint32_t size = call_.size, first = call_.first_group;
+            const uint32_t groups = call_.groups, owners = call_.owners;
+            const uint32_t magic = magic_;
+            uint32_t* keys = reinterpret_cast<uint32_t*>(uintptr_t(keys_));
+            uint32_t* values = reinterpret_cast<uint32_t*>(uintptr_t(values_));
+            uint8_t* whose = reinterpret_cast<uint8_t*>(uintptr_t(whose_));
+            uint32_t count = count_, low = low_, high = high_;
+            const auto one = [&](uint32_t x) __attribute__((always_inline)) {
+                const uint32_t at = source;
+                source += step;
+                if (x >= size) {
+                    outside(x);
+                    return;
+                }
+                uint32_t page, place;
+                if (column) {
+                    page = base + (x >> 5);
+                    place = row + ((x & 16) << 4) + (x & 15);
+                } else {
+                    page = (base + x) >> kPageShift;
+                    place = (base + x) & (kPageItems - 1);
+                }
+                const uint32_t g = page - first;
+                if (g >= groups) {
+                    return;
+                }
+                values[count] = (
+                    item == 2
+                        ? *reinterpret_cast<const uint32_t*>(uintptr_t(at))
+                        : item == 1
+                            ? uint32_t(
+                                *reinterpret_cast<const uint16_t*>(uintptr_t(at))
+                            )
+                                << 16
+                            : uint32_t(*reinterpret_cast<const uint8_t*>(uintptr_t(at)))
+                );
+                const uint32_t number = (
+                    owners == 1 ? g : uint32_t((uint64_t(g) * magic) >> 32)
+                );
+                const uint32_t owner = g - number * owners;
+                keys[count] = g << kPageShift | place;
+                whose[count] = owner;
+                ++counts_[owner];
+                ++count;
+                low = g < low ? g : low;
+                high = g > high ? g : high;
             };
-            return flush(reinterpret_cast<uint32_t>(window_));
+            uint32_t k = 0;
+            for (; k + 4 <= stretch.count; k += 4) {
+                // four loads under way together hide their latency
+                const uint32_t a = index[k], b = index[k + 1];
+                const uint32_t c = index[k + 2], d = index[k + 3];
+                one(a);
+                one(b);
+                one(c);
+                one(d);
+            }
+            for (; k < stretch.count; ++k) {
+                one(index[k]);
+            }
+            count_ = count;
+            low_ = low;
+            high_ = high;
         }
 
-        // Mover B has written `count` more pages.
-        bool settle(uint32_t count) {
+        // An index outside its dim is told once, and its update is left out.
+        __attribute__((noinline)) void outside(uint32_t x) {
+            if (outside_ != 0) {
+                tell_outside(outside_, arena_, x, call_.size);
+                outside_ = 0;
+            }
+        }
+
+        __attribute__((noinline)) bool collect_runs(uint32_t first, uint32_t n) {
+            uint32_t u = first / call_.parts, part = first - u * call_.parts;
+            uint32_t l = u / call_.per, i = u - l * call_.per;
+            const uint32_t tile_rows = (call_.height + 31) / 32;
+            for (; n != 0; --n) {
+                uint32_t at = 0;
+                if (!index_.at(call_.index_first + (call_.shared ? i : u), at)) {
+                    return false;
+                }
+                const uint32_t x = *l1_words(at);
+                if (x >= call_.size) {
+                    outside(x);
+                } else if (call_.place == kAtRow) {
+                    const uint32_t group = (l * tile_rows + (x >> 5)) * call_.parts;
+                    add(
+                        group + part,
+                        x & 31,
+                        call_.source_first + u * call_.run + part * 1024
+                    );
+                } else {
+                    const uint32_t done = part * kPageItems;
+                    const uint32_t length = least(kPageItems, call_.run - done);
+                    const uint32_t pos = (l * call_.size + x) * call_.run + done;
+                    const uint32_t off = pos & (kPageItems - 1);
+                    const uint32_t from = call_.source_first + u * call_.run + done;
+                    add(pos >> kPageShift, off, from);
+                    if (off + length > kPageItems) {
+                        add((pos >> kPageShift) + 1, 0, from + kPageItems - off);
+                    }
+                }
+                if (++part == call_.parts) {
+                    part = 0;
+                    ++u;
+                    if (++i == call_.per) {
+                        i = 0;
+                        ++l;
+                    }
+                }
+            }
+            return true;
+        }
+
+        void add(uint32_t group, uint32_t place, uint32_t word) {
+            const uint32_t g = group - call_.first_group;
+            if (g < call_.groups) {
+                l1_words(keys_)[count_] = g << kPageShift | place;
+                l1_words(values_)[count_] = word;
+                const uint32_t owner = g - number_of(g) * call_.owners;
+                reinterpret_cast<uint8_t*>(uintptr_t(whose_))[count_] = owner;
+                ++counts_[owner];
+                ++count_;
+                low_ = g < low_ ? g : low_;
+                high_ = g > high_ ? g : high_;
+            }
+        }
+
+        // g / owners: a group's number with its owner.
+        __attribute__((always_inline)) uint32_t number_of(uint32_t g) const {
+            return call_.owners == 1 ? g : uint32_t((uint64_t(g) * magic_) >> 32);
+        }
+
+        uint32_t outbox(uint32_t held) const {
+            return arena_ + call_.at_outbox + held * call_.outbox_bytes;
+        }
+
+        // The entries, counted by owner and placed; each owner's begin on 16 bytes.
+        __attribute__((noinline)) bool sort(uint32_t b, uint32_t held) {
+            const uint32_t owners = call_.owners;
+            Notice* notice = reinterpret_cast<Notice*>(notices_);
+            uint32_t start = 0;
+            for (uint32_t o = 0; o < owners; ++o) {
+                const uint32_t mine = counts_[o];
+                notice[o] = {sequence_, b + 1, start, mine};
+                counts_[o] = start;
+                start = (start + mine + 1) & ~1u;
+            }
+            const uint32_t* keys = reinterpret_cast<const uint32_t*>(uintptr_t(keys_));
+            const uint32_t* values = (
+                reinterpret_cast<const uint32_t*>(uintptr_t(values_))
+            );
+            const uint8_t* whose = reinterpret_cast<const uint8_t*>(uintptr_t(whose_));
+            uint32_t* out = reinterpret_cast<uint32_t*>(uintptr_t(outbox(held)));
+            invalidate_l1_cache();
+            const auto place = [&](uint32_t key, uint32_t value, uint32_t owner)
+                                   __attribute__((always_inline)) {
+                                       const uint32_t at = counts_[owner]++;
+                                       out[at * 2] = (
+                                           number_of(key >> kPageShift) << kPageShift |
+                                           (key & (kPageItems - 1))
+                                       );
+                                       out[at * 2 + 1] = value;
+                                   };
+            uint32_t k = 0;
+            for (; k + 4 <= count_; k += 4) {
+                // the loads under way together hide their latency
+                const uint32_t ka = keys[k], kb = keys[k + 1];
+                const uint32_t kc = keys[k + 2], kd = keys[k + 3];
+                const uint32_t va = values[k], vb = values[k + 1];
+                const uint32_t vc = values[k + 2], vd = values[k + 3];
+                const uint32_t oa = whose[k], ob = whose[k + 1];
+                const uint32_t oc = whose[k + 2], od = whose[k + 3];
+                place(ka, va, oa);
+                place(kb, vb, ob);
+                place(kc, vc, oc);
+                place(kd, vd, od);
+            }
+            for (; k < count_; ++k) {
+                place(keys[k], values[k], whose[k]);
+            }
+            return tell(held);
+        }
+
+        __attribute__((noinline)) bool combine(
+            uint32_t b, uint32_t held, uint32_t span
+        ) {
+            *reinterpret_cast<CombineJob*>(arena_ + kCombineAt) = {
+                keys_, values_, count_, low_, span, outbox(held), {}
+            };
+            invalidate_l1_cache();
             uint32_t word = 0;
-            for (; count != 0; --count) {
-                if (!take(core_, freed_, word)) {
-                    return false;
-                }
+            if (
+                !give(core_, ready_, (arena_ + kCombineAt) | 1) ||
+                !take(core_, drained_, word)
+            ) {
+                return false;
             }
-            return true;
+            Notice* notice = reinterpret_cast<Notice*>(notices_);
+            for (uint32_t o = 0; o < call_.owners; ++o) {
+                notice[o] = {sequence_, b + 1, low_, kSummed | span};
+            }
+            return tell(held);
         }
 
-        // ---- the updates that land in the window ----
-
-        // A target in rows: places are runs of its elements in order.
-        bool dense() {
-            const uint32_t low = page_ << kPageShift;
-            const uint32_t high = low + (call_.rows * call_.columns << kPageShift);
-            const uint32_t run = call_.run, line = call_.size * run;
-            for (uint32_t l = low / line; l * line < high && l < call_.lines; ++l) {
-                const uint32_t start = l * line;
-                const uint32_t from = low > start ? (low - start) / run : 0;
-                const uint32_t to = least((high - start + run - 1) / run, call_.size);
-                const bool fine = scan(l, from, to, [&](uint32_t i, uint32_t x) {
-                    uint32_t at = start + x * run, end = at + run, skip = 0;
-                    if (at < low) {
-                        skip = low - at;
-                        at = low;
-                    }
-                    end = end > high ? high : end;
-                    while (at < end) {
-                        const uint32_t slot = (at >> kPageShift) - page_;
-                        const uint32_t item = at & (kPageItems - 1);
-                        const uint32_t n = least(end - at, kPageItems - item);
-                        if (
-                            !touch(slot) ||
-                            !task(l, i, skip, n, slot * 4096 + item * 4, kOneRun)
-                        ) {
-                            return false;
-                        }
-                        at += n;
-                        skip += n;
-                    }
-                    return true;
-                });
-                if (!fine) {
-                    return false;
-                }
+        __attribute__((noinline)) bool tell(uint32_t held) {
+            invalidate_l1_cache();  // the block is in L1 before the notices go
+            const uint32_t to = mail_ + (held * kMostCores + rank_) * sizeof(Notice);
+            for (uint32_t o = 0; o < call_.owners; ++o) {
+                noc_async_write(
+                    notices_ + o * sizeof(Notice),
+                    core_.core_noc(first_core_ + o, to),
+                    sizeof(Notice)
+                );
             }
-            return true;
+            return core_.flushed(km::kFlushSent, km::kStReader);
         }
 
-        // A target in tiles: places are rows of it, or columns of row l.
-        bool tiles() {
-            const uint32_t padded = (call_.height + 31) / 32 * 32;
-            const uint32_t low = first_row_ * 32, high = low + call_.rows * 32;
-            const uint32_t left = first_column_ * 32;
-            if (call_.within) {
-                const uint32_t right = left + call_.columns * 32;
-                for (uint32_t r = low; r < high; ++r) {
-                    const uint32_t matrix = r / padded, row = r - matrix * padded;
-                    const uint32_t l = matrix * call_.height + row;
-                    if (row >= call_.height || l >= call_.lines) {
-                        continue;
-                    }
-                    const uint32_t to = least(right, call_.size);
-                    const bool fine = scan(l, left, to, [&](uint32_t i, uint32_t x) {
-                        const uint32_t c = x - left, tr = (r - low) >> 5;
-                        const uint32_t slot = tr * call_.columns + (c >> 5);
-                        const uint32_t item = row_item(r) + ((c & 16) << 4) + (c & 15);
-                        return (
-                            touch(slot) &&
-                            task(l, i, 0, 1, slot * 4096 + item * 4, kOneRun)
-                        );
-                    });
-                    if (!fine) {
+        // Every owner has taken block `b`, which lies in place `held`.
+        __attribute__((noinline)) bool wait_taken(uint32_t held, uint32_t b) {
+            const uint32_t at = mail_ + kTakenAt + held * kMostCores * sizeof(Notice);
+            uint32_t o = 0;
+            return core_.wait([&] {
+                invalidate_l1_cache();
+                while (o < call_.owners) {
+                    volatile tt_l1_ptr uint32_t* word = (
+                        l1_words(at + o * sizeof(Notice))
+                    );
+                    if (word[0] != sequence_ || word[1] != b + 1) {
                         return false;
                     }
+                    ++o;
                 }
-                return true;
-            }
-            const uint32_t n = least(call_.run - left, call_.columns * 32);
-            for (uint32_t l = low / padded; l * padded < high && l < call_.lines; ++l) {
-                const uint32_t start = l * padded;
-                const uint32_t from = low > start ? low - start : 0;
-                const uint32_t to = least(high - start, call_.size);
-                const bool fine = scan(l, from, to, [&](uint32_t i, uint32_t x) {
-                    const uint32_t r = start + x - low;
-                    const uint32_t slot = (r >> 5) * call_.columns;
-                    for (uint32_t c = 0; c < n; c += 32) {
-                        if (!touch(slot + (c >> 5))) {
-                            return false;
-                        }
-                    }
-                    return task(l, i, left, n, slot * 4096 + row_item(r) * 4, kTileRow);
-                });
-                if (!fine) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        static uint32_t row_item(uint32_t r) {
-            return (r & 16) << 5 | (r & 15) << 4;
-        }
-
-        // `land(i, x)` for each update i of line l whose place x is in [from, to). Of a
-        // long index that later windows ask again the core's own part is kept.
-        template <typename Land>
-        [[gnu::always_inline]] bool scan(
-            uint32_t l, uint32_t from, uint32_t to, Land land
-        ) {
-            if (again_ && !call_.within && call_.per >= kPageItems) {
-                if (l != hits_of_ && !gather(l)) {
-                    return false;
-                }
-                if (hits_ <= kMostHits) {
-                    const uint32_t* hit = (
-                        reinterpret_cast<const uint32_t*>(arena_ + kHitsAt)
-                    );
-                    for (uint32_t k = 0; k < hits_; ++k, hit += 2) {
-                        if (hit[1] - from < to - from && !land(hit[0], hit[1])) {
-                            return false;
-                        }
-                    }
-                    return true;
-                }
-            }
-            return search(l, from, to, land);
-        }
-
-        // The updates of line l in the core's range into the list, if they fit.
-        __attribute__((noinline)) bool gather(uint32_t l) {
-            const uint32_t place = call_.tiles ? 1 : call_.run;
-            const uint32_t line = (
-                call_.tiles ? (call_.height + 31) / 32 * 32 : call_.size * place
-            );
-            const uint32_t start = l * line;
-            const uint32_t from = low_ > start ? (low_ - start) / place : 0;
-            const uint32_t to = least((high_ - start + place - 1) / place, call_.size);
-            uint32_t* const hits = reinterpret_cast<uint32_t*>(arena_ + kHitsAt);
-            hits_of_ = l;
-            hits_ = 0;
-            return search(l, from, to, [&](uint32_t i, uint32_t x) {
-                if (hits_ < kMostHits) {
-                    hits[2 * hits_] = i;
-                    hits[2 * hits_ + 1] = x;
-                }
-                ++hits_;
                 return true;
             });
         }
 
-        template <typename Land>
-        [[gnu::always_inline]] bool search(
-            uint32_t l, uint32_t from, uint32_t to, Land land
-        ) {
-            const uint32_t begin = (
-                call_.index_first + (call_.shared ? 0 : l * call_.per)
-            );
-            const uint32_t span = to > from ? to - from : 0;
-            uint32_t largest = 0;
-            for (uint32_t i = 0; i < call_.per;) {
-                uint32_t at = 0, count = 0;
-                if (!indices(begin + i, call_.per - i, at, count)) {
-                    return false;
-                }
-                const auto see = [&](uint32_t k, uint32_t x)
-                                     __attribute__((always_inline)) {
-                                         largest = x > largest ? x : largest;
-                                         return x - from >= span || land(i + k, x);
-                                     };
-                const uint32_t* x = reinterpret_cast<const uint32_t*>(at);
-                uint32_t k = 0;
-                // eight loads under way together hide their latency
-                for (; k + 8 <= count; k += 8, x += 8) {
-                    const uint32_t a = x[0], b = x[1], c = x[2], d = x[3];
-                    const uint32_t e = x[4], f = x[5], g = x[6], h = x[7];
-                    asm volatile("" : : "r"(a), "r"(b), "r"(c), "r"(d));
-                    asm volatile("" : : "r"(e), "r"(f), "r"(g), "r"(h));
-                    if (
-                        !(
-                            see(k, a) && see(k + 1, b) && see(k + 2, c) && see(k + 3, d) &&
-                            see(k + 4, e) && see(k + 5, f) && see(k + 6, g) && see(k + 7, h)
-                        )
-                    ) {
-                        return false;
-                    }
-                }
-                for (; k < count; ++k, ++x) {
-                    if (!see(k, *x)) {
-                        return false;
-                    }
-                }
-                if (largest >= call_.size && outside_ != 0) {  // it landed nowhere
-                    tell_outside(outside_, arena_, largest, call_.size);
-                    outside_ = 0;
-                }
-                i += count;
-            }
-            return true;
-        }
-
-        // Elements of the index from `first` on, at most `most`, in L1.
-        bool indices(uint32_t first, uint32_t most, uint32_t& at, uint32_t& count) {
-            if (first < held_ || first >= held_end_) {
-                const uint32_t page = first >> kPageShift;
-                const uint32_t all = (
-                    call_.index_first + (call_.shared ? 1 : call_.lines) * call_.per
-                );
-                const uint32_t last = (all + kPageItems - 1) >> kPageShift;
-                const uint32_t pages = least(last - page, kIndexItems / kPageItems);
-                for (uint32_t i = 0; i < pages; ++i) {
-                    noc_async_read(
-                        page_noc(call_.index, page + i, 4096, 0),
-                        arena_ + kIndexAt + i * 4096,
-                        4096
-                    );
-                }
-                if (!core_.flushed(km::kFlushReads, km::kStReader)) {
-                    return false;
-                }
-                invalidate_l1_cache();
-                held_ = page << kPageShift;
-                held_end_ = held_ + (pages << kPageShift);
-            }
-            at = arena_ + kIndexAt + (first - held_) * 4;
-            count = least(most, held_end_ - first);
-            return true;
-        }
-
-        // ---- tasks ----
-
-        // The window's page `slot` is in L1, or will be with these tasks.
-        bool touch(uint32_t slot) {
-            const uint32_t bit = 1u << (slot & 31);
-            uint32_t& touched = touched_[slot >> 5];
-            if (touched & bit) {
-                return true;
-            }
-            if (count_ == kMostTasks && !flush(0)) {
-                return false;
-            }
-            touched |= bit;
-            ++owed_[half_];
-            const uint32_t to = data_ + slot * 4096, bytes = kPageItems << item_;
-            const uint32_t page = (
-                page_ + slot / call_.columns * call_.wide + slot % call_.columns
-            );
-            noc_async_read(
-                page_noc(call_.target, page, bytes, 0), to + 4096 - bytes, bytes
-            );
-            if (item_ != 2) {
-                add({0, to, 0, kWidenPage});
-            }
-            return true;
-        }
-
-        // `n` elements of update i of line l, from its element `skip` on.
-        bool task(
-            uint32_t l,
-            uint32_t i,
-            uint32_t skip,
-            uint32_t n,
-            uint32_t to,
-            uint16_t kind
-        ) {
-            uint32_t place = (
-                call_.source_first +
-                (call_.constant ? 0 : (l * call_.per + i) * call_.run + skip)
-            );
-            if (count_ == kMostTasks && !flush(0)) {
-                return false;
-            }
-            const uint32_t end = place + n;
-            // kTileRow is one task: its elements side by side in L1
-            const uint32_t bytes = n << item_;
-            if (bytes >= 1024 || (place ^ (end - 1)) >> kPageShift != 0) {
-                const uint32_t room = bytes + 128;
-                if (used_ + room > kBroughtBytes && !flush(0)) {
-                    return false;
-                }
-                const uint32_t skew = (place << item_) & 63;
-                uint32_t at = brought_ + used_ + skew;
-                add({at, data_ + to, static_cast<uint16_t>(n), kind});
-                used_ += (bytes + skew + 63) / 64 * 64;
-                while (place < end) {
-                    const uint32_t item = place & (kPageItems - 1);
-                    const uint32_t part = least(end - place, kPageItems - item);
-                    noc_async_read(
-                        page_noc(
-                            call_.source,
-                            place >> kPageShift,
-                            kPageItems << item_,
-                            item << item_
-                        ),
-                        at,
-                        part << item_
-                    );
-                    at += part << item_;
-                    place += part;
-                }
-                return true;
-            }
-            const uint32_t page = place >> kPageShift, size = kPageItems << item_;
-            if (page != kept_) {
-                if (used_ + size > kBroughtBytes && !flush(0)) {
-                    return false;
-                }
-                kept_ = page;
-                kept_at_ = brought_ + used_;
-                used_ += size;
-                noc_async_read(page_noc(call_.source, page, size, 0), kept_at_, size);
-            }
-            const uint32_t from = kept_at_ + ((place & (kPageItems - 1)) << item_);
-            add({from, data_ + to, static_cast<uint16_t>(n), kind});
-            return true;
-        }
-
-        void add(const Task& task) {
-            tasks_[count_++] = task;
-        }
-
-        void begin() {
-            const uint32_t at = (
-                arena_ + kTasksAt + (filled_ & 1) * (kTaskBytes + kBroughtBytes)
-            );
-            head_ = reinterpret_cast<Tasks*>(at);
-            tasks_ = reinterpret_cast<Task*>(head_ + 1);
-            brought_ = at + kTaskBytes;
-            count_ = used_ = 0;
-            kept_ = 0xFFFFFFFFu;
-        }
-
-        // What the tasks need awaited, they and the window's end given to pack.
-        bool flush(uint32_t window) {
-            *head_ = {count_, window};
-            if (
-                !core_.flushed(km::kFlushReads, km::kStReader) ||
-                !give(core_, work_, reinterpret_cast<uint32_t>(head_))
-            ) {
-                return false;
-            }
-            ++filled_;
-            if (filled_ >= 2 && !drain()) {
-                return false;
-            }
-            begin();
-            return true;
-        }
-
-        bool drain() {
-            uint32_t word = 0;
-            return take(core_, drained_, word);
-        }
-
         Core& core_;
         const Scatter& call_;
-        const uint32_t arena_, work_, drained_, freed_, item_;
+        const uint32_t sequence_, first_core_, arena_, mail_, ready_, drained_, rank_;
         uint64_t outside_;  // where an index outside is told; 0: it is
-        // the window at hand
-        ScatterWindow* window_ = nullptr;
-        uint32_t half_ = 0, data_ = 0, page_ = 0, first_row_ = 0, first_column_ = 0;
-        uint32_t touched_[2] = {0, 0}, owed_[2] = {0, 0};
-        // the core's own range: rows of tiles, or elements; whether it has more windows
-        // than one for a line, and the updates of one line kept for them
-        uint32_t low_ = 0, high_ = 0;
-        bool again_ = false;
-        uint32_t hits_ = 0, hits_of_ = 0xFFFFFFFFu;
-        // the index in L1
-        uint32_t held_ = 1, held_end_ = 0;
-        // the tasks at hand
-        Tasks* head_ = nullptr;
-        Task* tasks_ = nullptr;
-        uint32_t count_ = 0, used_ = 0, brought_ = 0, filled_ = 0;
-        uint32_t kept_ = 0, kept_at_ = 0;  // a page of the source, whole
+        const uint32_t magic_;
+        Stream<Core> index_, source_;
+        uint32_t keys_ = 0, values_ = 0, whose_ = 0, notices_ = 0;
+        uint16_t counts_[kMostCores];  // of a block's entries, by owner
+        uint32_t count_ = 0, low_ = 0, high_ = 0;
     };
 
     template <typename Core>
-    __attribute__((noinline)) bool read_scatter(
+    __attribute__((noinline)) bool send_scatter(
         Core& core,
         const km::Block& block,
+        uint32_t sequence,
+        uint32_t first_core,
         uint32_t arena,
-        uint32_t work,
+        uint32_t mail,
+        uint32_t ready,
         uint32_t drained,
-        uint32_t freed,
         uint32_t rank,
-        uint32_t size,
         uint64_t outside
     ) {
         if (block.bytes != sizeof(Scatter)) {
             return false;
         }
-        for (uint32_t i = 0; i < sizeof(Scatter) / 4; ++i) {
-            l1_words(arena)[i] = block.words[i];
-        }
         invalidate_l1_cache();
-        const Scatter& call = *reinterpret_cast<const Scatter*>(arena);
-        if (!give(core, work, arena)) {
-            return false;
-        }
-        ScatterReader<Core> reader(core, call, arena, work, drained, freed, outside);
-        return reader.run(call.windows * rank / size, call.windows * (rank + 1) / size);
+        const Scatter& call = (
+            *reinterpret_cast<const Scatter*>(reinterpret_cast<uintptr_t>(block.words))
+        );
+        ScatterSender<Core> sender(
+            core, call, sequence, first_core, arena, mail, ready, drained, rank, outside
+        );
+        return sender.run();
     }
 
 }  // namespace nn
+
+#endif

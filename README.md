@@ -243,8 +243,8 @@ all.
 
 **Reductions** and **norms** differ in who holds what. A sum over a whole tensor has more cores than results, so each
 core adds up a part and a few cores add up the parts. A norm over the last dimension keeps each row on one core, which
-reads it from DRAM once for the mean, the spread and the result. **Scatters** turn the question round: a core owns some
-pages of the target and looks through the whole index for what lands there, so no two cores ever write one page.
+reads it from DRAM once for the mean, the spread and the result. **Scatters** turn the question round: every core takes a
+share of the index and sends each update to the core that owns its page, so no two cores ever write one page.
 
 [The kernels](docs/internals/kernels.md) describes each one, and [operators](docs/internals/operators.md) lists what is
 missing. A step strings 1,412 such calls together, and half of them are over within 60 µs. Who starts the next one?
