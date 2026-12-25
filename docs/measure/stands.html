@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Where every core stands</title>
+<style>
+:root { color-scheme: light; --surface: #fff; --ink: #191919; --soft: #666; --line: #ddd;
+  --s0: #257de0; --s1: #f47230; --s2: #00b894; --s3: #f2a600; --s4: #ee7fac; --s5: #d9d9d9; --s6: #f6f6f6; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --surface: #191919; --ink: #efefef;
+  --soft: #9c9c9c; --line: #3a3a3a; --s0: #338ced; --s1: #e76624; --s2: #00a888; --s3: #d28e05;
+  --s4: #e24d8b; --s5: #4a4a4a; --s6: #242424; } }
+body { margin: 24px; background: var(--surface); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+h1 { font-size: 20px; margin: 0 0 4px; } p { margin: 0 0 12px; color: var(--soft); max-width: 80ch; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 10px 0; }
+.key i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+#plot { overflow-x: auto; position: relative; } canvas { display: block; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px #0003; display: none; max-width: 34ch; }
+pre { font: 12px/1.5 ui-monospace, monospace; overflow-x: auto; }
+label { color: var(--soft); }
+</style>
+<h1 id="title"></h1>
+<p>A line is a core, 0 at the top; time runs to the right, from the moment the last core left the block before. A
+thin vertical line is the moment the last core left a call. Point at a place to read it.</p>
+<div class="key" id="key"></div>
+<label>Width <input type="range" id="zoom" min="1" max="8" step="0.5" value="1"></label>
+<div id="plot"><canvas id="c"></canvas></div>
+<div id="tip"></div>
+<pre id="table"></pre>
+<script>
+const D = /*DATA*/null, css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const $ = i => document.getElementById(i), H = 6, TOP = 74, L = 34;
+$("title").textContent = D.title;
+$("table").textContent = D.table.join("\n");
+$("key").innerHTML = D.states.map((s, i) => `<span><i style="background:var(--s${i})"></i>${s}</span>`).join("");
+const steps = D.runs[0].reduce((n, r) => n + r[2], 0);
+let scale = 1;
+function draw() {
+  const wide = Math.max(600, document.body.clientWidth - L - 10) * +$("zoom").value, dpr = devicePixelRatio || 1;
+  scale = wide / steps;
+  const c = $("c"), high = TOP + D.runs.length * H + 24;
+  c.width = (wide + L + 10) * dpr; c.height = high * dpr; c.style.width = wide + L + 10 + "px"; c.style.height = high + "px";
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.fillStyle = css("--surface"); g.fillRect(0, 0, wide + L + 10, high);
+  const color = D.states.map((_, i) => css("--s" + i));
+  D.runs.forEach((row, core) => { let x = L; for (const [s, , n] of row) { g.fillStyle = color[s];
+    g.fillRect(x, TOP + core * H, n * scale + 0.3, H - 1); x += n * scale; } });
+  g.font = "11px system-ui"; g.textBaseline = "middle"; g.fillStyle = css("--soft"); g.textAlign = "right";
+  for (let core = 0; core < D.runs.length; core += 12) g.fillText(core, L - 6, TOP + core * H + H / 2);
+  g.textAlign = "left";
+  const end = D.calls[D.calls.length - 1].to, every = +$("zoom").value > 3 ? 50 : 100;
+  for (let t = 0; t <= end; t += every) g.fillText(t + " us", L + t / D.step * scale, high - 9);
+  for (const k of D.calls) { const x = L + k.from / D.step * scale;
+    g.strokeStyle = css("--ink"); g.globalAlpha = 0.55; g.beginPath(); g.moveTo(x, TOP - 6); g.lineTo(x, TOP + D.runs.length * H); g.stroke(); g.globalAlpha = 1;
+    g.save(); g.translate(x + 5, TOP - 8); g.rotate(-0.75); g.fillStyle = css("--ink"); g.fillText(k.name.slice(0, 14), 0, 0); g.restore(); }
+}
+$("zoom").oninput = draw; addEventListener("resize", draw);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+$("c").onmousemove = e => {
+  const x = (e.offsetX - L) / scale, core = Math.floor((e.offsetY - TOP) / H), tip = $("tip");
+  if (x < 0 || x >= steps || core < 0 || core >= D.runs.length) { tip.style.display = "none"; return; }
+  let at = 0, run; for (run of D.runs[core]) { if (at + run[2] > x) break; at += run[2]; }
+  const call = D.calls[run[1]];
+  tip.innerHTML = `core ${core}, ${(x * D.step).toFixed(1)} us<br>in ${call ? run[1] + " " + call.name : "no call of this block"}<br><b>${D.states[run[0]]}</b>, ${(run[2] * D.step).toFixed(1)} us`;
+  tip.style.display = "block"; tip.style.left = Math.min(e.clientX + 14, innerWidth - 270) + "px"; tip.style.top = e.clientY + 14 + "px";
+};
+$("c").onmouseleave = () => $("tip").style.display = "none";
+draw();
+</script>
+</html>

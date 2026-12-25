@@ -220,6 +220,7 @@ namespace nn {
     };
 
     inline void make_rows(km::Compute& compute, uint32_t work, uint32_t done) {
+        NN_PART();
         uint32_t arena = 0, word = 0;
         if (!take(compute, work, arena)) {
             return;

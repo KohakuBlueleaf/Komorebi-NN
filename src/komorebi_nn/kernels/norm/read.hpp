@@ -32,6 +32,7 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
+        NN_PART();
         if (block.bytes != sizeof(RowNorm)) {
             return false;
         }
@@ -49,7 +50,10 @@ namespace nn {
             const uint32_t to = affine + p.affine_pages() * 4096;
             read_dense(p.bias, p.bias_page, p.affine_pages(), p.bias_type, to);
         }
-        if (!core.flushed(km::kFlushReads, km::kStReader) || !give(core, work, arena)) {
+        if (
+            !NN_TIMED(kReads, core.flushed(km::kFlushReads, km::kStReader)) ||
+            !give(core, work, arena)
+        ) {
             return false;
         }
         const uint32_t bytes = p.page_bytes(), writes = p.writes();
@@ -77,7 +81,8 @@ namespace nn {
             const uint32_t at = arena + kNormRowsAt + seat * sizeof(NormRow);
             *reinterpret_cast<NormRow*>(at) = {data, row, seat, 0};
             if (
-                !core.flushed(km::kFlushReads, km::kStReader) || !give(core, work, at)
+                !NN_TIMED(kReads, core.flushed(km::kFlushReads, km::kStReader)) ||
+                !give(core, work, at)
             ) {
                 return false;
             }

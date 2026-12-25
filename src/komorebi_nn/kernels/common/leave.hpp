@@ -12,9 +12,10 @@ namespace nn {
     // core has left the commands before this one that it needs (KNQ_A_BEFORE).
     template <typename Core>
     inline bool enter(Core& core, const km_command_t& command) {
-        NN_SPAN(kBefore);
+        NN_SPAN_OF(kTaken, command.sequence);
         for (uint32_t left = command.a5; left != 0; left &= left - 1) {
             const uint32_t back = __builtin_ctz(left);
+            NN_SPAN_OF(kBefore, command.sequence - back);
             if (!km::wait_left(core, command.sequence - back)) {
                 return false;
             }
@@ -32,6 +33,7 @@ namespace nn {
         const uint32_t mine = left_b, other = left_a, word_of = km::kStWriter;
 #endif
         uint32_t word = 0;
+        NN_SPAN(kLeaving);
         return (
             core.flushed(km::kFlushWrites, word_of) &&
             core.flushed(km::kFlushAtomics, word_of) && give(core, mine, 1) &&
