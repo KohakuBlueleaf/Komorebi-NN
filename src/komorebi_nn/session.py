@@ -320,16 +320,16 @@ class Cards:
         self.queue = (places, banks, 2 * deadline + 10.0)
 
     def _placed(self):
-        """What is loaded: on one card the program as one that others may take the
-        place of on its cores (kernel.py)."""
-        if len(self.programs) != 1 or len(self.session.cards) != 1:
+        """What is loaded: the program as one that others may take the place of on the
+        cores of every card (kernel.py)."""
+        if len(self.programs) != 1:
             return self.programs
         from komorebi_nn import kernel  # noqa: PLC0415
 
         own = self.programs[0]
-        own.ahead(kernel.example(self.session, own))
-        columns, rows = self.session.grid
-        return {own: (0, columns * rows)}
+        if len(self.session.cards) == 1:  # Example's thread is planned on one card
+            own.ahead(kernel.example(self.session, own))
+        return {own: (0, self.session.graph.ranks)}
 
     def _room(self, most):
         """The bytes of every bank the arena takes (of `most` in all), and the banks."""
