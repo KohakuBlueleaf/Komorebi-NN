@@ -15,6 +15,7 @@
 #include "kernels/plan/move.hpp"
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/reduce.hpp"
+#include "kernels/plan/scatter.hpp"
 #include "komorebi/abi/km_abi.h"
 
 namespace knn {
@@ -253,6 +254,7 @@ namespace knn {
             case Call::write:
             case Call::concat:
             case Call::gather:
+            case Call::scatter:
                 use = plan::Use::move;
                 break;
             case Call::map:
@@ -314,12 +316,11 @@ namespace knn {
             });
     }
 
-    void CardDevice::concat(Operands inputs, int dim, const Tensor& out) {
-        std::vector<Tensor> operands{out};
+    void CardDevice::concat(Operands inputs, int dim, const Operand& out) {
+        std::vector<Tensor> operands{out.base};
         for (const Operand& in : inputs) {
             operands.push_back(in.base);
         }
-        const Operand whole(out, cards());
         run("concat",
             std::move(operands),
             [&](int c, const plan::Card& at, Commands& commands) {
@@ -327,7 +328,7 @@ namespace knn {
                 for (const Operand& in : inputs) {
                     parts.push_back(view_of(in, c));
                 }
-                plan::plan_concat(parts, dim, view_of(whole, c), at, commands);
+                plan::plan_concat(parts, dim, view_of(out, c), at, commands);
             });
     }
 
@@ -663,10 +664,31 @@ namespace knn {
         missing("max_pool");
     }
 
+    static_assert(
+        static_cast<int>(nn::ScatterOp::kSmallest) == static_cast<int>(ScatterOp::min)
+    );
+
     void CardDevice::scatter(
-        ScatterOp, const Tensor&, const Operand&, const Operand&, int
+        ScatterOp op,
+        const Tensor& target,
+        const Operand& index,
+        const Operand& source,
+        int dim
     ) {
-        missing("scatter");
+        const Operand whole(target, cards());
+        run("scatter",
+            {target, index.base, source.base},
+            [&](int c, const plan::Card& at, Commands& commands) {
+                plan::plan_scatter(
+                    static_cast<nn::ScatterOp>(op),
+                    view_of(whole, c).store,
+                    dim,
+                    view_of(index, c),
+                    view_of(source, c),
+                    at,
+                    commands
+                );
+            });
     }
 
     void CardDevice::scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) {

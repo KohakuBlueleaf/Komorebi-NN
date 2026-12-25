@@ -46,9 +46,12 @@ view of it that has the asked shape.
 - `map`, `cast` and `normalize` run in the order of what they write in place, else of their first full operand (none
   of its dims broadcast) that is not row-major, else row-major; `concat` in that of its largest part. The result lies
   in it.
-- `conv`, `conv_input_grad` and `max_pool` make their images channels last: a dense [N, H, W, C] seen as
-  [N, C, H, W]. A device always takes images so; `Device::takes` is asked about any other, and what it does not take
-  is moved to channels last.
+- `conv`, `conv_input_grad` and `max_pool` make their images channels last: the matrix [N, H W, C], a row a pixel,
+  seen as [N, C, H, W]. Its tiles are full whatever the width, and flattening the pixels for attention is a view.
+  `map` and `concat` give an image in this form where the operand they follow has it, and a tensor torch marks
+  `channels_last` is stored so from its upload. Over cards an image is split by N or by C.
+- A device always takes images channels last; `Device::takes` is asked about any other, and what it does not take is
+  moved to channels last.
 - `attention`'s output lies as q does, and its gradients as q, k and v do, where `Device::takes` allows that order
   of an output. Heads split from a projection are then joined again by a view. The face asks `attends` and
   `attends_backward` about each call, and makes what the device does not take of `matmul` and `softmax`

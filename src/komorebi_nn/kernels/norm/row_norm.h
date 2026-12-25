@@ -1,5 +1,5 @@
-// y = (x - mean) rstd weight + bias over the last dimension of tiles: a core holds a tile
-// row in L1, and its statistics in a register, until y is made.
+// y = (x - mean) rstd weight + bias over the last dimension of tiles: a core holds a
+// tile row in L1, and its statistics in a register, until y is made.
 #pragma once
 
 #include <stdint.h>

@@ -241,6 +241,17 @@ def correlate(x, w, stride, before, dilation, sizes):
     return out
 
 
+def stored(shape, layout):
+    """The storage of an image [N, .., C]: its lines, its pixels or all as a matrix."""
+    batch, *size, channels = shape
+    pixels = int(np.prod(size))
+    return {
+        "lines": shape,
+        "images": [batch, pixels, channels],
+        "pixels": [batch * pixels, channels],
+    }[layout]
+
+
 def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     """A convolution of 1 to 3 dimensions with a random window, layout and groups."""
     dims = dims or int(rng.integers(1, 4))
@@ -268,8 +279,9 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         "stride": stride, "dilation": dilation, "before": before, "dtype": dtype,
     }  # fmt: skip
     case = Case(memory, rng, said)
-    # x lies channels last as pixels, or by its last dimension's lines, or as torch's.
-    layout = rng.choice(["pixels", "pixels", "lines", "first"])
+    # x lies channels last as pixels, an image's together or all, or by its last
+    # dimension's lines, or as torch's.
+    layout = rng.choice(["images", "pixels", "lines", "first"])
     said["layout"] = str(layout)
     if layout == "first":
         shape = [batch, channels, *size]
@@ -277,7 +289,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         view, x = (shape, strides_of(shape), 0), values
     else:
         last = [batch, *size, channels]
-        shape = last if layout == "lines" else [batch * int(np.prod(size)), channels]
+        shape = stored(last, layout)
         held, values = case.tensor(dtype, shape)
         steps = strides_of(last)
         view = ([batch, channels, *size], [steps[0], 1, *steps[1:-1]], 0)
@@ -285,15 +297,14 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     tiles = outputs * each * kernel[0] < 2000 and rng.random() < 0.5
     w_held, w = case.tensor(dtype, [outputs, each, *kernel], tiles)
     out_type = "fp32" if dtype == "fp32" or rng.random() < 0.2 else "bf16"
-    lines = rng.random() < 0.3
-    pixels = [batch, *out_size]
-    out_shape = [*pixels, outputs] if lines else [int(np.prod(pixels)), outputs]
+    out_layout = str(rng.choice(["images", "images", "pixels", "lines"]))
+    out_shape = stored([batch, *out_size, outputs], out_layout)
     out = card.Tensor(memory, out_type, out_shape, True)
     words, bias = [], None
     if rng.random() < 0.4:
         b_held, bias = case.tensor(dtype, [outputs])
         words = b_held.words()
-    said["out"] = [out_type, "lines" if lines else "pixels", bias is not None]
+    said["out"] = [out_type, out_layout, bias is not None]
     window = [batch, outputs, *out_size, *stride, *before, *dilation]
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
@@ -307,7 +318,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     case.scale = np.moveaxis(np.concatenate(scale, 1), 1, -1)
     if bias is not None:
         case.want, case.scale = case.want + bias, case.scale + np.abs(bias)
-    case.out, case.view = out, [*pixels, outputs]
+    case.out, case.view = out, [batch, *out_size, outputs]
     case.commands = memory.plan(
         "nn_plan_conv",
         [*held.words(*view), *w_held.words(), *out.words(), *words],
