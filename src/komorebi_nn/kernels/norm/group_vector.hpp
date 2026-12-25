@@ -1,9 +1,11 @@
-// The vector unit's part of a normalisation of groups. A vector is 8 columns, even or
-// odd, of 4 rows (a band); each of its 32 lanes adds up every fourth row of a column.
+// The vector unit's part of a normalisation of groups and its gradients. A vector is 8
+// columns, even or odd, of 4 rows (a band); each of its 32 lanes adds up every fourth
+// row of a column.
 #pragma once
 
 #include <stdint.h>
 
+#include "group_grad.h"
 #include "row_grad.h"
 #include "vector.hpp"
 
@@ -170,6 +172,141 @@ namespace nn::groups {
         make_columns<half, 1>(tiles);
         make_columns<half, 2>(tiles);
         make_columns<half, 3>(tiles);
+    }
+
+    // Of the gradients, whose registers have x from 0 on and g from kG on. The state:
+    // each column's mean, the sums of g and of g (x - mean); then what makes dx.
+    constexpr uint32_t kG = kGradBatch;
+    constexpr uint32_t kMean = 0, kSumG = 1, kSumGd = 2;
+    constexpr uint32_t kTimesG = 1, kTimesD = 2, kLess = 3;
+
+    // The state of vector `i` of columns in L2, L3, L4 and, with `all`, L6.
+    template <uint32_t i, bool all>
+    [[gnu::always_inline]] inline void load_state() {
+        constexpr uint32_t at = kState * kTile + rows::kColumns[i];
+        TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, at + band_row(kMean));
+        TTI_SFPLOAD(3, kFp32, ADDR_MOD_7, at + band_row(kSumG));
+        TTI_SFPLOAD(4, kFp32, ADDR_MOD_7, at + band_row(kSumGd));
+        if constexpr (all) {
+            TTI_SFPLOAD(6, kFp32, ADDR_MOD_7, at + band_row(kLess));
+        }
+    }
+
+    // x in L0, g in L1.
+    template <bool half, uint32_t i, uint32_t step>
+    [[gnu::always_inline]] inline void load_both() {
+        constexpr uint32_t in = rows::kColumns[i];
+        TTI_SFPLOAD(0, (half ? kBits : kFp32), ADDR_MOD_7, in);
+        if constexpr (half) {
+            TTI_SFPSHFT(16, 0, 0, 1);
+        }
+        TTI_SFPLOAD(1, (half ? kBits : kFp32), step, kG * kTile + in);
+        if constexpr (half) {
+            TTI_SFPSHFT(16, 0, 1, 1);
+        }
+        TTI_SFPMAD(0, p_sfpu::LCONST_1, 2, 0, 2);  // d
+    }
+
+    template <bool half, uint32_t i, uint32_t step>
+    [[gnu::always_inline]] inline void gather_vector() {
+        load_both<half, i, step>();
+        TTI_SFPMAD(1, p_sfpu::LCONST_1, 3, 3, 0);
+        TTI_SFPMAD(0, 1, 4, 4, 0);
+    }
+
+    template <bool half, uint32_t i>
+    [[gnu::always_inline]] inline void gather_columns(uint32_t tiles) {
+        constexpr uint32_t at = kState * kTile + rows::kColumns[i];
+        load_state<i, false>();
+        constexpr uint32_t length = half ? 28 : 20;
+        TTI_REPLAY(0, length, 1, 1);
+        gather_vector<half, i, kNextBand>();
+        gather_vector<half, i, kNextBand>();
+        gather_vector<half, i, kNextBand>();
+        gather_vector<half, i, kNextFaces>();
+#pragma GCC unroll 0
+        for (uint32_t faces = 1; faces < 2 * tiles; ++faces) {
+            TTI_REPLAY(0, length, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+        TTI_SFPSTORE(3, kFp32, ADDR_MOD_7, at + band_row(kSumG));
+        TTI_SFPSTORE(4, kFp32, ADDR_MOD_7, at + band_row(kSumGd));
+    }
+
+    // Tiles 0 .. tiles - 1 of x and g into the sums.
+    template <bool half>
+    __attribute__((noinline)) void gather(uint32_t tiles) {
+        gather_columns<half, 0>(tiles);
+        gather_columns<half, 1>(tiles);
+        gather_columns<half, 2>(tiles);
+        gather_columns<half, 3>(tiles);
+    }
+
+    // The first tile of x and of g with 0 in rows `lines` and on.
+    __attribute__((noinline)) void clear_below(uint32_t lines) {
+#pragma GCC unroll 0
+        for (uint32_t band = lines / 4; band < 8; ++band) {
+            const int32_t left = (int32_t(lines) - int32_t(band * 4)) * 16;
+#pragma GCC unroll 0
+            for (uint32_t i = 0; i < 4; ++i) {
+                v_if(vInt(sfpi::vConstTileId) >= left) {
+                    store(index(0, band, i), vInt(0));
+                    store(index(kG, band, i), vInt(0));
+                }
+                v_endif;
+            }
+        }
+    }
+
+    // dx = g times + d times' + less, but for its store.
+    template <bool half, uint32_t i>
+    [[gnu::always_inline]] inline void apply_vector() {
+        load_both<half, i, ADDR_MOD_7>();
+        TTI_SFPMAD(1, 3, 6, 1, 0);
+        TTI_SFPMAD(0, 4, 1, 1, 0);
+        if constexpr (half) {
+            TTI_SFPNOP;  // the sum does not wait for the product by itself
+            TTI_SFPIADD(0, 5, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+        }
+    }
+
+    template <bool half, uint32_t i, uint32_t step>
+    [[gnu::always_inline]] inline void store_applied() {
+        constexpr uint32_t format = half ? sfpi::SFPSTORE_MOD0_FMT_HI16 : kFp32;
+        TTI_SFPSTORE(1, format, step, rows::kColumns[i]);
+    }
+
+    template <bool half, uint32_t i>
+    [[gnu::always_inline]] inline void apply_columns(uint32_t tiles) {
+        load_state<i, true>();
+        constexpr uint32_t length = half ? 19 : 11;  // two bands but the last store
+        TTI_REPLAY(0, length, 1, 1);
+        apply_vector<half, i>();
+        store_applied<half, i, kNextBand>();
+        apply_vector<half, i>();
+        store_applied<half, i, kNextBand>();
+        TTI_REPLAY(0, length, 0, 0);
+        store_applied<half, i, kNextFaces>();
+#pragma GCC unroll 0
+        for (uint32_t faces = 1; faces < 2 * tiles; ++faces) {
+            TTI_REPLAY(0, length, 0, 0);
+            store_applied<half, i, kNextBand>();
+            TTI_REPLAY(0, length, 0, 0);
+            store_applied<half, i, kNextFaces>();
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
+    // Tiles 0 .. tiles - 1 of x made dx, a bf16 as the packer takes it, to nearest.
+    template <bool half>
+    __attribute__((noinline)) void apply(uint32_t tiles) {
+        if constexpr (half) {
+            TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);
+        }
+        apply_columns<half, 0>(tiles);
+        apply_columns<half, 1>(tiles);
+        apply_columns<half, 2>(tiles);
+        apply_columns<half, 3>(tiles);
     }
 
 }  // namespace nn::groups

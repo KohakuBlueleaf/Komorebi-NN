@@ -2,6 +2,7 @@
 // their results.
 #pragma once
 
+#include "group_grad.hpp"
 #include "group_norm.hpp"
 #include "reduce.hpp"
 #include "row_grad.hpp"
@@ -190,6 +191,11 @@ namespace nn::plan {
                 grad, x, mean, rstd, weight, dx, dweight, dbias, card, commands
             )
         ) {
+            return;
+        }
+        if (plan_group_gradients(
+            grad, x, mean, rstd, weight, dims, dx, dweight, dbias, card, commands
+        )) {
             return;
         }
         Steps normal;  // n in register 0

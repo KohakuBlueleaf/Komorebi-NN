@@ -90,27 +90,35 @@ namespace nn {
         }
     };
 
-    // The block. Places in the arena are in bytes from its start.
-    struct GroupNorm {
-        uint32_t x, x_page, y, y_page;  // bank addresses, and the views' first pages
-        uint32_t weight, weight_page, bias, bias_page;  // dense, a value a column
-        uint32_t mean, rstd;  // dense fp32, `stats` values an image
+    // What the blocks of a normalisation of groups and of its gradients have alike.
+    // Places in the arena are in bytes from its start.
+    struct GroupWork {
+        uint32_t x, x_page, g, g_page;  // bank addresses, and the views' first pages
+        uint32_t y, y_page;             // the result, of x's shape: y, or dx
+        uint32_t weight, weight_page;   // dense, a value a column
         CellGrid grid;
-        uint32_t high;       // tile rows of a matrix: an image is one or several
-        uint32_t lines;      // rows of a matrix' last tile row
-        uint32_t channels;   // columns of an image
-        uint32_t group;      // columns of a group
-        uint32_t stats;      // an image's groups, up to a multiple of four
-        uint32_t eps, over;  // fp32 bits; over: 1 / the elements of a group
-        uint32_t kept;       // tiles of a core that stay in L1 from sums to y
-        uint32_t places;     // of kBatch tiles, for those that are read twice
-        uint32_t senders;    // the most parts of a cell a core hears, both hops
+        uint32_t high;      // tile rows of a matrix: an image is one or several
+        uint32_t lines;     // rows of a matrix' last tile row
+        uint32_t channels;  // columns of an image
+        uint32_t group;     // columns of a group
+        uint32_t over;      // 1 / the elements of a group, fp32 bits
+        uint32_t tensors;   // read together: x, or x and g
+        uint32_t batch;     // the most tiles of each brought to the registers together
+        uint32_t kept;      // tiles of a core that stay in L1 from sums to the result
+        uint32_t places;    // of batches, for tiles that are read twice
+        uint32_t senders;   // the most parts of a cell a core hears, both hops
+        uint32_t share;     // bytes of a cell's parts, a multiple of 16
         uint32_t at_batches, at_notes, at_affine, at_page, at_factors, at_parts;
-        uint32_t at_lines, at_came, at_tiles;
-        uint8_t type, weight_type, bias_type, weighted;  // `type`: of x and y
+        uint32_t at_came, at_tiles;
+        uint8_t type, weight_type, bias_type, weighted;  // `type`: of all tiles
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);
+        }
+
+        // Of a tile of each tensor.
+        uint32_t set_bytes() const {
+            return tensors * page_bytes();
         }
 
         uint32_t groups() const {  // of an image
@@ -136,16 +144,26 @@ namespace nn {
         }
     };
 
+    // The block of the normalisation.
+    struct GroupNorm : GroupWork {
+        uint32_t bias, bias_page;  // as the weight
+        uint32_t mean, rstd;       // dense fp32, `stats` values an image
+        uint32_t stats;            // an image's groups, up to a multiple of four
+        uint32_t eps;              // fp32 bits
+        uint32_t at_lines;
+    };
+
     // What a core has of a group, and sends: elements, mean, squared distances from it.
     // Once those of all cores are joined: mean and rstd.
     struct GroupPart {
         float count, mean, squares, rstd;
     };
 
-    constexpr uint32_t kBatch = 4;          // tiles brought to the registers together
+    constexpr uint32_t kBatch = 4;          // GroupNorm's `batch`
     constexpr uint32_t kAffineBytes = 128;  // for a tile column's 32 weights, or biases
 
-    // Tiles of a run that lie below one another in the image and side by side in L1.
+    // Tiles of a run that lie below one another in the image and side by side in L1;
+    // of two tensors, those of x and then those of g.
     struct GroupBatch {
         uint32_t data, tile, count;
         uint32_t flags;  // BatchFlag
@@ -164,7 +182,7 @@ namespace nn {
     // A core's run cut in batches.
     class Batches {
     public:
-        Batches(const GroupNorm& p, uint32_t run) :
+        Batches(const GroupWork& p, uint32_t run) :
             p_(p), first_(p.grid.first(run)), end_(p.grid.first(run + 1)) {
             again();
         }
@@ -189,7 +207,7 @@ namespace nn {
             } else if (whole - in < count) {
                 count = whole - in;
             }
-            count = count < kBatch ? count : kBatch;
+            count = count < p_.batch ? count : p_.batch;
             const uint32_t from = at_ - first_;
             if (from >= p_.kept) {
                 batch.flags |= kReadTwice;
@@ -204,7 +222,7 @@ namespace nn {
         }
 
     private:
-        const GroupNorm& p_;
+        const GroupWork& p_;
         const uint32_t first_, end_;
         uint32_t at_;
     };
@@ -233,7 +251,7 @@ namespace nn {
         uint32_t first_cell, last_cell;
         uint32_t sides;  // cells shared with others may be: 1 or 2
 
-        GroupSeat(const GroupNorm& p, uint32_t run) :
+        GroupSeat(const GroupWork& p, uint32_t run) :
             first(p.grid.first(run)), end(p.grid.first(run + 1)) {
             first_cell = p.grid.cell_of(first);
             last_cell = p.grid.cell_of(end - 1);
@@ -245,7 +263,7 @@ namespace nn {
         }
 
         // Whether this core writes a cell's statistics: it has the cell's first tile.
-        bool tells(const GroupNorm& p, uint32_t cell) const {
+        bool tells(const GroupWork& p, uint32_t cell) const {
             const uint32_t tile = p.grid.band_of(cell).first;
             return tile >= first && tile < end;
         }
@@ -280,12 +298,12 @@ namespace nn {
         const GroupSeat here;
         const Side sides[2];
 
-        GroupTeams(const GroupNorm& p, uint32_t run) :
+        GroupTeams(const GroupWork& p, uint32_t run) :
             here(p, run), sides{side(p, run, 0), side(p, run, 1)} {
         }
 
     private:
-        Side side(const GroupNorm& p, uint32_t run, uint32_t which) const {
+        Side side(const GroupWork& p, uint32_t run, uint32_t which) const {
             const Team team = p.grid.team_of(here.cell(which));
             const bool shared = team.count > 1 && which < here.sides;
             return {team, TeamSeat(team, run), shared};

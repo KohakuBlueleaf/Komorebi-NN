@@ -1,28 +1,43 @@
-// The movers' parts of a normalisation of groups. Mover A reads the run's tiles and
-// gives each batch to compute as it lands: first to add up, then to make y of. Mover B
-// carries the parts between the cores that share a cell, then writes.
+// The movers' parts of a normalisation of groups and of its gradients. Mover A reads
+// the run's tiles and gives each batch to compute as it lands: first to add up, then to
+// make the result of. Mover B carries the parts between the cores that share a cell,
+// writes, and sees to the sums by column of a weight's and a bias' gradients.
 #pragma once
 
 #include <stdint.h>
 
+#include <type_traits>
+
 #include "../common/team.hpp"
 #include "../common/tokens.hpp"
 #include "../contract/cells.hpp"
+#include "group_grad.h"
 #include "group_norm.h"
+#include "read.hpp"
+#include "sums.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
 namespace nn {
 
-    template <typename Core>
+    // Notes that mover B gets before those of the result.
+    inline uint32_t notes_before(const GroupNorm& p, uint32_t run) {
+        return GroupSeat(p, run).notes(p);
+    }
+
+    inline uint32_t notes_before(const GroupGrad&, uint32_t) {
+        return 0;
+    }
+
+    template <typename Core, typename Block>
     class GroupReader {
-        // batches under way, a transaction id each; the weight's and the bias' own id
-        static constexpr uint32_t kTags = 8, kAffineTag = 9;
+        // batches under way, a transaction id each; the values a column have their own
+        static constexpr uint32_t kTags = 8, kValuesTag = 9;
 
     public:
         GroupReader(
             Core& core,
-            const GroupNorm& p,
+            const Block& p,
             uint32_t arena,
             uint32_t run,
             uint32_t work,
@@ -44,38 +59,12 @@ namespace nn {
             more_ = batches_.next(next_);
         }
 
-        // The weight's and the bias' values for the run's tile columns: all cores read
-        // the same page or two, so no more than that, and nothing waits for them but y.
-        void begin_affine() {
-            const CellGrid& grid = p_.grid;
-            const uint32_t begin = grid.column_of(grid.first(run_));
-            const uint32_t past = grid.column_of(grid.first(run_ + 1) - 1) + 1;
-            uint32_t to = arena_ + p_.at_affine;
-            noc_async_read_set_trid(kAffineTag);
-            for (uint32_t which = 0; which < 2; ++which) {
-                if (!(p_.weighted >> which & 1)) {
-                    to += (past - begin) * kAffineBytes;
-                    continue;
-                }
-                const uint32_t address = which == 0 ? p_.weight : p_.bias;
-                const uint32_t page = which == 0 ? p_.weight_page : p_.bias_page;
-                const uint32_t shift = (
-                    item_shift(which == 0 ? p_.weight_type : p_.bias_type)
-                );
-                for (uint32_t i = begin; i < past; ++i, to += kAffineBytes) {
-                    const uint32_t first = i % grid.wide * 32;
-                    noc_async_read_one_packet(
-                        page_noc(
-                            address,
-                            page + first / kPageItems,
-                            kPageItems << shift,
-                            first % kPageItems << shift
-                        ),
-                        to,
-                        32 << shift
-                    );
-                }
-            }
+        // The few values a column or a group: `begin()` starts their reads. Of a
+        // normalisation nothing waits for them but y.
+        template <typename Begin>
+        void begin_values(Begin begin) {
+            noc_async_read_set_trid(kValuesTag);
+            begin();
             noc_async_read_set_trid(0);
         }
 
@@ -121,7 +110,10 @@ namespace nn {
             };
             return (
                 (!reads_[number % kTags] || flushed(tag(number))) &&
-                (!(words_[number % kTags] & kMakes) || flushed(kAffineTag))
+                (
+                    (p_.tensors == 1 && !(words_[number % kTags] & kMakes)) ||
+                    flushed(kValuesTag)
+                )
             );
         }
 
@@ -144,7 +136,7 @@ namespace nn {
         }
 
         void begin() {
-            const uint32_t bytes = p_.page_bytes();
+            const uint32_t bytes = p_.page_bytes(), set = p_.set_bytes();
             const bool twice = next_.flags & kReadTwice;
             uint32_t at = 0;  // among the batches' descriptors
             if (twice) {
@@ -152,12 +144,12 @@ namespace nn {
                     return;
                 }
                 const uint32_t place = placed_++ % p_.places;
-                next_.data = arena_ + p_.at_tiles + (p_.kept + place * kBatch) * bytes;
+                next_.data = arena_ + p_.at_tiles + (p_.kept + place * p_.batch) * set;
                 at = p_.kept + place;
                 twice_ += pass_ == 0;
             } else {
                 const uint32_t from = next_.tile - p_.grid.first(run_);
-                next_.data = arena_ + p_.at_tiles + from * bytes;
+                next_.data = arena_ + p_.at_tiles + from * set;
                 at = from;
                 kept_ += pass_ == 0;
             }
@@ -167,13 +159,18 @@ namespace nn {
             if (reads) {
                 *batch = next_;
                 noc_async_read_set_trid(tag(begun_));
-                const uint32_t page = p_.x_page + p_.page_of(next_.tile);
-                for (uint32_t i = 0; i < next_.count; ++i) {
-                    noc_async_read_one_packet(
-                        page_noc(p_.x, page + i * p_.grid.wide, bytes, 0),
-                        next_.data + i * bytes,
-                        bytes
-                    );
+                const uint32_t page = p_.page_of(next_.tile);
+                uint32_t to = next_.data;
+                for (uint32_t t = 0; t < p_.tensors; ++t) {
+                    const uint32_t from = t == 0 ? p_.x : p_.g;
+                    const uint32_t first = page + (t == 0 ? p_.x_page : p_.g_page);
+                    for (uint32_t i = 0; i < next_.count; ++i, to += bytes) {
+                        noc_async_read_one_packet(
+                            page_noc(from, first + i * p_.grid.wide, bytes, 0),
+                            to,
+                            bytes
+                        );
+                    }
                 }
                 noc_async_read_set_trid(0);
             }
@@ -183,17 +180,17 @@ namespace nn {
             more_ = batches_.next(next_);
             if (!more_ && pass_ == 0) {
                 pass_ = kMakes;
-                notes_ = GroupSeat(p_, run_).notes(p_);
+                notes_ = notes_before(p_, run_);
                 batches_.again();
                 more_ = batches_.next(next_);
             }
         }
 
         Core& core_;
-        const GroupNorm& p_;
+        const Block& p_;
         const uint32_t arena_, run_, work_, drained_, freed_;
         Batches batches_;
-        uint32_t notes_ = 0;  // of the statistics, written before any y
+        uint32_t notes_ = 0;  // of the statistics, written before any result
         GroupBatch next_;
         bool more_;
         uint32_t depth_, pass_ = 0;
@@ -205,7 +202,71 @@ namespace nn {
         uint32_t added_ = 0, written_ = 0;
     };
 
-    template <typename Core>
+    // Starts the reads of a weight or a bias for the run's tile columns: all cores read
+    // the same page or two, so no more than that.
+    inline void read_columns(
+        const CellGrid& grid,
+        uint32_t run,
+        uint32_t address,
+        uint32_t page,
+        uint8_t type,
+        uint32_t to
+    ) {
+        const uint32_t begin = grid.column_of(grid.first(run));
+        const uint32_t past = grid.column_of(grid.first(run + 1) - 1) + 1;
+        const uint32_t shift = item_shift(type);
+        for (uint32_t i = begin; i < past; ++i, to += kAffineBytes) {
+            const uint32_t first = i % grid.wide * 32;
+            noc_async_read_one_packet(
+                page_noc(
+                    address,
+                    page + first / kPageItems,
+                    kPageItems << shift,
+                    first % kPageItems << shift
+                ),
+                to,
+                32 << shift
+            );
+        }
+    }
+
+    // What the run needs besides tiles.
+    inline void read_values_of(const GroupNorm& p, uint32_t arena, uint32_t run) {
+        const CellGrid& grid = p.grid;
+        const uint32_t columns = (
+            grid.column_of(grid.first(run + 1) - 1) + 1 -
+            grid.column_of(grid.first(run))
+        );
+        const uint32_t to = arena + p.at_affine;
+        if (p.weighted & 1) {
+            read_columns(grid, run, p.weight, p.weight_page, p.weight_type, to);
+        }
+        if (p.weighted & 2) {
+            const uint32_t after = to + columns * kAffineBytes;
+            read_columns(grid, run, p.bias, p.bias_page, p.bias_type, after);
+        }
+    }
+
+    inline void read_values_of(const GroupGrad& p, uint32_t arena, uint32_t run) {
+        const GroupSeat here(p, run);
+        for (uint32_t cell = here.first_cell; cell <= here.last_cell; ++cell) {
+            const uint32_t k = cell - cell / p.grid.cells() * p.grid.cells();
+            for (uint32_t which = 0; which < 2; ++which) {
+                read_values(
+                    which == 0 ? p.mean : p.rstd,
+                    p.stat_first(cell, which),
+                    p.groups_of(k).count,
+                    arena + p.stat_place(cell - here.first_cell, which)
+                );
+            }
+        }
+        if (p.weighted) {
+            const uint32_t to = arena + p.at_affine;
+            read_columns(p.grid, run, p.weight, p.weight_page, p.weight_type, to);
+        }
+    }
+
+    template <typename Block, typename Core>
     __attribute__((noinline)) bool read_groups(
         Core& core,
         const km::Block& block,
@@ -215,20 +276,21 @@ namespace nn {
         uint32_t freed,
         uint32_t rank
     ) {
-        if (block.bytes != sizeof(GroupNorm)) {
+        if (block.bytes != sizeof(Block)) {
             return false;
         }
-        for (uint32_t i = 0; i < sizeof(GroupNorm) / 4; ++i) {
+        for (uint32_t i = 0; i < sizeof(Block) / 4; ++i) {
             l1_words(arena)[i] = block.words[i];
         }
-        const GroupNorm& p = *reinterpret_cast<const GroupNorm*>(arena);
+        const Block& p = *reinterpret_cast<const Block*>(arena);
         if (!give(core, work, arena)) {
             return false;
         }
-        GroupReader<Core> reader(
-            core, p, arena, p.grid.run_of(rank), work, drained, freed
-        );
-        reader.begin_affine();
+        const uint32_t run = p.grid.run_of(rank);
+        GroupReader<Core, Block> reader(core, p, arena, run, work, drained, freed);
+        reader.begin_values([&] {
+            read_values_of(p, arena, run);
+        });
         return reader.run();
     }
 
@@ -238,7 +300,7 @@ namespace nn {
     template <typename Core>
     __attribute__((noinline)) bool share_groups(
         Core& core,
-        const GroupNorm& p,
+        const GroupWork& p,
         uint32_t arena,
         uint32_t cells,
         uint32_t run,
@@ -246,7 +308,7 @@ namespace nn {
         uint32_t came
     ) {
         const GroupTeams teams(p, run);
-        const uint32_t bytes = p.cell_groups() * sizeof(GroupPart);
+        const uint32_t bytes = p.share;
         uint32_t word = 0;
         const auto parts = [&](uint32_t side) {
             const uint32_t from = teams.here.cell(side) - teams.here.first_cell;
@@ -326,27 +388,9 @@ namespace nn {
         return core.flushed(km::kFlushAtomics, km::kStWriter);
     }
 
-    // Mover B's part.
+    // Writes what pack names, until its last word.
     template <typename Core>
-    __attribute__((noinline)) bool write_groups(
-        Core& core,
-        const km::Block& block,
-        uint32_t arena,
-        uint32_t cells,
-        uint32_t rank,
-        uint32_t done,
-        uint32_t freed,
-        uint32_t came
-    ) {
-        if (block.bytes != sizeof(GroupNorm)) {
-            return false;
-        }
-        const GroupNorm p = (
-            *reinterpret_cast<const GroupNorm*>(reinterpret_cast<uint32_t>(block.words))
-        );
-        if (!share_groups(core, p, arena, cells, p.grid.run_of(rank), done, came)) {
-            return false;
-        }
+    inline bool write_notes(Core& core, uint32_t done, uint32_t freed) {
         for (;;) {
             uint32_t at = 0;
             if (!take(core, done, at)) {
@@ -369,6 +413,38 @@ namespace nn {
                 return false;
             }
         }
+    }
+
+    // Mover B's part.
+    template <typename Block, typename Core>
+    __attribute__((noinline)) bool write_groups(
+        Core& core,
+        const km::Block& block,
+        uint32_t arena,
+        uint32_t cells,
+        uint32_t rank,
+        uint32_t done,
+        uint32_t freed,
+        uint32_t came
+    ) {
+        if (block.bytes != sizeof(Block)) {
+            return false;
+        }
+        const Block p = (
+            *reinterpret_cast<const Block*>(reinterpret_cast<uint32_t>(block.words))
+        );
+        if (
+            !share_groups(core, p, arena, cells, p.grid.run_of(rank), done, came) ||
+            !write_notes(core, done, freed)
+        ) {
+            return false;
+        }
+        if constexpr (std::is_same_v<Block, GroupGrad>) {
+            return (
+                p.sums.cores == 0 || share_sums(core, p.sums, arena, cells, done, came)
+            );
+        }
+        return true;
     }
 
 }  // namespace nn

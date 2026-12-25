@@ -4,169 +4,36 @@
 
 #include <stdint.h>
 
-#include "../common/copy.hpp"
-#include "../common/registers.hpp"
-#include "../common/tokens.hpp"
-#include "group_norm.h"
 #include "group_parts.hpp"
-#include "group_vector.hpp"
+#include "group_step.hpp"
 
 #if defined(COMPILE_FOR_TRISC)
 
 namespace nn {
 
-    // The buffers' numbers.
-    struct GroupTokens {
-        uint32_t work, done, drained, came;
-    };
-
-    // The steps: a batch's pages in L1 into the sums of its tile column, or to y.
-    class GroupStep : public Registers<DstSync::SyncFull> {
-        static constexpr DstSync kSync = DstSync::SyncFull;
-        static constexpr uint32_t kStateAt = 7;  // rows::kState
-
-    public:
-        GroupStep(const GroupNorm& p, uint32_t arena) :
-            p_(p), arena_(arena), bytes_(p.page_bytes()), wide_(p.type != kBf16) {
 #if defined(TRISC_MATH)
-            groups::set_steps();
-#endif
+    // A batch's part of its tile column's sums.
+    inline void add_batch(const GroupNorm& p, const GroupBatch& batch) {
+        const bool ragged = batch.flags & kRaggedRows;
+        const bool half = p.type == kBf16 && !ragged;
+        if (ragged && p.type == kBf16) {
+            raise_half(0);
         }
-
-        // Adds a batch up. `whole()` on pack when the page at at_page holds the sums of
-        // the tile column; `added()` when the batch's place is free.
-        template <typename Whole, typename Added>
-        void add(const GroupBatch& batch, Whole whole, Added added) {
-            if (!open_) {
-                MATH((_llk_math_wait_for_dest_available_<kSync>()));
-                open_ = true;
-            }
-            tiles_in(batch);
-#if defined(TRISC_MATH)
-            _llk_math_eltwise_sfpu_start_(0);
-            const bool ragged = batch.flags & kRaggedRows;
-            const bool half = !wide_ && !ragged;
-            if (ragged && !wide_) {
-                raise_half(0);
-            }
-            if (batch.flags & kColumnBegins) {
-                const uint32_t lines = ragged ? p_.lines : 32;
-                half ? groups::begin<true>(lines) : groups::begin<false>(lines);
-            }
-            if (ragged) {
-                groups::pad(p_.lines);
-            }
-            half ? groups::add<true>(batch.count) : groups::add<false>(batch.count);
-#endif
-            const bool ends = batch.flags & kColumnEnds;
-            const bool twice = batch.flags & kReadTwice;
-            if (!ends && !twice) {
-                return;
-            }
-            open_ = false;
-            MATH((_llk_math_dest_section_done_<kSync, true>()));
-#if defined(TRISC_PACK)
-            _llk_packer_wait_for_math_done_();
-            if (ends) {
-                pack_page(kStateAt, arena_ + p_.at_page, true);
-            }
-            section_packed(ends);
-            if (ends) {
-                TTI_STALLWAIT(p_stall::STALL_THCON, p_stall::PACK);
-                ckernel::tensix_sync();
-                invalidate_l1_cache();
-                whole();
-            }
-            if (twice) {
-                added();
-            }
-#endif
+        if (batch.flags & kColumnBegins) {
+            const uint32_t lines = ragged ? p.lines : 32;
+            half ? groups::begin<true>(lines) : groups::begin<false>(lines);
         }
-
-        void make(const GroupBatch& batch, uint32_t factors) {
-            MATH((_llk_math_wait_for_dest_available_<kSync>()));
-            if (batch.flags & kColumnBegins) {
-                UNPACK((bring(factors, true)));
-                MATH((brought(kStateAt, true)));
-            }
-            tiles_in(batch);
-#if defined(TRISC_MATH)
-            _llk_math_eltwise_sfpu_start_(0);
-            wide_ ? groups::make<false>(batch.count) : groups::make<true>(batch.count);
-            _llk_math_dest_section_done_<kSync, true>();
-#elif defined(TRISC_PACK)
-            _llk_packer_wait_for_math_done_();
-            for (uint32_t i = 0; i < batch.count; ++i) {
-                pack_page(i, batch.data + i * bytes_, wide_);
-            }
-            section_packed(batch.flags & kColumnEnds);
-#endif
+        if (ragged) {
+            groups::pad(p.lines);
         }
-
-    private:
-        void tiles_in(const GroupBatch& batch) {
-            MATH((TTI_STALLWAIT(
-                p_stall::STALL_MATH | p_stall::STALL_SYNC, p_stall::WAIT_SFPU
-            )));
-            for (uint32_t i = 0; i < batch.count; ++i) {
-                UNPACK((bring(batch.data + i * bytes_, wide_)));
-                MATH((brought(i, wide_)));
-            }
-        }
-
-#if defined(TRISC_PACK)
-        // The registers are math's again; what a tile column keeps stays to its end.
-        void section_packed(bool last) {
-            if (last) {
-                _llk_pack_dest_section_done_<kSync, true>();
-            } else {
-                _llk_pack_dest_section_done_<kSync, true, false>();
-            }
-        }
-#endif
-
-        const GroupNorm& p_;
-        const uint32_t arena_, bytes_;
-        const bool wide_;    // 32 bits an element
-        bool open_ = false;  // the registers are math's
-    };
-
-    // The cells this core shares, their parts joined over all their cores.
-    inline bool join_groups(
-        km::Compute& compute,
-        const GroupNorm& p,
-        uint32_t arena,
-        const GroupTeams& teams,
-        const GroupTokens& tokens
-    ) {
-        uint32_t word = 0;
-        for (const auto& side : teams.sides) {
-            if (side.shared) {
-                PACK((give(compute, tokens.done, 1)));
-            }
-        }
-        for (uint32_t hop = 0; hop < 2; ++hop) {
-            for (uint32_t side = 0; side < 2; ++side) {
-                const auto& [team, seat, shared] = teams.sides[side];
-                if (!shared || (hop == 1 && seat.lines == 1)) {
-                    continue;
-                }
-                if (!take(compute, tokens.came, word)) {
-                    return false;
-                }
-#if defined(TRISC_PACK)
-                const GroupParts parts(p, arena, teams.here);
-                if (hop == 0) {
-                    parts.join(side, 0, seat.length, seat.place);
-                    give(compute, tokens.done, 1);
-                } else {
-                    parts.join(side, p.senders - seat.lines, seat.lines, seat.line);
-                }
-#endif
-            }
-        }
-        return true;
+        half ? groups::add<true>(batch.count) : groups::add<false>(batch.count);
     }
+
+    inline void make_batch(const GroupNorm& p, const GroupBatch& batch) {
+        p.type == kBf16 ? groups::make<true>(batch.count)
+                        : groups::make<false>(batch.count);
+    }
+#endif
 
     __attribute__((noinline)) void make_groups(
         km::Compute& compute, uint32_t core, const GroupTokens& tokens
@@ -202,6 +69,10 @@ namespace nn {
             if ((word & kMakes) == 0) {
                 step.add(
                     batch,
+                    0,
+                    [&] {
+                        MATH((add_batch(p, batch)));
+                    },
                     [&] {
                         PACK((parts.fold(
                             p.grid.column_of(batch.tile), batch.tile + batch.count
@@ -214,7 +85,12 @@ namespace nn {
                 continue;
             }
             if (!joined) {
-                if (!join_groups(compute, p, arena, teams, tokens)) {
+                const auto join = [&](
+                    uint32_t side, uint32_t from, uint32_t count, uint32_t self
+                ) {
+                    PACK((parts.join(side, from, count, self)));
+                };
+                if (!join_groups(compute, p, teams, tokens, join)) {
                     break;
                 }
 #if defined(TRISC_PACK)
@@ -230,22 +106,13 @@ namespace nn {
                 joined = true;
             }
             const uint32_t which = p.grid.column_of(batch.tile) - column;
-            step.make(batch, arena + p.at_factors + which * 4096);
+            step.make(batch, arena + p.at_factors + which * 4096, [&] {
+                MATH((make_batch(p, batch)));
+            });
 #if defined(TRISC_PACK)
             const uint32_t at = (word & ~kMakes) - (arena + p.at_batches);
             note = notes + at / sizeof(GroupBatch) * sizeof(GroupNote);
-            if (!tell(
-                GroupNote{
-                    batch.data,
-                    p.y,
-                    p.y_page + p.page_of(batch.tile),
-                    batch.count,
-                    p.grid.wide,
-                    p.page_bytes(),
-                    0,
-                    p.page_bytes()
-                }
-            )) {
+            if (!tell(note_of(p, batch))) {
                 break;
             }
 #endif
