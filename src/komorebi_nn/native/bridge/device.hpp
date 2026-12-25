@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -228,6 +229,13 @@ namespace knn {
         virtual void reset_peak() = 0;
         // From now on the calls are timed, or no longer; the times since the last.
         virtual std::vector<Timed> time(bool on) = 0;
+        // From now on every word of the cores' working memory is `word` before each
+        // command, and of the storages between a call's commands when they are made; or
+        // the former alone, before number `only` of the commands, from 0. Each then
+        // runs by itself. Null: no longer.
+        virtual void poison(
+            std::optional<uint32_t> word, std::optional<int64_t> only
+        ) = 0;
 
         // ---- map ----
 

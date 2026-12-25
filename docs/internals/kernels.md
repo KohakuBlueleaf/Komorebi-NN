@@ -451,6 +451,13 @@ integer steps, bit for bit; with `--ops` each operation against float64. `bench_
 `bench_map.py` print times. `test_reduce.py` plans random reductions, and with `--card` runs and
 judges them; `bench_reduce.py` prints their times.
 
+`tests/queue/poisoned.py` finds what reads memory nothing has written: every family at drawn
+shapes, with the cards' working memory as it is, filled with NaN and filled with 1e30, all three bit
+for bit the same (3,900 cases in 50 seconds). `--run nan SCRIPT` runs any script so.
+It is `komorebi_nn.poison(value)`: from then on a command fills the arena of the cores the next one
+takes, and a call's scratch storages are filled when they are made. `poison(value, only=n)` fills the arena
+before one command alone, which tells which one is at fault; where none is, it is the scratch.
+
 ```sh
 export PYTHONPATH=src
 python tests/kernels/test_move.py --cases 3000
