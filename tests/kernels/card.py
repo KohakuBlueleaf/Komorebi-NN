@@ -115,7 +115,7 @@ class Memory:
         self.image = np.zeros((megabytes * 256 // banks * banks, PAGE), np.uint32)
         self.next = 0  # bytes of each bank given
         self.areas = {}  # by a command's block: the storages its call may touch
-        self.asked = np.zeros(8, np.uint64)  # of the NoC, movers.cpp's Counts
+        self.asked = np.zeros(7, np.uint64)  # of the NoC, movers.cpp's Counts
 
     @staticmethod
     def words(values):
@@ -176,7 +176,7 @@ class Memory:
     def run_blocks(self, cores, block):
         """A move by blocks by the movers' own code: its accesses checked, counted."""
         at, base = ctypes.c_void_p(self.image.ctypes.data), ctypes.c_uint32(self.base)
-        areas, asked = self.areas.get(block, []), (ctypes.c_uint64 * 8)()
+        areas, asked = self.areas.get(block, []), (ctypes.c_uint64 * 7)()
         more = self.words(areas), len(areas) // 5, cores, block, len(block), asked
         fault = self.lib.nn_run_blocks(at, base, self.banks, *more)
         if fault:

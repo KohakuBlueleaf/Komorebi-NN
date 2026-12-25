@@ -95,22 +95,32 @@ namespace nn {
         uint8_t nests;      // the copies as loops around a run; 0: by Runs' tables
         uint8_t run_bytes;  // of that run
         uint32_t run_from;  // the first one's place in a block's source pages
-        uint16_t own;       // blocks each core has for its own; the others are given
-        uint16_t batch;     // out so many at a time; 0: none are, all are shared evenly
         uint32_t keep;      // 1: pages are made on top of what the target holds
         Nest nest[kMostNests];
         BlockPart part[kMostParts];
         BlockLoop loop[kMostLoops];  // last: of a bound known, its walks are unrolled
     };
 
-    constexpr uint32_t kMostGiven = 8;
-    // Behind the descriptor: the numbers of the blocks given to this core, then the
-    // word for the answer of the core that gives them out.
-    constexpr uint32_t kNumbers = 64;
-    constexpr uint32_t kNumbersAt = (sizeof(Blocks) + 63) / 64 * 64;
-    constexpr uint32_t kAnswerAt = kNumbersAt + kNumbers * 4;
-    constexpr uint32_t kBlocksRoomAt = kAnswerAt + 64;
-    static_assert(2 * kMostRings + 2 * kMostGiven <= kNumbers);
+    // The blocks of core `rank` of `size`, side by side. The plan and the kernel both
+    // ask here: who makes what is never found out while the command runs.
+    struct BlockShare {
+        uint32_t first, count;
+        uint32_t start;  // of them the one it begins with: else all meet in one bank
+
+        BlockShare(const Blocks& p, uint32_t rank, uint32_t size) :
+            first(p.count * rank / size),
+            count(p.count * (rank + 1) / size - first),
+            start(count != 0 ? rank % count : 0) {
+        }
+
+        // The number of the block it makes as its `index`-th.
+        uint32_t number(uint32_t index) const {
+            const uint32_t at = start + index;
+            return first + (at < count ? at : at - count);
+        }
+    };
+
+    constexpr uint32_t kBlocksRoomAt = (sizeof(Blocks) + 63) / 64 * 64;
 
     constexpr uint32_t kFaceItems = 16;  // of a face's row
 
