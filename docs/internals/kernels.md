@@ -339,12 +339,30 @@ in one command. The matrix of scores never leaves the registers.
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0; one whose keys all have the same finite value, however low, gives their softmax.
-- Dropout: the row's tile of weights is drawn again for each tile, the numbers of the face's
-  composed form (`common/threefry.hpp`, `Weights` in attention.h), and set to 0 where they say so
-  before it meets v. The sum of P is taken before. The backward draws the same tile again.
+- Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
+  `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
+  they say so before it meets v. The sum of P is taken before. The backward draws the same tile
+  again. Which weights a seed drops is not what the composed form or the host drops for it: they
+  keep numbers of their own, at the same rate. `python docs/measure/dropout.py` reads the mask of
+  many calls and tells its rate and whether neighbours go together.
 - Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
 - fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
+
+Where the time goes, at HiFi2 (`python docs/measure/cores.py attention-4096 attention-1024 --fast`,
+one P150A):
+
+- 2 x 10 heads x 4096 x 4096 x 64 takes 1.73 ms, 855 cycles of a core for a tile of scores.
+- **Pack's thread fills first.** It issues the vector unit's work and every pack, while math makes
+  the next scores in the other half of Dst: the matrix unit works 0.19 of the time.
+- The vector unit works 430 of the 855 cycles: the powers about 290 (18 instructions for four
+  rows), the lanes' maxima and v about 130. With this power an attention cannot take much less than
+  half of what it takes now.
+- Beside it: the sums packed between the steps and v's flag read, 80; the last tile of powers, the
+  state and the packer's format switches, 70; a free slot of `stepped`, 45 (64 slots in place of 16
+  changed nothing). Some 200 more, around these in pack's thread, are not located.
+- 1024 x 1024 (0.27 to 0.32 ms) has too few rows a core to hide its start: the first blocks of
+  keys land 40 to 80 us in, and later on some cores than on others.
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 

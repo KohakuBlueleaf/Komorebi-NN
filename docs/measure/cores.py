@@ -52,6 +52,29 @@ def attention(heads, rows, keys):
     return lambda: F.scaled_dot_product_attention(q, k, v)
 
 
+def attention_backward(batch, heads, tokens, causal=False, dropout=0.0):
+    """The gradients of an attention of batch x heads over tokens x 64."""
+    q, k, v = (
+        tensor(batch, tokens, heads * 64)
+        .view(batch, tokens, heads, 64)
+        .transpose(1, 2)
+        .detach()
+        .requires_grad_()
+        for _ in range(3)
+    )
+    with torch.enable_grad():
+        out = F.scaled_dot_product_attention(
+            q, k, v, is_causal=causal, dropout_p=dropout
+        )
+    g = tensor(*out.shape, scale=tokens**-0.5)
+
+    def call():
+        with torch.enable_grad():
+            return torch.autograd.grad(out, (q, k, v), g, retain_graph=True)
+
+    return call
+
+
 def convolution(channels, outputs, size):
     """A 3 x 3 convolution of 2 images, channels last."""
     image = tensor(2, 4, size, size).to(memory_format=torch.channels_last)
@@ -92,6 +115,9 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "attention-1024": lambda: attention(20, 1024, 1024),
     "attention-4096": lambda: attention(10, 4096, 4096),
     "attention-text": lambda: attention(20, 1024, 77),
+    "backward-256": lambda: attention_backward(2, 8, 256),
+    "backward-language": lambda: attention_backward(64, 4, 256, True, 0.1),
+    "backward-diffusion": lambda: attention_backward(128, 4, 256),
     "gelu": lambda: elementwise(lambda x, _: F.gelu(x), 1024, 5120),
     "silu": lambda: elementwise(lambda x, _: F.silu(x), 1024, 5120),
     "gelu-backward": lambda: elementwise(torch.ops.aten.gelu_backward, 1024, 5120),

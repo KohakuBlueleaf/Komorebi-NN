@@ -35,6 +35,7 @@ namespace nn {
         uint8_t slots_rows, slots_keys, stages, lanes;
         uint8_t chunk;    // tiles of sums a core sends another at once
         uint8_t results;  // tiles of dk and dv written at once
+        uint8_t places;   // for a result in L1: compute fills one while one is written
 
         // L1, in bytes from the arena's start.
         uint32_t at_mask, at_blank, at_lines, at_lse, at_rows, at_turned, at_state;
@@ -43,6 +44,13 @@ namespace nn {
     };
 
     static_assert(sizeof(AttentionBackward) <= kBlockBytes);
+
+    // A place for a result: a turn's dq, or `results` tiles of dk and dv.
+    inline uint32_t result_bytes(const AttentionBackward& p) {
+        const uint32_t dq = uint32_t(p.block_rows) * p.head * tile_bytes(p.dq.type);
+        const uint32_t dk = p.results * tile_bytes(p.dk.type);
+        return dq > dk ? dq : dk;
+    }
 
     // Tiles of a turn's row: q's, g's, out's.
     inline uint32_t row_tiles(const AttentionBackward& p) {
