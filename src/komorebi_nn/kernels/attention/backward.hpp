@@ -332,7 +332,8 @@ namespace nn {
                     tile_regs_wait();
                     if (sees) {
                         pack_begin();
-                        PACK((vec::powers<1, true>()));
+                        // no row here has a v that cancels its scores: no cap
+                        PACK((vec::powers<1, false>()));
                         if (w_.drops) {
                             PACK((vec::fill_kept(w_.times)));
                             PACK((vec::drop(
