@@ -254,8 +254,9 @@ in one command. The matrix of scores never leaves the registers.
 - Dropout: the row's tile of weights is drawn again for each tile, the numbers of the face's
   composed form (`common/threefry.hpp`, `Weights` in attention.h), and set to 0 where they say so
   before it meets v. The sum of P is taken before. The backward draws the same tile again.
-- fp32, a mask beside causal, a scale below 0.01 and fewer heads of k than of q are composed of
-  matmul and softmax by the face (`Device::attends`).
+- Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
+- fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
+  512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 
@@ -267,7 +268,11 @@ in one command. The matrix of scores never leaves the registers.
   a reduction adds what each core gives for dk and dv.
 - With dropout g v^T is taken over the kept weights, and dv = P^T g too; m needs nothing, as `out`
   holds it.
-- The sums of a head's keys must fit the arena (`Device::attends_backward`), else it is composed.
+- Where heads of q share a head of k, one core takes them all in turn: their dk and dv are one sum.
+- The sums of dk and dv of the keys at hand fill at most half the arena. Longer keys are taken a
+  range a command, P from the same l and m, and a reduction adds the ranges' dq; 64 ranges at most.
+- Where both directions are asked and only one of them can be the kernel's, a call with dropout is
+  composed in both: the two number the weights of shared heads differently.
 
 One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which
 rounding it to bf16 is 1.7e-3:
