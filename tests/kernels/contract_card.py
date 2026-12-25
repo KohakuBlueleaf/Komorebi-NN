@@ -193,13 +193,16 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         cut = [int(rng.choice([0, 0, 0, 32, 5])), int(rng.choice([0, 0, 0, 32, 3]))]
         held = [rows + cut[0], columns + cut[1]]
         shape = [*batch, *(held[::-1] if turned else held)]
-        base, values = case.tensor(dtype, shape, tiles=rng.random() < 0.9)
+        joined = shape[-2] % 2 == 0 and rng.random() < 0.2  # two matrices seen as one
+        lies = [*shape[:-2], 2, shape[-2] // 2, shape[-1]] if joined else shape
+        base, values = case.tensor(dtype, lies, tiles=rng.random() < 0.9)
         strides = strides_of(shape)
         if turned:
             strides[-1], strides[-2] = strides[-2], strides[-1]
         offset = cut[0] * strides[-2] + cut[1] * strides[-1]
         view = [*batch, rows, columns], strides, offset
         said[name] = {"turned": turned, "cut": cut, "tiles": base.tiles}
+        said[name]["joined"] = joined
         return base.words(*view), seen(values, *view)
 
     a_words, a = operand(left, m, k, "a")
