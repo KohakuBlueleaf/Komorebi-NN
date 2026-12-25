@@ -301,6 +301,16 @@ namespace knn::face {
 
     // ---- dtypes and sizes ----
 
+    void only_device(c10::DeviceIndex index) {
+        TORCH_CHECK(
+            index <= 0,
+            "tt has one device, tt:0; got tt:",
+            static_cast<int>(index),
+            ". Several cards work as that one: open them with "
+            "komorebi_nn.mesh([0, 1])"
+        );
+    }
+
     void unsupported(const std::string& what) {
         TORCH_CHECK_NOT_IMPLEMENTED(false, "KomorebiNNUnsupportedOperator: ", what);
     }
