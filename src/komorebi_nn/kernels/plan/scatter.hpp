@@ -76,7 +76,7 @@ namespace nn::plan {
         const bool element = call.place == kAtElement || call.place == kAtColumn;
         const uint32_t item = item_shift(call.type);
         const uint32_t longest = std::min<uint32_t>(call.run, kPageItems);
-        call.parts = element ? 1 : (call.run + kPageItems - 1) / kPageItems;
+        call.parts = element ? call.run : (call.run + kPageItems - 1) / kPageItems;
         // a run that does not begin where a page's piece of it does lies in two
         const bool aligned = (
             call.run < kPageItems
@@ -108,20 +108,47 @@ namespace nn::plan {
         const int64_t groups = (
             call.place == kAtRow ? side.pages / side.wide * call.parts : side.pages
         );
+        // as few as the updates ask, as many as the groups' tables need
+        const uint32_t most_buckets = call.place == kAtRow ? 4096 : 8192;
         const uint32_t owners = (
-            std::clamp<int64_t>(units / 8, 1, std::min<int64_t>(card.cores, groups))
+            std::clamp<int64_t>(
+                std::max<int64_t>(
+                    units / 8, (groups + most_buckets - 1) / most_buckets
+                ),
+                1,
+                std::min<int64_t>(card.cores, groups)
+            )
         );
 
-        // the arena: a sender's pages, keys, values and notices, its two blocks, then
-        // an owner's entries, chains, sums, slots and rows of the source
+        // the arena: a sender's pages, keys, values and notices, its hot rows, its two
+        // blocks, then an owner's entries, chains, sums, slots and rows of the source
+        const bool order_free = (
+            call.op == kSum || call.op == kLargest || call.op == kSmallest
+        );
+        call.hot = (
+            order_free &&
+            (call.place == kAtRow || (call.place == kAtRun && call.pieces == 1))
+        );
         const uint32_t made = call.block * call.pieces;
         call.at_read = kReadAt;
+        if (!element) {
+            call.window = std::min<uint32_t>(call.window, 3);
+        }
         uint32_t at = (
             kReadAt + call.window * 4096 * (element ? 2 : 1) + to_64(made * 9) +
             kMostCores * sizeof(Notice)
         );
-        call.at_outbox = to_64(at);
-        call.outbox_bytes = to_64(made * 8 + kMostCores * 8);
+        call.at_hot = to_64(at);
+        at = call.at_hot;
+        if (call.hot) {
+            at += to_64(kHotTable * 8) + to_64(sizeof(RowSumJob)) + kStageBytes;
+        }
+        call.at_outbox = at;
+        call.sums_at = to_64(made * 8 + kMostCores * 8);
+        call.partial_bytes = element ? kPartialBytes : to_64(longest * 4);
+        call.outbox_bytes = (
+            call.sums_at + (call.hot ? kHotRows * call.partial_bytes : 0)
+        );
         if (element) {
             call.outbox_bytes = std::max(call.outbox_bytes, kMostSpan * kPartialBytes);
         }
@@ -136,17 +163,17 @@ namespace nn::plan {
                         : 12288
             )
         );
-        const uint32_t most_buckets = call.place == kAtRow ? 1024 : 8192;
         call.buckets = std::min<int64_t>((groups + owners - 1) / owners, most_buckets);
         call.at_buckets = to_64(call.at_store + call.store * (sizeof(Entry) + 2));
         call.at_partials = to_64(call.at_buckets + call.buckets * (sizeof(Bucket) + 2));
-        call.partials = element ? kPartials : 0;
-        call.at_slots = call.at_partials + call.partials * to_64(kPartialBytes);
+        call.partials = element || call.hot ? kPartials : 0;
+        call.at_slots = call.at_partials + call.partials * call.partial_bytes;
         uint32_t room = kOutsideMade - call.at_slots;
         if (call.place == kAtRow) {
+            // rows of 32 bits are added where they lie
             const uint32_t native = tiles * (kPageItems << item);
             call.acc_at = native;
-            call.slot_bytes = native + to_64(32 * longest * 4);
+            call.slot_bytes = native + (item == 2 ? 0 : to_64(32 * longest * 4));
             call.slots = 2;
         } else {
             call.slot_bytes = 4096;
@@ -161,6 +188,16 @@ namespace nn::plan {
         ) {
             throw std::logic_error("scatter: a core's memory does not hold the call");
         }
+        // Where an owner can apply its entries more than once and its groups all fit
+        // its slots, they stay there: a sum in bf16 is rounded once.
+        const bool rounds = (
+            made + units * call.pieces > call.store ||
+            int64_t(call.blocks) * (element ? kMostSpan : kHotRows) > call.partials
+        );
+        call.resident = (
+            call.type == kBf16 && (call.op == kSum || call.op == kProduct) && rounds &&
+            call.buckets <= call.slots
+        );
 
         const int64_t at_once = int64_t(owners) * call.buckets;
         for (int64_t first = 0; first < groups; first += at_once) {
@@ -288,8 +325,19 @@ namespace nn::plan {
         call.run = rows ? after : 1;
         call.wide = side.wide;
         call.height = target.height();
+        // a short run of dense rows goes element by element, its values with it
+        if (call.place == kAtRun && call.run <= kShortRun) {
+            call.place = kAtElement;
+        }
         const int64_t units = (
-            before * per * (rows ? (after + kPageItems - 1) / kPageItems : 1)
+            before * per *
+            (
+                call.place == kAtElement
+                    ? call.run
+                    : rows
+                        ? (after + kPageItems - 1) / kPageItems
+                        : 1
+            )
         );
         share_scatter(call, side, units, card, commands);
     }
