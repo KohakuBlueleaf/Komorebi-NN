@@ -496,6 +496,7 @@ const char* nn_run_blocks(
     std::memcpy(words, block, sizeof(Blocks));
     const Blocks& p = *reinterpret_cast<const Blocks*>(words);
     check_places(p, arena);
+    check(p.parts - 1u < kMostParts && p.count % p.parts == 0, "%u parts", p.parts);
     check(uint64_t(p.count) * cores <= UINT32_MAX, "%u blocks", p.count);
     const km::Block given{reinterpret_cast<const uint32_t*>(words), size};
     for (uint32_t rank = 0; rank < cores && wrong[0] == 0; ++rank) {

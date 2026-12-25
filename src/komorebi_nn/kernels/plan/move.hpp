@@ -638,7 +638,24 @@ namespace nn::plan {
         commands.push_back(std::move(command));
     }
 
-    // The inputs side by side along `dim` of `to`.
+    // `next`'s blocks done by the command before it as well; false: they are not alike.
+    inline bool join(Command& command, const Command& next, const Card& card) {
+        if (command.kernel != Kernel::move_blocks || next.kernel != command.kernel) {
+            return false;
+        }
+        Blocks all, more;
+        std::memcpy(&all, command.block.data(), sizeof(all));
+        std::memcpy(&more, next.block.data(), sizeof(more));
+        if (!add_part(all, more, card)) {
+            return false;
+        }
+        command.block = bytes_of(all);
+        command.cores = std::min(card.cores, all.count);
+        command.reads.push_back(next.reads[0]);
+        return true;
+    }
+
+    // The inputs side by side along `dim` of `to`; those alike in one command.
     inline void plan_concat(
         const std::vector<View>& inputs,
         size_t dim,
@@ -647,8 +664,16 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         View part = to;
+        const size_t first = commands.size();
         for (const View& input : inputs) {
+            const size_t had = commands.size();
             plan_move(input.sizes, input, part, card, commands);
+            if (
+                had != first && commands.size() == had + 1 &&
+                join(commands[had - 1], commands[had], card)
+            ) {
+                commands.pop_back();
+            }
             part.offset += input.sizes[dim] * to.strides[dim];
         }
     }

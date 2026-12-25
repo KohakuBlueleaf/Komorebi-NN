@@ -16,6 +16,9 @@ namespace nn {
         const Blocks& p, const BlockSide& s, uint32_t number, Visit visit
     ) {
         const bool from = &s == &p.from;
+        const uint32_t each = p.count / p.parts;
+        const BlockPart& part = p.part[number / each];
+        number %= each;
         uint32_t at[3] = {
             uint32_t(s.side.at.m), uint32_t(s.side.at.r), uint32_t(s.side.at.c)
         };
@@ -39,6 +42,7 @@ namespace nn {
                 (at[1] & 16) != 0 && s.bytes != kPageItems << s.side.item ? s.bytes : 0
             );
         }
+        page += from ? part.from : part.to;
         uint32_t counts[kMostSpans], turns[kMostSpans];
         for (uint32_t i = 0; i < s.spans; ++i) {
             const PageSpan& span = s.span[i];
@@ -157,7 +161,7 @@ namespace nn {
             return moved;
         };
         while (written < count || read < count) {
-            if (!step() && !core.wait(step)) {
+            if (!core.wait(step)) {
                 return false;
             }
         }

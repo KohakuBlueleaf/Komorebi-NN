@@ -11,6 +11,59 @@
 
 namespace nn::plan {
 
+    // The first page of a view as one of the storage's, taken out of the side.
+    inline uint32_t take_page(Side& side) {
+        Place& at = side.at;
+        const uint32_t page = (
+            side.tiles
+                ? at.m * side.matrix + at.r / 32 * side.wide + at.c / 32
+                : at.c / kPageItems
+        );
+        const int32_t across = side.tiles ? 32 : kPageItems;
+        at = {0, at.r % 32, at.c % across};
+        return page;
+    }
+
+    // `next` as a part of `all`, where they are alike but for the storage read and the
+    // pages; false: they are not.
+    inline bool add_part(Blocks& all, Blocks next, const Card& card) {
+        const uint32_t page_bytes = kPageItems << all.from.side.item;
+        const uint32_t was = all.from.side.address, is = next.from.side.address;
+        const uint32_t least = std::min(was, is), apart = std::max(was, is) - least;
+        const uint64_t count = uint64_t(all.count) + next.count;
+        if (
+            next.parts != 1 || all.parts == kMostParts || apart % page_bytes != 0 ||
+            next.count != all.count / all.parts || count * card.cores > UINT32_MAX
+        ) {
+            return false;
+        }
+        Blocks made = all;
+        for (Blocks* p : {&made, &next}) {
+            const BlockPart first{take_page(p->from.side), take_page(p->to.side)};
+            const uint32_t further = (
+                (p->from.side.address - least) / page_bytes * card.banks
+            );
+            for (uint32_t i = 0; i < p->parts; ++i) {
+                p->part[i].from += first.from + further;
+                p->part[i].to += first.to;
+            }
+            p->from.side.address = least;
+            p->from.side.pages = p->to.side.pages = 0;  // not the kernel's
+        }
+        const BlockPart last = next.part[0];
+        next.part[0] = {};
+        next.count = made.count;
+        next.parts = made.parts;
+        std::copy_n(made.part, kMostParts, next.part);
+        if (std::memcmp(&made, &next, sizeof(made)) != 0) {
+            return false;
+        }
+        made.part[made.parts++] = last;
+        made.count = count;
+        all = made;
+        return true;
+    }
+
     class BlockPlanner {
     public:
         // whole: every target page is one of the source.
@@ -304,6 +357,7 @@ namespace nn::plan {
                 return std::nullopt;
             }
             p.count = blocks();
+            p.parts = 1;
             p.way = way_;
             p.loops = loops_.size();
             p.run_loop = run_;

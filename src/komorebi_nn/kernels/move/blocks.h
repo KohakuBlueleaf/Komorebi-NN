@@ -10,6 +10,7 @@ namespace nn {
 
     constexpr uint32_t kMostSpans = 6;
     constexpr uint32_t kMostRings = 15;  // blocks a side holds: a read's tag for each
+    constexpr uint32_t kMostParts = 32;
     constexpr uint32_t kMostRuns = 2048;
     constexpr uint32_t kMostRows = 1024;
     constexpr uint32_t kMostOffsets = 2048;
@@ -66,9 +67,14 @@ namespace nn {
         PageSpan span[kMostSpans];
     };
 
+    // One of several moves alike but for their places: pages from the sides' first.
+    struct BlockPart {
+        uint32_t from, to;
+    };
+
     struct Blocks {
         BlockSide from, to;
-        uint32_t count;      // blocks
+        uint32_t count;      // blocks, of all parts together
         uint32_t at_tables;  // in the arena, Runs' three
         uint32_t at_stage;
         uint32_t stage_bytes;
@@ -76,8 +82,10 @@ namespace nn {
         uint8_t way;
         uint8_t loops, groups;
         uint8_t run_loop;  // the one whose turns are neighbours in L1 on both sides
-        uint8_t pad[3];
-        BlockLoop loop[kMostLoops];
+        uint8_t parts;
+        uint8_t pad[2];
+        BlockPart part[kMostParts];
+        BlockLoop loop[kMostLoops];  // last: of a bound known, its walks are unrolled
     };
 
     constexpr uint32_t kFaceItems = 16;  // of a face's row

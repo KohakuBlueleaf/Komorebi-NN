@@ -131,6 +131,9 @@ together, one tile of a transpose. It fits a core's L1, so each source page is r
 - Mover B writes the block's pages. Whole pages that only change places go from mover A to
   mover B with no compute between (`kWholePages`).
 
+A concat's inputs that are alike but for their place are parts of one command (`add_part`): six
+gradients of a chunk are one, not six.
+
 Where no block fits a core, two moves by blocks over tiles between them often do
 (`through_tiles`); the walk takes the rest.
 
