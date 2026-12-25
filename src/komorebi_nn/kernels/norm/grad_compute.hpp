@@ -158,6 +158,7 @@ namespace nn {
             if (summed) {
                 MATH((_llk_math_wait_for_dest_available_<kSync>()));
             }
+            NN_EVENT(kCame, piece.row);  // the row is added up: dx comes next
             MATH((grads::end_row(
                 p_.flags & kGradCentred, __builtin_bit_cast(float, p_.over)
             )));
