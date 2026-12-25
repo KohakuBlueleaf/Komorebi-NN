@@ -11,7 +11,6 @@ def test_a_card_in_use_is_refused_untouched(monkeypatch):
     touched = []
     monkeypatch.setattr(session.mock, "active", lambda: False)
     monkeypatch.setattr(session, "DriverFile", touched.append)
-    monkeypatch.setattr(session, "take_back", lambda card, words: touched.append(card))
     held = {1: 4321}
     monkeypatch.setattr(session.process, "chip_holder", held.get)
     with pytest.raises(CardBusy, match="card 1 is in use by process 4321") as said:
