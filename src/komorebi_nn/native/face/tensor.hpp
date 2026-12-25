@@ -111,6 +111,9 @@ namespace knn::face {
     // All that the storage of `t` holds is about to be overwritten: open terms, never
     // read, are dropped.
     void overwritten(const at::Tensor& t);
+    // out = `in`, an open bf16 tensor, cast to fp32: open too. False, with nothing done,
+    // where that cannot be.
+    bool widened(const at::Tensor& out, const at::Tensor& in);
     // out = f(a, b), linear in both (b: null for none), on the terms of open tensors:
     // the result is open too. False, with nothing done, where that cannot be.
     bool on_terms(

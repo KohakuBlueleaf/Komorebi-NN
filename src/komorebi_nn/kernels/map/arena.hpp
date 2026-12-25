@@ -24,9 +24,8 @@ namespace nn {
         uint32_t first;  // the outputs' page number of the first
         uint32_t count;
         uint32_t share;  // of a reduction: the core's number among its group's
-        uint32_t composed[kMapInputs]
-                         [kMostBatch];  // where a composed input's pages are
-        FoldPage pages[kMostBatch];     // of a reduction
+        uint32_t composed[kMapInputs][kMostBatch];  // where a walked input's pages are
+        FoldPage pages[kMostBatch];                 // of a reduction
         Slot slots[kMapOutputs];
     };
 
@@ -89,7 +88,7 @@ namespace nn {
             scalars(reinterpret_cast<const uint32_t*>(outputs + head->outputs)),
             sources(reinterpret_cast<const uint8_t*>(scalars + head->scalars)) {
             for (uint32_t i = 0; i < head->inputs; ++i) {
-                if (inputs[i].reading == kComposed) {
+                if (walked(inputs[i].reading)) {
                     const auto* loops = (
                         reinterpret_cast<const MapLoops*>(sources + sizeof(Side))
                     );

@@ -114,7 +114,7 @@ namespace nn {
                     reinterpret_cast<const uint8_t*>(uintptr_t(
                         input.reading == kHeld
                             ? held
-                            : input.reading == kComposed
+                            : walked(input.reading)
                                 ? batch.composed[step->a][i]
                                 : batch.data + areas.inputs[step->a] + i * in_bytes
                     ))
@@ -125,8 +125,14 @@ namespace nn {
                 );
                 for (uint32_t n = 0; n < kPageItems; ++n) {
                     const uint32_t size = 1u << item_shift(output.type);
+                    uint32_t at = n;
+                    if (input.reading > kComposed) {  // math spreads its line
+                        const uint32_t right = n >> 8 & 1;
+                        const uint32_t far = input.reading == kRowFaces ? 256 : 16;
+                        at = right * far + (n & 15);
+                    }
                     std::memcpy(
-                        to + n * size, from + (n << l1_shift(input.type)), size
+                        to + n * size, from + (at << l1_shift(input.type)), size
                     );
                 }
             }

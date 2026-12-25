@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../common/threefry.hpp"
 #include "codes.h"
 
 #if defined(TRISC_MATH)
@@ -1463,42 +1464,6 @@ namespace nn {
         bool tiles;
     };
 
-    constexpr uint32_t kSame = sfpi::SFPIADD_MOD1_CC_NONE;  // lane flags stay
-
-    // A round of Threefry on registers 0 and 1: a += b, b = (b turned left) ^ a.
-    template <int kTurn>
-    inline __attribute__((always_inline)) void mix() {
-        TTI_SFPIADD(0, 1, 0, kSame);
-        TTI_SFPSHFT(kTurn, 1, 2, 5);  // 2 = 1 << turn
-        TTI_SFPSHFT((kTurn - 32) & 0xFFF, 1, 1, 5);
-        TTI_SFPXOR(0, 2, 1, 0);
-        TTI_SFPXOR(0, 0, 1, 0);
-    }
-
-    // The key's words after every fourth round, kStep / 4 of them; they are Prgm0 to 2.
-    template <int kStep>
-    inline __attribute__((always_inline)) void add_key() {
-        TTI_SFPIADD(0, 12 + kStep % 3, 0, kSame);
-        TTI_SFPIADD(0, 12 + (kStep + 1) % 3, 1, kSame);
-        TTI_SFPIADD(kStep, 1, 1, kSame | sfpi::SFPIADD_MOD1_ARG_IMM);
-    }
-
-    // 13 rounds on registers 0 and 1, the counters' words with the key's first added.
-    __attribute__((noinline)) void threefry() {
-        const auto four = []<int kA, int kB, int kC, int kD, int kStep>()
-                              __attribute__((always_inline)) {
-                                  mix<kA>();
-                                  mix<kB>();
-                                  mix<kC>();
-                                  mix<kD>();
-                                  add_key<kStep>();
-                              };
-        four.operator()<13, 15, 26, 6, 1>();
-        four.operator()<17, 29, 16, 24, 2>();
-        four.operator()<13, 15, 26, 6, 3>();
-        mix<17>();
-    }
-
     // Register `from`, a word, as the draw's number at `at`; register 7: a bf16's mask.
     inline void store_word(uint32_t code, uint32_t from, uint32_t at, bool halves) {
         if (code == kDrawBits) {
@@ -1584,7 +1549,7 @@ namespace nn {
         const bool halves = scalars[kHalves];
         sfpi::vConstIntPrgm0 = static_cast<int>(key[0]);
         sfpi::vConstIntPrgm1 = static_cast<int>(key[1]);
-        sfpi::vConstIntPrgm2 = static_cast<int>(0x1BD11BDA ^ key[0] ^ key[1]);
+        sfpi::vConstIntPrgm2 = static_cast<int>(third_key(key[0], key[1]));
         {
             const vInt id = sfpi::vConstTileId;  // 16 times the row and the even column
             sfpi::l_reg[sfpi::LRegs::LReg3] = (
@@ -1619,7 +1584,7 @@ namespace nn {
                 TTI_SFPIADD(0, 6, 0, kSame);
             }
             load_value(1, scalars[kCounterHigh]);
-            threefry();
+            threefry<12>();  // Prgm0 to 2
             if (code == kDrawNormal) {
                 TTI_SFPSHFT(-1 & 0xFFF, 1, 1, 5);
                 TTI_SFPSHFT(1, 1, 1, 5);

@@ -1,6 +1,7 @@
 #include "bridge/card/device.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -176,6 +177,54 @@ namespace knn {
         return at;
     }
 
+    void CardDevice::poison(std::optional<uint32_t> word, std::optional<int64_t> only) {
+        poison_only_ = only.value_or(-1);
+        poisonable_ = 0;
+        poison_ = word ? static_cast<int64_t>(*word) : -1;
+    }
+
+    void CardDevice::fill_arenas(const std::vector<std::optional<Command>>& commands) {
+        const uint32_t kernel = kernels_.at(static_cast<size_t>(plan::Kernel::poison));
+        std::vector<std::optional<Command>> fills(commands.size());
+        for (size_t c = 0; c < commands.size(); ++c) {
+            if (commands[c]) {
+                Command& fill = fills[c].emplace();
+                fill.handler = kernel & 0xFF;
+                fill.program = kernel >> 8;
+                fill.cores = commands[c]->cores;
+                fill.args[0] = static_cast<uint32_t>(poison_.load());
+            }
+        }
+        queue_->wait(queue_->last());
+        const int64_t number = poisonable_++, only = poison_only_;
+        if (only < 0 || only == number) {
+            queue_->wait(queue_->call("poison", {}, {}, fills));
+        }
+    }
+
+    // The first of the commands that use the scratch.
+    void CardDevice::fill_scratch(
+        uint32_t address, uint64_t bytes, uint32_t page_bytes, Commands& commands
+    ) {
+        const auto word = static_cast<uint32_t>(poison_.load());
+        const DType type = (
+            page_bytes == bytes_of(DType::fp32, kPageElements)
+                ? DType::fp32
+                : page_bytes == bytes_of(DType::bf16, kPageElements)
+                    ? DType::bf16
+                    : DType::u8
+        );
+        const plan::Store store{
+            address,
+            static_cast<uint8_t>(type),
+            false,
+            {static_cast<int64_t>(bytes / page_bytes) * kPageElements}
+        };
+        const plan::Card at{workers(0), queue_->banks(), {}, 0, {}};
+        const double value = type == DType::u8 ? 127 : std::bit_cast<float>(word);
+        fill(plan::View::whole(store), value, at, commands);
+    }
+
     void CardDevice::run(
         const char* name, std::vector<Tensor> operands, const Planner& plan
     ) {
@@ -191,7 +240,13 @@ namespace knn {
                 between.shape = {pages * kPageElements};
                 between.storage = queue_->allocate(bytes);
                 operands.push_back(between);
-                return address(between, c);
+                const uint32_t to = address(between, c);
+                if (poison_ >= 0 && poison_only_ < 0) {
+                    fill_scratch(
+                        to, bytes[c] * queue_->banks(), page_bytes, planned[c]
+                    );
+                }
+                return to;
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
@@ -255,6 +310,9 @@ namespace knn {
                 commands[c] = command;
                 name_all(from.reads, c, reads);
                 name_all(from.writes, c, writes);
+            }
+            if (poison_ >= 0) {
+                fill_arenas(commands);
             }
             queue_->call(name, reads, writes, commands);
         }
@@ -526,11 +584,11 @@ namespace knn {
         uint32_t dims,
         double eps,
         const Operand& y,
-        const Tensor& mean,
-        const Tensor& rstd
+        const Operand& mean,
+        const Operand& rstd
     ) {
         run("normalize",
-            given({y.base, mean, rstd, x.base, weight.base, bias.base}),
+            given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
             [&](int c, const plan::Card& at, Commands& commands) {
                 CardViews seen{cards(), c};
                 if (x.local(c).count() != 0) {
@@ -615,17 +673,51 @@ namespace knn {
     namespace {
 
         void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
-            const bool plain = !how.mask && !how.causal && how.offsets_q.empty();
-            if (!plain || q.shape[1] != k.shape[1]) {
+            const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
+            if (!plain || q.shape[1] % k.shape[1] != 0 || how.scale < kLeastScale) {
                 throw Error(
-                    "attention: a mask, causal, packed sequences and shared heads of k "
-                    "and v do not run on the cards yet; compose it under "
+                    "attention: a mask with causal, packed sequences and a scale below "
+                    "0.01 do not run on the cards yet; compose it under "
                     "torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
                 );
             }
         }
 
+        // Card `card`'s part of what a call asks of the weights; `mask` is kept there.
+        plan::Weighing weighing(
+            const Attention& how, const Operand& q, int card, plan::View& mask
+        ) {
+            plan::Weighing out;
+            if (how.mask) {
+                mask = view_of(how.mask, card);
+                out.mask = &mask;
+            }
+            out.causal = how.causal;
+            out.dropout = how.dropout;
+            out.draw = {how.draw.seed, how.draw.offset, false, list(how.draw.steps)};
+            const Dims first = q.start(card);
+            for (int i = 0; i < 3; ++i) {
+                out.draw.offset += static_cast<uint64_t>(first[i] * how.draw.steps[i]);
+            }
+            return out;
+        }
+
+        std::vector<Tensor> with_mask(
+            std::vector<Tensor> operands, const Operand& mask
+        ) {
+            if (mask) {
+                operands.push_back(mask.base);
+            }
+            return operands;
+        }
+
     }  // namespace
+
+    bool CardDevice::attends(
+        DType dtype, const Dims& q, const Dims& v, bool plain
+    ) const {
+        return plain && dtype == DType::bf16 && plan::fits_attention(q[1], v[1]);
+    }
 
     bool CardDevice::attends_backward(
         DType dtype, const Dims& q, const Dims& v, bool plain
@@ -653,13 +745,14 @@ namespace knn {
             operands.push_back(lse);
         }
         run("attention",
-            operands,
+            with_mask(operands, how.mask),
             [&](int c, const plan::Card& at, Commands& commands) {
                 if (q.local(c).count() == 0) {
                     return;
                 }
                 const plan::View sums = lse ? view_of(Operand(lse, cards()), c)
                                             : plan::View{};
+                plan::View mask;
                 plan::plan_attention(
                     view_of(q, c),
                     view_of(k, c),
@@ -667,6 +760,7 @@ namespace knn {
                     view_of(out, c),
                     lse ? &sums : nullptr,
                     how.scale,
+                    weighing(how, q, c, mask),
                     fidelity(),
                     at,
                     commands
@@ -688,21 +782,25 @@ namespace knn {
     ) {
         plain_attention(how, q, k);
         run("attention_backward",
-            {
-                grad.base,
-                q.base,
-                k.base,
-                v.base,
-                out.base,
-                lse.base,
-                dq.base,
-                dk.base,
-                dv.base
-            },
+            with_mask(
+                {
+                    grad.base,
+                    q.base,
+                    k.base,
+                    v.base,
+                    out.base,
+                    lse.base,
+                    dq.base,
+                    dk.base,
+                    dv.base
+                },
+                how.mask
+            ),
             [&](int c, const plan::Card& at, Commands& commands) {
                 if (q.local(c).count() == 0) {
                     return;
                 }
+                plan::View mask;
                 plan::plan_attention_backward(
                     view_of(grad, c),
                     view_of(q, c),
@@ -711,6 +809,7 @@ namespace knn {
                     view_of(out, c),
                     view_of(lse, c),
                     how.scale,
+                    weighing(how, q, c, mask),
                     fidelity(),
                     view_of(dq, c),
                     view_of(dk, c),
