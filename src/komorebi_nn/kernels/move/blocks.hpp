@@ -141,9 +141,6 @@ namespace nn {
             return false;
         }
         const bool whole = p.way == kWholePages;
-        // fewer rows than a face has lie in its two halves of the tile
-        const uint32_t packets = s.side.tiles && s.part < 16 ? 2 : 1;
-        const uint32_t bytes = s.bytes / packets, face = 256 << s.side.item;
         const uint32_t next = whole ? tokens.ready : tokens.work;
         core.consume(tokens.drained);
         core.consume(tokens.freed);
@@ -155,6 +152,45 @@ namespace nn {
         const uint32_t ahead = s.rings > 2 ? p.batch : 0;
         bool more = p.batch != 0;  // there may be some left
         uint32_t known = share.own(), asked = 0, given = 0, read = 0, written = 0;
+        // Room for a block's source, and for its target where that is read too.
+        const auto has_room = [&] {
+            return (
+                asked - read < s.rings && (p.keep == 0 || asked - written < p.to.rings)
+            );
+        };
+        // Whether a block has more reads than its tag's counter holds.
+        const bool many = 2 * s.slots + p.to.slots > NOC_MAX_TRANSACTION_ID_COUNT;
+        // Asks for the pages of block `asked` on a side.
+        const auto bring = [&](
+            const BlockSide& side, uint32_t tag
+        ) __attribute__((noinline)) {
+            // fewer rows than a face has lie in its two halves of the tile
+            const uint32_t packets = side.side.tiles && side.part < 16 ? 2 : 1;
+            const uint32_t bytes = side.bytes / packets, face = 256 << side.side.item;
+            const uint32_t to = block_at(side, arena, asked);
+            const uint32_t page_bytes = kPageItems << side.side.item;
+            block_pages(
+                p,
+                side,
+                share.number(asked),
+                [&](uint32_t page, uint32_t slot, uint32_t offset) {
+                    for (uint32_t i = 0; i < packets; ++i) {
+                        while (
+                            many && noc_available_transactions(noc_index, tag) == 0
+                        ) {
+                            // the tag's counter holds no more reads
+                        }
+                        noc_async_read_one_packet(
+                            page_noc(
+                                side.side.address, page, page_bytes, offset + i * face
+                            ),
+                            to + slot * side.bytes + i * bytes,
+                            bytes
+                        );
+                    }
+                }
+            );
+        };
         const auto step = [&] {
             bool moved = false;
             for (; read < given && unread(tokens.drained) != 0; ++read, moved = true) {
@@ -176,7 +212,7 @@ namespace nn {
             }
             if (
                 more && !tickets.asked() && known - asked <= ahead &&
-                (ahead != 0 || asked - read < s.rings)
+                (ahead != 0 || has_room())
             ) {
                 tickets.ask();
             }
@@ -189,33 +225,13 @@ namespace nn {
                 ++given;
                 return give(core, next, given);
             }
-            if (asked < known && asked - read < s.rings) {
+            if (asked < known && has_room()) {
                 const uint32_t tag = 1 + asked % s.rings;
                 noc_async_read_set_trid(tag);
-                const uint32_t to = block_at(s, arena, asked);
-                const uint32_t page_bytes = kPageItems << s.side.item;
-                block_pages(
-                    p,
-                    s,
-                    share.number(asked),
-                    [&](uint32_t page, uint32_t slot, uint32_t offset) {
-                        for (uint32_t i = 0; i < packets; ++i) {
-                            while (
-                                s.slots * packets > NOC_MAX_TRANSACTION_ID_COUNT &&
-                                noc_available_transactions(noc_index, tag) == 0
-                            ) {
-                                // the tag's counter holds no more reads
-                            }
-                            noc_async_read_one_packet(
-                                page_noc(
-                                    s.side.address, page, page_bytes, offset + i * face
-                                ),
-                                to + slot * s.bytes + i * bytes,
-                                bytes
-                            );
-                        }
-                    }
-                );
+                bring(s, tag);
+                if (p.keep != 0) {
+                    bring(p.to, tag);
+                }
                 ++asked;
                 return true;
             }

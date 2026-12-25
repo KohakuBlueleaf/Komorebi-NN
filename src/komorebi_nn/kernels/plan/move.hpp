@@ -748,7 +748,7 @@ namespace nn::plan {
         std::memcpy(&all, command.block.data(), sizeof(all));
         std::memcpy(&more, next.block.data(), sizeof(more));
         all.own = more.own = all.batch = more.batch = 0;
-        if (!add_part(all, more, card)) {
+        if (all.keep || more.keep || !add_part(all, more, card)) {
             return false;
         }
         command.cores = std::min(card.cores, all.count);

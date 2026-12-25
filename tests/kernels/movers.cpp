@@ -92,6 +92,7 @@ namespace {
     Tile* here = tiles;  // the core of the CPU that runs
     uint32_t cores_used = 0, slot_used = 0;
     uint32_t block_bytes = 0;  // of a block's source pages
+    bool keeps = false;        // Blocks::keep
 
     // The first fault of a command, kept.
     bool check(bool fine, const char* format, ...) {
@@ -291,12 +292,13 @@ inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes
     const uint32_t tag = here->tag;
     const Zone& source = here->source;
     const Zone ring{source.at + (tag - 1) * block_bytes, block_bytes};
+    const bool kept = keeps && here->target.holds(to, bytes);  // the target's old page
     ++counts.reads;
     counts.read_bytes += bytes;
     if (
         !sound(access, 64) || dram(access, false) == nullptr ||
         !check(
-            tag != 0 && source.holds(to, bytes) && ring.holds(to, bytes),
+            tag != 0 && (kept || (source.holds(to, bytes) && ring.holds(to, bytes))),
             "read of %u bytes to arena byte %d with tag %u",
             bytes,
             int(to - source.at),
@@ -511,6 +513,7 @@ namespace {
         const uint32_t arena = tile.arena;
         const bool tables = p.way != kTurnTiles && p.way != kWholePages && p.nests == 0;
         block_bytes = p.from.slots * p.from.bytes;
+        keeps = p.keep != 0;
         const uint32_t made = p.to.slots * p.to.bytes;
         tile.source = {arena + p.from.at, p.from.rings * block_bytes};
         tile.target = {arena + p.to.at, p.to.rings * made};

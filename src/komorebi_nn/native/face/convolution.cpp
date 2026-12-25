@@ -225,7 +225,9 @@ namespace knn::face {
                 windows = windows.unflatten(n + 1, {groups, in})
                               .movedim(n + 1, 0)
                               .movedim(n + 2, -1);
-                met = windows.reshape({groups, rows, taps * in});
+                met = at::empty({groups, rows, taps * in}, x.options());
+                elements(met);  // it lies as the product reads it, not as the image
+                write_into(met.view(windows.sizes()), WriteOp::put, elements(windows));
             }
             const T sums = channels_last(grad)
                                .reshape({rows, groups, out / groups})

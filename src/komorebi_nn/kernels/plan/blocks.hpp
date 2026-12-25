@@ -133,7 +133,7 @@ namespace nn::plan {
             const double read = (
                 std::max(apart, p.from.slots * p.from.bytes / reads / kBankBytes)
             );
-            const double written = double(p.to.slots) * p.to.bytes;
+            const double written = double(p.to.slots) * p.to.bytes * (p.keep ? 2 : 1);
             const double byte = p.nests != 0 ? 0.75
                                              : 1.5;  // of a core: loops or tables
             const double core = turns * (written * byte + reads * kAsk);
@@ -164,8 +164,8 @@ namespace nn::plan {
         bool read_loops() {
             const Side &from = move_.from, &to = move_.to;
             if (
-                move_.gather || move_.keep || from.divided || from.item != to.item ||
-                to.at.r % 32 || to.at.c % (to.tiles ? 32 : kPageItems)
+                move_.gather || from.divided || from.item != to.item ||
+                (whole_ && move_.keep)
             ) {
                 return false;
             }
@@ -230,7 +230,7 @@ namespace nn::plan {
             if (along_from != kNone && along_from == along_to) {
                 way_ = kCopyRuns;
                 run_ = along_from;
-            } else if (along_from != kNone && along_from == down_to) {
+            } else if (along_from != kNone && along_from == down_to && !move_.keep) {
                 const bool alone = down_from != kNone && down_from == along_to;
                 way_ = alone && turned_pages() ? kTurnTiles : kCopyThenTurn;
                 run_ = along_from;
@@ -326,17 +326,29 @@ namespace nn::plan {
                     for (const uint32_t axis : {kAxisR, kAxisC}) {
                         const std::vector<int> found = fine_loops(from, axis);
                         const int64_t page = page_of(from, axis);
+                        const Place& at = move_.to.at;
+                        // the target's first page is not whole: one block has them all
+                        const bool shifted = (
+                            !from && (axis == kAxisR ? at.r : at.c) % page != 0
+                        );
                         for (size_t i = 0; i < found.size(); ++i) {
                             Turns& loop = loops_[found[i]];
                             const int64_t step = (from ? loop.from : loop.to).step;
                             raise(loop, page / std::gcd(step, page));
-                            if (i + 1 < found.size()) {
+                            if (i + 1 < found.size() || shifted) {
                                 raise(loop, loop.turns);
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Whether every block is full: a copy takes no less than a block's all.
+        bool filled() const {
+            return std::all_of(loops_.begin(), loops_.end(), [](const Turns& loop) {
+                return loop.turns % loop.each == 0;
+            });
         }
 
         uint64_t blocks() const {
@@ -358,7 +370,7 @@ namespace nn::plan {
                     blocks() >= 2 * kBlocksACore * card_.cores
                 ) {
                     loop.each *= 2;
-                    if (!in_part()) {
+                    if (!in_part() || (move_.keep && !filled())) {
                         loop.each /= 2;
                         break;
                     }
@@ -409,6 +421,9 @@ namespace nn::plan {
         std::optional<Blocks> with(int64_t part) {
             part_ = part;
             close();
+            if (move_.keep && !filled()) {
+                return std::nullopt;
+            }
             if (!in_part()) {
                 return std::nullopt;
             }
@@ -422,6 +437,7 @@ namespace nn::plan {
             }
             p.count = blocks();
             p.parts = 1;
+            p.keep = move_.keep;
             p.way = way_;
             p.loops = loops_.size();
             p.run_loop = run_;
