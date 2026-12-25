@@ -46,14 +46,16 @@ The first use of a card builds what runs on it: Komorebi-NN's card module, Komor
 takes a minute or two, once for an install and a tt-metal tree, and a line on stderr says each step. Later starts take a
 few seconds and print nothing.
 
-The build can be done before a card is taken (on a shared machine, or so that a job does not wait):
+The build can be done before a card is taken (on a shared machine, or so that a job does not wait), with no script:
 
 ```
-kmr prebuild --cards 0 your_script.py
+python -m komorebi_nn.prebuild
 ```
 
-It builds on a pretended card and runs the script once, its tensors computed on the CPU, so give it a short one. Name
-the cards the script will use (`--cards 0,1` for two).
+It builds, on pretended cards, everything a session loads: for one card and, on a machine with two, for the two
+(`--cards 0` or `--cards 0,1` for one of these). Where that is done already it says so in a few seconds. `kmr prebuild
+--cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first use of a card and
+ends the script there.
 
 What is built is kept in two folders, and a later run finds it when it looks in the same ones:
 
