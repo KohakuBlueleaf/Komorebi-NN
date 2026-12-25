@@ -260,6 +260,13 @@ namespace nn::plan {
         image.shared = call.shared;
         image.constant = call.constant;
         const bool element = call.place == kAtElement || call.place == kAtColumn;
+        // a list holds whole rows of the source: a longer one goes to the owners
+        const uint32_t row_bytes = (
+            ((call.run << item_shift(call.type)) + 127) / 64 * 64
+        );
+        if (!element && row_bytes > kImageStage) {
+            return false;
+        }
         const uint32_t cores = std::min<int64_t>(card.cores, updates);
         image.window = 2;
         uint32_t at = kImageLists + 2 * kImageItems * sizeof(ImageItem);
