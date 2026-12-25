@@ -344,6 +344,7 @@ namespace nn {
                         ++count;
                     }
                 }
+                pack_wide(true);  // two items then end in fp32, as the sums are
                 for (uint32_t at = 0; at < keys.count; at += kStep) {
                     for (uint32_t i = 0; i < count; ++i) {
                         if (at < pair[i].end && !step_of(pair[i], keys.first, at)) {
@@ -389,6 +390,13 @@ namespace nn {
             row.item = ++issued_;
             last_[row.row] = row.item;
             return true;
+        }
+
+        // The state from Dst's tile 3 to L1.
+        void pack_state(uint32_t row, uint32_t step) {
+            pack_wide(true);
+            write_at(wide_, state(row, step));
+            pack_tile<true>(3, wide_, 0);
         }
 
         // What pack packs from here on is what the vector unit has made until here.
@@ -477,16 +485,16 @@ namespace nn {
                 }
                 pack_end();
                 pack_powers(kept(row.at, at), count);
-                pack_wide(true);
-                write_at(wide_, state(row.row, step));
-                pack_tile<true>(3, wide_, 0);
+                pack_state(row.row, step);
             } else {
-                // The state is packed first, and each tile of powers while the vector
-                // unit makes the next one's.
+                // Each tile of powers is packed while the vector unit makes the next
+                // one's; the state first or last, as the packer's format is fp32 or
+                // not.
+                const bool first = packs_wide_;
                 after_vector();
-                pack_wide(true);
-                write_at(wide_, state(row.row, step));
-                pack_tile<true>(3, wide_, 0);
+                if (first) {
+                    pack_state(row.row, step);
+                }
                 write_at(left_, powers(row.at, at));
                 for (uint32_t i = 0; i < count; ++i) {
                     w_.masked ? make_power<true>(i, count)
@@ -494,6 +502,9 @@ namespace nn {
                     after_vector();
                     pack_wide(false);
                     pack_tile<true>(i, left_, i);
+                }
+                if (!first) {
+                    pack_state(row.row, step);
                 }
                 pack_end();
             }
