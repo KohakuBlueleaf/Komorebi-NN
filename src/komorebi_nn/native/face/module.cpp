@@ -325,11 +325,12 @@ namespace knn::face {
                 uint32_t banks,
                 double limit,
                 uint32_t fetch,
-                std::vector<uint32_t> kernels
+                std::vector<uint32_t> kernels,
+                const std::string& log
             ) {
-                auto queue = (
-                    std::make_shared<Queue>(queue_spec(places, banks, limit))
-                );
+                auto spec = queue_spec(places, banks, limit);
+                spec.log = log;
+                auto queue = std::make_shared<Queue>(std::move(spec));
                 open_bridge(
                     std::make_unique<CardDevice>(queue, fetch, std::move(kernels)),
                     split_from
