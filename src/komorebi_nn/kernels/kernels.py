@@ -34,20 +34,24 @@ class Kernels(
     factor_a: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
     factor_b: km.L1[km.fp32, 1, 32, 32] = km.own(push=None)
 
-    @km.handler
+    @km.handler(overlay=True)
     def clear(self):
         """The words other cores write set to zero."""
         km.cxx(
             """
             #include "../../contract/cells.hpp"
+            #include "../../scatter/scatter.h"
             for (uint32_t i = 0; i < nn::kCells; ++i) {
                 nn::set_cell(get_write_ptr(cells), i, 0);
             }
             for (uint32_t i = 0; i < 64; ++i) {
                 nn::l1_words(get_write_ptr(tickets))[i] = 0;
             }
+            for (uint32_t i = 0; i < nn::kMailBytes / 4; ++i) {
+                nn::l1_words(get_write_ptr(mail))[i] = 0;
+            }
             """,
-            takes=[self.cells, self.tickets],
+            takes=[self.cells, self.tickets, self.mail],
             on="mover_a",
         )
 
@@ -243,7 +247,7 @@ class Kernels(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def attention_backward(self):
         """One nn::AttentionBackward, the command's block."""
         rank = self.rank
@@ -334,7 +338,7 @@ class Kernels(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def normalize_backward(self):
         """One nn::RowGrad, the command's block."""
         rank = self.rank

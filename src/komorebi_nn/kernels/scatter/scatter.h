@@ -1,5 +1,7 @@
-// A scatter: updates of rows of a target, in the order of their numbers. A core owns
-// windows of the target's pages and applies the updates that land in them, in 32 bits.
+// A scatter: each update goes to the core that owns its place in the target, is added
+// there, and the target's page is written once. A sender makes blocks of the index into
+// entries sorted by owner; an owner takes its part of every block in the blocks' order,
+// so the updates of a place are applied in the order of the index.
 #pragma once
 
 #include <stdint.h>
@@ -10,68 +12,119 @@ namespace nn {
 
     enum ScatterOp : uint8_t { kPut, kSum, kProduct, kLargest, kSmallest };
 
-    // The block. Update i of line l writes a run of `run` elements of the source, from
-    // element (l per + i) run on, at place x = index[l per + i] (or [i]) of the line's
-    // `size` places: row l size + x of the target where `within` is 0, else column x of
-    // its row l.
+    // Where an update's elements lie in the target.
+    enum ScatterPlace : uint8_t {
+        kAtElement,  // one element of dense rows
+        kAtColumn,   // one element in tiles, along the last dim
+        kAtRun,      // `run` elements side by side in dense rows
+        kAtRow       // a row of a matrix in tiles
+    };
+
+    // The block. Update u = l per + i of line l is at place x = index[u] (or [i]) of
+    // the line's `size` places; its elements are the source's from u run on. It is cut
+    // into `parts` units of at most 1024 elements (of a row of tiles: its sections).
+    //
+    // The target is cut into groups that are read and written together: a page, or for
+    // kAtRow 32 tiles side by side. Group first_group + g belongs to owner g % owners,
+    // where it is number g / owners.
     struct Scatter {
         uint32_t target, index, source;      // bank addresses
         uint32_t index_first, source_first;  // the first elements; both dense
         uint32_t lines, per, size, run;
-        uint32_t wide;           // tiles of a tile row; dense rows: pages of a window
-        uint32_t height;         // rows of a matrix of tiles
-        uint32_t rows, columns;  // of a window, in pages
-        uint32_t windows;        // of all cores
-        uint8_t type, op;
-        uint8_t tiles;
-        uint8_t within;
+        uint32_t wide;    // tiles of a tile row
+        uint32_t height;  // rows of a matrix of tiles
+        uint32_t units, parts;
+        uint32_t block, blocks;  // units of a block: block b is sender b % senders'
+        uint32_t senders, owners;
+        uint32_t first_group, groups;  // of this command
+        uint32_t window;   // pages of the index, and of a source, a sender holds
+        uint32_t at_read;  // the arena: a sender's pages, keys, values and notices,
+        uint32_t at_outbox, outbox_bytes;      // its two blocks to be taken,
+        uint32_t at_store, store;              // an owner's entries and their links,
+        uint32_t at_buckets, buckets;          // its groups' chains,
+        uint32_t at_partials, partials;        // pages of sums that have come,
+        uint32_t at_slots, slots, slot_bytes;  // groups of the target being changed,
+        uint32_t acc_at;                       // of a slot of rows: their sums
+        uint32_t at_rows, rows_bytes;          // and rows of the source
+        uint8_t type, op, place;
         uint8_t shared;    // one index for every line
         uint8_t constant;  // the source is one element
+        uint8_t pieces;    // entries a unit becomes at most
+        uint8_t pad[2];
     };
 
-    // What pack does with an update: `n` elements from L1 `from` to L1 `to`. kTileRow:
-    // a row of tiles side by side, from its first column on. kWidenPage: the page at
-    // `to` as it came, made 32 bits an element.
-    enum TaskKind : uint16_t { kOneRun, kTileRow, kWidenPage };
-
-    struct Task {
-        uint32_t from, to;
-        uint16_t n, kind;
+    // An update, or the piece of one that lies in a group. `key` is the owner's group
+    // << 10 | the place in it. `word`: an element's value in 32 bits, a run's first
+    // element of the source. An owner rewrites a run's key as elements << 10 | place
+    // and its word as the run's address in L1.
+    struct Entry {
+        uint32_t key;
+        uint32_t word;
     };
 
-    // Tasks side by side after this head.
-    struct Tasks {
-        uint32_t count;
-        uint32_t window;  // the ScatterWindow that ends with these; 0: none
+    // What a sender writes to every owner when a block is sorted, and an owner to the
+    // sender when it has taken its part: 16 bytes, one write.
+    struct Notice {
+        uint32_t sequence;  // the command's
+        uint32_t block;     // its number + 1
+        uint32_t start;     // the owner's first entry in the block, or the first group
+        uint32_t count;     // entries, or kSummed | groups
     };
 
-    constexpr uint32_t kWindowPages = 64;
-
-    struct ScatterWindow {
-        uint32_t data;   // its pages, 4096 bytes each
-        uint32_t page;   // the first one's number
-        uint32_t slots;  // a Slot a page
-        uint32_t touched[kWindowPages / 32];
-        uint32_t pad[3];
+    struct Bucket {
+        uint16_t head, tail, count, pad;
     };
 
-    // The arena, in bytes from its start.
-    constexpr uint32_t kScatterWindowsAt = 256;
-    constexpr uint32_t kScatterSlotsAt = 512;
-    constexpr uint32_t kIndexAt = 12288;
-    constexpr uint32_t kIndexItems = 16384;
-    constexpr uint32_t kTasksAt = kIndexAt + kIndexItems * 4;
-    constexpr uint32_t kMostTasks = 1200;
-    constexpr uint32_t kTaskBytes = 16384;
-    constexpr uint32_t kBroughtBytes = 65536;
-    constexpr uint32_t kWindowsAt = kTasksAt + 2 * (kTaskBytes + kBroughtBytes);
-    constexpr uint32_t kHitsAt = kWindowsAt + 2 * kWindowPages * 4096;
-    constexpr uint32_t kMostHits = 6144;
-    constexpr uint32_t kScatterBytes = kHitsAt + kMostHits * 8;
+    // What pack is told to do: the entries of a group applied to its pages in a slot.
+    struct ApplyJob {
+        uint32_t slot, entry, count;
+        uint32_t rows;   // the rows of a slot of tiles that have entries
+        uint32_t flags;  // kJobFirst: the pages are as they were read; kJobLast:
+                         // written next
+        uint32_t cols;   // of a slot of tiles: the elements of a row
+        uint32_t group, few;
+        uint32_t lines[2];  // of a page read in lines: which
+        uint32_t pad[2];
+    };
 
-    static_assert(sizeof(Scatter) <= kScatterWindowsAt);
-    static_assert(kScatterSlotsAt + 2 * kWindowPages * 64 <= kIndexAt);
-    static_assert(sizeof(Tasks) + kMostTasks * sizeof(Task) <= kTaskBytes);
-    static_assert(kScatterBytes <= kOutsideMade);
+    // Pack sums a sender's block over `groups` pages from `first` on into `out`.
+    struct CombineJob {
+        uint32_t keys, values, count, first, groups, out;
+        uint32_t pad[2];
+    };
+
+    constexpr uint32_t kJobFirst = 1, kJobLast = 2;
+    constexpr uint32_t kSummed = 0x80000000u;  // an entry's key, a notice's count
+    constexpr uint32_t kMostCores = 128;
+    constexpr uint32_t kBlocksHeld = 2;    // of a sender
+    constexpr uint32_t kMostBlock = 4096;  // units
+    constexpr uint32_t kMostWindow = 5;    // pages
+    constexpr uint32_t kMostJobs = 32;
+    constexpr uint32_t kBlocksAtOnce = 8;     // blocks an owner takes in at once
+    constexpr uint32_t kMostSpan = 8;         // groups a block is summed over
+    constexpr uint32_t kSumsAPage = 128;      // entries a group at least, to be summed
+    constexpr uint32_t kPartials = 16;        // pages of sums an owner holds
+    constexpr uint32_t kFewLines = 8;         // entries a page read by its lines has
+    constexpr uint32_t kFewRows = 2;          // rows a group of tiles read by lines has
+    constexpr uint32_t kPartialBytes = 4096;  // 1024 sums of 32 bits
+
+    // Words other cores write: the notices of each sender's two blocks, then the
+    // owners' answers. A command's notices carry its sequence number.
+    constexpr uint32_t kNoticeBytes = kMostCores * kBlocksHeld * sizeof(Notice);
+    constexpr uint32_t kTakenAt = kNoticeBytes;
+    constexpr uint32_t kMailBytes = 2 * kNoticeBytes;
+
+    // The arena's fixed places.
+    constexpr uint32_t kJobsAt = 512;
+    constexpr uint32_t kCombineAt = kJobsAt + kMostJobs * sizeof(ApplyJob);
+    constexpr uint32_t kTakenWordsAt = kCombineAt + 64;  // kBlocksAtOnce of them
+    constexpr uint32_t kReadAt = 4096;
+
+    static_assert(sizeof(Entry) == 8 && sizeof(Notice) == 16 && sizeof(Bucket) == 8);
+    static_assert(sizeof(ApplyJob) == 48 && sizeof(CombineJob) == 32);
+    static_assert(
+        sizeof(Scatter) <= 256 &&
+        kTakenWordsAt + kBlocksAtOnce * sizeof(Notice) <= kReadAt
+    );
 
 }  // namespace nn

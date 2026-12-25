@@ -1,20 +1,39 @@
-// Pack's part of a scatter: the updates one after the other, in vectors of 32-bit
-// elements; then each touched page in the target's own type, handed to mover B.
+// Pack's part of a scatter: applies the entries of a group to its pages in L1, the
+// sums in 32 bits, and sums a sender's crowded block into pages.
 #pragma once
 
 #include <stdint.h>
 
-#include "../common/copy.hpp"
 #include "../common/lanes.hpp"
-#include "../common/lists.hpp"
 #include "../common/tokens.hpp"
+#include "../common/walk.hpp"
 #include "scatter.h"
 
-#if defined(COMPILE_FOR_TRISC)
+#if (defined(COMPILE_FOR_TRISC) && defined(TRISC_PACK)) || defined(NN_HOST_CARD)
 
 namespace nn {
 
-#if defined(TRISC_PACK)
+#if defined(NN_HOST_CARD)
+    // join(from, to, n, type, op): what the n elements of 32 bits at `to` become when
+    // the n of `type` at `from` come. The larger and smaller of a NaN and a number are
+    // the NaN. store_as(from, to, n, type): 32-bit elements as `type`, to nearest
+    // even.
+    void join(uint32_t from, uint32_t to, uint32_t n, uint8_t type, uint8_t op);
+    void store_as(uint32_t from, uint32_t to, uint32_t n, uint8_t type);
+    // `word` of 32 bits joins the real element at `to`.
+    void join_real(uint32_t to, uint32_t word, uint8_t op);
+
+    inline void widen_16(uint32_t from, uint32_t to) {
+        join(from, to, 16, kBf16, kPut);
+    }
+
+    inline void narrow_16(uint32_t from, uint32_t to) {
+        store_as(from, to, 16, kBf16);
+    }
+
+    // 16 reals of a page take the sum of 16 of the source.
+    void add_native_16(uint32_t to, uint32_t from, uint8_t type);
+#else
     inline vfloat32m4_t as_f(Lanes x) {
         return __riscv_vreinterpret_v_u32m4_f32m4(x);
     }
@@ -25,7 +44,9 @@ namespace nn {
 
     // What x held becomes when y comes. The larger and the smaller of a NaN and a
     // number are the NaN.
-    inline Lanes joined(Lanes x, Lanes y, uint8_t op, bool real, size_t vl) {
+    __attribute__((always_inline)) inline Lanes joined(
+        Lanes x, Lanes y, uint8_t op, bool real, size_t vl
+    ) {
         if (op == kPut) {
             return y;
         }
@@ -66,7 +87,129 @@ namespace nn {
         );
     }
 
-    inline void join(uint32_t from, uint32_t to, uint32_t n, uint8_t type, uint8_t op) {
+    // Sums of reals, the commonest join, with groups of eight registers.
+    __attribute__((noinline)) void add_fp32(uint32_t from, uint32_t to, uint32_t n) {
+        const float* y = reinterpret_cast<const float*>(from);
+        float* x = reinterpret_cast<float*>(to);
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m8(n);
+            const vfloat32m8_t a = __riscv_vle32_v_f32m8(x, vl);
+            const vfloat32m8_t b = __riscv_vle32_v_f32m8(y, vl);
+            __riscv_vse32_v_f32m8(x, __riscv_vfadd_vv_f32m8(a, b, vl), vl);
+            x += vl;
+            y += vl;
+            n -= vl;
+        }
+    }
+
+    __attribute__((noinline)) void add_bf16(uint32_t from, uint32_t to, uint32_t n) {
+        const uint16_t* y = reinterpret_cast<const uint16_t*>(from);
+        float* x = reinterpret_cast<float*>(to);
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m8(n);
+            const vuint32m8_t half = (
+                __riscv_vzext_vf2_u32m8(__riscv_vle16_v_u16m4(y, vl), vl)
+            );
+            const vfloat32m8_t b = (
+                __riscv_vreinterpret_v_u32m8_f32m8(__riscv_vsll_vx_u32m8(half, 16, vl))
+            );
+            const vfloat32m8_t a = __riscv_vle32_v_f32m8(x, vl);
+            __riscv_vse32_v_f32m8(x, __riscv_vfadd_vv_f32m8(a, b, vl), vl);
+            x += vl;
+            y += vl;
+            n -= vl;
+        }
+    }
+
+    // Pages of bf16 to and from 32 bits, with groups of eight registers. In place:
+    // ascending, with the source ahead of the target.
+    __attribute__((noinline)) void widen_bf16(uint32_t from, uint32_t to, uint32_t n) {
+        const uint16_t* y = reinterpret_cast<const uint16_t*>(from);
+        uint32_t* x = reinterpret_cast<uint32_t*>(to);
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m8(n);
+            const vuint32m8_t half = (
+                __riscv_vzext_vf2_u32m8(__riscv_vle16_v_u16m4(y, vl), vl)
+            );
+            __riscv_vse32_v_u32m8(x, __riscv_vsll_vx_u32m8(half, 16, vl), vl);
+            x += vl;
+            y += vl;
+            n -= vl;
+        }
+    }
+
+    __attribute__((noinline)) void narrow_bf16(uint32_t from, uint32_t to, uint32_t n) {
+        const uint32_t* x = reinterpret_cast<const uint32_t*>(from);
+        uint16_t* y = reinterpret_cast<uint16_t*>(to);
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m8(n);
+            __riscv_vse16_v_u16m4(
+                y,
+                __riscv_vnclipu_wx_u16m4(
+                    __riscv_vle32_v_u32m8(x, vl), 16, __RISCV_VXRM_RNE, vl
+                ),
+                vl
+            );
+            x += vl;
+            y += vl;
+            n -= vl;
+        }
+    }
+
+    // 16 reals of a page take the sum of 16 of the source, in one pass: the same bits
+    // as widened, added once and narrowed.
+    __attribute__((always_inline)) inline void add_native_16(
+        uint32_t to, uint32_t from, uint8_t type
+    ) {
+        const size_t vl = __riscv_vsetvl_e32m4(16);
+        if (type == kBf16) {
+            const auto wide = [&](uint32_t at) {
+                const vuint16m2_t half = (
+                    __riscv_vle16_v_u16m2(reinterpret_cast<const uint16_t*>(at), vl)
+                );
+                return (
+                    __riscv_vreinterpret_v_u32m4_f32m4(
+                        __riscv_vsll_vx_u32m4(__riscv_vzext_vf2_u32m4(half, vl), 16, vl)
+                    )
+                );
+            };
+            const vfloat32m4_t sum = __riscv_vfadd_vv_f32m4(wide(to), wide(from), vl);
+            __riscv_vse16_v_u16m2(
+                reinterpret_cast<uint16_t*>(to),
+                __riscv_vnclipu_wx_u16m2(
+                    __riscv_vreinterpret_v_f32m4_u32m4(sum), 16, __RISCV_VXRM_RNE, vl
+                ),
+                vl
+            );
+            return;
+        }
+        float* x = reinterpret_cast<float*>(to);
+        __riscv_vse32_v_f32m4(
+            x,
+            __riscv_vfadd_vv_f32m4(
+                __riscv_vle32_v_f32m4(x, vl),
+                __riscv_vle32_v_f32m4(reinterpret_cast<const float*>(from), vl),
+                vl
+            ),
+            vl
+        );
+    }
+
+    __attribute__((noinline)) void join(
+        uint32_t from, uint32_t to, uint32_t n, uint8_t type, uint8_t op
+    ) {
+        if (op == kPut && type == kBf16) {
+            widen_bf16(from, to, n);
+            return;
+        }
+        if (op == kSum && type == kFp32) {
+            add_fp32(from, to, n);
+            return;
+        }
+        if (op == kSum && type == kBf16) {
+            add_bf16(from, to, n);
+            return;
+        }
         const bool real = type == kBf16 || type == kFp32;
         const uint32_t item = item_shift(type);
         while (n != 0) {
@@ -81,84 +224,368 @@ namespace nn {
         }
     }
 
-    __attribute__((noinline)) void run_task(
-        const Task& task, uint8_t type, uint8_t op
+    __attribute__((noinline)) void store_as(
+        uint32_t from, uint32_t to, uint32_t n, uint8_t type
     ) {
-        if (task.kind == kOneRun) {
-            join(task.from, task.to, task.n, type, op);
+        if (type == kBf16) {
+            narrow_bf16(from, to, n);
             return;
         }
-        if (task.kind == kWidenPage) {  // in place: the page came in the slot's end
-            const uint32_t from = task.to + 4096 - (kPageItems << item_shift(type));
-            join(from, task.to, kPageItems, type, kPut);
-            return;
-        }
-        uint32_t from = task.from;
-        for (uint32_t c = 0; c < task.n; c += 16) {
-            const uint32_t to = task.to + (c >> 5) * 4096 + (c & 16) * 64;
-            join(from, to, least(task.n - c, 16), type, op);
-            from += 16u << item_shift(type);
+        const uint32_t* source = reinterpret_cast<const uint32_t*>(from);
+        while (n != 0) {
+            const size_t vl = __riscv_vsetvl_e32m4(n);
+            const Lanes x = __riscv_vle32_v_u32m4(source, vl);
+            if (type == kU8) {
+                const auto half = __riscv_vnsrl_wx_u16m2(x, 0, vl);
+                const auto byte = __riscv_vnsrl_wx_u8m1(half, 0, vl);
+                __riscv_vse8_v_u8m1(reinterpret_cast<uint8_t*>(to), byte, vl);
+                to += vl;
+            } else {
+                __riscv_vse32_v_u32m4(reinterpret_cast<uint32_t*>(to), x, vl);
+                to += vl * 4;
+            }
+            source += vl;
+            n -= vl;
         }
     }
 
-    inline bool finish_window(
-        km::Compute& compute, const Scatter& call, uint32_t at, uint32_t done
+    // One element: the vector unit alone adds reals here, one register and vl 1.
+    __attribute__((always_inline)) inline void join_real(
+        uint32_t to, uint32_t word, uint8_t op
     ) {
-        const ScatterWindow window = *reinterpret_cast<const ScatterWindow*>(at);
-        const uint32_t bytes = kPageItems << item_shift(call.type);
-        Slot* slots = reinterpret_cast<Slot*>(window.slots);
-        for (uint32_t slot = 0; slot < kWindowPages; ++slot) {
-            if (!(window.touched[slot >> 5] >> (slot & 31) & 1)) {
-                continue;
-            }
-            const uint32_t data = window.data + slot * 4096;
-            narrowed(data, call.type);
-            slots[slot] = {
-                data,
-                window.page + slot / call.columns * call.wide + slot % call.columns,
-                1,
-                call.target,
-                bytes,
-                0,
-                0,
-                {}
-            };
-            settle_stores(data + bytes - 4);
-            if (!give(compute, done, reinterpret_cast<uint32_t>(slots + slot))) {
-                return false;
-            }
+        const size_t vl = __riscv_vsetvl_e32m1(1);
+        float* at = reinterpret_cast<float*>(to);
+        const vfloat32m1_t y = (
+            __riscv_vreinterpret_v_u32m1_f32m1(__riscv_vmv_v_x_u32m1(word, vl))
+        );
+        const vfloat32m1_t x = __riscv_vle32_v_f32m1(at, vl);
+        vfloat32m1_t z;
+        if (op == kSum) {
+            z = __riscv_vfadd_vv_f32m1(x, y, vl);
+        } else if (op == kProduct) {
+            z = __riscv_vfmul_vv_f32m1(x, y, vl);
+        } else {
+            // the larger and the smaller of a NaN and a number are the NaN
+            z = (
+                op == kLargest
+                    ? __riscv_vfmax_vv_f32m1(x, y, vl)
+                    : __riscv_vfmin_vv_f32m1(x, y, vl)
+            );
+            z = (
+                __riscv_vmerge_vvm_f32m1(z, x, __riscv_vmfne_vv_f32m1_b32(x, x, vl), vl)
+            );
+            z = (
+                __riscv_vmerge_vvm_f32m1(z, y, __riscv_vmfne_vv_f32m1_b32(y, y, vl), vl)
+            );
         }
-        return true;
+        __riscv_vse32_v_f32m1(at, z, vl);
+    }
+
+    // 16 elements of a row, bf16 in the page and 32 bits in the sums.
+    __attribute__((always_inline)) inline void widen_16(uint32_t from, uint32_t to) {
+        const size_t vl = __riscv_vsetvl_e32m4(16);
+        const vuint16m2_t half = (
+            __riscv_vle16_v_u16m2(reinterpret_cast<const uint16_t*>(from), vl)
+        );
+        __riscv_vse32_v_u32m4(
+            reinterpret_cast<uint32_t*>(to),
+            __riscv_vsll_vx_u32m4(__riscv_vzext_vf2_u32m4(half, vl), 16, vl),
+            vl
+        );
+    }
+
+    __attribute__((always_inline)) inline void narrow_16(uint32_t from, uint32_t to) {
+        const size_t vl = __riscv_vsetvl_e32m4(16);
+        const vuint32m4_t x = (
+            __riscv_vle32_v_u32m4(reinterpret_cast<const uint32_t*>(from), vl)
+        );
+        __riscv_vse16_v_u16m2(
+            reinterpret_cast<uint16_t*>(to),
+            __riscv_vnclipu_wx_u16m2(x, 16, __RISCV_VXRM_RNE, vl),
+            vl
+        );
     }
 #endif
 
-    inline void apply_updates(
-        km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
+    // The type of an element of `type` in 32 bits.
+    inline uint8_t wide_of(uint8_t type) {
+        return type == kBf16 || type == kFp32 ? kFp32 : kI32;
+    }
+
+    inline uint32_t* words(uint32_t address) {
+        return reinterpret_cast<uint32_t*>(uintptr_t(address));
+    }
+
+    // What an element of 32 bits holds that nothing has come to: the op's neutral one.
+    inline uint32_t neutral_of(uint8_t type, uint8_t op) {
+        const bool real = type == kBf16 || type == kFp32;
+        if (op == kSum) {
+            return real ? 0x80000000u : 0;  // -0.0 + x is x, bit for bit
+        }
+        if (op == kLargest) {
+            return real ? 0xFF800000u : 0x80000000u;
+        }
+        return real ? 0x7F800000u : 0x7FFFFFFFu;
+    }
+
+    // The element at `to` of 32 bits becomes what it is with `word`.
+    template <uint8_t op, bool real>
+    __attribute__((always_inline)) inline void join_one(uint32_t to, uint32_t word) {
+        uint32_t& at = *words(to);
+        if (op == kPut) {
+            at = word;
+        } else if (real) {
+            join_real(to, word, op);
+        } else if (op == kSum) {
+            at += word;
+        } else if (op == kProduct) {
+            at *= word;
+        } else {
+            const int32_t x = at, y = word;
+            at = op == kLargest ? (x > y ? x : y) : (x < y ? x : y);
+        }
+    }
+
+    // The updates of `count` elements from entry `e` on, into the page at `page`; a
+    // page of sums joins it whole.
+    template <uint8_t op, bool real>
+    __attribute__((noinline)) void elements(
+        uint32_t page,
+        const Entry* entries,
+        const uint16_t* links,
+        uint32_t e,
+        uint32_t count
     ) {
-        uint32_t arena = 0, at = 0;
-        if (!take(compute, work, arena)) {
+        for (; count != 0; --count, e = links[e]) {
+            const uint32_t key = entries[e].key, word = entries[e].word;
+            if (key & kSummed) {
+                join(word, page, kPageItems, real ? kFp32 : kI32, op);
+            } else {
+                join_one<op, real>(page + (key & (kPageItems - 1)) * 4, word);
+            }
+        }
+    }
+
+    // The sender's block summed into the pages of `job`.
+    template <uint8_t op, bool real>
+    __attribute__((noinline)) void sum_block(const CombineJob& job, uint32_t neutral) {
+        uint32_t* out = words(job.out);
+        for (uint32_t i = 0; i < job.groups * kPageItems; ++i) {
+            out[i] = neutral;
+        }
+        const uint32_t* keys = words(job.keys);
+        const uint32_t* values = words(job.values);
+        for (uint32_t i = 0; i < job.count; ++i) {
+            const uint32_t key = keys[i];
+            join_one<op, real>(
+                job.out + (key - (job.first << kPageShift)) * 4, values[i]
+            );
+        }
+    }
+
+// The call of `f<op, real>` for the call's op and type.
+#define NN_FOR_OP(op, real, f, ...)           \
+    switch ((op) * 2 + (real)) {              \
+        case kPut * 2:                        \
+            f<kPut, false>(__VA_ARGS__);      \
+            break;                            \
+        case kPut * 2 + 1:                    \
+            f<kPut, true>(__VA_ARGS__);       \
+            break;                            \
+        case kSum * 2:                        \
+            f<kSum, false>(__VA_ARGS__);      \
+            break;                            \
+        case kSum * 2 + 1:                    \
+            f<kSum, true>(__VA_ARGS__);       \
+            break;                            \
+        case kProduct * 2:                    \
+            f<kProduct, false>(__VA_ARGS__);  \
+            break;                            \
+        case kProduct * 2 + 1:                \
+            f<kProduct, true>(__VA_ARGS__);   \
+            break;                            \
+        case kLargest * 2:                    \
+            f<kLargest, false>(__VA_ARGS__);  \
+            break;                            \
+        case kLargest * 2 + 1:                \
+            f<kLargest, true>(__VA_ARGS__);   \
+            break;                            \
+        case kSmallest * 2:                   \
+            f<kSmallest, false>(__VA_ARGS__); \
+            break;                            \
+        default:                              \
+            f<kSmallest, true>(__VA_ARGS__);  \
+            break;                            \
+    }
+
+    // A group of tile rows: a row's sums are its elements in 32 bits, `acc` holds those
+    // of the rows that have entries.
+    __attribute__((noinline)) void apply_rows(
+        const ApplyJob& job,
+        const Scatter& call,
+        const Entry* entries,
+        const uint16_t* links
+    ) {
+        const uint32_t item = item_shift(call.type), bytes = kPageItems << item;
+        const uint32_t acc = job.slot + call.acc_at;
+        // a row that one entry reaches takes it in one pass, with no sums of its own
+        uint32_t once = 0;
+        const bool real = call.type == kBf16 || call.type == kFp32;
+        if (real && call.op == kSum && job.flags == (kJobFirst | kJobLast)) {
+            uint32_t seen = 0, twice = 0, e = job.entry;
+            for (uint32_t i = 0; i < job.count; ++i, e = links[e]) {
+                const uint32_t bit = 1u << (entries[e].key & 31);
+                twice |= seen & bit;
+                seen |= bit;
+            }
+            once = job.cols % 16 == 0 ? seen & ~twice : 0;
+        }
+        // the stretches of 16 elements of the rows in `which`: in the page, in the sums
+        const auto each_row = [&](uint32_t which, auto&& take_part) {
+            for (uint32_t rows = which; rows != 0; rows &= rows - 1) {
+                const uint32_t r = __builtin_ctz(rows);
+                const uint32_t k = __builtin_popcount(job.rows & ((1u << r) - 1));
+                const uint32_t first = (r & 16) << 5 | (r & 15) << 4;
+                for (uint32_t c = 0; c < job.cols; c += 16) {
+                    const uint32_t at = first + ((c & 16) << 4);
+                    take_part(
+                        job.slot + (c >> 5) * bytes + (at << item),
+                        acc + (k * job.cols + c) * 4,
+                        least(job.cols - c, 16),
+                        c
+                    );
+                }
+            }
+        };
+        const bool halves = call.type == kBf16;
+        if (job.flags & kJobFirst) {
+            each_row(
+                job.rows & ~once,
+                [&](uint32_t native, uint32_t sum, uint32_t n, uint32_t) {
+                    if (halves && n == 16) {
+                        widen_16(native, sum);
+                    } else {
+                        join(native, sum, n, call.type, kPut);
+                    }
+                }
+            );
+        }
+        uint32_t e = job.entry;
+        for (uint32_t i = 0; i < job.count; ++i, e = links[e]) {
+            const uint32_t key = entries[e].key, r = key & 31;
+            const uint32_t k = __builtin_popcount(job.rows & ((1u << r) - 1));
+            const uint32_t from = entries[e].word;
+            if (once >> r & 1) {
+                each_row(1u << r, [&](uint32_t native, uint32_t, uint32_t, uint32_t c) {
+                    add_native_16(native, from + (c << item), call.type);
+                });
+                continue;
+            }
+            join(from, acc + k * job.cols * 4, key >> kPageShift, call.type, call.op);
+        }
+        if (job.flags & kJobLast) {
+            each_row(
+                job.rows & ~once,
+                [&](uint32_t native, uint32_t sum, uint32_t n, uint32_t) {
+                    if (halves && n == 16) {
+                        narrow_16(sum, native);
+                    } else {
+                        store_as(sum, native, n, call.type);
+                    }
+                }
+            );
+        }
+    }
+
+    // A group that is a page: of 32 bits as it lies, else widened from the slot's end
+    // in place and narrowed to its start.
+    __attribute__((noinline)) void apply_page(
+        const ApplyJob& job,
+        const Scatter& call,
+        const Entry* entries,
+        const uint16_t* links
+    ) {
+        const uint32_t page = job.slot, bytes = kPageItems << item_shift(call.type);
+        const uint8_t type = call.type;
+        const bool real = type == kBf16 || type == kFp32;
+        if ((job.flags & kJobFirst) && bytes != 4096) {
+            join(page + 4096 - bytes, page, kPageItems, type, kPut);
+        }
+        if (call.place == kAtRun) {
+            uint32_t e = job.entry;
+            for (uint32_t i = 0; i < job.count; ++i, e = links[e]) {
+                const uint32_t key = entries[e].key;
+                join(
+                    entries[e].word,
+                    page + (key & (kPageItems - 1)) * 4,
+                    key >> kPageShift,
+                    type,
+                    call.op
+                );
+            }
+        } else {
+            NN_FOR_OP(
+                call.op, real, elements, page, entries, links, job.entry, job.count
+            );
+        }
+        if ((job.flags & kJobLast) && bytes != 4096) {
+            store_as(page, page, kPageItems, type);
+        }
+    }
+
+    inline void apply_job(uint32_t at, uint32_t arena) {
+        const Scatter& call = *reinterpret_cast<const Scatter*>(uintptr_t(arena));
+        const ApplyJob job = *reinterpret_cast<const ApplyJob*>(uintptr_t(at));
+        const Entry* entries = (
+            reinterpret_cast<const Entry*>(uintptr_t(arena + call.at_store))
+        );
+        const uint16_t* links = reinterpret_cast<const uint16_t*>(entries + call.store);
+        if (call.place == kAtRow) {
+            apply_rows(job, call, entries, links);
+        } else {
+            apply_page(job, call, entries, links);
+        }
+    }
+
+    inline void combine_job(uint32_t at, uint32_t arena) {
+        const Scatter& call = *reinterpret_cast<const Scatter*>(uintptr_t(arena));
+        const CombineJob job = *reinterpret_cast<const CombineJob*>(uintptr_t(at));
+        const bool real = call.type == kBf16 || call.type == kFp32;
+        const uint32_t neutral = neutral_of(call.type, call.op);
+        NN_FOR_OP(call.op, real, sum_block, job, neutral);
+    }
+
+}  // namespace nn
+
+#endif
+
+#if defined(COMPILE_FOR_TRISC) || defined(NN_HOST_CARD)
+
+namespace nn {
+
+    // Jobs from mover B until kEnd: the low bit set for a sum (its token goes to
+    // `summed`, mover A), else a group's entries (to `done`, mover B).
+    inline void apply_scatter(
+        km::Compute& compute, uint32_t orders, uint32_t done, uint32_t summed
+    ) {
+        uint32_t arena = 0, word = 0;
+        if (!take(compute, orders, arena)) {
             return;
         }
-        invalidate_l1_cache();
-        while (take(compute, work, at) && at != kEnd) {
-#if defined(TRISC_PACK)
+        while (take(compute, orders, word) && word != kEnd) {
+#if defined(TRISC_PACK) || defined(NN_HOST_CARD)
             invalidate_l1_cache();
-            const Scatter& call = *reinterpret_cast<const Scatter*>(arena);
-            const Tasks tasks = *reinterpret_cast<const Tasks*>(at);
-            const Task* task = reinterpret_cast<const Task*>(at + sizeof(Tasks));
-            const uint8_t type = call.type, op = call.op;
-            for (uint32_t i = 0; i < tasks.count; ++i) {
-                run_task(task[i], type, op);
+            if (word & 1) {
+                combine_job(word & ~1u, arena);
+            } else {
+                apply_job(word, arena);
             }
-            if (
-                !give(compute, drained, 1) ||
-                (tasks.window != 0 && !finish_window(compute, call, tasks.window, done))
-            ) {
+            invalidate_l1_cache();  // its stores are in L1 before the token shows them
+            if (!give(compute, (word & 1) ? summed : done, 1)) {
                 return;
             }
 #endif
         }
-        PACK((give(compute, done, kEnd)));
     }
 
 }  // namespace nn

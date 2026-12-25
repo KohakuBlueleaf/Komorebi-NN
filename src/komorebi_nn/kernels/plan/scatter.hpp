@@ -1,6 +1,5 @@
-// Plans a scatter: the index and the source in dense rows, the target in windows of
-// pages where its layout has an update's elements side by side, else in rows of its
-// own.
+// Plans a scatter: the index and the source in dense rows, the target where it lies if
+// its layout has an update's elements side by side, else in rows of its own.
 #pragma once
 
 #include <algorithm>
@@ -59,6 +58,138 @@ namespace nn::plan {
         rows.address = scratch_of(rows, card);
         after.push_back({View::whole(rows), to});
         return rows.address;
+    }
+
+    inline uint32_t to_64(uint32_t bytes) {
+        return (bytes + 63) / 64 * 64;
+    }
+
+    // Who sends and who owns, what each core holds in the arena, and the commands: more
+    // than one where the owners have more groups than their tables.
+    inline void share_scatter(
+        Scatter call,
+        const Side& side,
+        int64_t units,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const bool element = call.place == kAtElement || call.place == kAtColumn;
+        const uint32_t item = item_shift(call.type);
+        const uint32_t longest = std::min<uint32_t>(call.run, kPageItems);
+        call.parts = element ? 1 : (call.run + kPageItems - 1) / kPageItems;
+        // a run that does not begin where a page's piece of it does lies in two
+        const bool aligned = (
+            call.run < kPageItems
+                ? kPageItems % call.run == 0
+                : call.run % kPageItems == 0
+        );
+        call.pieces = call.place == kAtRun && !aligned ? 2 : 1;
+        if (units * call.pieces > int64_t(1) << 31) {
+            throw std::invalid_argument("scatter: more updates than 2^31");
+        }
+        call.units = units;
+        uint32_t senders = std::clamp<int64_t>(units / 64, 1, card.cores);
+        call.block = (
+            std::min<int64_t>((units + senders - 1) / senders, kMostBlock / call.pieces)
+        );
+        call.blocks = (units + call.block - 1) / call.block;
+        call.senders = std::min(senders, call.blocks);
+
+        const uint32_t per_pages = (call.per + kPageItems - 1) / kPageItems + 1;
+        const uint32_t of_block = (
+            ((call.block + call.parts - 1) / call.parts + kPageItems - 1) / kPageItems +
+            1
+        );
+        call.window = std::min(call.shared ? per_pages : of_block, kMostWindow);
+
+        const uint32_t tiles = (
+            call.place == kAtRow ? std::min<uint32_t>(call.wide, 32) : 0
+        );
+        const int64_t groups = (
+            call.place == kAtRow ? side.pages / side.wide * call.parts : side.pages
+        );
+        const uint32_t owners = (
+            std::clamp<int64_t>(units / 8, 1, std::min<int64_t>(card.cores, groups))
+        );
+
+        // the arena: a sender's pages, keys, values and notices, its two blocks, then
+        // an owner's entries, chains, sums, slots and rows of the source
+        const uint32_t made = call.block * call.pieces;
+        call.at_read = kReadAt;
+        uint32_t at = (
+            kReadAt + call.window * 4096 * (element ? 2 : 1) + to_64(made * 9) +
+            kMostCores * sizeof(Notice)
+        );
+        call.at_outbox = to_64(at);
+        call.outbox_bytes = to_64(made * 8 + kMostCores * 8);
+        if (element) {
+            call.outbox_bytes = std::max(call.outbox_bytes, kMostSpan * kPartialBytes);
+        }
+        call.at_store = call.at_outbox + kBlocksHeld * call.outbox_bytes;
+        call.store = (
+            std::max<uint32_t>(
+                made + kMostCores,
+                element
+                    ? 32768
+                    : call.place == kAtRow
+                        ? 8192
+                        : 12288
+            )
+        );
+        const uint32_t most_buckets = call.place == kAtRow ? 1024 : 8192;
+        call.buckets = std::min<int64_t>((groups + owners - 1) / owners, most_buckets);
+        call.at_buckets = to_64(call.at_store + call.store * (sizeof(Entry) + 2));
+        call.at_partials = to_64(call.at_buckets + call.buckets * (sizeof(Bucket) + 2));
+        call.partials = element ? kPartials : 0;
+        call.at_slots = call.at_partials + call.partials * to_64(kPartialBytes);
+        uint32_t room = kOutsideMade - call.at_slots;
+        if (call.place == kAtRow) {
+            const uint32_t native = tiles * (kPageItems << item);
+            call.acc_at = native;
+            call.slot_bytes = native + to_64(32 * longest * 4);
+            call.slots = 2;
+        } else {
+            call.slot_bytes = 4096;
+            const uint32_t most = element ? room : room / 2;
+            call.slots = std::min<uint32_t>(most / 4096, kMostJobs) & ~1u;
+        }
+        call.at_rows = call.at_slots + call.slots * call.slot_bytes;
+        call.rows_bytes = element ? 0 : (kOutsideMade - call.at_rows) / 64 * 64;
+        if (
+            call.at_rows > kOutsideMade || call.slots < 2 ||
+            (!element && call.rows_bytes < 2 * to_64((longest << item) + 64))
+        ) {
+            throw std::logic_error("scatter: a core's memory does not hold the call");
+        }
+
+        const int64_t at_once = int64_t(owners) * call.buckets;
+        for (int64_t first = 0; first < groups; first += at_once) {
+            call.first_group = first;
+            call.groups = std::min<int64_t>(groups - first, at_once);
+            call.owners = std::min<int64_t>(owners, call.groups);
+            // every write of an owner lands in the output's pages, on a core of its own
+            const int64_t last = first + call.groups;
+            const int64_t last_page = (
+                call.place == kAtRow
+                    ? (last - 1) / call.parts * side.wide + side.wide - 1
+                    : last - 1
+            );
+            if (
+                call.owners > card.cores || call.senders > card.cores ||
+                last_page >= side.pages
+            ) {
+                throw std::logic_error("scatter: a write outside its cores or pages");
+            }
+            Command command;
+            command.kernel = Kernel::scatter;
+            command.cores = std::max(call.owners, call.senders);
+            command.reads = {call.index, call.source, call.target};
+            command.writes = {call.target};
+            command.block = bytes_of(call);
+            command.exclusive = command.cores > 1;
+            command.indexed = true;
+            commands.push_back(std::move(command));
+        }
     }
 
     // target[.., index[.., i, ..], ..] op= source[.., i, ..] along `dim`; the index has
@@ -148,40 +279,19 @@ namespace nn::plan {
         call.target = target.address;
         call.type = target.type;
         call.op = op;
-        call.tiles = target.tiles;
-        call.within = within;
+        call.place = (
+            target.tiles ? (within ? kAtColumn : kAtRow) : rows   ? kAtRun : kAtElement
+        );
         call.lines = before;
         call.per = per;
         call.size = size;
         call.run = rows ? after : 1;
+        call.wide = side.wide;
         call.height = target.height();
-        const uint32_t share = (
-            std::clamp<uint32_t>(
-                (side.pages + card.cores - 1) / card.cores, 1, kWindowPages
-            )
+        const int64_t units = (
+            before * per * (rows ? (after + kPageItems - 1) / kPageItems : 1)
         );
-        if (target.tiles) {
-            const uint32_t high = side.pages / side.wide;
-            call.wide = side.wide;
-            call.columns = std::min(share, side.wide);
-            call.rows = call.columns < side.wide ? 1 : share / side.wide;
-            call.windows = (
-                (high + call.rows - 1) / call.rows *
-                ((side.wide + call.columns - 1) / call.columns)
-            );
-        } else {
-            call.wide = call.columns = share;
-            call.rows = 1;
-            call.windows = (side.pages + share - 1) / share;
-        }
-        Command command;
-        command.kernel = Kernel::scatter;
-        command.cores = std::min(card.cores, call.windows);
-        command.reads = {call.index, call.source, call.target};
-        command.writes = {call.target};
-        command.block = bytes_of(call);
-        command.indexed = true;
-        commands.push_back(std::move(command));
+        share_scatter(call, side, units, card, commands);
     }
 
 }  // namespace nn::plan

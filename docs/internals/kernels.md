@@ -451,14 +451,32 @@ The target stays where it lies when an update's elements are side by side there:
 dense target, elements along its last dim, and in tiles whole rows or columns of a row. Any
 other target is moved to rows of its own and back.
 
-Each core owns windows of at most 64 pages of the target. Mover A reads the whole index of
-the window's lines and keeps the updates that land there, so an update costs a scan on each
-core, and no two cores ever write one page. Of a long index that several windows of a core
-share, the first scan keeps the core's own updates in a list. Pack applies them in the
-order of the index, in 32 bits an element, and rounds a touched page once: the last of
-several puts to a place wins, and a sum does not depend on the number of cores. Pages no
-update lands in are neither read nor written. A place outside the target ends the command
-with an error; pages written before it was met keep their updates.
+The data go from where the index lies to the core that owns their place in the target. The target is cut into groups
+that are read and written together, a page, or for a matrix in tiles 32 tiles side by side, and a group belongs to one
+core, so no two cores write one page. Every core takes an even share of the updates, in blocks of at most 4,096: mover A
+reads a block's index and, for single elements, its source, sorts the updates by owner and tells every owner with a write
+of 16 bytes. An owner takes its part of every block out of the sender's L1, in the blocks' order, so the updates of a
+place are applied in the order of the index: the last of several puts wins, and a sum's bits are the same every run.
+Then it reads the groups that have updates, pack adds in 32 bits, and mover B writes them. A row of a matrix is read from
+the source by its owner, so it crosses the network once. A block of sums, largest or smallest whose elements crowd at
+most 8 pages is summed by its sender into pages of sums, which cross instead of the updates.
+
+A sender waits only for its two blocks to be taken, and an owner whose memory is full applies what it holds, which needs
+no other core, so nothing waits in a ring. A core leaves once every owner has taken its blocks. A place outside the
+target ends the command with an error; the other updates land.
+
+One P150A, microseconds a call (`python tests/queue/scatters_in_torch.py`, in place), and what the time goes to, by
+counters in the kernels:
+
+| call | us | what limits it |
+|---|---|---|
+| an embedding's gradient, 4,096 rows of 1,024 bf16 into 32,000 | 610 | pack's adds into the rows, then the reads of their groups |
+| 2^20 numbers into 2^24 places | 1,360 | the per-update work: senders sort, owners chain and apply; DRAM carries 134 MB and is not full |
+| 2^20 numbers into one page of them | 1,080 | the senders' partial sums, then the one owner that adds them |
+| 4,096 rows into 65 of the 32,000 | 7,140 | the vector unit of the few cores that own them, about 4 cycles an element added |
+
+Rows that many updates reach are not summed by their senders: a few hot rows, or one, are added one after another by
+their owner (4,096 rows of 1,024 into one row: 13.9 ms).
 
 `tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
 of the cross entropy with the CPU's, and prints what they cost.

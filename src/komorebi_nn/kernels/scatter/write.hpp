@@ -1,0 +1,607 @@
+// Mover B's part of a scatter, the owner: takes its part of every block in the blocks'
+// order, then reads each group that has entries, has pack apply them, and writes it.
+#pragma once
+
+#include <stdint.h>
+
+#include "../common/tokens.hpp"
+#include "../common/walk.hpp"
+#include "scatter.h"
+
+#if !defined(COMPILE_FOR_TRISC)
+
+namespace nn {
+
+    template <typename Core>
+    class ScatterOwner {
+    public:
+        ScatterOwner(
+            Core& core,
+            const Scatter& call,
+            uint32_t sequence,
+            uint32_t first_core,
+            uint32_t arena,
+            uint32_t mail,
+            uint32_t ready,
+            uint32_t orders,
+            uint32_t done,
+            uint32_t rank
+        ) :
+            core_(core),
+            call_(call),
+            sequence_(sequence),
+            first_core_(first_core),
+            arena_(arena),
+            mail_(mail),
+            ready_(ready),
+            orders_(orders),
+            done_(done),
+            rank_(rank),
+            item_(item_shift(call.type)),
+            entries_(reinterpret_cast<Entry*>(arena + call.at_store)),
+            links_(reinterpret_cast<uint16_t*>(entries_ + call.store)),
+            buckets_(reinterpret_cast<Bucket*>(arena + call.at_buckets)),
+            touched_list_(reinterpret_cast<uint16_t*>(buckets_ + call.buckets)) {
+        }
+
+        bool run() {
+            // pack reads the descriptor from the arena
+            for (uint32_t i = 0; i < sizeof(Scatter) / 4; ++i) {
+                l1_words(arena_)[i] = reinterpret_cast<const uint32_t*>(&call_)[i];
+            }
+            invalidate_l1_cache();
+            if (!give(core_, orders_, arena_)) {
+                return false;
+            }
+            if (rank_ < call_.owners && !own()) {
+                return false;
+            }
+            if (!wait_serving([&] {
+                return ended_;
+            })) {
+                return false;
+            }
+            return give(core_, orders_, kEnd);
+        }
+
+    private:
+        // ---- pack's queue ----
+
+        // Mover A's blocks to be summed go to pack from here, the only one that asks
+        // it.
+        void serve() {
+            if (!ended_ && unread(ready_) != 0) {
+                uint32_t word = 0;
+                take(core_, ready_, word);
+                if (word == kEnd) {
+                    ended_ = true;
+                } else {
+                    give(core_, orders_, word);
+                }
+            }
+        }
+
+        template <typename Ready>
+        bool wait_serving(Ready is_ready) {
+            return core_.wait([&] {
+                serve();
+                invalidate_l1_cache();
+                return is_ready();
+            });
+        }
+
+        // ---- the blocks ----
+
+        const volatile tt_l1_ptr uint32_t* notice(uint32_t b) const {
+            const uint32_t sender = b % call_.senders;
+            const uint32_t held = b / call_.senders % kBlocksHeld;
+            return l1_words(mail_ + (held * kMostCores + sender) * sizeof(Notice));
+        }
+
+        bool here(uint32_t b) const {
+            const volatile tt_l1_ptr uint32_t* n = notice(b);
+            return n[0] == sequence_ && n[1] == b + 1;
+        }
+
+        bool own() {
+            struct Coming {
+                uint32_t first, count;  // the block's entries here
+            };
+
+            Coming coming[kBlocksAtOnce];
+            for (uint32_t g = 0; g < call_.buckets; ++g) {
+                buckets_[g] = {};
+            }
+            for (uint32_t next = 0; next < call_.blocks;) {
+                if (!wait_serving([&] {
+                    return here(next);
+                })) {
+                    return false;
+                }
+                uint32_t n = 0;
+                for (
+                    ; n < kBlocksAtOnce && next + n < call_.blocks && here(next + n);
+                    ++n
+                ) {
+                    const volatile tt_l1_ptr uint32_t* told = notice(next + n);
+                    const uint32_t start = told[2], count = told[3];
+                    const uint32_t b = next + n;
+                    if (count & kSummed) {
+                        if (!take_sums(b, start, count & ~kSummed, coming[n].first)) {
+                            break;
+                        }
+                        coming[n].count = entries_used_ - coming[n].first;
+                        continue;
+                    }
+                    const uint32_t at = (entries_used_ + 1) & ~1u;
+                    if (at + count > call_.store) {
+                        break;
+                    }
+                    if (count != 0) {
+                        noc_async_read(
+                            sender_noc(b, start * sizeof(Entry)),
+                            static_cast<uint32_t>(
+                                reinterpret_cast<uintptr_t>(entries_ + at)
+                            ),
+                            count * sizeof(Entry)
+                        );
+                    }
+                    coming[n] = {at, count};
+                    entries_used_ = at + count;
+                }
+                if (n == 0) {
+                    if (!apply()) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (!core_.flushed(km::kFlushReads, km::kStWriter)) {
+                    return false;
+                }
+                invalidate_l1_cache();
+                for (uint32_t k = 0; k < n; ++k) {
+                    for (uint32_t e = 0; e < coming[k].count; ++e) {
+                        chain(coming[k].first + e);
+                    }
+                }
+                if (!answer(next, n)) {
+                    return false;
+                }
+                next += n;
+            }
+            return apply();
+        }
+
+        uint64_t sender_noc(uint32_t b, uint32_t offset) const {
+            const uint32_t sender = b % call_.senders;
+            const uint32_t held = b / call_.senders % kBlocksHeld;
+            return (
+                core_.core_noc(
+                    first_core_ + sender,
+                    arena_ + call_.at_outbox + held * call_.outbox_bytes + offset
+                )
+            );
+        }
+
+        // This core's pages of a summed block; false: they do not fit yet.
+        bool take_sums(uint32_t b, uint32_t first, uint32_t groups, uint32_t& entry) {
+            uint32_t mine = 0;
+            for (uint32_t g = first; g < first + groups; ++g) {
+                mine += g % call_.owners == rank_;
+            }
+            if (
+                sums_used_ + mine > call_.partials || entries_used_ + mine > call_.store
+            ) {
+                return false;
+            }
+            entry = entries_used_;
+            for (uint32_t g = first; g < first + groups; ++g) {
+                if (g % call_.owners != rank_) {
+                    continue;
+                }
+                const uint32_t at = (
+                    arena_ + call_.at_partials + sums_used_ * kPartialBytes
+                );
+                noc_async_read(
+                    sender_noc(b, (g - first) * kPartialBytes), at, kPartialBytes
+                );
+                entries_[entries_used_++] = {
+                    kSummed | (g / call_.owners) << kPageShift, at
+                };
+                ++sums_used_;
+            }
+            return true;
+        }
+
+        // Each sender of blocks `next` on: taken.
+        bool answer(uint32_t next, uint32_t n) {
+            Notice* out = reinterpret_cast<Notice*>(arena_ + kTakenWordsAt);
+            for (uint32_t k = 0; k < n; ++k) {
+                out[k] = {sequence_, next + k + 1, 0, 0};
+            }
+            invalidate_l1_cache();
+            for (uint32_t k = 0; k < n; ++k) {
+                const uint32_t b = next + k, sender = b % call_.senders;
+                const uint32_t held = b / call_.senders % kBlocksHeld;
+                noc_async_write(
+                    arena_ + kTakenWordsAt + k * sizeof(Notice),
+                    core_.core_noc(
+                        first_core_ + sender,
+                        mail_ + kTakenAt + (held * kMostCores + rank_) * sizeof(Notice)
+                    ),
+                    sizeof(Notice)
+                );
+            }
+            return core_.flushed(km::kFlushSent, km::kStWriter);
+        }
+
+        void chain(uint32_t e) {
+            const uint32_t g = (entries_[e].key & ~kSummed) >> kPageShift;
+            Bucket& bucket = buckets_[g];
+            if (bucket.count == 0) {
+                bucket.head = e;
+                touched_list_[touched_++] = g;
+            } else {
+                links_[bucket.tail] = e;
+            }
+            bucket.tail = e;
+            ++bucket.count;
+        }
+
+        // ---- the groups ----
+
+        struct Pages {
+            uint32_t page, count;  // side by side in the target
+        };
+
+        Pages pages_of(uint32_t g) const {
+            const uint32_t group = call_.first_group + g * call_.owners + rank_;
+            if (call_.place != kAtRow) {
+                return {group, 1};
+            }
+            const uint32_t sections = call_.parts;
+            const uint32_t row = group / sections, section = group - row * sections;
+            const uint32_t left = call_.wide - section * 32;
+            return {row * call_.wide + section * 32, left < 32 ? left : 32};
+        }
+
+        uint32_t page_bytes() const {
+            return kPageItems << item_;
+        }
+
+        // Elements of a row of a tile-row group.
+        uint32_t cols_of(uint32_t g) const {
+            const uint32_t group = call_.first_group + g * call_.owners + rank_;
+            const uint32_t section = group % call_.parts;
+            const uint32_t left = call_.run - section * kPageItems;
+            return left < kPageItems ? left : kPageItems;
+        }
+
+        uint32_t longest_piece() const {
+            return call_.run < kPageItems ? call_.run : kPageItems;
+        }
+
+        // The rows buffer a group needs at most.
+        uint32_t rows_needed(uint32_t g) const {
+            if (call_.place == kAtElement || call_.place == kAtColumn) {
+                return 0;
+            }
+            const uint32_t length = (
+                call_.place == kAtRow ? cols_of(g) : longest_piece()
+            );
+            return buckets_[g].count * (((length << item_) + 127) & ~63u);
+        }
+
+        ApplyJob& job_of(uint32_t slot) const {
+            return reinterpret_cast<ApplyJob*>(arena_ + kJobsAt)[slot];
+        }
+
+        uint32_t slot_at(uint32_t slot) const {
+            return arena_ + call_.at_slots + slot * call_.slot_bytes;
+        }
+
+        // The reads of a group's target, and its job but for the entries.
+        void read_target(uint32_t g, uint32_t slot) {
+            ApplyJob& job = job_of(slot);
+            job = {slot_at(slot), buckets_[g].head, buckets_[g].count};
+            job.group = g;
+            job.flags = kJobFirst | kJobLast;
+            const Pages pages = pages_of(g);
+            const uint32_t bytes = page_bytes();
+            if (call_.place == kAtRow) {
+                job.cols = cols_of(g);
+                for (uint32_t e = job.entry, k = 0; k < job.count; e = links_[e], ++k) {
+                    job.rows |= 1u << (entries_[e].key & 31);
+                }
+                job.few = __builtin_popcount(job.rows) <= kFewRows;
+            } else {
+                job.few = call_.place != kAtRun && job.count < kFewLines;
+                for (
+                    uint32_t e = job.entry, k = 0; job.few && k < job.count;
+                    e = links_[e], ++k
+                ) {
+                    if (entries_[e].key & kSummed) {
+                        job.few = 0;
+                        break;
+                    }
+                    const uint32_t line = (
+                        (entries_[e].key & (kPageItems - 1)) << item_ >> 6
+                    );
+                    job.lines[line >> 5] |= 1u << (line & 31);
+                }
+            }
+            if (call_.place == kAtRow) {
+                for (uint32_t t = 0; t < pages.count; ++t) {
+                    const uint32_t to = job.slot + t * bytes;
+                    if (job.few) {
+                        row_lines(job, [&](uint32_t line) {
+                            noc_async_read(
+                                page_noc(call_.target, pages.page + t, bytes, line),
+                                to + line,
+                                64
+                            );
+                        });
+                    } else {
+                        noc_async_read(
+                            page_noc(call_.target, pages.page + t, bytes, 0), to, bytes
+                        );
+                    }
+                }
+                return;
+            }
+            // a page as it came lies at the slot's end, pack widens it from there
+            const uint32_t to = job.slot + 4096 - bytes;
+            if (job.few) {
+                page_lines(job, [&](uint32_t line) {
+                    noc_async_read(
+                        page_noc(call_.target, pages.page, bytes, line), to + line, 64
+                    );
+                });
+            } else {
+                noc_async_read(page_noc(call_.target, pages.page, bytes, 0), to, bytes);
+            }
+        }
+
+        // line(offset) for the 64-byte lines of a tile that hold the job's rows.
+        template <typename Line>
+        void row_lines(const ApplyJob& job, Line line) const {
+            for (uint32_t rows = job.rows; rows != 0; rows &= rows - 1) {
+                const uint32_t r = __builtin_ctz(rows);
+                const uint32_t first = ((r & 16) << 5 | (r & 15) << 4) << item_;
+                line(first & ~63u);
+                line((first + (256u << item_)) & ~63u);
+            }
+        }
+
+        template <typename Line>
+        static void page_lines(const ApplyJob& job, Line line) {
+            for (uint32_t w = 0; w < 2; ++w) {
+                for (uint32_t bits = job.lines[w]; bits != 0; bits &= bits - 1) {
+                    line((w * 32 + __builtin_ctz(bits)) * 64);
+                }
+            }
+        }
+
+        // The reads of the runs of `count` entries from `e` on into the rows buffer at
+        // `to`, and the entries told where their runs lie. Returns the entry after.
+        uint32_t read_runs(
+            uint32_t g, uint32_t e, uint32_t count, uint32_t to, uint32_t& used
+        ) {
+            const uint32_t fixed = call_.place == kAtRow ? cols_of(g) : 0;
+            const uint32_t bytes = page_bytes();
+            for (; count != 0; --count, e = links_[e]) {
+                uint32_t from = entries_[e].word;
+                const uint32_t off = entries_[e].key & (kPageItems - 1);
+                uint32_t length = fixed;
+                if (length == 0) {  // of a dense run: to its unit's end or the page's
+                    const uint32_t done = (from - call_.source_first) % call_.run;
+                    length = least(call_.run - done, kPageItems - done % kPageItems);
+                    length = least(length, kPageItems - off);
+                }
+                const uint32_t skew = (from << item_) & 63;
+                uint32_t at = to + used + skew;
+                entries_[e] = {length << kPageShift | off, at};
+                used += (skew + (length << item_) + 63) & ~63u;
+                for (uint32_t left = length; left != 0;) {
+                    const uint32_t item = from & (kPageItems - 1);
+                    const uint32_t part = least(left, kPageItems - item);
+                    noc_async_read(
+                        page_noc(
+                            call_.source, from >> kPageShift, bytes, item << item_
+                        ),
+                        at,
+                        part << item_
+                    );
+                    at += part << item_;
+                    from += part;
+                    left -= part;
+                }
+            }
+            return e;
+        }
+
+        bool push(uint32_t slot) {
+            invalidate_l1_cache();
+            return (
+                give(
+                    core_,
+                    orders_,
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&job_of(slot)))
+                )
+            );
+        }
+
+        bool wait_done(uint32_t count) {
+            for (uint32_t word = 0; count != 0; --count) {
+                if (!wait_serving([&] {
+                    return unread(done_) != 0;
+                })) {
+                    return false;
+                }
+                take(core_, done_, word);
+            }
+            return true;
+        }
+
+        void write_group(uint32_t slot) {
+            const ApplyJob& job = job_of(slot);
+            const Pages pages = pages_of(job.group);
+            const uint32_t bytes = page_bytes();
+            for (uint32_t t = 0; t < pages.count; ++t) {
+                const uint32_t from = job.slot + t * bytes;
+                if (!job.few) {
+                    noc_async_write(
+                        from, page_noc(call_.target, pages.page + t, bytes, 0), bytes
+                    );
+                    continue;
+                }
+                const auto put = [&](uint32_t line) {
+                    noc_async_write(
+                        from + line,
+                        page_noc(call_.target, pages.page + t, bytes, line),
+                        64
+                    );
+                };
+                if (call_.place == kAtRow) {
+                    row_lines(job, put);
+                } else {
+                    page_lines(job, put);
+                }
+            }
+        }
+
+        // Every group with entries gets them, two halves of the slots in turn: while
+        // pack works on one, the other's reads are under way.
+        bool apply() {
+            const uint32_t half = call_.slots / 2;
+            const uint32_t room = call_.rows_bytes / 2 & ~63u;
+            uint32_t pending[2] = {0, 0};
+            uint32_t side = 0, t = 0;
+            while (t < touched_ || pending[0] != 0 || pending[1] != 0) {
+                uint32_t n = 0, used = 0;
+                const uint32_t rows = arena_ + call_.at_rows + side * room;
+                for (; n < half && t < touched_; ++n, ++t) {
+                    const uint32_t g = touched_list_[t];
+                    if (rows_needed(g) > room - used) {
+                        break;
+                    }
+                    const uint32_t slot = side * half + n;
+                    read_target(g, slot);
+                    if (call_.rows_bytes != 0) {
+                        read_runs(g, buckets_[g].head, buckets_[g].count, rows, used);
+                    }
+                }
+                if (n != 0 && !core_.flushed(km::kFlushReads, km::kStWriter)) {
+                    return false;
+                }
+                for (uint32_t k = 0; k < n; ++k) {
+                    if (!push(side * half + k)) {
+                        return false;
+                    }
+                }
+                const uint32_t other = side ^ 1;
+                if (pending[other] != 0) {
+                    if (!wait_done(pending[other])) {
+                        return false;
+                    }
+                    for (uint32_t k = 0; k < pending[other]; ++k) {
+                        write_group(other * half + k);
+                    }
+                    if (!core_.flushed(km::kFlushSent, km::kStWriter)) {
+                        return false;
+                    }
+                    pending[other] = 0;
+                }
+                pending[side] = n;
+                side = other;
+                // a group whose rows do not fit a half: alone, piece by piece
+                if (n == 0 && pending[0] == 0 && pending[1] == 0 && t < touched_) {
+                    if (!long_group(touched_list_[t++])) {
+                        return false;
+                    }
+                }
+            }
+            // a later round may read what this one wrote
+            if (!core_.flushed(km::kFlushWrites, km::kStWriter)) {
+                return false;
+            }
+            for (uint32_t k = 0; k < touched_; ++k) {
+                buckets_[touched_list_[k]] = {};
+            }
+            touched_ = entries_used_ = sums_used_ = 0;
+            return true;
+        }
+
+        bool long_group(uint32_t g) {
+            const uint32_t rows = arena_ + call_.at_rows;
+            const uint32_t length = (
+                call_.place == kAtRow ? cols_of(g) : longest_piece()
+            );
+            const uint32_t most = call_.rows_bytes / (((length << item_) + 127) & ~63u);
+            read_target(g, 0);
+            ApplyJob& job = job_of(0);
+            uint32_t e = job.entry;
+            for (uint32_t left = job.count; left != 0;) {
+                const uint32_t count = least(left, most);
+                uint32_t used = 0;
+                const uint32_t after = read_runs(g, e, count, rows, used);
+                if (!core_.flushed(km::kFlushReads, km::kStWriter)) {
+                    return false;
+                }
+                job.entry = e;
+                job.count = count;
+                job.flags = (
+                    (left == buckets_[g].count ? kJobFirst : 0) |
+                    (left == count ? kJobLast : 0)
+                );
+                if (!push(0) || !wait_done(1)) {
+                    return false;
+                }
+                e = after;
+                left -= count;
+            }
+            write_group(0);
+            return core_.flushed(km::kFlushSent, km::kStWriter);
+        }
+
+        Core& core_;
+        const Scatter& call_;
+        const uint32_t sequence_, first_core_, arena_, mail_, ready_, orders_, done_;
+        const uint32_t rank_, item_;
+        Entry* const entries_;
+        uint16_t* const links_;
+        Bucket* const buckets_;
+        uint16_t* const touched_list_;
+        uint32_t entries_used_ = 0, sums_used_ = 0, touched_ = 0;
+        bool ended_ = false;
+    };
+
+    template <typename Core>
+    __attribute__((noinline)) bool own_scatter(
+        Core& core,
+        const km::Block& block,
+        uint32_t sequence,
+        uint32_t first_core,
+        uint32_t arena,
+        uint32_t mail,
+        uint32_t ready,
+        uint32_t orders,
+        uint32_t done,
+        uint32_t rank
+    ) {
+        if (block.bytes != sizeof(Scatter)) {
+            return false;
+        }
+        invalidate_l1_cache();
+        const Scatter& call = (
+            *reinterpret_cast<const Scatter*>(reinterpret_cast<uintptr_t>(block.words))
+        );
+        ScatterOwner<Core> owner(
+            core, call, sequence, first_core, arena, mail, ready, orders, done, rank
+        );
+        return owner.run();
+    }
+
+}  // namespace nn
+
+#endif
