@@ -6,7 +6,8 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 **Early development.** `tt` is the machine's Tenstorrent card, or two of them: the first use opens it. An operator with no
 kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but
 slow, for trying code; it warns where a card would raise. `examples/conv_block.py` is a block beside its answer on the CPU.
-`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, in about two minutes.
+`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, `examples/classifier.py` a
+vision transformer that tells them apart, each in about two minutes.
 
 ```python
 import torch
@@ -46,14 +47,16 @@ The first use of a card builds what runs on it: Komorebi-NN's card module, Komor
 takes a minute or two, once for an install and a tt-metal tree, and a line on stderr says each step. Later starts take a
 few seconds and print nothing.
 
-The build can be done before a card is taken (on a shared machine, or so that a job does not wait):
+The build can be done before a card is taken (on a shared machine, or so that a job does not wait), with no script:
 
 ```
-kmr prebuild --cards 0 your_script.py
+python -m komorebi_nn.prebuild
 ```
 
-It builds on a pretended card and runs the script once, its tensors computed on the CPU, so give it a short one. Name
-the cards the script will use (`--cards 0,1` for two).
+It builds, on pretended cards, everything a session loads: for one card and, on a machine with two, for the two
+(`--cards 0` or `--cards 0,1` for one of these). Where that is done already it says so in a few seconds. `kmr prebuild
+--cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first use of a card and
+ends the script there.
 
 What is built is kept in two folders, and a later run finds it when it looks in the same ones:
 
@@ -89,8 +92,8 @@ are listed in [operators](docs/internals/operators.md); what changed from Kohaku
 
 - Products in fp32 take 60 to 85 times as long as in bf16: use `torch.autocast("tt", dtype=torch.bfloat16)`.
 - `torch.load` puts a checkpoint saved from `tt` back there; for a machine without cards write `map_location="cpu"`.
-- A second card helps where a step has work enough: a transformer of 33 M parameters trained 1.6 times as fast on two,
-  one of 5 M no faster.
+- A second card helps where a step has work enough: a transformer of 5 M parameters trained 1.3 times as fast on two
+  with 128 images of 65 tokens a step, 1.6 times with 512.
 
 ## Tests
 

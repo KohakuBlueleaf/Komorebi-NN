@@ -15,11 +15,19 @@ namespace knn {
     // f or an i by its dtype; only to_f, to_i, bits_f and bits_i go between them.
     enum class Kind : uint8_t { f, i };
 
+    // bits: a random word, an i. uniform: (word >> 8) 2^-24, in [0, 1). normal: of mean
+    // 0 and deviation 1.
+    enum class RandomKind : uint8_t { bits, uniform, normal };
+
     enum class Op : uint8_t {
         // Leaves: element of input a; the coordinate of the element along dim a of the
         // whole output (an i, the same whichever card holds the element).
         input,
         index,
+        // Leaves: draw a of the program at the element's place, one for each kind.
+        draw_bits,
+        draw_uniform,
+        draw_normal,
         // f or i. rem has the divisor's sign, fmod the dividend's. min and max give NaN
         // when an operand is NaN. sign(NaN) is NaN.
         add,
@@ -116,8 +124,20 @@ namespace knn {
     constexpr int kMapInputs = 8;
     constexpr int kMapOutputs = 4;
     constexpr int kMapRegisters = 8;
-    constexpr int kMapSteps = 128;
+    constexpr int kMapSteps = 96;
     constexpr int kMapScalars = 48;
+
+    // Element e of the whole output, counted from the even `offset` with the last dim's
+    // size rounded up to even, is word e & 1 of Threefry-2x32 (13 rounds) of counter
+    // e >> 1 (low word, high word) under key `seed` (low, high). normal is Box-Muller
+    // of the pair: r = sqrt(-2 log(((w0 >> 8) + 1) 2^-24)), t = 2 pi (w1 >> 8) 2^-24,
+    // r cos t where e is even and r sin t where it is odd. The low word of the counter
+    // does not wrap within a draw.
+    struct Draw {
+        uint64_t seed, offset;
+        bool halves = false;  // uniform: rounded down to a bf16
+        Dims steps = {};      // e's along each dim of the output; the bridge's to set
+    };
 
     // An expression as a device runs it. Two calls that differ in their scalars only
     // have equal steps and outputs, so what a device prepares for one serves the other.
@@ -126,6 +146,7 @@ namespace knn {
         std::vector<uint8_t> outputs;  // operands, one per output
         std::vector<Kind> output_kinds;
         std::vector<double> scalars;  // each of the kind of the step that uses it
+        std::vector<Draw> draws;
         int inputs = 0, registers = 0;
     };
 
@@ -145,6 +166,8 @@ namespace knn {
         Value input(DType dtype);
         // The coordinate along dim `dim` of the output, an i.
         Value index(int dim);
+        // A random number for each element, of Draw's definition.
+        Value draw(RandomKind kind, const Draw& how);
         // A constant for every element; an i outside the int32 range raises, naming it.
         Value scalar(double v, Kind kind = Kind::f);
 
@@ -175,6 +198,7 @@ namespace knn {
 
         std::vector<Node> nodes_;
         std::vector<int> outputs_;
+        std::vector<Draw> draws_;
         int inputs_ = 0;
     };
 

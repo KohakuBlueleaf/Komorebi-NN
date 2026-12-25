@@ -150,6 +150,11 @@ loop over the 32 vectors of a tile, so reading it costs little beside running it
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
 vector unit's replay buffer, which takes them at an instruction a cycle.
 
+A program may draw random numbers (`Draw`): an element's is Threefry-2x32 of its place in the
+whole output, made in the vector unit, so a dropout is one command that reads its operand and
+writes the result and the mask. 10 x 1024 x 1024 elements in ms on one card: uniform 0.21, normal
+0.47, dropout 0.63.
+
 How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's
 pages is read as it lies, one element is read once, and any other view is composed by the walk
 of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while

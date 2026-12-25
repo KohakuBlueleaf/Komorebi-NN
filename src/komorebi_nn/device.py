@@ -29,13 +29,22 @@ def _on_cards():
     return kind == "cards"
 
 
-def _refuse_missing():
-    """Raises where the machine has no card and none is pretended (Komorebi's mock)."""
+def _refuse_missing(chips):
+    """Raises where the machine lacks one of `chips` and none is pretended (Komorebi's
+    mock)."""
     # Here and in mesh(), so that the host device needs no Komorebi to be loaded.
     from komorebi.device import mock  # noqa: PLC0415
     from komorebi.session import process  # noqa: PLC0415
 
-    if not mock.active() and not process.card_entries():
+    if mock.active():
+        return
+    there = process.card_entries()
+    if there and (absent := [chip for chip in chips if chip not in there]):
+        raise RuntimeError(
+            f"komorebi_nn: this machine has no Tenstorrent card {absent}; it has "
+            f"{there}. Name those in mesh() or TT_VISIBLE_DEVICES"
+        )
+    if not there:
         raise RuntimeError(
             "komorebi_nn: this machine shows no Tenstorrent card (/dev/tenstorrent). "
             "KOMOREBI_NN_DEVICE=host computes on the CPU instead: right, but slow, for "
@@ -69,7 +78,7 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
         if _C.cards() or not _on_cards():
             _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
         else:
-            _refuse_missing()
+            _refuse_missing(chips)
             from komorebi_nn import session  # noqa: PLC0415
 
             visible = _visible() or chips
@@ -79,10 +88,10 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
                     f"{visible}; name those, or leave mesh() out to use the first"
                 )
             opened = session.Cards(session.families, chips, memory)
-            if opened.queue is None:  # pretended cards: all is built, the host computes
+            if opened.queue is None:  # a prebuild: all is built, the script stops
                 opened.close()
-                _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
-                return torch.device("tt", 0)
+                session.said("built; a prebuild does not run the script")
+                raise SystemExit(0)
             try:
                 *kernels, fetch = opened.kernels()
                 _C.open_cards(split_from, *opened.queue, fetch, kernels)
