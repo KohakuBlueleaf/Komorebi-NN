@@ -277,6 +277,114 @@ namespace nn::vec {
         });
     }
 
+    // Rows' natural logarithms of sums of powers: tile 0 = ln2 (log2(sum in tile 0) +
+    // 639 - v), v in tile 1. log2 of a mantissa within 2e-5.
+    inline void logarithms() {
+        each_band([] {
+            constexpr float series[] = {
+                0.04392863f,
+                -0.40947559f,
+                1.61017755f,
+                -3.52021884f,
+                5.06975632f,
+                -2.79415368f
+            };
+            TTI_SFPLOAD(L0, 0, kStay, 0);
+            TTI_SFPLOAD(L7, 0, kStay, 64);
+            TTI_SFPEXEXP(0, L0, L1, 1);  // with its bias of 127
+            TTI_SFPCAST(L1, L1, 0);
+            TTI_SFPSETEXP(127, L0, L2, 1);
+            load_const(L5, series[0]);
+#pragma GCC unroll 5
+            for (uint32_t i = 1; i < 6; ++i) {
+                load_const(L6, series[i]);
+                TTI_SFPMAD(L5, L2, L6, L5, 0);
+            }
+            TTI_SFPMAD(L1, kOne, L5, L5, 0);
+            load_const(L6, kUnity - 127);
+            TTI_SFPMAD(L5, kOne, L6, L5, 0);
+            TTI_SFPMAD(L5, kOne, L7, L5, 2);
+            load_const(L6, 0.69314718f);
+            TTI_SFPMUL(L5, L6, kZero, L5, 0);
+            TTI_SFPNOP;
+            TTI_SFPSTORE(L5, 0, kStay, 0);
+        });
+    }
+
+    // ---- the gradients ----
+
+    // Tile 2 += tile 0 times tile 1, over the columns of each half face; the first time
+    // =, as these loads see what Dst held before.
+    template <bool first>
+    inline void add_dots() {
+        each_band([] {
+            if constexpr (first) {
+                TTI_SFPMOV(0, kZero, L0, 0);
+            } else {
+                TTI_SFPLOAD(L0, 0, kStay, 128);
+            }
+#pragma GCC unroll 4
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                TT_SFPLOAD(L1, 0, kStay, at);
+                TT_SFPLOAD(L2, 0, kStay, 64 + at);
+                TTI_SFPMAD(L1, L2, L0, L0, 0);
+            }
+            TTI_SFPNOP;
+            TTI_SFPSTORE(L0, 0, kStay, 128);
+        });
+    }
+
+    // Tile 3, rows' logarithms in one column among -1e30s, made their state: v = 639 -
+    // log2(e) of it in the even columns, tile 2's sum in the left odd ones.
+    inline void set_rows() {
+        each_band([] {
+            TTI_SFPLOAD(L0, 0, kStay, 128);
+#pragma GCC unroll 3
+            for (uint32_t turns = 1; turns < 8; turns *= 2) {
+                TTI_SFPSHFT2(0, L0, L1, 3);
+                TTI_SFPNOP;
+#pragma GCC unroll 3
+                for (uint32_t i = 1; i < turns; ++i) {
+                    TTI_SFPSHFT2(0, L1, L1, 3);
+                    TTI_SFPNOP;
+                }
+                TTI_SFPMAD(L0, kOne, L1, L0, 0);
+                TTI_SFPNOP;
+            }
+            TTI_SFPMOV(0, L0, L4, 0);
+            TTI_SFPLOAD(L0, 0, kStay, kState);
+            row_maximum();
+            load_const(L5, 1.44269504f);
+            load_const(L7, kUnity);
+            TTI_SFPMAD(L0, L5, L7, L2, 1);
+            TTI_SFPNOP;
+            TTI_SFPSTORE(L2, 0, kStay, kState);
+            TTI_SFPSTORE(L2, 0, kStay, kState + 16);
+            TTI_SFPSTORE(L4, 0, kStay, kState + 2);
+        });
+    }
+
+    // Tile 1 = scale times tile 0 times (tile 1 - m), m in the state's left odd
+    // columns.
+    inline void differences(uint32_t scale) {
+        load_bits(L6, scale);
+        each_band([] {
+            TTI_SFPLOAD(L7, 0, kStay, kState + 2);
+#pragma GCC unroll 4
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                TT_SFPLOAD(L0, 0, kStay, at);
+                TT_SFPLOAD(L1, 0, kStay, 64 + at);
+                TTI_SFPMAD(L1, kOne, L7, L1, 2);
+                TTI_SFPMUL(L0, L6, kZero, L0, 0);
+                TTI_SFPMUL(L0, L1, kZero, L0, 0);
+                TTI_SFPNOP;
+                TT_SFPSTORE(L0, 0, kStay, 64 + at);
+            }
+        });
+    }
+
 }  // namespace nn::vec
 
 #endif

@@ -89,6 +89,11 @@ namespace nn {
             if (!ncrisc_noc_read_with_transaction_id_flushed(noc_index, tag)) {
                 return false;
             }
+            const uint32_t slot = given_ % p_.slots_q * p_.block_rows * p_.head;
+            for (uint32_t i = 1; p_.rest_head != 0 && i <= turns_.count; ++i) {
+                const uint32_t last = slot + i * p_.head - 1;
+                clear_tile(arena_ + p_.at_q + last * kBf16Tile, 1, p_.rest_head, false);
+            }
             cb_push_back(ready_, 1);
             ++given_;
             reading_ = false;
@@ -158,9 +163,14 @@ namespace nn {
             );
         }
 
-        // Zeroes the last tile's rows past the last key.
+        // Zeroes k's columns past the head's, and the last tile's rows past the last
+        // key.
         void finish(uint32_t place) {
             const Band& keys = keys_[place];
+            for (uint32_t i = 0; p_.rest_head != 0 && i < keys.count; ++i) {
+                const uint32_t tile = (p_.head - 1) * keys.count + i;
+                clear_tile(to_[place] + tile * kBf16Tile, 1, p_.rest_head, false);
+            }
             if (p_.rest == 0 || keys.first + keys.count != p_.keys) {
                 return;
             }
@@ -235,6 +245,7 @@ namespace nn {
     private:
         void write() {
             turns_.next();
+            invalidate_l1_cache();
             uint32_t at = arena_ + p_.at_out;
             for (uint32_t i = 0; i < turns_.count; ++i) {
                 const int32_t row = (
@@ -248,6 +259,26 @@ namespace nn {
                     );
                 }
             }
+            for (uint32_t i = 0; p_.lse != 0 && i < turns_.count; ++i) {
+                write_line(i);
+            }
+        }
+
+        // The first column of a tile of logarithms, a line of 32.
+        void write_line(uint32_t i) {
+            const uint32_t from = arena_ + p_.at_lse + i * kSumBytes;
+            const uint32_t line = arena_ + p_.at_line + i * kLineBytes;
+            for (uint32_t row = 0; row < 32; ++row) {
+                l1_words(line)[row] = l1_words(from)[(row & 16) * 32 + (row & 15) * 16];
+            }
+            static_cast<void>(*l1_words(line + kLineBytes - 4));  // it is in L1
+            const uint32_t at = turns_.run * p_.rows + turns_.first + i * p_.strip;
+            const uint32_t each = kPageItems / 32;
+            noc_async_write(
+                line,
+                page_noc(p_.lse, at / each, 4096, at % each * kLineBytes),
+                kLineBytes
+            );
         }
 
         const Attention& p_;

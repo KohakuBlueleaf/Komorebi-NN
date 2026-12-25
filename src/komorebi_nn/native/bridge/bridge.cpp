@@ -1635,11 +1635,20 @@ namespace knn {
         }
         const Attention a{from[6], how.causal, how.scale, how.offsets_q, how.offsets_k};
         const Call call = Call::attention_backward;
-        const Operand grads[] = {
-            new_like(q, q.shape(), way.out, call, 7),
-            new_like(k, k.shape(), way.out, call, 8),
-            new_like(v, v.shape(), way.out, call, 9)
-        };
+        Operand grads[3];
+        Input made[3];
+        for (int n = 0; n < 3; ++n) {
+            const Input& of = inputs[1 + n];
+            Input heads = joined_heads(of, of.shape(), way.out);
+            const Operand joined = heads ? located(heads, way.out) : Operand{};
+            if (heads && device_->takes(call, 7 + n, joined)) {
+                grads[n] = joined;
+                made[n] = heads;
+            } else {
+                grads[n] = new_like(of, of.shape(), way.out, call, 7 + n);
+                made[n] = result(grads[n], of);
+            }
+        }
         device_->attention_backward(
             from[0],
             from[1],
@@ -1652,7 +1661,7 @@ namespace knn {
             grads[1],
             grads[2]
         );
-        return {result(grads[0], q), result(grads[1], k), result(grads[2], v)};
+        return {made[0], made[1], made[2]};
     }
 
     std::pair<Input, Input> Bridge::max_pool(

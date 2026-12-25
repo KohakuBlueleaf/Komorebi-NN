@@ -69,7 +69,6 @@ namespace knn {
         switch (call) {
             case Call::conv_input_grad:
             case Call::conv_weight_grad:
-            case Call::attention_backward:
             case Call::max_pool:
             case Call::scan:
             case Call::sort:
