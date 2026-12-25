@@ -302,7 +302,7 @@ namespace nn {
                 const uint32_t line = n / wide, in = n - line * wide;
                 const uint32_t key = keys.first + (value ? line : in);
                 const uint32_t page = (
-                    batch_page(from, turns_.run) +
+                    batch_page(from, turns_.run / p_.share) +
                     static_cast<int32_t>(key) * from.row +
                     static_cast<int32_t>(value ? in : line) * from.column
                 );

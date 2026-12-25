@@ -101,7 +101,7 @@ int main() {
         );
     }
     // one call of each other family (docs/measure/families.py)
-    const char* names[] = {"copy",      "pages",   "map",     "reduce",   "product",
+    const char* names[] = {"copy",      "blocks",  "map",     "reduce",   "product",
                            "attention", "normalize", "scatter", "backward", "sort"};
     const auto told = [&](const char* name) {
         std::printf("%s = [", name);

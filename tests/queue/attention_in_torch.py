@@ -11,7 +11,7 @@ import torch
 
 import komorebi_nn
 
-# batch, heads, queries, keys, columns of q and k, of v
+# batch, heads, queries, keys, columns of q and k, of v, and where fewer the heads of k
 SHAPES = [
     (1, 1, 32, 32, 32, 32),
     (2, 3, 65, 65, 64, 64),
@@ -21,6 +21,8 @@ SHAPES = [
     (3, 2, 1, 37, 64, 64),
     (2, 4, 128, 512, 64, 32),
     (1, 1, 512, 128, 64, 64),
+    (1, 1, 1500, 1500, 64, 64),  # keys of several commands' gradients
+    (2, 8, 70, 70, 64, 64, 2),
 ]
 MASKS = ["causal", "padding", "bool", "float", "low", "infinite"]
 MOST = 1.5e-2  # rms of the difference over that of the result; bf16 against fp32
@@ -103,14 +105,18 @@ def main():
             wrong += 1
             print(f"mask {mask is not None}: the gradient drops other weights")
     for shape, kind, share in itertools.product(SHAPES, MASKS, args.dropouts):
-        batch, heads, rows, keys, deep, value = shape
+        batch, heads, rows, keys, deep, value = shape[:6]
+        shared = shape[6] if len(shape) > 6 else heads
+        if shared != heads and share:  # composed numbers their weights otherwise
+            continue
         dice = torch.Generator().manual_seed(count)
         sizes = [(rows, deep), (keys, deep), (keys, value), (rows, value)]
         q, k, v, grad = (
-            torch.randn(batch, heads, *s, generator=dice).bfloat16() for s in sizes
+            torch.randn(batch, n, *s, generator=dice).bfloat16()
+            for n, s in zip((heads, shared, shared, heads), sizes, strict=True)
         )
         if keys <= 128:  # the output is the weights that v meets
-            v = torch.eye(keys).bfloat16().expand(batch, heads, keys, keys)
+            v = torch.eye(keys).bfloat16().expand(batch, shared, keys, keys)
             grad = torch.randn(batch, heads, rows, keys, generator=dice).bfloat16()
         q, k, v, grad = (x.contiguous().to("tt") for x in (q, k, v, grad))
         mask = mask_of(kind, shape, dice)

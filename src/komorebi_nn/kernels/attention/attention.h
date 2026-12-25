@@ -80,6 +80,7 @@ namespace nn {
     struct Attention {
         HeadPages q, k, v, out;     // their batches: the heads, `runs` of them
         uint32_t runs, rows, keys;  // tile rows of one head's queries and keys
+        uint32_t share;             // heads of q that a head of k and v has
         uint32_t rest;              // keys of the last key tile; 0: all 32
         uint32_t rest_head;         // columns of q's last tile; 0: all 32
         uint32_t lse;  // bank address of the rows' logarithms, a line a tile row; or 0

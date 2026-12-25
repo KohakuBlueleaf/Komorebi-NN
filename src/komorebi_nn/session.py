@@ -32,7 +32,7 @@ LAYOUT = thread.layout()
 # family is its handlers in kernels.py, here and in that list
 KERNELS = [
     "copy",
-    "pages",
+    "blocks",
     "map",
     "reduce",
     "product",
@@ -44,6 +44,7 @@ KERNELS = [
     "scan",
     "nonzero",
     "pool",
+    "normalize_backward",
     "poison",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards

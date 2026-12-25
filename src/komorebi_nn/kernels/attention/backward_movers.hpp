@@ -229,11 +229,12 @@ namespace nn {
         void read_tile(uint32_t at) {
             const uint32_t of_k = keys_.count * p_.head;
             const HeadPages& from = at < of_k ? p_.k : p_.v;
+            const uint32_t run = turns_.run / p_.share;
             const uint32_t wide = at < of_k ? p_.head : p_.value;
             const uint32_t n = at < of_k ? at : at - of_k;
             const uint32_t key = n / wide, column = n - key * wide;
             const uint32_t page = (
-                batch_page(from, turns_.run) +
+                batch_page(from, run) +
                 static_cast<int32_t>(keys_.first + key) * from.row +
                 static_cast<int32_t>(column) * from.column
             );
@@ -346,7 +347,9 @@ namespace nn {
         void write_keys() {
             from_ = arena_ + p_.at_out;
             const uint32_t all = p_.keys * key_tiles(p_);
-            const uint32_t run = turns_.part * p_.runs + turns_.run;
+            const uint32_t run = (
+                turns_.part * (p_.runs / p_.share) + turns_.run / p_.share
+            );
             for (uint32_t i = 0; i < p_.results && at_ + i < all; ++i) {
                 const uint32_t column = (at_ + i) / p_.keys;
                 const uint32_t key = at_ + i - column * p_.keys;

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "../common/walk.hpp"
+#include "blocks.hpp"
 #include "plan.hpp"
 
 namespace nn::plan {
@@ -294,22 +295,26 @@ namespace nn::plan {
     }
 
     // One fp32 value a row, view [.., rows, 1], as kernels take it: a tile row's 32 in
-    // a line of a dense storage. The view itself where it lies so, else one of scratch.
+    // a line of a dense storage, a matrix' rows from a line's beginning. The view
+    // itself where the lines are its whole storage, else one of scratch.
     inline View in_lines(const View& view, const Card& card) {
         const size_t rank = view.sizes.size();
-        const int64_t rows = view.sizes[rank - 2];
-        if (
-            rows % 32 == 0 && !view.store.tiles && in_order(view) &&
-            view.store.type == kFp32
-        ) {
-            return view;
-        }
-        int64_t step = (rows + 31) / 32 * 32;
+        int64_t step = (view.sizes[rank - 2] + 31) / 32 * 32;
         View made{{0, kFp32, false, {}}, view.sizes, std::vector<int64_t>(rank, 0)};
         made.strides[rank - 2] = 1;
         for (size_t i = rank - 2; i-- > 0;) {
             made.strides[i] = step;
             step *= view.sizes[i];
+        }
+        bool same = (
+            !view.store.tiles && view.store.type == kFp32 && view.offset == 0 &&
+            view.store.count() == step
+        );
+        for (size_t i = 0; i < rank; ++i) {
+            same = same && (view.sizes[i] == 1 || view.strides[i] == made.strides[i]);
+        }
+        if (same) {
+            return view;
         }
         made.store.shape = {step};
         made.store.address = scratch_of(made.store, card);
@@ -505,6 +510,106 @@ namespace nn::plan {
         }
     }
 
+    inline Command command_of(Blocks blocks, const Card& card) {
+        Command command;
+        command.kernel = Kernel::move_blocks;
+        command.cores = std::min(card.cores, blocks.count);
+        share_out(blocks, command.cores);
+        command.reads = {blocks.from.side.address};
+        command.writes = {blocks.to.side.address};
+        command.block = bytes_of(blocks);
+        return command;
+    }
+
+    // The copy as two moves by blocks, where none fits a core: tiles between them have
+    // the target's neighbours down their rows, the source's along. False: not worth it.
+    inline bool through_tiles(
+        const std::vector<int64_t>& sizes,
+        View from,
+        View to,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        std::vector<Turn> turns;
+        Pick none;
+        if (!turns_of(sizes, from, to, none, turns) || turns.size() < 2) {
+            return false;
+        }
+        // the target's neighbours are the last turn; the source's go after them
+        const auto along = std::find_if(
+            turns.begin(), turns.end() - 1, [](const Turn& turn) {
+                return turn.from == 1;
+            }
+        );
+        if (turns.back().to != 1 || along == turns.end() - 1) {
+            return false;
+        }
+        std::rotate(along, along + 1, turns.end());
+        const int64_t down = turns[turns.size() - 2].size, across = turns.back().size;
+        const int64_t tiles = (down + 31) / 32 * ((across + 31) / 32) * kPageItems;
+        if (tiles * 2 > down * across * 3) {
+            return false;  // mostly padding
+        }
+        Store between{0, from.store.type, true, {}};
+        View first = from, second = to;
+        first.sizes.clear();
+        first.strides.clear();
+        second.strides.clear();
+        for (const Turn& turn : turns) {
+            between.shape.push_back(turn.size);
+            first.strides.push_back(turn.from);
+            second.strides.push_back(turn.to);
+        }
+        first.sizes = second.sizes = between.shape;
+        const auto plan = [&](const View& a, const View& b) -> std::optional<Blocks> {
+            Move move;
+            if (shape_move(a.sizes, a, b, {}, move) != Shape::direct) {
+                return std::nullopt;
+            }
+            return BlockPlanner(move, card, false).plan();
+        };
+        std::optional<Blocks> into = plan(first, View::whole(between));
+        std::optional<Blocks> out = plan(View::whole(between), second);
+        if (!into || !out) {
+            return false;
+        }
+        into->to.side.address = out->from.side.address = scratch_of(between, card);
+        commands.push_back(command_of(*into, card));
+        commands.push_back(command_of(*out, card));
+        return true;
+    }
+
+    // What an element of a gather's index picks (PickWay): the target's columns lie
+    // side by side in the source, and the index has none of its own for them.
+    inline PickWay pick_way(const Move& move) {
+        const Side &from = move.from, &to = move.to;
+        const uint32_t before = move.loops_m + move.loops_r;
+        const Loop& columns = move.loops[before];
+        if (
+            !move.gather || !to.tiles || from.divided || from.item != to.item ||
+            move.keep || move.loops_c != 1 || columns.to != 1 || columns.pick != 0 ||
+            columns.from.m != 0 || columns.from.r != 0 || columns.from.c != 1
+        ) {
+            return kPickPieces;
+        }
+        if (!from.tiles) {
+            return kPickRows;
+        }
+        int32_t inside = move.from.at.c % 32 | move.pick_step.c;
+        for (uint32_t i = 0; i < before; ++i) {
+            inside |= move.loops[i].from.c;
+        }
+        if (inside != 0) {
+            return kPickPieces;
+        }
+        const Loop& rows = move.loops[move.loops_m];
+        const bool whole = (
+            from.at.r % 32 == 0 && move.pick_step.r == 0 && move.loops_r == 1 &&
+            rows.pick == 0 && rows.to == 1 && rows.from.m == 0 && rows.from.r == 1
+        );
+        return whole ? kPickPages : kPickRows;
+    }
+
     // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
     inline void plan_move(
         std::vector<int64_t> sizes,
@@ -538,6 +643,17 @@ namespace nn::plan {
             plan_move(rows.shape, all, back, card, commands);
             return;
         }
+        const bool whole = whole_pages(move);
+        if (!pick.limit) {
+            const std::optional<Blocks> blocks = BlockPlanner(move, card, whole).plan();
+            if (blocks) {
+                commands.push_back(command_of(*blocks, card));
+                return;
+            }
+            if (!whole && through_tiles(sizes, from, to, card, commands)) {
+                return;
+            }
+        }
         const uint64_t pages = (uint64_t(move.count_m) * move.count_tr * move.count_tc);
         const uint32_t cores = std::min<uint64_t>(card.cores, pages);
         if (pages * cores > UINT32_MAX) {
@@ -545,8 +661,9 @@ namespace nn::plan {
         }
         constexpr uint64_t kAtOnce = 32;  // pages a core composes together
         move.from.line = line_of(move, std::min((pages + cores - 1) / cores, kAtOnce));
+        move.pick_way = pick_way(move);
         Command command;
-        command.kernel = whole_pages(move) ? Kernel::move_pages : Kernel::move_copy;
+        command.kernel = Kernel::move_copy;
         command.cores = cores;
         command.reads = {from.store.address};
         if (pick.limit) {
@@ -558,7 +675,26 @@ namespace nn::plan {
         commands.push_back(std::move(command));
     }
 
-    // The inputs side by side along `dim` of `to`.
+    // `next`'s blocks done by the command before it as well; false: they are not alike.
+    inline bool join(Command& command, const Command& next, const Card& card) {
+        if (command.kernel != Kernel::move_blocks || next.kernel != command.kernel) {
+            return false;
+        }
+        Blocks all, more;
+        std::memcpy(&all, command.block.data(), sizeof(all));
+        std::memcpy(&more, next.block.data(), sizeof(more));
+        all.own = more.own = all.batch = more.batch = 0;
+        if (!add_part(all, more, card)) {
+            return false;
+        }
+        command.cores = std::min(card.cores, all.count);
+        share_out(all, command.cores);
+        command.block = bytes_of(all);
+        command.reads.push_back(next.reads[0]);
+        return true;
+    }
+
+    // The inputs side by side along `dim` of `to`; those alike in one command.
     inline void plan_concat(
         const std::vector<View>& inputs,
         size_t dim,
@@ -567,8 +703,16 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         View part = to;
+        const size_t first = commands.size();
         for (const View& input : inputs) {
+            const size_t had = commands.size();
             plan_move(input.sizes, input, part, card, commands);
+            if (
+                had != first && commands.size() == had + 1 &&
+                join(commands[had - 1], commands[had], card)
+            ) {
+                commands.pop_back();
+            }
             part.offset += input.sizes[dim] * to.strides[dim];
         }
     }

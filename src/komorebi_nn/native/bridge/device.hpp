@@ -174,8 +174,8 @@ namespace knn {
         }
 
         // Whether attention() runs for one head's q [Sq, D] and v [Sk, Dv]; `plain`:
-        // as many heads of k as of q, not both a mask and causal, a scale of 0.01 or
-        // more. Else the face composes it of matmul and softmax.
+        // not both a mask and causal, a scale of 0.01 or more. Else the face composes
+        // it of matmul and softmax.
         virtual bool attends(DType, const Dims&, const Dims&, bool) const {
             return true;
         }
@@ -281,8 +281,8 @@ namespace knn {
             uint32_t dims,
             double eps,
             const Operand& y,
-            const Tensor& mean,
-            const Tensor& rstd
+            const Operand& mean,
+            const Operand& rstd
         ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,

@@ -13,6 +13,7 @@ import random
 import runpy
 import sys
 import time
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -347,6 +348,7 @@ def main():
         fill, script, *arguments = asked.run
         komorebi_nn.poison(float(fill))
         sys.argv = [script, *arguments]
+        sys.path.insert(0, str(Path(script).resolve().parent))  # as python does
         runpy.run_path(script, run_name="__main__")
         return 0
     began, count = time.monotonic(), collections.Counter()

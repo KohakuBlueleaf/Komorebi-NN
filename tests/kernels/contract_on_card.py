@@ -16,7 +16,7 @@ from komorebi_nn.kernels.kernels import Kernels
 PRODUCT = 4  # plan.hpp's Kernel
 HANDLERS = [
     Kernels.copy,
-    Kernels.pages,
+    Kernels.blocks,
     Kernels.map,
     Kernels.reduce,
     Kernels.product,

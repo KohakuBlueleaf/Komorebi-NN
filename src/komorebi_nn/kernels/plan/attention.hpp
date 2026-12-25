@@ -250,6 +250,21 @@ namespace nn::plan {
         return false;
     }
 
+    // Whether a query tile row of heads of these sizes fits a core, with any weights
+    // and any number of keys.
+    inline bool fits_attention(int64_t head, int64_t value) {
+        Attention p{};
+        p.head = std::min<int64_t>(up(head, 32), 255);
+        p.value = std::min<int64_t>(up(value, 32), 254);
+        p.keys = kStep;
+        p.strip = p.stages = p.lanes = 1;
+        p.lse = 1;
+        p.weights.causal = p.weights.masked = p.weights.drops = 1;
+        p.weights.mask.type = kFp32;
+        p.weights.mask.row = 1;
+        return head <= 255 * 32 && value <= 254 * 32 && best_blocks(p, 1);
+    }
+
     // The cycles of `p`, its blocks chosen.
     inline double cycles_of(const Attention& p, const Rates& rates) {
         const double wide = p.head + p.value;
@@ -300,6 +315,7 @@ namespace nn::plan {
         const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
         p.weights = weights_of(how, scores, scale, card, commands);
         p.runs = q.sizes[0] * q.sizes[1];
+        p.share = q.sizes[1] / k.sizes[1];
         p.rows = up(q.sizes[rank - 2], 32);
         p.keys = up(keys, 32);
         p.rest = keys % 32;
@@ -381,7 +397,7 @@ namespace nn::plan {
         place(
             p.at_out,
             std::max<uint64_t>(
-                rows * p.head * kBf16Tile, p.results * tile_bytes(p.dk.type)
+                rows * p.head * tile_bytes(p.dq.type), p.results * tile_bytes(p.dk.type)
             )
         );
         place(p.at_lines, p.slots_rows * rows * kLineBytes);
@@ -426,15 +442,62 @@ namespace nn::plan {
         return head <= 64 * 32 && value <= 64 * 32;
     }
 
+    // The most ranges of keys, a command each, that a gradient is taken in.
+    constexpr uint32_t kKeyRanges = 64;
+
+    // The key tiles a command takes, so that their sums leave half the arena to the
+    // rest; 0: more than kKeyRanges commands.
+    inline uint32_t key_range(const AttentionBackward& p) {
+        const uint64_t each = uint64_t(key_tiles(p)) * kSumBytes;
+        const uint32_t most = std::max<uint64_t>(kArenaBytes / 2 / each, 1);
+        const uint32_t ranges = up(p.keys, most);
+        return ranges <= kKeyRanges ? up(p.keys, ranges) : 0;
+    }
+
     // Whether the gradients of heads of these sizes fit a core, with any mask.
     inline bool fits_backward(int64_t rows, int64_t keys, int64_t head, int64_t value) {
         AttentionBackward p{};
-        p.parts = 1;
-        p.dk.type = kFp32;
+        p.parts = p.share = 1;
+        p.dk.type = p.dq.type = kFp32;
         p.weights.causal = p.weights.masked = 1;
         p.weights.mask.type = kFp32;
         p.weights.mask.row = 1;
-        return set_head(p, rows, keys, head, value) && best_blocks(p);
+        if (!set_head(p, rows, keys, head, value)) {
+            return false;
+        }
+        p.keys = key_range(p);
+        return p.keys != 0 && best_blocks(p);
+    }
+
+    // fp32 pages in scratch for the terms of a sum: `terms` of `view`'s sizes, their
+    // batches of matrices in one loop.
+    inline HeadPages term_pages(
+        const View& view,
+        uint32_t terms,
+        std::vector<std::pair<View, View>>& sums,
+        const Card& card
+    ) {
+        std::vector<int64_t> sizes{terms};
+        sizes.insert(sizes.end(), view.sizes.begin(), view.sizes.end());
+        Store store{0, kFp32, true, sizes};
+        store.address = scratch_of(store, card);
+        sums.push_back({View::whole(store), view});
+        const size_t rank = view.sizes.size();
+        HeadPages pages{};
+        pages.address = store.address;
+        pages.type = kFp32;
+        pages.row = up(view.sizes[rank - 1], 32);
+        pages.column = 1;
+        pages.loops = 1;
+        pages.sizes[0] = terms * view.sizes[0] * view.sizes[1];
+        pages.steps[0] = pages.row * up(view.sizes[rank - 2], 32);
+        return pages;
+    }
+
+    // `pages` from key tile `key` on, a key tile's `step` pages from the one before.
+    inline HeadPages keys_on(HeadPages pages, uint32_t key, int32_t step) {
+        pages.first += static_cast<int32_t>(key) * step;
+        return pages;
     }
 
     // The gradients of plan_attention's q, k and v for that of out, g; lse as it gave.
@@ -456,19 +519,13 @@ namespace nn::plan {
     ) {
         AttentionBackward p{};
         const size_t rank = q.sizes.size();
+        const int64_t keys = k.sizes[rank - 2];
         const bool narrow = (
-            set_head(
-                p,
-                q.sizes[rank - 2],
-                k.sizes[rank - 2],
-                q.sizes[rank - 1],
-                v.sizes[rank - 1]
-            )
+            set_head(p, q.sizes[rank - 2], keys, q.sizes[rank - 1], v.sizes[rank - 1])
         );
         p.runs = q.sizes[0] * q.sizes[1];
-        const std::vector<int64_t> scores{
-            q.sizes[0], q.sizes[1], q.sizes[2], k.sizes[2]
-        };
+        p.share = q.sizes[1] / k.sizes[1];
+        const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
         p.weights = weights_of(how, scores, scale, card, commands);
         p.fidelity = fidelity;
         const float times = static_cast<float>(scale);
@@ -476,9 +533,16 @@ namespace nn::plan {
         std::memcpy(&p.scale, &times, sizeof(times));
         std::memcpy(&p.factor, &factor, sizeof(factor));
 
+        // Long heads' keys are taken a range a command.
+        const uint32_t all = p.keys, rest = p.rest_keys;
+        const uint32_t range = key_range(p);
+        const uint32_t ranges = range != 0 ? up(all, range) : 1;
+        p.keys = range != 0 ? range : all;
+
         // Parts of a head cost the sum of what they give for its keys.
         const Rates rates;
-        const double sums = double(p.keys) * key_tiles(p) * kSumBytes * p.runs;
+        const uint32_t heads = p.runs / p.share;
+        const double sums = double(p.keys) * key_tiles(p) * kSumBytes * heads;
         const double pair = (
             (
                 rates.phases[fidelity] * (3 * p.head + 2 * p.value) + 1500 +
@@ -490,8 +554,8 @@ namespace nn::plan {
         p.parts = 1;
         for (uint32_t parts = 1; parts <= std::min(p.rows, card.cores); ++parts) {
             const double cycles = (
-                double(up(uint64_t(p.runs) * parts, card.cores)) * up(p.rows, parts) *
-                    p.keys * pair +
+                double(up(uint64_t(heads) * parts, card.cores)) * up(p.rows, parts) *
+                    p.share * p.keys * pair +
                 (parts > 1 ? rates.start + 2 * parts * sums / rates.dram : 0)
             );
             if (cycles < least) {
@@ -499,11 +563,12 @@ namespace nn::plan {
                 p.parts = parts;
             }
         }
-        p.cores = std::min(card.cores, p.runs * p.parts);
+        p.cores = std::min(card.cores, heads * p.parts);
         p.dk.type = p.parts > 1 ? kFp32 : kBf16;
-        if (!narrow || !best_blocks(p)) {
+        p.dq.type = ranges > 1 ? kFp32 : kBf16;
+        if (!narrow || range == 0 || !best_blocks(p)) {
             throw std::runtime_error(
-                "attention's gradient: a head of " + std::to_string(k.sizes[rank - 2]) +
+                "attention's gradient: a head of " + std::to_string(keys) +
                 " keys does not fit the arena of " + std::to_string(kArenaBytes) +
                 " bytes; make kArenaBytes (common/nn_abi.h) larger"
             );
@@ -512,50 +577,64 @@ namespace nn::plan {
         Results results(card);
         p.g = heads_of(g, card, commands);
         p.q = heads_of(q, card, commands);
-        p.k = heads_of(k, card, commands);
-        p.v = heads_of(v, card, commands);
+        const HeadPages whole_k = heads_of(k, card, commands);
+        const HeadPages whole_v = heads_of(v, card, commands);
         p.out = heads_of(out, card, commands);
         const View lines = in_lines(lse, card);
         if (lines.store.address != lse.store.address) {
             plan_move(lse.sizes, lse, lines, card, commands);
         }
         p.lse = lines.store.address;
-        p.dq = results.place(dq);
-        std::vector<std::pair<View, View>> terms;  // the parts' sums, and their sum
+        std::vector<std::pair<View, View>> terms;  // the parts of sums, and their sum
+        const HeadPages whole_dq = (
+            ranges > 1 ? term_pages(dq, ranges, terms, card) : results.place(dq)
+        );
         const auto place = [&](const View& view) {
-            if (p.parts == 1) {
-                return results.place(view);
-            }
-            std::vector<int64_t> sizes{p.parts};
-            sizes.insert(sizes.end(), view.sizes.begin(), view.sizes.end());
-            Store store{0, kFp32, true, sizes};
-            store.address = scratch_of(store, card);
-            terms.push_back({View::whole(store), view});
-            Pages pages{};
-            pages.address = store.address;
-            pages.type = kFp32;
-            pages.row = up(view.sizes.back(), 32);
-            pages.column = 1;
-            pages.loops = 1;
-            pages.sizes[0] = p.parts * p.runs;
-            pages.steps[0] = pages.row * p.keys;
-            return head_pages(pages);
+            return (
+                p.parts == 1
+                    ? results.place(view)
+                    : term_pages(view, p.parts, terms, card)
+            );
         };
-        p.dk = place(dk);
-        p.dv = place(dv);
+        const HeadPages whole_dk = place(dk), whole_dv = place(dv);
+        const HeadPages whole_mask = p.weights.mask;
 
-        Command command;
-        command.kernel = Kernel::attention_backward;
-        command.cores = p.cores;
-        command.reads = {
-            p.g.address, p.q.address, p.k.address, p.v.address, p.out.address, p.lse
-        };
-        if (p.weights.masked) {
-            command.reads.push_back(p.weights.mask.address);
+        // Each command takes the range of keys after the one before.
+        for (uint32_t n = 0; n < ranges; ++n) {
+            AttentionBackward one = p;
+            one.key_first = n * range;
+            one.keys = std::min(p.keys, all - one.key_first);
+            one.rest_keys = n + 1 == ranges ? rest : 0;
+            const uint32_t first = one.key_first;
+            one.k = keys_on(whole_k, first, whole_k.row);
+            one.v = keys_on(whole_v, first, whole_v.row);
+            one.dk = keys_on(whole_dk, first, whole_dk.row);
+            one.dv = keys_on(whole_dv, first, whole_dv.row);
+            if (one.weights.masked) {
+                one.weights.mask = keys_on(whole_mask, first, whole_mask.column);
+            }
+            one.dq = whole_dq;
+            if (ranges > 1) {
+                one.dq.first += static_cast<int32_t>(n * p.runs) * one.dq.steps[0];
+            }
+            Command command;
+            command.kernel = Kernel::attention_backward;
+            command.cores = one.cores;
+            command.reads = {
+                one.g.address,
+                one.q.address,
+                one.k.address,
+                one.v.address,
+                one.out.address,
+                one.lse
+            };
+            if (one.weights.masked) {
+                command.reads.push_back(one.weights.mask.address);
+            }
+            command.writes = {one.dq.address, one.dk.address, one.dv.address};
+            command.block = bytes_of(one);
+            commands.push_back(command);
         }
-        command.writes = {p.dq.address, p.dk.address, p.dv.address};
-        command.block = bytes_of(p);
-        commands.push_back(command);
         for (const auto& [parts, view] : terms) {
             Program same;
             same.steps.push_back({Op::input, false, 0, 0});

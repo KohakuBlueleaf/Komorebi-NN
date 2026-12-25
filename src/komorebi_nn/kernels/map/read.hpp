@@ -195,7 +195,7 @@ namespace nn {
                 if (input.reading == kHeld) {
                     hold(input, arena_ + kHeldAt + i * 4096);
                 }
-                if (input.reading != kComposed) {
+                if (!walked(input.reading)) {
                     continue;
                 }
                 Move& move = this->move(i);
@@ -270,6 +270,8 @@ namespace nn {
                     if (!composed(batch, i, at, first, count, data)) {
                         return false;
                     }
+                } else if (input.reading != kHeld) {
+                    lines(batch, i, at, first, count, data);
                 }
             }
             return true;
@@ -319,6 +321,78 @@ namespace nn {
             }
             filler.finish();
             return true;
+        }
+
+        // For each page the place of its 32 elements in a page of the source, that one
+        // kept in L1, or read to `data` where its place is still used.
+        void lines(
+            Batch& batch,
+            uint32_t i,
+            uint32_t at,
+            uint32_t first,
+            uint32_t count,
+            uint32_t data
+        ) {
+            const Move& move = this->move(i);
+            const Side& from = move.from;
+            const Again& again = again_[i];
+            const uint32_t slots = again.repeat.slots, shift = move.to.item;
+            const uint32_t bytes = kPageItems << shift;
+            const uint32_t matrix = move.to.matrix, wide = move.to.wide;
+            uint32_t m = first / matrix, rest = first - m * matrix;
+            uint32_t column = rest % wide;
+            Place line = line_of(move, m);
+            for (uint32_t k = 0; k < count; ++k) {
+                uint32_t page, inside;  // of the source, and the element in it
+                if (from.tiles) {
+                    const uint32_t row = line.r & 31;
+                    page = (
+                        line.m * from.matrix + (line.r >> 5) * from.wide +
+                        (line.c >> 5) + column
+                    );
+                    inside = (row >> 4) * 512 + (row & 15) * 16;
+                } else {
+                    const uint32_t element = line.c + column * 32;
+                    page = element >> kPageShift;
+                    inside = element & (kPageItems - 1);
+                }
+                uint32_t to = data + k * bytes;
+                bool here = false;
+                if (slots != 0) {
+                    const uint32_t slot = page % slots;
+                    Kept& kept = kept_[again.first + slot];
+                    here = kept.page == page;
+                    if (here || kept.page == ~0u || kept.batch + out_ < number_) {
+                        kept = {page, number_};
+                        to = again.at + slot * bytes;
+                    }
+                }
+                if (!here) {
+                    noc_async_read(page_noc(from.address, page, bytes, 0), to, bytes);
+                }
+                batch.composed[i][at + k] = to + (inside << shift);
+                if (++column == wide) {
+                    column = 0;
+                }
+                if (++rest == matrix) {
+                    rest = 0;
+                    line = line_of(move, ++m);
+                }
+            }
+        }
+
+        // Where matrix m's line begins in the source.
+        static Place line_of(const Move& move, uint32_t m) {
+            Place line = move.from.at;
+            for (uint32_t i = 0; i < move.loops_m; ++i) {
+                const Loop& loop = move.loops[i];
+                const uint32_t turn = m / loop.to;
+                m -= turn * loop.to;
+                line.m += turn * loop.from.m;
+                line.r += turn * loop.from.r;
+                line.c += turn * loop.from.c;
+            }
+            return line;
         }
 
         // Whole pages as they lie; those of a u8 go to the end of their place, from

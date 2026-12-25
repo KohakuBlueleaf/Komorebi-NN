@@ -26,12 +26,13 @@ def library():
     if not built.exists() or built.stat().st_mtime < newest:
         command = ["g++", "-std=c++20", "-O2", "-shared", "-fPIC", "-fpermissive", "-w"]
         fresh = card.FOLDER / f"nn_contract.{os.getpid()}.so"
-        source = str(HERE / "contract_api.cpp")
-        subprocess.run([*command, source, "-o", str(fresh)], check=True)
+        units = [str(HERE / "contract_api.cpp"), str(HERE / "movers.cpp")]
+        subprocess.run([*command, *units, "-o", str(fresh)], check=True)
         fresh.replace(built)
     lib = ctypes.CDLL(str(built))
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
+    lib.nn_run_blocks.restype = ctypes.c_char_p
     return lib
 
 
@@ -43,6 +44,7 @@ class Memory(card.Memory):
         self.cores, self.banks = cores, banks
         self.image = np.zeros((megabytes * 256 // banks * banks, 1024), np.uint32)
         self.next = 0
+        self.areas, self.asked = {}, np.zeros(8, np.uint64)
 
     def take(self, pages, page_bytes):
         return super().take(max(pages, 1), page_bytes)
@@ -74,6 +76,9 @@ class Memory(card.Memory):
     def run_on_host(self, commands):
         self.use()
         for kernel, cores, block, _ in commands:
+            if kernel == card.BLOCKS:
+                self.run_blocks(cores, block)
+                continue
             failed = (
                 self.lib.nn_host_product(cores, block)
                 if kernel == PRODUCT

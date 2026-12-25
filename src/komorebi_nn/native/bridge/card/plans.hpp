@@ -68,6 +68,11 @@ namespace knn {
         CallKey& add(Operands operands);
         CallKey& add(const Program& program);
         CallKey& add(const Draw& draw);
+        CallKey& add(const CallKey& part) {
+            words_.insert(words_.end(), part.words_.begin(), part.words_.end());
+            return *this;
+        }
+
         // Which of `operands` are the same memory.
         CallKey& alike(std::span<const Tensor> operands);
 

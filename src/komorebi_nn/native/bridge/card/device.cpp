@@ -678,11 +678,11 @@ namespace knn {
         uint32_t dims,
         double eps,
         const Operand& y,
-        const Tensor& mean,
-        const Tensor& rstd
+        const Operand& mean,
+        const Operand& rstd
     ) {
         run("normalize",
-            given({y.base, mean, rstd, x.base, weight.base, bias.base}),
+            given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
             CallKey::of(dims, eps, x, weight, bias, y, mean, rstd),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
@@ -724,9 +724,7 @@ namespace knn {
                 rstd.base,
                 weight.base
             }),
-            CallKey::of(
-                dims, grad, x, mean, rstd, weight, dx, dweight, dbias
-            ),
+            CallKey::of(dims, grad, x, mean, rstd, weight, dx, dweight, dbias),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
                     plan::plan_normalize_backward(
@@ -770,20 +768,17 @@ namespace knn {
 
         void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
             const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
-            if (!plain || q.shape[1] != k.shape[1] || how.scale < kLeastScale) {
+            if (!plain || q.shape[1] % k.shape[1] != 0 || how.scale < kLeastScale) {
                 throw Error(
-                    "attention: a mask with causal, packed sequences, shared heads of "
-                    "k "
-                    "and v and a scale below 0.01 do not run on the cards yet; compose "
-                    "it under torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
+                    "attention: a mask with causal, packed sequences and a scale below "
+                    "0.01 do not run on the cards yet; compose it under "
+                    "torch.nn.attention.sdpa_kernel(SDPBackend.MATH)"
                 );
             }
         }
 
         CallKey key_of(const Attention& how) {
-            return CallKey::of(
-                how.mask, how.causal, how.scale, how.dropout, how.draw
-            );
+            return CallKey::of(how.mask, how.causal, how.scale, how.dropout, how.draw);
         }
 
         // One card's part of what a call asks of the weights; `mask` is kept there.
@@ -816,6 +811,12 @@ namespace knn {
 
     }  // namespace
 
+    bool CardDevice::attends(
+        DType dtype, const Dims& q, const Dims& v, bool plain
+    ) const {
+        return plain && dtype == DType::bf16 && plan::fits_attention(q[1], v[1]);
+    }
+
     bool CardDevice::attends_backward(
         DType dtype, const Dims& q, const Dims& v, bool plain
     ) const {
@@ -843,13 +844,12 @@ namespace knn {
         }
         run("attention",
             with_mask(operands, how.mask),
-            key_of(how).add(q).add(k).add(v).add(out).add(lse),
+            CallKey::of(key_of(how), q, k, v, out, lse),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (q.local(see.card).count() == 0) {
                     return;
                 }
-                const plan::View sums = lse ? see(lse)
-                                            : plan::View{};
+                const plan::View sums = lse ? see(lse) : plan::View{};
                 plan::View mask;
                 plan::plan_attention(
                     see(q),
@@ -894,9 +894,7 @@ namespace knn {
                 },
                 how.mask
             ),
-            key_of(how).add(grad).add(q).add(k).add(v).add(out).add(lse).add(dq).add(
-                dk
-            ).add(dv),
+            CallKey::of(key_of(how), grad, q, k, v, out, lse, dq, dk, dv),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (q.local(see.card).count() == 0) {
                     return;
@@ -931,7 +929,8 @@ namespace knn {
         const CallKey key = CallKey::of(
             kernel, window.stride, window.pad_low, window.dilation, x, out, indices
         );
-        run("max_pool", {x.base, out.base, indices.base}, key, [&](Views& see, auto&... at) {
+        const std::vector<Tensor> operands{x.base, out.base, indices.base};
+        run("max_pool", operands, key, [&](Views& see, auto&... at) {
             plan::plan_pool(
                 see(x),
                 list(kernel),
