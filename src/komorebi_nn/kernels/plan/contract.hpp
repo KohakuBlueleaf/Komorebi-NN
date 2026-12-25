@@ -215,16 +215,12 @@ namespace nn::plan {
             );
         };
         const uint32_t wide = p.cell_x / p.split_x, high = p.cell_y / p.split_y;
-        const uint32_t cores = wide / p.rect_x * (high / p.rect_y);
+        const uint32_t cores = row_bands(p) / copies_of_b(p);
         Sends sends{cast(p.rect_x, p.rect_y), 0};
-        if (p.rect_x == 1 && p.rect_y == 1) {
-            sends.b = cast(wide, high);
-        } else if (p.rect_x == 1) {  // some rows, a multicast each
-            sends.b = cast(wide, 1) * (high / p.rect_y);
-        } else if (p.rect_y == 1 && wide == p.rect_x) {
-            sends.b = cast(1, high);
-        } else {
+        if (p.rect_x > 1 && p.rect_y > 1) {
             sends.b = cores > 1 ? cores * costs.sent : 0;
+        } else {
+            sends.b = cast(p.rect_x > 1 ? 1 : wide, p.rect_y > 1 ? 1 : high);
         }
         return sends;
     }
@@ -276,7 +272,7 @@ namespace nn::plan {
     ) {
         const double shares = p.split_x * p.split_y, cells = p.cells;
         const double groups_a = cells * row_bands(p) * shares;
-        const double groups_b = cells * column_bands(p) * shares;
+        const double groups_b = cells * column_bands(p) * shares * copies_of_b(p);
         const double inner = double(p.block_t) * p.block_c, k = inner_of(p);
         const double size_a = tile_bytes(p.a.type), size_b = tile_bytes(p.b.type);
         const double parts_a = parts_of(p, true), parts_b = parts_of(p, false);
@@ -294,7 +290,8 @@ namespace nn::plan {
             double(p.rows) * p.channels * p.taps * p.runs * (p.held_a ? 1 : p.across)
         );
         const double whole_b = (
-            double(p.columns) * p.channels * p.taps * p.runs * (p.held_b ? 1 : p.down)
+            double(p.columns) * p.channels * p.taps * p.runs * copies_of_b(p) *
+            (p.held_b ? 1 : p.down)
         );
         const double chunks_a = parts_a / p.parts_a;
         if (p.gather) {
@@ -535,13 +532,12 @@ namespace nn::plan {
             if (lanes > 1 && chunks == 1) {
                 break;
             }
-            // Casts down columns and along rows of one NoC hold each other up: an
-            // operand has both only where the other is not cast, or once.
-            if (
-                (lanes == 2 && row_bands(p) > 1 && !p.held_b) ||
-                (lanes == 3 && column_bands(p) > 1 && !p.held_a)
-            ) {
-                continue;
+            // A broadcast that meets another on its way can stop the NoC: one operand's
+            // to a NoC.
+            const bool single = p.rect_x > 1 && p.rect_y > 1;
+            const bool casts_b = !single && row_bands(p) > copies_of_b(p);
+            if (lanes > 1 && casts_b && column_bands(p) > 1) {
+                break;
             }
             // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
             // caster of a column reads by the first, one of a row by the other.

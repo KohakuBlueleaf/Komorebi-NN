@@ -128,6 +128,17 @@ namespace nn {
         return (p.cell_x / p.rect_x / p.split_x * (p.cell_y / p.rect_y / p.split_y));
     }
 
+    // The groups that each read the columns of b that they share.
+    inline uint32_t copies_of_b(const Product& p) {
+        return (
+            p.rect_x == 1 && p.rect_y > 1
+                ? p.cell_y / p.rect_y / p.split_y
+                : p.rect_y == 1 && p.rect_x > 1
+                    ? p.cell_x / p.rect_x / p.split_x
+                    : 1
+        );
+    }
+
     inline uint32_t column_bands(const Product& p) {
         return uint32_t(p.rect_x) * p.rect_y;
     }
@@ -201,7 +212,18 @@ namespace nn {
             columns = band(p.columns, column_bands(p), py * p.rect_x + px);
             channels = band(p.channels, shares, share);
             a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
-            b = {x - ax * p.rect_x, y - ay * p.rect_y, p.rect_x, p.rect_y, wide, high};
+            // Of b's rows or columns of cores that do not touch, each reads its own: a
+            // cast to one far off would cross others on its way.
+            const bool rows_apart = p.rect_x == 1 && p.rect_y > 1;
+            const bool columns_apart = p.rect_y == 1 && p.rect_x > 1;
+            b = {
+                columns_apart ? x : x - ax * p.rect_x,
+                rows_apart ? y : y - ay * p.rect_y,
+                p.rect_x,
+                p.rect_y,
+                columns_apart ? 1 : wide,
+                rows_apart ? 1 : high
+            };
         }
 
         // The grid's core that holds share `s` of this core's band.
