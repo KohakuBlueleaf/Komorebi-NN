@@ -442,27 +442,31 @@ TAKEN_MB = [
     127,
     127,
 ]
+SPENT = [
+    ("map", 48.0, 829),
+    ("move", 15.3, 255),
+    ("reduce", 14.8, 251),
+    ("product", 10.8, 103),
+    ("attention", 4.8, 12),
+    ("normalize", 1.5, 13),
+    ("scatter", 0.0, 1),
+]
+NOTHING_RAN_MS = 1.8
 # timeline ends
 
 # A training step of examples/diffusion.py with 32.6 M parameters, 128 images, ms
-# (docs/measure/steps.py). The V100 has float16 in hardware and emulates bfloat16.
-TRAINING = [
-    ("one card, bf16", 275), ("two cards, bf16", 176), ("V100, fp16", 178),
-    ("V100, bf16", 665),
-]  # fmt: skip
+# (docs/measure/steps.py): the cards in bf16, the V100 in fp16.
+TRAINING = [("one card", 275), ("two cards", 176), ("V100, fp16", 178)]
 
-# Kohaku-XL Zeta, 1024 x 1024, 28 steps, bf16, one card.
-PICTURE_SECONDS = 9.3
-# True while a number here has no row in docs/measured.md: the figures then say so.
-DRAFT = True
-# (what, how, on the card, beside it); open: not measured yet.
+# The teaser's cards: what, how, on one card, its best rival, whether the card is the
+# faster (docs/measure/models.py, operators.py; the picture: picture.py).
 CARDS = [
-    ("diffusion step, 7.4 M", "128 images", "98 ms", "V100 fp16 61, bf16 227"),
-    ("diffusion step, 32.6 M", "128 images", "275 ms", "V100 fp16 178, bf16 665"),
-    ("matrix product", "1024 cubed", "40.6 µs", "TT-NN: open"),
-    ("3 x 3 convolution", "320 channels, 64 x 64", "88 µs", "TT-NN: open"),
-    ("SDXL U-Net step", "1024 x 1024, guidance", "272 ms", "TT-NN: open"),
-    ("SDXL picture", "1024 x 1024, 28 steps", "8.2 s", "V100 fp16 9.1 s"),
+    ("SDXL U-Net step", "1024 x 1024, guidance", "272 ms", "V100 299 ms", True),
+    ("SDXL VAE", "decodes 1024 x 1024", "196 ms", "V100 262 ms", True),
+    ("SDXL picture", "28 steps", "8.2 s", "V100 9.1 s", True),
+    ("attention", "8 heads, 4096 x 4096", "1.02 ms", "V100 1.37 ms", True),
+    ("matrix product", "4096 cubed", "881 µs", "TT-NN 830 µs", False),
+    ("training step", "7.4 M parameters", "98 ms", "V100 61 ms", False),
 ]
 
 
@@ -624,4 +628,14 @@ FIRST_SPANS = [("start", 3.6)] + [
     span
     for steps in (9.9, 9.8, 9.7, 9.9)
     for span in (("steps", steps), ("held-out images", 2.2), ("pictures", 2.1))
+]
+# docs/measure/operators.py, one call, us: (what, sizes, family, one card in bf16, a
+# V100 in fp16).
+ONE_CALL = [
+    ("add", "2 x 1024 x 5120", "map", 151, 66),
+    ("gelu", "2 x 1024 x 5120", "map", 199, 47),
+    ("sum", "8 x 1024 x 1024", "reduce", 151, 30),
+    ("transpose", "4096 x 4096", "move", 477, 322),
+    ("product", "4096 cubed", "product", 881, 1741),
+    ("attention", "8 x 4096 x 4096", "attention", 1019, 1373),
 ]

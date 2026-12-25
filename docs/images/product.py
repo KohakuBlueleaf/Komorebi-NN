@@ -537,7 +537,7 @@ def panel_plot(s, y):
         s.text(
             END, ry + 1, f"{100 * work / speed / us:.0f} %", 12, c["mute"], anchor="end"
         )
-    s.text(table, y + 262, "TT-NN's points: not measured yet.", 12, c["mute"])
+    s.text(table, y + 262, "The kernel alone, its operands in place.", 12, c["mute"])
     s.text(
         LEFT,
         y + height - 10,

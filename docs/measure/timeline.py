@@ -267,6 +267,15 @@ def write(folder):
         lines_of = int(kept["lines"][:steps][mine][i])
         text += f"    ({i}, {lines_of}, {int(cores[i])}, {waits[i]}),\n"
     text += f"]\nAHEAD = {ahead}\nTAKEN_MB = {taken}\n"
+    from where import FAMILIES, shares  # noqa: PLC0415
+
+    share, idle = shares(begun, ended)
+    parts, times = collections.Counter(), collections.Counter()
+    for name, part in zip(kind, share, strict=True):
+        parts[FAMILIES.get(name, name)] += part / 1e3
+        times[FAMILIES.get(name, name)] += 1
+    spent = [(f, round(float(ms), 1), times[f]) for f, ms in parts.most_common()]
+    text += f"SPENT = {spent}\nNOTHING_RAN_MS = {idle / 1e3:.1f}\n"
     page = REPO / "docs/images/measured.py"
     page.write_text(
         re.sub(

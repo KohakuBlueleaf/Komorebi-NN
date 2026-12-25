@@ -299,16 +299,16 @@ def step(s, x, y, w):
 
 
 def bars(s, x, y, w):
-    """A larger model's step on one card, two and a V100, in both its formats."""
+    """A larger model's step on one card, two and a V100."""
     c = s.c
     s.text(x, y, "one step, 32.6 M parameters", 14.5, None, True)
     longest = max(ms for _, ms in measured.TRAINING)
     for i, (name, ms) in enumerate(measured.TRAINING):
-        ry, hue = y + 9 + 21 * i, "apgg"[i]
+        ry, hue = y + 11 + 25 * i, "apg"[i]
         s.text(x, ry + 14, name, 13, None, True)
-        wide = (w - 112 - 58) * ms / longest
-        s.rect(x + 112, ry, wide, 17, c[hue][0], rx=2)
-        s.text(x + 118 + wide, ry + 14, f"{ms:.0f} ms", 13, None, True)
+        wide = (w - 90 - 58) * ms / longest
+        s.rect(x + 90, ry, wide, 19, c[hue][0], rx=2)
+        s.text(x + 96 + wide, ry + 14, f"{ms:.0f} ms", 13, None, True)
 
 
 def middle_column(s, x, w):
@@ -353,8 +353,8 @@ def losses(s, x, y, w):
     s.add(f'<path d="M{d}" fill="none" stroke="{c["g"][0]}" stroke-width="3"/>', 2)
     s.text(x + w, base - high + 20, "to step 3,000", 11, c["mute"], anchor="end")
     # the two curves' names, clear of the grid's lines
-    for k, (said, hue) in enumerate((("V100", "g"), ("card: open", "a"))):
-        near = x + w - 90 * (1 - k) - width(said, 12, True)
+    for k, (said, hue) in enumerate((("V100, bf16", "g"), ("card: open", "a"))):
+        near = x + w - 88 * (1 - k) - width(said, 12, True)
         s.rect(near - 18, y + 5, 12, 5, c[hue][0], rx=2)
         s.text(near, y + 12, said, 12, c[hue][0], True)
     return base + 8
@@ -382,18 +382,17 @@ def right_column(s, x, w):
         image(s, x, y, w - 40, side, f"learned-{name}.png")
         s.text(x + w, y + side / 2 + 4, label, 12.5, None, True, anchor="end")
         y += side + 4
-    s.text(x, y + 12, "examples/diffusion.py, learned on each", 12, c["mute"])
+    s.text(x, y + 12, "examples/diffusion.py, on each in bf16", 12, c["mute"])
     y = losses(s, x, y + 22, w) + 6
     each = (H - 16 - y + 6) / len(measured.CARDS)
-    for what, how, value, beside in measured.CARDS:
+    for what, how, value, beside, ahead in measured.CARDS:
         s.rect(x, y, w, each - 6, c["box"], c["line"])
         near = y + (each - 6) / 2
         s.text(x + 10, near - 3, what, 13, None, True)
-        s.text(x + w - 10, near - 3, value, 13, c["r"][0], True, anchor="end")
+        ink = c["r"][0] if ahead else c["e"][0]
+        s.text(x + w - 10, near - 3, value, 13, ink, True, anchor="end")
         s.text(x + 10, near + 13, how, 11, c["mute"])
-        known = "open" not in beside
-        ink = c["a"][0] if known else c["mute"]
-        s.text(x + w - 10, near + 13, beside, 11, ink, known, anchor="end")
+        s.text(x + w - 10, near + 13, beside, 11, anchor="end")
         y += each
 
 

@@ -135,6 +135,67 @@ def rows_of(calls):
     return out
 
 
+def panel_spent(s, y):
+    """The step by family, and one call of some beside a V100."""
+    c, spent = s.c, [row for row in measured.SPENT if row[1] >= 0.5]
+    each, top = 26, y + 66
+    height = 66 + each * len(measured.ONE_CALL) + 28
+    said = "half of the step is maps; the card is quicker at products"
+    panel_frame(s, y, height, said, "docs/measure/where.py, operators.py", X280)
+    s.text(LEFT, top - 14, f"where the {measured.STEP_MS:.0f} ms go", 12, None, True)
+    s.text(LEFT + 330, top - 14, "calls", 12, c["mute"], anchor="end")
+    most = max(ms for _, ms, _ in spent)
+    for k, (name, ms, count) in enumerate(spent):
+        ry = top + each * k
+        s.text(LEFT, ry + 14, name, 12)
+        wide = 150 * ms / most
+        s.rect(LEFT + 68, ry, wide, 19, c[FAMILY[name]][0], rx=2)
+        s.text(
+            LEFT + 74 + wide,
+            ry + 14,
+            f"{ms:.0f} ms" if ms >= 10 else f"{ms:.1f} ms",
+            12,
+            None,
+            True,
+        )
+        s.text(LEFT + 330, ry + 14, str(count), 12, c["mute"], anchor="end")
+    x, middle = LEFT + 372, LEFT + 634
+    s.text(x, top - 14, "one call", 12, None, True)
+    s.text(middle - 8, top - 14, "V100 is quicker", 12, c["mute"], anchor="end")
+    s.text(middle + 8, top - 14, "the card is", 12, c["mute"])
+    for k, (name, sizes, family, ours, theirs) in enumerate(measured.ONE_CALL):
+        ry, times = top + each * k, theirs / ours
+        s.text(x, ry + 9, name, 12)
+        s.text(x, ry + 21, sizes, 11, c["mute"])
+        wide = 24 * (times if times > 1 else 1 / times)
+        hue = c[FAMILY[family]][0]
+        if times > 1:
+            s.rect(middle, ry + 2, wide, 17, hue, rx=2)
+            s.text(middle + wide + 6, ry + 15, f"{times:.1f} x", 12, None, True)
+        else:
+            s.rect(middle - wide, ry + 2, wide, 17, hue, rx=2)
+            said = f"{1 / times:.1f} x"
+            s.text(middle - wide - 6, ry + 15, said, 12, None, True, anchor="end")
+    s.line(
+        middle,
+        top - 6,
+        middle,
+        top + each * len(measured.ONE_CALL) - 2,
+        "k",
+        1.4,
+        head=False,
+    )
+    s.text(
+        LEFT,
+        y + height - 10,
+        f"In {measured.NOTHING_RAN_MS} ms no kernel runs. The card in bf16, the V100 in"
+        " fp16, the fastest format it has in hardware.",
+        12,
+        c["mute"],
+    )
+    return height
+
+
 def panel_calls(s, y):
     """Each call's way from Python's line to its kernel."""
     c, calls = s.c, measured.CLOSER
@@ -314,7 +375,7 @@ def draw(theme):
     s = Svg(
         theme, "A training step in time: Python gives the calls, the card runs them"
     )
-    bottom = stack(s, [panel_step, panel_calls, panel_waits])
+    bottom = stack(s, [panel_step, panel_spent, panel_calls, panel_waits])
     c = s.c
     x, y = BOX_X + 4, bottom + 4
     for name in ("map", "product", "attention", "normalize", "reduce", "move"):
