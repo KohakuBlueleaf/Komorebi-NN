@@ -72,8 +72,7 @@ A new family is three places:
 2. the Device's method, with the planner's call inside `run`;
 3. its views in `CardDevice::takes`.
 
-A call that has no kernel raises an error that names it. `random` is made by the host reference and
-uploaded. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
+A call that has no kernel raises an error that names it. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
 `KOMOREBI_NN_DEVICE=host` the calls run on the host reference.
 
 ## The list

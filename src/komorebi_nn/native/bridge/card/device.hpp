@@ -43,9 +43,6 @@ namespace knn {
             const Window& window,
             const Operand& out
         ) override;
-        void random(
-            RandomKind kind, uint64_t seed, uint64_t offset, const Tensor& out
-        ) override;
 
         void reduce(
             ReduceOp op,

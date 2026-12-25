@@ -86,8 +86,12 @@ namespace knn::face {
             uint64_t from = 0;
             {
                 std::lock_guard<std::mutex> hold(own->mutex_);
+                const uint64_t count = Bridge::random_count(shape);
                 from = own->used;
-                own->used += Bridge::random_count(shape);
+                if (count && from >> 33 != (from + count - 1) >> 33) {
+                    from = (from + count - 1) >> 33 << 33;  // one high word a draw
+                }
+                own->used = from + count;
             }
             const Placement place = place_for(like, dtype, shape);
             return bridge().random(kind, dtype, shape, own->key, from, place);
