@@ -19,7 +19,7 @@ from komorebi.device import mock
 from komorebi.device import native as metal
 from komorebi.program import thread
 from komorebi.session import process
-from komorebi.session.left import DriverFile
+from komorebi.session.dispatch.left import DriverFile
 
 from komorebi_nn.kernels.kernels import Kernels
 
