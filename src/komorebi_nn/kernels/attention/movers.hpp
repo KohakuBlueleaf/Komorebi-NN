@@ -536,7 +536,7 @@ namespace nn {
         const uint32_t total = turns_of(p, here) * p.blocks;
         Receiver<Core> keys(core, route, total, ready);
         KeyBlocks blocks(p, here);
-        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total, p.slots_k);
+        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total, 1);
         Attended<Core> results(core, p, here, arena, made);
         return (
             run_all(core, keys, results, maker) &&
