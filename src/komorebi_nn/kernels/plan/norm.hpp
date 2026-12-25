@@ -3,6 +3,7 @@
 #pragma once
 
 #include "reduce.hpp"
+#include "row_grad.hpp"
 #include "row_norm.hpp"
 
 namespace nn::plan {
@@ -214,6 +215,14 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
+        if (
+            dims == 1u << (x.sizes.size() - 1) &&
+            plan_row_gradients(
+                grad, x, mean, rstd, weight, dx, dweight, dbias, card, commands
+            )
+        ) {
+            return;
+        }
         Steps normal;  // n in register 0
         normal.read(0, x);
         normal.with(Op::sub, 0, mean, 1);

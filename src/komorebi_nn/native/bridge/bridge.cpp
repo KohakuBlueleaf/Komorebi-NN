@@ -1173,9 +1173,30 @@ namespace knn {
         const Operand plus = bias ? operand(bias, beside(bias.shape(), at), call, 2)
                                   : Operand{};
         const Operand y = fresh_as(x, at, call, 3);
-        const Tensor mean = center ? fresh(f, stats, at) : Tensor{};
-        const Tensor rstd = fresh(f, stats, at);
-        device_->normalize(from, by, plus, dims, eps, y, mean, rstd);
+        // over the last dim the rows' statistics are kept 32 rows to a line, those of a
+        // matrix from a line's beginning, as a tile row's are made
+        const int rank = shape.size(), rows = rank - 2;
+        Dims lines = stats;
+        if (
+            rank > 1 && dims == 1u << (rank - 1) &&
+            !(at.kind == Placement::kSplit && at.at == rows)
+        ) {
+            lines[rows] = (stats[rows] + 31) / 32 * 32;
+        }
+        const auto statistic = [&] {
+            return Input(fresh(f, lines, at), View{stats, lines.strides(), 0});
+        };
+        const Input mean = center ? statistic() : Input{}, rstd = statistic();
+        device_->normalize(
+            from,
+            by,
+            plus,
+            dims,
+            eps,
+            y,
+            center ? operand(mean, at, call, 4) : Operand{},
+            operand(rstd, at, call, 5)
+        );
         return {as_seen(y, x), mean, rstd};
     }
 

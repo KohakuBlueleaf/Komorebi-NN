@@ -60,8 +60,8 @@ namespace knn {
             uint32_t dims,
             double eps,
             const Operand& y,
-            const Tensor& mean,
-            const Tensor& rstd
+            const Operand& mean,
+            const Operand& rstd
         ) override;
         void normalize_backward(
             const Operand& grad,

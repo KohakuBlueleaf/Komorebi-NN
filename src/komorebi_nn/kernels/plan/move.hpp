@@ -294,22 +294,26 @@ namespace nn::plan {
     }
 
     // One fp32 value a row, view [.., rows, 1], as kernels take it: a tile row's 32 in
-    // a line of a dense storage. The view itself where it lies so, else one of scratch.
+    // a line of a dense storage, a matrix' rows from a line's beginning. The view
+    // itself where the lines are its whole storage, else one of scratch.
     inline View in_lines(const View& view, const Card& card) {
         const size_t rank = view.sizes.size();
-        const int64_t rows = view.sizes[rank - 2];
-        if (
-            rows % 32 == 0 && !view.store.tiles && in_order(view) &&
-            view.store.type == kFp32
-        ) {
-            return view;
-        }
-        int64_t step = (rows + 31) / 32 * 32;
+        int64_t step = (view.sizes[rank - 2] + 31) / 32 * 32;
         View made{{0, kFp32, false, {}}, view.sizes, std::vector<int64_t>(rank, 0)};
         made.strides[rank - 2] = 1;
         for (size_t i = rank - 2; i-- > 0;) {
             made.strides[i] = step;
             step *= view.sizes[i];
+        }
+        bool same = (
+            !view.store.tiles && view.store.type == kFp32 && view.offset == 0 &&
+            view.store.count() == step
+        );
+        for (size_t i = 0; i < rank; ++i) {
+            same = same && (view.sizes[i] == 1 || view.strides[i] == made.strides[i]);
+        }
+        if (same) {
+            return view;
         }
         made.store.shape = {step};
         made.store.address = scratch_of(made.store, card);
