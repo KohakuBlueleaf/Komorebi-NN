@@ -128,8 +128,12 @@ under about 1 KB a read costs its bank as much as a longer one, which is what li
 The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
 mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
 rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
-command's first core and gets the old value, the number of its next blocks. There is a word for
-each slot of the command ring; the first core zeroes it when every core was told that none is left.
+command's first core and gets the old value, the number of its next blocks. The value an
+atomic returns is lost once in some 10^7 (Komorebi's hazards.md): a core that sees its add
+acknowledged and no number draws again and takes all numbers between its last and the new one,
+the lost one among them; what others made of these is written twice, with the same values. There
+are two words for each slot of the command ring, the count and the cores that draw no more; the
+first core zeroes both when that is all of them.
 
 - Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
   block on when its reads are here and a place for what it makes is free.

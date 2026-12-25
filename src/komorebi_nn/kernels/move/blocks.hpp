@@ -243,11 +243,8 @@ namespace nn {
             }
         }
         noc_async_read_set_trid(0);
-        if (p.batch != 0 && rank == 0) {  // each core was told once that none is left
-            const uint32_t batches = (p.count - shared + p.batch - 1) / p.batch;
-            if (!tickets.close(batches + size)) {
-                return false;
-            }
+        if (p.batch != 0 && !tickets.close(rank, size)) {
+            return false;
         }
         return give(core, next, kEnd);
     }

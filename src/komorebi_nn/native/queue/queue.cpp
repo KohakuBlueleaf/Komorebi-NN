@@ -631,9 +631,18 @@ namespace knn {
         if (closed_) {
             return;
         }
-        until(lock, [&] {
-            return reaped_ == next_ - 1;
-        });
+        std::exception_ptr interrupted;
+        try {
+            until(lock, [&] {
+                return reaped_ == next_ - 1;
+            });
+        } catch (...) {  // a signal's: the cards are stopped with the calls they have
+            interrupted = std::current_exception();
+            if (!lock.owns_lock()) {
+                lock.lock();
+            }
+            lose("closed before its calls were done");
+        }
         closed_ = true;
         for (Card& card : cards_) {
             if (lost_.empty()) {
@@ -644,6 +653,9 @@ namespace knn {
                 card.spec.port->lines(card.line++, words.data(), 1);
             }
             card.spec.port.reset();  // the card may close before the last storage goes
+        }
+        if (interrupted) {
+            std::rethrow_exception(interrupted);
         }
     }
 
