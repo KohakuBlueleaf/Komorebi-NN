@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "../common/team.hpp"
 #include "../common/tokens.hpp"
 #include "../contract/cells.hpp"
 #include "sums.h"
@@ -10,21 +11,6 @@
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
 namespace nn {
-
-    // `count` units at `from` to the place of `sender` in core `to`, then its bit.
-    template <typename Core>
-    inline void send_units(
-        Core& core,
-        uint32_t to,
-        uint32_t from,
-        uint32_t place,
-        uint32_t count,
-        uint32_t cell,
-        uint32_t sender
-    ) {
-        noc_async_write(from, core.core_noc(to, place), count * kUnitBytes);
-        noc_semaphore_inc(core.core_noc(to, cell), 1u << sender);
-    }
 
     // Tells compute of the units of each of `senders` but `self`, in the order of their
     // numbers, whenever they come: a sum is the same bits every time.
@@ -42,11 +28,10 @@ namespace nn {
             if (s == self) {
                 continue;
             }
-            if (!core.wait([&] {
-                invalidate_l1_cache();
-                return (*l1_words(cell) >> s & 1) != 0;
-            }) ||
-                !give(core, came, at + s * room * kUnitBytes)) {
+            if (
+                !hear_part(core, cell, s) ||
+                !give(core, came, at + s * room * kUnitBytes)
+            ) {
                 return false;
             }
         }
@@ -77,12 +62,12 @@ namespace nn {
             const uint32_t j = (here.member + i) % s.across;
             const Band part = band(s.units(), s.across, j);
             if (j != here.member && part.count != 0) {
-                send_units(
+                send_part(
                     core,
                     here.group * s.across + j,
                     own + part.first * kUnitBytes,
                     arena + s.at_came + here.member * s.part_room() * kUnitBytes,
-                    part.count,
+                    part.count * kUnitBytes,
                     across,
                     here.member
                 );
@@ -105,12 +90,12 @@ namespace nn {
                 const uint32_t j = (here.group + i) % here.groups;
                 const Band piece = band(here.part.count, here.groups, j);
                 if (piece.count != 0) {
-                    send_units(
+                    send_part(
                         core,
                         j * s.across + here.member,
                         own + (here.part.first + piece.first) * kUnitBytes,
                         arena + s.at_piece + here.group * s.piece_room() * kUnitBytes,
-                        piece.count,
+                        piece.count * kUnitBytes,
                         down,
                         here.group
                     );

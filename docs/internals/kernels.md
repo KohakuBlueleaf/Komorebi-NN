@@ -70,8 +70,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward` and
-  `normalize_backward` by their own names);
+  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
+  `normalize_backward` and `normalize_groups` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -128,8 +128,12 @@ under about 1 KB a read costs its bank as much as a longer one, which is what li
 The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
 mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
 rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
-command's first core and gets the old value, the number of its next blocks. There is a word for
-each slot of the command ring; the first core zeroes it when every core was told that none is left.
+command's first core and gets the old value, the number of its next blocks. The value an
+atomic returns is lost once in some 10^7 (Komorebi's hazards.md): a core that sees its add
+acknowledged and no number draws again and takes all numbers between its last and the new one,
+the lost one among them; what others made of these is written twice, with the same values. There
+are two words for each slot of the command ring, the count and the cores that draw no more; the
+first core zeroes both when that is all of them.
 
 - Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
   block on when its reads are here and a place for what it makes is free.
@@ -148,6 +152,17 @@ Where no block fits a core, or there are fewer blocks than cores, two moves by b
 between them often do better (`through_tiles`): an image of 320 x 104 x 152 back from channels last
 is first cut into a matrix a line, 19 tiles making 20, then permuted; 190 us, by the walk 1,050.
 The walk takes the rest.
+
+A source may be read more than once: repeated elements (an image enlarged by nearest neighbours) and
+windows that overlap are loops as any other. The gradient of a convolution's weight is made of all
+windows of the padded image at once, a view of six dims that becomes tiles [pixels, window x C]; its
+kernels, [O, I, 3, 3] in rows, become tiles [3, 3, I, O] by way of tiles [O, 9 I]. A reversed loop is
+taken where it only orders the target's matrices (a kernel turned round).
+
+Where the target's pages are not covered (an image laid into its padding, a gradient spread over a
+stride), the core reads them too, under the same tag as the block's source, and copies onto them. A
+copy has no short blocks, so this is done only where every block is full; a page that two blocks
+would share is given to one.
 
 `tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks on the host, in
 random order, and holds every read, write and add against the call's storages, the plan's places
@@ -176,11 +191,20 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
-- `silu_short`, `gelu_short` and `gelu_tanh_short` are right to 2^-11, for values that come from
-  bf16 and go to bf16; the face takes them there and the full functions elsewhere. Each is
-  max(x, 0) - t f(-t), t = |x|, with one exponential and one reciprocal: 2 x 1,024 x 5,120
-  elements take 0.20 ms for gelu, 0.75 ms by way of `erfc`; `silu_short` is recorded in the replay
-  buffer and takes 0.13 ms.
+- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short` and
+  `gelu_grad_short` (a gradient times the derivative at a value) are right to 2^-11, for values
+  that come from bf16 and go to bf16; the face takes them there and the full functions elsewhere.
+  2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for gelu, 0.11 for silu, 0.17 for
+  gelu's backward and 0.15 for silu's (by the full functions 0.75 for gelu by way of `erfc`, 0.72
+  and 1.2 for the two backwards). They are recorded in the replay buffer, an instruction a cycle,
+  and round to bf16 themselves where their result is only an output, so no rounding step follows.
+- `gelu_short` is x/2 + |x|/2 - |x| 2^-p, p the polynomial of degree 8 in |x| that is -log2 of the
+  normal distribution below -|x|: no reciprocal, no branch, two passes (the polynomial into a
+  spare register, then the rest). `gelu_grad_short` is built the same way, with 1 - |x| / t0 as a
+  factor of the derivative, t0 = 0.75179 where it is 0, so that it stays relatively right there.
+  `silu_short`, `gelu_tanh_short` and `silu_grad_short` take one exponential and one reciprocal;
+  `silu_grad_short` is e (1 - t + e) / (1 + e)^2 with t = |x| and e = exp(-t), or 1 less that, and
+  takes e to 2^-18 so that the difference at its zero holds.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
@@ -457,6 +481,38 @@ of several commands:
 
 Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
 dweight and dbias; in bf16 the results are within one rounding.
+
+### Over groups of columns
+
+`normalize_groups` (`norm/group_norm.h`, planned by `plan/group_norm.hpp`) is `torch.nn.GroupNorm` on images
+whose channels are the tiles' columns, as a convolution leaves them. The smallest piece is a cell: the
+fewest tile columns that hold whole groups. The tiles of all images are shared out evenly, each core's
+below one another in a tile column, and a core reads its tiles once and keeps them:
+
+1. The vector unit adds up four tiles at a time as they land, by column: distances from a value near the
+   column's, and their squares. Pack joins the columns of a group: elements, mean, squared distances.
+2. Cores that share a cell send each other these three (`common/team.h`): each to its line of the team,
+   then each line's sum to the other lines. All join them in the same order and get the same bits.
+3. Pack makes one factor and one addend a column of the statistics, the weight and the bias, and the vector
+   unit makes y of the tiles in L1. Of a run that does not fit, the rest is read a second time.
+
+A team's cores stand below one another in the grid, because DRAM serves the grid's lines one after the
+other: so no cell waits for the last line alone. The statistics lie dense, an image's from a multiple of
+four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+
+One P150A, microseconds a call in a chain, 32 groups, weight and bias; before, four commands or more:
+
+| Shape | bf16 before | bf16 | fp32 before | fp32 |
+|---|---:|---:|---:|---:|
+| 1 x 320 x 128 x 128 | 260 | 86 | 316 | 147 |
+| 1 x 640 x 64 x 64 | 201 | 52 | 228 | 83 |
+| 1 x 1,280 x 32 x 32 | 150 | 31 | 172 | 47 |
+| 1 x 960 x 128 x 128 | 484 | 216 | 690 | 387 |
+| 1 x 512 x 128 x 128 | 334 | 128 | 417 | 237 |
+| 1 x 128 x 512 x 512 | 807 | 463 | 1,374 | 983 |
+
+y is as near to float64 as the CPU's own, to one rounding in bf16; the statistics are fp32's whatever
+x is.
 
 ## A scatter
 

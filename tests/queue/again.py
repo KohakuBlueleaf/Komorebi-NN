@@ -197,6 +197,8 @@ def main():
             if differ:
                 wrong += 1
                 print(f"WRONG {family} {number}: {what}: {'; '.join(differ)[:300]}")
+    counts = komorebi_nn.counters()
+    print({k[6:]: n for k, n in counts.items() if k.startswith("plans.")})
     for family, n in cases.items():
         print(f"{family}: {n} cases, {kept[family]} calls by a kept plan")
     print(f"{sum(cases.values())} cases, {wrong} wrong")

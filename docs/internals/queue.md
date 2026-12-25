@@ -91,6 +91,10 @@ Scratch a planner asks for is a storage, freed with the call and used again only
   the plan is not kept.
 - A plan is kept at a call's second time. Many calls have a number that is another at every step (an
   optimizer's, a random draw's) and come once.
+- Two operands that share a storage at different places may overlap, and no word of the key would
+  say so: such a call is planned every time, and so is one whose plan could not be kept.
+- A planner may read one thing of the addresses themselves, whether two lie whole pages apart: a
+  concat joins such parts. Its key has which do.
 - Products keep their plans themselves (`Products` in `kernels/plan/contract.hpp`).
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of

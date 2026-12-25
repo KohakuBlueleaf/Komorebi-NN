@@ -51,6 +51,10 @@ namespace knn {
         div,
         pow,
         atan2,
+        // a gradient and a value: a times silu's or gelu's derivative at b, to a
+        // bf16's accuracy
+        silu_grad_short,
+        gelu_grad_short,
         sqrt,
         rsqrt,
         recip,
@@ -82,9 +86,8 @@ namespace knn {
         ceil,
         trunc,
         round,  // half to even
-        // To a bf16's accuracy, 2^-11 relative; below -87, -13 and -10, -inf too,
-        // what
-        // they are there, under 2e-36.
+        // To a bf16's accuracy, 2^-11 relative; silu (and its gradient) below -87 and
+        // gelu_tanh below -10, -inf too, give what they are there, under 2e-36.
         silu_short,
         gelu_short,
         gelu_tanh_short,
@@ -222,6 +225,8 @@ namespace knn {
     KNN_BINARY(fmod, fmod)
     KNN_BINARY(pow, pow)
     KNN_BINARY(atan2, atan2)
+    KNN_BINARY(silu_grad_short, silu_grad_short)
+    KNN_BINARY(gelu_grad_short, gelu_grad_short)
     KNN_BINARY(idiv, idiv)
     KNN_BINARY(operator==, eq)
     KNN_BINARY(operator!=, ne)

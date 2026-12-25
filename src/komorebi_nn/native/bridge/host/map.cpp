@@ -123,6 +123,15 @@ namespace knn::host {
                     return std::pow(a, b);
                 case Op::atan2:
                     return std::atan2(a, b);
+                case Op::silu_grad_short: {
+                    const double s = 1 / (1 + std::exp(-double(b)));
+                    return static_cast<float>(a * (s * (1 + b * (1 - s))));
+                }
+                case Op::gelu_grad_short: {
+                    const double cdf = 0.5 * std::erfc(b * -0.70710678118654752);
+                    const double density = std::exp(-0.5 * b * b) * 0.3989422804014327;
+                    return static_cast<float>(a * (cdf + b * density));
+                }
                 case Op::sqrt:
                     return std::sqrt(a);
                 case Op::rsqrt:

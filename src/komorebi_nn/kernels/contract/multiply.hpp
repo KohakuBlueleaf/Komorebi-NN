@@ -26,6 +26,7 @@ namespace nn {
 
     struct Ready {
         uint32_t words, a, b, packed, summed, came, made;
+        uint32_t stepped;  // of an attention: pack's powers of one step are in L1
     };
 
     constexpr uint32_t kDstTiles = 4;  // fp32, half of Dst

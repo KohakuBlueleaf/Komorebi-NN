@@ -84,6 +84,7 @@ namespace knn::face {
         T& gelu_backward_out(
             const T& grad, const T& x, std::string_view approximate, T& out
         ) {
+            const bool half = in_halves(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
                 if (approximate == "tanh") {
@@ -93,8 +94,23 @@ namespace knn::face {
                     const Value dt = (v * v * 0.134145 + 1.0) * 0.79788456080286536;
                     return g * ((t + 1.0) + v * (1.0 - t * t) * dt) * 0.5;
                 }
+                if (half) {
+                    return gelu_grad_short(g, v);
+                }
                 const Value density = exp(v * v * -0.5) * 0.3989422804014327;
                 return g * (erfc(v * -0.70710678118654752) * 0.5 + v * density);
+            });
+        }
+
+        T& silu_backward_out(const T& grad, const T& x, T& out) {
+            const bool half = in_halves(x, out);
+            return each(x, out, [&](Map& m) {
+                const Value v = m.f(x), g = m.f(grad);
+                if (half) {
+                    return silu_grad_short(g, v);
+                }
+                const Value s = sigmoid(v);
+                return g * s * (v * (1.0 - s) + 1.0);
             });
         }
 
@@ -733,6 +749,8 @@ namespace knn::face {
         op(m, "elu.out", &elu_out);
         op(m, "elu_backward.grad_input", &elu_backward_out);
         op(m, "silu.out", &silu_out);
+        op(m, "silu_backward.grad_input", &silu_backward_out);
+        op_new(m, "silu_backward", &silu_backward_out);
         op(m, "gelu.out", &gelu_out);
         op(m, "gelu_backward.grad_input", &gelu_backward_out);
         op(m, "glu.out", &glu_out);
@@ -770,10 +788,6 @@ namespace knn::face {
         });
         backward(m, "tanh_backward.grad_input", [](Value g, Value y) {
             return g * (1.0 - y * y);
-        });
-        backward(m, "silu_backward.grad_input", [](Value g, Value x) {
-            const Value s = sigmoid(x);
-            return g * s * (x * (1.0 - s) + 1.0);
         });
         backward(m, "hardsigmoid_backward.grad_input", [](Value g, Value x) {
             return where((x > -3.0) & (x < 3.0), g / 6.0, 0);
