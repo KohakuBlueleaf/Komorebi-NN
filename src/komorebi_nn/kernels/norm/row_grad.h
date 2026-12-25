@@ -84,8 +84,7 @@ namespace nn {
     }
 
     // A strip holds three bands of four equal or summed rows for each of two tile
-    // columns: the weight, the sum of g d r, the sum of g. After a core's last row the
-    // whole sums are in a band's first row.
+    // columns: the weight, the sum of g d r, the sum of g.
     constexpr uint32_t kStripBands = 3;
     constexpr uint32_t kStripBytes = 4096, kStateBytes = 4096;
 
@@ -97,6 +96,10 @@ namespace nn {
     constexpr uint32_t band_word(uint32_t band) {
         return (band >> 2) * 512 + (band & 3) * 64;
     }
+
+    // Pack's word to mover B, before or among the pages of dx: the core's sums are
+    // whole.
+    constexpr uint32_t kSumsWhole = 1;
 
     constexpr uint32_t kMostPieces = 3;
     constexpr uint32_t kGradPiecesAt = 512;  // the GradPieces, after the block

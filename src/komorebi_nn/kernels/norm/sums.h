@@ -25,6 +25,7 @@ namespace nn {
         uint32_t cores, across;  // cores 0: nothing is summed
         uint32_t each;           // units of a result
         uint32_t results;
+        uint32_t stride;  // units from a result's values at at_own to the next's
         SumsResult result[2];
         uint32_t at_own;             // L1: this core's values, all units
         uint32_t at_came, at_piece;  // what the group sends, what the other groups do
@@ -37,6 +38,12 @@ namespace nn {
             return Team{0, cores, across}.lines();
         }
 
+        // Where unit `unit` is among this core's values.
+        uint32_t place(uint32_t unit) const {
+            const uint32_t which = unit / each;
+            return which * stride + unit - which * each;
+        }
+
         // The most units of a part, and of a piece.
         uint32_t part_room() const {
             return (units() + across - 1) / across;
@@ -46,6 +53,19 @@ namespace nn {
             return (part_room() + groups() - 1) / groups();
         }
     };
+
+    // `run(at, place, count)` for the units of a band that lie side by side among a
+    // core's values, `at` units from the band's first.
+    template <typename Run>
+    inline void each_run(const Sums& s, const Band& units, Run run) {
+        for (uint32_t at = 0; at < units.count;) {
+            const uint32_t unit = units.first + at, left = units.count - at;
+            const uint32_t ends = s.each - unit % s.each;
+            const uint32_t count = ends < left ? ends : left;
+            run(at, s.place(unit), count);
+            at += count;
+        }
+    }
 
     struct SumsSeat {
         uint32_t groups, group, members, member;

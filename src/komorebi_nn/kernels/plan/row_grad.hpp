@@ -16,7 +16,8 @@ namespace nn::plan {
             place = at;
             at += units * kUnitBytes;
         };
-        room(p.at_own, p.units());
+        p.stride = p.stride != 0 ? p.stride : p.each;
+        room(p.at_own, p.stride * p.results);
         room(p.at_came, 2 * p.across * p.part_room());
         room(p.at_piece, p.groups() * p.piece_room());
     }
@@ -133,6 +134,7 @@ namespace nn::plan {
             command.writes.push_back(sum->store.address);
         }
         p.sums.each = p.wide;
+        p.sums.stride = (p.wide + 31) / 32 * 32;  // pack writes pages of 32 units
 
         uint32_t at = kGradHeadBytes;
         const auto room = [&](uint32_t& place, uint64_t bytes) {

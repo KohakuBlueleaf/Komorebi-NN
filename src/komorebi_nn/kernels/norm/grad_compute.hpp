@@ -17,32 +17,6 @@
 
 namespace nn {
 
-#if defined(TRISC_PACK)
-    // The strips' sums, a value a column, where the cores' sums begin.
-    __attribute__((noinline)) void fold_strips(const RowGrad& p, uint32_t arena) {
-        ckernel::tensix_sync();
-        invalidate_l1_cache();
-        float* to = reinterpret_cast<float*>(arena + p.sums.at_own);
-        for (uint32_t which = 1; which < kStripBands; ++which) {
-            if (!(p.flags & (which == 1 ? kGradWeight : kGradBias))) {
-                continue;
-            }
-            for (uint32_t half = 0; half < 2 * p.wide; ++half, to += 16) {
-                const uint32_t tile = half >> 1;
-                const float* from = (
-                    reinterpret_cast<const float*>(
-                        arena + p.at_strips + (tile >> 1) * kStripBytes
-                    )
-                );
-                from += (half & 1) * 256;
-                from += band_word((tile & 1) * kStripBands + which);
-                __riscv_vse32_v_f32m4(to, __riscv_vle32_v_f32m4(from, 16), 16);
-            }
-        }
-        settle_stores(reinterpret_cast<uint32_t>(to) - 4);
-    }
-#endif
-
     // The step: a piece's pages of g and x in L1 to its pages of dx, and what they add
     // to the strips.
     class GradStep : public Registers<DstSync::SyncFull> {
@@ -51,6 +25,7 @@ namespace nn {
     public:
         GradStep(const RowGrad& p, uint32_t arena) :
             p_(p),
+            arena_(arena),
             strips_(arena + p.at_strips),
             weights_(arena + p.at_weight),
             bytes_(p.page_bytes()),
@@ -64,7 +39,13 @@ namespace nn {
         // `piece`: its first pair of tiles is here; `next()` waits for another one.
         // `made(first, tiles)` on pack after each pair of dx's pages; false: gave up.
         template <typename Next, typename Made>
-        bool run(km::Compute& compute, const GradPiece& piece, Next next, Made made) {
+        bool run(
+            km::Compute& compute,
+            const GradPiece& piece,
+            uint32_t done,
+            Next next,
+            Made made
+        ) {
             strips_whole(compute);
             const uint32_t bands = (piece.lines + 3) / 4, pairs = p_.pairs();
             const bool summed = p_.summed(), dx = p_.flags & kGradX;
@@ -100,16 +81,19 @@ namespace nn {
                           : grads::add<true, false>(tiles, bands);
                 }
                 if (summed && piece.last) {
-                    grads::fold(tiles);
+                    grads::fold(first % 32 * 2);
                 }
 #endif
                 if (summed) {
                     MATH((_llk_math_dest_section_done_<kSync, true>()));
-                    PACK((keep_strip(first / 2, !dx && i + 1 == pairs)));
+                    PACK((keep_strip(piece, first, i + 1 == pairs, dx)));
                 }
             }
             if (summed) {
                 PACK((tell_strips(compute)));
+                if (piece.last) {
+                    PACK((give(compute, done, kSumsWhole)));
+                }
                 told_ = true;
                 if (piece.first) {  // dx takes the weight, which pack lays in this row
                     strips_whole(compute);
@@ -227,10 +211,22 @@ namespace nn {
             }
         }
 
-        void keep_strip(uint32_t pair, bool last) {
+        // The strip of the pair from tile `first` on, `last`: of the row. Of the core's
+        // last row the whole sums too: a row of one page of them begins anywhere, one
+        // of several with the first tile.
+        void keep_strip(const GradPiece& piece, uint32_t first, bool last, bool dx) {
             _llk_packer_wait_for_math_done_();
-            pack_page(6, strips_ + pair * kStripBytes, true);  // grads::kStrip
-            section_packed(last);
+            pack_page(6, strips_ + first / 2 * kStripBytes, true);  // grads::kStrip
+            if (piece.last && (last || (p_.wide > 32 && first % 32 == 30))) {
+                uint32_t to = arena_ + p_.sums.at_own + first / 32 * 4096;
+                for (uint32_t which = 0; which < 2; ++which) {  // grads::kFolded
+                    if (p_.flags & (which == 0 ? kGradWeight : kGradBias)) {
+                        pack_page(4 + which, to, true);
+                        to += p_.sums.stride * kUnitBytes;
+                    }
+                }
+            }
+            section_packed(last && !dx);
         }
 
         void tell_strips(km::Compute& compute) {
@@ -241,7 +237,7 @@ namespace nn {
 #endif
 
         const RowGrad& p_;
-        const uint32_t strips_, weights_, bytes_;
+        const uint32_t arena_, strips_, weights_, bytes_;
         const uint32_t ragged_;  // columns of the last tile; 0: all
         const bool wide_;        // 32 bits an element
         bool told_ = false;      // pack has said, or will, that the strips are whole
@@ -268,19 +264,19 @@ namespace nn {
         while (next()) {
             if (word == kEnd) {
                 step.finish(compute);
+                if (p.sums.cores != 0) {
+                    if (!any) {  // no row: its sums are 0
+#if defined(TRISC_PACK)
+                        clear_words(
+                            arena + p.sums.at_own,
+                            p.sums.stride * p.sums.results * kUnitBytes
+                        );
+                        give(compute, done, kSumsWhole);
+#endif
+                    }
+                }
                 PACK((give(compute, done, kEnd)));
                 if (p.sums.cores != 0) {
-                    PACK(NN_EVENT(kCast, 2));
-                    PACK(
-                        (
-                            any
-                                ? fold_strips(p, arena)
-                                : clear_words(
-                                    arena + p.sums.at_own, p.sums.units() * kUnitBytes
-                                )
-                        )
-                    );
-                    PACK(NN_EVENT(kCast, 3));
                     add_sums(compute, p.sums, core, arena, done, came);
                 }
                 return;
@@ -308,7 +304,7 @@ namespace nn {
 #endif
             };
             NN_EVENT(kStarts, piece.row);
-            if (!step.run(compute, piece, next, made)) {
+            if (!step.run(compute, piece, done, next, made)) {
                 break;
             }
             NN_EVENT(kEnds, piece.row);

@@ -6,8 +6,10 @@
 
 #include "../common/place.h"
 #include "../common/tokens.hpp"
+#include "../common/write.hpp"
 #include "read.hpp"
 #include "row_grad.h"
+#include "sums.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
@@ -121,7 +123,8 @@ namespace nn {
                 lines,
                 rows_ == 0,
                 rows_ + 1 == own_.count,
-                start_
+                // the last row's whole sums leave the registers a page at a time
+                rows_ + 1 == own_.count && pairs_ > 16 ? 0 : start_
             };
             ++rows_;
         }
@@ -129,7 +132,7 @@ namespace nn {
         void begin_pair() {
             const GradPiece& piece = *piece_at((rows_ - 1) % p_.held);
             const uint32_t i = begun_ - (rows_ - 1) * pairs_;
-            const uint32_t first = pair_of(p_, start_, i) * 2;
+            const uint32_t first = pair_of(p_, piece.start, i) * 2;
             const uint32_t bytes = p_.page_bytes(), used = p_.used_bytes(piece.lines);
             NN_EVENT(kBegun, begun_);
             noc_async_read_set_trid(tag(begun_));
@@ -234,6 +237,50 @@ namespace nn {
         }
         const Band rows = dealt(p.rows, rank, size);
         return GradReader<Core>(core, p, arena, work, freed, rows, rank).run();
+    }
+
+    // Mover B's part: dx's pages as they are made, and the core's sums to its line as
+    // soon as they are whole; then the sums that other cores sent.
+    template <typename Core>
+    __attribute__((noinline)) bool write_gradients(
+        Core& core,
+        const km::Block& block,
+        uint32_t arena,
+        uint32_t cells,
+        uint32_t done,
+        uint32_t freed,
+        uint32_t came
+    ) {
+        NN_PART();
+        if (block.bytes != sizeof(RowGrad)) {
+            return false;
+        }
+        const Sums sums = (
+            reinterpret_cast<const RowGrad*>(reinterpret_cast<uint32_t>(block.words))
+                ->sums
+        );
+        for (;;) {
+            uint32_t at = 0;
+            if (!take(core, done, at)) {
+                return false;
+            }
+            if (at == kEnd) {
+                return (
+                    sums.cores == 0 || join_sums(core, sums, arena, cells, done, came)
+                );
+            }
+            if (at == kSumsWhole) {
+                send_line(core, sums, arena, cells);
+                continue;
+            }
+            write_slot(*reinterpret_cast<const Slot*>(at));
+            if (
+                !NN_TIMED(kWrites, core.flushed(km::kFlushSent, km::kStWriter)) ||
+                !give(core, freed, 1)
+            ) {
+                return false;
+            }
+        }
     }
 
 }  // namespace nn

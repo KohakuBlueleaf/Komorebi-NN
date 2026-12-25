@@ -361,30 +361,12 @@ class Kernels(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            #include "../../norm/row_grad.h"
-            #include "../../norm/sums.hpp"
+            #include "../../norm/grad_movers.hpp"
             const km::Block block = movement.block(command);
-            if (block.bytes != sizeof(nn::RowGrad)) {
-                return false;
-            }
-            const nn::Sums sums = reinterpret_cast<const nn::RowGrad*>(
-                reinterpret_cast<uint32_t>(block.words)
-            )->sums;
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return (
-                sums.cores == 0 ||
-                nn::share_sums(
-                    movement,
-                    sums,
-                    get_write_ptr(arena),
-                    get_write_ptr(cells),
-                    done,
-                    ready_b
-                )
-            ) && nn::leave(movement, left_a, left_b);
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            return nn::write_gradients(
+                    movement, block, at, words, done, freed, ready_b
+                ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
