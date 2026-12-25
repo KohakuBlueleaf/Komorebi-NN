@@ -304,16 +304,14 @@ inline void noc_async_write_barrier() {
 
 // Pack's vectors, a row at a time; Runs calls it.
 inline void run_rows(
-    uint32_t item,
     uint32_t from,
     uint32_t to,
-    uint32_t n,
+    uint32_t bytes,
     uint32_t t,
     int32_t from_across,
     int32_t to_across
 ) {
-    const uint32_t bytes = n << item;
-    check(n != 0 && n <= 16 && t != 0, "%u rows of %u elements", t, n);
+    check(bytes - 1 < 64 && t != 0, "%u rows of %u bytes", t, bytes);
     for (; t != 0; --t, from += from_across, to += to_across) {
         ++counts.runs;
         if (check(

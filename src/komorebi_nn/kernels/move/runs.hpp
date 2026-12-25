@@ -15,63 +15,40 @@
 namespace nn {
 
 #if defined(TRISC_PACK)
-// t rows of n neighbours, at most a register group: four rows are under way together.
-#define NN_RUN_ROWS(BITS, GROUP)                                                      \
-    __attribute__((noinline)) void run_rows##BITS##GROUP(                             \
-        uint32_t from,                                                                \
-        uint32_t to,                                                                  \
-        uint32_t n,                                                                   \
-        uint32_t t,                                                                   \
-        int32_t from_across,                                                          \
-        int32_t to_across                                                             \
-    ) {                                                                               \
-        using Item = uint##BITS##_t;                                                  \
-        const size_t vl = __riscv_vsetvl_e##BITS##GROUP(n);                           \
-        const auto load = [&]() __attribute__((always_inline)) {                      \
-            const auto v = (__riscv_vle##BITS##_v_u##BITS##GROUP(                     \
-                reinterpret_cast<const Item*>(from), vl                               \
-            ));                                                                       \
-            from += from_across;                                                      \
-            return v;                                                                 \
-        };                                                                            \
-        const auto store = [&](auto v) __attribute__((always_inline)) {               \
-            __riscv_vse##BITS##_v_u##BITS##GROUP(reinterpret_cast<Item*>(to), v, vl); \
-            to += to_across;                                                          \
-        };                                                                            \
-        for (; t >= 4; t -= 4) {                                                      \
-            const auto a = load();                                                    \
-            const auto b = load();                                                    \
-            const auto c = load();                                                    \
-            const auto d = load();                                                    \
-            store(a);                                                                 \
-            store(b);                                                                 \
-            store(c);                                                                 \
-            store(d);                                                                 \
-        }                                                                             \
-        for (; t != 0; --t) {                                                         \
-            store(load());                                                            \
-        }                                                                             \
-    }
-    NN_RUN_ROWS(8, m1)
-    NN_RUN_ROWS(16, m2)
-    NN_RUN_ROWS(32, m4)
-#undef NN_RUN_ROWS
-
-    inline void run_rows(
-        uint32_t item,
+    // t rows of `bytes` neighbouring bytes, 64 at most, a register group: four rows are
+    // under way together.
+    __attribute__((noinline)) void run_rows(
         uint32_t from,
         uint32_t to,
-        uint32_t n,
+        uint32_t bytes,
         uint32_t t,
         int32_t from_across,
         int32_t to_across
     ) {
-        if (item == 1) {
-            run_rows16m2(from, to, n, t, from_across, to_across);
-        } else if (item == 2) {
-            run_rows32m4(from, to, n, t, from_across, to_across);
-        } else {
-            run_rows8m1(from, to, n, t, from_across, to_across);
+        const size_t vl = __riscv_vsetvl_e8m4(bytes);
+        const auto load = [&]() __attribute__((always_inline)) {
+            const auto v = (
+                __riscv_vle8_v_u8m4(reinterpret_cast<const uint8_t*>(from), vl)
+            );
+            from += from_across;
+            return v;
+        };
+        const auto store = [&](auto v) __attribute__((always_inline)) {
+            __riscv_vse8_v_u8m4(reinterpret_cast<uint8_t*>(to), v, vl);
+            to += to_across;
+        };
+        for (; t >= 4; t -= 4) {
+            const auto a = load();
+            const auto b = load();
+            const auto c = load();
+            const auto d = load();
+            store(a);
+            store(b);
+            store(c);
+            store(d);
+        }
+        for (; t != 0; --t) {
+            store(load());
         }
     }
 #endif
@@ -276,10 +253,9 @@ namespace nn {
                         const Rows &run = runs_[k], &like = row.t != 0 ? row : run;
                         end = b + run.to;
                         run_rows(
-                            item,
                             a + run.from,
                             end,
-                            run.n,
+                            run.n << item,
                             like.t,
                             like.from_across,
                             like.to_across
