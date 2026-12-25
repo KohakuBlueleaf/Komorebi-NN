@@ -293,6 +293,29 @@ namespace nn::plan {
         return card.scratch(pages_of(store), kPageItems << item_shift(store.type));
     }
 
+    // One fp32 value a row, view [.., rows, 1], as kernels take it: a tile row's 32 in
+    // a line of a dense storage. The view itself where it lies so, else one of scratch.
+    inline View in_lines(const View& view, const Card& card) {
+        const size_t rank = view.sizes.size();
+        const int64_t rows = view.sizes[rank - 2];
+        if (
+            rows % 32 == 0 && !view.store.tiles && in_order(view) &&
+            view.store.type == kFp32
+        ) {
+            return view;
+        }
+        int64_t step = (rows + 31) / 32 * 32;
+        View made{{0, kFp32, false, {}}, view.sizes, std::vector<int64_t>(rank, 0)};
+        made.strides[rank - 2] = 1;
+        for (size_t i = rank - 2; i-- > 0;) {
+            made.strides[i] = step;
+            step *= view.sizes[i];
+        }
+        made.store.shape = {step};
+        made.store.address = scratch_of(made.store, card);
+        return made;
+    }
+
     // What became of a copy: nothing to do, steps that cross one another in the target,
     // or a descriptor.
     enum class Shape : uint8_t { empty, crossing, direct };

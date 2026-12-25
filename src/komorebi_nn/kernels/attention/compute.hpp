@@ -13,67 +13,31 @@
 
 namespace nn {
 
-    class Attender {
-    public:
-        Attender(
+    // What both directions of an attention do with a core's compute.
+    class AttentionUnit {
+    protected:
+        AttentionUnit(
             km::Compute& compute,
-            const Attention& p,
-            const AttentionSeat& here,
             uint32_t arena,
+            uint8_t fidelity,
             const Formats& formats,
             const Ready& ready
         ) :
             compute_(compute),
-            p_(p),
-            here_(here),
             arena_(arena),
+            fidelity_(fidelity),
             ready_(ready),
             left_(formats.a[0]),
             right_(formats.b[0]),
             wide_(formats.sums) {
         }
 
-        bool run() {
-            begin();
-            uint32_t block = 0, turn = 0;
-            bool ok = true;
-            for (Turns turns(p_, here_); ok && turns.next(); ++turn) {
-                if (!compute_.wait_front(ready_.a, 1)) {
-                    ok = false;
-                    break;
-                }
-                q_ = (
-                    arena_ + p_.at_q +
-                    turn % p_.slots_q * p_.block_rows * p_.head * kBf16Tile
-                );
-                uint32_t step = 0;
-                for (uint32_t i = 0; ok && i < p_.blocks; ++i, ++block) {
-                    ok = compute_.wait_front(ready_.b, 1);
-                    if (ok) {
-                        ok = attend(turns.count, i, block, step);
-                        cb_pop_front(ready_.b, 1);
-                    }
-                }
-                cb_pop_front(ready_.a, 1);
-                ok = ok && divide(turns.count);
-            }
-            end();
-            return ok;
-        }
-
-    private:
-        struct Keys {
-            uint32_t row, step;     // the query row of the turn; of its steps
-            uint32_t first, count;  // key tiles of the block
-            bool masked;            // the last has keys that do not exist
-        };
-
-        void begin() {
+        void begin(uint32_t factor) {
             reconfig_data_format<SrcOrder::Reverse>(left_, right_);
             pack_reconfig_data_format(left_);
             pack_reconfig_l1_acc(0);
             MATH((_llk_math_eltwise_unary_sfpu_init_<SfpuType::exponential>()));
-            MATH((vec::begin(p_.scale)));
+            MATH((vec::begin(factor)));
             PACK((vec::set_steps()));
         }
 
@@ -156,7 +120,7 @@ namespace nn {
         // ---- products into Dst from tile `to` on ----
 
         void product_begin(bool turned, uint32_t across, uint32_t inner) {
-            if (p_.fidelity == kHiFi2) {
+            if (fidelity_ == kHiFi2) {
                 mm_no_mop_init_short_fidelity<MathFidelity::HiFi2>(
                     left_, right_, turned, across, 1, inner
                 );
@@ -175,7 +139,7 @@ namespace nn {
             uint32_t across,
             uint32_t inner
         ) {
-            if (p_.fidelity == kHiFi2) {
+            if (fidelity_ == kHiFi2) {
                 matmul_block_no_mop_fidelity<MathFidelity::HiFi2>(
                     left_, right_, a, b, to, turned, across, 1, inner
                 );
@@ -185,6 +149,82 @@ namespace nn {
                 );
             }
         }
+
+        void load_wide(uint32_t from, uint32_t to) {
+            read_at(wide_, from);
+            copy_tile(wide_, 0, to);
+        }
+
+        // Tells unpack that pack has written what it reads next.
+        bool settled() {
+            if (!compute_.reserve_back(ready_.packed, 1)) {
+                return false;
+            }
+            cb_push_back(ready_.packed, 1);
+            if (!compute_.wait_front(ready_.packed, 1)) {
+                return false;
+            }
+            cb_pop_front(ready_.packed, 1);
+            return true;
+        }
+
+        km::Compute& compute_;
+        const uint32_t arena_;
+        const uint8_t fidelity_;
+        const Ready ready_;
+        const uint32_t left_, right_, wide_;  // buffers of a format: bf16, bf16, fp32
+        bool packs_wide_ = false, packs_add_ = false;
+    };
+
+    class Attender : AttentionUnit {
+    public:
+        Attender(
+            km::Compute& compute,
+            const Attention& p,
+            const AttentionSeat& here,
+            uint32_t arena,
+            const Formats& formats,
+            const Ready& ready
+        ) :
+            AttentionUnit(compute, arena, p.fidelity, formats, ready),
+            p_(p),
+            here_(here) {
+        }
+
+        bool run() {
+            begin(p_.scale);
+            uint32_t block = 0, turn = 0;
+            bool ok = true;
+            for (Turns turns(p_, here_); ok && turns.next(); ++turn) {
+                if (!compute_.wait_front(ready_.a, 1)) {
+                    ok = false;
+                    break;
+                }
+                q_ = (
+                    arena_ + p_.at_q +
+                    turn % p_.slots_q * p_.block_rows * p_.head * kBf16Tile
+                );
+                uint32_t step = 0;
+                for (uint32_t i = 0; ok && i < p_.blocks; ++i, ++block) {
+                    ok = compute_.wait_front(ready_.b, 1);
+                    if (ok) {
+                        ok = attend(turns.count, i, block, step);
+                        cb_pop_front(ready_.b, 1);
+                    }
+                }
+                cb_pop_front(ready_.a, 1);
+                ok = ok && divide(turns.count, step);
+            }
+            end();
+            return ok;
+        }
+
+    private:
+        struct Keys {
+            uint32_t row, step;     // the query row of the turn; of its steps
+            uint32_t first, count;  // key tiles of the block
+            bool masked;            // the last has keys that do not exist
+        };
 
         // A row's state after step `step`: the one before stays until the next.
         uint32_t state(uint32_t row, uint32_t step) const {
@@ -197,11 +237,6 @@ namespace nn {
 
         uint32_t powers(uint32_t row) const {
             return arena_ + p_.at_p + (row & 1) * kStep * kBf16Tile;
-        }
-
-        void load_wide(uint32_t from, uint32_t to) {
-            read_at(wide_, from);
-            copy_tile(wide_, 0, to);
         }
 
         bool attend(uint32_t rows, uint32_t number, uint32_t block, uint32_t& step) {
@@ -368,17 +403,9 @@ namespace nn {
         }
 
         // The turn's result: each row's sums of P V over that of P.
-        bool divide(uint32_t rows) {
-            if (!compute_.reserve_back(ready_.packed, 1)) {
-                return false;
-            }
-            cb_push_back(ready_.packed, 1);  // the last sums are in L1
-            if (!compute_.wait_front(ready_.packed, 1)) {
-                return false;
-            }
-            cb_pop_front(ready_.packed, 1);
-            if (!compute_.reserve_back(ready_.made, 1)) {  // the last turn's is written
-                return false;
+        bool divide(uint32_t rows, uint32_t steps) {
+            if (!settled() || !compute_.reserve_back(ready_.made, 1)) {
+                return false;  // the last turn's result is written
             }
             pack_wide(false);
             pack_adds(false);
@@ -404,19 +431,28 @@ namespace nn {
                     tile_regs_release_math_clear();
                 }
             }
+            for (uint32_t row = 0; p_.lse != 0 && row < rows; ++row) {
+                tile_regs_acquire_math_clear();
+                load_wide(sum(row, p_.value), 0);
+                load_wide(state(row, steps + 1), 1);
+                tile_regs_commit();
+                tile_regs_wait();
+                pack_begin();
+                PACK((vec::logarithms()));
+                pack_end();
+                pack_wide(true);
+                write_at(wide_, arena_ + p_.at_lse);
+                pack_tile<true>(0, wide_, row);
+                tile_regs_release_math_clear();
+            }
             reconfig_data_format_srca(wide_, right_);
             cb_push_back(ready_.made, 1);
             return true;
         }
 
-        km::Compute& compute_;
         const Attention& p_;
         const AttentionSeat& here_;
-        const uint32_t arena_;
-        const Ready ready_;
-        const uint32_t left_, right_, wide_;  // buffers of a format: bf16, bf16, fp32
         uint32_t q_ = 0, k_ = 0, tiles_ = 0;  // the turn's queries, the block's keys
-        bool packs_wide_ = false, packs_add_ = false;
     };
 
     inline bool make_attention(

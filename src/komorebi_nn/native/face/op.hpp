@@ -43,6 +43,9 @@ namespace knn::face {
         void add(std::ostream&, const T&) {
         }
 
+        // Which gradient the call is made for, as words of a message; else empty.
+        std::string in_backward();
+
         [[noreturn]] void raise(
             const char* op, const std::string& tensors, const Error& error, bool memory
         );

@@ -52,6 +52,8 @@ namespace knn::face {
     void check_fits(int64_t v);
     // Raises NotImplementedError for `what`.
     [[noreturn]] void unsupported(const std::string& what);
+    // Raises for a device other than tt:0.
+    void only_device(c10::DeviceIndex index);
 
     // How a torch dtype is held on the cards; raises for one that is not.
     DType held_as(at::ScalarType dtype);
@@ -152,6 +154,13 @@ namespace knn::face {
         Value i(double v);
         // The coordinate along `dim` (torch's numbering), an i.
         Value index(int64_t dim);
+        // A random number for each element.
+        Value draw(RandomKind kind, const Draw& how);
+
+        // The sizes drawn for, a complex result's pairs with them.
+        const Dims& shape() const {
+            return shape_;
+        }
 
         // Writes `v` into `dst`, of the map's sizes.
         void to(const at::Tensor& dst, Value v);

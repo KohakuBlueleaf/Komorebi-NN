@@ -495,6 +495,10 @@ namespace nn::plan {
         int64_t rows = view.sizes[rank - 2], columns = view.sizes[rank - 1];
         const int64_t in = view.offset % plane;
         const int64_t row = in / width, column = in % width;
+        // Rows go on in the next matrix where they fill their tiles.
+        const auto within = [&](int64_t end) {
+            return height % 32 == 0 || end <= height;
+        };
         // A dimension of size 1 has any stride: the other says how the tiles lie.
         const bool plain = (rows == 1 || down == width) && (columns == 1 || along == 1);
         const bool turned = (
@@ -504,7 +508,7 @@ namespace nn::plan {
             std::swap(rows, columns);
         }
         if (
-            (!plain && !turned) || row % 32 || column % 32 || row + rows > height ||
+            (!plain && !turned) || row % 32 || column % 32 || !within(row + rows) ||
             column + columns > width
         ) {
             return false;
@@ -530,7 +534,7 @@ namespace nn::plan {
                 pages.steps[i] = step / 32;
             } else if (
                 step % (32 * width) == 0 && step > 0 &&
-                row + rows + reach / width <= height
+                within(row + rows + reach / width)
             ) {
                 pages.steps[i] = step / (32 * width) * wide;
             } else {
@@ -761,6 +765,7 @@ namespace nn::plan {
         }
         const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
         p.fidelity = wide ? kVector : fidelity;
+        p.each = p.each == 0 ? p.channels : p.each;
         // Past the channels' end one operand's elements are made zero; compute does it
         // to both on the vector unit.
         const bool packed = p.b.type == kBfp8 || p.b.type == kBfp4;
@@ -856,8 +861,56 @@ namespace nn::plan {
         return time;
     }
 
-    // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out in tiles.
-    // `fidelity`: the matrix unit's phases for operands without fp32 among them.
+    // out [m, n] = the sum over t of a [t, m, k] b [t, k, n], + bias [n], out in tiles:
+    // one product, whose channels are those of all matrices.
+    inline Estimate plan_summed(
+        const View& a,
+        const View& b,
+        const View* bias,
+        const Store& out,
+        Fidelity fidelity,
+        const Card& card,
+        Products& products,
+        std::vector<Command>& commands
+    ) {
+        Product p{};
+        const int64_t k = a.sizes[2];
+        p.each = up(k, 32);
+        // [t, k, lines] with the tile rows of all matrices evenly apart
+        const auto pages_of = [&](const View& view, Pages& pages) {
+            const auto even = [&] {
+                return pages.steps[0] == int64_t(p.each) * pages.row;
+            };
+            if (!whole_pages(view, pages) || !even()) {
+                whole_pages(View::whole(kept(view, card, commands)), pages);
+            }
+            pages.loops = 0;
+        };
+        View turned = a;
+        std::swap(turned.sizes[1], turned.sizes[2]);
+        std::swap(turned.strides[1], turned.strides[2]);
+        pages_of(turned, p.a);
+        std::swap(p.a.row, p.a.column);
+        p.a.turned = !p.a.turned;
+        pages_of(b, p.b);
+        p.taps = 1;
+        p.rest = k % 32;
+        p.matrix = p.rows = up(a.sizes[1], 32);
+        p.columns = up(b.sizes[2], 32);
+        p.channels = a.sizes[0] * p.each;
+        p.runs = 1;
+        whole_pages(View::whole(out), p.out);
+        p.out.loops = 1;
+        p.out.sizes[0] = 1;
+        p.out.steps[0] = p.rows * p.columns;
+        if (bias) {
+            set_bias(p, *bias, 1, card, commands);
+        }
+        return plan_product(p, nullptr, fidelity, card, products, commands);
+    }
+
+    // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n], out in tiles; one matrix
+    // of several of a and b: their sum. `fidelity`: the phases where none is fp32.
     inline Estimate plan_matmul(
         View a,
         View b,
@@ -879,6 +932,9 @@ namespace nn::plan {
                 "matmul: the inner dimension is 0, so the result is the bias alone; "
                 "fill or copy it instead of planning a product"
             );
+        }
+        if (a.sizes.size() > rank) {
+            return plan_summed(a, b, bias, out, fidelity, card, products, commands);
         }
         // The operand with the result's batch dimensions: one it lacks, or has once,
         // steps by 0.

@@ -249,6 +249,48 @@ namespace knn::host {
             );
         }
 
+        // Threefry-2x32, 13 rounds.
+        std::array<uint32_t, 2> threefry(uint64_t counter, uint64_t seed) {
+            constexpr int turns[] = {13, 15, 26, 6, 17, 29, 16, 24};
+            const uint32_t k0 = static_cast<uint32_t>(seed);
+            const uint32_t k1 = static_cast<uint32_t>(seed >> 32);
+            const uint32_t key[] = {k0, k1, 0x1BD11BDAu ^ k0 ^ k1};
+            uint32_t a = static_cast<uint32_t>(counter) + key[0];
+            uint32_t b = static_cast<uint32_t>(counter >> 32) + key[1];
+            for (uint32_t round = 0; round < 13; ++round) {
+                a += b;
+                b = std::rotl(b, turns[round % 8]) ^ a;
+                if (round % 4 == 3) {
+                    const uint32_t s = round / 4 + 1;
+                    a += key[s % 3];
+                    b += key[(s + 1) % 3] + s;
+                }
+            }
+            return {a, b};
+        }
+
+        // Element e of a draw.
+        Lane drawn(Op op, const Draw& draw, uint64_t e) {
+            const auto w = threefry(e >> 1, draw.seed);
+            constexpr double unit = 0x1p-24;
+            Lane out;
+            if (op == Op::draw_bits) {
+                out.i = static_cast<int32_t>(w[e & 1]);
+            } else if (op == Op::draw_uniform) {
+                uint32_t bits = w[e & 1] >> 8;
+                if (draw.halves && bits) {
+                    const int extra = 32 - std::countl_zero(bits) - 8;
+                    bits = extra > 0 ? bits >> extra << extra : bits;
+                }
+                out.f = static_cast<float>(bits * unit);
+            } else {
+                const double r = std::sqrt(-2 * std::log(((w[0] >> 8) + 1) * unit));
+                const double t = 2 * std::numbers::pi * (w[1] >> 8) * unit;
+                out.f = static_cast<float>(r * (e & 1 ? std::sin(t) : std::cos(t)));
+            }
+            return out;
+        }
+
         void run(const Step& s, Lane& out, Lane a, Lane b, Lane c) {
             const bool f = s.kind == Kind::f;
             switch (s.op) {
@@ -319,6 +361,17 @@ namespace knn::host {
                     if (s.op == Op::index) {
                         for (int l = 0; l < lanes; ++l) {
                             r[s.dst][l].i = x[l][s.a];
+                        }
+                        continue;
+                    }
+                    if (s.op >= Op::draw_bits && s.op <= Op::draw_normal) {
+                        const Draw& draw = program.draws[s.a];
+                        for (int l = 0; l < lanes; ++l) {
+                            uint64_t e = draw.offset;
+                            for (int i = 0; i < shape.size(); ++i) {
+                                e += static_cast<uint64_t>(x[l][i] * draw.steps[i]);
+                            }
+                            r[s.dst][l] = drawn(s.op, draw, e);
                         }
                         continue;
                     }

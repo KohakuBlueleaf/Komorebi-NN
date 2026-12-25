@@ -17,38 +17,73 @@ namespace knn {
 
         // In the order of Op.
         constexpr Shape kOps[] = {
-            {"input", 0, Takes::any},    {"index", 0, Takes::any},
-            {"add", 2, Takes::any},      {"sub", 2, Takes::any},
-            {"mul", 2, Takes::any},      {"min", 2, Takes::any},
-            {"max", 2, Takes::any},      {"rem", 2, Takes::any},
-            {"fmod", 2, Takes::any},     {"neg", 1, Takes::any},
-            {"abs", 1, Takes::any},      {"sign", 1, Takes::any},
-            {"eq", 2, Takes::any},       {"ne", 2, Takes::any},
-            {"lt", 2, Takes::any},       {"le", 2, Takes::any},
-            {"where", 3, Takes::any},    {"div", 2, Takes::f},
-            {"pow", 2, Takes::f},        {"atan2", 2, Takes::f},
-            {"sqrt", 1, Takes::f},       {"rsqrt", 1, Takes::f},
-            {"recip", 1, Takes::f},      {"exp", 1, Takes::f},
-            {"exp2", 1, Takes::f},       {"expm1", 1, Takes::f},
-            {"log", 1, Takes::f},        {"log2", 1, Takes::f},
-            {"log10", 1, Takes::f},      {"log1p", 1, Takes::f},
-            {"sin", 1, Takes::f},        {"cos", 1, Takes::f},
-            {"tan", 1, Takes::f},        {"asin", 1, Takes::f},
-            {"acos", 1, Takes::f},       {"atan", 1, Takes::f},
-            {"sinh", 1, Takes::f},       {"cosh", 1, Takes::f},
-            {"tanh", 1, Takes::f},       {"asinh", 1, Takes::f},
-            {"acosh", 1, Takes::f},      {"atanh", 1, Takes::f},
-            {"erf", 1, Takes::f},        {"erfc", 1, Takes::f},
-            {"erfinv", 1, Takes::f},     {"lgamma", 1, Takes::f},
-            {"digamma", 1, Takes::f},    {"floor", 1, Takes::f},
-            {"ceil", 1, Takes::f},       {"trunc", 1, Takes::f},
-            {"round", 1, Takes::f},      {"silu_short", 1, Takes::f},
-            {"gelu_short", 1, Takes::f}, {"gelu_tanh_short", 1, Takes::f},
-            {"idiv", 2, Takes::i},       {"bit_and", 2, Takes::i},
-            {"bit_or", 2, Takes::i},     {"bit_xor", 2, Takes::i},
-            {"shl", 2, Takes::i},        {"shr", 2, Takes::i},
-            {"gcd", 2, Takes::i},        {"to_f", 1, Takes::i},
-            {"to_i", 1, Takes::f},       {"bits_f", 1, Takes::i},
+            {"input", 0, Takes::any},
+            {"index", 0, Takes::any},
+            {"draw_bits", 0, Takes::any},
+            {"draw_uniform", 0, Takes::any},
+            {"draw_normal", 0, Takes::any},
+            {"add", 2, Takes::any},
+            {"sub", 2, Takes::any},
+            {"mul", 2, Takes::any},
+            {"min", 2, Takes::any},
+            {"max", 2, Takes::any},
+            {"rem", 2, Takes::any},
+            {"fmod", 2, Takes::any},
+            {"neg", 1, Takes::any},
+            {"abs", 1, Takes::any},
+            {"sign", 1, Takes::any},
+            {"eq", 2, Takes::any},
+            {"ne", 2, Takes::any},
+            {"lt", 2, Takes::any},
+            {"le", 2, Takes::any},
+            {"where", 3, Takes::any},
+            {"div", 2, Takes::f},
+            {"pow", 2, Takes::f},
+            {"atan2", 2, Takes::f},
+            {"sqrt", 1, Takes::f},
+            {"rsqrt", 1, Takes::f},
+            {"recip", 1, Takes::f},
+            {"exp", 1, Takes::f},
+            {"exp2", 1, Takes::f},
+            {"expm1", 1, Takes::f},
+            {"log", 1, Takes::f},
+            {"log2", 1, Takes::f},
+            {"log10", 1, Takes::f},
+            {"log1p", 1, Takes::f},
+            {"sin", 1, Takes::f},
+            {"cos", 1, Takes::f},
+            {"tan", 1, Takes::f},
+            {"asin", 1, Takes::f},
+            {"acos", 1, Takes::f},
+            {"atan", 1, Takes::f},
+            {"sinh", 1, Takes::f},
+            {"cosh", 1, Takes::f},
+            {"tanh", 1, Takes::f},
+            {"asinh", 1, Takes::f},
+            {"acosh", 1, Takes::f},
+            {"atanh", 1, Takes::f},
+            {"erf", 1, Takes::f},
+            {"erfc", 1, Takes::f},
+            {"erfinv", 1, Takes::f},
+            {"lgamma", 1, Takes::f},
+            {"digamma", 1, Takes::f},
+            {"floor", 1, Takes::f},
+            {"ceil", 1, Takes::f},
+            {"trunc", 1, Takes::f},
+            {"round", 1, Takes::f},
+            {"silu_short", 1, Takes::f},
+            {"gelu_short", 1, Takes::f},
+            {"gelu_tanh_short", 1, Takes::f},
+            {"idiv", 2, Takes::i},
+            {"bit_and", 2, Takes::i},
+            {"bit_or", 2, Takes::i},
+            {"bit_xor", 2, Takes::i},
+            {"shl", 2, Takes::i},
+            {"shr", 2, Takes::i},
+            {"gcd", 2, Takes::i},
+            {"to_f", 1, Takes::i},
+            {"to_i", 1, Takes::f},
+            {"bits_f", 1, Takes::i},
             {"bits_i", 1, Takes::f},
         };
         static_assert(std::size(kOps) == static_cast<size_t>(Op::count_));
@@ -98,6 +133,20 @@ namespace knn {
     Value Expr::index(int dim) {
         Node n{Op::index, Kind::i};
         n.a = dim;
+        return add(n);
+    }
+
+    Value Expr::draw(RandomKind kind, const Draw& how) {
+        const Op op = (
+            kind == RandomKind::bits
+                ? Op::draw_bits
+                : kind == RandomKind::uniform
+                    ? Op::draw_uniform
+                    : Op::draw_normal
+        );
+        Node n{op, kind == RandomKind::bits ? Kind::i : Kind::f};
+        n.a = static_cast<int>(draws_.size());
+        draws_.push_back(how);
         return add(n);
     }
 
@@ -183,6 +232,7 @@ namespace knn {
 
         Program p;
         p.inputs = inputs_;
+        p.draws = draws_;
         std::vector<int> where(n, -1);  // operand code of each value made so far
         std::array<bool, kMapRegisters> taken{};
         auto take = [&] {

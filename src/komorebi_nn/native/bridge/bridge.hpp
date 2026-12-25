@@ -69,8 +69,6 @@ namespace knn {
         std::vector<int64_t> offsets_q, offsets_k;
     };
 
-    enum class RandomKind : uint8_t { bits, uniform, normal };
-
     class Bridge {
     public:
         // New tensors of at least `split_from` bytes are split over the cards.
@@ -197,6 +195,11 @@ namespace knn {
             DType dtype,
             bool open = false
         );
+        // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
+        // copied to lie dense after the one before it.
+        Tensor summed_matmul(
+            const Input& a, const Input& b, DType dtype, bool open = false
+        );
         // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
         // transposed convolution.
         Input conv(
@@ -309,14 +312,7 @@ namespace knn {
 
         // ---- random ----
 
-        // Element e of the whole tensor, counted from `offset` with the last dim's size
-        // rounded up to even, is word e & 1 of Threefry-2x32 (13 rounds) of counter
-        // e >> 1 (low word, high word) under key `seed` (low, high): the same numbers
-        // for one card or several. A draw's counters have one high word.
-        //
-        // bits: the word (i32). uniform: (word >> 8) 2^-24, in [0, 1); bf16 rounds
-        // down. normal: Box-Muller of the pair, r = sqrt(-2 log(((w0 >> 8) + 1) 2^-24))
-        // and t = 2 pi (w1 >> 8) 2^-24: r cos t where e is even, r sin t where odd.
+        // A draw (expr.hpp) of its own; a bf16 uniform is rounded down.
         Tensor random(
             RandomKind kind,
             DType dtype,

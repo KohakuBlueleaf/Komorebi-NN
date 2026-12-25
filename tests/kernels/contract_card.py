@@ -179,6 +179,10 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     own = lambda: [b if rng.random() < 0.75 else 1 for b in batch]
     left, right = own(), own() if rng.random() < 0.5 else []
     out_batch = [max(a, b) for a, b in zip(left, right or [1] * len(left), strict=True)]
+    summed = rng.random() < 0.2  # over one batch dimension
+    if summed:
+        left = right = [int(rng.choice([1, 2, 7, 40, 128]))]
+        m, k, n, out_batch = min(m, 300), min(k, 100), min(n, 300), []
     dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
     said = {"matmul": [left, right, m, k, n], "dtype": dtype}
     case = Case(memory, rng, said)
@@ -189,13 +193,16 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         cut = [int(rng.choice([0, 0, 0, 32, 5])), int(rng.choice([0, 0, 0, 32, 3]))]
         held = [rows + cut[0], columns + cut[1]]
         shape = [*batch, *(held[::-1] if turned else held)]
-        base, values = case.tensor(dtype, shape, tiles=rng.random() < 0.9)
+        joined = shape[-2] % 2 == 0 and rng.random() < 0.2  # two matrices seen as one
+        lies = [*shape[:-2], 2, shape[-2] // 2, shape[-1]] if joined else shape
+        base, values = case.tensor(dtype, lies, tiles=rng.random() < 0.9)
         strides = strides_of(shape)
         if turned:
             strides[-1], strides[-2] = strides[-2], strides[-1]
         offset = cut[0] * strides[-2] + cut[1] * strides[-1]
         view = [*batch, rows, columns], strides, offset
         said[name] = {"turned": turned, "cut": cut, "tiles": base.tiles}
+        said[name]["joined"] = joined
         return base.words(*view), seen(values, *view)
 
     a_words, a = operand(left, m, k, "a")
@@ -208,8 +215,11 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         words = held.words()
     said["out"] = out_type
     case.out, case.view = out, None
-    case.want = a @ b + bias
-    case.scale = np.abs(a) @ np.abs(b) + np.abs(bias)
+    case.want, case.scale = a @ b, np.abs(a) @ np.abs(b)
+    if summed:
+        said["summed"] = True
+        case.want, case.scale = case.want.sum(0), case.scale.sum(0)
+    case.want, case.scale = case.want + bias, case.scale + np.abs(bias)
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
     case.commands = memory.plan(

@@ -298,7 +298,15 @@ namespace nn {
             x = x * 0.25f;
         }
         v_endif;
-        vFloat r = x * lib::sfpu_reciprocal_iter<2>(y);
+        const vFloat inverse = lib::sfpu_reciprocal_iter<2>(y);
+        vFloat r = x * inverse;
+        // what r misses, so that a quotient that is a whole number comes out as one;
+        // NaN where r is infinite or y is 0 or infinite
+        const vFloat nearer = r + (x - r * y) * inverse;
+        v_if(!sfpi::is_nan(nearer)) {
+            r = nearer;
+        }
+        v_endif;
         v_if(sfpi::is_nan(y)) {
             r = y;
         }
@@ -427,6 +435,15 @@ namespace nn {
         sfpi::vConstFloatPrgm2 = per_turn;
     }
 
+    // sin(r) with its sign turned by `sign`, |r| up to pi / 2.
+    sfpi_inline vFloat sine(vFloat r, vInt sign) {
+        const vFloat s = r * r;
+        r = sfpi::as<vFloat>(sfpi::as<vInt>(r) ^ sign);
+        vFloat p = 0x1.5dc908p-19f;
+        p = horner(s, p, -0x1.9f70fp-13f, 0x1.110edap-7f, -0x1.55554cp-3f);
+        return p * (r * s) + r;
+    }
+
     // sin or cos: x less an even or odd number of pi / 2, then sin's polynomial, its
     // sign from the parity of the turns.
     template <bool kCosine>
@@ -441,11 +458,7 @@ namespace nn {
             j = j - shift;
             j = j * 2.0f + (kCosine ? -1.0f : 0.0f);
             vFloat r = turned_back(x, j);
-            const vFloat s = r * r;
-            r = sfpi::as<vFloat>(sfpi::as<vInt>(r) ^ sign);
-            vFloat p = 0x1.5dc908p-19f;
-            p = horner(s, p, -0x1.9f70fp-13f, 0x1.110edap-7f, -0x1.55554cp-3f);
-            store(dst, p * (r * s) + r);
+            store(dst, sine(r, sign));
         });
     }
 
@@ -1442,12 +1455,205 @@ namespace nn {
         }
     };
 
-    // ---- the steps ----
+    // ---- random numbers ----
 
     // What the leaves that name an element's place start from, for the page at hand.
     struct PagePlace {
         uint32_t item, row, column, matrix;
+        bool tiles;
     };
+
+    constexpr uint32_t kSame = sfpi::SFPIADD_MOD1_CC_NONE;  // lane flags stay
+
+    // A round of Threefry on registers 0 and 1: a += b, b = (b turned left) ^ a.
+    template <int kTurn>
+    inline __attribute__((always_inline)) void mix() {
+        TTI_SFPIADD(0, 1, 0, kSame);
+        TTI_SFPSHFT(kTurn, 1, 2, 5);  // 2 = 1 << turn
+        TTI_SFPSHFT((kTurn - 32) & 0xFFF, 1, 1, 5);
+        TTI_SFPXOR(0, 2, 1, 0);
+        TTI_SFPXOR(0, 0, 1, 0);
+    }
+
+    // The key's words after every fourth round, kStep / 4 of them; they are Prgm0 to 2.
+    template <int kStep>
+    inline __attribute__((always_inline)) void add_key() {
+        TTI_SFPIADD(0, 12 + kStep % 3, 0, kSame);
+        TTI_SFPIADD(0, 12 + (kStep + 1) % 3, 1, kSame);
+        TTI_SFPIADD(kStep, 1, 1, kSame | sfpi::SFPIADD_MOD1_ARG_IMM);
+    }
+
+    // 13 rounds on registers 0 and 1, the counters' words with the key's first added.
+    __attribute__((noinline)) void threefry() {
+        const auto four = []<int kA, int kB, int kC, int kD, int kStep>()
+                              __attribute__((always_inline)) {
+                                  mix<kA>();
+                                  mix<kB>();
+                                  mix<kC>();
+                                  mix<kD>();
+                                  add_key<kStep>();
+                              };
+        four.operator()<13, 15, 26, 6, 1>();
+        four.operator()<17, 29, 16, 24, 2>();
+        four.operator()<13, 15, 26, 6, 3>();
+        mix<17>();
+    }
+
+    // Register `from`, a word, as the draw's number at `at`; register 7: a bf16's mask.
+    inline void store_word(uint32_t code, uint32_t from, uint32_t at, bool halves) {
+        if (code == kDrawBits) {
+            TT_SFPSTORE(from, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, at * kRows);
+            return;
+        }
+        TT_SFPSHFT(-8 & 0xFFF, from, from, 5);
+        TT_SFPCAST(from, from, 0);
+        TT_SFPMULI(0x3380, from, 0);  // 2^-24
+        if (halves) {
+            TTI_SFPNOP;
+            TT_SFPAND(0, 7, from, 0);
+        }
+        TT_SFPSTORE(from, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at * kRows);
+    }
+
+    // The pair in registers 0 and 1, the last bit of 1 which of it the elements are,
+    // for box_muller().
+    inline void store_pair(uint32_t dst, uint32_t spare) {
+        TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, dst * kRows);
+        TT_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, spare * kRows);
+    }
+
+    // The words' upper 24 bits, and `more`, times 2^-24.
+    sfpi_inline vFloat unit_of(uint32_t at, int more) {
+        const vInt word = sfpi::shft(load_i(at), -8, sfpi::ShiftMode::Logical);
+        return to_f(word + more) * 0x1p-24f;
+    }
+
+    // Box-Muller of the pairs store_pair() left.
+    __attribute__((noinline)) void box_muller(uint32_t dst, uint32_t spare) {
+        log_constants();
+        each([&]() __attribute__((always_inline)) {
+            store(dst, sfpi::setsgn(log_of(unit_of(dst, 1)) * -2.0f, 0));
+        });
+        lib::sqrt_init<false>();
+        each([&]() __attribute__((always_inline)) {
+            store(dst, lib::_calculate_sqrt_body_(load_f(dst)));
+        });
+        each([&]() __attribute__((always_inline)) {
+            // in turns, exact: a half turn off changes the sign, and the cosine is the
+            // sine of what is left to a quarter
+            vFloat turns = unit_of(spare, 0);
+            vInt sign = 0;
+            v_if(turns >= 0.75f) {
+                turns = turns - 1.0f;
+            }
+            v_elseif(turns >= 0.25f) {
+                turns = turns - 0.5f;
+                sign = sfpi::as<vInt>(vUInt(0x80000000u));
+            }
+            v_endif;
+            v_if((load_i(spare) & 1) == 0) {
+                turns = 0.25f - sfpi::setsgn(turns, 0);
+            }
+            v_endif;
+            store(dst, load_f(dst) * sine(turns * 6.283185307179586f, sign));
+        });
+    }
+
+    __attribute__((noinline)) void draw(
+        uint32_t code,
+        uint32_t dst,
+        uint32_t spare,
+        const uint32_t* scalars,
+        const PagePlace& place
+    ) {
+        const uint32_t row_step = scalars[kRowStep], step = scalars[kColumnStep];
+        uint32_t base = scalars[kFirst];
+        base += (
+            place.tiles ? place.row * row_step + place.column * step : place.item * step
+        );
+        uint32_t matrix = place.matrix;
+        const uint32_t* outer = scalars + kDrawScalars;
+        for (uint32_t i = scalars[kOuter]; i != 0; --i, outer += 2) {
+            const uint32_t rest = i == 1 ? 0 : matrix / outer[0];
+            base += (matrix - rest * outer[0]) * outer[1];
+            matrix = rest;
+        }
+        // where a pair lies side by side, one counter serves two vectors
+        const bool paired = step == 1 && ((row_step | base) & 1) == 0;
+        const uint32_t key[] = {scalars[kKeyLow], scalars[kKeyHigh]};
+        const bool halves = scalars[kHalves];
+        sfpi::vConstIntPrgm0 = static_cast<int>(key[0]);
+        sfpi::vConstIntPrgm1 = static_cast<int>(key[1]);
+        sfpi::vConstIntPrgm2 = static_cast<int>(0x1BD11BDA ^ key[0] ^ key[1]);
+        {
+            const vInt id = sfpi::vConstTileId;  // 16 times the row and the even column
+            sfpi::l_reg[sfpi::LRegs::LReg3] = (
+                product(id >> 4, vInt(static_cast<int>(row_step))) +
+                product(id & 15, vInt(static_cast<int>(step)))
+            );
+        }
+        if (paired) {
+            TTI_SFPSHFT(-1 & 0xFFF, 3, 3, 5);
+        }
+        TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_USHORT, 1);
+        load_value(6, scalars[kCounterLow]);
+        load_value(7, 0xFFFF0000);
+        for (uint32_t vector = 0; vector < kVectors; vector += paired ? 2 : 1) {
+            const uint32_t group = vector >> 1;
+            uint32_t from = base + (vector & 1) * step;
+            from += (
+                place.tiles
+                    ? ((group & 3) * 4 + (group >> 3) * 16) * row_step +
+                        (group >> 2 & 1) * 16 * step
+                    : group * 4 * row_step
+            );
+            if (paired) {
+                load_value(0, (from >> 1) + scalars[kCounterLow]);
+                TTI_SFPIADD(0, 3, 0, kSame);
+            } else {
+                load_value(0, from);
+                TTI_SFPIADD(0, 3, 0, kSame);
+                TTI_SFPMOV(0, 0, 4, 0);
+                TTI_SFPAND(0, 5, 4, 0);  // 4: which word of the pair
+                TTI_SFPSHFT(-1 & 0xFFF, 0, 0, 5);
+                TTI_SFPIADD(0, 6, 0, kSame);
+            }
+            load_value(1, scalars[kCounterHigh]);
+            threefry();
+            if (code == kDrawNormal) {
+                TTI_SFPSHFT(-1 & 0xFFF, 1, 1, 5);
+                TTI_SFPSHFT(1, 1, 1, 5);
+                if (!paired) {
+                    TTI_SFPOR(0, 4, 1, 0);
+                }
+                store_pair(dst + vector, spare + vector);
+                if (paired) {
+                    TTI_SFPOR(0, 5, 1, 0);
+                    store_pair(dst + vector + 1, spare + vector + 1);
+                }
+            } else if (paired) {
+                store_word(code, 0, dst + vector, halves);
+                store_word(code, 1, dst + vector + 1, halves);
+            } else {
+                // 0 = 4 ? 1 : 0
+                TTI_SFPIADD(
+                    0,
+                    p_sfpu::LCONST_0,
+                    4,
+                    kSame | sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST
+                );
+                TTI_SFPXOR(0, 0, 1, 0);
+                TTI_SFPAND(0, 4, 1, 0);
+                TTI_SFPXOR(0, 1, 0, 0);
+                store_word(code, 0, dst + vector, halves);
+            }
+        }
+        if (code == kDrawNormal) {
+            box_muller(dst, spare);
+        }
+    }
+
+    // ---- the steps ----
 
 // A step of one or two operands: its value from x (and y).
 #define NN_ONE(V, ...)                                      \
@@ -1483,6 +1689,10 @@ namespace nn {
                 store(dst, item);
                 ++vector;
             });
+            return;
+        }
+        if (step.code <= kDrawNormal) {
+            draw(step.code, dst, spare, scalars + step.a, place);
             return;
         }
         const Operand a(step.a, scalars), b(step.b, scalars);

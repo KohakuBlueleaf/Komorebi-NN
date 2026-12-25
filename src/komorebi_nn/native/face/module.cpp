@@ -4,9 +4,8 @@
 #include <ATen/detail/PrivateUse1HooksInterface.h>
 #include <ATen/native/CPUFallback.h>
 #include <c10/core/impl/DeviceGuardImplInterface.h>
+#include <torch/csrc/autograd/function.h>
 #include <torch/csrc/utils/pybind.h>
-
-#include <set>
 
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
@@ -17,11 +16,24 @@
 
 namespace knn::face {
 
+    std::string naming::in_backward() {
+        const auto node = torch::autograd::get_current_node();
+        return (
+            node ? c10::str(
+                " (in the backward, for ",
+                node->name(),
+                "; torch.autograd.set_detect_anomaly(True) shows its forward "
+                "call)"
+            )
+                 : ""
+        );
+    }
+
     void naming::raise(
         const char* op, const std::string& tensors, const Error& error, bool memory
     ) {
         const std::string text = (
-            c10::str("aten::", op, "(", tensors, "): ", error.what())
+            c10::str("aten::", op, "(", tensors, ")", in_backward(), ": ", error.what())
         );
         if (memory) {
             TORCH_CHECK_WITH(OutOfMemoryError, false, text);
@@ -36,6 +48,56 @@ namespace knn::face {
 
         // ---- hooks and guard ----
 
+        // What pin_memory() gives: ordinary memory, since an upload copies it before it
+        // returns, that is_pinned() knows.
+        struct Pinned final : c10::Allocator {
+            static std::map<uintptr_t, size_t>& blocks() {
+                static auto* all = new std::map<uintptr_t, size_t>;  // by address
+                return *all;
+            }
+
+            static std::mutex& lock() {
+                static auto* one = new std::mutex;
+                return *one;
+            }
+
+            static bool holds(const void* data) {
+                const auto at = reinterpret_cast<uintptr_t>(data);
+                std::lock_guard<std::mutex> hold(lock());
+                const auto next = blocks().upper_bound(at);
+                if (next == blocks().begin()) {
+                    return false;
+                }
+                const auto& [first, bytes] = *std::prev(next);
+                return at < first + bytes;
+            }
+
+            static void free(void* data) {
+                {
+                    std::lock_guard<std::mutex> hold(lock());
+                    blocks().erase(reinterpret_cast<uintptr_t>(data));
+                }
+                at::getCPUAllocator()->raw_deallocate(data);
+            }
+
+            at::DataPtr allocate(size_t bytes) override {
+                void* data = at::getCPUAllocator()->raw_allocate(bytes);
+                if (data) {
+                    std::lock_guard<std::mutex> hold(lock());
+                    blocks()[reinterpret_cast<uintptr_t>(data)] = bytes;
+                }
+                return {data, data, &free, at::kCPU};
+            }
+
+            at::DeleterFnPtr raw_deleter() const override {
+                return &free;
+            }
+
+            void copy_data(void* to, const void* from, size_t bytes) const override {
+                default_copy_data(to, from, bytes);
+            }
+        };
+
         struct Hooks final : at::PrivateUse1HooksInterface {
             bool isBuilt() const override {
                 return true;
@@ -49,7 +111,8 @@ namespace knn::face {
                 return default_generator();
             }
 
-            at::Generator getNewGenerator(c10::DeviceIndex) const override {
+            at::Generator getNewGenerator(c10::DeviceIndex index) const override {
+                only_device(index);
                 return at::make_generator<Generator>();
             }
 
@@ -80,13 +143,13 @@ namespace knn::face {
                 return 0;
             }
 
-            // Ordinary memory: an upload copies it before it returns.
             at::Allocator* getPinnedMemoryAllocator() const override {
-                return at::getCPUAllocator();
+                static Pinned pinned;
+                return &pinned;
             }
 
-            bool isPinnedPtr(const void*) const override {
-                return false;
+            bool isPinnedPtr(const void* data) const override {
+                return Pinned::holds(data);
             }
 
             void resizePrivateUse1Bytes(
@@ -113,11 +176,7 @@ namespace knn::face {
             }
 
             void setDevice(c10::Device d) const override {
-                TORCH_CHECK(
-                    d.index() <= 0,
-                    "tt has one device, tt:0 (its cards work as one); got ",
-                    d
-                );
+                only_device(d.index());
             }
 
             void uncheckedSetDevice(c10::Device) const noexcept override {
@@ -187,40 +246,52 @@ namespace knn::face {
     void naming::missing(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
         const std::string name = c10::toString(op.operator_name());
         TORCH_CHECK_NOT_IMPLEMENTED(
+            name.find("sparse") == std::string::npos,
+            "KomorebiNNUnsupportedOperator: ",
+            name,
+            ": tt holds no sparse tensors, also not with KOMOREBI_NN_CPU_FALLBACK=1. "
+            "Compute it on the CPU yourself (x.cpu())."
+        );
+        TORCH_CHECK_NOT_IMPLEMENTED(
             g_cpu_fallback,
             "KomorebiNNUnsupportedOperator: ",
             name,
-            " has no kernel on tt. "
-            "Compute it on the CPU yourself (x.cpu()), or let every missing "
-            "operator run "
-            "there with KOMOREBI_NN_CPU_FALLBACK=1."
+            " has no kernel on tt",
+            in_backward(),
+            ". Compute it on the CPU yourself (x.cpu()), or let every missing operator "
+            "run there with KOMOREBI_NN_CPU_FALLBACK=1."
         );
         fell_back(name);
         at::native::cpu_fallback(op, stack);
     }
 
-    void naming::fell_back(const std::string& name) {
+    // Counts a call of operator `name`, which has no kernel; true for its first.
+    static bool first_without(const std::string& name) {
         std::lock_guard<std::mutex> hold(g_fallbacks_lock);
-        if (g_fallbacks[name]++ == 0) {
+        return g_fallbacks[name]++ == 0;
+    }
+
+    void naming::fell_back(const std::string& name) {
+        if (first_without(name)) {
             TORCH_WARN(
                 name,
-                " runs on the CPU, as the device has no kernel for it; "
-                "komorebi_nn.fallback_counts() counts the calls"
+                " runs on the CPU, as the device has no kernel for it",
+                in_backward(),
+                "; komorebi_nn.fallback_counts() counts the calls"
             );
         }
     }
 
     void naming::card_raises() {
-        static std::mutex lock;
-        static std::set<std::string> told;
         const std::string name = c10::str("aten::", current_op());
-        std::lock_guard<std::mutex> hold(lock);
-        if (told.insert(name).second) {
+        if (first_without(name)) {
             TORCH_WARN(
                 name,
-                " has no kernel on a card: it runs here, on the host device, and "
-                "raises "
-                "there unless KOMOREBI_NN_CPU_FALLBACK=1"
+                " has no kernel on a card",
+                in_backward(),
+                ": it runs here, on the host device, and raises there unless "
+                "KOMOREBI_NN_CPU_FALLBACK=1; komorebi_nn.fallback_counts() counts the "
+                "calls"
             );
         }
     }

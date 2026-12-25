@@ -6,7 +6,8 @@ A PyTorch device for Tenstorrent cards, its kernels and execution written with
 **Early development.** `tt` is the machine's Tenstorrent card, or two of them: the first use opens it. An operator with no
 kernel yet raises and names itself. Without a card, `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but
 slow, for trying code; it warns where a card would raise. `examples/conv_block.py` is a block beside its answer on the CPU.
-`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, in about two minutes.
+`examples/diffusion.py` trains a small diffusion transformer on CIFAR-10 and draws its classes, `examples/classifier.py` a
+vision transformer that tells them apart, each in about two minutes.
 
 ```python
 import torch
@@ -86,8 +87,13 @@ or set `KOMOREBI_NN_CARDS=2`. Large tensors are split over the cards and paramet
 float16 is held as bfloat16 and float64 as float32. int64 stays int64 in torch but is held as 32 bits: a scalar or an
 upload outside -2147483648 to 2147483647 raises and names the value (so `torch.iinfo(torch.int64).min` cannot be a
 mask's fill; use int32's), and arithmetic wraps at 32 bits. An operator
-without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. The full
-list, and what changed from Kohaku-TT: [changes](docs/internals/changes.md).
+without a kernel raises and names itself; `KOMOREBI_NN_CPU_FALLBACK=1` runs such operators on the CPU instead. They
+are listed in [operators](docs/internals/operators.md); what changed from Kohaku-TT: [changes](docs/internals/changes.md).
+
+- Products in fp32 take 60 to 85 times as long as in bf16: use `torch.autocast("tt", dtype=torch.bfloat16)`.
+- `torch.load` puts a checkpoint saved from `tt` back there; for a machine without cards write `map_location="cpu"`.
+- A second card helps where a step has work enough: a transformer of 5 M parameters trained 1.3 times as fast on two
+  with 128 images of 65 tokens a step, 1.6 times with 512.
 
 ## Tests
 
@@ -101,5 +107,8 @@ The tests of the queue build against tt-metal's headers: `komorebi-runtime`, or 
 
 `tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on one
 pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
+
+Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py`
+says how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.
 
 Inside: [the bridge](docs/internals/bridge.md) between the torch side and a device.

@@ -1,10 +1,7 @@
-"""Products, convolutions and attention on a card, each straight after other commands.
-
-The host checks of the plans run a core's movers one after the other, so a mover that
-writes where another reads is not seen there. Here small calls follow one another as fast
-as they are given, two of them in turns over two inputs, and every result must be, bit
-for bit, the one the call gives on an idle card; that one is compared with the CPU's.
-Run it through the machine's card queue; one case again: --seed SEED --cases 1."""
+"""Products, convolutions and attention on a card, each straight after other commands:
+every result must be, bit for bit, the one the call gives on an idle card, and that one
+near the CPU's. The plans' host checks run one mover at a time and miss such faults.
+Through the machine's card queue; one case again: --seed SEED --cases 1."""
 
 import argparse
 import collections
@@ -64,12 +61,22 @@ def convolution(draw):
 
 
 def attention(draw):
-    """The same of attention, the input its queries."""
+    """The same of attention, with or without its gradients; the input its queries."""
     batch, heads, deep = draw.upto(2), draw.upto(5), draw.of(32, 40, 64, 80)
     keys = draw.upto(90)
     kv = [draw.normal(batch, heads, keys, deep) for _ in "kv"]
     shape = (batch, heads, draw.upto(90), deep)
-    return f"attention of {keys} keys", shape, kv, F.scaled_dot_product_attention
+    if draw.of(True, False):
+        return f"attention of {keys} keys", shape, kv, F.scaled_dot_product_attention
+    return f"gradients of attention of {keys} keys", shape, kv, gradients
+
+
+def gradients(*qkv):
+    """The gradients of attention's inputs for its output's own as one, in a row."""
+    qkv = [x.detach().requires_grad_() for x in qkv]
+    out = F.scaled_dot_product_attention(*qkv)
+    made = torch.autograd.grad(out, qkv, out.detach())
+    return torch.cat([x.flatten() for x in made])
 
 
 KINDS = {"product": product, "conv": convolution, "attention": attention}
