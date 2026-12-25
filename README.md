@@ -6,21 +6,22 @@
 **Change the device. Keep the code.**
 
 A PyTorch device for Tenstorrent cards. Models, autograd, optimizers and `torch.autocast` run on `tt` as they do on
-`cuda`. Every kernel is written in [Komorebi](https://github.com/KohakuBlueleaf/Komorebi) and built once: after that a
-call of any shape runs at once, with nothing to compile and nothing to capture. It is in early development.
+`cuda`. Its kernels are written in [Komorebi](https://github.com/KohakuBlueleaf/Komorebi), built once and loaded once:
+after that a call of any shape is a few hundred bytes to a queue in the card, and nothing is compiled for it. It is in
+early development.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/teaser-dark.svg">
-  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: lines of examples/diffusion.py, the device argument whose default is tt, the loss, backward and the optimizer's step; a linear layer, attention, a norm and a GELU, each in the colour of the kernel it runs; a batch of 160 images after steps of 128, with nothing to compile; and komorebi_nn.mesh([0, 1]) for two cards. The card runs it by itself: Python gives calls and goes on, the calls wait in a queue in the card, 120 cores all work on one product; one training step on two lines of time, where Python has given the forward pass after 9 ms and the card ends it after 28, of 98 in all; the step of a larger model on one card, on two and on a V100. What comes out: a 1024 x 1024 picture of an autumn lake with a red gate, four small pictures learned on the card beside the same four learned on a V100, and four measured numbers.">
+  <img src="docs/images/teaser-light.svg" width="880" alt="Three columns. You write: six pieces of real code, each with an arrow in the colour of what it causes: the device argument and a training step, attention with the family of kernels each line runs, convolutions, a batch of 160 images after steps of 128, komorebi_nn.mesh([0, 1]), and the product's handler in Komorebi. The card runs it by itself: the tile grid of a P150A with its DRAM banks, X280 processors and 120 cores cut into four cells for one matrix product; the call goes to X280 1, from there to the dispatcher and to the cores; a chunk of x is cast along a row, one of the weight down a column. Below, one training step of 98 ms on three lines, Python, X280 1 and the cores, and the step of a larger model: 276 ms on one card, 180 on two, 665 on a V100. What comes out: a picture of a red gate in an autumn lake, small pictures learned on the card and on a V100, a loss curve, and six measured numbers.">
 </picture>
 
-*Left, real lines of the examples, in the colour of the kernel each one runs. Middle, the card: Python only gives the
-calls, a queue in the card starts them; in the step, Python's time is above and the card's below. Right, what came out
-of it.*
+*Left, lines of the examples and of a kernel. Middle, the card while it runs one of them, the linear layer of the
+attention: the cores, banks and arrows are those of the real plan. Right, what came out of it. This page is a draft:
+what is marked open is not measured yet.*
 
 | Program | Komorebi-NN | TT-NN | tt-xla | V100 |
 |---|---:|---:|---:|---:|
-| Matrix product, 1024 x 1024 x 1024 | **41 µs** † | 92 µs † | *open* | |
+| Matrix product, 1024 x 1024 x 1024 | **41 µs** | 92 µs † | *open* | |
 | SDXL U-Net, a step with guidance, 1024 x 1024 | **275 ms** † | *open* | *open* | |
 | SDXL VAE, decoding 1024 x 1024 | **198 ms** † | *open* | 3.1 s, not finite † | |
 | Training a diffusion transformer, 7.4 M parameters, a step of 128 images | **98 ms** | *open* | *open* | 227 ms |
@@ -29,8 +30,8 @@ of it.*
 † *Draft: from earlier runs, not all measured the same way; each is replaced by its row in docs/measured.md.*
 
 One card is a Blackhole P150A, in bfloat16. Komorebi-NN, tt-xla and the V100 run the same PyTorch script; TT-NN runs
-Tenstorrent's own version of the model, written for the card by hand. A result that is wrong is said to be wrong, and its
-time does not count. A V100 has no bfloat16 of its own and emulates it. Details: [measured](docs/measured.md).
+Tenstorrent's own version of the model, written for the card by hand. A result that is wrong is said to be wrong, and
+its time does not count. A V100 has no bfloat16 of its own and emulates it. Details: [measured](docs/measured.md).
 
 ## Install
 
@@ -45,10 +46,10 @@ pip install -e ./Komorebi
 pip install --no-build-isolation ./Komorebi-NN
 ```
 
-The last line compiles the torch side, about half a minute. For a card you also need what
-[Komorebi asks of a clone](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/install.md): a tt-metal tree at the
-pinned version, built with its X280 runtime, `clang++-20`, and `export TT_METAL_HOME=/path/to/tt-metal`. It is built and
-tested with PyTorch 2.15.
+The last line compiles the torch side, about half a minute. For a card you also need what [Komorebi asks of a
+clone](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/install.md): a tt-metal tree at the pinned version,
+built with its X280 runtime, `clang++-20`, and `export TT_METAL_HOME=/path/to/tt-metal`. It is built and tested with
+PyTorch 2.15.
 
 No card at hand? `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but slow, for trying code. It warns
 where a card would raise.
@@ -83,9 +84,9 @@ draws eight pictures of each class into `diffusion/`, in about two minutes. `--d
 python examples/diffusion.py
 ```
 
-[classifier.py](examples/classifier.py) trains a vision transformer on the same images. [language.py](examples/language.py)
-trains on the text of Python's manual and writes; its sampling needs `KOMOREBI_NN_CPU_FALLBACK=1`, since the cards have no
-`cumsum` yet. In your own script:
+[classifier.py](examples/classifier.py) trains a vision transformer on the same images.
+[language.py](examples/language.py) trains on the text of Python's manual and writes; its sampling needs
+`KOMOREBI_NN_CPU_FALLBACK=1`, since the cards have no `cumsum` yet. In your own script:
 
 ```python
 with torch.autocast("tt", dtype=torch.bfloat16):  # products in bf16, the matrix unit's format
@@ -101,44 +102,83 @@ import komorebi_nn
 komorebi_nn.mesh([0, 1])
 ```
 
-## How a call runs
+## What happens to a line
 
-A Tenstorrent card is a grid of small processors, the Tensix cores. Each has its own memory and its own matrix and
-vector units, and a network on the chip joins them to each other and to the card's DRAM. A Blackhole P150A gives a program
-120 of them.
+A training step makes 1,464 calls, and nothing is compiled for any of them. So what runs?
 
-Most software for such a card compiles a kernel for the shapes it is asked for, so a new shape waits for the compiler.
-Here a kernel is written for every shape. Take one line of `examples/diffusion.py`, the linear layer that makes the
-queries, keys and values:
+A Tenstorrent card is a grid of small processors, the Tensix cores. Each has 1.5 MB of memory of its own, a matrix unit,
+a vector unit and two processors that only move data; a network on the chip joins the cores to each other and to eight
+banks of DRAM. A Blackhole P150A gives a program 120 of them. Beside them sit four larger processors, the X280s, which
+run ordinary C. Follow one line of `examples/diffusion.py` through all of this, the linear layer that makes the queries,
+keys and values:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-dark.svg">
-  <img src="docs/images/call-light.svg" width="880" alt="The line q, k, v = self.qkv(x) twice: in training with 128 images, and when pictures are drawn with 160. Each becomes a command, a page of 106 words, of which the same 20 are marked as different: 1,024 tile rows in blocks of 9 against 1,280 in blocks of 11, and addresses. Only these 424 bytes travel to the card, into a queue among other calls. The product at the queue's head runs on all 120 cores. One core is opened: it holds every kernel, product, attention, map, normalize, reduce, move and scatter, and the product kernel runs.">
+  <img src="docs/images/call-light.svg" width="880" alt="Four panels. First: the line q, k, v = self.qkv(x) passes torch, the planner, the queue's order and the list in the card; one call takes the host 20 microseconds, of which 0.9 are for its plan and 2.8 for writing it. Second: the command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory; the 20 words that differ for 160 images are marked, with their values beside those for 128. Third: the P150A's tile grid; the host's 11 lines land in the memory of X280 1, its thread passes the command to X280 0, which sends it to all 120 cores; one core's memory is opened: code, 807 KB of buffers for this product, and the ten kernels that are there since the start. Fourth, on one scale of time: a plan looked up 0.9 microseconds, an empty call 4.2, a call on the host 20, the product 248, and the plan of a new shape, once, 4.5 milliseconds.">
 </picture>
 
-*The same line for 128 images and for 160. Each small square is a word of the command; the 20 orange ones differ. The
-kernels never move: every core has held all of them since the start.*
+*One call, from the line to the cores. The command in the second panel is printed by the planner itself; the times are
+from one recorded training step.*
 
-On the host a planner turns the call into words: sizes, strides, addresses, and how the cores share the work. The words
-go into a list in the card's own memory. A thread on one of the card's X280 processors takes them from there, starts each
-call as soon as the calls it depends on have ended, and starts what comes next without asking the host.
+**On the host, a call becomes words.** Torch sees that `x` is on `tt` and hands the call to the device. There a planner
+decides how the cores share the work: which of them work on the same rows, how many tiles each takes at a time, where in
+its memory each buffer begins. (A tile is 32 x 32 numbers, the unit the matrix hardware works on.) For this layer the
+decision is 106 words, 424 bytes. They say everything about the shape; the kernel's code says nothing about it.
 
-### One form for products
+**On the card, a thread takes over.** The words go into a list in the memory of an X280, together with the numbers of
+the calls that must end first: those that write what this one reads, or use what it writes. A thread on that X280 walks
+the list and starts each call as soon as those have ended, up to eight side by side. Python is not asked. It has long
+gone on to the next line: of the 98 ms of a step, the card waits for Python half a millisecond.
 
-There is one kernel for matrix products, and convolutions run on it too. A product is `out[i, j]`: row `i` of `a`
-against column `j` of `b`, summed over `k`. In a convolution `k` runs over the places under the window and over the
-channels. The window only says which rows of the input are read.
+**On the cores, nothing is loaded.** All kernels are one program, which every core holds from the moment the device
+opens: maps, moves, reductions, norms, products, attention and its gradient, sorts, scatters and the sends to a second
+card. A command names one of them and brings its words. That is why there is no build when a shape changes, and why the
+batch of 160 pictures at the end of the example runs on the kernel that trained with 128.
+
+**A new shape is not quite free.** The planner tries the ways to cut the card and estimates each one's time; for this
+layer that takes the host 4.5 ms, once. From then on the plan is looked up in under a microsecond. Twenty of the 106
+words change from 128 images to 160, and the most interesting are those that say how the cores are cut: from four groups
+to three. What those groups do is the kernel's business.
+
+## One form for products
+
+So what is that kernel? It is the one for matrix products, and it is also the one for convolutions, in one, two and
+three dimensions, with strides, dilation and groups. A product is `out[i, j]`: row `i` of `a` against column `j` of `b`,
+summed over `k`. In a convolution `k` runs over the places under the window and over the channels at each of them, and
+that is the whole difference:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-dark.svg">
-  <img src="docs/images/product-light.svg" width="880" alt="Four rows with the same columns: what is read, row i of a, column j of b, the element out[i, j]. A matrix product reads one row. A 1-D convolution reads three neighbouring places and lays them in one row, three times the channels long; a 2-D convolution nine places, a 3-D convolution twenty-seven. From there on the four rows are the same picture. Below, a grid of cores: a row of cores shares the same rows of a, a column shares the same columns of b, and each core sums its own block of the result.">
+  <img src="docs/images/product-light.svg" width="880" alt="Four panels. First: a matrix product and convolutions in one, two and three dimensions as four rows of one picture: the places that are read, laid end to end as row i of a, times column j of b, give out[i, j]; only the places differ, 1, 3, 9 and 27. Second: the P150A's grid as the planner cuts it for 128 images, four cells of 3 by 10 cores; the first core of a row reads a chunk from its bank and casts it along the row, the first of a column casts the weight's down the column, results go back to the banks; the cells begin at different pairs of banks. Beside it the cut for 160 images, three cells of 4 by 10. Third: one core, with its matrix unit, mover A and mover B above its memory drawn to scale: sums, result, chunks to be cast and chunks that have come; and the kernel's lines. Fourth: time against the number of multiplications for two matrix products and three convolutions, beside the line of what the matrix units alone could do: between 24 and 70 percent of it.">
 </picture>
 
-*Read each line from the left: only the first picture differs. The places under the window are laid end to end in row
-`i`, and from there a 3-D convolution is a matrix product. Below, how the cores share it: what a row or a column of
-cores has in common is read from DRAM once and sent to all of them.*
+*One kernel, from its formula to its speed. The cut, the banks and the memory are those of the call in the last
+section.*
 
-### A few families
+**A row of cores shares rows, a column shares columns.** A core that makes rows 0 to 24 of the result needs rows 0 to 24
+of `a`, and so do its neighbours to the left and right; the cores above and below it need the same columns of `b`. So a
+page is read from DRAM once, by one core, and cast to the others over the network on the chip. They take turns at
+reading: the next chunk is another core's.
+
+**Why cells.** Twelve cores in a row would leave each only two of this result's 24 tile columns. The planner compares
+the ways to cut the grid by an estimate of their time, and for this layer it takes four cells of 3 x 10: every cell
+makes a quarter of the images, and a core works on blocks of 9 x 8 tiles. The weight is then read four times, once for
+each cell, and the cells begin at different banks, so that their reads spread over the DRAM. With 160 images three cells
+of 4 x 10 come out ahead. Nobody tunes a layer by hand.
+
+**Three processors work at once in a core.** One mover brings `a`, the other brings `b` and carries the result away, and
+the matrix unit multiplies the chunk that has come while up to two more are on their way. The sums stay in the core's
+memory in float32 until the last chunk is in; only then are they rounded to bfloat16. For a convolution there is one
+thing more: `a` is put together by a table, made by the planner, of the input's rows that lie under the window.
+
+**How fast is that?** The matrix units of 120 cores can do 1.1 x 10¹⁴ multiplications a second at the precision used
+here. A large product, 4096 cubed, reaches 70 % of that. A small one, 1024 cubed, is over in 41 µs and reaches 24 %. The
+convolutions lie between.
+
+Products are where the arithmetic is, but of the step's 1,464 calls only about a hundred are products. What are the
+others?
+
+## A few families
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/families-dark.svg">
@@ -153,7 +193,7 @@ Elementwise arithmetic, casts, comparisons and random numbers are **maps**. View
 **scatters**, and the **exchanges** that carry pages between two cards. [The kernels](docs/internals/kernels.md) describes
 each one, and [operators](docs/internals/operators.md) lists what is missing.
 
-### Python runs ahead
+## Python runs ahead
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/ahead-dark.svg">
