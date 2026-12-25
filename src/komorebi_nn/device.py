@@ -79,6 +79,10 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
                     f"{visible}; name those, or leave mesh() out to use the first"
                 )
             opened = session.Cards(session.families, chips, memory)
+            if opened.queue is None:  # pretended cards: all is built, the host computes
+                opened.close()
+                _C.open_host(len(chips), split_from, memory or HOST_MEMORY)
+                return torch.device("tt", 0)
             try:
                 *kernels, fetch = opened.kernels()
                 _C.open_cards(split_from, *opened.queue, fetch, kernels)

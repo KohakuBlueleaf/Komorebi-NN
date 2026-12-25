@@ -1,12 +1,15 @@
 """The cards under the queue: one Komorebi session, one load of every program with the
 queue's thread, each card's memory as one tensor, and the threads' lists started."""
 
+import contextlib
 import functools
 import hashlib
 import importlib.util
 import os
 import re
+import sys
 import time
+import warnings
 from pathlib import Path
 
 import komorebi as km
@@ -49,19 +52,24 @@ WORDS = _words(HERE / "native" / "queue" / "abi.h")
 
 def families(opened):
     """The program behind the device's calls, for the Komorebi session `opened`."""
-    return [Kernels(session=opened, form="runtime")]
+    return [Kernels(session=opened, form="runtime", log=opened.log)]
+
+
+def ports_file():
+    """Where the module _cards of these sources is built."""
+    source = HERE / "native" / "cards" / "cards.cpp"
+    used = [source, HERE / "native" / "queue" / "abi.h"]
+    digest = hashlib.sha256(b"".join(file.read_bytes() for file in used)).hexdigest()
+    return metal.cache_directory() / f"komorebi-nn-{digest[:16]}" / "_cards.abi3.so"
 
 
 @functools.cache
 def ports():
     """The module _cards (native/cards), built at the first use on a tt-metal tree."""
     source = HERE / "native" / "cards" / "cards.cpp"
-    used = [source, HERE / "native" / "queue" / "abi.h"]
-    digest = hashlib.sha256(b"".join(file.read_bytes() for file in used)).hexdigest()
-    folder = metal.cache_directory() / f"komorebi-nn-{digest[:16]}"
-    out = folder / "_cards.abi3.so"
+    out = ports_file()
     if not out.exists():
-        made = folder / f"{os.getpid()}" / out.name
+        made = out.parent / f"{os.getpid()}" / out.name
         includes = [HERE / "native"]
         flags.build_cxx("pymodule", metal.metal_tree(), made, source, includes)
         made.replace(out)
@@ -69,6 +77,51 @@ def ports():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def said(line):
+    """A line the user reads, on stderr."""
+    print(f"komorebi_nn: {line}", file=sys.stderr, flush=True)
+
+
+class Log:
+    """What the openings of `cards` report: Komorebi's kernel and L1 tables, and
+    tt-metal's lines, in one file of the cache, emptied by the next process. `echo`,
+    when given, is also called with each of Komorebi's lines."""
+
+    def __init__(self, cards, echo=None):
+        self.echo = echo
+        name = f"komorebi-nn-card{'-'.join(map(str, cards))}.log"
+        self.path = metal.cache_directory() / name
+        self.held = []  # until save(): tt-metal empties the file at its first line
+
+    def __call__(self, line):
+        """Keeps a line of Komorebi's report."""
+        self.held.append(f"{line}\n")
+        if self.echo is not None:
+            self.echo(line)
+
+    def save(self):
+        """Appends the lines kept to the file."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # not open(): kmr prebuild would put the file beside, as a script's result
+        appending = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        with os.fdopen(os.open(self.path, appending), "a") as file:
+            file.writelines(self.held)
+        self.held = []
+
+    @contextlib.contextmanager
+    def metal_lines(self):
+        """tt-metal's logger, made at its first line and kept, writes to the file and
+        not to stdout; TT_LOGGER_FILE, when set, decides instead."""
+        chosen = {"TT_LOGGER_FILE", "TT_METAL_LOGGER_FILE"} & os.environ.keys()
+        if not chosen:
+            os.environ["TT_LOGGER_FILE"] = str(self.path)
+        try:
+            yield
+        finally:
+            if not chosen:
+                del os.environ["TT_LOGGER_FILE"]
 
 
 def refuse_held(cards):
@@ -100,9 +153,38 @@ class Cards:
         log=None,
         **session,
     ):
-        self.queue, self.files, self.lanes = None, [], []
+        self.queue, self.files, self.lanes, self.session = None, [], [], None
         if not mock.active():
             refuse_held(cards)
+        self.log = Log(cards, log)
+        self.first, started = not ports_file().exists(), time.monotonic()
+        if self.first:
+            said(
+                "first use: building the card module and the kernels, once for this "
+                "install and tt-metal tree (a minute or two); later starts take seconds"
+            )
+        try:
+            with self.log.metal_lines():
+                self._open(programs, cards, memory, in_flight, deadline, session)
+        except BaseException:
+            self.close()
+            self.log.save()
+            said(f"the cards did not open; the log: {self.log.path}")
+            raise
+        self.log.save()
+        if self.first:
+            seconds = time.monotonic() - started
+            said(f"cards open ({seconds:.0f} s); the build's report: {self.log.path}")
+
+    def _step(self, number, what):
+        """At a first use, says the step of four that begins."""
+        if self.first:
+            said(f"first use, step {number} of 4: {what}")
+
+    def _open(self, programs, cards, memory, in_flight, deadline, session):
+        self._step(1, "the card module")
+        ports()
+        if not mock.active():
             words = ports().hart_words()
             for card in cards:
                 take_back(card, words)
@@ -111,13 +193,10 @@ class Cards:
             self.files = [DriverFile(card) for card in cards]
         if len(cards) > 1:  # several cards are not opened again to follow the kernels
             session.setdefault("kernel_bytes", MESH_KERNEL_BYTES)
-        self.session = km.Session(cards=list(cards), log=log, **session)
+        self._step(2, "Komorebi's host module, and opening the cards")
+        self.session = km.Session(cards=list(cards), log=self.log, **session)
         self.session.open()
-        try:
-            self._load(programs(self.session), memory, in_flight, deadline)
-        except BaseException:
-            self.close()
-            raise
+        self._load(programs, memory, in_flight, deadline)
 
     def kernel(self, handler):
         """The handler of that name for the native side: its number | program << 8."""
@@ -132,20 +211,28 @@ class Cards:
 
     def _load(self, programs, memory, in_flight, deadline):
         session, count = self.session, len(self.session.cards)
-        self.programs = programs
+        self._step(3, "the kernel program and the thread that runs the queue")
+        self.programs = programs(session)
         self.programs[0].thread(
             cluster=CLUSTER,
             sources=[THREAD],
             regions={"blocks": WORDS["KNQ_REGION_BYTES"]},
             handlers={"serve": WORDS["KNQ_HANDLER_SERVE"]},
         )
+        self._step(4, "compiling the kernels and loading them")
         bank, banks = self._room(memory)
         shape = (bank // ARENA_PAGE * banks, ARENA_PAGE // 4)
         self.arena = session.empty(shape, "uint32", copy=True)  # one on every card
-        self.run = session.load(self.programs, deadline=deadline, wait=deadline + 5.0)
+        with warnings.catch_warnings(record=True) as warned:  # of these kernels
+            warnings.simplefilter("always")
+            self.run = session.load(
+                self.programs, deadline=deadline, wait=deadline + 5.0
+            )
+        for warning in warned:
+            self.log(f"warning: {warning.message}")
         if mock.active():  # built, and nothing to run it on
             return
-        for program in programs:
+        for program in self.programs:
             if "clear" in program.handlers:  # words its commands leave zero
                 self.run.wait(self.run.submit(program.handler("clear")))
         native, channels = ports(), [self._channel(i) for i in range(count)]
@@ -245,7 +332,14 @@ class Cards:
         self.lanes = []
         for file in self.files:
             file.write_at_close(None, 0, 0)
-        self.session.close()
+        if self.session is not None:
+            try:
+                self.session.close()
+            except BaseException:
+                said(f"the cards did not close cleanly; the log: {self.log.path}")
+                raise
+            finally:
+                self.log.save()
         for file in self.files:  # after the session: closing one sets the clocks anew
             file.close()
         self.files = []
