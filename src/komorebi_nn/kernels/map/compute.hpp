@@ -9,6 +9,7 @@
 #include "../common/tokens.hpp"
 #include "arena.hpp"
 #include "ops.hpp"
+#include "spread.hpp"
 
 #if defined(COMPILE_FOR_TRISC)
 
@@ -47,7 +48,7 @@ namespace nn {
                 const uint32_t at = (
                     input.reading == kHeld
                         ? held_ + step->a * 4096
-                        : input.reading == kComposed
+                        : walked(input.reading)
                             ? batch.composed[step->a][page]
                             : batch.data + areas_.inputs[step->a] + page * bytes
                 );
@@ -86,9 +87,14 @@ namespace nn {
                         );
                         vectors = false;
                     }
-                    const bool wide = block_.inputs[step->a].type != kBf16;
+                    const MapInput& input = block_.inputs[step->a];
+                    const bool wide = input.type != kBf16;
                     this->brought(step->dst, wide);
-                    if (!wide) {
+                    if (input.reading > kComposed) {
+                        _llk_math_eltwise_sfpu_start_(0);
+                        vectors = true;
+                        spread_row(step->dst, !wide, input.reading == kRowFaces);
+                    } else if (!wide) {
                         _llk_math_eltwise_sfpu_start_(0);
                         vectors = true;
                         raise_half(step->dst);

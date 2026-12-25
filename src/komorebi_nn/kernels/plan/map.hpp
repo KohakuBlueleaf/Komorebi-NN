@@ -564,6 +564,38 @@ namespace nn::plan {
         return view.offset / plane * side_of(store).matrix;
     }
 
+    // Whether every line of a matrix of `place` is one line of the input, whose tiles'
+    // 32 elements lie together: math spreads it. The input's sizes are `place`'s.
+    inline bool is_row(const View& input, const View& place) {
+        const Store &from = input.store, &to = place.store;
+        if (!to.tiles || item_shift(from.type) == 0 || to.height() < 2) {
+            return false;
+        }
+        const int64_t width = to.width(), matrix = width * to.height();
+        const int64_t across = from.tiles ? from.width() : 32;
+        const int64_t column = input.offset % across;
+        if (column % 32 != 0 || (from.tiles && column + width > from.width())) {
+            return false;
+        }
+        int64_t covered = 1;
+        for (size_t i = 0; i < input.sizes.size(); ++i) {
+            const int64_t size = input.sizes[i], step = input.strides[i];
+            if (size == 1) {
+                continue;
+            }
+            const int64_t at = place.strides[i];
+            if (at < width) {
+                covered *= size;
+                if (step != at || at * size > width) {
+                    return false;
+                }
+            } else if (at < matrix ? step != 0 : step < 0 || step % across != 0) {
+                return false;
+            }
+        }
+        return covered == width;
+    }
+
     template <typename T>
     void append(std::vector<uint8_t>& block, const T* from, size_t count) {
         const uint8_t* bytes = reinterpret_cast<const uint8_t*>(from);
@@ -779,6 +811,10 @@ namespace nn::plan {
             if (shape_move(sizes, input, place, {}, move) != Shape::direct) {
                 throw std::logic_error("the pages a program makes cross one another");
             }
+            if (is_row(input, place) && !move.from.divided) {
+                add_row(input, place, move, k);
+                return;
+            }
             move.from.line = std::min(line_of(move, 8), kPageShift);
             const int64_t pages = pages_of(place.store);
             const Repeat repeat = repeat_of(move, pages);
@@ -815,6 +851,29 @@ namespace nn::plan {
                 });
             }
             reads.push_back({input.store.address, 0, 0, kComposed, input.store.type});
+        }
+
+        // A row for math to spread: the walk over the matrices alone, and how many of
+        // the source's pages are kept.
+        void add_row(const View& input, const View& place, const Move& move, size_t k) {
+            const Store& from = input.store;
+            const Side to = side_of(place.store);
+            const MapLoops loops{static_cast<uint8_t>(move.loops_m), 0, 0, 1};
+            Repeat repeat{};
+            append(sources[k], &move.from, 1);
+            append(sources[k], &loops, 1);
+            append(sources[k], move.loops, loops.m);
+            append(sources[k], &repeat, 1);
+            // the pages that the matrices of the batches in L1 have their lines in
+            const int64_t matrices = 4 * kMostBatch / to.matrix + 2;
+            const int64_t each = from.tiles ? to.wide : to.wide / 32 + 2;
+            again_.push_back({
+                k,
+                uint32_t(std::min(pages_of(from), matrices * each)),
+                uint32_t(kPageItems) << item_shift(from.type)
+            });
+            const uint8_t reading = from.tiles ? kRowFaces : kRowBeside;
+            reads.push_back({from.address, 0, 0, reading, from.type});
         }
     };
 
@@ -897,6 +956,10 @@ namespace nn::plan {
     inline PageCost cost_of(const View& input, const View& place) {
         PageCost cost;
         if (pages_from(input, place, false) >= 0) {
+            return cost;
+        }
+        if (is_row(input, place)) {
+            cost.each = 0.3;  // a page of the source serves many
             return cost;
         }
         View from = input, to = place;
