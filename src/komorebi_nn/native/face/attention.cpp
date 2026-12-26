@@ -460,8 +460,13 @@ namespace knn::face {
 
     }  // namespace
 
-    KNN_OPS(m) {
+    // At autograd's key: the composite stays the backend's form, which a trace takes
+    // apart to the fused op.
+    TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m) {
         op(m, "scaled_dot_product_attention", &scaled_dot_product);
+    }
+
+    KNN_OPS(m) {
         op(m, "_fused_sdp_choice", &sdp_choice);
         op(m, "_scaled_dot_product_fused_attention_overrideable", &attention);
         op(
