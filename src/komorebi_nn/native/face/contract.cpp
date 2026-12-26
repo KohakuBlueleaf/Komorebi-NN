@@ -245,8 +245,12 @@ namespace knn::face {
                 // the rows of both in the order that the gradient's have in memory
                 const Input in = input(g);
                 const Dims order = order_of(in.view);
-                if (order.back() == g.dim() - 1 && rows_apart(in)) {
-                    const auto to = sizes_of(order), back = sizes_of(inverse(order));
+                const auto to = sizes_of(order), back = sizes_of(inverse(order));
+                // not where rows are left out between them: no order mends that
+                if (
+                    order.back() == g.dim() - 1 && rows_apart(in) &&
+                    !rows_apart(input(g.permute(to)))
+                ) {
                     auto [dx, dw, db] = (
                         linear_backward_as(
                             x.permute(to), g.permute(to), one, wanted, type
@@ -341,27 +345,37 @@ namespace knn::face {
             const OptTensor& b,
             double eps,
             bool center = true,
-            nn::Tail tail = nn::Tail::None
+            nn::Tail tail = nn::Tail::None,
+            std::optional<at::ScalarType> type = {},
+            bool ones = false
         ) {
-            const auto float_type = at::kFloat;
+            const auto float_type = at::kFloat, made = type.value_or(x.scalar_type());
             if (x.numel() == 0) {
                 auto kept = x.sizes().vec();
                 for (int64_t i = 0; i < x.dim(); ++i) {
                     kept[i] = over >> i & 1 ? 1 : kept[i];
                 }
                 const auto zeros = at::zeros(kept, x.options().dtype(float_type));
-                return {at::empty_like(x), zeros, zeros.clone()};
+                return {
+                    at::empty(x.sizes(), x.options().dtype(made)), zeros, zeros.clone()
+                };
             }
             const int rank = static_cast<int>(x.dim());
             const auto r = (
                 bridge().normalize(
-                    input(x), over, ranked(w, rank), ranked(b, rank), eps, center, tail
+                    input(x),
+                    over,
+                    ranked(w, rank),
+                    ranked(b, rank),
+                    eps,
+                    center,
+                    tail,
+                    held_as(made),
+                    ones
                 )
             );
             return {
-                make(r.y, x.scalar_type()),
-                center ? statistic(r.mean) : T(),
-                statistic(r.rstd)
+                make(r.y, made), center ? statistic(r.mean) : T(), statistic(r.rstd)
             };
         }
 
@@ -419,12 +433,13 @@ namespace knn::face {
         // [rows, W] first: a read and a write.
         class Rows {
         public:
-            explicit Rows(const T& x) : x_(x), seen_(x) {
+            // `ordered`: one matrix in the order of x's dims, whatever its own is.
+            explicit Rows(const T& x, bool ordered = false) : x_(x), seen_(x) {
                 const bool turns = (
                     x.dim() > 1 && x.numel() && x.size(-1) >= 32 &&
                     (x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kFloat)
                 );
-                if (turns && !in_tile_rows(input(x))) {
+                if (turns && (ordered || !in_tile_rows(input(x)))) {
                     const T one = matrix(x);
                     seen_ = one.defined() ? one : x;
                     alone_ = one.defined();
@@ -1629,6 +1644,58 @@ namespace knn::face {
             " groups"
         );
         return std::get<0>(over_groups(x, weight, bias, groups, eps, tail));
+    }
+
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> norm_of_rows(
+        const at::Tensor& x,
+        const std::optional<at::Tensor>& weight,
+        const std::optional<at::Tensor>& bias,
+        double eps,
+        at::ScalarType type,
+        bool ones,
+        bool center
+    ) {
+        const int64_t width = x.size(-1);
+        const auto own = [&](const OptTensor& t) {
+            return given(t) && t->numel() != width;
+        };
+        // rows of values that are a matrix' own take the matrices as x has them
+        const bool apart = own(weight) || own(bias);
+        const Dims order = order_of(input(x).view);
+        const bool turned = !std::is_sorted(order.begin(), order.end());
+        const bool whole = in_tile_rows(input(x)) && !turned;
+        if (apart && !whole && x.size(-2) % 32 != 0) {
+            const auto [y, mean, rstd] = over_rows(x, {}, {}, eps, center);
+            Map m(x.sizes());
+            Value v = m.f(y);
+            if (given(weight)) {
+                v = v * (ones ? m.f(*weight) + 1.0 : m.f(*weight));
+            }
+            v = given(bias) ? v + m.f(*bias) : v;
+            return {m.result(type, v), mean, rstd};
+        }
+        const Rows rows(x, apart && turned);
+        const T seen = apart ? rows.back(rows.x()) : rows.x();
+        const auto flat = [&](const OptTensor& t) {
+            return own(t) ? t : reshaped(t, {width});
+        };
+        const auto [y, mean, rstd] = (
+            normalized(
+                seen,
+                last(seen, 1),
+                flat(weight),
+                flat(bias),
+                eps,
+                center,
+                nn::Tail::None,
+                type,
+                ones
+            )
+        );
+        if (apart) {
+            return {y, mean, rstd};
+        }
+        return {rows.back(y), rows.back(mean), rows.back(rstd)};
     }
 
     KNN_OPS(m) {

@@ -222,10 +222,8 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(
-        const Tensor& base, Placement at, const Dims& order, int bits
-    ) {
-        if (order.empty() && base.placement == at) {
+    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order, int bits) {
+        if (order.empty() && base.placement == at && bits != kInRows) {
             return base;
         }
         Recorder* const recorder = Recorder::current();
@@ -237,9 +235,11 @@ namespace knn {
         } else {
             const Recorder::Pause pause(given);
             copy = (
-                order.empty()
-                    ? exchanged(base, at, base.dtype)
-                    : laid(permuted(located(Input(base), at), order), bits)
+                bits == kInRows
+                    ? in_line(Input(base), base.placement, Call::write, 0).base
+                    : order.empty()
+                        ? exchanged(base, at, base.dtype)
+                        : laid(permuted(located(Input(base), at), order), bits)
             );
             keep(base, copy, order, bits);
         }
@@ -323,7 +323,14 @@ namespace knn {
         });
     }
 
-    Operand Bridge::fresh_as(const Input& like, Placement at, Call call, int position) {
+    Operand Bridge::fresh_as(
+        const Input& like,
+        Placement at,
+        Call call,
+        int position,
+        std::optional<DType> to
+    ) {
+        const DType dtype = to.value_or(like.dtype());
         const Dims& base = like.base.shape;
         Placement there = at;
         bool same = in_order(like.view, base);
@@ -339,10 +346,10 @@ namespace knn {
             }
         }
         if (!same) {
-            return {fresh(like.dtype(), like.shape(), at, in_rows(like)), cards_};
+            return {fresh(dtype, like.shape(), at, in_rows(like)), cards_};
         }
         const bool rows = like.base.layout == Layout::row;
-        Input made{fresh(like.dtype(), base, there, rows)};
+        Input made{fresh(dtype, base, there, rows)};
         made.view = like.view;
         return operand(made, at, call, position);
     }
@@ -683,7 +690,11 @@ namespace knn {
     }  // namespace
 
     Input Bridge::joined_heads(const Input& q, const Dims& shape, Placement at) {
-        if (!(order_of(q.view) == Dims{0, 2, 1, 3}) || at == Placement::split(1)) {
+        // Heads that lie joined are read as heads where one's width is whole tiles, so
+        // those of such a q are joined too: the reshape that follows moves nothing.
+        const bool joined = order_of(q.view) == Dims{0, 2, 1, 3};
+        const bool tiles = shape.size() == 4 && shape[3] % 32 == 0;
+        if (!(joined || tiles) || at == Placement::split(1)) {
             return {};
         }
         const int64_t wide = shape[1] * shape[3];
@@ -836,6 +847,10 @@ namespace knn {
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
+        // the result is not turned after whole tiles: they are read in any order
+        if (lead && !placed && whole_tiles(*lead)) {
+            lead = nullptr;
+        }
         const bool image = lead && in_pixel_rows(*lead);
         const Dims order = (
             image
@@ -1236,7 +1251,9 @@ namespace knn {
         const Input& bias,
         double eps,
         bool center,
-        nn::Tail tail
+        nn::Tail tail,
+        std::optional<DType> to,
+        bool ones
     ) {
         const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
         Normalized out = (
@@ -1247,7 +1264,9 @@ namespace knn {
                 permuted(bias, order),
                 eps,
                 center,
-                tail
+                tail,
+                to.value_or(x.dtype()),
+                ones
             )
         );
         return {
@@ -1338,7 +1357,9 @@ namespace knn {
         const Input& bias,
         double eps,
         bool center,
-        nn::Tail tail
+        nn::Tail tail,
+        DType to,
+        bool ones
     ) {
         usable(x);
         const Dims& shape = x.shape();
@@ -1346,7 +1367,7 @@ namespace knn {
         const DType f = DType::fp32, like = x.dtype();
         if (shape.count() == 0) {
             const Tensor none = filled(f, stats, kNaN);
-            return {fresh(like, shape, kSame), center ? Input(none) : Input{}, none};
+            return {fresh(to, shape, kSame), center ? Input(none) : Input{}, none};
         }
         const auto ways = (
             normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count())
@@ -1374,15 +1395,16 @@ namespace knn {
             v = v * scale.input(f);
             read.push_back(out.rstd);
             if (weight) {
-                v = v * scale.input(weight.dtype());
+                const Value given = scale.input(weight.dtype());
+                v = v * (ones ? given + 1.0 : given);
                 read.push_back(weight);
             }
             if (bias) {
                 v = v + scale.input(bias.dtype());
                 read.push_back(bias);
             }
-            scale.output(tail_of(v, tail, like == DType::bf16));
-            out.y = map(scale, read, {&like, 1})[0];
+            scale.output(tail_of(v, tail, to == DType::bf16));
+            out.y = map(scale, read, {&to, 1})[0];
             return out;
         }
         const Call call = Call::normalize;
@@ -1392,6 +1414,19 @@ namespace knn {
                 return Operand{};
             }
             const Placement there = beside(in.shape(), at);
+            const int64_t count = in.shape().count();
+            if (
+                in.base.layout == Layout::tile && count != in.shape().back() &&
+                in.base.count() <= 16 * count && !grouped(shape, dims)
+            ) {  // rows of their own: a slice of what one
+                                          // product made for many norms
+                return operand(
+                    Input(kept(in.base, in.base.placement, {}, kInRows), in.view),
+                    there,
+                    call,
+                    position
+                );
+            }
             return (
                 grouped(shape, dims)
                     ? in_line(in, there, call, position)
@@ -1399,7 +1434,7 @@ namespace knn {
             );
         };
         const Operand by = affine(weight, 1), plus = affine(bias, 2);
-        const Operand y = fresh_as(x, at, call, 3);
+        const Operand y = fresh_as(x, at, call, 3, to);
         // over the last dim the rows' statistics are kept 32 rows to a line, those of a
         // matrix from a line's beginning, as a tile row's are made
         const int rank = shape.size(), rows = rank - 2;
@@ -1430,7 +1465,8 @@ namespace knn {
             y,
             center ? operand(mean, at, call, 4) : Operand{},
             operand(rstd, at, call, 5),
-            tail
+            tail,
+            ones
         );
         return {as_seen(y, x), mean, rstd};
     }
@@ -1575,10 +1611,11 @@ namespace knn {
     // What a product adds is of the result's shape, in numbers it adds in fp32.
     static void addable(const Input& plus, const Dims& shape) {
         require(
-            !plus || (
-                plus.shape() == shape &&
-                (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
-            ),
+            !plus ||
+                (
+                    plus.shape() == shape &&
+                    (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
+                ),
             "a product adds bf16 or fp32 numbers of its result's shape"
         );
     }
@@ -1930,9 +1967,8 @@ namespace knn {
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand line = operand(bias, way.inputs[2], Call::conv, 2);
-        const Operand more = (
-            plus ? image(plus, way.inputs[3], Call::conv, 3) : Operand{}
-        );
+        const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
+                                  : Operand{};
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, line, more, window, out);
         return image_of(out);

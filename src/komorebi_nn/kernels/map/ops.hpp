@@ -138,6 +138,22 @@ namespace nn {
         });
     }
 
+    // -a, or |a|, of a bf16 as the packer takes it: the sign alone changes.
+    __attribute__((noinline)) void flipped(
+        uint32_t dst, const Operand& a, bool magnitude
+    ) {
+        const uint32_t x = vector_of(a, 0);
+        recorded(2 + !a.held, [&]() __attribute__((always_inline)) {
+            load_raw(a, 0);
+            if (magnitude) {
+                TT_SFPSETSGN(0, x, 0, 1);
+            } else {
+                TT_SFPMOV(0, x, 0, 1);
+            }
+            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_HI16, ADDR_MOD_7, dst * kRows);
+        });
+    }
+
     // a rounded to a bf16, to nearest even, where the packer takes it: times 1 less 0
     // first, for NaN's one form; then 0x7FFF and the last bit kept are added.
     __attribute__((noinline)) void rounded16(uint32_t dst, const Operand& a) {
@@ -1779,8 +1795,16 @@ namespace nn {
                 remainder<false>(dst, a, b);
                 break;
             case kNegF:
+                if (step.halves) {
+                    flipped(dst, a, false);
+                    break;
+                }
                 NN_ONE(vFloat, -x);
             case kAbsF:
+                if (step.halves) {
+                    flipped(dst, a, true);
+                    break;
+                }
                 NN_ONE(vFloat, sfpi::setsgn(x, 0));
             case kSignF:
                 each([&]() __attribute__((always_inline)) {

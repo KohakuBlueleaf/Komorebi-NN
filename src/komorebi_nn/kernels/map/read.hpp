@@ -398,13 +398,14 @@ namespace nn {
                     const Jumps& jumps = (
                         *reinterpret_cast<const Jumps*>(block_.scalars + input.item)
                     );
-                    const uint32_t turn = first / jumps.run;
-                    const uint32_t in = first - turn * jumps.run;
-                    const uint32_t far = turn / jumps.count;
-                    page = (
-                        in + (turn - far * jumps.count) * jumps.step + far * jumps.far
-                    );
-                    n = least(count, jumps.run - in);
+                    uint32_t turn = first / jumps.run;
+                    page = first - turn * jumps.run;
+                    n = least(count, jumps.run - page);
+                    for (const Jumps::Level& level : jumps.levels) {
+                        const uint32_t next = turn / level.count;
+                        page += (turn - next * level.count) * level.step;
+                        turn = next;
+                    }
                 }
                 if (!neighbours(input, input.first + page, n, data)) {
                     return false;

@@ -128,21 +128,23 @@ namespace nn {
     // t rows of n bytes, each widened to 32 bits.
     __attribute__((noinline)) void widen_rows(const Piece& piece) {
         uint32_t from = piece.from, to = piece.to;
+        // elements side by side at both ends go a register at a time, far quicker
+        const bool packed = piece.from_along == 1 && piece.to_along == 1;
         for (uint32_t t = piece.t; t != 0; --t) {
             uint32_t a = from, b = to;
             for (uint32_t n = piece.n; n != 0;) {
                 const size_t vl = __riscv_vsetvl_e32m8(n);
-                const auto bytes = (
-                    __riscv_vlse8_v_u8m2(
-                        reinterpret_cast<const uint8_t*>(a), piece.from_along, vl
-                    )
-                );
-                __riscv_vsse32_v_u32m8(
-                    reinterpret_cast<uint32_t*>(b),
-                    piece.to_along * 4,
-                    __riscv_vzext_vf4_u32m8(bytes, vl),
-                    vl
-                );
+                const auto* at = reinterpret_cast<const uint8_t*>(a);
+                auto* out = reinterpret_cast<uint32_t*>(b);
+                if (packed) {
+                    const auto bytes = __riscv_vle8_v_u8m2(at, vl);
+                    __riscv_vse32_v_u32m8(out, __riscv_vzext_vf4_u32m8(bytes, vl), vl);
+                } else {
+                    const auto bytes = (__riscv_vlse8_v_u8m2(at, piece.from_along, vl));
+                    __riscv_vsse32_v_u32m8(
+                        out, piece.to_along * 4, __riscv_vzext_vf4_u32m8(bytes, vl), vl
+                    );
+                }
                 a += piece.from_along * static_cast<int32_t>(vl);
                 b += piece.to_along * 4 * static_cast<int32_t>(vl);
                 n -= vl;

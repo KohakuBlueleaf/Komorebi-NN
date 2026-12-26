@@ -72,6 +72,28 @@ namespace knn {
         return found;
     }
 
+    void Recorder::draws(const Drawn& fresh) {
+        const int same = number_of(fresh.numbers);
+        if (same < 0) {
+            drawn.push_back(fresh);
+        } else if (
+            fresh.count != 0 || drawn[same].seed != fresh.seed ||
+            drawn[same].offset != fresh.offset
+        ) {
+            breaks("random numbers");  // equal now, perhaps not at the next run
+        }
+    }
+
+    int Recorder::number_of(const Draw& draw) const {
+        for (size_t k = 0; k < drawn.size(); ++k) {
+            const Draw& one = drawn[k].numbers;
+            if (one.seed == draw.seed && one.offset == draw.offset) {
+                return static_cast<int>(k);
+            }
+        }
+        return -1;
+    }
+
     void Recorder::know(const CardStorage& storage) {
         Tensor tensor;
         // only looked at: the storage outlives the call

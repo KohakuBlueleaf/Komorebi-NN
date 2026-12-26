@@ -3,27 +3,13 @@
 
 #include <stdint.h>
 
+#include "../common/reads.hpp"
 #include "../common/tokens.hpp"
 #include "../common/write.hpp"
 #include "../common/place.h"
 #include "row_norm.h"
 
 namespace nn {
-
-    // The hardware counts at most 255 reads under way of a transaction id: at 256 it
-    // says that all have landed. This counts those asked of one, and lets them land
-    // before they are more.
-    struct ReadsOf {
-        uint32_t id, asked = 0;
-
-        void take(uint32_t count) {
-            asked += count;
-            if (asked > 255) {
-                noc_async_read_barrier_with_trid(id, noc_index);
-                asked = count;
-            }
-        }
-    };
 
     // `count` pages of a dense storage from page `first` on.
     inline void read_dense(
@@ -41,7 +27,9 @@ namespace nn {
     // them. A row's tiles go to compute as they land.
     template <typename Core>
     class RowReader {
-        static constexpr uint32_t kTags = 8, kValuesTag = 9;  // transaction ids
+        // transaction ids: a batch is 8 reads at most; the values of the rows held are
+        // 3 x 2 x 12 pages, each in two parts, where rows as wide as fit have their own
+        static constexpr uint32_t kTags = 8, kValuesTag = 9;
 
     public:
         RowReader(
@@ -100,7 +88,7 @@ namespace nn {
             }
             give_landed();
             if (begun_ == rows_ * batches_) {
-                if (rows_ != 0 && !values_) {
+                if (valued_ < (p_.each != 0 ? rows_ : rows_ != 0)) {
                     read_affine();
                 }
                 if (rows_ < own_.count && rows_ - written_ / writes_ < p_.held) {
@@ -137,34 +125,45 @@ namespace nn {
                     read_page(p_.with, from, bytes, to, bytes);
                 }
             }
+            noc_async_read_set_trid(0);  // only then is the id's count whole (ReadRoom)
             ++begun_;
         }
 
-        // The weight and the bias, behind the first row: only y needs them.
+        // The weight's and the bias' values for the next row that has its own, or for
+        // all, behind that row's tiles: only y needs them.
         void read_affine() {
-            values_ = true;
+            const uint32_t seat = valued_ % p_.held, row = own_.first + valued_;
+            const uint32_t to = arena_ + p_.affine_at(seat);
+            const uint32_t line = p_.each != 0 ? row / p_.each : 0;
+            ++valued_;
             noc_async_read_set_trid(kValuesTag);
-            for (uint32_t which = 0; which < 2; ++which) {
-                if (!(p_.flags & (which == 0 ? kWeighted : kBiased))) {
-                    continue;
-                }
-                const uint32_t shift = (
-                    item_shift(which == 0 ? p_.weight_type : p_.bias_type)
+            if (p_.flags & kWeighted) {
+                const uint32_t first = p_.weight_first + line * p_.weight_step;
+                read_line(p_.weight, first, p_.weight_type, to);
+            }
+            if (p_.flags & kBiased) {
+                const uint32_t first = p_.bias_first + line * p_.bias_step;
+                read_line(p_.bias, first, p_.bias_type, to + p_.affine_pages() * 4096);
+            }
+            noc_async_read_set_trid(0);
+        }
+
+        // The row's values from element `first` of a dense storage on, a multiple of 32
+        // as DRAM gives them, as pages whose first is the first column.
+        void read_line(uint32_t address, uint32_t first, uint8_t type, uint32_t to) {
+            const uint32_t shift = item_shift(type);
+            for (uint32_t at = 0, n; at < p_.width; at += n) {
+                const uint32_t in = at % kPageItems, from = (first + at) % kPageItems;
+                n = kPageItems - (in > from ? in : from);
+                n = n < p_.width - at ? n : p_.width - at;
+                read_page(
+                    address,
+                    (first + at) / kPageItems,
+                    kPageItems << shift,
+                    to + at / kPageItems * 4096 + (in << shift),
+                    (n << shift) + 63 & ~63u,
+                    from << shift
                 );
-                const uint32_t to = (
-                    arena_ + p_.at_affine + which * p_.affine_pages() * 4096
-                );
-                const uint32_t page = kPageItems << shift;
-                for (uint32_t i = 0; i < p_.affine_pages(); ++i) {
-                    const uint32_t rest = ((p_.width << shift) + 63 & ~63u) - i * page;
-                    read_page(
-                        which == 0 ? p_.weight : p_.bias,
-                        (which == 0 ? p_.weight_page : p_.bias_page) + i,
-                        page,
-                        to + i * 4096,
-                        rest < page ? rest : page
-                    );
-                }
             }
         }
 
@@ -174,7 +173,7 @@ namespace nn {
             }
             const uint32_t of = given_ / batches_;
             const bool ends = given_ + 1 == (of + 1) * batches_;
-            if (ends && (!values_ || !flushed(kValuesTag))) {
+            if (ends && (valued_ <= (p_.each != 0 ? of : 0) || !flushed(kValuesTag))) {
                 return;  // y comes next
             }
             NormRow* const row = row_at(of % p_.held);
@@ -190,9 +189,16 @@ namespace nn {
         // Starts to read `count` bytes of a page of `bytes`: one place for all, for the
         // address and the command are long.
         __attribute__((noinline)) static void read_page(
-            uint32_t address, uint32_t page, uint32_t bytes, uint32_t to, uint32_t count
+            uint32_t address,
+            uint32_t page,
+            uint32_t bytes,
+            uint32_t to,
+            uint32_t count,
+            uint32_t offset = 0
         ) {
-            noc_async_read_one_packet(page_noc(address, page, bytes, 0), to, count);
+            noc_async_read_one_packet(
+                page_noc(address, page, bytes, offset), to, count
+            );
         }
 
         // A word to compute, where there is room for it.
@@ -219,7 +225,8 @@ namespace nn {
         const uint32_t arena_, work_, drained_, freed_;
         const Band own_;                   // rows
         const uint32_t batches_, writes_;  // of a row
-        bool values_ = false, ended_ = false;
+        bool ended_ = false;
+        uint32_t valued_ = 0;  // rows whose values are asked for, or 1
         uint32_t depth_;
         uint32_t rows_ = 0;               // begun
         uint32_t begun_ = 0, given_ = 0;  // batches

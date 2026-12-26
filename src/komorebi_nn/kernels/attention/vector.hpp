@@ -603,6 +603,23 @@ namespace nn::vec {
         });
     }
 
+    // Tiles 0 .. count - 1 of Dst, bf16's values, cut to 7 significant bits toward 0:
+    // what HiFi2 takes of a matmul's left operand.
+    inline void cut_left(uint32_t count) {
+        load_bits(L4, 0xFFFE0000);
+        for (uint32_t tile = 0; tile < count; ++tile) {
+            each_band([tile] {
+#pragma GCC unroll 4
+                for (uint32_t i = 0; i < 4; ++i) {
+                    const uint32_t at = tile * 64 + (i >> 1) * 16 + (i & 1) * 2;
+                    TT_SFPLOAD(L0, 0, kStay, at);
+                    TTI_SFPAND(0, L4, L0, 0);
+                    TT_SFPSTORE(L0, 0, kStay, at);
+                }
+            });
+        }
+    }
+
     // Tile 1 = scale times tile 0 times (tile 1 - m), m in the state's left odd
     // columns; `drops`: tile 1 times tile 2 before, tile 0 times it after.
     template <bool drops>

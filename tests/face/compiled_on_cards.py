@@ -61,6 +61,20 @@ def drawn(x):
     return (y + torch.randn_like(y) * 0.5).tanh() @ y.transpose(-1, -2)
 
 
+class Dropouts(nn.Module):
+    """Dropouts of one value twice, between maps, and numbers of both kinds beside."""
+
+    def __init__(self):
+        super().__init__()
+        self.line = nn.Linear(64, 64)
+
+    def forward(self, x):
+        y = x + F.dropout(self.line(x) * 2, 0.3, self.training)
+        a, b = (F.dropout(y, 0.5, self.training) for _ in range(2))
+        noise = torch.randn_like(y) * 0.1 + torch.rand(64, device=y.device)
+        return a * 3 + b + noise, a.sum(1)
+
+
 def joined(x):
     """What lies side by side, and views that leave the graph beside their base."""
     a, b = x.chunk(2, -1)
@@ -142,6 +156,27 @@ class WrittenOut(nn.Module):
         return first + second + other, more, self.weight * again + variance
 
 
+class Modulated(nn.Module):
+    """Norms with a scale and a shift for each image, as a diffusion transformer has
+    them, and with what else may follow one; a y that is read again stays."""
+
+    def __init__(self):
+        super().__init__()
+        self.condition = nn.Linear(64, 4 * 64)
+        self.put = nn.ModuleList(nn.Linear(64, 64) for _ in range(5))
+        self.whole = nn.LayerNorm(64)
+
+    def forward(self, x):
+        # a linear each: of one used twice eager adds the gradients up in bf16
+        first, second, third, fourth, last = self.put
+        a, b, c, d = self.condition(x.mean(1))[:, None].chunk(4, -1)
+        x = x + first(F.layer_norm(x, (64,)) * (1 + a) + b)
+        x = x + second(F.rms_norm(x, (64,)) * c)
+        y = self.whole(x)
+        again = F.layer_norm(x, (64,)) + d
+        return third(y) + fourth(y) + last(again), again.sum(-1)
+
+
 class Sums(nn.Module):
     """Products with an add behind: alone, through views and a factor of 1, two of one
     add, on an image, and those that keep it: read twice, broadcast, by a factor."""
@@ -185,6 +220,8 @@ CASES = {
     "images, trained": (images, [(2, 4, 32, 32)], True),
     "written in parts": (lambda: cache, [(4, 16, 64)], False),
     "random numbers": (lambda: drawn, [(4, 16, 64)], False),
+    "dropouts": (Dropouts, [(4, 16, 64)], False),
+    "dropouts, trained": (Dropouts, [(4, 16, 64)], True),
     "joined": (lambda: joined, [(4, 16, 64)], False),
     "scaled": (lambda: scaled, [(4, 16, 64)], False),
     "written after a map": (lambda: rewritten, [(4, 16, 64)], False),
@@ -193,6 +230,8 @@ CASES = {
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "RMS norms written out": (WrittenOut, [(4, 16, 64)], False),
     "RMS norms, trained": (WrittenOut, [(4, 16, 64)], True),
+    "norms and what follows": (Modulated, [(4, 32, 64)], False),
+    "norms and what follows, trained": (Modulated, [(4, 32, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
     "sums in products, trained": (Sums, [(4, 16, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),

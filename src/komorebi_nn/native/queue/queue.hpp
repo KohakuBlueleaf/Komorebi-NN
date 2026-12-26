@@ -141,8 +141,13 @@ namespace knn {
         );
 
         // The calls of a list kept, in their order, each as call() gives it. outside:
-        // the storages of its slots that have a number there. The last one's number.
-        uint64_t replay(const Recording& list, std::span<const Tensor> outside);
+        // the storages of its slots that have a number there; words: its blocks' given
+        // ones. The last one's number.
+        uint64_t replay(
+            const Recording& list,
+            std::span<const Tensor> outside,
+            std::span<const uint32_t> words = {}
+        );
 
         // on: every call is done, and those of other threads wait until hold(false), so
         // that the session's own commands do not come between the queue's.

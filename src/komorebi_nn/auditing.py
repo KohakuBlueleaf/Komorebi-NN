@@ -113,7 +113,8 @@ class audit(TorchDispatchMode):
     makes a NaN, or an inf out of finite numbers; the first that does raises NotFinite,
     or with `stop=False` all are listed.
 
-    `where`: only the calls of a module ("blocks.3"), of a line ("model.py:120") or of
+    `where`: only the calls of a module ("blocks.3"; the model's own calls bear its
+    class's name), of a line ("model.py:120") or of
     an operator ("linear"), or a list of such. `feed`: what the next call reads, the
     "card"'s result or the "cpu"'s, rounded to its type. `elements`: of a larger result
     a sample of so many is compared, and of a costly one a sample of its rows; None
@@ -165,8 +166,8 @@ class audit(TorchDispatchMode):
         if not self._within:
             self._names = {id(m): name for name, m in module.named_modules()}
         name = self._names.get(id(module))
-        name = type(module).__name__ if name is None else name
-        self._within.append(name.replace("_orig_mod.", "").replace("_orig_mod", ""))
+        name = (name or "").replace("_orig_mod.", "").replace("_orig_mod", "")
+        self._within.append(name or type(module).__name__)
 
     def _out(self, module, given, result):
         if self._within:

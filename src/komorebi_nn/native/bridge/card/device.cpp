@@ -48,7 +48,7 @@ namespace knn {
             nn::kScalarBit == kScalar && nn::kOutsideAt == KNQ_OUTSIDE_AT
         );
 
-        plan::Program program_of(const Program& from) {
+        plan::Program program_of(const Program& from, const Views& see) {
             plan::Program to;
             for (const Step& s : from.steps) {
                 const auto op = static_cast<plan::Op>(s.op);
@@ -59,7 +59,8 @@ namespace knn {
                 to.integer.push_back(kind == Kind::i);
             }
             to.scalars = from.scalars;
-            for (const Draw& draw : from.draws) {
+            for (size_t j = 0; j < from.draws.size(); ++j) {
+                const Draw draw = see.draw(from.draws[j], j);
                 to.draws.push_back({
                     draw.seed,
                     draw.offset,
@@ -245,7 +246,8 @@ namespace knn {
         const CardCommands& planned,
         const std::vector<Scratch>& made,
         const Planner& plan,
-        bool tabled
+        bool tabled,
+        std::span<const Draw> draws
     ) {
         size_t asked = 0;
         bool alike = true;
@@ -263,7 +265,7 @@ namespace knn {
         const std::vector<std::map<uint32_t, Tensor>> none(tabled ? 0 : cards());
         const auto kept = (
             alike
-                ? learn(planned, moved, operands, made, tabled ? tables_ : none)
+                ? learn(planned, moved, operands, made, tabled ? tables_ : none, draws)
                 : nullptr
         );
         if (check_plans_) {
@@ -277,7 +279,8 @@ namespace knn {
         const char* name,
         std::vector<Tensor> operands,
         const KeptPlan& kept,
-        const Planner& plan
+        const Planner& plan,
+        std::span<const Draw> draws
     ) {
         const size_t given = operands.size();
         for (const Scratch& some : kept.scratch) {
@@ -297,7 +300,7 @@ namespace knn {
             );
         }
         if (Recorder::current() != nullptr) {
-            record(name, operands, given, kept);
+            record(name, operands, given, kept, draws);
         }
         std::vector<std::vector<uint32_t>> blocks(n);
         std::vector<std::optional<Command>> commands(n);
@@ -322,6 +325,10 @@ namespace knn {
                 for (const KeptPlan::Place& place : part.places) {
                     blocks[c][place.word] += address(operands[place.storage], c);
                 }
+                for (const KeptPlan::Place& one : part.numbers) {
+                    const Draw& draw = draws[one.storage / kDrawWords];
+                    blocks[c][one.word] += word_of(draw, one.storage % kDrawWords);
+                }
                 commands[c] = command_of(part.command, blocks[c]);
                 if (check_plans_) {
                     check_plan(name, fresh[c], i, part.command, blocks[c]);
@@ -337,9 +344,18 @@ namespace knn {
         const char* name,
         std::span<const Tensor> operands,
         size_t given,
-        const KeptPlan& kept
+        const KeptPlan& kept,
+        std::span<const Draw> draws
     ) const {
         Recorder& recorder = *Recorder::current();
+        std::vector<int> drawn;  // which of the list's each is
+        for (const Draw& draw : draws) {
+            drawn.push_back(recorder.number_of(draw));
+            if (drawn.back() < 0) {
+                Recorder::breaks("random numbers");
+                return;
+            }
+        }
         for (const KeptPlan::Step& from : kept.steps) {
             for (const uint32_t k : from.writes) {
                 if (recorder.held != nullptr) {
@@ -390,6 +406,13 @@ namespace knn {
                     part->block[place.word] += static_cast<uint32_t>(t.offset);
                     part->places.push_back({place.word, recorder.slot_of(t)});
                 }
+                for (const KeptPlan::Place& number : one->numbers) {
+                    const uint32_t which = number.storage % kDrawWords;
+                    const auto draw = (
+                        static_cast<uint32_t>(drawn[number.storage / kDrawWords])
+                    );
+                    part->given.push_back({number.word, draw * kDrawWords + which});
+                }
             }
             recorder.add(std::move(step));
         }
@@ -418,7 +441,11 @@ namespace knn {
     }
 
     void CardDevice::run(
-        const char* name, std::vector<Tensor> operands, CallKey key, const Planner& plan
+        const char* name,
+        std::vector<Tensor> operands,
+        CallKey key,
+        const Planner& plan,
+        std::span<const Draw> draws
     ) {
         count(name);
         before_reading(operands);
@@ -435,7 +462,7 @@ namespace knn {
             kept = plans_.find(key);
             if (kept && kept->learned) {
                 count("kept_plans");
-                return repeat(name, std::move(operands), *kept, plan);
+                return repeat(name, std::move(operands), *kept, plan, draws);
             }
         }
         std::vector<Scratch> made;
@@ -463,10 +490,12 @@ namespace knn {
         if (records || (keeps && !kept && plans_.again(key))) {
             const size_t given = operands.size() - made.size();
             const auto fresh = (
-                learned(std::span(operands).first(given), planned, made, plan, tabled)
+                learned(
+                    std::span(operands).first(given), planned, made, plan, tabled, draws
+                )
             );
             if (records && fresh) {
-                record(name, operands, given, *fresh);
+                record(name, operands, given, *fresh, draws);
             } else if (records) {
                 Recorder::breaks("a call that its operands' addresses change");
             }
@@ -669,7 +698,7 @@ namespace knn {
                 );
             }
         );
-        if (!fresh || !program.draws.empty()) {
+        if (!fresh) {
             return false;
         }
         const char *const op = current_op(), *const call = fold ? "reduce" : "map";
@@ -693,7 +722,8 @@ namespace knn {
                 operands.push_back(operand.base);
             }
         }
-        run("map",
+        run(
+            "map",
             std::move(operands),
             CallKey::of(program, inputs, outputs),
             [&](Views& see, const plan::Card& at, Commands& commands) {
@@ -704,11 +734,13 @@ namespace knn {
                 for (const Operand& out : outputs) {
                     to.push_back(see(out));
                 }
-                const plan::Program steps = program_of(program);
+                const plan::Program steps = program_of(program, see);
                 plan::plan_map(
                     steps, from, to, list(outputs[0].start(see.card)), at, commands
                 );
-            });
+            },
+            program.draws
+        );
     }
 
     // ---- products ----
@@ -911,7 +943,7 @@ namespace knn {
                 for (const Operand& in : inputs) {
                     from.push_back(see(in));
                 }
-                const plan::Program steps = program_of(program);
+                const plan::Program steps = program_of(program, see);
                 plan::plan_reduce(as, steps, from, list(sizes), {to}, at, commands);
             });
     }
@@ -1017,11 +1049,12 @@ namespace knn {
         const Operand& y,
         const Operand& mean,
         const Operand& rstd,
-        nn::Tail tail
+        nn::Tail tail,
+        bool ones
     ) {
         run("normalize",
             given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
-            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail),
+            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail, ones),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
                     plan::plan_normalize(
@@ -1034,6 +1067,7 @@ namespace knn {
                         see.maybe(mean),
                         see(rstd),
                         tail,
+                        ones,
                         at,
                         commands
                     );
@@ -1151,12 +1185,17 @@ namespace knn {
             }
             out.causal = how.causal;
             out.dropout = how.dropout;
-            out.draw = {how.draw.seed, how.draw.offset, false, list(how.draw.steps)};
+            const Draw draw = see.draw(how.draw, 0);
+            out.draw = {draw.seed, draw.offset, false, list(draw.steps)};
             const Dims first = q.start(see.card);
             for (int i = 0; i < 3; ++i) {
                 out.draw.offset += static_cast<uint64_t>(first[i] * how.draw.steps[i]);
             }
             return out;
+        }
+
+        std::span<const Draw> draws_of(const Attention& how) {
+            return {&how.draw, how.dropout > 0 ? size_t{1} : size_t{0}};
         }
 
         std::vector<Tensor> with_mask(
@@ -1221,7 +1260,8 @@ namespace knn {
         if (lse) {
             operands.push_back(lse);
         }
-        run("attention",
+        run(
+            "attention",
             with_mask(operands, how.mask),
             CallKey::of(key_of(how), q, k, v, out, lse),
             [&](Views& see, const plan::Card& at, Commands& commands) {
@@ -1242,7 +1282,9 @@ namespace knn {
                     at,
                     commands
                 );
-            });
+            },
+            draws_of(how)
+        );
     }
 
     void CardDevice::attention_backward(
@@ -1262,7 +1304,8 @@ namespace knn {
             kept.size() == 4 && kept[2] == 1 && kept[3] == k.shape[2] && k.shape[2] > 1
         );
         plain_attention(how, q, k, rows);
-        run("attention_backward",
+        run(
+            "attention_backward",
             with_mask(
                 {
                     grad.base,
@@ -1299,7 +1342,9 @@ namespace knn {
                     at,
                     commands
                 );
-            });
+            },
+            draws_of(how)
+        );
     }
 
     void CardDevice::max_pool(

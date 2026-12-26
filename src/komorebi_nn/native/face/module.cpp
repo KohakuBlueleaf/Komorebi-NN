@@ -653,6 +653,22 @@ namespace knn::face {
             },
             free
         );
+        m.def(
+            "norm_of_rows",
+            [](
+                const at::Tensor& x,
+                const std::optional<at::Tensor>& weight,
+                const std::optional<at::Tensor>& bias,
+                double eps,
+                at::ScalarType type,
+                bool ones,
+                bool center
+            ) {
+                const naming::Scope scope("layer_norm");
+                return norm_of_rows(x, weight, bias, eps, type, ones, center);
+            },
+            free
+        );
         bind_formula(m);
         // a class of the user's own in Komorebi: komorebi_nn/own.py
         using OwnWords = std::tuple<

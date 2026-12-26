@@ -176,7 +176,8 @@ namespace knn {
         // group (on a view with the groups a dim of their own), batch and RMS
         // normalisation. mean (null without center) and rstd, 1 / sqrt(var + eps):
         // fp32, reduced dims of size 1. With a `tail` y is that function of it, made
-        // before it is written.
+        // before it is written; its type is x's, or `to`: bf16 of an fp32 x. With
+        // `ones` the weight is 1 and what is given.
         struct Normalized {
             Input y, mean, rstd;
         };
@@ -188,7 +189,9 @@ namespace knn {
             const Input& bias,
             double eps,
             bool center = true,
-            nn::Tail tail = nn::Tail::None
+            nn::Tail tail = nn::Tail::None,
+            std::optional<DType> to = {},
+            bool ones = false
         );
 
         // The mean and the variance (over the count) that normalize() has for x: fp32,
@@ -389,7 +392,9 @@ namespace knn {
 
         // The copy of `base` at `at`, its dims in `order` (empty: as they are), its
         // numbers rounded to `bits` bits (0: not; laid()): kept beside it until it is
-        // written, made now when there is none. `base` itself where that is one.
+        // written, made now when there is none. `base` itself where that is one. `bits`
+        // kInRows: its elements in rows, where it lies.
+        static constexpr int kInRows = -1;
         Tensor kept(
             const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
         );
@@ -430,8 +435,8 @@ namespace knn {
         Operand new_like(
             const Input& like, const Dims& shape, Placement at, Call call, int position
         );
-        // A new tensor [B, S, H D] seen as heads [B, H, S, D], where q's lie so too:
-        // joining them again is a view. Null where they do not, or `at` splits them.
+        // A new tensor [B, S, H D] seen as heads [B, H, S, D], where q's lie so or D
+        // is of whole tiles: joining them is a view. Null else, or where `at` splits.
         Input joined_heads(const Input& q, const Dims& shape, Placement at);
         // The copy kept beside `base` at a placement, its dims in `order` (empty: as
         // they are), rounded to `bits` (0: not); null when there is none.
@@ -457,8 +462,15 @@ namespace knn {
         Tensor fresh(
             DType dtype, const Dims& shape, Placement placement, bool rows = false
         );
-        // A new tensor that lies as `like` does, and is seen as it is.
-        Operand fresh_as(const Input& like, Placement at, Call call, int position);
+        // A new tensor that lies as `like` does, and is seen as it is; of its type, or
+        // of `to`.
+        Operand fresh_as(
+            const Input& like,
+            Placement at,
+            Call call,
+            int position,
+            std::optional<DType> to = {}
+        );
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double steps);
         Tensor filled(DType dtype, const Dims& shape, double value);
@@ -470,7 +482,9 @@ namespace knn {
             const Input& bias,
             double eps,
             bool center,
-            nn::Tail tail
+            nn::Tail tail,
+            DType to,
+            bool ones
         );
         NormalizeGrads normalize_backward_in_order(
             const Input& grad,
