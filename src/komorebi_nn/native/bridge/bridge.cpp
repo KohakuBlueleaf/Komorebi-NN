@@ -222,9 +222,7 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(
-        const Tensor& base, Placement at, const Dims& order, int bits
-    ) {
+    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order, int bits) {
         if (order.empty() && base.placement == at) {
             return base;
         }
@@ -836,6 +834,10 @@ namespace knn {
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
+        // the result is not turned after whole tiles: they are read in any order
+        if (lead && !placed && whole_tiles(*lead)) {
+            lead = nullptr;
+        }
         const bool image = lead && in_pixel_rows(*lead);
         const Dims order = (
             image
@@ -1551,10 +1553,11 @@ namespace knn {
     // What a product adds is of the result's shape, in numbers it adds in fp32.
     static void addable(const Input& plus, const Dims& shape) {
         require(
-            !plus || (
-                plus.shape() == shape &&
-                (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
-            ),
+            !plus ||
+                (
+                    plus.shape() == shape &&
+                    (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
+                ),
             "a product adds bf16 or fp32 numbers of its result's shape"
         );
     }
@@ -1610,13 +1613,9 @@ namespace knn {
             return map(e, terms, {&dtype, 1})[0].base;
         };
         if (as[col] == 0) {
-            return (
-                plus
-                    ? sum({})
-                    : bias
-                        ? move(cast(expanded(bias, shape), dtype))
-                        : filled(dtype, shape, 0)
-            );
+            return plus ? sum({})
+                : bias  ? move(cast(expanded(bias, shape), dtype))
+                        : filled(dtype, shape, 0);
         }
 
         std::vector<Way> ways;
@@ -1788,9 +1787,8 @@ namespace knn {
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand line = operand(bias, way.inputs[2], Call::conv, 2);
-        const Operand more = (
-            plus ? image(plus, way.inputs[3], Call::conv, 3) : Operand{}
-        );
+        const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
+                                  : Operand{};
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, line, more, window, out);
         return image_of(out);

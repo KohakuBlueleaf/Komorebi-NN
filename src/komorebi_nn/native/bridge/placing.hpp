@@ -46,6 +46,9 @@ namespace knn {
     // It reads the whole of a tensor of floats in order, and not as matrices in tiles:
     // what is made of it lies in rows too.
     bool in_rows(const Input& in);
+    // Whether the view's tiles are whole tiles of its storage in the view's own order:
+    // a map's reader takes them as they lie (kernels/plan/map.hpp).
+    bool whole_tiles(const Input& in);
 
     // The order a tensor's dims lie in memory, from the slowest: order[k] is a dim.
     // Dims of size 1 keep their place; an expanded or flipped view has the plain order.

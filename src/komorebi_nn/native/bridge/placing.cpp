@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "kernels/plan/map.hpp"
+
 namespace knn {
     namespace {
 
@@ -460,6 +462,28 @@ namespace knn {
 
     bool is_whole(const Input& in) {
         return in.view.sizes == in.base.shape && in_order(in.view, in.base.shape);
+    }
+
+    bool whole_tiles(const Input& in) {
+        const Dims &sizes = in.view.sizes, &steps = in.view.strides;
+        if (in.base.layout != Layout::tile || sizes.size() < 2 || sizes.count() == 0) {
+            return false;
+        }
+        const auto list = [](const Dims& d) {
+            return std::vector<int64_t>(d.begin(), d.end());
+        };
+        const auto type = static_cast<uint8_t>(in.base.dtype);
+        const nn::plan::View view{
+            {0, type, true, list(in.base.shape)},
+            list(sizes),
+            list(steps),
+            in.view.offset
+        };
+        const auto place = nn::plan::View::whole({0, type, true, list(sizes)});
+        return (
+            nn::plan::pages_from(view, place, false) >= 0 ||
+            nn::plan::jumped(view, place).has_value()
+        );
     }
 
     bool in_rows(const Input& in) {
