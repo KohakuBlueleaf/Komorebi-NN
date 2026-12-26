@@ -1,10 +1,13 @@
 // y = (x - mean) rstd weight + bias over the last dimension of tiles: a core holds a
-// tile row in L1, and its statistics in a register, until y is made.
+// tile row in L1, and its statistics in a register, until y is made. Few rows are dealt
+// over several cores each: a core has some of the row's tiles, and tells the others of
+// it what it added up.
 #pragma once
 
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
+#include "../common/place.h"
 #include "../contract/product.h"
 
 namespace nn {
@@ -38,6 +41,10 @@ namespace nn {
         uint32_t ahead;            // batches a core reads at once
         // at_page: the statistics' register, or a softmax's exponentials
         uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
+        // cores that share a row; where the pages lie that they tell one another
+        uint32_t parts, at_sums;
+        // mover A's: which of the row's cores this is, and its tiles of the row
+        uint32_t member, begin, end;
         uint8_t type, weight_type, bias_type, flags;  // `type`: of x
         uint8_t y_type, pad[3];                       // x's, or bf16 of an fp32 x
 
@@ -55,7 +62,7 @@ namespace nn {
         }
 
         uint32_t groups() const {
-            return (wide + 3) / 4;
+            return (end - begin + 3) / 4;
         }
 
         // Slots that mover B writes of a tile row: y's pages by four, the statistics.
@@ -67,24 +74,67 @@ namespace nn {
             return flags & (kWeighted | kBiased);
         }
 
-        // What of a row comes from DRAM together: four tiles, then the one that ends
-        // early. The first ones in turn, from another in each row: another bank.
-        uint32_t whole_batches() const {
+        // The core's tiles of a row that are 32 columns wide.
+        uint32_t whole_tiles() const {
+            return (end < width / 32 ? end : width / 32) - begin;
+        }
+
+        // The core's columns of a row.
+        uint32_t columns() const {
+            return (end * 32 < width ? end * 32 : width) - begin * 32;
+        }
+
+        // Whether all cores of a row read one tile of it besides: they take their pivot
+        // from it, and so their sums add up. Another tile in each row: another bank.
+        bool shares_pivot() const {
+            return parts > 1 && flags & kCentred;
+        }
+
+        uint32_t pivot_tile(uint32_t row) const {
+            return row % (width / 32 < 8 ? width / 32 : 8);
+        }
+
+        // Tiles are dealt by four, as they are written; one that ends early goes to the
+        // last core besides.
+        uint32_t fours() const {
             return (width / 32 + 3) / 4;
         }
 
+        Band tiles_of(uint32_t which) const {
+            const uint32_t each = fours() / parts, more = fours() % parts;
+            const uint32_t first = which * each + (which < more ? which : more);
+            const uint32_t past = first + each + (which < more);
+            const uint32_t stop = which + 1 == parts ? wide : past * 4;
+            return {first * 4, stop - first * 4};
+        }
+
+        // The tile rows of core `rank`: of a shared one it is member rank % parts.
+        Band rows_of(uint32_t rank, uint32_t size) const {
+            if (parts == 1) {
+                return dealt(rows, rank, size);
+            }
+            const uint32_t row = rank / parts;
+            return {row, row < rows ? 1u : 0u};
+        }
+
+        // What of a row comes from DRAM together: four tiles, then the one that ends
+        // early. The first ones in turn, from another in each row: another bank.
+        uint32_t whole_batches() const {
+            return (whole_tiles() + 3) / 4;
+        }
+
         uint32_t batches() const {
-            return whole_batches() + (width % 32 != 0);
+            return whole_batches() + (end * 32 > width);
         }
 
         // The `i`-th batch of tiles of a row.
         Band batch(uint32_t row, uint32_t i) const {
-            const uint32_t all = whole_batches(), tiles = width / 32;
+            const uint32_t all = whole_batches(), tiles = whole_tiles();
             if (i == all) {
-                return {tiles, 1};
+                return {width / 32, 1};
             }
             const uint32_t first = (row + i) % all * 4;
-            return {first, tiles - first < 4 ? tiles - first : 4};
+            return {begin + first, tiles - first < 4 ? tiles - first : 4};
         }
 
         // Pages of the weight, and of the bias.
@@ -114,7 +164,11 @@ namespace nn {
         return (0x52 >> (i & 7) & 1) != 0;
     }
 
-    constexpr uint32_t kNormRowsAt = 256;  // the NormRows, after the block
+    constexpr uint32_t kShare = 1;   // pack to mover A: the core's sums are in L1
+    constexpr uint32_t kJoined = 1;  // mover A to compute: the others' are here
+
+    constexpr uint32_t kMostTogether = 16;  // cores of a row: their pages are L1
+    constexpr uint32_t kNormRowsAt = 256;   // the NormRows, after the block
     constexpr uint32_t kMostHeld = 3;
     constexpr uint32_t kNormHeadBytes = 512;
 

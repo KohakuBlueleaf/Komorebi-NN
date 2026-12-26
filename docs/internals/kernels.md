@@ -714,9 +714,26 @@ has the cases); the floor is x read and y written at 495.6 GB/s:
 | 1 x 4,096 x 640 | 21.2 | 34.2 |
 | 2 x 4,096 x 640 | 42.3 | 62.5 |
 
-A row has one core. One image of 1,280 columns has 32 rows, so 32 cores; its tiles on 96 cores, without the
-exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for: the 88 cores
-without a row are no loss.
+**A row dealt over cores.** Of a row a core makes a tile in 0.45 us, 250 cycles to add it up and 350 for y, and with
+one core a row 32 rows took as long as 1,024. So where there are cores to spare each row is dealt over up to 16 of them
+(`share_rows`), by four tiles, as they are written. The row's cores take their pivot from the same tile of it, another
+one in each row, so that not all read the same bank; their sums then simply add up. Pack leaves a core's state register
+in L1, mover A sends its two faces that hold sums to the row's other cores, and when all are here compute adds them, on
+every core in the same order, so that all have the same bits. The weight and the bias are waited for only then. The row's
+first core writes the statistics. Since these cores write into one another's memory the command is `exclusive`. Where
+DRAM is the limit, from about 2,048 rows of 1,280 on, a row stays on one core.
+
+One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one core a row and dealt:
+
+| Rows | 640 columns | 1,280 | 2,048 | 4,096 |
+|---:|---:|---:|---:|---:|
+| 32 | 14.8, 13.8 | 23.3, 13.3 | 33.1, 13.3 | 59.8, 15.7 |
+| 256 | 15.2, 13.5 | 23.5, 13.8 | 33.6, 15.0 | 60.0, 20.9 |
+| 512 | 14.8, 13.8 | 23.5, 15.2 | 33.2, 18.7 | 59.9, 28.1 |
+| 1,024 | 15.3, 15.3 | 25.3, 20.7 | 35.5, 27.9 | 62.3, 51.8 |
+| 2,048 | 20.7, 20.4 | 36.5, 35.4 | 55.0, 53.9 | 109.5, 107.3 |
+
+Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
 
 In a chain, with an earlier cut:
 
@@ -728,8 +745,7 @@ In a chain, with an earlier cut:
 
 It is not taken (`plan_rows` says no, and the next section's commands run) for rows under 32
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
-so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
-takes 69 us so and 108 in pieces, and by the plan's estimate one of about 170 tiles as long in both.
+so long that even dealt they are slower than all cores on pieces of them.
 
 y may be bf16 of an fp32 x: the vector unit rounds it, and its pages, half as long, lie in L1 behind those of x that are
 read again. The weight and the bias may have a row for each matrix, or for several: mover A then reads them for each tile row

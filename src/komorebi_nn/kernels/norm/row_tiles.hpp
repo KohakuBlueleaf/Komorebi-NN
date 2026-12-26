@@ -110,11 +110,11 @@ namespace nn {
             uint32_t drained
         ) {
             const uint32_t begin = first & ~3u, end = first + tiles;
-            if (end % 4 != 0 && end != p_.wide) {
+            if (end % 4 != 0 && end != p_.end) {
                 return true;  // a slot has four
             }
             Slot* slot = reinterpret_cast<Slot*>(arena_ + p_.at_slots);
-            slot += row.seat * p_.writes() + begin / 4;
+            slot += row.seat * p_.writes() + (begin - p_.begin) / 4;
             *slot = {
                 row.data + begin * y_bytes_,
                 p_.y_page + row.row * p_.wide + begin,

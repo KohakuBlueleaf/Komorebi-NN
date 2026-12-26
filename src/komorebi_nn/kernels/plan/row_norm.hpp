@@ -85,6 +85,8 @@ namespace nn::plan {
         p.type = type;
         p.y_type = y.store.type;
         p.wide = side.wide;
+        p.parts = 1;
+        p.end = side.wide;
         p.rows = side.pages / side.wide;
         p.width = x.sizes[rank - 1];
         return x_page >= 0 && y_page >= 0;
@@ -100,6 +102,7 @@ namespace nn::plan {
         room(p.at_slots, uint64_t(kMostHeld) * p.writes() * 64);
         room(p.at_lines, kMostHeld * 256);
         room(p.at_page, page);
+        room(p.at_sums, p.parts > 1 ? uint64_t(p.parts) * 4096 : 0);
         room(
             p.at_affine,
             p.scaled() ? uint64_t(p.each != 0 ? kMostHeld : 1) * p.affine_bytes() : 0
@@ -193,6 +196,30 @@ namespace nn::plan {
         return true;
     }
 
+    // Deals each row over the cores that make it soonest. In us: 0.45 a tile of the
+    // longest share; 2 and 0.4 a core for what they tell one another; never less than
+    // DRAM takes for x and y. Fitted at 32 to 1,920 rows of 320 to 4,096 columns.
+    inline void share_rows(RowNorm& p, const Card& card) {
+        const double moved = double(p.rows) * p.wide * (p.page_bytes() + p.y_bytes());
+        const auto time = [&](uint32_t parts) {
+            RowNorm now = p;
+            now.parts = parts;
+            const uint32_t share = (
+                std::max(now.tiles_of(0).count, now.tiles_of(parts - 1).count)
+            );
+            const double told = parts == 1 ? 0 : 2 + 0.4 * parts;
+            return std::max(0.45 * share + told, moved / 585e3);
+        };
+        const uint32_t most = std::min({p.fours(), card.cores / p.rows, kMostTogether});
+        double least = time(1) - 1.5;  // cores that wait for one another must gain that
+        for (uint32_t parts = 2; parts <= most; ++parts) {
+            if (time(parts) < least) {
+                least = time(parts);
+                p.parts = parts;
+            }
+        }
+    }
+
     // Whether it planned y = (x - mean) rstd weight + bias over the last dimension;
     // with `ones` the weight is 1 and what is given.
     inline bool plan_rows(
@@ -235,9 +262,11 @@ namespace nn::plan {
         const float over = 1.0 / double(p.width), least = eps;
         std::memcpy(&p.over, &over, 4);
         std::memcpy(&p.eps, &least, 4);
-        // a row is one core's, 10 us and 0.46 a page: few long ones are quicker as
-        // reductions and maps on all cores, 83 us and 2.8 a page of an even share
-        const auto [most, even] = shares_of(p, card);
+        // 10 us and 0.46 a page of a core's: few long rows are quicker as reductions
+        // and maps on all cores, 83 us and 2.8 a page of an even share
+        share_rows(p, card);
+        const auto [rows, even] = shares_of(p, card);
+        const double most = rows * p.tiles_of(0).count / p.wide;
         if (0.46 * most > 73 + 2.8 * even) {
             return false;
         }
@@ -262,7 +291,10 @@ namespace nn::plan {
         kept(&rstd, p.rstd);
         Command command;
         command.kernel = Kernel::normalize;
-        command.cores = card.cores;  // which has which rows: common/place.h
+        // which has which rows: RowNorm::rows_of; a core that has none only takes the
+        // others' turn at the DRAM bank that the block lies in
+        command.cores = std::min(card.cores, p.rows * p.parts);
+        command.exclusive = p.parts > 1;  // its cores write to one another
         command.reads = {p.x};
         if (weight != nullptr) {
             command.reads.push_back(p.weight);
@@ -276,8 +308,13 @@ namespace nn::plan {
         }
         append(command.block, &p, 1);
         command.cuts = {[p, size = command.cores](uint32_t rank, Patches& made) {
-            const Band rows = dealt(p.rows, rank, size);
-            made.add(p.y_page + rows.first * p.wide, rows.count * p.wide);
+            const Band rows = p.rows_of(rank, size);
+            if (p.parts == 1) {
+                made.add(p.y_page + rows.first * p.wide, rows.count * p.wide);
+            } else if (rows.count != 0) {
+                const Band tiles = p.tiles_of(rank % p.parts);
+                made.add(p.y_page + rows.first * p.wide + tiles.first, tiles.count);
+            }
         }};
         commands.push_back(std::move(command));
         for (const auto& [made, view] : after) {

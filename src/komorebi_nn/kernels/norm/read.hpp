@@ -4,9 +4,10 @@
 #include <stdint.h>
 
 #include "../common/reads.hpp"
+#include "../common/team.hpp"
 #include "../common/tokens.hpp"
 #include "../common/write.hpp"
-#include "../common/place.h"
+#include "../contract/cells.hpp"
 #include "row_norm.h"
 
 namespace nn {
@@ -39,7 +40,9 @@ namespace nn {
             uint32_t work,
             uint32_t drained,
             uint32_t freed,
-            const Band& rows
+            uint32_t cells,
+            uint32_t rank,
+            uint32_t size
         ) :
             core_(core),
             p_(p),
@@ -47,13 +50,16 @@ namespace nn {
             work_(work),
             drained_(drained),
             freed_(freed),
-            own_(rows),
+            cell_(cell_at(cells, kTeams)),
+            first_(rank - p.member),
+            own_(p.rows_of(rank, size)),
             batches_(p.batches()),
             writes_(p.writes()) {
             core.produce(work);
             core.consume(freed);
             core.consume(drained);
             depth_ = get_local_cb_interface(work).fifo_num_pages;
+            shares_ = p.parts > 1 && own_.count != 0;
         }
 
         bool run() {
@@ -73,13 +79,28 @@ namespace nn {
             }
             if (unread(drained_) != 0) {  // a part of the last row that is this mover's
                 invalidate_l1_cache();
-                write_slot(
-                    *reinterpret_cast<const Slot*>(*l1_words(get_read_ptr(drained_)))
-                );
+                const uint32_t word = *l1_words(get_read_ptr(drained_));
+                if (word == kShare) {
+                    share();
+                } else {
+                    write_slot(*reinterpret_cast<const Slot*>(word));
+                    ++written_;
+                }
                 cb_pop_front(drained_, 1);
-                ++written_;
             }
             if (given_ == own_.count * batches_) {
+                if (shares_) {
+                    if (
+                        unread(work_) != depth_ && valued(0) &&
+                        heard_all(cell_, p_.parts, p_.member)
+                    ) {
+                        *l1_words(cell_) = 0;
+                        push(kJoined);
+                        shares_ = false;
+                    }
+                    read_values();
+                    return false;
+                }
                 if (!ended_ && unread(work_) != depth_) {
                     push(kEnd);
                     ended_ = true;
@@ -88,9 +109,7 @@ namespace nn {
             }
             give_landed();
             if (begun_ == rows_ * batches_) {
-                if (valued_ < (p_.each != 0 ? rows_ : rows_ != 0)) {
-                    read_affine();
-                }
+                read_values();
                 if (rows_ < own_.count && rows_ - written_ / writes_ < p_.held) {
                     begin_row();
                 }
@@ -98,6 +117,19 @@ namespace nn {
                 begin_batch();
             }
             return false;
+        }
+
+        // The core's sums to the others that have tiles of its row.
+        void share() {
+            const uint32_t at = arena_ + p_.at_sums + p_.member * 4096;
+            for (uint32_t i = 1, to = p_.member; i < p_.parts; ++i) {
+                to = to + 1 == p_.parts ? 0 : to + 1;
+                // of the page the faces that hold the sums, the first and the third
+                noc_async_write(at, core_.core_noc(first_ + to, at), 1024);
+                send_part(
+                    core_, first_ + to, at + 2048, at + 2048, 1024, cell_, p_.member
+                );
+            }
         }
 
         void begin_row() {
@@ -125,8 +157,18 @@ namespace nn {
                     read_page(p_.with, from, bytes, to, bytes);
                 }
             }
+            if (i == 0 && p_.shares_pivot()) {
+                const uint32_t t = p_.pivot_tile(row.row);
+                read_page(p_.x, page + t, bytes, row.data + t * bytes, bytes);
+            }
             noc_async_read_set_trid(0);  // only then is the id's count whole (ReadRoom)
             ++begun_;
+        }
+
+        void read_values() {
+            if (valued_ < (p_.each != 0 ? rows_ : rows_ != 0)) {
+                read_affine();
+            }
         }
 
         // The weight's and the bias' values for the next row that has its own, or for
@@ -148,14 +190,16 @@ namespace nn {
             noc_async_read_set_trid(0);
         }
 
-        // The row's values from element `first` of a dense storage on, a multiple of 32
-        // as DRAM gives them, as pages whose first is the first column.
+        // The core's columns of the row's values, which stand from element `first` of a
+        // dense storage on, a multiple of 32 as DRAM gives them, in pages whose first
+        // is the row's first column.
         void read_line(uint32_t address, uint32_t first, uint8_t type, uint32_t to) {
             const uint32_t shift = item_shift(type);
-            for (uint32_t at = 0, n; at < p_.width; at += n) {
+            const uint32_t end = p_.begin * 32 + p_.columns();
+            for (uint32_t at = p_.begin * 32, n; at < end; at += n) {
                 const uint32_t in = at % kPageItems, from = (first + at) % kPageItems;
                 n = kPageItems - (in > from ? in : from);
-                n = n < p_.width - at ? n : p_.width - at;
+                n = n < end - at ? n : end - at;
                 read_page(
                     address,
                     (first + at) / kPageItems,
@@ -167,13 +211,18 @@ namespace nn {
             }
         }
 
+        // Whether the weight's and the bias' values for row `of` are here.
+        bool valued(uint32_t of) {
+            return valued_ > (p_.each != 0 ? of : 0) && flushed(kValuesTag);
+        }
+
         void give_landed() {
             if (given_ == begun_ || unread(work_) == depth_ || !flushed(tag(given_))) {
                 return;
             }
             const uint32_t of = given_ / batches_;
             const bool ends = given_ + 1 == (of + 1) * batches_;
-            if (ends && (valued_ <= (p_.each != 0 ? of : 0) || !flushed(kValuesTag))) {
+            if (ends && !shares_ && !valued(of)) {
                 return;  // y comes next
             }
             NormRow* const row = row_at(of % p_.held);
@@ -223,9 +272,11 @@ namespace nn {
         Core& core_;
         const RowNorm& p_;
         const uint32_t arena_, work_, drained_, freed_;
+        const uint32_t cell_, first_;      // the others' word; the row's first core
         const Band own_;                   // rows
         const uint32_t batches_, writes_;  // of a row
         bool ended_ = false;
+        bool shares_;          // its sums are still to be joined with others'
         uint32_t valued_ = 0;  // rows whose values are asked for, or 1
         uint32_t depth_;
         uint32_t rows_ = 0;               // begun
@@ -242,7 +293,8 @@ namespace nn {
         uint32_t drained,
         uint32_t freed,
         uint32_t rank,
-        uint32_t size
+        uint32_t size,
+        uint32_t cells = 0
     ) {
         NN_PART();
         if (block.bytes != sizeof(RowNorm)) {
@@ -251,12 +303,23 @@ namespace nn {
         for (uint32_t i = 0; i < sizeof(RowNorm) / 4; ++i) {
             l1_words(arena)[i] = block.words[i];
         }
-        const RowNorm& p = *reinterpret_cast<const RowNorm*>(arena);
+        RowNorm& p = *reinterpret_cast<RowNorm*>(arena);
+        if (p.parts > 1) {
+            p.member = rank % p.parts;
+            const Band tiles = p.tiles_of(p.member);
+            p.begin = tiles.first;
+            p.end = tiles.first + tiles.count;
+            if (p.member != 0) {
+                p.flags &= ~(kKeepMean | kKeepRstd);  // the first writes them
+            }
+        }
         if (!give(core, work, arena)) {
             return false;
         }
-        const Band rows = dealt(p.rows, rank, size);
-        return RowReader<Core>(core, p, arena, work, drained, freed, rows).run();
+        return (
+            RowReader<Core>(core, p, arena, work, drained, freed, cells, rank, size)
+                .run()
+        );
     }
 
     // Starts to read `count` fp32 of a dense storage from element `first` on; returns

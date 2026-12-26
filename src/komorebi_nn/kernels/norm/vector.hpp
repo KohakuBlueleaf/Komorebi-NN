@@ -21,7 +21,7 @@ namespace nn::rows {
 
     // The state register, by band: while tiles are added the pivot and the sums of the
     // distances from it and of their squares; then the factors and the statistics.
-    constexpr uint32_t kPivot = 0, kSum = 2, kSquares = 16;
+    constexpr uint32_t kSum = 0, kSquares = 2, kPivot = 16;
     constexpr uint32_t kTimes = 0, kPlus = 2, kMean = 16, kRstd = 18;
 
     inline void set_steps() {
@@ -147,15 +147,61 @@ namespace nn::rows {
 #pragma GCC unroll 0
             for (uint32_t band = 0; band < 4; ++band) {
                 if ((face & 1) == 0) {
-                    one(std::integral_constant<uint32_t, state(0)>{}, columns);
-                    one(std::integral_constant<uint32_t, state(0) - 1>{}, columns - 1);
+                    one(std::integral_constant<uint32_t, state(kPivot)>{}, columns);
+                    one(
+                        std::integral_constant<uint32_t, state(kPivot) - 1>{},
+                        columns - 1
+                    );
                 } else {
-                    one(std::integral_constant<uint32_t, state(0) - 8>{}, columns - 16);
-                    one(std::integral_constant<uint32_t, state(0) - 9>{}, columns - 17);
+                    one(
+                        std::integral_constant<uint32_t, state(kPivot) - 8>{},
+                        columns - 16
+                    );
+                    one(
+                        std::integral_constant<uint32_t, state(kPivot) - 9>{},
+                        columns - 17
+                    );
                 }
             }
         }
         ckernel::math::clear_dst_reg_addr();
+    }
+
+    // The sums of a row's cores, their state registers brought into 0 .. count - 1,
+    // added up in this one's; the pivot is the same in all.
+    template <uint32_t row>
+    [[gnu::always_inline]] inline void join_band(uint32_t count, bool begins) {
+        constexpr uint32_t at = kState * kTile + row;
+        if (begins) {
+            TTI_SFPMOV(0, p_sfpu::LCONST_0, 2, 0);
+            TTI_SFPMOV(0, p_sfpu::LCONST_0, 3, 0);
+        } else {
+            TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, at + kSum);
+            TTI_SFPLOAD(3, kFp32, ADDR_MOD_7, at + kSquares);
+        }
+        TTI_REPLAY(0, 4, 1, 1);
+        TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, row + kSum);
+        TTI_SFPLOAD(1, kFp32, kNextTile, row + kSquares);
+        TTI_SFPMAD(0, p_sfpu::LCONST_1, 2, 2, 0);
+        TTI_SFPMAD(1, p_sfpu::LCONST_1, 3, 3, 0);
+#pragma GCC unroll 0
+        for (uint32_t i = 1; i < count; ++i) {
+            TTI_REPLAY(0, 4, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+        TTI_SFPSTORE(2, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at + kSum);
+        TTI_SFPSTORE(3, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at + kSquares);
+    }
+
+    __attribute__((noinline)) void join(uint32_t count, bool begins) {
+        join_band<0>(count, begins);
+        join_band<4>(count, begins);
+        join_band<8>(count, begins);
+        join_band<12>(count, begins);
+        join_band<32>(count, begins);
+        join_band<36>(count, begins);
+        join_band<40>(count, begins);
+        join_band<44>(count, begins);
     }
 
     // The sums made the statistics, and y = x times + plus.
