@@ -15,6 +15,7 @@ namespace nn {
         kBiased = 4,
         kKeepMean = 8,
         kKeepRstd = 16,
+        kPaired = 64,     // y beside g, for a softmax's gradient (softmax_grad.hpp)
         kLogarithm = 32,  // of a softmax (softmax.hpp), which has none of the others
     };
 
@@ -22,19 +23,25 @@ namespace nn {
     struct RowNorm {
         uint32_t x, x_page, y, y_page;  // bank addresses, and the views' first pages
         uint32_t weight, weight_page, bias, bias_page;  // dense, a value a column
-        uint32_t mean, rstd;                            // dense, a value a row
-        uint32_t rows;                                  // tile rows
-        uint32_t wide;                                  // tiles of one
-        uint32_t width;                                 // its columns
-        uint32_t eps, over;                             // fp32 bits; over: 1 / width
-        uint32_t held;                                  // tile rows in L1 at once
-        uint32_t ahead;                                 // batches a core reads at once
+        uint32_t with, with_page;  // kPaired: tiles as x's, a row's behind x's
+        uint32_t mean, rstd;       // dense, a value a row
+        uint32_t rows;             // tile rows
+        uint32_t wide;             // tiles of one
+        uint32_t width;            // its columns
+        uint32_t eps, over;        // fp32 bits; over: 1 / width
+        uint32_t held;             // tile rows in L1 at once
+        uint32_t ahead;            // batches a core reads at once
         // at_page: the statistics' register, or a softmax's exponentials
         uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
         uint8_t type, weight_type, bias_type, flags;  // `type`: of x and y
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);
+        }
+
+        // Of a tile row in L1.
+        uint32_t row_bytes() const {
+            return (flags & kPaired ? 2 : 1) * wide * page_bytes();
         }
 
         uint32_t groups() const {

@@ -63,6 +63,9 @@ namespace knn {
             const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
         ) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
+        void softmax_backward(
+            const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
+        ) override;
         void normalize(
             const Operand& x,
             const Operand& weight,

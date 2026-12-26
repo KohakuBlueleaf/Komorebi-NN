@@ -73,6 +73,54 @@ namespace nn::plan {
         plan_map(last.give(0), last.inputs, {out}, {}, card, commands);
     }
 
+    // The gradient of plan_softmax's x from g, that of its result y: y (g - sum(g y)),
+    // of a logarithm g - exp(y) sum(g).
+    inline void plan_softmax_backward(
+        const View& g,
+        const View& y,
+        size_t dim,
+        bool log,
+        const View& dx,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        if (
+            dim + 1 == y.sizes.size() &&
+            plan_softmax_grad_rows(g, y, log, dx, card, commands)
+        ) {
+            return;
+        }
+        const uint32_t dims = 1u << dim;
+        const View sum = between(y.sizes, dims, dx, card);
+        Steps terms;
+        terms.read(0, g);
+        if (!log) {
+            terms.with(Op::mul, 0, &y, 1);
+        }
+        plan_reduce(
+            {ReduceOp::sum, dims},
+            terms.give(0),
+            terms.inputs,
+            y.sizes,
+            {sum},
+            card,
+            commands
+        );
+        Steps last;
+        if (log) {
+            last.read(0, y);
+            last.step(Op::exp, 0, 0);
+            last.with(Op::mul, 0, &sum, 1);
+            last.read(1, g);
+            last.step(Op::sub, 0, 1, 0);
+        } else {
+            last.read(0, g);
+            last.with(Op::sub, 0, &sum, 1);
+            last.with(Op::mul, 0, &y, 1);
+        }
+        plan_map(last.give(0), last.inputs, {dx}, {}, card, commands);
+    }
+
     // y = (x - mean) rstd weight + bias over `dims`, rstd = 1 / sqrt(var + eps); null:
     // no weight, no bias, a mean of 0.
     inline void plan_normalize(

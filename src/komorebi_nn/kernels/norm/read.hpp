@@ -100,10 +100,7 @@ namespace nn {
         void begin_row() {
             const uint32_t seat = rows_ % p_.held;
             *row_at(seat) = {
-                arena_ + p_.at_rows + seat * p_.wide * p_.page_bytes(),
-                own_.first + rows_,
-                seat,
-                0
+                arena_ + p_.at_rows + seat * p_.row_bytes(), own_.first + rows_, seat, 0
             };
             ++rows_;
         }
@@ -119,6 +116,11 @@ namespace nn {
             const uint32_t page = p_.x_page + row.row * p_.wide;
             for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
                 read_page(p_.x, page + t, bytes, row.data + t * bytes, bytes);
+                if (p_.flags & kPaired) {
+                    const uint32_t to = row.data + (p_.wide + t) * bytes;
+                    const uint32_t from = p_.with_page + row.row * p_.wide + t;
+                    read_page(p_.with, from, bytes, to, bytes);
+                }
             }
             ++begun_;
         }
