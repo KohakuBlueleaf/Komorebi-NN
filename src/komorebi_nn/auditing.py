@@ -50,6 +50,7 @@ class Call:
     verdict: str = "rounding"
     note: str = ""
     results: list = field(default_factory=list)  # a judging.Verdict each
+    full: float = None  # its error at HiFi4, where it was made there
 
     @property
     def worst(self):
@@ -86,6 +87,11 @@ def _shown(x):
     return f"{str(x.dtype)[6:]} {'x'.join(map(str, x.shape)) or 'one'}"
 
 
+def _type(inputs):
+    """The type of the first of a call's inputs, as _shown() wrote it."""
+    return inputs[0].split()[0] if inputs else ""
+
+
 def _range(x):
     """A tensor's numbers in words, for a message."""
     if not judging.is_real(x) or x.is_complex() or not x.numel():
@@ -110,10 +116,11 @@ class audit(TorchDispatchMode):
     `where`: only the calls of a module ("blocks.3"), of a line ("model.py:120") or of
     an operator ("linear"), or a list of such. `feed`: what the next call reads, the
     "card"'s result or the "cpu"'s, rounded to its type. `elements`: of a larger result
-    a sample of so many is compared."""
+    a sample of so many is compared, and of a costly one a sample of its rows; None
+    compares all, as "cpu" does."""
 
     def __init__(
-        self, look="calls", *, where=None, feed="card", stop=True, elements=1 << 22
+        self, look="calls", *, where=None, feed="card", stop=True, elements=1 << 18
     ):
         super().__init__()
         if look not in ("calls", "nan"):
@@ -122,7 +129,7 @@ class audit(TorchDispatchMode):
             raise ValueError(f'the next call is fed by "card" or "cpu", not {feed!r}')
         self.look, self.feed, self.stop = look, feed, stop
         self.where = [where] if isinstance(where, str) else list(where or [])
-        self.elements = elements
+        self.elements = elements if feed == "card" else None
         self.calls = []  # those looked at, a Call each
         self.passed = 0  # calls outside `where`
         self.unseen = 0  # calls that torch's dispatcher did not bring here
@@ -273,7 +280,7 @@ class audit(TorchDispatchMode):
         def host_of(x):
             if not _on_tt(x):
                 return x
-            copy = x.detach().cpu().clone()
+            copy = x.detach().cpu()
             there.add(id(copy))
             return copy
 
@@ -343,6 +350,7 @@ class audit(TorchDispatchMode):
         if now != "HiFi4":
             with numerics(fidelity="HiFi4"):
                 full = repeated()
+            call.full = max(v.whole for v in full)
             if all(v.right for v in full):
                 call.verdict = "fidelity"
                 call.note = f"right at HiFi4, made at {now}"
@@ -358,10 +366,10 @@ class audit(TorchDispatchMode):
     def __str__(self):
         return self.table()
 
-    def table(self, rows=20, by="call"):
-        """The first call that is wrong, the `rows` furthest from what rounding
-        explains, what was not checked, and what this says. `by`: a row for each "call"
-        (an operator with its inputs), "operator" or "module"."""
+    def table(self, rows=20, by="operator", nearest=5):
+        """The first call that is wrong; a row for each kind of call, the furthest from
+        what rounding explains first; the `nearest` single calls to the bound or beyond
+        it; what was not checked, and what this says. `by`: "operator" or "module"."""
         if self.look == "nan":
             return self._nan_table()
         counts = collections.Counter(c.verdict for c in self.calls)
@@ -383,7 +391,7 @@ class audit(TorchDispatchMode):
                 "  " + (v.why or self._numbers(v)),
             ]
             lines += [f"  {c.note}"] if c.note else []
-        lines += ["", *self._rows(rows, by)]
+        lines += ["", *self._rows(rows, by), *self._nearest(nearest)]
         left = collections.Counter(
             (c.operator, c.note) for c in self.calls if c.verdict == "not checked"
         )
@@ -410,40 +418,62 @@ class audit(TorchDispatchMode):
         )
 
     def _rows(self, rows, by):
-        """One for each kind of call, by its worst."""
         kinds = collections.defaultdict(list)
         key = {
-            "call": lambda c: (c.operator, c.verdict, *c.inputs[:3]),
-            "operator": lambda c: (c.operator, c.verdict, c.inputs[0].split()[0]),
-            "module": lambda c: (c.module, c.verdict),
+            "operator": lambda c: f"{c.operator} {_type(c.inputs)}",
+            "module": lambda c: c.module or "(no module)",
         }[by]
         for c in self.calls:
             if c.results:
                 kinds[key(c)].append(c)
-        worst = sorted(
-            ((max(cs, key=lambda c: c.worst.far), len(cs)) for cs in kinds.values()),
-            key=lambda one: -one[0].worst.far,
-        )
+        kinds = sorted(kinds.items(), key=lambda k: -max(c.worst.far for c in k[1]))
         lines = [
-            "error over what rounding explains",
-            f"{'whole':>7} {'worst':>7} {'relative':>9} {'calls':>6}  verdict   "
-            "operator, inputs, where",
+            "The error over what rounding explains. Bounds: "
+            f"{judging.WHOLE:.0f} over all elements, {judging.WORST:.0f} at the worst "
+            f"one; {judging.FINE:.0f} times as much where all inputs are fp32",
+            f"{'':13}all elements    worst one   relative     at",
+            "calls wrong  median  most  median  most      most  HiFi4  " + by,
         ]
-        for c, n in worst[:rows]:
-            v = c.worst
-            part = f" [{v.elements} of {v.of}]" if v.elements < v.of else ""
-            numbers = (
-                f"{'-':>7} {'-':>7} {'-':>9}"
-                if v.why
-                else f"{v.whole:7.1f} {v.worst:7.1f} {v.relative:9.1e}"
-            )
-            given = ", ".join(c.inputs[:3]) + (", .." if len(c.inputs) > 3 else "")
+        for name, calls in kinds[:rows]:
+            found = [v for c in calls for v in c.results if not v.why]
+            wrong = sum(c.verdict != "rounding" for c in calls)
+            full = [c.full for c in calls if c.full is not None]
+            numbers = " " * 36
+            if found:
+                whole = sorted(v.whole for v in found)
+                worst = sorted(v.worst for v in found)
+                numbers = (
+                    f"{whole[len(whole) // 2]:6.2f} {whole[-1]:5.2f}  "
+                    f"{worst[len(worst) // 2]:6.1f} {worst[-1]:5.1f}   "
+                    f"{max(v.relative for v in found):7.1e}"
+                )
+            at = f"{max(full):5.2f}" if full else f"{'-':>5}"
+            lines.append(f"{len(calls):5} {wrong or '-':>5}  {numbers}  {at}  {name}")
+        if len(kinds) > rows:
+            lines.append(f"  and {len(kinds) - rows} kinds nearer to exact")
+        some = [v for c in self.calls for v in c.results if v.elements < v.of]
+        if some:
             lines.append(
-                f"{numbers} {n:6}  {c.verdict:9} {c.operator}, {given}{part}, {c.place}"
-                + (f": {v.why}" if v.why else "")
+                f"Of {len(some)} results a sample was compared: rows, or elements, in "
+                "every tile (elements=None compares all)"
             )
-        if len(worst) > rows:
-            lines.append(f"  and {len(worst) - rows} kinds nearer")
+        return lines
+
+    def _nearest(self, count):
+        """Single calls, those furthest from exact, one for each shape and operator."""
+        worst = {}
+        for c in sorted(self.calls, key=lambda c: -c.worst.far if c.results else 1):
+            if c.results and c.worst.far > 0:
+                worst.setdefault((c.operator, *c.inputs), c)
+        lines = ["", "Nearest to the bounds, or beyond them:"] if worst else []
+        for c in list(worst.values())[:count]:
+            v = c.worst
+            part = f", {v.elements} of {v.of} compared" if v.elements < v.of else ""
+            told = (
+                v.why or f"{v.whole:.2f} and {v.worst:.1f}, relative {v.relative:.1e}"
+            )
+            lines.append(f"  {c.operator}, {c.verdict}: {told}{part}")
+            lines.append(f"    of {', '.join(c.inputs[:4])}, at {c.place}")
         return lines
 
     def _meaning(self):
