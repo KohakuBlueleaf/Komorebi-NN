@@ -53,7 +53,6 @@ namespace nn::plan {
         double clear = 678;      // a tile's padding made zero
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 66, along = 86, over = 110, sent = 40;
-        double beside = 4;  // the order of the norm of what runs side by side
         double hot = 0.38;  // of the reads that wait in one bank
         // Of the DRAM's time, what a gather's makers wait beside `read`: measured, with
         // it the choice among ten cuts of eight convolutions is within 4 % of the best.
@@ -64,6 +63,17 @@ namespace nn::plan {
         double cycles = 1e30;
         double compute = 0, dram = 0, movers = 0;  // the parts that run side by side
     };
+
+    // The time of parts that run side by side, some of it one after another: their norm
+    // of order 4.
+    inline double beside(std::initializer_list<double> times) {
+        double sum = 0;
+        for (const double time : times) {
+            const double some = std::max(time, 0.0);
+            sum += some * some * some * some;
+        }
+        return std::sqrt(std::sqrt(sum));
+    }
 
     inline uint32_t up(uint64_t n, uint64_t of) {
         return static_cast<uint32_t>((n + of - 1) / of);
@@ -450,26 +460,18 @@ namespace nn::plan {
         });
         const double blocks = blocks_of(p), writes = out / costs.dram / blocks;
         const double stalls = p.in_place ? (blocks - 1) * writes : 0;
-        double sum = 0;
-        for (
-            const double time :
-            {
-                e.compute,
-                e.dram - begins,
-                noc_a,
-                noc_b,
-                e.movers,
-                cast_a,
-                cast_b,
-                places_a,
-                places_b
-            }
-        ) {
-            sum += std::pow(std::max(time, 0.0), costs.beside);
-        }
-        e.cycles = (
-            costs.start + begins + std::pow(sum, 1 / costs.beside) + stalls + writes
-        );
+        const double together = beside({
+            e.compute,
+            e.dram - begins,
+            noc_a,
+            noc_b,
+            e.movers,
+            cast_a,
+            cast_b,
+            places_a,
+            places_b
+        });
+        e.cycles = costs.start + begins + together + stalls + writes;
         return e;
     }
 
@@ -480,6 +482,8 @@ namespace nn::plan {
         p.sub_n = m >= 2 && n >= 2 ? 2 : m >= 2 ? 1 : std::min(n, 4u);
     }
 
+    constexpr uint32_t kMostInner = 128;  // tiles of a chunk along the channels and taps
+
     // The sizes of a chunk worth trying: all taps of some channel tiles, or some taps
     // of one.
     inline std::vector<std::pair<uint32_t, uint32_t>> chunk_sizes(
@@ -489,7 +493,7 @@ namespace nn::plan {
         uint32_t last = 0;
         for (
             const uint32_t inner :
-            {128u, 80u, 64u, 48u, 40u, 32u, 24u, 16u, 12u, 8u, 6u, 4u, 3u, 2u, 1u}
+            {kMostInner, 80u, 64u, 48u, 40u, 32u, 24u, 16u, 12u, 8u, 6u, 4u, 3u, 2u, 1u}
         ) {
             const uint32_t c = std::min(channels, inner / taps);
             if (c != 0 && c != last) {
@@ -606,6 +610,21 @@ namespace nn::plan {
         const bool one = p.groups * p.pieces == 1;
         p.held_a = one && p.down == 1 && p.across > 1 && !p.a.turned;
         p.held_b = one && p.across == 1 && p.down > 1;
+    }
+
+    // Whether the sums and chunks of `p` alone, two at least of an operand that streams,
+    // are past `arena` bytes: no way to bring them fits.
+    inline bool too_large(const Product& p, uint32_t arena) {
+        const uint64_t inner = p.block_t * p.block_c, chunks = chunks_of(p);
+        const bool one = p.groups * p.pieces == 1;
+        const uint64_t a = one && p.down == 1 ? 1 : std::min<uint64_t>(2, chunks);
+        const uint64_t b = one && p.across == 1 ? 1 : std::min<uint64_t>(2, chunks);
+        return (
+            (straight(p) ? 0 : uint64_t(p.block_m) * p.block_n * kSumBytes) +
+                inner * p.block_m * tile_bytes(p.a.type) * a +
+                inner * p.block_n * tile_bytes(p.b.type) * b >
+            arena
+        );
     }
 
     // The shortest way to bring the operands of `p` and take its results that fits and
@@ -751,7 +770,10 @@ namespace nn::plan {
             }
         }
         const double out = double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
-        return costs.start + (reads + out + out / blocks_of(p)) / costs.dram;
+        return (
+            costs.start + out / blocks_of(p) / costs.dram +
+            beside({compute_of(p, costs), (reads + out) / costs.dram})
+        );
     }
 
     // Keeps the whole result in L1 after the command where there is room.
@@ -768,10 +790,89 @@ namespace nn::plan {
         }
     }
 
+    // What a cut of the cores takes at the least, whatever its blocks are.
+    struct Floor {
+        double m, n;     // tiles of the fullest core's rows and columns
+        double compute;  // its products, sums and results
+        double sends_a = 0, sends_b = 1e30;  // a tile's casts
+        double copies_b = 1e30;              // reads of b
+    };
+
+    inline Floor floor_of(Product p, const Card& card, const Costs& costs) {
+        Floor floor{
+            double(up(p.rows, row_bands(p))), double(up(p.columns, column_bands(p)))
+        };
+        const uint32_t shares = p.split_x * p.split_y, c = up(p.channels, shares);
+        const double sums = floor.m * floor.n * p.turns;
+        const double chunks = up(uint64_t(c) * p.taps, kMostInner);
+        const double end = costs.sum + costs.finish / shares;
+        floor.compute = (
+            sums * (double(c) * p.taps + p.joined) * costs.phases[p.fidelity] +
+            p.turns * chunks * costs.chunk +
+            sums * (chunks > 1 ? (chunks - 1) * costs.sum + end
+                               : std::min(costs.packed, end)) +
+            (shares > 1 ? p.turns * costs.exchange + sums * costs.share : 0)
+        );
+        for (const auto& [across, down] : shares_of(p)) {
+            p.share_x = across;
+            p.share_y = down;
+            const Sends sends = sends_of(p, card, costs);
+            floor.sends_a = sends.a;
+            floor.sends_b = std::min(floor.sends_b, sends.b);
+            floor.copies_b = std::min(floor.copies_b, double(copies_of_b(p)));
+        }
+        return floor;
+    }
+
+    // What no plan of `p` in `down` x `across` blocks of `block_m` tile rows is shorter
+    // than; more blocks take longer. An operand held for all blocks is read once.
+    inline double least_of(
+        const Product& p,
+        const Floor& floor,
+        const Costs& costs,
+        Copies* copies,
+        uint32_t block_m,
+        double down,
+        double across
+    ) {
+        const double shares = p.split_x * p.split_y;
+        const double k = double(up(p.channels, p.split_x * p.split_y)) * p.taps;
+        const double whole = double(p.channels) * p.taps * p.runs;
+        const double size_a = tile_bytes(p.a.type), size_b = tile_bytes(p.b.type);
+        // Tiles that come to a core; two movers at most make and cast them.
+        const double a = floor.m * k * p.turns * across;
+        const double b = floor.n * k * p.turns * down;
+        double read = p.rows * whole * across, make = a * costs.issue;
+        if (p.gather) {
+            const double groups = double(p.cells) * row_bands(p) * shares;
+            read = (
+                copies->need(block_m, p.taps).read * k / p.taps * p.turns * down *
+                across * groups * costs.gathered
+            );
+            make = (
+                (read / groups * costs.read + a * 2 * copies->runs() * costs.copy +
+                 read * size_a / costs.dram * costs.serial) /
+                column_bands(p)
+            );
+        }
+        const double bytes = (
+            read * size_a + p.columns * whole * floor.copies_b * down * size_b +
+            double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type)
+        );
+        return costs.start + beside({
+            floor.compute,
+            bytes / costs.dram,
+            std::max(make, b * costs.issue) / 2,
+            a * size_a / 2048 * floor.sends_a / 2,
+            b * size_b / 2048 * floor.sends_b / 2
+        });
+    }
+
     // The best blocks for the cores of `p`; its cycles are 1e30 where none take less
     // than `most`.
     inline Estimate best_blocks(
         Product& p,
+        const Floor& floor,
         const Card& card,
         const Costs& costs,
         Banks& banks,
@@ -804,8 +905,12 @@ namespace nn::plan {
             if (least_of(q, costs) >= time.cycles) {
                 return true;  // too slow, and smaller blocks are slower
             }
-            if (least_of(q, costs, banks, copies) >= time.cycles) {
-                return false;  // as bring() says of what takes longer
+            // As bring() says of what does not fit or takes longer.
+            if (
+                too_large(q, kArenaBytes) ||
+                least_of(q, costs, banks, copies) >= time.cycles
+            ) {
+                return false;
             }
             const Estimate now = bring(q, card, costs, banks, copies, time.cycles);
             if (now.cycles < time.cycles) {
@@ -829,9 +934,21 @@ namespace nn::plan {
             }
         }
         const auto sizes = chunk_sizes(p.taps, c);
+        const auto least = [&](uint32_t down, uint32_t across) {
+            const uint32_t block_m = std::min(up(m, down), 255u), block_n = up(n, across);
+            return least_of(
+                p, floor, costs, copies, block_m, double(m) / block_m, up(n, block_n)
+            );
+        };
         for (uint32_t down = 1; down <= m; down += up(down, 4)) {
+            if (least(down, 1) >= time.cycles) {
+                break;
+            }
             bool fitted = false;
             for (uint32_t across = 1; across <= n && !fitted; across += up(across, 4)) {
+                if (least(down, across) >= time.cycles) {
+                    break;
+                }
                 for (const auto& [taps, channels] : sizes) {
                     if (taps == p.taps && channels == c && down * across > 1) {
                         continue;
@@ -862,11 +979,12 @@ namespace nn::plan {
         uint32_t cells;
     };
 
+    // By the row bands, column bands and shares of a cell.
+    using CoreCuts = std::map<std::array<uint32_t, 3>, CoreCut>;
+
     // The best layout of each cut a grid holds: the most cells, then the fewest sends.
-    inline std::map<std::array<uint32_t, 3>, CoreCut> core_cuts(
-        const Card& card, const Costs& costs, bool one
-    ) {
-        std::map<std::array<uint32_t, 3>, CoreCut> cuts;
+    inline CoreCuts core_cuts(const Card& card, const Costs& costs, bool one) {
+        CoreCuts cuts;
         const uint32_t high = card.cores / card.columns;
         const auto divisors = [](uint32_t n, auto each) {
             for (uint32_t d = 1; d <= n; ++d) {
@@ -935,14 +1053,24 @@ namespace nn::plan {
 
     // Fills the cores and blocks of `p`, whose whole is set, with the shortest form.
     inline Estimate choose(
-        Product& p, const Card& card, const Costs& costs, Copies* copies
+        Product& p,
+        const CoreCuts& cuts,
+        const Card& card,
+        const Costs& costs,
+        Copies* copies
     ) {
         Banks banks(card.banks);
         Product best = p;
         Estimate time;
-        // The least each cut can take, by the products of its fullest core alone.
-        std::vector<std::pair<double, Product>> all;
-        for (const auto& [bands, cut] : core_cuts(card, costs, p.runs == 1)) {
+        // The cuts, those that may be shortest first.
+        struct Cut {
+            double least;
+            Floor floor;
+            Product p;
+        };
+
+        std::vector<Cut> all;
+        for (const auto& [bands, cut] : cuts) {
             const auto [rows, columns, shares] = bands;
             const uint32_t cells = std::min(p.runs, cut.cells);
             const double turns = up(p.runs, cells);
@@ -963,21 +1091,20 @@ namespace nn::plan {
             q.split_x = cut.split_x;
             q.split_y = cut.split_y;
             q.turns = turns;
-            const double least = (
-                costs.phases[p.fidelity] * turns * up(p.rows, rows) *
-                up(p.columns, columns) * up(p.channels, shares) * p.taps
-            );
-            all.push_back({costs.start + least, q});
+            const Floor floor = floor_of(q, card, costs);
+            const uint32_t block = std::min<uint32_t>(floor.m, 255);  // the highest
+            const double down = floor.m / block;
+            all.push_back({least_of(q, floor, costs, copies, block, down, 1), floor, q});
         }
-        std::sort(all.begin(), all.end(), [](const auto& x, const auto& y) {
-            return x.first < y.first;
+        std::sort(all.begin(), all.end(), [](const Cut& x, const Cut& y) {
+            return x.least < y.least;
         });
-        for (auto& [least, q] : all) {
+        for (auto& [least, floor, q] : all) {
             if (least >= time.cycles) {
                 break;
             }
             const Estimate now = (
-                best_blocks(q, card, costs, banks, copies, time.cycles)
+                best_blocks(q, floor, card, costs, banks, copies, time.cycles)
             );
             if (now.cycles < time.cycles) {
                 time = now;
@@ -1239,7 +1366,12 @@ namespace nn::plan {
             if (source) {
                 copies = std::make_unique<Copies>(*source);
             }
-            const Estimate time = choose(p, card, {}, copies.get());
+            const bool one = p.runs == 1;
+            CoreCuts& cuts = cuts_[one];
+            if (cuts.empty()) {
+                cuts = core_cuts(card, {}, one);
+            }
+            const Estimate time = choose(p, cuts, card, {}, copies.get());
             if (time.cycles >= 1e30) {
                 throw std::runtime_error(
                     "product: no block of it fits the arena of " +
@@ -1255,6 +1387,7 @@ namespace nn::plan {
 
     private:
         Keep keep_;
+        CoreCuts cuts_[2];  // of the grid: for a batch, and for one matrix
         std::map<std::vector<uint8_t>, Made> made_;
     };
 
