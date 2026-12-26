@@ -229,7 +229,7 @@ too, and the backward pass draws the same ones again instead of keeping them.
 
 **Where it ends.** In the backward pass the sums for a head's keys must fit into a core. With 1,024 keys they do; 4,096
 are taken in ranges, a command for each, and the parts of the queries' gradient are added at the end. Float32 inputs, a
-mask beside a causal order, a mask that is itself trained and heads 1,024 numbers wide are made of ordinary calls.
+mask of its own for each query beside a causal order, a mask that is itself trained and heads 1,024 numbers wide are made of ordinary calls.
 
 The other families are simpler, and most of torch is made of them:
 

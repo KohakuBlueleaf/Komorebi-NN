@@ -298,6 +298,14 @@ namespace knn::face {
             };
         }
 
+        // A mask alike for all queries of a head, whose rows the kernels read.
+        bool reads_rows(const OptTensor& mask, const T& k) {
+            return (
+                given(mask) && mask->dim() >= 2 && mask->size(-2) == 1 &&
+                mask->size(-1) == k.size(2) && k.size(2) > 1
+            );
+        }
+
         // Asks `question`, Bridge::attends or attends_backward, about one call.
         bool kernel(
             bool (Bridge::*question)(DType, const Dims&, const Dims&, bool) const,
@@ -308,8 +316,7 @@ namespace knn::face {
             bool lengths = false  // the kernel reads the mask's rows itself
         ) {
             const bool plain = (
-                !(call.mask && call.causal && !lengths) &&
-                call.scale >= kLeastScale
+                !(call.mask && call.causal && !lengths) && call.scale >= kLeastScale
             );
             return (bridge().*question)(
                 held_as(q.scalar_type()),
@@ -351,16 +358,13 @@ namespace knn::face {
                 sums_kept() || q.requires_grad() || k.requires_grad() ||
                 v.requires_grad()
             );
+            const bool lengths = reads_rows(mask, k);
             const bool backward = (
-                trains && kernel(&Bridge::attends_backward, q, k, v, call)
+                trains && kernel(&Bridge::attends_backward, q, k, v, call, lengths)
             );
             // With dropout both directions go one way: the composed form numbers the
             // weights of shared heads differently.
             const bool composed = share > 0 && trains && !backward;
-            const bool lengths = (
-                given(mask) && mask->dim() >= 2 && mask->size(-2) == 1 &&
-                mask->size(-1) == k.size(2) && k.size(2) > 1
-            );
             if (!composed && kernel(&Bridge::attends, q, k, v, call, lengths)) {
                 const bool with_sums = backward;
                 const auto r = (
@@ -397,7 +401,12 @@ namespace knn::face {
             AttentionCall call = how(q, mask, causal, scale);
             call.dropout = share;
             call.draw = draw_of(share, seed, offset);
-            if (!kernel(&Bridge::attends_backward, q, k, v, call)) {
+            const OptTensor given_mask = (
+                mask.defined() && mask.numel() > 0 ? OptTensor(mask) : OptTensor()
+            );
+            if (!kernel(
+                &Bridge::attends_backward, q, k, v, call, reads_rows(given_mask, k)
+            )) {
                 const Dropout dropout{share, call.draw};
                 const auto g = (
                     Composed(q, k, v, mask, causal, call.scale, dropout).backward(grad)
@@ -449,12 +458,16 @@ namespace knn::face {
                 at::_fused_sdp_choice(q, k, v, mask, share, causal) ==
                     static_cast<int64_t>(at::SDPBackend::overrideable)
             ) {
-                return std::get<0>(at::_scaled_dot_product_fused_attention_overrideable(
-                    q, k, v, mask, share, causal, false, scale
-                ));
+                return (
+                    std::get<0>(at::_scaled_dot_product_fused_attention_overrideable(
+                        q, k, v, mask, share, causal, false, scale
+                    ))
+                );
             }
-            return at::native::scaled_dot_product_attention(
-                q, k, v, mask, share, causal, scale, gqa
+            return (
+                at::native::scaled_dot_product_attention(
+                    q, k, v, mask, share, causal, scale, gqa
+                )
             );
         }
 

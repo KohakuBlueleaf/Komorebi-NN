@@ -500,6 +500,13 @@ in one command. The matrix of scores never leaves the registers.
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0; one whose keys all have the same finite value, however low, gives their softmax.
+- A mask alike for all queries ([B or 1, H or 1, 1, K]: padding) is read by the movers, a row a head of
+  a batch, and no mask tiles are made of it. Padding is one value over one run of keys, the others False,
+  -inf, or -5000 and less beside a 0. It is kept as the run: keys outside it are not computed, and the
+  tiles at its ends take one of
+  eight tiles of 0 and -1e30. A row of any other values becomes one tile a tile of keys, made by the
+  movers. A bool mask reaches the kernel as bool. The gradients read it the same way, and both allow
+  `is_causal` beside it.
 - Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
   `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
   they say so before it meets v. The sum of P is taken before. The backward draws the same tile
@@ -507,7 +514,7 @@ in one command. The matrix of scores never leaves the registers.
   keep numbers of their own, at the same rate. `python docs/measure/dropout.py` reads the mask of
   many calls and tells its rate and whether neighbours go together.
 - Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
-- fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
+- fp32, a mask of a row a query beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
 At HiFi2, a call in a row on one P150A: 2 x 10 heads x 4096 x 4096 x 64 takes 1.22 ms, 2 x 20

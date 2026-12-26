@@ -145,9 +145,10 @@ namespace nn {
                 p, side, number, [&](uint32_t page, uint32_t slot, uint32_t offset) {
                     for (uint32_t i = 0; i < packets; ++i) {
                         while (
-                            many && noc_available_transactions(noc_index, tag) == 0
+                            many && noc_available_transactions(noc_index, tag) <= 1
                         ) {
-                            // the tag's counter holds no more reads
+                            // the tag's counter holds no more reads, or one, which may be
+                            // the last, not counted yet (ReadRoom in contract/pages.hpp)
                         }
                         noc_async_read_one_packet(
                             page_noc(address, page, page_bytes, offset + i * face),
@@ -184,6 +185,7 @@ namespace nn {
                 if (p.keep != 0) {
                     bring(p.to, tag);
                 }
+                noc_async_read_set_trid(0);  // the last read is counted from here on
                 ++asked;
                 return true;
             }

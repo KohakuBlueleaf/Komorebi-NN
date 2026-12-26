@@ -786,8 +786,10 @@ namespace knn {
                 const plan::View* line = bias.base ? &in[2] : nullptr;
                 const plan::View* sum = plus.base ? &in[3] : nullptr;
                 const std::vector<int64_t> sizes = list(out.views[c].sizes);
-                return plan::plan_conv(
-                    in[0], in[1], line, sum, how, sizes, to, fidelity, at...
+                return (
+                    plan::plan_conv(
+                        in[0], in[1], line, sum, how, sizes, to, fidelity, at...
+                    )
                 );
             }
         );
@@ -1209,7 +1211,11 @@ namespace knn {
         const Operand& dk,
         const Operand& dv
     ) {
-        plain_attention(how, q, k);
+        const Dims kept = how.mask ? how.mask.shape : Dims{};
+        const bool rows = (
+            kept.size() == 4 && kept[2] == 1 && kept[3] == k.shape[2] && k.shape[2] > 1
+        );
+        plain_attention(how, q, k, rows);
         run("attention_backward",
             with_mask(
                 {
