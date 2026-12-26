@@ -93,10 +93,9 @@ namespace nn::rows {
         });
     }
 
-    // Register `at` with -infinity in columns `columns` and on: no exponential there.
-    // `half`: a bf16's bits in the low half.
-    __attribute__((noinline)) void shut(uint32_t at, int32_t columns, bool half) {
-        const uint32_t none = half ? 0xFF80 : 0xFF800000;
+    // Register `at` with the bits `none` in columns `columns` and on: what adds
+    // nothing.
+    __attribute__((noinline)) void shut(uint32_t at, int32_t columns, uint32_t none) {
         ckernel::math::clear_dst_reg_addr();
 #pragma GCC unroll 0
         for (uint32_t i = 0; i < kVectors; ++i) {
@@ -315,6 +314,198 @@ namespace nn::rows {
                 TTI_REPLAY(0, length, 0, 0);
             }
             ckernel::math::clear_dst_reg_addr();
+        }
+    }
+
+    // ---- the gradients ----
+
+    // The registers of y's pair, beside those of g and dx.
+    constexpr uint32_t kWith = 4;
+
+    // One vector of columns of a tile of g into the sums, L1; `by`: times y's, two
+    // registers on.
+    template <bool half, bool by, uint32_t row, uint32_t i>
+    [[gnu::always_inline]] inline void total_vector() {
+        constexpr uint32_t mode = half ? kBits : kFp32, at = row + kColumns[i];
+        constexpr uint32_t step = i == 3 ? kNextTile : ADDR_MOD_7;
+        TTI_SFPLOAD(0, mode, (by ? ADDR_MOD_7 : step), at);
+        if constexpr (by) {
+            TTI_SFPLOAD(2, mode, step, at + 2 * kTile);
+        }
+        if constexpr (half) {
+            TTI_SFPSHFT(16, 0, 0, 1);
+            if constexpr (by) {
+                TTI_SFPSHFT(16, 0, 2, 1);
+            }
+        }
+        TTI_SFPMAD(0, (by ? 2 : p_sfpu::LCONST_1), 1, 1, 0);
+    }
+
+    template <bool half, bool by, uint32_t row>
+    [[gnu::always_inline]] inline void total_band(uint32_t tiles) {
+        constexpr uint32_t at = kState * kTile + row;
+        constexpr uint32_t length = 4 * (1 + half) * (1 + by) + 4;
+        TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, at + kTotal);
+        TTI_REPLAY(0, length, 1, 1);
+        total_vector<half, by, row, 0>();
+        total_vector<half, by, row, 1>();
+        total_vector<half, by, row, 2>();
+        total_vector<half, by, row, 3>();
+#pragma GCC unroll 0
+        for (uint32_t tile = 1; tile < tiles; ++tile) {
+            TTI_REPLAY(0, length, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+        TTI_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at + kTotal);
+    }
+
+    // Tiles 0 .. tiles - 1 into the sums.
+    template <bool half, bool by>
+    __attribute__((noinline)) void total(uint32_t tiles) {
+        total_band<half, by, 0>(tiles);
+        total_band<half, by, 4>(tiles);
+        total_band<half, by, 8>(tiles);
+        total_band<half, by, 12>(tiles);
+        total_band<half, by, 32>(tiles);
+        total_band<half, by, 36>(tiles);
+        total_band<half, by, 40>(tiles);
+        total_band<half, by, 44>(tiles);
+    }
+
+    // The lanes' sums made the rows' own, negative, and the constants of what follows.
+    __attribute__((noinline)) void end_total(bool log, bool wide) {
+        each_band([]() __attribute__((always_inline)) {
+            store(state(kFactor), -across(load_f(state(kTotal))));
+        });
+        if (!log) {
+            sfpi::vConstIntPrgm0 = 0x8000;  // for rounding
+        } else if (wide) {
+            exact_constants();
+        } else {
+            short_constants();
+        }
+    }
+
+    // The steps between two marks, recorded for a half of a tile's first band and
+    // repeated for its others.
+    template <uint32_t length>
+    [[gnu::always_inline]] inline void other_bands() {
+#pragma GCC unroll 7
+        for (uint32_t band = 1; band < 8; ++band) {
+            if (band == 4) {
+                TTI_INCRWC(0, 8, 0, 0);
+                TTI_INCRWC(0, 8, 0, 0);
+            }
+            TTI_REPLAY(0, length, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
+    // Tiles `first` .. `first + tiles - 1` of g made y (g - sum).
+    template <bool half>
+    __attribute__((noinline)) void slope(uint32_t first, uint32_t tiles) {
+        constexpr uint32_t mode = half ? kBits : kFp32, one = p_sfpu::LCONST_1;
+        constexpr uint32_t length = 11 + 6 * half;
+        constexpr uint32_t format = (
+            half ? sfpi::SFPSTORE_MOD0_FMT_HI16 : sfpi::SFPSTORE_MOD0_FMT_FP32
+        );
+#pragma GCC unroll 0
+        for (uint32_t side = 0; side < 2 * tiles; ++side) {
+            const uint32_t from = (side >> 1) * kTile + (side & 1) * 16;
+            const uint32_t g = first * kTile + from, y = kWith * kTile + from;
+            TTI_REPLAY(0, length, 1, 1);
+            TT_SFPLOAD(0, mode, ADDR_MOD_7, g);
+            TT_SFPLOAD(1, mode, ADDR_MOD_7, g + 2);
+            TT_SFPLOAD(2, mode, ADDR_MOD_7, y);
+            TT_SFPLOAD(3, mode, ADDR_MOD_7, y + 2);
+            if constexpr (half) {
+                TTI_SFPSHFT(16, 0, 0, 1);
+                TTI_SFPSHFT(16, 0, 1, 1);
+                TTI_SFPSHFT(16, 0, 2, 1);
+                TTI_SFPSHFT(16, 0, 3, 1);
+            }
+            TTI_SFPLOAD(4, kFp32, ADDR_MOD_7, kState * kTile + kFactor);
+            TTI_SFPMAD(0, one, 4, 0, 0);
+            TTI_SFPMAD(1, one, 4, 1, 0);
+            TTI_SFPMAD(0, 2, p_sfpu::LCONST_0, 0, 0);
+            TTI_SFPMAD(1, 3, p_sfpu::LCONST_0, 1, 0);
+            if constexpr (half) {
+                TTI_SFPIADD(0, p_sfpu::LREG12, 0, sfpi::SFPIADD_MOD1_CC_NONE);
+                TTI_SFPIADD(0, p_sfpu::LREG12, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+            }
+            TT_SFPSTORE(0, format, ADDR_MOD_7, g);
+            TT_SFPSTORE(1, format, kNextBand, g + 2);
+            other_bands<length>();
+        }
+    }
+
+    // Tiles `first` .. of g, fp32, made g - exp(y) sum, the exponential as in `powers`.
+    __attribute__((noinline)) void log_slope(uint32_t first, uint32_t tiles) {
+        constexpr uint32_t one = p_sfpu::LCONST_1, length = 17;
+        load_const(4, 0.00967151299f);
+        load_const(5, 0.0555073395f);
+        load_const(6, 0.240222424f);
+        load_const(7, 0.693147004f);
+#pragma GCC unroll 0
+        for (uint32_t side = 0; side < 4 * tiles; ++side) {
+            const uint32_t from = (side >> 2) * kTile + kColumns[side & 3];
+            TTI_REPLAY(0, length, 1, 1);
+            TT_SFPLOAD(0, kFp32, ADDR_MOD_7, kWith * kTile + from);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, kNothing);
+            TTI_SFPSWAP(0, 0, 2, 1);
+            TTI_SFPMAD(0, kPerLog, kNearest, 1, 0);
+            TTI_SFPMAD(1, one, kNearest, 2, 2);
+            TTI_SFPMAD(0, kPerLog, 2, 2, 2);
+            TTI_SFPMAD(kFifth, 2, 4, 3, 0);
+            TTI_SFPSHFT(23, 0, 1, 1);
+            TTI_SFPMAD(3, 2, 5, 3, 0);
+            TTI_SFPMAD(3, 2, 6, 3, 0);
+            TTI_SFPMAD(3, 2, 7, 3, 0);
+            TTI_SFPMAD(3, 2, one, 3, 0);
+            TT_SFPLOAD(0, kFp32, ADDR_MOD_7, first * kTile + from);  // as in `powers`
+            TTI_SFPIADD(0, 1, 3, sfpi::SFPIADD_MOD1_CC_NONE);
+            TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, kState * kTile + kFactor);
+            TTI_SFPMAD(3, 2, 0, 0, 0);
+            TT_SFPSTORE(
+                0, sfpi::SFPSTORE_MOD0_FMT_FP32, kNextBand, first * kTile + from
+            );
+            other_bands<length>();
+        }
+    }
+
+    // The same of bf16, the exponential as in `short_powers`: its steps lose a NaN,
+    // which is added to g before.
+    __attribute__((noinline)) void short_log_slope(uint32_t first, uint32_t tiles) {
+        constexpr uint32_t length = 20;
+        load_const(4, kC0);
+        TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);  // for rounding
+        load_const(7, kUnity);
+#pragma GCC unroll 0
+        for (uint32_t side = 0; side < 4 * tiles; ++side) {
+            const uint32_t from = (side >> 2) * kTile + kColumns[side & 3];
+            const uint32_t g = first * kTile + from;
+            TTI_REPLAY(0, length, 1, 1);
+            TT_SFPLOAD(0, kBits, ADDR_MOD_7, kWith * kTile + from);
+            TTI_SFPSHFT(16, 0, 0, 1);
+            TTI_SFPMAD(0, kPerLog, 7, 0, 0);  // u
+            TTI_SFPLOADI(1, sfpi::SFPLOADI_MOD0_FLOATB, kLeastPower);
+            TTI_SFPSWAP(0, 0, 1, 1);
+            TT_SFPLOAD(3, kBits, ADDR_MOD_7, g);
+            TTI_SFPSHFT(16, 0, 3, 1);
+            TTI_SFPMAD(0, p_sfpu::LCONST_0, 3, 3, 0);
+            TTI_SFPSHFT(9, 0, 0, 5);
+            TTI_SFPSETEXP(127, 0, 1, 1);  // m
+            TTI_SFPMAD(1, 1, p_sfpu::LCONST_0, 2, 0);
+            TTI_SFPLOAD(6, kFp32, ADDR_MOD_7, kState * kTile + kFactor);
+            TTI_SFPMAD(2, kCube, kLinear, 2, 0);
+            TTI_SFPMAD(2, 1, 4, 2, 0);
+            TTI_SFPNOP;
+            TTI_SFPSETEXP(0, 2, 0, 2);
+            TTI_SFPMAD(0, 6, 3, 3, 0);
+            TTI_SFPNOP;  // as in `powers`
+            TTI_SFPIADD(0, 5, 3, sfpi::SFPIADD_MOD1_CC_NONE);
+            TT_SFPSTORE(3, sfpi::SFPSTORE_MOD0_FMT_HI16, kNextBand, g);
+            other_bands<length>();
         }
     }
 

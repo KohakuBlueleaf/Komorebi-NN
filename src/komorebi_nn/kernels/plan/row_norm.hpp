@@ -61,7 +61,7 @@ namespace nn::plan {
         room(p.at_affine, p.scaled() ? 2 * 4096 * uint64_t(p.affine_pages()) : 0);
         p.at_rows = at;
         p.ahead = 2;  // batches: with 8 the last core has its tiles 3 us later
-        const uint64_t row = uint64_t(p.wide) * p.page_bytes();
+        const uint64_t row = p.row_bytes();
         if (at + row > kArenaBytes) {
             return false;
         }
@@ -107,6 +107,38 @@ namespace nn::plan {
         command.kernel = Kernel::softmax;
         command.cores = card.cores;
         command.reads = {p.x};
+        command.writes = {p.y};
+        append(command.block, &p, 1);
+        commands.push_back(std::move(command));
+        return true;
+    }
+
+    // Whether it planned the gradient of a softmax over the last dimension, or of its
+    // logarithm, from the gradient g of its result y.
+    inline bool plan_softmax_grad_rows(
+        const View& g,
+        const View& y,
+        bool log,
+        const View& dx,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        RowNorm p{}, other{};
+        if (!rows_of_tiles(g, dx, p) || !rows_of_tiles(y, dx, other)) {
+            return false;
+        }
+        p.with = other.x;
+        p.with_page = other.x_page;
+        p.flags = kPaired | (log ? kLogarithm : 0);
+        // else 45 us and 6 a page of an even share, 4 of a logarithm
+        const auto [most, even] = shares_of(p, card);
+        if (kShortTile * most > 45 + (log ? 4 : 6) * even || !lay_rows(p, 0)) {
+            return false;
+        }
+        Command command;
+        command.kernel = Kernel::softmax_backward;
+        command.cores = card.cores;
+        command.reads = {p.x, p.with};
         command.writes = {p.y};
         append(command.block, &p, 1);
         commands.push_back(std::move(command));
