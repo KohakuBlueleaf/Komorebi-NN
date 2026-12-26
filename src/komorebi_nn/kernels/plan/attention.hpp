@@ -506,19 +506,27 @@ namespace nn::plan {
         );
         place(p.at_blank, 2 * kSumBytes);  // and a tile of -1
         place(p.at_masks, mask_bytes(p));
-        place(p.at_lse, p.slots_rows * rows * kSumBytes);
+        // the logarithms' tiles and, after a pass, the means' behind them
+        const uint64_t lines = p.pass == kGivenMeans ? 2 : 1;
+        place(p.at_lse, p.slots_rows * rows * kSumBytes * lines);
         place(p.at_rows, p.slots_rows * rows * tiles * kBf16Tile);
         place(p.at_turned, rows * keys * kBf16Tile);
         place(p.at_state, rows * kSumBytes);
         place(p.at_p, pairs);
         place(p.at_d, pairs);
-        place(p.at_dq, rows * (p.head + 1) * kSumBytes);  // dq, then r a row
-        place(p.at_sums, p.keys * keys * kSumBytes);
+        // dq, then r a row; the pass keeps only r, and no sums of keys
+        place(p.at_dq, rows * (p.pass == kMeansPass ? 1 : p.head + 1) * kSumBytes);
+        place(p.at_sums, p.pass == kMeansPass ? 0 : p.keys * keys * kSumBytes);
         place(p.at_keys, p.slots_keys * block);
         place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
-        place(p.at_came, p.strip > 1 ? uint64_t(p.strip) * p.chunk * kSumBytes : 0);
+        place(
+            p.at_came,
+            p.strip > 1 && p.pass != kMeansPass
+                ? uint64_t(p.strip) * p.chunk * kSumBytes
+                : 0
+        );
         place(p.at_out, uint64_t(p.places) * result_bytes(p));
-        place(p.at_lines, p.slots_rows * rows * kLineBytes);
+        place(p.at_lines, p.slots_rows * rows * kLineBytes * lines);
         return at <= kArenaBytes;
     }
 
@@ -530,17 +538,25 @@ namespace nn::plan {
         p.places = 1;
         AttentionBackward best = p;
         uint32_t most = 0;
+        // All keys in one block, where one command takes them, come before more pairs:
+        // else D's rows are centred by a pass, about a forward's work.
+        bool one = false;
         for (const uint32_t slots : {2u, 1u}) {
             p.slots_rows = p.slots_keys = slots;
             for (uint32_t keys = std::min(p.keys, 32u); keys > 0; keys /= 2) {
                 p.block_keys = keys;
                 p.blocks = up(p.keys, keys);
+                const bool alone = p.blocks == 1 && p.dq.type != kFp32;
                 const uint32_t share = up(p.rows, p.strip);
                 for (uint32_t rows = std::min(share, 8u); rows; --rows) {
                     p.block_rows = rows;
-                    if (rows * keys * slots > most && lay_out(p)) {
+                    const bool more = (
+                        (alone && !one) || (alone == one && rows * keys * slots > most)
+                    );
+                    if (more && lay_out(p)) {
                         most = rows * keys * slots;
                         best = p;
+                        one = alone;
                     }
                 }
             }
@@ -684,42 +700,57 @@ namespace nn::plan {
             ) *
             seen_share(p.weights, p.rows, p.keys)
         );
-        AttentionBackward best{};
+        // The strip whose estimate is least, with the blocks that fit at it.
         double least = 1e30;
-        for (uint32_t strip = std::min(high, p.rows); strip > 0; --strip) {
-            if (rates.strip != 0 && strip != rates.strip) {
-                continue;
+        const auto cheapest = [&](const AttentionBackward& from) {
+            AttentionBackward best{};
+            least = 1e30;
+            for (uint32_t strip = std::min(high, from.rows); strip > 0; --strip) {
+                if (rates.strip != 0 && strip != rates.strip) {
+                    continue;
+                }
+                AttentionBackward now = from;
+                now.strip = strip;
+                now.strips = std::min(high / strip * card.columns, heads);
+                if (!narrow || range == 0 || !best_blocks(now)) {
+                    continue;
+                }
+                const uint32_t mine = up(heads, now.strips);
+                const double reads = now.blocks == 1 ? 1 : now.share * head_turns(now);
+                const double sums = double(now.keys) * key_tiles(now);
+                const double compute = (
+                    double(mine) * now.share * up(now.rows, strip) * now.keys * pair
+                );
+                const double dram = (
+                    heads * sums * (reads + 1) * kBf16Tile / rates.pair_dram
+                );
+                const double exchange = (
+                    mine *
+                    (
+                        strip == 1
+                            ? rates.pair_alone
+                            : sum_rounds(now) * rates.exchange + sums * rates.share
+                    )
+                );
+                const bool pass = now.blocks > 1 || ranges > 1;
+                const double cycles = (
+                    (rates.start + std::max(compute, dram) + exchange) *
+                    (pass ? 1.4 : 1)  // the pass before them
+                );
+                if (cycles < least) {
+                    least = cycles;
+                    best = now;
+                }
             }
-            AttentionBackward now = p;
-            now.strip = strip;
-            now.strips = std::min(high / strip * card.columns, heads);
-            if (!narrow || range == 0 || !best_blocks(now)) {
-                continue;
-            }
-            const uint32_t mine = up(heads, now.strips);
-            const double reads = now.blocks == 1 ? 1 : now.share * head_turns(now);
-            const double sums = double(now.keys) * key_tiles(now);
-            const double compute = (
-                double(mine) * now.share * up(now.rows, strip) * now.keys * pair
-            );
-            const double dram = (
-                heads * sums * (reads + 1) * kBf16Tile / rates.pair_dram
-            );
-            const double exchange = (
-                mine *
-                (
-                    strip == 1
-                        ? rates.pair_alone
-                        : sum_rounds(now) * rates.exchange + sums * rates.share
-                )
-            );
-            const double cycles = rates.start + std::max(compute, dram) + exchange;
-            if (cycles < least) {
-                least = cycles;
-                best = now;
-            }
+            return best;
+        };
+        AttentionBackward best = cheapest(p);
+        // Keys in several blocks or commands: D's rows are centred by a pass first.
+        if (best.strip != 0 && (best.blocks > 1 || ranges > 1)) {
+            p.pass = kGivenMeans;
+            best = cheapest(p);
         }
-        if (least >= 1e30) {
+        if (best.strip == 0) {
             throw std::runtime_error(
                 "attention's gradient: a head of " + std::to_string(keys) +
                 " keys does not fit the arena of " + std::to_string(kArenaBytes) +
@@ -746,6 +777,62 @@ namespace nn::plan {
         const HeadPages whole_dk = results.place(dk), whole_dv = results.place(dv);
         const HeadPages whole_mask = p.weights.mask;
 
+        const auto add_command = [&](
+            const AttentionBackward& one,
+            std::vector<uint32_t> reads,
+            std::vector<uint32_t> writes
+        ) {
+            Command command;
+            command.kernel = Kernel::attention_backward;
+            const uint32_t down = (one.strips - 1) / card.columns + 1;
+            const uint32_t last = down > 1 ? card.columns : one.strips;
+            command.cores = (down * one.strip - 1) * card.columns + last;
+            command.exclusive = one.strip > 1;
+            if (one.weights.masked || one.weights.lengths) {
+                reads.push_back(one.weights.mask.address);
+            }
+            command.reads = reads;
+            command.writes = writes;
+            command.block = bytes_of(one);
+            commands.push_back(command);
+        };
+
+        if (p.pass == kGivenMeans) {
+            // The pass: all keys, no sums of them, and D's scale 1 with m = g . out:
+            // each row's sum of D over all keys, added to m, is the mean of g v^T
+            // under P, which the gradients' commands read in place of `out`.
+            AttentionBackward one = p;
+            one.pass = kMeansPass;
+            one.keys = all;
+            one.key_first = 0;
+            one.rest_keys = rest;
+            const float unit = 1.0f;
+            std::memcpy(&one.scale, &unit, sizeof(unit));
+            one.k = whole_k;
+            one.v = whole_v;
+            if (!best_blocks(one)) {
+                throw std::runtime_error("attention's gradient: the pass does not fit");
+            }
+            Store means{0, kFp32, false, {int64_t(p.runs) * p.rows * 32}};
+            means.address = scratch_of(means, card);
+            one.dq = HeadPages{};
+            one.dq.address = means.address;
+            add_command(
+                one,
+                {
+                    one.g.address,
+                    one.q.address,
+                    one.k.address,
+                    one.v.address,
+                    one.out.address,
+                    one.lse
+                },
+                {means.address}
+            );
+            p.out = HeadPages{};
+            p.out.address = means.address;
+        }
+
         // Each command takes the range of keys after the one before.
         for (uint32_t n = 0; n < ranges; ++n) {
             AttentionBackward one = p;
@@ -764,26 +851,18 @@ namespace nn::plan {
             if (ranges > 1) {
                 one.dq.first += static_cast<int32_t>(n * p.runs) * one.dq.steps[0];
             }
-            Command command;
-            command.kernel = Kernel::attention_backward;
-            const uint32_t down = (one.strips - 1) / card.columns + 1;
-            const uint32_t last = down > 1 ? card.columns : one.strips;
-            command.cores = (down * one.strip - 1) * card.columns + last;
-            command.exclusive = one.strip > 1;
-            command.reads = {
-                one.g.address,
-                one.q.address,
-                one.k.address,
-                one.v.address,
-                one.out.address,
-                one.lse
-            };
-            if (one.weights.masked || one.weights.lengths) {
-                command.reads.push_back(one.weights.mask.address);
-            }
-            command.writes = {one.dq.address, one.dk.address, one.dv.address};
-            command.block = bytes_of(one);
-            commands.push_back(command);
+            add_command(
+                one,
+                {
+                    one.g.address,
+                    one.q.address,
+                    one.k.address,
+                    one.v.address,
+                    one.out.address,
+                    one.lse
+                },
+                {one.dq.address, one.dk.address, one.dv.address}
+            );
         }
         for (const auto& [parts, view] : terms) {
             Program same;

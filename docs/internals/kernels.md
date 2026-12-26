@@ -600,13 +600,16 @@ next scores in the other half of Dst.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
 - Each row of D sums to 0 by mathematics, and what is left of one goes into dq along what the keys
-  share. Two things keep it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
-  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded, so where one
-  block holds all the keys each row of D is centred, D - r P with r its sum, before D k and D^T q.
-  Where the keys take several blocks or commands the second is not done, and dq and dk are off where
-  tokens are much alike. On a ViT-H/16's blocks 5, 16 and 31 at its third step, dq against float64
-  is 0.20, 0.98, 2.4 without both, 0.069, 0.35, 0.85 with the first and 0.011, 0.025, 0.039 with
-  both (the CPU in bf16: 0.013, 0.047, 0.092).
+  share. Two things kept it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
+  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded. So where one
+  block holds all the keys, each row of D is centred, D - r P with r its sum, before D k and D^T q.
+- Where the keys take several blocks or commands, a pass comes first: the same command over all
+  keys with no sums of them, which adds each row's sum of D to its m and writes that mean of g v^T
+  under P, a line a tile row. The gradients' commands take it for m, in place of g . out. It takes
+  the gradients of long keys a third to a half longer. On a ViT-H/16's blocks 5, 16 and 31 at its
+  third step, dq against float64 is 0.20, 0.98, 2.4 without these, 0.011, 0.025, 0.039 with them
+  (the CPU in bf16: 0.013, 0.047, 0.092); in the last block of examples/language.py's model at
+  1,024 characters, 2.8 without the pass and 0.034 with it (the CPU: 0.30).
 - Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
   cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
   of them and cast to all. At a head's end each core of the strip is sent the others' parts of

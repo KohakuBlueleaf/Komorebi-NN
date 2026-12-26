@@ -47,7 +47,10 @@ namespace nn {
                 at_ = 0;
                 read_lines();
             }
-            const uint32_t pages = turns_.count * row_tiles(p_);
+            const uint32_t pages = (
+                turns_.count *
+                (p_.pass == kGivenMeans ? uint32_t(p_.head) + p_.value : row_tiles(p_))
+            );
             if (at_ < pages) {
                 if (!has_room(kTagA)) {
                     return true;
@@ -121,8 +124,22 @@ namespace nn {
                     line(i),
                     kLineBytes
                 );
+                if (p_.pass == kGivenMeans) {
+                    noc_async_read_one_packet(
+                        page_noc(
+                            p_.out.address, at / each, 4096, at % each * kLineBytes
+                        ),
+                        mean_line(i),
+                        kLineBytes
+                    );
+                }
             }
             noc_async_read_set_trid(0);
+        }
+
+        // The pass's means, behind the logarithms' lines.
+        uint32_t mean_line(uint32_t row) const {
+            return line(row) + p_.slots_rows * p_.block_rows * kLineBytes;
         }
 
         void read_tile(uint32_t at) {
@@ -163,7 +180,9 @@ namespace nn {
                 if (p_.rest_value != 0) {
                     const uint32_t out = g + turns_.count * p_.value;
                     clear_tile(tile(g + p_.value - 1), 1, p_.rest_value, false);
-                    clear_tile(tile(out + p_.value - 1), 1, p_.rest_value, false);
+                    if (p_.pass != kGivenMeans) {
+                        clear_tile(tile(out + p_.value - 1), 1, p_.rest_value, false);
+                    }
                 }
                 uint32_t rows = 32;
                 if (p_.rest_rows != 0 && turns_.first + row + 1 == p_.rows) {
@@ -174,7 +193,9 @@ namespace nn {
                     for (uint32_t i = 0; i < p_.value; ++i) {
                         const uint32_t out = g + turns_.count * p_.value;
                         clear_tile(tile(g + i), 1, rows, true);
-                        clear_tile(tile(out + i), 1, rows, true);
+                        if (p_.pass != kGivenMeans) {
+                            clear_tile(tile(out + i), 1, rows, true);
+                        }
                     }
                 }
                 const uint32_t to = arena_ + p_.at_lse + (slot() + row) * kSumBytes;
@@ -182,6 +203,18 @@ namespace nn {
                     l1_words(to)[(i & 16) * 32 + (i & 15) * 16] = (
                         i < rows ? l1_words(line(row))[i] : 0x7149F2CA  // 1e30
                     );
+                }
+                if (p_.pass == kGivenMeans) {
+                    const uint32_t means = (
+                        to + p_.slots_rows * p_.block_rows * kSumBytes
+                    );
+                    for (uint32_t i = 0; i < 32; ++i) {
+                        l1_words(
+                            means
+                        )[
+                            (i & 16) * 32 + (i & 15) * 16
+                        ] = (i < rows ? l1_words(mean_line(row))[i] : 0);
+                    }
                 }
             }
         }
@@ -465,9 +498,10 @@ namespace nn {
             kKeysSent
         };
 
-        // After a turn's rows: the head's keys, or the next turn.
+        // After a turn's rows: the head's keys, or the next turn. The pass has no
+        // sums of keys.
         void turned() {
-            if (!turns_.ends) {
+            if (!turns_.ends || p_.pass == kMeansPass) {
                 next_turn();
                 return;
             }
@@ -512,8 +546,34 @@ namespace nn {
             from_ += bytes;
         }
 
+        // The pass's: each row's tile's first column as its line. The line is gathered
+        // in the tile's last face, which holds none of the column.
+        void write_means() {
+            const uint32_t each = kPageItems / 32;
+            for (uint32_t i = 0; i < turns_.count; ++i) {
+                const uint32_t tile = from_ + i * kSumBytes;
+                const uint32_t line = tile + kSumBytes - kLineBytes;
+                for (uint32_t row = 0; row < 32; ++row) {
+                    l1_words(line)[row] = l1_words(
+                        tile
+                    )[(row & 16) * 32 + (row & 15) * 16];
+                }
+                static_cast<void>(*l1_words(line + kLineBytes - 4));  // it is in L1
+                const uint32_t at = turns_.run * p_.rows + turns_.first + i;
+                noc_async_write(
+                    line,
+                    page_noc(p_.dq.address, at / each, 4096, at % each * kLineBytes),
+                    kLineBytes
+                );
+            }
+        }
+
         void write_rows() {
             from_ = next_result();
+            if (p_.pass == kMeansPass) {
+                write_means();
+                return;
+            }
             for (uint32_t i = 0; i < turns_.count; ++i) {
                 for (uint32_t j = 0; j < p_.head; ++j) {
                     write(p_.dq, turns_.run, turns_.first + i, j);
@@ -599,7 +659,12 @@ namespace nn {
         }
         static_cast<void>(*l1_words(arena + p.at_blank + kSumBytes - 4));
         fill_tile(arena + p.at_blank + kSumBytes, 0xBF80BF80, 0);  // -1
-        const uint32_t tiles = here.in ? uint32_t(p.slots_rows) * p.block_rows : 0;
+        const uint32_t tiles = (
+            here.in
+                ? uint32_t(p.slots_rows) * p.block_rows *
+                    (p.pass == kGivenMeans ? 2 : 1)
+                : 0
+        );
         for (uint32_t i = 0; i < tiles; ++i) {
             noc_async_read(
                 core.core_noc(core.args().me, arena + p.at_blank),
