@@ -46,12 +46,7 @@ namespace nn {
             each_pair([&](uint32_t first, uint32_t tiles) {
                 divide(row, first, tiles, log);
 #if defined(TRISC_PACK)
-                _llk_packer_wait_for_math_done_();
-                for (uint32_t i = 0; i < tiles; ++i) {
-                    pack_page((first & 2) + i, row.data + (first + i) * bytes_, wide_);
-                }
-                _llk_pack_dest_section_done_<kSync, true, false>();
-                going = going && written(compute, row, first, tiles, done, drained);
+                going = going && put(compute, row, first, tiles, done, drained);
 #endif
             });
             NN_EVENT(kEnds, row.row);
@@ -59,24 +54,11 @@ namespace nn {
         }
 
     private:
-        // A pair of the row's tiles at a time, in registers 0 and 1 or 2 and 3: pack
-        // empties the ones while the others are filled.
-        template <typename Body>
-        void each_pair(Body body) {
-            for (uint32_t first = 0; first < p_.wide; first += 2) {
-                if (first != 0) {
-                    MATH((_llk_math_wait_for_dest_available_<kSync>()));
-                }
-                wait_vectors();
-                body(first, least(p_.wide - first, 2));
-            }
-        }
-
         // The tile that ends early, if it is one of `tiles` from `first` on, without
         // what is behind its columns.
         void shut(uint32_t first, uint32_t tiles, uint32_t to) {
             if (ragged_ != 0 && first + tiles == p_.wide) {
-                MATH((rows::shut(to + tiles - 1, ragged_, !wide_)));
+                MATH((rows::shut(to + tiles - 1, ragged_, none_)));
             }
         }
 
@@ -90,7 +72,7 @@ namespace nn {
                 rows::begin_greatest();
             }
             if (ragged) {
-                rows::shut(0, ragged_, !wide_);
+                rows::shut(0, ragged_, none_);
             }
             wide_ ? rows::greatest<false>(batch.count)
                   : rows::greatest<true>(batch.count);
@@ -148,6 +130,9 @@ namespace nn {
         uint32_t power_at(uint32_t tile) const {
             return arena_ + p_.at_page + tile * 4096;
         }
+
+        // -infinity as x's type has it
+        const uint32_t none_ = wide_ ? 0xFF800000 : 0xFF80;
     };
 
 }  // namespace nn

@@ -78,7 +78,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
   `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
-  `normalize_backward`, `normalize_groups` and `softmax` by their own names);
+  `normalize_backward`, `normalize_groups`, `softmax` and `softmax_backward` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -757,6 +757,19 @@ the units and about 36 waiting for its tiles from DRAM; entering and leaving tak
 Reductions and maps are taken where a tile row does not fit the arena (with its exponentials in fp32: from about 130
 tiles in bf16, 4,200 columns; a logarithm from about 400 tiles), and for few rows so long that all cores on
 pieces of them are quicker.
+
+`softmax_backward` (`norm/softmax_grad.hpp`) makes the gradients from g and the result y: y (g - sum(g y)), and of a
+logarithm g - exp(y) sum(g). A core holds a tile row of g and behind it one of y; the sum is added up as the tiles
+land, then both come again and the result replaces g. In microseconds of the card, reductions and maps before:
+
+| | Reductions and maps | `softmax_backward` |
+|---|---:|---:|
+| softmax, 8 x 1,024 x 1,024, bf16 | 470 | 134 |
+| its logarithm | 328 | 147 |
+| softmax, 8 x 1,024 x 1,024, fp32 | 616 | 258 |
+| logarithm, 16,384 x 65, fp32 | 131 | 58 |
+
+A row of about 200 tiles in bf16, of 100 in fp32, no longer fits and takes a reduction and a map.
 
 ## Tests
 

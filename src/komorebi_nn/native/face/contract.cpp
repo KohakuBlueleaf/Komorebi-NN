@@ -756,41 +756,21 @@ namespace knn::face {
             return out;
         }
 
+        template <bool log>
         T& softmax_backward_out(
             const T& grad, const T& y, int64_t dim, at::ScalarType, T& out
         ) {
             fit(out, y.sizes());
-            if (y.numel() == 0) {
-                return out;
+            if (y.dim() == 0) {
+                return out.fill_(0);
             }
-            Map p(y.sizes());
-            const Input product = p.held(DType::fp32, p.f(grad) * p.f(y));
-            const Tensor sum = bridge().reduce(
-                ReduceOp::sum, product, dim_bits({{dim}}, y.dim()), true, DType::fp32
-            );
-            Map m(out);
-            m.to(out, m.f(y) * (m.f(grad) - m(sum)));
-            m.run();
-            return out;
-        }
-
-        T& log_softmax_backward_out(
-            const T& grad, const T& y, int64_t dim, at::ScalarType, T& out
-        ) {
-            fit(out, y.sizes());
-            if (y.numel() == 0) {
-                return out;
+            if (y.numel()) {
+                const int d = static_cast<int>(at::maybe_wrap_dim(dim, y.dim()));
+                const DType held = held_as(out.scalar_type());
+                settle(
+                    out, bridge().softmax_backward(input(grad), input(y), d, log, held)
+                );
             }
-            const Tensor sum = bridge().reduce(
-                ReduceOp::sum,
-                input(grad),
-                dim_bits({{dim}}, y.dim()),
-                true,
-                DType::fp32
-            );
-            Map m(out);
-            m.to(out, m.f(grad) - exp(m.f(y)) * m(sum));
-            m.run();
             return out;
         }
 
@@ -966,8 +946,8 @@ namespace knn::face {
         op(m, "_safe_softmax", &safe_softmax);
         op(m, "_softmax.out", &softmax_out);
         op(m, "_log_softmax.out", &log_softmax_out);
-        op(m, "_softmax_backward_data.out", &softmax_backward_out);
-        op(m, "_log_softmax_backward_data.out", &log_softmax_backward_out);
+        op(m, "_softmax_backward_data.out", &softmax_backward_out<false>);
+        op(m, "_log_softmax_backward_data.out", &softmax_backward_out<true>);
         op(m, "_masked_softmax", &masked_softmax);
 
         op(m, "_transform_bias_rescale_qkv", &transform_qkv);

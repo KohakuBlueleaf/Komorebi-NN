@@ -33,7 +33,8 @@ namespace nn::plan {
         normalize_groups_backward,
         poison,  // CardDevice::poison alone
         scatter_images,
-        softmax
+        softmax,
+        softmax_backward
     };
 
     // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`

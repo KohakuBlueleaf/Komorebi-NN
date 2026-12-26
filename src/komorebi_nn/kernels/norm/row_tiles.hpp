@@ -66,7 +66,37 @@ namespace nn {
             }
         }
 
+        // A pair of the row's tiles at a time, in registers 0 and 1 or 2 and 3: pack
+        // empties the ones while the others are filled.
+        template <typename Body>
+        void each_pair(Body body) {
+            for (uint32_t first = 0; first < p_.wide; first += 2) {
+                if (first != 0) {
+                    MATH((_llk_math_wait_for_dest_available_<kSync>()));
+                }
+                wait_vectors();
+                body(first, least(p_.wide - first, 2));
+            }
+        }
+
 #if defined(TRISC_PACK)
+        // Such a pair of y, made, into x's place.
+        bool put(
+            km::Compute& compute,
+            const NormRow& row,
+            uint32_t first,
+            uint32_t tiles,
+            uint32_t done,
+            uint32_t drained
+        ) {
+            _llk_packer_wait_for_math_done_();
+            for (uint32_t i = 0; i < tiles; ++i) {
+                pack_page((first & 2) + i, row.data + (first + i) * bytes_, wide_);
+            }
+            _llk_pack_dest_section_done_<kSync, true, false>();
+            return written(compute, row, first, tiles, done, drained);
+        }
+
         // Tiles `first` .. `first + tiles - 1` of y are in L1: mover B, or A, is told
         // where a slot's four are, or the row's last.
         bool written(

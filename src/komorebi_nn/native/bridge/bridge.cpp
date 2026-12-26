@@ -1085,6 +1085,20 @@ namespace knn {
         return out;
     }
 
+    Tensor Bridge::softmax_backward(
+        const Input& g, const Input& y, int dim, bool log, DType dtype
+    ) {
+        const Placement at = along(y, dim, 4);
+        const Tensor dx = fresh(dtype, y.shape(), at);
+        if (dx.count()) {
+            const Call call = Call::softmax_backward;
+            device_->softmax_backward(
+                operand(g, at, call, 0), operand(y, at, call, 1), dim, log, dx
+            );
+        }
+        return dx;
+    }
+
     namespace {
 
         // Whether a normalisation may be one over the rows and groups of columns of

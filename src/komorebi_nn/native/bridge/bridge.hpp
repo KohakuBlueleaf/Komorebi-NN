@@ -158,6 +158,9 @@ namespace knn {
         // The result of a class of the user's own, of tensors whole on every card.
         Tensor own(const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape);
         Tensor softmax(const Input& in, int dim, bool log, DType dtype);
+        Tensor softmax_backward(
+            const Input& g, const Input& y, int dim, bool log, DType dtype
+        );
 
         // x normalised over the dims in `dims`, then times weight plus bias (null:
         // none; x's rank, broadcast). center false: by the mean square alone. Layer,
