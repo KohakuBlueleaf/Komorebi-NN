@@ -253,6 +253,18 @@ namespace nn {
                 const uint32_t last = slot + i * p_.head - 1;
                 clear_tile(arena_ + p_.at_q + last * kBf16Tile, 1, p_.rest_head, false);
             }
+            // rows past the last query, whose norms the short form reads: 0
+            for (uint32_t i = 0; p_.rest_rows != 0 && i < turns_.count; ++i) {
+                if (turns_.first + i * p_.strip + 1 != p_.rows) {
+                    continue;
+                }
+                for (uint32_t j = 0; j < p_.head; ++j) {
+                    const uint32_t at = slot + i * p_.head + j;
+                    clear_tile(
+                        arena_ + p_.at_q + at * kBf16Tile, 1, p_.rest_rows, true
+                    );
+                }
+            }
             cb_push_back(ready_, 1);
             ++given_;
             reading_ = false;

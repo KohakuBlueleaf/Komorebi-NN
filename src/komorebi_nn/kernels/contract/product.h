@@ -18,8 +18,9 @@ namespace nn {
     constexpr uint32_t kSumBytes = 4096;   // a tile of sums, fp32
     constexpr uint32_t kZeroBytes = 1024;  // sixteen rows of a face, fp32
 
-    // What multiplies: the matrix unit in 2 to 4 phases, or the vector unit in fp32.
-    enum Fidelity : uint8_t { kHiFi2, kHiFi3, kHiFi4, kVector };
+    // What multiplies: the matrix unit in 2 to 4 phases, or the vector unit in fp32;
+    // in 1 phase, kLoFi, attention's alone.
+    enum Fidelity : uint8_t { kHiFi2, kHiFi3, kHiFi4, kVector, kLoFi };
 
     // Tiles as whole pages: tile row i and column j of tap t of batch n is page first +
     // (n's steps) + t tap + i row + j column.
