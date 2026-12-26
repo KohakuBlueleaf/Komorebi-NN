@@ -176,6 +176,12 @@ namespace knn {
         virtual int cards() const = 0;
         // A short name of what runs the calls, e.g. "host" or "blackhole".
         virtual const char* kind() const = 0;
+
+        // Whether a call's commands may be given again later, on other storages.
+        virtual bool keeps_calls() const {
+            return false;
+        }
+
         virtual Rates rates() const = 0;
 
         // Whether `call` can read `operand`, a view that is not whole(), as it lies.

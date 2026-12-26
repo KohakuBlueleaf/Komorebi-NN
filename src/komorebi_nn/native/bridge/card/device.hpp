@@ -132,6 +132,11 @@ namespace knn {
             DType dtype, const Dims& q, const Dims& v, bool plain
         ) const override;
 
+        // Not while plans are checked or scratch is poisoned, both call by call.
+        bool keeps_calls() const override {
+            return poison_ < 0 && !check_plans_;
+        }
+
         void attention(
             const Operand&,
             const Operand&,

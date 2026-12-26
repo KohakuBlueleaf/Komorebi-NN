@@ -9,6 +9,7 @@
 #include <c10/core/impl/LocalDispatchKeySet.h>
 #include <torch/library.h>
 
+#include "face/kept.hpp"
 #include "face/tensor.hpp"
 
 namespace knn::face {
@@ -100,7 +101,7 @@ namespace knn::face {
                 return s.str();
             };
             try {
-                return f(args...);
+                return kept::called<R, Args...>(op, f, args...);
             } catch (const Unsupported&) {
                 return naming::on_cpu<R, Args...>(op, std::forward<Args>(args)...);
             } catch (const OutOfMemory& e) {

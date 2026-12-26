@@ -1,0 +1,163 @@
+"""Eager calls given from the kept ones (native/face/kept.hpp) against the same calls
+made by their operators, to the bit, where something changes between two calls:
+
+    python tests/face/kept_on_cards.py            (one card)
+
+torch's own samples of every operator are held against it by operators_on_cards.py with
+KOMOREBI_NN_KEPT_CALLS=checked, which gives each call both ways."""
+
+import sys
+import threading
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+import komorebi_nn
+from komorebi_nn import _C
+
+BF16 = torch.bfloat16
+
+
+def given():
+    return dict(_C.kept_calls())["given"]
+
+
+class Net(nn.Module):
+    """Products, convolutions, norms, attention, dropouts and views between them."""
+
+    def __init__(self):
+        super().__init__()
+        self.image, self.norm = nn.Conv2d(3, 32, 3, padding=1), nn.GroupNorm(8, 32)
+        self.rows, self.heads = nn.LayerNorm(32), nn.Linear(32, 96)
+        self.out, self.last = nn.Linear(32, 32), nn.Linear(32, 5)
+
+    def forward(self, x):
+        x = F.silu(self.norm(self.image(x))).flatten(2).mT
+        q, k, v = (
+            self.heads(self.rows(x)).unflatten(-1, (3, 2, 16)).permute(2, 0, 3, 1, 4)
+        )
+        a = F.scaled_dot_product_attention(q, k, v, dropout_p=0.1)
+        x = x + F.dropout(self.out(a.transpose(1, 2).flatten(2)), 0.2)
+        return self.last(x.mean(1))
+
+
+def training():
+    """A loss a step, with an optimizer that writes the weights in place, then the
+    weights and what the generator gives next."""
+    torch.manual_seed(1)
+    net, seen = Net().to("tt"), []
+    step_of = torch.optim.AdamW(net.parameters(), 1e-2)
+    for step in range(8):
+        batch = 4 if step % 3 else 6  # two shapes in turns
+        x, y = torch.randn(batch, 3, 16, 16, device="tt"), torch.arange(batch) % 5
+        with torch.autocast("tt", dtype=BF16):
+            loss = F.cross_entropy(net(x), y.to("tt"))
+        loss.backward()
+        nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        step_of.step()
+        step_of.zero_grad()
+        seen.append(loss.detach())
+    return [*seen, *net.parameters(), torch.rand(7, device="tt")]
+
+
+def written():
+    """A weight and its rows written between products that keep a copy of it."""
+    torch.manual_seed(2)
+    x, w = (torch.randn(64, 64, device="tt", dtype=BF16) for _ in range(2))
+    seen = []
+    for step in range(6):
+        seen += [F.linear(x, w), x.t() @ w, w + w, torch.add(w, x, alpha=step)]
+        w[step : step + 9] = x[:9] * step
+        w.mul_(1.1)
+        seen.append(w.clone())
+    return seen
+
+
+def precision():
+    """The same product at other numerics."""
+    torch.manual_seed(3)
+    x, w = (torch.randn(96, 96, device="tt", dtype=BF16) for _ in range(2))
+    seen = []
+    for fidelity in ("HiFi2", "HiFi4", "HiFi2", "HiFi3", "HiFi4") * 2:
+        with komorebi_nn.numerics(fidelity=fidelity):
+            seen += [x @ w for _ in range(3)]
+    return seen
+
+
+def results():
+    """Results that share memory, several results, and results written by the script."""
+    torch.manual_seed(4)
+    x, seen = torch.randn(32, 48, device="tt"), []
+    for _ in range(4):
+        top, at = x.topk(5)
+        y = x * 2
+        z = y.clone()
+        y.add_(1)
+        out = torch.empty(32, 48, device="tt")
+        torch.mul(x, 3, out=out)
+        torch.mul(x, 4, out=out)
+        least = x.min(1)
+        seen += [top, at, y, z, out, least.values, least.indices, x.relu_().clone()]
+        x = x - 0.1
+    return seen
+
+
+def scalars():
+    """Numbers that change from call to call: of Python, on the host, on the card."""
+    torch.manual_seed(5)
+    x, seen = torch.randn(33, 5, device="tt"), []
+    for step in range(5):
+        for _ in range(3):
+            seen += [x * (1 + step), x * torch.tensor(1.5 * step), x + x[step, 0]]
+            seen += [x.sum(step % 2), x.to(BF16 if step % 2 else torch.float32)]
+    return seen
+
+
+def threads():
+    """Two threads that give the same calls on tensors of their own."""
+    torch.manual_seed(6)
+    given = [torch.randn(64, 64, device="tt") for _ in range(2)]
+    seen = [None, None]
+
+    def work(k):
+        x = given[k]
+        for _ in range(40):
+            x = torch.tanh(x @ given[k]) + x
+        seen[k] = x
+
+    both = [threading.Thread(target=work, args=(k,)) for k in range(2)]
+    for one in both:
+        one.start()
+    for one in both:
+        one.join()
+    return seen
+
+
+def main():
+    wrong = 0
+    for case in (training, written, precision, results, scalars, threads):
+        seen, count = {}, {}
+        for mode in ("off", "on", "checked"):
+            before = _C.keep_calls(mode)
+            count[mode] = -given()
+            for _ in range(2):  # most of the second round comes from what is kept
+                seen[mode] = [x.detach().cpu() for x in case()]
+            count[mode] += given()
+            _C.keep_calls(before)
+        same = all(
+            torch.equal(a, b) and a.dtype == b.dtype
+            for mode in ("on", "checked")
+            for a, b in zip(seen["off"], seen[mode], strict=True)
+        )
+        fine = same and count["off"] == 0 and count["on"] > 0
+        wrong += not fine
+        print(
+            f"{case.__name__}: {'same' if fine else 'WRONG'}, given {count}", flush=True
+        )
+    komorebi_nn.close()
+    return wrong
+
+
+if __name__ == "__main__":
+    sys.exit(main())
