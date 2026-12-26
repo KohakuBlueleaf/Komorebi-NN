@@ -223,10 +223,6 @@ namespace knn::face {
                     windows = windows.unfold(i + 1, reach, win.stride[i]);
                     windows = windows.slice(-1, 0, std::nullopt, win.dilation[i]);
                 }
-                // as [groups, N, .., ..window, C / groups]
-                windows = windows.unflatten(n + 1, {groups, in})
-                              .movedim(n + 1, 0)
-                              .movedim(n + 2, -1);
                 // it lies as the product reads it, not as the image, on the cards that
                 // have the images
                 Bridge& b = bridge();
@@ -240,7 +236,18 @@ namespace knn::face {
                 met = (
                     make(b.empty(held_as(x.scalar_type()), lines, at), x.scalar_type())
                 );
-                write_into(met.view(windows.sizes()), WriteOp::put, elements(windows));
+                const auto write = [&](const T& to, const T& from) {
+                    write_into(to.view(from.sizes()), WriteOp::put, elements(from));
+                };
+                if (n < 3) {  // as [groups, N, .., ..window, C / groups]
+                    windows = windows.unflatten(n + 1, {groups, in});
+                    write(met, windows.movedim(n + 1, 0).movedim(n + 2, -1));
+                } else {  // that has a dim more than a tensor may: a group at a time
+                    for (int64_t g = 0; g < groups; ++g) {
+                        const T some = windows.narrow(n + 1, g * in, in);
+                        write(met.select(0, g), some.movedim(n + 1, -1));
+                    }
+                }
             }
             const T sums = channels_last(grad)
                                .reshape({rows, groups, out / groups})
