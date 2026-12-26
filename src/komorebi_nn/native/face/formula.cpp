@@ -10,6 +10,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 
@@ -201,13 +202,6 @@ namespace knn::face {
             std::vector<Line> lines_;
         };
 
-        // A formula traced for one mix of tensors and numbers.
-        struct Traced {
-            Steps full, half;  // half: for bf16 in and out
-            std::vector<int> results;
-            bool several = false;
-        };
-
         // The inputs of a call: which are tensors, these, and the numbers.
         struct Given {
             std::vector<bool> kinds;
@@ -221,6 +215,54 @@ namespace knn::face {
             static std::mutex lock;
             const std::lock_guard<std::mutex> hold(lock);
             return all->insert(name).first->c_str();
+        }
+
+        // A formula traced for one mix of tensors and numbers: all that a call needs.
+        struct Traced {
+            const char* name;
+            std::string text;  // the kernel in an error
+            std::optional<at::ScalarType> dtype;
+            Steps full, half;  // half: for bf16 in and out
+            std::vector<int> results;
+            bool several = false;
+            int64_t grad = -1;  // its gradient's place among the formulas of graphs
+            std::vector<int> learned;  // each tensor's gradient among its results
+
+            at::ScalarType type(at::TensorList tensors) const;
+            // The results numbered `wanted` in `dtypes`, or all in the call's own type.
+            std::vector<T> run(
+                const std::vector<T>& tensors,
+                const std::vector<double>& numbers,
+                const std::vector<int>* wanted = nullptr,
+                const std::vector<at::ScalarType>* dtypes = nullptr
+            ) const;
+        };
+
+        using Kept = std::shared_ptr<Traced>;
+
+        // The formulas that graphs call, by the number a graph has of one: they stay,
+        // for a graph may outlive the kernel.
+        class Listed {
+        public:
+            int64_t add(Kept one) {
+                const std::lock_guard<std::mutex> hold(lock_);
+                all_.push_back(std::move(one));
+                return static_cast<int64_t>(all_.size()) - 1;
+            }
+
+            Kept at(int64_t which) const {
+                const std::lock_guard<std::mutex> hold(lock_);
+                return all_.at(which);
+            }
+
+        private:
+            mutable std::mutex lock_;
+            std::vector<Kept> all_;
+        };
+
+        Listed& listed() {
+            static auto* all = new Listed;
+            return *all;
         }
 
         class Formula : public torch::CustomClassHolder {
@@ -283,14 +325,11 @@ namespace knn::face {
 
             py::object call(const py::tuple& values);
 
-            // The results numbered `wanted` in `dtypes`, or all in the call's own.
-            std::vector<T> run(
-                const Given& given,
-                const std::vector<int>* wanted = nullptr,
-                const std::vector<at::ScalarType>* dtypes = nullptr
-            ) const;
+            // Python's hold on the interpreter is needed where the mix is new.
+            Kept traced(const std::vector<bool>& kinds);
 
-            const Traced& traced(const std::vector<bool>& kinds);
+            // The number a graph calls it by for inputs of these kinds.
+            int64_t entry(const std::vector<bool>& kinds);
 
             Formula* grad() const {
                 return grad_;
@@ -309,13 +348,14 @@ namespace knn::face {
             }
 
             Given given(const py::tuple& values) const;
-            // Whether the gradient's formula fits a call of these kinds; raises if not.
+            // Finds each tensor's gradient in the gradient's formula; raises where that
+            // does not fit a call of these kinds.
             void check_grad(const std::vector<bool>& kinds, size_t results);
 
-            const Traced* known(const std::vector<bool>& kinds) const {
+            Kept known(const std::vector<bool>& kinds) const {
                 const std::lock_guard<std::mutex> hold(lock_);
                 const auto at = traced_.find(kinds);
-                return at == traced_.end() ? nullptr : &at->second;
+                return at == traced_.end() ? nullptr : at->second;
             }
 
             const char* name_;
@@ -325,14 +365,17 @@ namespace knn::face {
             Formula* grad_;                   // held_'s
             std::array<py::object, 3> held_;  // the gradient's formula, trace, outside
             mutable std::mutex lock_;
-            std::map<std::vector<bool>, Traced> traced_;
+            std::map<std::vector<bool>, Kept> traced_;
+            std::map<std::vector<bool>, int64_t> entries_;
         };
 
         // What a backward keeps of its call beside the tensors.
         struct Called : torch::CustomClassHolder {
+            Kept traced;
+            std::vector<double> numbers;
+            // of a call in eager: its gradient is run at once, not as an operator
             c10::intrusive_ptr<Formula> formula;
             std::vector<bool> kinds;
-            std::vector<double> numbers;
         };
 
         // The kinds of the gradient's inputs: each result's gradient, then the inputs.
@@ -359,20 +402,63 @@ namespace knn::face {
                                                    : std::vector<T>{made.cast<T>()};
         }
 
+        // The types of the gradients `wanted`, of a gradient's inputs: the results'
+        // gradients, then the tensors. One that is summed later is not rounded before.
+        std::vector<at::ScalarType> gradient_types(
+            at::TensorList inputs, size_t results, const std::vector<int>& wanted
+        ) {
+            std::vector<at::ScalarType> types;
+            for (const int k : wanted) {
+                const T& x = inputs[results + k];
+                const bool same = x.sym_sizes() == inputs[0].sym_sizes();
+                types.push_back(same ? x.scalar_type() : at::kFloat);
+            }
+            return types;
+        }
+
+        using Tensors = std::vector<T>;
+        using One = T(at::TensorList, at::ArrayRef<double>, int64_t);
+        using Several = Tensors(at::TensorList, at::ArrayRef<double>, int64_t);
+        using Gradients = Tensors(
+            at::TensorList,
+            at::ArrayRef<double>,
+            int64_t,
+            int64_t,
+            at::IntArrayRef,
+            at::IntArrayRef
+        );
+
+        template <class F>
+        auto& operator_of(const char* name, const char* form) {
+            static const auto found = (
+                c10::Dispatcher::singleton().findSchemaOrThrow(name, form).typed<F>()
+            );
+            return found;
+        }
+
         struct Differentiated : torch::autograd::Function<Differentiated> {
             // A list and no std::vector, in which torch would see no tensors.
             static std::vector<T> forward(
                 torch::autograd::AutogradContext* ctx,
                 const at::TensorList& tensors,
-                const c10::intrusive_ptr<Called>& called
+                const c10::intrusive_ptr<Called>& called,
+                int64_t which
             ) {
                 ctx->save_for_backward(tensors.vec());
                 ctx->saved_data["called"] = c10::IValue::make_capsule(called);
-                return called->formula->run({
-                    called->kinds,
-                    tensors.vec(),
-                    called->numbers
-                });
+                const Traced& steps = *called->traced;
+                if (which < 0) {
+                    return steps.run(tensors.vec(), called->numbers);
+                }
+                const at::AutoDispatchBelowADInplaceOrView below;
+                if (steps.several) {
+                    return (
+                        operator_of<Several>("komorebi_nn::formula", "several")
+                            .call(tensors, called->numbers, which)
+                    );
+                }
+                return {operator_of<One>("komorebi_nn::formula", "")
+                            .call(tensors, called->numbers, which)};
             }
 
             static std::vector<T> backward(
@@ -380,36 +466,58 @@ namespace knn::face {
             ) {
                 const auto capsule = ctx->saved_data["called"].toCapsule();
                 const Called& called = static_cast<const Called&>(*capsule);
-                Formula& grad = *called.formula->grad();
                 const std::vector<T> inputs = ctx->get_saved_variables();
-                Given given{
-                    behind(gradients.size(), called.kinds), gradients, called.numbers
-                };
-                given.tensors.insert(given.tensors.end(), inputs.begin(), inputs.end());
+                std::vector<T> given = gradients;
+                given.insert(given.end(), inputs.begin(), inputs.end());
                 std::vector<int> wanted;
-                std::vector<at::ScalarType> dtypes;
                 for (size_t k = 0; k < inputs.size(); ++k) {
                     if (ctx->needs_input_grad(k)) {
-                        const T& x = inputs[k];
-                        // one that is summed below is not rounded before
-                        const bool same = x.sizes() == gradients[0].sizes();
                         wanted.push_back(static_cast<int>(k));
-                        dtypes.push_back(same ? x.scalar_type() : at::kFloat);
                     }
+                }
+                const size_t results = gradients.size();
+                std::vector<int> places;
+                for (const int k : wanted) {
+                    places.push_back(called.traced->learned.at(k));
                 }
                 std::vector<T> made;
-                if (at::GradMode::is_enabled()) {
-                    const std::vector<T> all = through_python(grad, given);
-                    for (const int k : wanted) {
-                        made.push_back(all.at(k));
-                    }
+                if (!called.formula) {
+                    made = (
+                        operator_of<Gradients>("komorebi_nn::formula_gradients", "")
+                            .call(
+                                given,
+                                called.numbers,
+                                called.traced->grad,
+                                static_cast<int64_t>(results),
+                                std::vector<int64_t>(wanted.begin(), wanted.end()),
+                                std::vector<int64_t>(places.begin(), places.end())
+                            )
+                    );
                 } else {
-                    made = grad.run(given, &wanted, &dtypes);
+                    Formula& grad = *called.formula->grad();
+                    const std::vector<bool> kinds = behind(results, called.kinds);
+                    if (at::GradMode::is_enabled()) {
+                        const auto all = through_python(
+                            grad, {kinds, given, called.numbers}
+                        );
+                        for (const int k : places) {
+                            made.push_back(all.at(k));
+                        }
+                    } else {
+                        const auto types = gradient_types(given, results, wanted);
+                        made = (
+                            grad.traced(kinds)->run(
+                                given, called.numbers, &places, &types
+                            )
+                        );
+                    }
                 }
-                std::vector<T> out(inputs.size() + 1);  // and none for `called`
+                std::vector<T> out(inputs.size() + 2);  // and none for the last two
                 for (size_t k = 0; k < wanted.size(); ++k) {
                     const T& x = inputs[wanted[k]];
-                    out[wanted[k]] = at::sum_to(made[k], x.sizes()).to(x.scalar_type());
+                    out[wanted[k]] = (
+                        at::sum_to(made[k], x.sym_sizes()).to(x.scalar_type())
+                    );
                 }
                 return out;
             }
@@ -476,14 +584,30 @@ namespace knn::face {
             std::vector<int>,
             bool>;
 
-        const Traced& Formula::traced(const std::vector<bool>& kinds) {
-            if (const Traced* at = known(kinds)) {
-                return *at;
+        Kept Formula::traced(const std::vector<bool>& kinds) {
+            if (Kept at = known(kinds)) {
+                return at;
             }
             const auto [full, half, results, several] = held_[1](kinds).cast<Written>();
-            Traced made{Steps(full), Steps(half), results, several};
+            const auto made = std::make_shared<Traced>(
+                Traced{name_, text_, dtype_, Steps(full), Steps(half), results, several}
+            );
             const std::lock_guard<std::mutex> hold(lock_);
-            return traced_.emplace(kinds, std::move(made)).first->second;
+            return traced_.emplace(kinds, made).first->second;
+        }
+
+        int64_t Formula::entry(const std::vector<bool>& kinds) {
+            const auto at = entries_.find(kinds);  // the interpreter is held
+            if (at != entries_.end()) {
+                return at->second;
+            }
+            const Kept steps = traced(kinds);
+            if (grad_) {
+                const size_t results = steps->results.size();
+                check_grad(kinds, results);
+                steps->grad = grad_->entry(behind(results, kinds));
+            }
+            return entries_[kinds] = listed().add(steps);
         }
 
         void Formula::check_grad(const std::vector<bool>& kinds, size_t results) {
@@ -506,63 +630,84 @@ namespace knn::face {
                     )
                 );
             }
-            const size_t gives = grad_->traced(behind(results, kinds)).results.size();
+            const size_t gives = grad_->traced(behind(results, kinds))->results.size();
             const size_t tensors = std::count(kinds.begin(), kinds.end(), true);
-            if (gives != tensors) {
+            if (gives != tensors && gives != kinds.size()) {
                 throw py::type_error(
                     c10::str(
                         text_,
                         ": its grad gives ",
                         gives,
                         " gradients, and it is called with ",
+                        kinds.size(),
+                        " inputs, ",
                         tensors,
-                        " tensors: one for each, in their order"
+                        " of them tensors: one for each input, or for each tensor"
                     )
                 );
             }
+            std::vector<int>& learned = traced(kinds)->learned;
+            for (size_t k = 0; k < kinds.size() && learned.size() < tensors; ++k) {
+                if (kinds[k]) {
+                    const size_t place = gives == kinds.size() ? k : learned.size();
+                    learned.push_back(static_cast<int>(place));
+                }
+            }
         }
 
-        std::vector<T> Formula::run(
-            const Given& given,
+        // The type torch computes these in: a lone element does not widen it.
+        at::ScalarType Traced::type(at::TensorList tensors) const {
+            if (dtype) {
+                return *dtype;
+            }
+            std::optional<at::ScalarType> many, lone;
+            for (const T& t : tensors) {
+                auto& common = t.dim() > 0 ? many : lone;
+                const auto one = t.scalar_type();
+                common = common ? c10::promoteTypes(*common, one) : one;
+            }
+            const at::ScalarType own = many ? *many : *lone;
+            return (
+                at::isFloatingType(own)
+                    ? own
+                    : at::typeMetaToScalarType(at::get_default_dtype())
+            );
+        }
+
+        std::vector<T> Traced::run(
+            const std::vector<T>& tensors,
+            const std::vector<double>& numbers,
             const std::vector<int>* wanted,
             const std::vector<at::ScalarType>* dtypes
         ) const {
-            const naming::Scope scope(name_);
-            const Traced& steps = *known(given.kinds);
+            const naming::Scope scope(name);
             std::vector<int64_t> sizes;
-            // the type torch computes these in: a lone element does not widen it
-            std::optional<at::ScalarType> many, lone;
             bool halves = true;
-            for (const T& t : given.tensors) {
+            for (const T& t : tensors) {
                 sizes = at::infer_size(sizes, t.sizes());
-                auto& common = t.dim() > 0 ? many : lone;
-                const auto type = t.scalar_type();
-                common = common ? c10::promoteTypes(*common, type) : type;
-                halves = halves && (type == at::kBFloat16 || number(t));
+                halves = halves && (t.scalar_type() == at::kBFloat16 || number(t));
             }
-            at::ScalarType own = dtype_.value_or(many ? *many : *lone);
-            if (!at::isFloatingType(own)) {
-                own = at::typeMetaToScalarType(at::get_default_dtype());
-            }
-            std::vector<int> places = steps.results;
+            std::vector<int> places = results;
             if (wanted) {
                 for (size_t k = 0; k < wanted->size(); ++k) {
-                    places[k] = steps.results.at((*wanted)[k]);
+                    places[k] = results.at((*wanted)[k]);
                 }
                 places.resize(wanted->size());
             }
             const std::vector<at::ScalarType> types = (
-                dtypes ? *dtypes : std::vector<at::ScalarType>(places.size(), own)
+                dtypes
+                    ? *dtypes
+                    : std::vector<at::ScalarType>(places.size(), type(tensors))
             );
             halves = halves && std::ranges::all_of(types, [](at::ScalarType type) {
                 return type == at::kBFloat16;
             });
             const auto said = [&](const std::exception& e) {
                 std::ostringstream shapes;
-                naming::add(shapes, at::TensorList(given.tensors));
+                naming::add(shapes, at::TensorList(tensors));
                 return (
                     c10::str(
-                        text_,
+                        text,
                         " of ",
                         shapes.str(),
                         naming::in_backward(),
@@ -573,8 +718,7 @@ namespace knn::face {
             };
             try {
                 return (
-                    (halves ? steps.half : steps.full)
-                        .run(sizes, given.tensors, given.numbers, places, types)
+                    (halves ? half : full).run(sizes, tensors, numbers, places, types)
                 );
             } catch (const OutOfMemory& e) {
                 TORCH_CHECK_WITH(OutOfMemoryError, false, said(e));
@@ -588,7 +732,7 @@ namespace knn::face {
                 c10::intrusive_ptr<Formula>::unsafe_reclaim_from_nonowning(this)
             );
             const Given in = given(values);
-            const Traced& steps = traced(in.kinds);
+            const Kept steps = traced(in.kinds);
             const bool learns = at::GradMode::is_enabled() &&
                 std::ranges::any_of(in.tensors, [](const T& t) {
                     return t.requires_grad();
@@ -597,28 +741,141 @@ namespace knn::face {
                 return held_[2](self, values);
             }
             if (learns) {
-                check_grad(in.kinds, steps.results.size());
+                check_grad(in.kinds, steps->results.size());
             }
             std::vector<T> made;
             {
                 const py::gil_scoped_release free;
                 if (learns) {
                     auto called = c10::make_intrusive<Called>();
+                    called->traced = steps;
                     called->formula = self;
                     called->kinds = in.kinds;
                     called->numbers = in.numbers;
-                    made = Differentiated::apply(at::TensorList(in.tensors), called);
+                    made = (
+                        Differentiated::apply(at::TensorList(in.tensors), called, -1)
+                    );
                 } else {
-                    made = run(in);
+                    made = steps->run(in.tensors, in.numbers);
                 }
             }
-            if (!steps.several) {
+            if (!steps->several) {
                 return py::cast(made[0]);
             }
             return py::tuple(py::cast(made));
         }
 
+        // ---- in a graph: operators, which name a formula by its number ----
+
+        Tensors in_graph(
+            at::TensorList tensors, at::ArrayRef<double> numbers, int64_t which
+        ) {
+            return listed().at(which)->run(tensors.vec(), numbers.vec());
+        }
+
+        Tensors gradients_in_graph(
+            at::TensorList tensors,
+            at::ArrayRef<double> numbers,
+            int64_t which,
+            int64_t results,
+            at::IntArrayRef asked,
+            at::IntArrayRef at
+        ) {
+            const std::vector<int> wanted(asked.begin(), asked.end());
+            const std::vector<int> places(at.begin(), at.end());
+            const auto types = gradient_types(tensors, results, wanted);
+            return (
+                listed().at(which)->run(tensors.vec(), numbers.vec(), &places, &types)
+            );
+        }
+
+        // What a trace asks for: tensors of the results' shape and types.
+        Tensors like(at::TensorList tensors, const std::vector<at::ScalarType>& types) {
+            c10::SymDimVector sizes;
+            for (const T& t : tensors) {
+                sizes = at::infer_size_symdimvector(sizes, t.sym_sizes());
+            }
+            Tensors out;
+            for (const at::ScalarType type : types) {
+                out.push_back(
+                    at::empty_symint(sizes, tensors[0].options().dtype(type))
+                );
+            }
+            return out;
+        }
+
+        Tensors shapes(at::TensorList tensors, at::ArrayRef<double>, int64_t which) {
+            const Kept one = listed().at(which);
+            return like(tensors, {one->results.size(), one->type(tensors)});
+        }
+
+        Tensors gradient_shapes(
+            at::TensorList tensors,
+            at::ArrayRef<double>,
+            int64_t,
+            int64_t results,
+            at::IntArrayRef asked,
+            at::IntArrayRef
+        ) {
+            const std::vector<int> wanted(asked.begin(), asked.end());
+            return like(tensors, gradient_types(tensors, results, wanted));
+        }
+
+        Tensors learned(
+            at::TensorList tensors, at::ArrayRef<double> numbers, int64_t which
+        ) {
+            auto called = c10::make_intrusive<Called>();
+            called->traced = listed().at(which);
+            called->numbers = numbers.vec();
+            const bool learns = at::GradMode::is_enabled() &&
+                std::ranges::any_of(tensors, [](const T& t) {
+                    return t.requires_grad();
+                });
+            TORCH_CHECK(
+                !learns || called->traced->grad >= 0,
+                called->traced->text,
+                " has no gradient: give kernel(..., grad=)"
+            );
+            return Differentiated::apply(tensors, called, which);
+        }
+
+        template <Tensors (*F)(at::TensorList, at::ArrayRef<double>, int64_t)>
+        T first(at::TensorList tensors, at::ArrayRef<double> numbers, int64_t which) {
+            return F(tensors, numbers, which)[0];
+        }
+
     }  // namespace
+
+    TORCH_LIBRARY_FRAGMENT(komorebi_nn, m) {
+        const std::vector<at::Tag> map{at::Tag::pointwise};
+        m.def("formula(Tensor[] tensors, float[] numbers, int which) -> Tensor", map);
+        m.def(
+            "formula.several(Tensor[] tensors, float[] numbers, int which) -> Tensor[]",
+            map
+        );
+        m.def(
+            "formula_gradients(Tensor[] tensors, float[] numbers, int which, "
+            "int results, int[] wanted, int[] places) -> Tensor[]",
+            map
+        );
+    }
+
+    TORCH_LIBRARY_IMPL(komorebi_nn, PrivateUse1, m) {
+        m.impl("formula", &first<&in_graph>);
+        m.impl("formula.several", &in_graph);
+        m.impl("formula_gradients", &gradients_in_graph);
+    }
+
+    TORCH_LIBRARY_IMPL(komorebi_nn, Meta, m) {
+        m.impl("formula", &first<&shapes>);
+        m.impl("formula.several", &shapes);
+        m.impl("formula_gradients", &gradient_shapes);
+    }
+
+    TORCH_LIBRARY_IMPL(komorebi_nn, AutogradPrivateUse1, m) {
+        m.impl("formula", &first<&learned>);
+        m.impl("formula.several", &learned);
+    }
 
     void bind_formula(py::module_& m) {
         using Name = const std::string&;
@@ -630,6 +887,10 @@ namespace knn::face {
         );
         made.def(py::init<Name, std::string, Names, Type, py::object, Call, Call>());
         made.def("__call__", &Formula::call);
+        made.def("entry", &Formula::entry);
+        made.def("several", [](Formula& formula, const std::vector<bool>& kinds) {
+            return formula.traced(kinds)->several;
+        });
     }
 
 }  // namespace knn::face
