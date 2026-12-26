@@ -43,8 +43,8 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - An operator without a kernel raises, names itself and says what to do. A call that fails raises with the operator
   and the shapes, and the device goes on.
 - Whole copies (`clone`, `deepcopy`, a `reshape` that must copy) cost nothing until one side is written.
-- Plain `torch.compile(model)` works, in training too: a graph's calls are kept as a list and given again, with the
-  results of eager to the bit ([graphs](graphs.md)).
+- Plain `torch.compile(model)` works, in training too: a graph's calls are kept as a list and given again, and
+  maps that follow one another are one call ([graphs](graphs.md)).
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
   split where that takes less time. Random numbers are made on the cards and do not depend on how many there are.
 - `x.data = y` works between the CPU and tt, so `module.to()` keeps its parameters the same objects and the offloading

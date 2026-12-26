@@ -145,7 +145,17 @@ namespace knn {
         }
     }
 
+    void CardMemory::before_reading(std::span<const Tensor> tensors) {
+        Recorder* const recorder = Recorder::current();
+        for (const Tensor& tensor : tensors) {
+            if (recorder != nullptr && recorder->held != nullptr) {
+                recorder->held->give_maker(tensor);
+            }
+        }
+    }
+
     void CardMemory::download(const Tensor& in, void* data) {
+        before_reading({&in, 1});
         Recorder::breaks("values read by the host");
         auto* whole = static_cast<uint8_t*>(data);
         for (int c = 0; c < cards(); ++c) {
@@ -357,6 +367,7 @@ namespace knn {
     }
 
     void CardMemory::exchange(const Tensor& in, const Tensor& out) {
+        before_reading({&in, 1});
         if (in.shape.empty()) {  // one element: a dim of 1, for the boxes
             Tensor from = in, to = out;
             from.shape = to.shape = {1};
@@ -559,6 +570,7 @@ namespace knn {
     void CardMemory::combine(
         std::span<const Tensor> terms, std::span<const Tensor> sums
     ) {
+        before_reading(terms);
         count("exchange");
         std::vector<Tensor> small, results;
         int64_t pages = 0;

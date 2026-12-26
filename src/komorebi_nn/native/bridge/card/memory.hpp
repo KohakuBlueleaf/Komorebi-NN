@@ -68,6 +68,9 @@ namespace knn {
             return queue_->cores(card) - (cards() > 1 ? 1 : 0);
         }
 
+        // Gives the maps held back that make one of these.
+        static void before_reading(std::span<const Tensor> tensors);
+
         // Adds to a named count (counts()).
         void count(const char* what, int64_t n = 1);
 

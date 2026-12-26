@@ -266,7 +266,25 @@ namespace knn::face {
         py::class_<Recorder>(m, "Recorder")
             .def(py::init<>())
             .def_readwrite("where", &Recorder::where)
-            .def_property_readonly("steps", &Recorder::steps)
+            .def_readwrite("node", &Recorder::node)
+            .def_readwrite("joins", &Recorder::joins)
+            .def(
+                "give_held",
+                [](Recorder& r) {
+                    if (r.held != nullptr) {
+                        r.held->give_all();
+                    }
+                }
+            ).def_property_readonly(
+                "together",
+                [](const Recorder& r) {
+                    std::vector<std::tuple<size_t, size_t, std::vector<int>>> all;
+                    for (const auto& one : r.together) {
+                        all.emplace_back(one.first, one.last, one.nodes);
+                    }
+                    return all;
+                }
+            ).def_property_readonly("steps", &Recorder::steps)
             .def("broken", &Recorder::broken)
             .def(
                 "holds",

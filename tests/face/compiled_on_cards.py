@@ -68,6 +68,17 @@ def joined(x):
     return y, y[:, 1:3], y.transpose(-1, -2)
 
 
+def scaled(x):
+    """Maps in a row: one between them read again later, one broadcast, one on
+    integers and truths."""
+    a, b = x.chunk(2, -1)
+    gate = F.gelu(a) * b
+    keep = (gate > 0) & (a < 1)
+    level = keep.to(torch.uint8) * 200 + 100  # wraps
+    mean = (gate.abs() + 1).mean(-1, keepdim=True).sqrt()
+    return gate, torch.where(keep, gate * mean + b, a) * level.float()
+
+
 def empty(x):
     return x[:, :0].sum(1) + x.mean(1), x[:, 9:9]
 
@@ -82,14 +93,40 @@ CASES = {
     "written in parts": (lambda: cache, [(4, 16, 64)], False),
     "random numbers": (lambda: drawn, [(4, 16, 64)], False),
     "joined": (lambda: joined, [(4, 16, 64)], False),
+    "scaled": (lambda: scaled, [(4, 16, 64)], False),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
     "other shapes": (lambda: Attention(0.0), [(4, 16, 64), (2, 40, 64)], False),
 }
 
 
+def _compiled(call):
+    """With the calls of eager, each by itself."""
+    return torch.compile(call, backend=compiled.backend, options={"join": False})
+
+
+def near(name, dtype, eager, ours):
+    """Prints how far the results with joined maps lie from eager's, and what was
+    joined; whether that is within the rounding of `dtype`."""
+    far = 0.0
+    for a, b in zip(eager, ours, strict=True):
+        if a.is_floating_point() and a.numel():
+            far = max(far, float((a - b).norm() / a.norm().clamp(min=1e-6)))
+    together = collections.Counter()
+    for graph in GRAPHS:
+        for stretch in graph.runs[0].stretches if graph.runs else []:
+            of = collections.defaultdict(list)
+            for made in stretch.made:
+                for command in made.commands:
+                    of[command].append(str(made.node.target).split(".")[1])
+            together.update("+".join(some) for some in of.values() if len(some) > 1)
+    print(f"  joined: {far:.1e} from eager, {dict(together)}", flush=True)
+    return far < (1e-5 if dtype == torch.float32 else 2e-2)
+
+
 def run(name, dtype, through):
     """The results of a case's four steps, and its weights and their gradients."""
     make, shapes, trains = CASES[name]
+    torch._dynamo.reset()  # it compiles one script's code eight times at most
     torch.manual_seed(0)
     call = make()
     model = call.to("tt").train(trains) if isinstance(call, nn.Module) else None
@@ -107,6 +144,40 @@ def run(name, dtype, through):
             given += [t.cpu() for t in model.buffers()]
             given += [p.grad.cpu() for p in model.parameters() if p.grad is not None]
     return given
+
+
+def without_room():
+    """Whether a call is right where the memory left is in pieces too short for the
+    list's one block, and is not recorded anew for it."""
+
+    def many(x):
+        parts = [x.softmax(-1) * i for i in range(1, 13)]
+        total = parts[0]
+        for part in parts[1:]:
+            total = total + part
+        return total
+
+    call = _compiled(many)
+    x = torch.randn(512, 1024, device="tt")  # 2 MiB
+    want = many(x).cpu()
+    GRAPHS.clear()
+    first = call(x).cpu(), call(x).cpu()
+    used, _, total = knn._C.memory()
+    piece, left = 1 << 22, 1 << 27
+    rows = (total - used - left) // (1 << 22)
+    whole = torch.zeros(rows, 1 << 20, device="tt")
+    pieces = []
+    while True:
+        try:
+            pieces.append(torch.zeros(piece // 4, device="tt"))
+        except torch.OutOfMemoryError:
+            break
+    del pieces[::2]
+    crowded = call(x).cpu(), call(x).cpu()
+    runs = [len(g.runs) for g in GRAPHS]
+    del whole, pieces
+    after = call(x).cpu()
+    return all(torch.equal(want, y) for y in (*first, *crowded, after)) and runs == [1]
 
 
 def names_its_line():
@@ -131,8 +202,8 @@ def main():
     """A line for each case; 1 where one is not eager's to the bit."""
     build = compiled.Graph.__init__
 
-    def noted(graph, module):
-        build(graph, module)
+    def noted(graph, *given):
+        build(graph, *given)
         GRAPHS.append(graph)
 
     compiled.Graph.__init__ = noted
@@ -141,7 +212,7 @@ def main():
         for dtype in (torch.float32, torch.bfloat16):
             eager = run(name, dtype, lambda f: f)
             GRAPHS.clear()
-            ours = run(name, dtype, torch.compile)
+            ours = run(name, dtype, _compiled)
             same = len(eager) == len(ours) and all(
                 a.dtype == b.dtype and torch.equal(a, b)
                 for a, b in zip(eager, ours, strict=False)
@@ -164,10 +235,14 @@ def main():
                 f"commands of the lists {lists}, outside them {dict(loose)}",
                 flush=True,
             )
+            GRAPHS.clear()
+            wrong += not near(name, dtype, eager, run(name, dtype, torch.compile))
+    fits = without_room()
+    print(f"right where there is no room for the list: {fits}")
     told = names_its_line()
     print(f"an error names the script's line: {told}")
     knn.close()
-    return int(wrong != 0 or not told)
+    return int(wrong != 0 or not told or not fits)
 
 
 if __name__ == "__main__":
