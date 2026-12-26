@@ -212,7 +212,7 @@ REAL = {
         2**13,
         mix(line(-9, 20), NEAR),
     ),
-    "silu_grad_short": (silu_grad, 2**13, NEAR, mix(line(-80, 80), NEAR)),
+    "silu_grad_short": (silu_grad, 2**13, NEAR, halves(mix(line(-80, 80), NEAR))),
     "gelu_grad_short": (gelu_grad, 2**13, NEAR, halves(mix(line(-13, 20), NEAR))),
 }
 COMPARE = {"eq": np.equal, "ne": np.not_equal, "lt": np.less, "le": np.less_equal}

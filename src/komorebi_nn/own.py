@@ -1,5 +1,7 @@
 """A class of your own in Komorebi as an operation on tensors of the device.
 
+A thread says what one tile of the result is:
+
     class MatMul(km.Program):
         K = km.constant()
         x: km.Tensor
@@ -19,18 +21,45 @@
         K=lambda x, w: x.shape[1] // 32,
     )
     y = matmul(x, w)
+
+A handler says what each core does, by the tensors it is given: one build serves every
+size. An int it takes is given by name, as K is above, and may differ at every call:
+
+    class Gate(km.Program):
+        @km.handler
+        def gate(self, h: km.Tensor, g: km.Tensor, y: km.Tensor):
+            mine = self.partition(y.pages)
+            out = km.Stream(y[mine], write=True, block=4)
+            for a, b in zip(km.Stream(h[mine], block=4), km.Stream(g[mine], block=4)):
+                out.push(km.silu(a) * b)
+
+    gate = komorebi_nn.kernel(Gate, y=lambda h, g: h.shape)
 """
 
+import contextlib
+import copy
+import functools
 import importlib
+import inspect
 import threading
+from collections import OrderedDict
 
 import komorebi as km
 import torch
+from komorebi.device import mock
+from komorebi.dsl.compiler import handler_methods
+from komorebi.dsl.front.front import constants_of
+from komorebi.dsl.threads.regular.reader import tensors_of
+from komorebi.program.addon.code import RoomError
 
 from komorebi_nn import _C
-from komorebi_nn.plain import current_numerics
+from komorebi_nn.plain import FIDELITIES, current_numerics
 
 DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
+# Bytes of every bank for the programs of kernels: a Product's parts are 41 KB, and the
+# commands' words name 47 programs beside the device's own (62 less its overlays' last).
+RESERVE = 4 << 20
+CALLS = 4096  # the shapes whose words a program keeps
 
 
 class Example(km.Program):
@@ -50,61 +79,266 @@ class Example(km.Program):
         self.y.tiles[i, j] = total
 
 
-def made(cls, session, own, **given):
-    """`cls` made on `session` to take the place of the program `own` on its cores."""
+def options(own):
+    """The compute options a class takes from the program `own` of its cores."""
     each = ("math_fidelity", "unpack_to_dest_mode")  # a class's own
-    options = {k: v for k, v in own.compute.items() if k not in each}
-    return cls(session, form="runtime", compute=options, **given)
+    return {k: v for k, v in own.compute.items() if k not in each}
 
 
-def example(session, own):
-    """The program of Example."""
-    x, w, y = (session.empty((64, 64), "bfloat16", layout="tile") for _ in range(3))
-    return made(Example, session, own, x=x, w=w, y=y).lowered
+def example(cards, own):
+    """The program of Example, made on the first card."""
+    x, w, y = (cards.described((64, 64), "bfloat16") for _ in range(3))
+    made = Example(
+        cards.session.island(0), form="runtime", compute=options(own), x=x, w=w, y=y
+    )
+    # now, not when Python collects it: a load wants the memory of all cards alike
+    made.free()
+    return made.lowered
+
+
+class Threads:
+    """A class with one thread over tensors: made for the shapes it is called with."""
+
+    #: The names of ints given at each call; None: every name goes to the make.
+    sizes = ()
+
+    def __init__(self, cls):
+        self.cls = cls
+        self.tensors = tensors_of(cls)
+
+    def fixed(self, sides):
+        """What of the tensors' shapes a make is for."""
+        return tuple(shape for shape, _ in sides.values())
+
+    def make(self, session, cores, own, fidelity, tensors, constants):
+        """The class on a card's `session`, on some of its first `cores` cores, in the
+        place of the program `own`."""
+        made = self.cls(
+            session,
+            form="runtime",
+            compute=options(own),
+            fidelity=fidelity,
+            ranks=cores,
+            **tensors,
+            **constants,
+        )
+        places = {id(tensor): -1 - i for i, tensor in enumerate(tensors.values())}
+        words = [places.get(id(word), word) for word in made.arguments]
+        return Made(made.lowered, made.handler, None, lambda *_: words, made)
+
+
+class Handler:
+    """A class with one handler: made once for its tensors' types, and where it reads
+    rows of tiles for their width; its ints are given at each call."""
+
+    KINDS = ("tensor", "pages", "int", "float", "pattern")
+
+    def __init__(self, cls, method):
+        self.cls, self.name = cls, method.name
+        parameters = inspect.signature(method.function).parameters
+        kinds = {name: p.annotation for name, p in list(parameters.items())[1:]}
+        self.tensors = [n for n, t in kinds.items() if t in (km.Tensor, "km.Tensor")]
+        self.sizes = tuple(name for name in kinds if name not in self.tensors)
+        self.wide = None  # the tensors made for one width: known once it is made
+
+    def fixed(self, sides):
+        """What of the tensors' shapes a make is for."""
+        if self.wide is None:
+            return None
+        return tuple(sides[name][0][-1] for name in self.wide)
+
+    def make(self, session, cores, own, fidelity, tensors, constants):
+        """The class on a card's `session`, on some of its first `cores` cores, in the
+        place of the program `own`."""
+        compute = options(own) | ({"math_fidelity": fidelity} if fidelity else {})
+        program = self.cls(
+            session=session,
+            form="runtime",
+            compute=compute,
+            log=lambda line: None,
+            **tensors,
+            **constants,
+        )
+        # as this make left it: the class keeps one, of its last make
+        method = copy.copy(getattr(self.cls, self.name))
+        self.wide = tuple(method.widths)
+        other = [name for name, kind in method.words if kind not in self.KINDS]
+        if other:
+            raise TypeError(
+                f"{self.cls.__name__}.{self.name}: {', '.join(other)}: a kernel's "
+                "handler takes tensors, numbers and a pattern"
+            )
+        places = {name: -1 - i for i, name in enumerate(tensors)}
+
+        def words(tensors, sizes):
+            """A call's words, -1 - k for the address of tensor k."""
+            given = method.args(**tensors, **sizes)
+            return [
+                places[name] if kind == "tensor" else word
+                for (name, kind), word in zip(method.words, given, strict=True)
+            ]
+
+        return Made(program, getattr(program, self.name), (0, cores), words, None)
+
+
+class Made:
+    """A class made for one card: its `program`, the `handler` that `group` runs (None:
+    the cores the `thread` was laid on, known once it is added), and `words(tensors,
+    sizes)`, a call's: -1 - k for the address of tensor k."""
+
+    def __init__(self, program, handler, group, words, thread):
+        self.program, self.handler, self._group = program, handler, group
+        self.words, self.thread = words, thread
+
+    @property
+    def group(self):
+        """(its first core, how many)"""
+        return self._group or self.thread.group
+
+    def report(self):
+        """How the class was laid on the cores."""
+        if self.thread is not None:
+            return self.thread.report()
+        return f"{self.program.name}: its handler on each of {self.group[1]} cores"
+
+    def free(self):
+        """Gives back what the make took of the cores' memory."""
+        if self.thread is not None:
+            self.thread.free()
+
+
+def form_of(cls):
+    """What says how `cls` is made and called: Threads or Handler."""
+    methods = handler_methods(cls)
+    if len(methods) > 1:
+        names = ", ".join(method.name for method in methods)
+        raise TypeError(f"{cls.__name__}: a kernel is one handler, not {names}")
+    return Handler(cls, methods[0]) if methods else Threads(cls)
+
+
+class Kept:
+    """The programs of kernels in the open run, the least recently used first: when one
+    more finds no room, they are taken out from that end."""
+
+    def __init__(self):
+        self.lock = threading.RLock()  # from a program's look-up to its call's queueing
+        self.programs = OrderedDict()
+
+    def used(self, planned):
+        """`planned` is the last to go."""
+        self.programs.move_to_end(id(planned))
+
+    def fitted(self, run, step):
+        """What `step` gives: a make, whose tables lie in the cores' memory, or an add,
+        whose parts lie in the card's. The run's commands have all ended."""
+        while True:
+            try:
+                return step()
+            except (RoomError, km.L1RoomError) as error:
+                if not self.programs:
+                    raise RuntimeError(
+                        "this kernel's program does not fit the memory kept for the "
+                        "programs of kernels, with no other in it: use fewer or "
+                        "simpler steps in its class, or close the device and open it "
+                        f"again ({error})"
+                    ) from error
+            self._take_out(run, next(iter(self.programs.values())))
+
+    def _take_out(self, run, planned):
+        run.remove([made.program for made in planned.made])
+        for made in planned.made:
+            made.free()
+        del self.programs[id(planned)]
+        planned.kernel.pop(planned.key, None)
 
 
 class _Planned:
-    """A kernel's class made for some shapes: a program of the open run."""
+    """A kernel's class made for some tensors, a program of the open run: number `key`
+    in `kernel`, the kernel's own programs."""
 
-    def __init__(self, cards, cls, tensors, constants, fidelity):
-        session, run, own = cards.session, cards.run, cards.programs[0]
-        described = {
-            name: cards.described(shape, DTYPES[dtype])
+    def __init__(self, cards, form, tensors, constants, fidelity, kernel):
+        self.cards, self.kernel, self.key = cards, kernel, None
+        run, own, graph = cards.run, cards.programs[0], cards.session.graph
+        described = self.described(tensors)
+        given = (own, fidelity, described, constants)
+        self.made = []  # one a card: its own cores and tables, and all of the result
+        try:
+            for i, one in enumerate(cards.session.sessions):
+                make = functools.partial(form.make, one, cards.workers(i), *given)
+                self.made.append(cards.kept.fitted(run, make))
+            programs = [made.program for made in self.made]
+            cards.kept.fitted(run, functools.partial(run.addon, programs))
+        except BaseException:
+            for made in self.made:
+                made.free()
+            raise
+        cards.kept.programs[id(self)] = self
+        # what the queue sends a card, as numbers: the class's load, its command, the
+        # device's load back and its first command
+        self.commands = []
+        for i, made in enumerate(self.made):
+            first, (at, cores) = graph.first(i), made.group
+            card, everywhere = run.island(i), (first, cards.workers(i))
+            load = card.command(made.program, everywhere, part=True)
+            back = card.command(own, everywhere, part=True)
+            self.commands.append(
+                (
+                    (load.program, load.words[0], int(made.handler), at + cores),
+                    (back.program, back.words[0], own.handlers["clear"]),
+                )
+            )
+        self._calls = {}
+
+    def described(self, tensors):
+        """The tensors as Komorebi's, of the memory the queue keeps."""
+        return {
+            name: self.cards.described(shape, DTYPES[dtype])
             for name, (shape, dtype) in tensors.items()
         }
-        self.made = made(
-            cls, session, own, fidelity=fidelity, **described, **constants
-        )
-        run.addon(self.made.lowered)
-        everywhere = (0, session.graph.ranks)
-        # one command an island: the same but for its group, as both hold the same
-        load = run.command(self.made.lowered, everywhere)[0]
-        back = run.command(own, everywhere)[0]
-        call = run.island(0).command(
-            self.made.handler, self.made.group, self.made.arguments
-        )
-        places = {id(tensor): -1 - i for i, tensor in enumerate(described.values())}
-        given = [places.get(id(word), word) for word in self.made.arguments]
-        self.own = (load.program, load.words[0], call.handler, call.group[1])
-        self.device = (back.program, back.words[0], own.handlers["clear"])
-        self.arguments = given
+
+    def call(self, tensors, sizes):
+        """A call's commands a card, with their words for these shapes and sizes."""
+        key = (*(shape for shape, _ in tensors.values()), *sizes.values())
+        call = self._calls.get(key)
+        if call is None:
+            if len(self._calls) >= CALLS:
+                self._calls.clear()
+            given = self.described(tensors)
+            call = self._calls[key] = [
+                (*commands, made.words(given, sizes))
+                for commands, made in zip(self.commands, self.made, strict=True)
+            ]
+        return call
+
+
+@contextlib.contextmanager
+def _held():
+    """Every call done and those of other threads waiting: a program is added, and taken
+    out, by commands of the session's own, which may not come between the queue's."""
+    if mock.active():  # a prebuild has no queue
+        yield
+        return
+    _C.hold(True)
+    try:
+        yield
+    finally:
+        _C.hold(False)
 
 
 class Kernel:
-    """What kernel() returns: call it with the class's tensors, in their order."""
+    """What kernel() returns: call it with the class's inputs, in their order."""
 
-    def __init__(self, cls, result, shape, dtype, fidelity, grad, constants):
-        names = [n for n, t in cls.__annotations__.items() if t in (km.Tensor, "km.Tensor")]
-        if result not in names:
-            raise TypeError(f"{cls.__name__} has no tensor {result!r}, but {names}")
-        self.cls, self.result, self.shape, self.dtype = cls, result, shape, dtype
-        self.fidelity, self.grad, self.constants = fidelity, grad, constants
-        self.names = [name for name in names if name != result]
+    def __init__(self, form, result, shape, dtype, fidelity, least, grad, given):
+        self.form, self.result, self.shape, self.dtype = form, result, shape, dtype
+        self.fidelity, self.least, self.grad = fidelity, least, grad
+        self.sizes = {n: v for n, v in given.items() if n in form.sizes}
+        self.constants = {n: v for n, v in given.items() if n not in form.sizes}
+        self.names = [name for name in form.tensors if name != result]
         self._planned, self._cards = {}, None
-        self._lock = threading.Lock()
 
     def __repr__(self):
-        return f"kernel({self.cls.__name__}: {', '.join(self.names)} -> {self.result})"
+        named = self.form.cls.__name__
+        return f"kernel({named}: {', '.join(self.names)} -> {self.result})"
 
     def __call__(self, *tensors):
         if len(tensors) != len(self.names):
@@ -118,41 +352,88 @@ class Kernel:
             return _Differentiable.apply(self, *tensors)
         return self._run(tensors)
 
+    def build(self, *inputs):
+        """Builds the class for inputs of these kinds, each a tensor or (shape, dtype),
+        before it is called with such: seconds that a first call then does not take.
+        Under `kmr prebuild`, before the script's first tensor on tt, off the card."""
+        tensors = [
+            (
+                t
+                if isinstance(t, torch.Tensor)
+                else torch.empty(t[0], dtype=t[1], device="meta")
+            )
+            for t in inputs
+        ]
+        if len(tensors) != len(self.names):
+            raise TypeError(f"{self!r} takes {len(self.names)} tensors")
+        device = importlib.import_module("komorebi_nn.device")  # not the function
+        if mock.active():
+            self._cards = device.pretended()
+        elif not _C.cards():
+            device.open_default()
+        self.planned(*tensors)
+        return self
+
     def planned(self, *tensors):
-        """The class made for tensors of these shapes; its .made.report() says how."""
-        return self._plan(tensors)[0]
+        """The class made for tensors of these shapes, for each card: .made[0].report()
+        says how."""
+        with self._open().kept.lock:
+            return self._plan(tensors)[0]
+
+    def _open(self):
+        """The open cards; the programs made for cards closed since are gone."""
+        if mock.active() and self._cards is not None:
+            return self._cards
+        device = importlib.import_module("komorebi_nn.device")  # not the function
+        if device._open is None:
+            raise RuntimeError(f"{self!r} runs on a card: komorebi_nn has none open")
+        if self._cards is not device._open:
+            self._planned, self._cards = {}, device._open
+        return self._cards
+
+    def _phases(self):
+        """The fidelity of a make: the kernel's own, else a thread's by numerics()."""
+        if self.fidelity or isinstance(self.form, Handler):
+            return self.fidelity
+        now = current_numerics()
+        if self.least is None or now.strict:
+            return now.fidelity
+        return max(now.fidelity, self.least, key=FIDELITIES.index)
 
     def _plan(self, tensors):
-        device = importlib.import_module("komorebi_nn.device")  # not the function
+        """(their program, its commands for them, the result's shape, its dtype)"""
         dtype = self.dtype or tensors[0].dtype
         shape = torch.Size(self.shape(*tensors))
-        constants = {
-            name: value(*tensors) if callable(value) else value
-            for name, value in self.constants.items()
+        constants, sizes = (
+            {
+                n: value(*tensors) if callable(value) else value
+                for n, value in some.items()
+            }
+            for some in (self.constants, self.sizes)
+        )
+        sides = {
+            n: (t.shape, t.dtype) for n, t in zip(self.names, tensors, strict=True)
         }
-        sides = {n: (t.shape, t.dtype) for n, t in zip(self.names, tensors)}
-        sides[self.result] = (shape, dtype)
-        fidelity = self.fidelity or current_numerics().fidelity
-        key = (tuple(sides.values()), tuple(constants.items()), fidelity)
-        with self._lock:
-            if self._cards is not device._open:  # closed since: its programs are gone
-                self._planned, self._cards = {}, device._open
-            if key not in self._planned:
-                self._check(sides)
-                _C.hold(True)  # adding it takes commands of the session's own
-                try:
-                    self._planned[key] = _Planned(
-                        self._cards, self.cls, sides, constants, fidelity
-                    )
-                finally:
-                    _C.hold(False)
-            return self._planned[key], shape, dtype
+        sides[self.result] = (shape, dtype)  # behind the inputs, as the queue has it
+        fidelity = self._phases()
+
+        def key():
+            kinds = tuple(dtype for _, dtype in sides.values())
+            return (kinds, self.form.fixed(sides), tuple(constants.items()), fidelity)
+
+        self._check(sides)
+        planned = self._planned.get(key())
+        if planned is None:
+            with _held():
+                planned = _Planned(
+                    self._cards, self.form, sides, constants, fidelity, self._planned
+                )
+            planned.key = key()  # a handler's widths are known now
+            self._planned[planned.key] = planned
+        self._cards.kept.used(planned)
+        return planned, planned.call(sides, sizes), shape, dtype
 
     def _check(self, sides):
-        if self._cards is None:
-            raise RuntimeError(f"{self!r} runs on a card: komorebi_nn has none open")
-        if len(self._cards.session.cards) > 1:
-            raise NotImplementedError(f"{self!r}: one card only for now")
         for name, (shape, dtype) in sides.items():
             if dtype not in DTYPES:
                 raise TypeError(f"{self!r}: {name} is {dtype}; bfloat16 or float32")
@@ -163,15 +444,9 @@ class Kernel:
                 )
 
     def _run(self, tensors):
-        planned, shape, dtype = self._plan(tensors)
-        return _C.own(
-            list(tensors),
-            list(shape),
-            dtype,
-            planned.own,
-            planned.device,
-            planned.arguments,
-        )
+        with self._open().kept.lock:
+            _, commands, shape, dtype = self._plan(tensors)
+            return _C.own(list(tensors), list(shape), dtype, commands)
 
 
 class _Differentiable(torch.autograd.Function):
@@ -187,24 +462,49 @@ class _Differentiable(torch.autograd.Function):
         return None, *(grads if isinstance(grads, tuple) else (grads,))
 
 
-def kernel(cls, *, dtype=None, fidelity=None, grad=None, **given):
-    """The class `cls`, a km.Program with a thread over tensors, as an operation.
+def kernel(cls, *, dtype=None, fidelity=None, min_fidelity=None, grad=None, **given):
+    """The class `cls`, a km.Program with a thread over tensors or with one handler, as
+    an operation.
 
     The one tensor named in `given` is the result, by a function of the inputs that
     gives its shape; the others are the inputs, in the class's order. The class's
-    constants come by name too, as values or as functions of the inputs. `dtype`: the
-    result's, the first input's when not given. `grad`: a function of the result's
-    gradient and the inputs that gives each input's gradient (or None), in order.
-    `fidelity`: its products' phases; not given, those of numerics() at the call.
+    constants, and a handler's ints, come by name too, as values or as functions of the
+    inputs. `dtype`: the result's, the first input's when not given. `grad`: a function
+    of the result's gradient and the inputs that gives each input's gradient (or None),
+    in order. `fidelity`: its products' phases; not given, a thread's are those of
+    numerics() at the call, and a handler's what its tile functions say.
+    `min_fidelity`: a thread's least, where numerics() asks fewer and is not strict.
 
-    It is compiled at its first call with new shapes (seconds), and runs in the queue
-    with every other operation of the device."""
-    named = cls.__annotations__
-    results = [name for name in given if name in named]
+    It is compiled at its first call with new shapes, a handler with new types: seconds,
+    which build() takes ahead. Then it runs in the queue with every other operation, on
+    several cards whole on each. Some 45 such programs are kept at once; the one not
+    used for longest makes room for the next, and comes back without compiling."""
+    form = form_of(cls)
+    results = [name for name in given if name in form.tensors]
     if len(results) != 1 or not callable(given[results[0]]):
         raise TypeError(
-            f"kernel({cls.__name__}): name its result once, by a function of the inputs "
-            "that gives its shape: y=lambda x, w: (x.shape[0], w.shape[1])"
+            f"kernel({cls.__name__}): name its result once, by a function of the "
+            f"inputs that gives its shape, one of {', '.join(form.tensors)}: "
+            "y=lambda x, w: (x.shape[0], w.shape[1])"
+        )
+    known = {*form.sizes, *constants_of(cls)}
+    if other := [n for n in given if n not in known and n != results[0]]:
+        raise TypeError(
+            f"kernel({cls.__name__}): it has no {', '.join(other)}"
+            + (f", but {', '.join(sorted(known))}" if known else "")
+        )
+    if missing := [name for name in form.sizes if name not in given]:
+        raise TypeError(
+            f"kernel({cls.__name__}): give {', '.join(missing)}, as a value or as a "
+            "function of the inputs"
+        )
+    for one in (fidelity, min_fidelity):
+        if one not in (None, *FIDELITIES):
+            raise ValueError(f"fidelity is one of {FIDELITIES}, got {one!r}")
+    if min_fidelity and isinstance(form, Handler):
+        raise TypeError(
+            f"kernel({cls.__name__}): a handler's products say their own fidelity "
+            "(km.tile_function(fidelity=...)), or give fidelity="
         )
     shape = given.pop(results[0])
-    return Kernel(cls, results[0], shape, dtype, fidelity, grad, given)
+    return Kernel(form, results[0], shape, dtype, fidelity, min_fidelity, grad, given)

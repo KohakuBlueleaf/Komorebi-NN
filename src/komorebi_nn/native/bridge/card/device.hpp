@@ -29,6 +29,7 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        int weight_bits() const override;
 
         void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
@@ -60,7 +61,9 @@ namespace knn {
 
         void norms(NormTerm term, Operands inputs, const Tensor& out) override;
         void own(
-            const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+            std::span<const OwnCall> each,
+            std::span<const Tensor> inputs,
+            const Tensor& out
         ) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void softmax_backward(
@@ -74,7 +77,8 @@ namespace knn {
             double eps,
             const Operand& y,
             const Operand& mean,
-            const Operand& rstd
+            const Operand& rstd,
+            nn::Tail tail
         ) override;
         void normalize_backward(
             const Operand& grad,
@@ -166,6 +170,9 @@ namespace knn {
             const KeptPlan& kept,
             const Planner& plan
         );
+        void map_now(const Program& program, Operands inputs, Operands outputs);
+        // Holds a map of a graph being recorded; false: it is to be given now.
+        bool put_off(const Program& program, Operands inputs, Operands outputs);
         // Adds a call given by `kept` to the thread's recorder. operands: with scratch.
         void record(
             const char* name,

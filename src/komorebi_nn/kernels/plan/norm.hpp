@@ -121,8 +121,40 @@ namespace nn::plan {
         plan_map(last.give(0), last.inputs, {dx}, {}, card, commands);
     }
 
+    // The steps of a tail on register 0, to a bf16's accuracy for `half`, as the map
+    // of an activation alone has them.
+    inline void add_tail(Steps& steps, Tail tail, bool half) {
+        switch (tail) {
+            case Tail::None:
+                break;
+            case Tail::Relu:
+                steps.step(Op::max, 0, 0, steps.scalar(0));
+                break;
+            case Tail::Silu:
+                if (half) {
+                    steps.step(Op::silu_short, 0, 0);
+                } else {  // y / (exp(-y) + 1)
+                    steps.step(Op::neg, 1, 0);
+                    steps.step(Op::exp, 1, 1);
+                    steps.step(Op::add, 1, 1, steps.scalar(1));
+                    steps.step(Op::div, 0, 0, 1);
+                }
+                break;
+            case Tail::Gelu:
+                if (half) {
+                    steps.step(Op::gelu_short, 0, 0);
+                } else {  // y erfc(-y / sqrt(2)) / 2
+                    steps.step(Op::mul, 1, 0, steps.scalar(-0.70710678118654752));
+                    steps.step(Op::erfc, 1, 1);
+                    steps.step(Op::mul, 0, 0, 1);
+                    steps.step(Op::mul, 0, 0, steps.scalar(0.5));
+                }
+                break;
+        }
+    }
+
     // y = (x - mean) rstd weight + bias over `dims`, rstd = 1 / sqrt(var + eps); null:
-    // no weight, no bias, a mean of 0.
+    // no weight, no bias, a mean of 0. `tail`: y is that of it.
     inline void plan_normalize(
         const View& x,
         const View* weight,
@@ -132,16 +164,30 @@ namespace nn::plan {
         const View& y,
         const View* mean,
         const View& rstd,
+        Tail tail,
         const Card& card,
         std::vector<Command>& commands
     ) {
-        if (
+        const bool half = y.store.type == kBf16;
+        const Tail within = (
+            half && (tail == Tail::Silu || tail == Tail::Gelu) ? tail : Tail::None
+        );
+        const bool rows = (
             dims == 1u << (x.sizes.size() - 1) &&
             plan_rows(x, weight, bias, eps, y, mean, rstd, card, commands)
+        );
+        if (
+            rows ||
+            plan_groups(
+                x, weight, bias, dims, eps, y, mean, rstd, within, card, commands
+            )
         ) {
-            return;
-        }
-        if (plan_groups(x, weight, bias, dims, eps, y, mean, rstd, card, commands)) {
+            if (tail != (rows ? Tail::None : within)) {
+                Steps last;
+                last.read(0, y);
+                add_tail(last, tail, half);
+                plan_map(last.give(0), last.inputs, {y}, {}, card, commands);
+            }
             return;
         }
         const View var = between(x.sizes, dims, rstd, card);
@@ -215,6 +261,7 @@ namespace nn::plan {
             scaled.with(Op::mul, 0, weight, 1);
             scaled.with(Op::add, 0, bias, 1);
         }
+        add_tail(scaled, tail, half);
         plan_map(scaled.give(0), scaled.inputs, {y}, {}, card, commands);
         if (few) {
             Steps alone;

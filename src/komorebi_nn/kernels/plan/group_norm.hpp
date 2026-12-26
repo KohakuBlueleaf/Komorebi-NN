@@ -307,7 +307,7 @@ namespace nn::plan {
     };
 
     // Whether it planned y = (x - mean) rstd weight + bias over the rows of images and
-    // groups of their columns.
+    // groups of their columns, or `tail` of that where p can (GroupNorm::tail).
     inline bool plan_groups(
         const View& x,
         const View* weight,
@@ -317,6 +317,7 @@ namespace nn::plan {
         const View& y,
         const View* mean,
         const View& rstd,
+        Tail tail,
         const Card& card,
         std::vector<Command>& commands
     ) {
@@ -325,6 +326,7 @@ namespace nn::plan {
             return false;
         }
         GroupNorm p{};
+        p.tail = tail;
         const auto affine = [&](
             const View* view, uint32_t& at, uint32_t& page, uint8_t& kind, uint8_t flag
         ) {

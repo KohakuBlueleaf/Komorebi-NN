@@ -43,8 +43,10 @@ def main():
         marks.append(("send", time.time()))
         arena.write(image)
         marks.append(("load", time.time()))
-        made = Local(session=session, form="runtime")
-        run = session.load([made.slots(count=1, home=True, service="shared")])
+        made = Local(session=session, form="runtime", ordered=True)
+        run = session.load(
+            [made.slots(count=1, home=True, service="shared")], recover=False
+        )
         run.wait(run.submit(Local.clear))  # as a session does
         marks.append(("run", time.time()))
         try:

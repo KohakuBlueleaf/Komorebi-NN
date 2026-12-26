@@ -215,11 +215,12 @@ namespace knn::face {
             // allocated.
             void give(std::vector<Tensor>& outside) const {
                 for (size_t k = 0; k < copies_.size(); ++k) {
-                    Tensor base = copies_[k].copy.base;
+                    const Recorder::Copy& copy = copies_[k].copy;
+                    Tensor base = copy.base;
                     base.storage = outside[copies_[k].of].storage;
-                    outside[ids_.size() - copies_.size() + k] = (bridge().kept(
-                        base, copies_[k].copy.at, copies_[k].copy.order
-                    ));
+                    outside[ids_.size() - copies_.size() + k] = (
+                        bridge().kept(base, copy.at, copy.order, copy.bits)
+                    );
                 }
                 Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
                 for (size_t k = 0; k < outputs_.size(); ++k) {
@@ -266,7 +267,25 @@ namespace knn::face {
         py::class_<Recorder>(m, "Recorder")
             .def(py::init<>())
             .def_readwrite("where", &Recorder::where)
-            .def_property_readonly("steps", &Recorder::steps)
+            .def_readwrite("node", &Recorder::node)
+            .def_readwrite("joins", &Recorder::joins)
+            .def(
+                "give_held",
+                [](Recorder& r) {
+                    if (r.held != nullptr) {
+                        r.held->give_all();
+                    }
+                }
+            ).def_property_readonly(
+                "together",
+                [](const Recorder& r) {
+                    std::vector<std::tuple<size_t, size_t, std::vector<int>>> all;
+                    for (const auto& one : r.together) {
+                        all.emplace_back(one.first, one.last, one.nodes);
+                    }
+                    return all;
+                }
+            ).def_property_readonly("steps", &Recorder::steps)
             .def("broken", &Recorder::broken)
             .def(
                 "holds",

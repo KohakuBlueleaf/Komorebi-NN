@@ -66,14 +66,14 @@ WRITTEN_VIEW = {
 
 @dataclass
 class Made:
-    """What a node of a graph became: the commands [first, last) of its list, and its
-    tensors (dtype, shape). Its readers are places in the graph; the last of them, and
-    of those of its views, is `last_read` (-1: nobody)."""
+    """What a node of a graph became: numbers of commands in its list, those that maps
+    make together at each of them, and its tensors (dtype, shape). Its readers are
+    places in the graph; the last of them, and of those of its views, is `last_read`
+    (-1: nobody)."""
 
     node: fx.Node
     place: int
-    first: int
-    last: int
+    commands: list
     operands: list
     results: list
     readers: list
@@ -143,8 +143,9 @@ def _is_random(node):
 class Graph:
     """A graph of aten operators as a function of its inputs."""
 
-    def __init__(self, module):
+    def __init__(self, module, joins=True):
         self.module = module
+        self.joins = joins  # maps that read each other's results are one call
         self.nodes = list(module.graph.nodes)
         self.place = {node: i for i, node in enumerate(self.nodes)}
         self.inputs = [i for i, n in enumerate(self.nodes) if n.op == "placeholder"]
@@ -286,9 +287,13 @@ class Graph:
             if listed and self._give(stretch, values):
                 began = True
                 continue
-            if listed and not began:
+            # the values lie as they did: there is no room for it, but one by one
+            crowded = listed and stretch.listed.fits(
+                [values[i] for i in stretch.inputs]
+            )
+            if listed and not crowded and not began:
                 return False
-            if listed and run in self.runs:
+            if listed and not crowded and run in self.runs:
                 self.runs.remove(run)  # what it was made with is laid anew since
             for i in stretch.nodes:
                 values[i] = self._call(i, values)
@@ -344,6 +349,15 @@ class Graph:
                     host.add(i)
         return loose
 
+    @staticmethod
+    def _give_held(recorder):
+        _C.record(recorder)
+        try:
+            recorder.give_held()
+            recorder.broken()  # no node's own
+        finally:
+            _C.record(None)
+
     def _leave_out(self, i, stretch, why):
         """No list holds what made the value of node `i`: the node, or the one with
         commands that it is a view of."""
@@ -352,7 +366,7 @@ class Graph:
             made, reads = stretch.made[i - stretch.nodes.start], None
             for node in self.nodes[i].all_input_nodes[:1]:
                 reads = self.place[node]
-            if made.first != made.last or reads is None or reads < stretch.nodes.start:
+            if made.commands or reads is None or reads < stretch.nodes.start:
                 return
             i = reads
 
@@ -371,6 +385,7 @@ class Graph:
         ]
         inputs = [_C.note(values[i]) for i in stretch.inputs]
         recorder = _C.Recorder()
+        recorder.joins = self.joins
         for value in _tensors(values):
             recorder.know(value)
         whole = True
@@ -382,7 +397,8 @@ class Graph:
             # when it is summed decides how it is rounded
             is_open = any(map(_C.is_open, _tensors(reads)))
             first = recorder.steps
-            recorder.where = self.where[i]
+            recorder.where, recorder.node = self.where[i], i
+            del reads  # a result that nobody holds any more is not written
             _C.record(recorder)
             try:
                 values[i] = self._call(i, values)
@@ -392,25 +408,31 @@ class Graph:
             if why := recorder.broken() or (is_open and "terms on several cards"):
                 self.loose[i] = why
                 whole = False
+                self._give_held(recorder)
                 for value in _tensors(values):  # those after it start from here
                     recorder.know(value)
-            made = values[i] if isinstance(values[i], (list, tuple)) else [values[i]]
+            results = _described(_tensors([values[i]]))
             readers = sorted(self.place[n] for n in node.users)
             stretch.made.append(
                 Made(
                     node,
                     i,
-                    first,
-                    recorder.steps,
+                    list(range(first, recorder.steps)),
                     operands,
-                    _described(made),
+                    results,
                     readers,
                     self.last_read.get(self.root[i], -1),
                 )
             )
             self._free(i, values)
+        self._give_held(recorder)
         if not whole:
             return False
+        for first, last, places in recorder.together:
+            for made in stretch.made:  # who asked for a map did not make it
+                made.commands = [k for k in made.commands if not first <= k < last]
+            for place in places:
+                stretch.made[place - nodes.start].commands += range(first, last)
         later = [i for i in nodes if self.last.get(i, -1) >= nodes.stop]
         single = single and all(_on_tt(values[i]) for i in later)
         if recorder.steps == 0 or not single:
@@ -466,7 +488,7 @@ def _stack_selected(graph):
         graph.erase_node(node)
 
 
-def compile_graph(module, example_inputs):
+def compile_graph(module, example_inputs, joins=True):
     """A graph of aten operators as a function; on the host device each operator runs
     as it does in eager."""
     graph = module.graph
@@ -475,7 +497,7 @@ def compile_graph(module, example_inputs):
     for node in [n for n in graph.nodes if n.op == "get_attr"]:
         if node is not first:
             first.prepend(node)  # a constant among the calls would part a list
-    return Graph(module)
+    return Graph(module, joins)
 
 
 @functools.cache
@@ -510,13 +532,16 @@ def _whole_operators():
             form._dispatch_cache.clear()
 
 
-def backend(module, example_inputs, **options):
-    """The torch.compile backend "tt", and its default for a module on tt."""
+def backend(module, example_inputs, options=None):
+    """The torch.compile backend "tt", and its default for a module on tt. With the
+    option "join" False its results are eager's to the bit, to compare the two."""
     from torch._dynamo.backends.common import aot_autograd  # noqa: PLC0415
 
+    joins = (options or {}).get("join", True)
+    build = functools.partial(compile_graph, joins=joins)
     with _whole_operators():
         return aot_autograd(
-            fw_compiler=compile_graph,
-            bw_compiler=compile_graph,
-            inference_compiler=compile_graph,
+            fw_compiler=build,
+            bw_compiler=build,
+            inference_compiler=build,
         )(module, example_inputs)

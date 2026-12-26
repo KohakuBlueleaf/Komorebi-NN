@@ -111,7 +111,9 @@ namespace knn::host {
         }
     }
 
-    void HostDevice::own(const OwnCall&, std::span<const Tensor>, const Tensor&) {
+    void HostDevice::own(
+        std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
+    ) {
         throw Unsupported("a class of your own runs on a card, not on the host");
     }
 
@@ -193,7 +195,8 @@ namespace knn::host {
         double eps,
         const Operand& y,
         const Operand& mean,
-        const Operand& rstd
+        const Operand& rstd,
+        nn::Tail tail
     ) {
         count("normalize");
         for (int c = 0; c < cards_; ++c) {
@@ -226,6 +229,19 @@ namespace knn::host {
                     (x[e] - m[at[0]]) * v[at[0]] * (weight ? w[at[1]] : 1) +
                     (bias ? b[at[2]] : 0)
                 );
+                switch (tail) {
+                    case nn::Tail::None:
+                        break;
+                    case nn::Tail::Silu:
+                        x[e] = x[e] / (1 + std::exp(-x[e]));
+                        break;
+                    case nn::Tail::Gelu:
+                        x[e] = x[e] * std::erfc(x[e] * -std::sqrt(0.5)) / 2;
+                        break;
+                    case nn::Tail::Relu:
+                        x[e] = x[e] < 0 ? 0 : x[e];
+                        break;
+                }
             });
             store(y, c, x);
             store(rstd, c, v);

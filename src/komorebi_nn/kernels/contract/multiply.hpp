@@ -110,10 +110,12 @@ namespace nn {
                         : formats.b[p.b.type == kFp32]
             );
             out_ = p.out.type == kFp32 ? formats.sums : formats.a[0];
+            in0_ = p.flipped ? b_ : a_;
+            in1_ = p.flipped ? a_ : b_;
             // One chunk that needs nothing after it is packed as the result.
             straight_ = (
                 p.groups * p.pieces == 1 && here.shares == 1 && p.fidelity != kVector &&
-                (!p.biased || p.joined)
+                !p.flipped && (!p.biased || p.joined)
             );
         }
 
@@ -235,19 +237,33 @@ namespace nn {
             return true;
         }
 
-        // Copies `count` tiles, `per` at once: from tile `first` at `from` of buffer
-        // `in` to tile 0 on at `to` of `out`.
+        // Copies `count` tiles from `from` of buffer `in` to `to` of `out`, transposed
+        // or as they are.
         void copy(
-            uint32_t in, uint32_t from, uint32_t out, uint32_t to, uint32_t count
+            uint32_t in,
+            uint32_t from,
+            uint32_t out,
+            uint32_t to,
+            uint32_t count,
+            bool turned = false
         ) {
             settle();
             read_at(in, from);
             write_at(out, to);
             for (uint32_t at = 0; at < count; at += kDstTiles) {
                 const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
+                if (turned) {
+                    copy_init(in);
+                }
                 tile_regs_acquire();
                 for (uint32_t i = 0; i < n; ++i) {
                     copy_tile(in, at + i, i);
+                }
+                if (turned) {
+                    transpose_dest_init<true>();
+                    for (uint32_t i = 0; i < n; ++i) {
+                        transpose_dest<true>(i);
+                    }
                 }
                 tile_regs_commit();
                 tile_regs_wait();
@@ -277,28 +293,8 @@ namespace nn {
             reconfig_data_format_srca(in);
             pack_reconfig_data_format(formats_.sums);
             pack_reconfig_l1_acc(0);
-            read_at(in, from);
-            write_at(formats_.sums, to);
-            for (uint32_t at = 0; at < count; at += kDstTiles) {
-                const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
-                copy_init(in);
-                tile_regs_acquire();
-                for (uint32_t i = 0; i < n; ++i) {
-                    copy_tile(in, at + i, i);
-                }
-                if (turned) {
-                    transpose_dest_init<true>();
-                    for (uint32_t i = 0; i < n; ++i) {
-                        transpose_dest<true>(i);
-                    }
-                }
-                tile_regs_commit();
-                tile_regs_wait();
-                for (uint32_t i = 0; i < n; ++i) {
-                    pack_tile<true>(i, formats_.sums, at + i);
-                }
-                tile_regs_release();
-            }
+            copy_init(in);
+            copy(in, from, formats_.sums, to, count, turned);
             return packed();
         }
 
@@ -358,17 +354,20 @@ namespace nn {
             return true;
         }
 
-        // The units set for subblocks of a shape, where they are not. b's tiles lie as
-        // a's do, a line's channels side by side: the next column is `inner` tiles on.
+        // The units set for subblocks of `high` lines of what SrcB takes and `wide` of
+        // SrcA's, where they are not. b's tiles lie as a's do, a line's channels side by
+        // side: the next line is `inner` tiles on.
         void start(uint32_t wide, uint32_t high, uint32_t inner) {
             const uint32_t shape = inner << 16 | high << 8 | wide;
             if (shape == shape_) {
                 return;
             }
             shape_ = shape;
-            const uint32_t transpose = p_.b.turned;
-            UNPACK((llk_unpack_AB_matmul_init(a_, b_, transpose, wide, high, inner)));
-            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(b_, inner)));
+            const uint32_t transpose = p_.flipped || p_.b.turned;
+            UNPACK((
+                llk_unpack_AB_matmul_init(in0_, in1_, transpose, wide, high, inner)
+            ));
+            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(in1_, inner)));
             if (p_.fidelity == kHiFi2) {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
                     a_, b_, transpose, wide, high
@@ -387,24 +386,26 @@ namespace nn {
         // The units are set for something else next.
         void settle() {
             if (shape_ != 0) {
-                UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(b_, 1)));
+                UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(in1_, 1)));
                 shape_ = 0;
             }
         }
 
         // One more channel in Dst: ones in column 0, the same tile for every row, times
-        // the bias in row 0, one tile a column.
+        // the bias in row 0, one tile a column; in a flipped product the bias in column
+        // 0, and what seven bits leave of it in column 1.
         void add_bias(uint32_t n, uint32_t wide, uint32_t high, uint32_t inner) {
             UNPACK(({
                 const uint32_t a = get_local_cb_interface(a_).fifo_rd_ptr;
                 const uint32_t b = get_local_cb_interface(b_).fifo_rd_ptr;
+                const uint32_t left = p_.flipped ? n : 0, step = p_.flipped;
                 read_at(a_, arena_ + p_.at_bias);
                 read_at(b_, bias_);
-                llk_unpack_AB_matmul_set_in1_column_stride(b_, 1);
-                TT_SETDMAREG(0, 0, 0, LO_16(p_gpr_unpack::KT_DIM));
-                llk_unpack_AB_matmul(a_, b_, 0, n, wide, high, 0);
+                llk_unpack_AB_matmul_set_in1_column_stride(in1_, 1 - step);
+                TT_SETDMAREG(0, step, 0, LO_16(p_gpr_unpack::KT_DIM));
+                llk_unpack_AB_matmul(in0_, in1_, left, n - left, wide, high, step);
                 TT_SETDMAREG(0, LOWER_HALFWORD(inner), 0, LO_16(p_gpr_unpack::KT_DIM));
-                llk_unpack_AB_matmul_set_in1_column_stride(b_, inner);
+                llk_unpack_AB_matmul_set_in1_column_stride(in1_, inner);
                 get_local_cb_interface(a_).fifo_rd_ptr = a;
                 get_local_cb_interface(b_).fifo_rd_ptr = b;
             }));
@@ -426,7 +427,9 @@ namespace nn {
             if (rows.count == 0 || some.count == 0) {
                 return true;
             }
-            start(wide, high, inner);
+            const bool flipped = p_.flipped;
+            const uint32_t across = flipped ? high : wide, down = flipped ? wide : high;
+            start(across, down, inner);
             for (uint32_t m = rows.first; m < rows.first + rows.count; m += high) {
                 if (!NN_TIMED(kChunkA, feed_a_.need(compute_, (m + high) * inner))) {
                     return false;
@@ -439,23 +442,24 @@ namespace nn {
                     }
                     tile_regs_acquire();
                     if (plus) {
-                        add_bias(n, wide, high, inner);
+                        add_bias(n, across, down, inner);
                     }
+                    const uint32_t left = (flipped ? n : m) * inner;
+                    const uint32_t right = (flipped ? m : n) * inner;
                     for (uint32_t k = 0; k < inner; ++k) {
                         UNPACK((llk_unpack_AB_matmul(
-                            a_, b_, m * inner + k, n * inner + k, wide, high, inner
+                            in0_, in1_, left + k, right + k, across, down, inner
                         )));
                         MATH((llk_math_matmul<MathFidelity::HiFi4, MM_THROTTLE>(
-                            0, wide, high
+                            0, across, down
                         )));
                     }
                     tile_regs_commit();
                     tile_regs_wait();
                     for (uint32_t i = 0; i < high; ++i) {
                         for (uint32_t j = 0; j < wide; ++j) {
-                            pack_tile<true>(
-                                i * wide + j, out, (m + i) * columns + n + j
-                            );
+                            const uint32_t at = flipped ? j * high + i : i * wide + j;
+                            pack_tile<true>(at, out, (m + i) * columns + n + j);
                         }
                     }
                     tile_regs_release();
@@ -511,7 +515,7 @@ namespace nn {
                     : arena_ + p_.at_sum
             );
             if (shape_ == 0) {
-                reconfig_data_format<SrcOrder::Reverse>(a_, b_);
+                reconfig_data_format<SrcOrder::Reverse>(in0_, in1_);
                 pack_reconfig_data_format(out);
             }
             pack_reconfig_l1_acc(more);
@@ -576,7 +580,7 @@ namespace nn {
             pack_reconfig_data_format(out_);
             pack_reconfig_l1_acc(0);
             const uint32_t from = arena_ + p_.at_sum + own.first * kSumBytes;
-            copy(formats_.sums, from, out_, to, own.count);
+            copy(formats_.sums, from, out_, to, own.count, p_.flipped);
             return true;
         }
 
@@ -637,6 +641,7 @@ namespace nn {
         const Ready& ready_;
         const Formats& formats_;
         uint32_t a_, b_, out_;
+        uint32_t in0_, in1_;  // of these, what SrcB takes, and SrcA
         bool straight_;
         Feed feed_a_, feed_b_;
         uint32_t shape_ = 0;     // the units are set for these subblocks

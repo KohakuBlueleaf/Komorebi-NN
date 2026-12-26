@@ -293,9 +293,11 @@ kernels asks which of the two it runs. An operand the movers cannot read this wa
 a move first.
 
 - Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
-  cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
-  fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
-  times the best plans found.
+  cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
+  Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
+  by it, so the best comes first and most are never opened. An SDXL U-Net's 44 kinds of product
+  are planned in 0.25 s, once each. Of ten cuts measured for each of eight convolutions, the one
+  chosen is within 4 % of the best.
 - Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
   An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
   all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
@@ -304,22 +306,78 @@ a move first.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
-- A convolution's weight is multiplied as tiles of input by output channels, a tap after the
-  other. The bridge keeps that copy with the weight until the weight is written.
+- A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
+  with the weight until the weight is written.
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
-`python tests/kernels/contract_times.py --phases 3 --no-errors`, bf16 on one P150A:
+Microseconds of a call in a chain of the same, bf16, HiFi2, one P150A. "Products" is the time of the
+tile products alone on 120 cores, "DRAM" that of every operand read once and the result written, at
+495.6 GB/s; "before" is the kernel this one replaced, in which both operands were cast to whole rows and
+columns of the grid. (`tests/kernels/contract_times.py` measures single plans.)
 
-| Shape | us |
-|---|---:|
-| 1024 x 1024 x 1024 | 40.6 |
-| 4096 x 4096 x 4096 | 893 |
-| 3 x 3 convolution, 512 to 512 channels, 64 x 64 | 234 |
-| 3 x 3 convolution, 320 to 320 channels, 64 x 64 | 88 |
-| 3 x 3 x 3 convolution, 256 to 256 channels, 8 x 60 x 90 | 1132 |
+| Linear, batch x rows x inputs to outputs | Products | DRAM | Before | Now |
+|---|---:|---:|---:|---:|
+| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 54 |
+| 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 697 |
+| 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 34 |
+| 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 63 |
+| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 287 |
+| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 157 |
+| 2 x 4,096 x 640 to 5,120 | 162 | 204 | 569 | 293 |
+| 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 167 |
 
-The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
-channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
+| Convolution, inputs to outputs, images | Products | DRAM | Before | Now |
+|---|---:|---:|---:|---:|
+| 1 x 1, 1,920 to 640, 2 of 64 x 64 | 61 | 90 | 229 | 144 |
+| 3 x 3, 1,280 to 1,280, 2 of 32 x 32 | 182 | 81 | 405 | 340 |
+| 3 x 3, 640 to 640, 2 of 64 x 64 | 182 | 57 | 387 | 361 |
+| 3 x 3, 320 to 320, 2 of 128 x 128 | 182 | 88 | 341 | 447 |
+| 3 x 3, 512 to 512, 1 of 128 x 128 | 233 | 77 | 495 | 587 |
+| 3 x 3, 256 to 256, 1 of 512 x 512 | 932 | 544 | 2,824 | 3,009 |
+| 3 x 3, 256 to 128, 1 of 1,024 x 1,024 | 1,864 | 1,626 | 8,938 | 9,129 |
+| 3 x 3, 128 to 128, 1 of 1,024 x 1,024 | 932 | 1,084 | 3,807 | 4,930 |
+
+Where the time goes (`docs/measure/cores.py`), as shares of the whole command, the mean of the cores for
+the matrix unit, a core that ends in the middle for what its math CPU waits for:
+
+| Shape | Matrix unit | Waits for a | Waits for b |
+|---|---:|---:|---:|
+| 2 x 1,024 x 1,280 to 10,240 | 0.61 | 0.10 | 0.02 |
+| 2 x 4,096 x 640 to 5,120 | 0.58 | 0.22 | 0.03 |
+| 3 x 3, 1,280 to 1,280, 32 x 32 | 0.56 | 0.13 | 0.18 |
+| 3 x 3, 640 to 640, 64 x 64 | 0.49 | 0.25 | 0.07 |
+| 3 x 3, 320 to 320, 128 x 128 | 0.43 | 0.32 | 0.06 |
+| 3 x 3, 256 to 256, 512 x 512 | 0.35 | 0.16 | 0.27 |
+| 3 x 3, 128 to 128, 1,024 x 1,024 | 0.28 | 0.11 | 0.39 |
+
+The rest is a chunk's start, sums loaded and packed, the first chunk and the last page. The convolutions
+of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the image, a core's block of
+9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
+read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
+
+### Which operand loses a bit at HiFi2
+
+At HiFi2 the matrix unit reads all eight bits of a bf16 number in SrcA, and seven of one in SrcB; the
+eighth is cut off, toward zero. That is no noise: each result comes out 0.25 to 0.3 % too small, while what is
+random in the cut averages out over a result's thousands of products. A plain product has its input there.
+
+A convolution's weight is a copy of our own, so at HiFi2 it is rounded to seven bits once, to the nearest, and
+the product is made as its transpose, b^T a^T (`Product::flipped`): the weight lies in SrcB, the input whole
+in SrcA. The unpacker turns the input's tiles, the copy holds the weight's turned, and math turns each
+tile of the result once, at the end. The bias goes in as two channels, its first seven bits and the last, so
+that it stays exact; whole numbers up to 127 stay so too. The lines of the copy are an odd number of tiles
+wide, or cores that read a channel for different outputs would all wait for one bank.
+
+Errors of whole models against fp32, rms over that of the result, one P150A, bf16; the linears' inputs lose their
+bit in the first two columns:
+
+| | HiFi2, input cut | HiFi2, convolutions flipped | HiFi4 |
+|---|---:|---:|---:|
+| SDXL U-Net, a step at 1,024 x 1,024 | 0.0063 | 0.0029 | 0.0026 |
+| SDXL VAE, a decode | 0.0323 | 0.0230 | 0.0199 |
+
+It costs 2 ms of the step's 179, and 1 of the decode's 174. A linear reads the user's own weight, which cannot be
+rounded; cutting that instead of the input is no better.
 
 ### Broadcasts that never meet
 
@@ -662,6 +720,27 @@ In a chain, with the earlier cut; before it, four commands or more:
 
 y is as near to float64 as the CPU's own, to one rounding in bf16; the statistics are fp32's whatever
 x is.
+
+**With a tail.** Between a group norm and a convolution often stands a silu that alone reads y. Where the caller says so
+(`Bridge::normalize`'s last argument, `Tail` in `common/tail.h`; `_C.group_norm` from Python; eager calls never do) the
+vector unit makes it of y before pack has it, by the map's own `silu_short` or `gelu_short`, and y itself is not
+written. y goes into it as the fp32 it is, so the error is less than that of two calls: 1.7e-03 against 2.6e-03. relu,
+an fp32 result, a layer norm, and a normalisation made of reductions and maps take the tail as a map or a map's step.
+
+One P150A, bf16, HiFi2, microseconds of the card, silu:
+
+| Image | Group norm alone | Group norm, then silu | One call |
+|---|---:|---:|---:|
+| 1 x 512 x 128 x 128 | 85 | 192 | 139 |
+| 1 x 512 x 256 x 256 | 309 | 656 | 504 |
+| 1 x 256 x 512 x 512 | 746 | 1,412 | 994 |
+| 1 x 256 x 1,024 x 1,024 | 3,621 | 6,196 | 3,923 |
+| 1 x 128 x 1,024 x 1,024 | 1,903 | 3,206 | 2,116 |
+| 2 x 320 x 128 x 128 | 111 | 239 | 175 |
+| 2 x 1,280 x 32 x 32 | 43 | 87 | 57 |
+
+What is added to the norm is the vector unit's time, about 0.8 us a tile of a core for silu; where the tiles are read
+twice much of it falls into the wait for DRAM.
 
 ## A scatter
 

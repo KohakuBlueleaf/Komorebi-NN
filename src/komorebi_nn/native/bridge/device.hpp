@@ -29,6 +29,7 @@
 
 #include "bridge/expr.hpp"
 #include "bridge/tensor.hpp"
+#include "kernels/common/tail.h"
 
 namespace knn {
 
@@ -139,7 +140,7 @@ namespace knn {
         Loaded own, device;
         uint32_t handler = 0, cores = 0;  // its command
         uint32_t clear = 0;               // the device's handler after its load
-        // -1 - k: the address of tensor k, the result behind the inputs
+        // -1 - k: the address of tensor k on the card, the result behind the inputs
         std::vector<int64_t> arguments;
     };
 
@@ -177,6 +178,13 @@ namespace knn {
         // below (attention's mask: after v; its backward's: after lse; map_output: 0
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
+
+        // The bits of a number of a convolution's weight that its products multiply,
+        // under the calling thread's numerics, where all its operands are bf16; 0: all.
+        // The Bridge rounds its copy of the weight to them.
+        virtual int weight_bits() const {
+            return 0;
+        }
 
         // Whether there is a kernel for `call`; asked of the convolutions' gradients,
         // which the face else makes of conv and matmul.
@@ -290,7 +298,9 @@ namespace knn {
         virtual void norms(NormTerm term, Operands inputs, const Tensor& out) = 0;
         // A class of the user's own in Komorebi, its tensors whole and in tiles.
         virtual void own(
-            const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+            std::span<const OwnCall> each,
+            std::span<const Tensor> inputs,
+            const Tensor& out
         ) = 0;
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out
@@ -304,7 +314,7 @@ namespace knn {
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
         // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
-        // x.
+        // x. With a tail y is that function of it, and nobody has what it was.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
@@ -313,7 +323,8 @@ namespace knn {
             double eps,
             const Operand& y,
             const Operand& mean,
-            const Operand& rstd
+            const Operand& rstd,
+            nn::Tail tail
         ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,

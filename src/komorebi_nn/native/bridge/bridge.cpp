@@ -1,6 +1,7 @@
 #include "bridge/bridge.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include "bridge/placing.hpp"
@@ -109,6 +110,7 @@ namespace knn {
         struct Copy {
             int64_t offset;
             Dims shape, order;  // empty: the copy's dims are in the tensor's order
+            int bits;           // its numbers are rounded to, or 0
             Tensor copy;
             uint64_t used;
         };
@@ -201,13 +203,15 @@ namespace knn {
 
     // ---- copies ----
 
-    Tensor Bridge::copy_of(const Tensor& base, Placement at, const Dims& order) {
+    Tensor Bridge::copy_of(
+        const Tensor& base, Placement at, const Dims& order, int bits
+    ) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         if (base.storage->copies) {
             for (auto& c : base.storage->copies->list) {
                 if (
                     c.copy.placement == at && c.offset == base.offset &&
-                    c.shape == base.shape && c.order == order &&
+                    c.shape == base.shape && c.order == order && c.bits == bits &&
                     c.copy.dtype == base.dtype
                 ) {
                     c.used = ++clock_;
@@ -218,14 +222,16 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order) {
+    Tensor Bridge::kept(
+        const Tensor& base, Placement at, const Dims& order, int bits
+    ) {
         if (order.empty() && base.placement == at) {
             return base;
         }
         Recorder* const recorder = Recorder::current();
         // of what a graph is given: looked up again at each run, not made by its list
         const bool given = recorder != nullptr && recorder->is_given(base);
-        Tensor copy = copy_of(base, permuted(at, order), order);
+        Tensor copy = copy_of(base, permuted(at, order), order, bits);
         if (copy) {
             ++counters_.copies_used;
         } else {
@@ -233,17 +239,19 @@ namespace knn {
             copy = (
                 order.empty()
                     ? exchanged(base, at, base.dtype)
-                    : contiguous(permuted(located(Input(base), at), order))
+                    : laid(permuted(located(Input(base), at), order), bits)
             );
-            keep(base, copy, order);
+            keep(base, copy, order, bits);
         }
         if (given) {
-            recorder->copied(base, at, order, copy);
+            recorder->copied(base, at, order, bits, copy);
         }
         return copy;
     }
 
-    void Bridge::keep(const Tensor& base, const Tensor& copy, const Dims& order) {
+    void Bridge::keep(
+        const Tensor& base, const Tensor& copy, const Dims& order, int bits
+    ) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         auto& copies = base.storage->copies;
         if (!copies) {
@@ -255,7 +263,7 @@ namespace knn {
             });
             with_copies_.push_back(base.storage);
         }
-        copies->list.push_back({base.offset, base.shape, order, copy, ++clock_});
+        copies->list.push_back({base.offset, base.shape, order, bits, copy, ++clock_});
     }
 
     void Bridge::written(const Tensor& t) {
@@ -565,20 +573,46 @@ namespace knn {
         );
     }
 
-    Operand Bridge::weight(const Input& in, Placement at) {
+    Tensor Bridge::laid(const Operand& in, int bits) {
+        const Tensor whole = contiguous(in);
+        if (bits == 0) {
+            return whole;
+        }
+        // Cores that read one channel of different outputs at a time would all read one
+        // bank where a line is as many tiles as there are banks, or a part of them:
+        // lines of an odd number of tiles go over all.
+        const DType dtype = whole.dtype;
+        Dims shape = in.shape;
+        const int columns = shape.size() - 1;
+        shape[columns] = ((shape[columns] + 31) / 32 | 1) * 32;
+        const Tensor out = fresh(dtype, shape, in.placement);
+        const Input to(out, {in.shape, shape.strides(), 0}), from(whole);
+        Expr e;
+        const Value v = e.input(dtype);
+        // fp32 holds 24 bits: v (2^k + 1) keeps the first 24 - k of v's
+        const Value far = v * (std::ldexp(1.0, 24 - bits) + 1);
+        e.output(where(abs(v) < 1e30, far - (far - v), v));
+        return map(e, {&from, 1}, {&dtype, 1}, nullptr, {&to, 1})[0].base;
+    }
+
+    Operand Bridge::weight(const Input& in, Placement at, int bits) {
         usable(in);
         at = normal(at);
         Dims order;
         for (int d = 2; d < in.shape().size(); ++d) {
             order.push_back(d);
         }
-        order.push_back(1);
-        order.push_back(0);
+        order.push_back(bits == 0);  // rounded: for a flipped product, nn::Product
+        order.push_back(bits != 0);
+        const Placement there = permuted(at, order);
+        const auto seen = [&](const Tensor& copy) {  // whatever the width of its lines
+            const View view{permuted(in.shape(), order), copy.shape.strides(), 0};
+            return permuted(located(Input(copy, view), there), inverse(order));
+        };
         if (!is_whole(in)) {  // for this call alone
-            const Tensor laid = contiguous(permuted(located(in, at), order));
-            return permuted(Operand(laid, cards_), inverse(order));
+            return seen(laid(permuted(located(in, at), order), bits));
         }
-        return permuted(Operand(kept(in.base, at, order), cards_), inverse(order));
+        return seen(kept(in.base, at, order, bits));
     }
 
     Input Bridge::fresh_image(DType dtype, const Dims& shape, Placement at) {
@@ -1023,10 +1057,13 @@ namespace knn {
     }
 
     Tensor Bridge::own(
-        const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape
+        std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
     ) {
         ++counters_.calls;
-        std::vector<Tensor> from;
+        if (static_cast<int>(each.size()) != cards_) {
+            throw Error("a class of your own is made for every card");
+        }
+        std::vector<Tensor> from;  // whole on every card, as the result
         for (const Input& in : inputs) {
             const Operand at = operand(in, kSame, Call::reduce, 0);
             from.push_back(at.whole() ? at.base : contiguous(at));
@@ -1037,7 +1074,7 @@ namespace knn {
                 throw Error("a class of your own takes and gives tensors in tiles");
             }
         }
-        device_->own(call, from, out);
+        device_->own(each, from, out);
         return out;
     }
 
@@ -1145,7 +1182,8 @@ namespace knn {
         const Input& weight,
         const Input& bias,
         double eps,
-        bool center
+        bool center,
+        nn::Tail tail
     ) {
         const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
         Normalized out = (
@@ -1155,7 +1193,8 @@ namespace knn {
                 permuted(weight, order),
                 permuted(bias, order),
                 eps,
-                center
+                center,
+                tail
             )
         );
         return {
@@ -1197,13 +1236,34 @@ namespace knn {
         };
     }
 
+    namespace {
+
+        // The tail of a normalisation as steps, as its activation alone has them.
+        Value tail_of(Value y, nn::Tail tail, bool half) {
+            switch (tail) {
+                case nn::Tail::Silu:
+                    return half ? silu_short(y) : y / (exp(-y) + 1.0);
+                case nn::Tail::Gelu:
+                    return (
+                        half ? gelu_short(y) : y * erfc(y * -0.70710678118654752) * 0.5
+                    );
+                case nn::Tail::Relu:
+                    return max(y, 0);
+                default:
+                    return y;
+            }
+        }
+
+    }  // namespace
+
     Bridge::Normalized Bridge::normalize_in_order(
         const Input& x,
         uint32_t dims,
         const Input& weight,
         const Input& bias,
         double eps,
-        bool center
+        bool center,
+        nn::Tail tail
     ) {
         usable(x);
         const Dims& shape = x.shape();
@@ -1246,7 +1306,7 @@ namespace knn {
                 v = v + scale.input(bias.dtype());
                 read.push_back(bias);
             }
-            scale.output(v);
+            scale.output(tail_of(v, tail, like == DType::bf16));
             out.y = map(scale, read, {&like, 1})[0];
             return out;
         }
@@ -1286,7 +1346,8 @@ namespace knn {
             eps,
             y,
             center ? operand(mean, at, call, 4) : Operand{},
-            operand(rstd, at, call, 5)
+            operand(rstd, at, call, 5),
+            tail
         );
         return {as_seen(y, x), mean, rstd};
     }
@@ -1593,9 +1654,13 @@ namespace knn {
         const Operand from = image(x, way.inputs[0], Call::conv, 0);
         // else the planner's copy has every group's outputs in columns of their own
         const bool columns = groups == 1 || ws[0] / groups % 32 == 0;
+        const bool halves = (
+            x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
+            (!bias || bias.dtype() == DType::bf16)
+        );
         const Operand by = (
             columns
-                ? weight(w, way.inputs[1])
+                ? weight(w, way.inputs[1], halves ? device_->weight_bits() : 0)
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand plus = operand(bias, way.inputs[2], Call::conv, 2);

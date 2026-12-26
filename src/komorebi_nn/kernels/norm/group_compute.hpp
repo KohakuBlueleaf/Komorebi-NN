@@ -30,8 +30,13 @@ namespace nn {
     }
 
     inline void make_batch(const GroupNorm& p, const GroupBatch& batch) {
-        p.type == kBf16 ? groups::make<true>(batch.count)
-                        : groups::make<false>(batch.count);
+        if (p.tail != Tail::None) {
+            groups::make<true, true>(batch.count);
+            groups::end_with(p.tail, batch.count);
+        } else {
+            p.type == kBf16 ? groups::make<true>(batch.count)
+                            : groups::make<false>(batch.count);
+        }
     }
 #endif
 

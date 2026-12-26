@@ -222,7 +222,8 @@ namespace nn::rows {
             TTI_SFPMAD(3, 2, 6, 3, 0);
             TTI_SFPMAD(3, 2, 7, 3, 0);
             TTI_SFPMAD(3, 2, one, 3, 0);
-            // here, for an addition does not wait for the register that it changes
+            // between the two: SFPIADD does not wait for a product that is its VD (the
+            // ISA's SFPMAD page, Instruction scheduling)
             TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, row + kTotal);
             TTI_SFPIADD(0, 1, 3, sfpi::SFPIADD_MOD1_CC_NONE);
             TTI_SFPMAD(3, one, 0, 0, 0);
