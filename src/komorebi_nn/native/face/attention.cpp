@@ -304,9 +304,13 @@ namespace knn::face {
             const T& q,
             const T& k,
             const T& v,
-            const AttentionCall& call
+            const AttentionCall& call,
+            bool lengths = false  // the kernel reads the mask's rows itself
         ) {
-            const bool plain = !(call.mask && call.causal) && call.scale >= kLeastScale;
+            const bool plain = (
+                !(call.mask && call.causal && !lengths) &&
+                call.scale >= kLeastScale
+            );
             return (bridge().*question)(
                 held_as(q.scalar_type()),
                 {q.size(2), q.size(3)},
@@ -353,7 +357,11 @@ namespace knn::face {
             // With dropout both directions go one way: the composed form numbers the
             // weights of shared heads differently.
             const bool composed = share > 0 && trains && !backward;
-            if (!composed && kernel(&Bridge::attends, q, k, v, call)) {
+            const bool lengths = (
+                given(mask) && mask->dim() >= 2 && mask->size(-2) == 1 &&
+                mask->size(-1) == k.size(2) && k.size(2) > 1
+            );
+            if (!composed && kernel(&Bridge::attends, q, k, v, call, lengths)) {
                 const bool with_sums = backward;
                 const auto r = (
                     bridge().attention(input(q), input(k), input(v), call, with_sums)
@@ -419,7 +427,44 @@ namespace knn::face {
             };
         }
 
+        // torch's scaled_dot_product_attention turns a bool mask into floats before the
+        // fused op: here it takes the bool as it is, so that its rows can be read.
+        T scaled_dot_product(
+            const T& q,
+            const T& k,
+            const T& v,
+            const OptTensor& mask,
+            double share,
+            bool causal,
+            std::optional<double> scale,
+            bool gqa
+        ) {
+            const bool keeps = (
+                given(mask) && mask->scalar_type() == at::kBool && !causal &&
+                q.dim() == 4 && k.dim() == 4 && v.dim() == 4 &&
+                (gqa || q.size(1) == k.size(1))
+            );
+            if (
+                keeps &&
+                at::_fused_sdp_choice(q, k, v, mask, share, causal) ==
+                    static_cast<int64_t>(at::SDPBackend::overrideable)
+            ) {
+                return std::get<0>(at::_scaled_dot_product_fused_attention_overrideable(
+                    q, k, v, mask, share, causal, false, scale
+                ));
+            }
+            return at::native::scaled_dot_product_attention(
+                q, k, v, mask, share, causal, scale, gqa
+            );
+        }
+
     }  // namespace
+
+    // At autograd's key: the composite stays the backend's form, which a trace takes
+    // apart to the fused op.
+    TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m) {
+        op(m, "scaled_dot_product_attention", &scaled_dot_product);
+    }
 
     KNN_OPS(m) {
         op(m, "_fused_sdp_choice", &sdp_choice);

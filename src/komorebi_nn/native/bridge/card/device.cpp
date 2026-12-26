@@ -1065,8 +1065,13 @@ namespace knn {
 
     namespace {
 
-        void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
-            const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
+        // `rows`: a mask and causal together, where the forward reads its rows.
+        void plain_attention(
+            const Attention& how, const Operand& q, const Operand& k, bool rows = false
+        ) {
+            const bool plain = (
+                !(how.mask && how.causal && !rows) && how.offsets_q.empty()
+            );
             if (!plain || q.shape[1] % k.shape[1] != 0 || how.scale < kLeastScale) {
                 throw Error(
                     "attention: a mask with causal, packed sequences and a scale below "
@@ -1152,7 +1157,11 @@ namespace knn {
         const Operand& out,
         const Tensor& lse
     ) {
-        plain_attention(how, q, k);
+        const Dims kept = how.mask ? how.mask.shape : Dims{};
+        const bool rows = (
+            kept.size() == 4 && kept[2] == 1 && kept[3] == k.shape[2] && k.shape[2] > 1
+        );
+        plain_attention(how, q, k, rows);
         std::vector<Tensor> operands{q.base, k.base, v.base, out.base};
         if (lse) {
             operands.push_back(lse);
