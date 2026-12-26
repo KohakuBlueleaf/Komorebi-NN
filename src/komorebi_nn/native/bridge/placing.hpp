@@ -69,6 +69,9 @@ namespace knn {
     // Whether an operand is an image stored so: a row of its base is a pixel. What a
     // call makes in its order is then stored as pixel_rows too.
     bool in_pixel_rows(const Input& in);
+    // Whether whole matrices of its base in tiles are the images of a view [N, C, ..],
+    // one after the other, a row a pixel: a normalisation over columns takes these.
+    bool in_pixel_tiles(const Input& in);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);

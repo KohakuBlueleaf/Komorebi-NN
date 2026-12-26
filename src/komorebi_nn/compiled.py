@@ -20,6 +20,10 @@ from komorebi_nn import _C
 #: The recorded runs a graph keeps: one for each way its inputs lie.
 MOST_RUNS = 16
 
+#: An input of so many elements at most that is a part of another tensor is copied for
+#: each run: a sampler's `times[i]` lies one element further at every step.
+FEW = 1024
+
 #: Operators that write a part of what they are given: the form that writes in place,
 #: for one whose input nobody reads later.
 IN_PLACE = {
@@ -163,8 +167,9 @@ def _is_random(node):
 class Graph:
     """A graph of aten operators as a function of its inputs."""
 
-    def __init__(self, module, joins=True):
+    def __init__(self, module, joins=True, backward=False):
         self.module = module
+        self.few = 0 if backward else FEW  # what a forward leaves lies as it did
         self.joins = joins  # maps that read each other's results are one call
         self.nodes = list(module.graph.nodes)
         self.place = {node: i for i, node in enumerate(self.nodes)}
@@ -190,6 +195,7 @@ class Graph:
             if node.target is ATTENTION and any(n.args[1] == 1 for n in node.users)
         }
         self.runs = deque(maxlen=MOST_RUNS)
+        self.moving = set()  # inputs that lie in another place of a tensor each time
         self._boxed_call = True  # what torch looks for: the arguments come as one list
 
     def _values(self):
@@ -277,17 +283,39 @@ class Graph:
         """The outputs. It takes the arguments as one list and empties it, so that what
         only the graph reads is freed on the way."""
         values = [None] * len(self.nodes)
+        copied = {self.inputs[k] for k in _C.small_parts(args, self.few)}
         for i, value in zip(self.inputs, args, strict=True):
             values[i] = value
         args.clear()
+        for i in copied | self.moving:
+            if _C.is_part(values[i]):
+                values[i] = values[i].clone()
         plain = tuple(
             values[i] for i in self.inputs if not isinstance(values[i], torch.Tensor)
         )
         key = (plain, _C.numerics())
+        moved = set()
         for run in self.runs:
-            if run.key == key and self._again(run, values):
+            if run.key == key and self._again(run, values, moved):
                 return values[-1]
+        if moved:
+            self._copy_from_now(moved)
+            for i in moved:
+                values[i] = values[i].clone()
         return self._first(key, values)
+
+    def _copy_from_now(self, moved):
+        """Has every later call copy these inputs: parts of a tensor that are in another
+        place of it each time. The runs were made with them as they lay."""
+        self.moving |= moved
+        self.runs.clear()
+
+    def _moved(self, stretch, values):
+        """The inputs of the graph that are seen as this stretch had them, but are in
+        another place of a tensor."""
+        found = stretch.listed.moved([values[i] for i in stretch.inputs])
+        found = {stretch.inputs[k] for k in found}.intersection(self.inputs)
+        return {i for i in found if _C.is_part(values[i])}
 
     def _give(self, stretch, values):
         """Gives a stretch's list; False, with nothing done, where a value lies in
@@ -301,9 +329,9 @@ class Graph:
             self._free(i, values)
         return True
 
-    def _again(self, run, values):
+    def _again(self, run, values, moved):
         """Gives a run again; False, with nothing done, where the inputs of its first
-        list lie in another way than they did."""
+        list lie in another way than they did: `moved` gets those in another place."""
         began = False
         for stretch in run.stretches:
             listed = stretch.listed is not None
@@ -314,10 +342,15 @@ class Graph:
             crowded = listed and stretch.listed.fits(
                 [values[i] for i in stretch.inputs]
             )
-            if listed and not crowded and not began:
-                return False
-            if listed and not crowded and run in self.runs:
-                self.runs.remove(run)  # what it was made with is laid anew since
+            if listed and not crowded:
+                elsewhere = self._moved(stretch, values)
+                if not began:
+                    moved |= elsewhere
+                    return False
+                if elsewhere:
+                    self._copy_from_now(elsewhere)
+                elif run in self.runs:
+                    self.runs.remove(run)  # what it was made with is laid anew since
             for i in stretch.nodes:
                 values[i] = self._call(i, values)
                 self._free(i, values)
@@ -597,7 +630,7 @@ def _maps_together(graph):
                     reads.append(user)
 
 
-def compile_graph(module, example_inputs, joins=True):
+def compile_graph(module, example_inputs, joins=True, backward=False):
     """A graph of aten operators as a function; on the host device each operator runs
     as it does in eager."""
     graph = module.graph
@@ -609,7 +642,7 @@ def compile_graph(module, example_inputs, joins=True):
     if joins:
         _end_norms(graph)
         _maps_together(graph)
-    return Graph(module, joins)
+    return Graph(module, joins, backward)
 
 
 @functools.cache
@@ -654,6 +687,6 @@ def backend(module, example_inputs, options=None):
     with _whole_operators():
         return aot_autograd(
             fw_compiler=build,
-            bw_compiler=build,
+            bw_compiler=functools.partial(build, backward=True),
             inference_compiler=build,
         )(module, example_inputs)
