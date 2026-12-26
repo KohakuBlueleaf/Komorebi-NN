@@ -454,6 +454,9 @@ namespace knn::face {
             if (!src.is_complex() && !self.is_complex() && widened(self, src)) {
                 return self;
             }
+            if (!self.is_alias_of(src)) {
+                overwritten(self);  // a constant, or an open sum, is blank from here on
+            }
             if (
                 is_blank(self) && fills(self) &&
                 self.scalar_type() == src.scalar_type() && self.sizes() == src.sizes()

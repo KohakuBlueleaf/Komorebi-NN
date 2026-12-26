@@ -213,8 +213,8 @@ namespace knn {
         // the dims of `dims` of size 1.
         std::pair<Input, Input> statistics(const Input& x, uint32_t dims);
 
-        // `affine`: the shape weight and bias had. dweight and dbias in its shape and of
-        // type `sums`, and both `open`.
+        // `affine`: the shape weight and bias had. dweight and dbias in its shape and
+        // of type `sums`, and both `open`.
         struct NormalizeGrads {
             Input x, weight, bias;
         };
@@ -234,6 +234,9 @@ namespace knn {
 
         // ---- contract ----
 
+        // `in`, or where its rows lie apart a copy in order: kept beside its base where
+        // it is all of that, so that several calls of it make one.
+        Input ordered(const Input& in);
         // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
         // transposed operand is a view. bias (null: none): [n]. b may be a block float.
         // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
