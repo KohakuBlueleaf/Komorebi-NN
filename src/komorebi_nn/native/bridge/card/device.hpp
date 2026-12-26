@@ -149,6 +149,8 @@ namespace knn {
 
         // The products' phases, by the calling thread's numerics.
         static nn::Fidelity phases();
+        // Those of an attention, which takes LoFi too.
+        static nn::Fidelity attention_phases();
 
         // Queues the commands `plan` gives each card, their i-th ones as one call.
         // operands: every tensor the commands name, but for the scratch it makes.
@@ -170,8 +172,8 @@ namespace knn {
             std::span<const Tensor> operands,
             const Planner& plan,
             bool apart,
-            const std::function<
-                uint32_t(int card, int64_t pages, uint32_t page_bytes)>& scratch
+            const std::function<uint32_t(int card, int64_t pages, uint32_t page_bytes)>&
+                scratch
         );
         void keep_plan(
             const CallKey& key,

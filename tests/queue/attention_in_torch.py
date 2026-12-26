@@ -25,7 +25,10 @@ SHAPES = [
     (2, 8, 70, 70, 64, 64, 2),
 ]
 MASKS = ["causal", "padding", "bool", "float", "low", "infinite"]
-MOST = 1.5e-2  # rms of the difference over that of the result; bf16 against fp32
+# The most rms of the difference over that of the result, bf16 against fp32. The matrix
+# unit cuts a factor's low bits: in one phase (LoFi) most of them, in two (HiFi2) enough
+# to leave a gradient that nearly cancels about 1.7e-2 off.
+MOST = {"LoFi": 8e-2, "HiFi2": 2e-2, "HiFi3": 1.5e-2, "HiFi4": 1.5e-2}
 
 
 def mask_of(kind, shape, dice):
@@ -134,6 +137,7 @@ def main():
     p.add_argument("--dropouts", nargs="+", type=float, default=[0.0, 0.1, 0.5])
     args = p.parse_args()
     wrong, count = 0, 0
+    most = MOST[komorebi_nn.current_numerics().fidelity]
     # by the kernel, and composed, which a mask with causal gets
     for mask in (None, torch.ones(64, 64, dtype=torch.bool, device="tt")):
         if not drops_alike(mask):
@@ -178,7 +182,7 @@ def main():
         if keys <= 128:
             off = int(((made[0].cpu() != 0) != (want[0].bfloat16() != 0)).sum())
         count += 1
-        if off or not max(far) < MOST:
+        if off or not max(far) < most:
             wrong += 1
             print(f"{shape} {kind} {share}: away {far}, weights not alike {off}")
     fallbacks = komorebi_nn.fallback_counts() or "no fallback"

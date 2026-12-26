@@ -26,7 +26,8 @@ namespace nn {
 
     struct Ready {
         uint32_t words, a, b, packed, summed, came, made;
-        uint32_t stepped;  // of an attention: pack's powers of one step are in L1
+        uint32_t stepped = 0;  // of an attention: pack's powers of one step are in L1
+        uint32_t bias = 0, made_a = 0;  // a product's: then `made` is mover B's
     };
 
     constexpr uint32_t kDstTiles = 4;  // fp32, half of Dst
@@ -49,6 +50,39 @@ namespace nn {
         return at;
     }
 
+    // What compute sees of an operand's stream: a chunk's parts, as they come.
+    class Feed {
+    public:
+        Feed(uint32_t buffer, uint32_t tiles, uint32_t parts) :
+            buffer_(buffer), parts_(parts), each_(part_tiles(tiles, parts)) {
+        }
+
+        // Waits for the chunk's first `tiles` tiles; false: gave up.
+        bool need(km::Compute& compute, uint32_t tiles) {
+            const uint32_t end = (seen_ * each_ < tiles ? (tiles - 1) / each_ + 1 : 0);
+            return end == 0 || wait(compute, end);
+        }
+
+        // Waits for all of the chunk, and gives its place back.
+        bool drop(km::Compute& compute) {
+            if (seen_ != parts_ && !wait(compute, parts_)) {
+                return false;
+            }
+            cb_pop_front(buffer_, parts_);
+            seen_ = 0;
+            return true;
+        }
+
+    private:
+        bool wait(km::Compute& compute, uint32_t parts) {
+            seen_ = parts;
+            return compute.wait_front<false>(buffer_, parts);
+        }
+
+        const uint32_t buffer_, parts_, each_;
+        uint32_t seen_ = 0;
+    };
+
     class Multiplier {
     public:
         Multiplier(
@@ -64,7 +98,9 @@ namespace nn {
             here_(here),
             arena_(arena),
             ready_(ready),
-            formats_(formats) {
+            formats_(formats),
+            feed_a_(ready.a, p.block_m * p.block_t * p.block_c, p.parts_a),
+            feed_b_(ready.b, p.block_n * p.block_t * p.block_c, p.parts_b) {
             a_ = formats.a[p.a.type == kFp32];
             b_ = (
                 p.b.type == kBfp8
@@ -76,53 +112,111 @@ namespace nn {
             out_ = p.out.type == kFp32 ? formats.sums : formats.a[0];
             // One chunk that needs nothing after it is packed as the result.
             straight_ = (
-                p.groups * p.pieces == 1 && here.shares == 1 && !p.biased &&
-                p.fidelity != kVector
+                p.groups * p.pieces == 1 && here.shares == 1 && p.fidelity != kVector &&
+                (!p.biased || p.joined)
             );
         }
 
         bool run() {
-            const uint32_t chunks = p_.groups * p_.pieces, blocks = blocks_of(p_);
-            uint32_t at = 0;
+            const uint32_t blocks = blocks_of(p_);
             for (uint32_t number = 0; number < blocks; ++number) {
-                const ProductBlock block(p_, here_, number);
-                if (p_.in_place || straight_) {  // the last result is written
-                    if (!NN_TIMED(kRoom, compute_.reserve_back(ready_.made, 1))) {
-                        return false;
-                    }
-                }
-                // Whether the sums hold something: a share's first chunk can be empty.
-                bool summed = p_.biased && here_.share == 0;
-                if (summed && !start_with_bias(block)) {
-                    return false;
-                }
-                for (uint32_t i = 0; i < chunks; ++i, ++at) {
-                    if (
-                        !NN_TIMED(kChunkA, compute_.wait_front(ready_.a, 1)) ||
-                        !NN_TIMED(kChunkB, compute_.wait_front(ready_.b, 1))
-                    ) {
-                        return false;
-                    }
-                    NN_EVENT(kStarts, at);
-                    const Chunk chunk(p_, here_, at);
-                    if (!chunk.empty()) {
-                        if (!multiply(chunk, at, summed)) {
-                            return false;
-                        }
-                        summed = true;
-                    }
-                    cb_pop_front(ready_.a, 1);
-                    cb_pop_front(ready_.b, 1);
-                }
-                if (!finish(block)) {
+                if (!make(number)) {
                     return false;
                 }
                 NN_EVENT(kEnds, number);
+            }
+            settle();
+            // Whole rounds of the places: the next command begins where these do.
+            for (uint32_t a = 0; a < 2; ++a) {
+                while (made_[a] != 0 && made_[a] % places(a) != 0) {
+                    if (!room(a) || !give_out(a)) {
+                        return false;
+                    }
+                }
             }
             return true;
         }
 
     private:
+        bool make(uint32_t number) {
+            const uint32_t chunks = p_.groups * p_.pieces, serves = bias_serves(p_);
+            const ProductBlock block(p_, here_, number);
+            const bool by_a = written_by_a(p_, number);
+            const bool early = p_.in_place || straight_;  // the last result is written
+            const bool plus = p_.biased && here_.share == 0;
+            if (early && !room(by_a)) {
+                return false;
+            }
+            if (
+                plus && number % serves == 0 &&
+                !NN_TIMED(kToken, compute_.wait_front(ready_.bias, 1))
+            ) {
+                return false;
+            }
+            bias_ = arena_ + p_.at_bias + (p_.joined ? kOnesBytes : 0);
+            bias_ += (
+                number / serves % bias_places(p_) * p_.block_n *
+                tile_bytes(p_.bias.type)
+            );
+            // Whether the sums hold something: a share's first chunk can be empty.
+            bool summed = plus && !p_.joined;
+            if (summed) {
+                start_with_bias(block);
+            }
+            for (uint32_t at = number * chunks; at < (number + 1) * chunks; ++at) {
+                const Chunk chunk(p_, here_, at);
+                if (!chunk.empty()) {
+                    NN_EVENT(kStarts, at);
+                    if (!multiply(chunk, at, summed, plus && p_.joined && !summed)) {
+                        return false;
+                    }
+                    summed = true;
+                }
+                if (
+                    (
+                        (at + 1) % served(p_, p_.held_a) == 0 && !feed_a_.drop(compute_)
+                    ) ||
+                    ((at + 1) % served(p_, p_.held_b) == 0 && !feed_b_.drop(compute_))
+                ) {
+                    return false;
+                }
+            }
+            if (plus && (number + 1) % serves == 0) {
+                cb_pop_front(ready_.bias, 1);
+            }
+            return (
+                (straight_ || add_up(block)) && (early || room(by_a)) &&
+                (straight_ || finish(block, place_at(by_a))) && give_out(by_a)
+            );
+        }
+
+        uint32_t places(bool by_a) const {
+            return by_a ? p_.places_a : p_.places_b;
+        }
+
+        // Where this mover's next result goes.
+        uint32_t place_at(bool by_a) const {
+            const uint32_t place = (
+                (by_a ? 0 : p_.places_a) + made_[by_a] % places(by_a)
+            );
+            return (
+                arena_ + p_.at_out + place * place_tiles(p_) * tile_bytes(p_.out.type)
+            );
+        }
+
+        bool room(bool by_a) {
+            const uint32_t buffer = by_a ? ready_.made_a : ready_.made;
+            const uint32_t tokens = kMadeTokens / places(by_a);
+            return NN_TIMED(kRoom, compute_.reserve_back(buffer, tokens));
+        }
+
+        bool give_out(bool by_a) {
+            const uint32_t buffer = by_a ? ready_.made_a : ready_.made;
+            cb_push_back(buffer, kMadeTokens / places(by_a));
+            ++made_[by_a];
+            return true;
+        }
+
         bool pushed(uint32_t buffer) {
             if (!compute_.reserve_back(buffer, 1)) {
                 return false;
@@ -146,6 +240,7 @@ namespace nn {
         void copy(
             uint32_t in, uint32_t from, uint32_t out, uint32_t to, uint32_t count
         ) {
+            settle();
             read_at(in, from);
             write_at(out, to);
             for (uint32_t at = 0; at < count; at += kDstTiles) {
@@ -235,14 +330,14 @@ namespace nn {
                     // The half of a's tile with the pass's rows comes first in Dst.
                     const uint32_t half = (pass >> 1) * kSumBytes / 2;
                     read_at(left, a + i * inner * kSumBytes + half);
-                    read_at(right, b + j * kSumBytes);
+                    read_at(right, b + j * inner * kSumBytes);
                     copy_init(left);
                     MATH((_llk_math_eltwise_unary_sfpu_init_<SfpuType::unused>()));
                     tile_regs_acquire();
                     MATH((clear_partial_sums()));
                     for (uint32_t k = 0; k < inner; ++k) {
                         copy_tile(left, k, 0);
-                        copy_tile(right, k * columns, 1);
+                        copy_tile(right, k, 1);
                         const uint32_t channel = chunk.channels.first + k % channels;
                         if (p_.rest != 0 && (channel + 1) % p_.each == 0) {
                             MATH((mask_columns(p_.rest)));
@@ -263,9 +358,17 @@ namespace nn {
             return true;
         }
 
+        // The units set for subblocks of a shape, where they are not. b's tiles lie as
+        // a's do, a line's channels side by side: the next column is `inner` tiles on.
         void start(uint32_t wide, uint32_t high, uint32_t inner) {
+            const uint32_t shape = inner << 16 | high << 8 | wide;
+            if (shape == shape_) {
+                return;
+            }
+            shape_ = shape;
             const uint32_t transpose = p_.b.turned;
             UNPACK((llk_unpack_AB_matmul_init(a_, b_, transpose, wide, high, inner)));
+            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(b_, inner)));
             if (p_.fidelity == kHiFi2) {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
                     a_, b_, transpose, wide, high
@@ -281,28 +384,66 @@ namespace nn {
             }
         }
 
-        // The subblocks of rows [m0, m1) and columns [n0, n1), all of one shape.
-        void part(
-            uint32_t m0,
-            uint32_t m1,
-            uint32_t n0,
-            uint32_t n1,
+        // The units are set for something else next.
+        void settle() {
+            if (shape_ != 0) {
+                UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(b_, 1)));
+                shape_ = 0;
+            }
+        }
+
+        // One more channel in Dst: ones in column 0, the same tile for every row, times
+        // the bias in row 0, one tile a column.
+        void add_bias(uint32_t n, uint32_t wide, uint32_t high, uint32_t inner) {
+            UNPACK(({
+                const uint32_t a = get_local_cb_interface(a_).fifo_rd_ptr;
+                const uint32_t b = get_local_cb_interface(b_).fifo_rd_ptr;
+                read_at(a_, arena_ + p_.at_bias);
+                read_at(b_, bias_);
+                llk_unpack_AB_matmul_set_in1_column_stride(b_, 1);
+                TT_SETDMAREG(0, 0, 0, LO_16(p_gpr_unpack::KT_DIM));
+                llk_unpack_AB_matmul(a_, b_, 0, n, wide, high, 0);
+                TT_SETDMAREG(0, LOWER_HALFWORD(inner), 0, LO_16(p_gpr_unpack::KT_DIM));
+                llk_unpack_AB_matmul_set_in1_column_stride(b_, inner);
+                get_local_cb_interface(a_).fifo_rd_ptr = a;
+                get_local_cb_interface(b_).fifo_rd_ptr = b;
+            }));
+            MATH((llk_math_matmul<MathFidelity::HiFi4, MM_THROTTLE>(0, wide, high)));
+        }
+
+        // The subblocks of rows [m0, m1) and columns [n0, n1), all of one shape, of
+        // `columns` in all; `plus`: and the bias. False: gave up.
+        bool part(
+            const Band& rows,
+            const Band& some,
             uint32_t high,
             uint32_t wide,
             uint32_t columns,
             uint32_t inner,
-            uint32_t out
+            uint32_t out,
+            bool plus
         ) {
-            if (m0 == m1 || n0 == n1) {
-                return;
+            if (rows.count == 0 || some.count == 0) {
+                return true;
             }
             start(wide, high, inner);
-            for (uint32_t m = m0; m < m1; m += high) {
-                for (uint32_t n = n0; n < n1; n += wide) {
+            for (uint32_t m = rows.first; m < rows.first + rows.count; m += high) {
+                if (!NN_TIMED(kChunkA, feed_a_.need(compute_, (m + high) * inner))) {
+                    return false;
+                }
+                for (uint32_t n = some.first; n < some.first + some.count; n += wide) {
+                    if (!NN_TIMED(
+                        kChunkB, feed_b_.need(compute_, (n + wide) * inner)
+                    )) {
+                        return false;
+                    }
                     tile_regs_acquire();
+                    if (plus) {
+                        add_bias(n, wide, high, inner);
+                    }
                     for (uint32_t k = 0; k < inner; ++k) {
                         UNPACK((llk_unpack_AB_matmul(
-                            a_, b_, m * inner + k, k * columns + n, wide, high, inner
+                            a_, b_, m * inner + k, n * inner + k, wide, high, inner
                         )));
                         MATH((llk_math_matmul<MathFidelity::HiFi4, MM_THROTTLE>(
                             0, wide, high
@@ -320,21 +461,38 @@ namespace nn {
                     tile_regs_release();
                 }
             }
+            return true;
         }
 
-        bool multiply(const Chunk& chunk, uint32_t at, bool more) {
+        // Chunk `at` into the sums, or into a result: `more` onto what they hold,
+        // `plus` with the bias.
+        bool multiply(const Chunk& chunk, uint32_t at, bool more, bool plus) {
             const uint32_t rows = chunk.block.rows.count, inner = chunk.inner();
             const uint32_t columns = chunk.block.columns.count;
             const uint32_t each = uint32_t(p_.block_t) * p_.block_c;
             uint32_t a = (
                 arena_ + p_.at_a +
-                at % p_.slots_a * p_.block_m * each * tile_bytes(p_.a.type)
+                at / served(p_, p_.held_a) % p_.slots_a * p_.block_m * each *
+                    tile_bytes(p_.a.type)
             );
             const uint32_t b = (
                 arena_ + p_.at_b +
-                at % p_.slots_b * p_.block_n * each * tile_bytes(p_.b.type)
+                at / served(p_, p_.held_b) % p_.slots_b * p_.block_n * each *
+                    tile_bytes(p_.b.type)
             );
-            if (p_.fidelity == kVector) {
+            const bool wide_sums = p_.fidelity == kVector;
+            if (wide_sums || p_.a.turned) {
+                if (
+                    !NN_TIMED(kChunkA, feed_a_.need(compute_, rows * inner)) ||
+                    (
+                        wide_sums &&
+                        !NN_TIMED(kChunkB, feed_b_.need(compute_, columns * inner))
+                    )
+                ) {
+                    return false;
+                }
+            }
+            if (wide_sums) {
                 return multiply_wide(chunk, a, b, more);
             }
             if (p_.a.turned) {
@@ -346,24 +504,33 @@ namespace nn {
             const uint32_t out = straight_ ? out_ : formats_.sums;
             read_at(a_, a);
             read_at(b_, b);
-            write_at(out, arena_ + (straight_ ? p_.at_out : p_.at_sum));
-            reconfig_data_format<SrcOrder::Reverse>(a_, b_);
-            pack_reconfig_data_format(out);
+            write_at(
+                out,
+                straight_
+                    ? place_at(written_by_a(p_, chunk.number()))
+                    : arena_ + p_.at_sum
+            );
+            if (shape_ == 0) {
+                reconfig_data_format<SrcOrder::Reverse>(a_, b_);
+                pack_reconfig_data_format(out);
+            }
             pack_reconfig_l1_acc(more);
             const uint32_t high = p_.sub_m, wide = p_.sub_n;
             const uint32_t m = rows - rows % high, n = columns - columns % wide;
-            part(0, m, 0, n, high, wide, columns, inner, out);
-            part(0, m, n, columns, high, columns - n, columns, inner, out);
-            part(m, rows, 0, n, rows - m, wide, columns, inner, out);
-            part(m, rows, n, columns, rows - m, columns - n, columns, inner, out);
-            return true;
+            const Band top{0, m}, bottom{m, rows - m}, left{0, n},
+                right{n, columns - n};
+            const uint32_t low = rows - m, thin = columns - n;
+            return (
+                part(top, left, high, wide, columns, inner, out, plus) &&
+                part(top, right, high, thin, columns, inner, out, plus) &&
+                part(bottom, left, low, wide, columns, inner, out, plus) &&
+                part(bottom, right, low, thin, columns, inner, out, plus)
+            );
         }
 
         // Adds the sums the group's other cores sent for this core's share.
         bool add(const Band& own) {
-            const uint32_t place = (
-                (uint32_t(p_.block_m) * p_.block_n + here_.shares - 1) / here_.shares
-            );
+            const uint32_t place = place_tiles(p_);
             pack_reconfig_data_format(formats_.sums);
             pack_reconfig_l1_acc(1);
             for (uint32_t s = 0; s < here_.shares; ++s) {
@@ -380,55 +547,47 @@ namespace nn {
             return packed();
         }
 
-        bool finish(const ProductBlock& block) {
+        // The block's sums are whole: with the others' for this core's share of tiles.
+        bool add_up(const ProductBlock& block) {
             const bool shared = here_.shares > 1;
-            if (straight_) {
-                cb_push_back(ready_.made, 1);
-                return true;
-            }
             if (!(shared ? pushed(ready_.summed) : packed())) {
                 return false;
             }
-            if (shared && !NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
+            if (!shared) {
+                return true;
+            }
+            if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
                 return false;
             }
+            reconfig_data_format_srca(formats_.sums);
+            copy_init(formats_.sums);
+            if (!add(band(block.tiles(), here_.shares, here_.share))) {
+                return false;
+            }
+            cb_pop_front(ready_.came, 1);
+            return true;
+        }
+
+        // The result made of the sums, at `to`.
+        bool finish(const ProductBlock& block, uint32_t to) {
             const Band own = band(block.tiles(), here_.shares, here_.share);
             reconfig_data_format_srca(formats_.sums);
             copy_init(formats_.sums);
-            if (shared && !add(own)) {
-                return false;
-            }
-            if (
-                !p_.in_place && !NN_TIMED(kRoom, compute_.reserve_back(ready_.made, 1))
-            ) {
-                return false;
-            }
             pack_reconfig_data_format(out_);
             pack_reconfig_l1_acc(0);
-            copy(
-                formats_.sums,
-                arena_ + p_.at_sum + own.first * kSumBytes,
-                out_,
-                arena_ + p_.at_out,
-                own.count
-            );
-            if (shared) {
-                cb_pop_front(ready_.came, 1);
-            }
-            cb_push_back(ready_.made, 1);
+            const uint32_t from = arena_ + p_.at_sum + own.first * kSumBytes;
+            copy(formats_.sums, from, out_, to, own.count);
             return true;
         }
 
         // The block's sums begin as the bias, each column's tile in all rows.
-        bool start_with_bias(const ProductBlock& block) {
-            if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
-                return false;
-            }
+        void start_with_bias(const ProductBlock& block) {
+            settle();
             const uint32_t bias = p_.bias.type == kFp32 ? formats_.sums : formats_.a[0];
             const uint32_t wide = block.columns.count;
             reconfig_data_format_srca(bias);
             copy_init(bias);
-            read_at(bias, arena_ + p_.at_bias);
+            read_at(bias, bias_);
             pack_reconfig_data_format(formats_.sums);
             pack_reconfig_l1_acc(0);
             write_at(formats_.sums, arena_ + p_.at_sum);
@@ -448,8 +607,6 @@ namespace nn {
                 }
                 tile_regs_release();
             }
-            cb_pop_front(ready_.came, 1);
-            return true;
         }
 
 #if defined(TRISC_MATH)
@@ -477,10 +634,14 @@ namespace nn {
         const Product& p_;
         const Seat& here_;
         const uint32_t arena_;
-        const Ready ready_;
-        const Formats formats_;
+        const Ready& ready_;
+        const Formats& formats_;
         uint32_t a_, b_, out_;
         bool straight_;
+        Feed feed_a_, feed_b_;
+        uint32_t shape_ = 0;     // the units are set for these subblocks
+        uint32_t bias_ = 0;      // the block's, in L1
+        uint32_t made_[2] = {};  // results for mover B, for mover A
     };
 
     // Copies a command's words from where mover A says they are, on all three CPUs; the
