@@ -15,8 +15,10 @@ from torch.utils._pytree import tree_flatten, tree_map
 from komorebi_nn import _C
 
 #: What rounding to a type moves a number by, over the number: the root mean square,
-#: which is about half of the most, 2^-8 for a bf16.
-STEP = {torch.bfloat16: 2.0**-9, torch.float16: 2.0**-12, torch.float32: 2.0**-25}
+#: which is about half of the most, 2^-8 for a bf16. The device holds a float16 as a
+#: bfloat16 and a float64 as a float32.
+STEP = dict.fromkeys((torch.bfloat16, torch.float16), 2.0**-9)
+STEP |= dict.fromkeys((torch.float32, torch.float64), 2.0**-25)
 #: How many times what rounding explains an error may be: over all elements (root mean
 #: square), and at the worst one. Right calls of a real model's step stay
 #: below 1.3 and 12.

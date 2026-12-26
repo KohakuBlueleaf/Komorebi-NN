@@ -105,6 +105,18 @@ def test_an_optimizer_is_judged_by_a_sample():
     assert any(not v.right for v in verdicts if v is not None)
 
 
+@pytest.mark.parametrize(
+    "held", [(torch.float16, BF16), (torch.float64, torch.float32)]
+)
+def test_a_type_is_judged_as_it_is_held(held):
+    named, real = held
+    x = torch.rand(64, 64).to(real).to(named)
+    y = x.double().exp().to(real).to(named)
+    exp = torch.ops.aten.exp.default
+    (verdict,), _ = judging.judged(exp, (x,), {}, [y])
+    assert verdict.right, verdict
+
+
 def turned(y):
     y[:, :32, :32] = y[:, :32, :32].flip(1)
 
