@@ -347,6 +347,7 @@ namespace knn::face {
                 over,
                 ranked(w, static_cast<int>(x.dim())),
                 dims(affine),
+                held_as(like),
                 wanted,
                 true
             );
@@ -1263,6 +1264,11 @@ namespace knn::face {
             const OptTensor& kept_var,
             double momentum
         ) {
+            TORCH_CHECK(
+                x.numel(),
+                "input tensor must have at least one element, but got input_sizes = ",
+                x.sizes()
+            );
             const Images images(x);
             const T seen = images.take(x);
             const auto made = bridge().statistics(input(seen), around(seen));
