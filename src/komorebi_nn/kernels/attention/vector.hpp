@@ -423,8 +423,23 @@ namespace nn::vec {
         });
     }
 
-    // Tile `to` zeroed where dropout takes the weights, whose first has number `first`.
-    // Rows begin at a pair of numbers, which one counter gives.
+    // Zero at `at` in the lanes whose half of a word, low or high, is not below the
+    // bound whose negative is in L4.
+    template <uint32_t word, bool high>
+    inline void zero_dropped(uint32_t at) {
+        if constexpr (high) {
+            TTI_SFPSHFT(-16 & 0xFFF, word, L2, 5);
+        } else {
+            TTI_SFPSHFT(16, word, L2, 5);
+            TTI_SFPSHFT(-16 & 0xFFF, L2, L2, 5);
+        }
+        TTI_SFPIADD(0, L4, L2, sfpi::SFPIADD_MOD1_CC_GTE0);
+        TT_SFPSTORE(kZero, 0, kStay, at);
+        TTI_SFPENCC(3, 0, 0, 10);
+    }
+
+    // Tile `to` zeroed where dropout takes the weights, from number `first` on. A left
+    // face's pair's counter decides it (low halves) and the pair 16 columns on (high).
     __attribute__((noinline)) inline void drop(
         uint32_t to, uint32_t first, const Weights& w
     ) {
@@ -447,21 +462,18 @@ namespace nn::vec {
         load_bits(L6, w.key[1]);
         load_bits(L7, third_key(w.key[0], w.key[1]));
 #pragma GCC unroll 1
-        for (uint32_t band = 0; band < 16; ++band) {  // four rows of a face each
-            const uint32_t row = (band & 3) * 4 + (band >> 3) * 16;
-            const uint32_t pair = (first / 2 + row * row_pairs + (band >> 2 & 1) * 8);
+        for (uint32_t band = 0; band < 8; ++band) {  // four rows of a left face each
+            const uint32_t row = (band & 3) * 4 + (band >> 2) * 16;
+            const uint32_t pair = first / 2 + row * row_pairs;
             load_bits(L0, pair + w.counter[0]);
             TTI_SFPIADD(0, L3, L0, kSame);
             load_bits(L1, w.counter[1]);
             threefry<L5>();
-            TTI_SFPSHFT(-8 & 0xFFF, L0, L0, 5);
-            TTI_SFPSHFT(-8 & 0xFFF, L1, L1, 5);
-            TTI_SFPIADD(0, L4, L0, sfpi::SFPIADD_MOD1_CC_GTE0);
-            TT_SFPSTORE(kZero, 0, kStay, 64 * to + 4 * band);
-            TTI_SFPENCC(3, 0, 0, 10);
-            TTI_SFPIADD(0, L4, L1, sfpi::SFPIADD_MOD1_CC_GTE0);
-            TT_SFPSTORE(kZero, 0, kStay, 64 * to + 4 * band + 2);
-            TTI_SFPENCC(3, 0, 0, 10);
+            const uint32_t at = 64 * to + (band >> 2) * 32 + (band & 3) * 4;
+            zero_dropped<L0, false>(at);
+            zero_dropped<L1, false>(at + 2);
+            zero_dropped<L0, true>(at + 16);
+            zero_dropped<L1, true>(at + 18);
         }
     }
 

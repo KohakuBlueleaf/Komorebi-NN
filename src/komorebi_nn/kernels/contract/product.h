@@ -401,4 +401,17 @@ namespace nn {
         return page;
     }
 
+    // The page of tile `tile` of a block of the result, its tiles row-major.
+    inline uint32_t out_page(
+        const Product& p, const ProductBlock& block, uint32_t tile
+    ) {
+        const uint32_t i = tile / block.columns.count;
+        const uint32_t j = tile - i * block.columns.count;
+        return (
+            batch_page(p.out, block.run) +
+            static_cast<int32_t>(block.rows.first + i) * p.out.row +
+            static_cast<int32_t>(block.columns.first + j) * p.out.column
+        );
+    }
+
 }  // namespace nn

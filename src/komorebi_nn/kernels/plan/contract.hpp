@@ -535,6 +535,14 @@ namespace nn::plan {
         );
     }
 
+    // Whether no two broadcasts of `p` meet on a NoC: where both operands are cast,
+    // each has one to itself.
+    inline bool apart(const Product& p) {
+        const bool single = p.rect_x > 1 && p.rect_y > 1;  // b is sent core by core
+        const bool casts_b = !single && row_bands(p) > copies_of_b(p);
+        return p.lanes_a + p.lanes_b == 2 || !casts_b || column_bands(p) == 1;
+    }
+
     // The groups of an area's rectangles that may each read b for themselves. The cores
     // of a group touch, so that no broadcast of b leaves it: where a rectangle is a row
     // of cores, a group is a column of them, and the other way round.
@@ -570,8 +578,20 @@ namespace nn::plan {
         const double bytes_a = double(p.rows) * tile_bytes(p.a.type);
         const double bytes_b = double(p.columns) * tile_bytes(p.b.type);
         const bool through = straight(p);
-        Sends sends;
-        Hot hot;
+
+        // How a group of cores that share b may be, its casts, and how its reads fall
+        // on the banks, told when first asked for.
+        struct Share {
+            uint8_t across, down;
+            Sends sends;
+            Hot hot;
+            bool told;
+        };
+
+        std::vector<Share> shares;
+        for (const auto& [across, down] : shares_of(p)) {
+            shares.push_back({across, down, {}, {}, false});
+        }
         Product best = p;
         Estimate time;
         time.cycles = most;
@@ -583,10 +603,24 @@ namespace nn::plan {
             if (!lay_out(p, kArenaBytes, copies)) {
                 return false;
             }
-            const Estimate now = estimate(p, card, costs, hot, sends, copies);
-            if (now.cycles < time.cycles) {
-                time = now;
-                best = p;
+            for (Share& share : shares) {
+                p.share_x = share.across;
+                p.share_y = share.down;
+                if (!apart(p)) {
+                    continue;
+                }
+                if (!share.told) {
+                    share.sends = sends_of(p, card, costs);
+                    share.hot = hot_of(p, card.banks);
+                    share.told = true;
+                }
+                const Estimate now = (
+                    estimate(p, card, costs, share.hot, share.sends, copies)
+                );
+                if (now.cycles < time.cycles) {
+                    time = now;
+                    best = p;
+                }
             }
             return true;
         };
@@ -595,17 +629,9 @@ namespace nn::plan {
             p.lanes_b = lanes == 3 ? 2 : 1;
             // Both movers make what one casts: a gathered chunk is passed to it.
             p.hands = lanes == 2 || lanes == 4 ? 2 : 1;
-            // A broadcast that meets another on its way can stop the NoC: one operand's
-            // to a NoC.
-            const bool single = p.rect_x > 1 && p.rect_y > 1;
-            const bool casts_b = !single && row_bands(p) > copies_of_b(p);
-            if (
-                (lanes > 1 && lanes < 4 && casts_b && column_bands(p) > 1) ||
-                (lanes == 4 && (!p.gather || column_bands(p) == 1))
-            ) {
+            if (lanes == 4 && (!p.gather || column_bands(p) == 1)) {
                 return;
             }
-            sends = sends_of(p, card, costs);
             // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
             // caster of a column reads by the first, one of a row by the other.
             p.swapped = (
@@ -637,13 +663,8 @@ namespace nn::plan {
                 }
             }
         };
-        for (const auto& [across, down] : shares_of(p)) {
-            p.share_x = across;
-            p.share_y = down;
-            hot = hot_of(p, card.banks);
-            for (uint32_t lanes = 1; lanes < (chunks == 1 ? 2u : 5u); ++lanes) {
-                weigh(lanes);
-            }
+        for (uint32_t lanes = 1; lanes < (chunks == 1 ? 2u : 5u); ++lanes) {
+            weigh(lanes);
         }
         if (time.cycles >= most) {
             time.cycles = 1e30;
@@ -764,17 +785,17 @@ namespace nn::plan {
 
     // How a cell's cores are cut: `rows` x `columns` bands and `shares` of the
     // channels.
-    struct Cut {
+    struct CoreCut {
         uint8_t cell_x, cell_y, rect_x, rect_y, split_x, split_y;
         double sends;
         uint32_t cells;
     };
 
     // The best layout of each cut a grid holds: the most cells, then the fewest sends.
-    inline std::map<std::array<uint32_t, 3>, Cut> cuts_of(
+    inline std::map<std::array<uint32_t, 3>, CoreCut> core_cuts(
         const Card& card, const Costs& costs, bool one
     ) {
-        std::map<std::array<uint32_t, 3>, Cut> cuts;
+        std::map<std::array<uint32_t, 3>, CoreCut> cuts;
         const uint32_t high = card.cores / card.columns;
         const auto divisors = [](uint32_t n, auto each) {
             for (uint32_t d = 1; d <= n; ++d) {
@@ -783,7 +804,7 @@ namespace nn::plan {
                 }
             }
         };
-        const auto weigh = [&](const Cut& cut) {
+        const auto weigh = [&](const CoreCut& cut) {
             Product p{};
             p.cell_x = cut.cell_x;
             p.cell_y = cut.cell_y;
@@ -796,7 +817,7 @@ namespace nn::plan {
             p.share_x = across;
             p.share_y = down;
             const Sends sends = sends_of(p, card, costs);
-            Cut now = cut;
+            CoreCut now = cut;
             now.sends = sends.a + sends.b;
             now.cells = one ? 1 : p.cells_x * (high / cut.cell_y);
             const std::array<uint32_t, 3> key{
@@ -849,7 +870,7 @@ namespace nn::plan {
         Estimate time;
         // The least each cut can take, by the products of its fullest core alone.
         std::vector<std::pair<double, Product>> all;
-        for (const auto& [bands, cut] : cuts_of(card, costs, p.runs == 1)) {
+        for (const auto& [bands, cut] : core_cuts(card, costs, p.runs == 1)) {
             const auto [rows, columns, shares] = bands;
             const uint32_t cells = std::min(p.runs, cut.cells);
             const double turns = up(p.runs, cells);
@@ -1224,6 +1245,16 @@ namespace nn::plan {
             command.reads.push_back(p.table);
         }
         command.block = bytes_of(p);
+        command.cuts = {[p](uint32_t rank, Patches& made) {
+            const Seat here(p, rank);
+            for (uint32_t i = 0; here.in && i < blocks_of(p); ++i) {
+                const ProductBlock block(p, here, i);
+                const Band own = band(block.tiles(), here.shares, here.share);
+                for (uint32_t tile = own.first; tile < own.first + own.count; ++tile) {
+                    made.add(out_page(p, block, tile), 1);
+                }
+            }
+        }};
         commands.push_back(command);
         return made.time;
     }

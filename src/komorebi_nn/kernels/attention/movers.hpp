@@ -93,7 +93,7 @@ namespace nn {
             rest_rows_(rest_rows),
             arena_(arena),
             ready_(ready),
-            blocks_((p.keys + p.block_keys - 1) / p.block_keys) {
+            blocks_(key_blocks_of(p)) {
             core.produce(ready);
             more_ = p.weights.masked && turns_.next();
         }

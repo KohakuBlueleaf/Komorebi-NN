@@ -78,7 +78,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
   `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
-  `normalize_backward` and `normalize_groups` by their own names);
+  `normalize_backward`, `normalize_groups`, `softmax` and `softmax_backward` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -132,15 +132,12 @@ reads, but blocks are smaller, so more cores have work and a core waits less for
 planner makes each candidate and keeps the one of the least estimated time (`BlockPlanner::time`);
 under about 1 KB a read costs its bank as much as a longer one, which is what limits the cutting.
 
-The cores share the blocks unevenly in time: those far from the memory take up to 1.4 times the
-mean. So where there are two blocks a core or more, half of an even share is a core's own, and the
-rest are given out (`move/tickets.hpp`): a core with room to read a block adds one to a word of the
-command's first core and gets the old value, the number of its next blocks. The value an
-atomic returns is lost once in some 10^7 (Komorebi's hazards.md): a core that sees its add
-acknowledged and no number draws again and takes all numbers between its last and the new one,
-the lost one among them; what others made of these is written twice, with the same values. There
-are two words for each slot of the command ring, the count and the cores that draw no more; the
-first core zeroes both when that is all of them.
+Every core has an even share of the blocks, side by side, from the plan alone (`BlockShare`), and
+begins at another place of it, for cores that walk alike would meet in one bank. The cores far
+from the memory take up to 1.4 times the mean, so until 2026-12 the last half of the blocks was
+dealt while the command ran, by an atomic add whose old value was the number. That made large
+moves up to 15 % faster and was wrong: the value an atomic returns can be lost or spoiled
+(Komorebi's hazards.md), and then a block was not made. No kernel uses such a value.
 
 - Mover A reads up to 15 blocks ahead, each under a transaction id of its own, and passes a
   block on when its reads are here and a place for what it makes is free.
@@ -229,6 +226,10 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256 x 256: where both heights are
+multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`; `in_rows` for the
+layout of what is made of them).
+
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
 `narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
@@ -300,8 +301,8 @@ a move first.
   all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
   Groups of cores that each read b for themselves (`share_x` x `share_y`) take a 3 x 3 convolution
   of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
-- bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
-  by the vector unit.
+- bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
+  vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles of input by output channels, a tap after the
   other. The bridge keeps that copy with the weight until the weight is written.
@@ -339,8 +340,8 @@ two cores that can be on their way together may pass one router of one NoC:
   after a part arrives after it, and no packet waits in a circle. A part is sent only to places
   known to be free, so none waits for a receiver.
 
-The commands of two calls cannot meet: a product and an attention run alone on their cores, and
-end when every cast is acknowledged.
+The broadcasts of two calls cannot meet: only exclusive commands cast, and one begins when every
+core has left all commands before it, its writes acknowledged (`leave`).
 
 `tests/kernels/routes.hpp` follows the ways of a product's broadcasts through the routers, and
 `test_contract.py` refuses a plan in which two casters' ways meet.
@@ -368,12 +369,30 @@ in one command. The matrix of scores never leaves the registers.
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0; one whose keys all have the same finite value, however low, gives their softmax.
-- Dropout: the row's tile of weights is drawn again for each tile, the numbers of the face's
-  composed form (`common/threefry.hpp`, `Weights` in attention.h), and set to 0 where they say so
-  before it meets v. The sum of P is taken before. The backward draws the same tile again.
+- Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
+  `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
+  they say so before it meets v. The sum of P is taken before. The backward draws the same tile
+  again. Which weights a seed drops is not what the composed form or the host drops for it: they
+  keep numbers of their own, at the same rate. `python docs/measure/dropout.py` reads the mask of
+  many calls and tells its rate and whether neighbours go together.
 - Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
 - fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
+
+Where the time goes, at HiFi2 (`python docs/measure/cores.py attention-4096 attention-1024 --fast`,
+one P150A):
+
+- 2 x 10 heads x 4096 x 4096 x 64 takes 1.73 ms, 855 cycles of a core for a tile of scores.
+- **Pack's thread fills first.** It issues the vector unit's work and every pack, while math makes
+  the next scores in the other half of Dst: the matrix unit works 0.19 of the time.
+- The vector unit works 430 of the 855 cycles: the powers about 290 (18 instructions for four
+  rows), the lanes' maxima and v about 130. With this power an attention cannot take much less than
+  half of what it takes now.
+- Beside it: the sums packed between the steps and v's flag read, 80; the last tile of powers, the
+  state and the packer's format switches, 70; a free slot of `stepped`, 45 (64 slots in place of 16
+  changed nothing). Some 200 more, around these in pack's thread, are not located.
+- 1024 x 1024 (0.27 to 0.32 ms) has too few rows a core to hide its start: the first blocks of
+  keys land 40 to 80 us in, and later on some cores than on others.
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 
@@ -434,7 +453,7 @@ hold a piece of it. Each of them sends every owner its part of the owner's lines
 the owner's L1 at a place of the sender's own, and then adds one to a word there. An owner waits
 until that word says that all parts are in, adds them in the order of the cores and writes the
 lines to the output. The order is fixed, so the bits are the same from run to run. Nobody asks
-before writing, so such a command starts when all its cores are free (`command.exclusive`).
+before writing, so such a command begins when every core has left those before it (`command.exclusive`).
 
 Groups of fewer than 32 results are bundled until they fill a line. The results go to their
 places in the output where its layout takes whole lines (`FoldHome`); else they go to scratch
@@ -498,7 +517,8 @@ has the cases); the floor is x read and y written at 495.6 GB/s:
 | 2 x 4,096 x 640 | 42.3 | 62.5 |
 
 A row has one core. One image of 1,280 columns has 32 rows, so 32 cores; its tiles on 96 cores, without the
-exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for.
+exchange that parts of rows would need, take 20.2 us, for the DRAM is what they wait for: the 88 cores
+without a row are no loss.
 
 In a chain, with an earlier cut:
 
@@ -522,18 +542,30 @@ torch sees them through a view where a matrix has another number of rows.
 command, under the same conditions but the last: few long rows are quicker so too, up to the longest
 that fit the arena (one tile row of 96 tiles in bf16: 211 us, and 271 in pieces). A core holds a tile row of g and x with the forward's statistics.
 Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
-column; then it makes dx of the same pages. The columns' sums stay in L1 from row to row, the weight
-beside them. Of a matrix' last tile row with 16 rows or fewer only the upper half of a page crosses.
+column, a pair of tile columns at a time as they land; then it makes dx of the same pages. The columns' sums
+stay in L1 from row to row, the weight beside them, a strip for each pair: the vector unit makes them of the
+weight's page at a core's first row, and at its last adds up their four rows into pages of sums. Of a matrix'
+last tile row with 16 rows or fewer only the upper half of a page crosses.
 
-A core without rows left sends its columns' sums on (`norm/sums.h`): to each core of its line of the grid
-a part, and what a core has added up of its part in pieces to the cores of its column. So each core adds
-about as many values as the result has, whatever the number of cores, and writes a piece of the
-result. Parts are added in the order of their senders, so the bits are the same every time.
+These sums leave the core before it makes dx (`norm/sums.h`). A group is a column of the grid: each core sends
+the four of its group that DRAM serves first a part, and these send each other group's core of their number a
+piece of what they have added up. With fewer rows than cores these four have none, else they are done with
+theirs first, so that nobody waits for a core that still makes dx. Parts are added in the order of their
+senders, so the bits are the same every time.
+
+One P150A, bf16, HiFi2, with weight and bias, microseconds of one command alone; the floor is x and g read
+and dx written at 495.6 GB/s:
+
+| Shape | Floor | Now |
+|---|---:|---:|
+| 2 x 1,024 x 1,280 | 31.7 | 65.4 |
+| 2 x 4,096 x 640 | 63.5 | 105.9 |
+
+Of a row of 1,280 columns the vector unit takes about 13 us for dx, unpack 7 and pack 5, one after the other.
 
 `aten::rms_norm` is torch's `_fused_rms_norm` here, whose gradient is this kernel without a mean.
 
-One P150A, microseconds a call in a chain; before, the gradients were reductions and maps
-of several commands:
+In a chain, with an earlier cut; before, the gradients were reductions and maps of several commands:
 
 | Shape | dtype | forward | gradients |
 |---|---|---:|---:|
@@ -565,12 +597,19 @@ In a turn:
 
 With nothing left to read mover A writes three of eight batches of y, which mover B alone would write at
 313 GB/s. It does not where tiles are read twice: its writes are on the NoC of cores that still read, and a
-cell that waits for these had its statistics 400 us after the others.
+cell that waits for these had its statistics 400 us after the others. Nor where a cell lies in one or two
+banks and cores have many tiles (`choose_writers`). That is measured and not understood: 1 x 512 x 256 x 256
+takes 362 us with mover A's writes and 310 without them, 1 x 512 x 128 x 128 99 and 82, while others gain up
+to 14 % by them.
 
-DRAM serves the grid's lines one after the other. With several turns, or tiles that are read twice, a
-team's cores stand below one another in the grid, so that no cell waits for the last line alone; with one
-turn that stays in L1 they stand along a line, so that the lines served first write while the others
-read. The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and images of one row take reductions and maps.
+DRAM serves the grid's lines one after the other. A team's cores stand below one another in the grid, so
+that no cell waits for the last line alone. With one turn that stays in L1 they stand along a line, so that
+the lines served first write while the others read, but only if a line's tiles lie in all banks: 1 x 256 x 256
+x 256 has a tile column a bank and takes 342 us so, 165 down the grid. The gradients (`norm/group_grad.h`) read
+two tensors and have two turns at most.
+
+The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and
+images of one row take reductions and maps.
 
 One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
 
@@ -703,13 +742,60 @@ small network on both and prints what a pooling costs.
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
 that gives the mean and the variance (of the squares alone where the mean is taken as 0), a map
 of these alone that makes the factors of `y = x times + plus`, and the map to the result;
-softmax is the largest value, the sum of the exponentials from it, its reciprocal and the map; the
-gradient of a normalisation is two means over the normalised dimensions, a map, and a sum for
+a softmax over the last dimension of tiles is a command of its own (below), any other the largest
+value, the sum of the exponentials from it, its reciprocal and the map; the gradient of a normalisation is two means over the normalised dimensions, a map, and a sum for
 each of the weight and the bias. A result lies as `x` does, in tiles or in rows. Statistics are fp32. `tests/queue/norms_in_torch.py`
 runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
 gradients included. In bf16 a normalisation, its gradients and a softmax are within 3.6e-03, one
 rounding; the gradient of softmax over channels is within 5.4e-03 and of log_softmax 8.3e-03, for
 it starts from a rounded result.
+
+### A softmax over rows
+
+`softmax` (`norm/softmax.hpp`, planned by `plan_softmax_rows`) takes `log_softmax` too. Its movers and its
+block are the row normalisation's: a core holds a whole tile row in L1, reads it once and writes y over it.
+Compute brings the row into the registers three times:
+
+1. each row's largest value m, by lanes as the tiles land, then of the lanes;
+2. exp(x - m), kept in L1 as fp32, and their sum;
+3. each of them times 1 / sum, rounded once. A logarithm keeps no exponentials: it brings x again and takes
+   off m, then the sum's logarithm.
+
+The exponential for a bf16 softmax is attention's, within 1e-4; a logarithm and fp32 take one within 2e-7 near m, for
+a logarithm near 0 shows the sum's error. Elements behind the last column count as -infinity. A row whose
+largest value is not finite is NaN, as in torch.
+
+One P150A, microseconds of the card for one call (error: the difference's norm over the result's, against float64,
+the same in both forms):
+
+| | Reductions and maps | `softmax` | error |
+|---|---:|---:|---:|
+| softmax, 8 x 1,024 x 1,024, bf16 | 537 | 97 | 1.7e-03 |
+| its logarithm | 449 | 114 | 1.6e-03 |
+| softmax, 8 x 1,024 x 1,024, fp32 | 568 | 169 | 1e-07 |
+| softmax, 2 x 8 x 1,024 x 1,024, bf16 | 961 | 185 | 1.7e-03 |
+| softmax, 1 x 1,024 x 1,024, bf16 | 201 | 37 | 1.7e-03 |
+| logarithm, 16,384 x 65, fp32 | 245 | 52 | 4e-08 |
+
+Of the first line's time (`docs/measure/cores.py softmax`) the last core to end, with two tile rows, spends 52 us with
+the units and about 36 waiting for its tiles from DRAM; entering and leaving take 3.
+
+Reductions and maps are taken where a tile row does not fit the arena (with its exponentials in fp32: from about 130
+tiles in bf16, 4,200 columns; a logarithm from about 400 tiles), and for few rows so long that all cores on
+pieces of them are quicker.
+
+`softmax_backward` (`norm/softmax_grad.hpp`) makes the gradients from g and the result y: y (g - sum(g y)), and of a
+logarithm g - exp(y) sum(g). A core holds a tile row of g and behind it one of y; the sum is added up as the tiles
+land, then both come again and the result replaces g. In microseconds of the card, reductions and maps before:
+
+| | Reductions and maps | `softmax_backward` |
+|---|---:|---:|
+| softmax, 8 x 1,024 x 1,024, bf16 | 470 | 134 |
+| its logarithm | 328 | 147 |
+| softmax, 8 x 1,024 x 1,024, fp32 | 616 | 258 |
+| logarithm, 16,384 x 65, fp32 | 131 | 58 |
+
+A row of about 200 tiles in bf16, of 100 in fp32, no longer fits and takes a reduction and a map.
 
 ## Tests
 

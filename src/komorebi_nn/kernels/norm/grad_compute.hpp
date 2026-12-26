@@ -17,79 +17,6 @@
 
 namespace nn {
 
-#if defined(TRISC_PACK)
-    // Every strip: the weight in four equal rows, sums of 0.
-    __attribute__((noinline)) void make_strips(const RowGrad& p, uint32_t arena) {
-        const uint32_t from = p.flags & kGradWeighted ? arena + p.at_weight : 0;
-        const auto none = __riscv_vmv_v_x_u32m4(0, 16);
-        uint32_t last = 0;
-        for (uint32_t half = 0; half < 2 * p.wide; ++half) {
-            const uint32_t tile = half >> 1, first = half * 16;
-            uint32_t* const strip = (
-                reinterpret_cast<uint32_t*>(
-                    arena + p.at_strips + (tile >> 1) * kStripBytes
-                )
-            );
-            for (uint32_t which = 0; which < kStripBands; ++which) {
-                uint32_t* to = strip + (half & 1) * 256;
-                to += band_word((tile & 1) * kStripBands + which);
-                auto values = none;
-                if (which == 0) {  // nothing is known of what follows the weight
-                    const auto there = (
-                        __riscv_vmsltu_vx_u32m4_b8(
-                            __riscv_vid_v_u32m4(16),
-                            first < p.width ? p.width - first : 0,
-                            16
-                        )
-                    );
-                    values = (
-                        __riscv_vmerge_vvm_u32m4(
-                            none, affine(from, p.weight_type, first, 1.0f), there, 16
-                        )
-                    );
-                }
-                for (uint32_t row = 0; row < 4; ++row, to += 16) {
-                    __riscv_vse32_v_u32m4(to, values, 16);
-                }
-                last = reinterpret_cast<uint32_t>(to) - 4;
-            }
-        }
-        settle_stores(last);
-    }
-
-    // The strips' sums, a value a column, where the cores' sums begin.
-    __attribute__((noinline)) void fold_strips(const RowGrad& p, uint32_t arena) {
-        ckernel::tensix_sync();
-        invalidate_l1_cache();
-        float* to = reinterpret_cast<float*>(arena + p.sums.at_own);
-        for (uint32_t which = 1; which < kStripBands; ++which) {
-            if (!(p.flags & (which == 1 ? kGradWeight : kGradBias))) {
-                continue;
-            }
-            for (uint32_t half = 0; half < 2 * p.wide; ++half, to += 16) {
-                const uint32_t tile = half >> 1;
-                const float* from = (
-                    reinterpret_cast<const float*>(
-                        arena + p.at_strips + (tile >> 1) * kStripBytes
-                    )
-                );
-                from += (half & 1) * 256;
-                from += band_word((tile & 1) * kStripBands + which);
-                auto sum = __riscv_vle32_v_f32m4(from, 16);
-                for (uint32_t row = 1; row < 4; ++row) {
-                    sum = (
-                        __riscv_vfadd_vv_f32m4(
-                            sum, __riscv_vle32_v_f32m4(from + row * 16, 16), 16
-                        )
-                    );
-                }
-                __riscv_vse32_v_f32m4(to, sum, 16);
-            }
-        }
-        settle_stores(reinterpret_cast<uint32_t>(to) - 4);
-    }
-#endif
-
     // The step: a piece's pages of g and x in L1 to its pages of dx, and what they add
     // to the strips.
     class GradStep : public Registers<DstSync::SyncFull> {
@@ -98,7 +25,9 @@ namespace nn {
     public:
         GradStep(const RowGrad& p, uint32_t arena) :
             p_(p),
+            arena_(arena),
             strips_(arena + p.at_strips),
+            weights_(arena + p.at_weight),
             bytes_(p.page_bytes()),
             ragged_(p.width % 32),
             wide_(p.type != kBf16) {
@@ -107,11 +36,18 @@ namespace nn {
 #endif
         }
 
+        // `piece`: its first pair of tiles is here; `next()` waits for another one.
         // `made(first, tiles)` on pack after each pair of dx's pages; false: gave up.
-        template <typename Made>
-        bool run(km::Compute& compute, const GradPiece& piece, Made made) {
+        template <typename Next, typename Made>
+        bool run(
+            km::Compute& compute,
+            const GradPiece& piece,
+            uint32_t done,
+            Next next,
+            Made made
+        ) {
             strips_whole(compute);
-            const uint32_t bands = (piece.lines + 3) / 4;
+            const uint32_t bands = (piece.lines + 3) / 4, pairs = p_.pairs();
             const bool summed = p_.summed(), dx = p_.flags & kGradX;
             const bool strip = summed || p_.flags & kGradWeighted;
             MATH((_llk_math_wait_for_dest_available_<kSync>()));
@@ -120,17 +56,21 @@ namespace nn {
             MATH((brought(grads::kState, true)));
             MATH((_llk_math_eltwise_sfpu_start_(0)));
             MATH((grads::begin_row()));
-            for (uint32_t first = 0; first < p_.wide; first += 2) {
+            for (uint32_t i = 0; i < pairs; ++i) {
+                if (i != 0 && !next()) {
+                    return false;
+                }
+                const uint32_t first = pair_of(p_, piece.start, i) * 2;
                 const uint32_t tiles = least(p_.wide - first, 2);
-                if (summed && first != 0) {
+                if (summed && i != 0) {
                     MATH((_llk_math_wait_for_dest_available_<kSync>()));
                 }
-                bring_pair(piece, first, tiles, strip);
+                bring_pair(piece, first, tiles, strip, piece.first || !summed);
 #if defined(TRISC_MATH)
-                for (uint32_t i = 0; i < tiles; ++i) {
-                    const bool last = ragged_ != 0 && first + i + 1 == p_.wide;
+                for (uint32_t t = 0; t < tiles; ++t) {
+                    const bool last = ragged_ != 0 && first + t + 1 == p_.wide;
                     if (last || piece.lines % 4 != 0) {
-                        grads::trim(i, last ? ragged_ : 32, piece.lines);
+                        grads::trim(t, last ? ragged_ : 32, piece.lines);
                     }
                 }
                 if (strip) {
@@ -140,15 +80,24 @@ namespace nn {
                     wide_ ? grads::add<false, false>(tiles, bands)
                           : grads::add<true, false>(tiles, bands);
                 }
+                if (summed && piece.last) {
+                    grads::fold(first % 32 * 2);
+                }
 #endif
                 if (summed) {
                     MATH((_llk_math_dest_section_done_<kSync, true>()));
-                    PACK((keep_strip(first / 2, !dx && first + tiles == p_.wide)));
+                    PACK((keep_strip(piece, first, i + 1 == pairs, dx)));
                 }
             }
             if (summed) {
                 PACK((tell_strips(compute)));
+                if (piece.last) {
+                    PACK((give(compute, done, kSumsWhole)));
+                }
                 told_ = true;
+                if (piece.first) {  // dx takes the weight, which pack lays in this row
+                    strips_whole(compute);
+                }
             }
             if (!dx) {
                 bool fine = true;
@@ -158,16 +107,18 @@ namespace nn {
             if (summed) {
                 MATH((_llk_math_wait_for_dest_available_<kSync>()));
             }
+            NN_EVENT(kCame, piece.row);  // the row is added up: dx comes next
             MATH((grads::end_row(
                 p_.flags & kGradCentred, __builtin_bit_cast(float, p_.over)
             )));
-            for (uint32_t first = 0; first < p_.wide; first += 2) {
+            for (uint32_t i = 0; i < pairs; ++i) {
+                const uint32_t first = pair_of(p_, piece.start, i) * 2;
                 const uint32_t tiles = least(p_.wide - first, 2);
-                if (first != 0) {
+                if (i != 0) {
                     MATH((_llk_math_wait_for_dest_available_<kSync>()));
                 }
                 if (p_.wide > 2) {  // else they are still there
-                    bring_pair(piece, first, tiles, p_.flags & kGradWeighted);
+                    bring_pair(piece, first, tiles, p_.flags & kGradWeighted, !summed);
                 }
 #if defined(TRISC_MATH)
                 wide_ ? grads::apply<false>(tiles, bands, p_.flags & kGradWeighted)
@@ -175,10 +126,10 @@ namespace nn {
                 _llk_math_dest_section_done_<kSync, true>();
 #elif defined(TRISC_PACK)
                 _llk_packer_wait_for_math_done_();
-                for (uint32_t i = 0; i < tiles; ++i) {
-                    pack_page(i, piece.dx + (first + i) * bytes_, wide_);
+                for (uint32_t t = 0; t < tiles; ++t) {
+                    pack_page(t, piece.dx + (first + t) * bytes_, wide_);
                 }
-                section_packed(first + tiles == p_.wide);
+                section_packed(i + 1 == pairs);
                 if (!made(first, tiles)) {
                     return false;
                 }
@@ -208,14 +159,27 @@ namespace nn {
             )));
         }
 
-        // Tiles from `first` on of x and g, and their strip.
+        // Tiles from `first` on of x and g, and their strip: a `fresh` one is made of
+        // the weight, the others are in L1.
         void bring_pair(
-            const GradPiece& piece, uint32_t first, uint32_t tiles, bool strip
+            const GradPiece& piece,
+            uint32_t first,
+            uint32_t tiles,
+            bool strip,
+            bool fresh
         ) {
+            const bool weighted = p_.flags & kGradWeighted, raw = strip && fresh;
             wait_vectors();
-            if (strip) {
-                UNPACK((bring(strips_ + first / 2 * kStripBytes, true)));
-                MATH((brought(grads::kStrip, true)));
+            if (raw ? weighted : strip) {
+                const bool wide = !raw || p_.weight_type != kBf16;
+                UNPACK((bring(
+                    raw
+                        ? weights_ +
+                            first / 32 * (kPageItems << item_shift(p_.weight_type))
+                        : strips_ + first / 2 * kStripBytes,
+                    wide
+                )));
+                MATH((brought(grads::kStrip, wide)));
             }
             for (uint32_t i = 0; i < tiles; ++i) {
                 UNPACK((bring(piece.x + (first + i) * bytes_, wide_)));
@@ -226,6 +190,15 @@ namespace nn {
                 MATH((brought(grads::kG + i, wide_)));
             }
             MATH((_llk_math_eltwise_sfpu_start_(0)));
+            if (raw) {
+                MATH((grads::make_strip(
+                    first % 32 * 2,
+                    weighted,
+                    p_.weight_type == kBf16,
+                    tiles,
+                    first + tiles == p_.wide && ragged_ != 0 ? ragged_ : 32
+                )));
+            }
         }
 
 #if defined(TRISC_PACK)
@@ -238,10 +211,22 @@ namespace nn {
             }
         }
 
-        void keep_strip(uint32_t pair, bool last) {
+        // The strip of the pair from tile `first` on, `last`: of the row. Of the core's
+        // last row the whole sums too: a row of one page of them begins anywhere, one
+        // of several with the first tile.
+        void keep_strip(const GradPiece& piece, uint32_t first, bool last, bool dx) {
             _llk_packer_wait_for_math_done_();
-            pack_page(6, strips_ + pair * kStripBytes, true);  // grads::kStrip
-            section_packed(last);
+            pack_page(6, strips_ + first / 2 * kStripBytes, true);  // grads::kStrip
+            if (piece.last && (last || (p_.wide > 32 && first % 32 == 30))) {
+                uint32_t to = arena_ + p_.sums.at_own + first / 32 * 4096;
+                for (uint32_t which = 0; which < 2; ++which) {  // grads::kFolded
+                    if (p_.flags & (which == 0 ? kGradWeight : kGradBias)) {
+                        pack_page(4 + which, to, true);
+                        to += p_.sums.stride * kUnitBytes;
+                    }
+                }
+            }
+            section_packed(last && !dx);
         }
 
         void tell_strips(km::Compute& compute) {
@@ -252,7 +237,7 @@ namespace nn {
 #endif
 
         const RowGrad& p_;
-        const uint32_t strips_, bytes_;
+        const uint32_t arena_, strips_, weights_, bytes_;
         const uint32_t ragged_;  // columns of the last tile; 0: all
         const bool wide_;        // 32 bits an element
         bool told_ = false;      // pack has said, or will, that the strips are whole
@@ -261,27 +246,42 @@ namespace nn {
     __attribute__((noinline)) void make_gradients(
         km::Compute& compute, uint32_t core, uint32_t work, uint32_t done, uint32_t came
     ) {
+        NN_PART();
         uint32_t arena = 0, word = 0;
         if (!take(compute, work, arena)) {
             return;
         }
         invalidate_l1_cache();
         const RowGrad& p = *reinterpret_cast<const RowGrad*>(arena);
-        PACK((make_strips(p, arena)));
-        PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
-        UNPACK(((void)compute.handed(ckernel::ThreadId::PackThreadId)));
         GradStep step(p, arena);
-        while (take(compute, work, word)) {
+        // a pair of tile columns has landed: its row
+        const auto next = [&]() __attribute__((noinline)) {
+            const bool here = take(compute, work, word);
+            invalidate_l1_cache();
+            return here;
+        };
+        bool any = false;  // rows
+        while (next()) {
             if (word == kEnd) {
                 step.finish(compute);
+                if (p.sums.cores != 0) {
+                    if (!any) {  // no row: its sums are 0
+#if defined(TRISC_PACK)
+                        clear_words(
+                            arena + p.sums.at_own,
+                            p.sums.stride * p.sums.results * kUnitBytes
+                        );
+                        give(compute, done, kSumsWhole);
+#endif
+                    }
+                }
                 PACK((give(compute, done, kEnd)));
                 if (p.sums.cores != 0) {
-                    PACK((fold_strips(p, arena)));
                     add_sums(compute, p.sums, core, arena, done, came);
                 }
                 return;
             }
-            invalidate_l1_cache();
+            any = true;
             const GradPiece& piece = *reinterpret_cast<const GradPiece*>(word);
             const auto made = [&](uint32_t first, uint32_t tiles) {
 #if defined(TRISC_PACK)
@@ -303,9 +303,11 @@ namespace nn {
                 return true;
 #endif
             };
-            if (!step.run(compute, piece, made)) {
+            NN_EVENT(kStarts, piece.row);
+            if (!step.run(compute, piece, done, next, made)) {
                 break;
             }
+            NN_EVENT(kEnds, piece.row);
         }
         step.finish(compute);
     }

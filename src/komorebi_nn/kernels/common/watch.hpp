@@ -13,18 +13,22 @@ namespace nn::watch {
     // Cycles a CPU has waited, by what for. The movers' parts of a product or an
     // attention wait side by side: kParts on has eight slots for each part.
     enum Slot : uint32_t {
-        kBegin,   // the clock when the command's part began
-        kEnd,     // and ended
-        kGoes,    // commands so far
-        kIdle,    // a mover: none of its parts could go on
-        kToken,   // for the CPU before it in the core
-        kRoom,    // for room in a buffer the CPU after it empties
-        kReads,   // for the DRAM, or a core it reads from
-        kWrites,  // until its writes are sent
-        kChunkA,  // compute: for a chunk of a, or a turn's queries
-        kChunkB,  // for a chunk of b, or a block of keys
-        kUnits,   // for the units to finish
-        kMakes,   // a mover: making tiles of rows, not waiting
+        kBegin,    // the clock when the command's part began
+        kEnd,      // and ended
+        kGoes,     // commands so far
+        kIdle,     // a mover: none of its parts could go on
+        kToken,    // for the CPU before it in the core
+        kRoom,     // for room in a buffer the CPU after it empties
+        kReads,    // for the DRAM, or a core it reads from
+        kWrites,   // until its writes are sent
+        kChunkA,   // compute: for a chunk of a, or a turn's queries
+        kChunkB,   // for a chunk of b, or a block of keys
+        kUnits,    // for the units to finish
+        kBefore,   // for cores in the commands before this one
+        kTaken,    // of the log alone: from taking a command until it may begin,
+        kPart,     // a CPU's part of it,
+        kLeaving,  // and until what it sent has landed and the core's CPUs are done
+        kMakes,    // a mover: making tiles of rows, not waiting
         kParts = 16,
         kCounts = 64,  // of the hardware's counters
         kEvents = 96,  // pairs: the clock, what
@@ -44,6 +48,11 @@ namespace nn::watch {
 
     constexpr uint32_t kWords = kernel_profiler::PROFILER_L1_VECTOR_SIZE;
     constexpr uint32_t kMark = 0x4E4E5700;  // in a CPU's last word: where they are
+
+    // The log of a run of commands, where docs/measure/stands.py says: records {from,
+    // to, slot | a mover's whys from bit 8 on, four bits a part, what it is of}.
+    constexpr uint32_t kLogAt = kWords - 5;  // kLogMark, the address, records, the most
+    constexpr uint32_t kLogMark = 0x4E4E4C47;
 
 #if defined(COMPILE_FOR_BRISC)
     constexpr uint32_t kCpu = 0;
@@ -69,6 +78,31 @@ namespace nn::watch {
         return *reinterpret_cast<volatile uint32_t*>(RISCV_DEBUG_REG_WALL_CLOCK_L);
     }
 
+    inline bool logs() {
+        return words()[kLogAt] == kLogMark;
+    }
+
+    // Waits under kShort cycles are left out: they are the time of looking.
+    inline void log(uint32_t from, uint32_t to, uint32_t what, uint32_t more) {
+        constexpr uint32_t kShort = 200;
+        volatile uint32_t* const at = words() + kLogAt;
+        const uint32_t n = at[2], slot = what & 0xFF;
+        if (
+            !logs() || n >= at[3] ||
+            (slot != kTaken && slot != kPart && to - from < kShort)
+        ) {
+            return;
+        }
+        volatile uint32_t* const record = (
+            reinterpret_cast<volatile uint32_t*>(at[1] + 16 * n)
+        );
+        record[0] = from;
+        record[1] = to;
+        record[2] = what;
+        record[3] = more;
+        at[2] = n + 1;
+    }
+
     // What a CPU's list of events tells: this, and a chunk's or block's number.
     enum Event : uint32_t {
         kBegun,   // a chunk's reads begin
@@ -84,7 +118,7 @@ namespace nn::watch {
         const uint32_t what = which << 24 | number;
         volatile uint32_t* const at = words();
         const uint32_t n = at[kEvents];
-        if (kEvents + 2 * n + 3 < kWords - 1) {
+        if (kEvents + 2 * n + 3 < kLogAt) {
             at[kEvents + 2 * n + 1] = clock();
             at[kEvents + 2 * n + 2] = what;
             at[kEvents] = n + 1;
@@ -160,6 +194,10 @@ namespace nn::watch {
     struct Part {
         Part() {
             volatile uint32_t* const at = words();
+            if (logs()) {  // no counters: reading them takes some us
+                at[kBegin] = clock();
+                return;
+            }
             for (uint32_t i = kIdle; i <= kEvents; ++i) {
                 at[i] = 0;
             }
@@ -172,21 +210,25 @@ namespace nn::watch {
 
         ~Part() {
             words()[kEnd] = clock();
-            if (kCpu == 1) {
+            if (kCpu == 1 && !logs()) {
                 stop_counters();
             }
             words()[kGoes] = words()[kGoes] + 1;
+            log(words()[kBegin], words()[kEnd], kPart, 0);
         }
     };
 
     struct Span {
-        const uint32_t slot, from;
+        const uint32_t slot, from, more;
 
-        explicit Span(uint32_t which) : slot(which), from(clock()) {
+        explicit Span(uint32_t which, uint32_t what = 0) :
+            slot(which), from(clock()), more(what) {
         }
 
         ~Span() {
-            words()[slot] = words()[slot] + clock() - from;
+            const uint32_t to = clock();
+            words()[slot] = words()[slot] + to - from;
+            log(from, to, slot, more);
         }
     };
 
@@ -212,13 +254,16 @@ namespace nn::watch {
         }
 
         ~Waiting() {
-            const uint32_t cycles = clock() - from;
+            const uint32_t to = clock(), cycles = to - from;
+            uint32_t what = kIdle;
             volatile uint32_t* const at = words();
             at[kIdle] = at[kIdle] + cycles;
             for (uint32_t i = 0; i < count; ++i) {
                 const uint32_t slot = kParts + 8 * i + whys[i];
                 at[slot] = at[slot] + cycles;
+                what |= (whys[i] + 1) << (8 + 4 * i);
             }
+            log(from, to, what, 0);
         }
     };
 
@@ -254,6 +299,8 @@ namespace nn::watch {
         return __VA_ARGS__; \
     }()
 #define NN_SPAN(slot) const nn::watch::Span nn_span(nn::watch::slot)
+// With what it is of, for the log.
+#define NN_SPAN_OF(slot, what) const nn::watch::Span nn_span(nn::watch::slot, what)
 #define NN_EVENT(which, number) nn::watch::event(nn::watch::which, number)
 
 #else
@@ -265,6 +312,7 @@ namespace nn::watch {
 #define NN_PART()
 #define NN_TIMED(slot, ...) (__VA_ARGS__)
 #define NN_SPAN(slot)
+#define NN_SPAN_OF(slot, what)
 #define NN_EVENT(which, number)
 
 #endif

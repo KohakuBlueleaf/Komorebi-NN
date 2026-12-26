@@ -597,14 +597,17 @@ namespace nn::plan {
             const bool whole = view.offset % kPageItems == 0 && (ends || !written);
             return whole ? view.offset / kPageItems : -1;
         }
-        const int64_t plane = store.width() * store.height();
+        // whole tile rows go on from one matrix into the next, however high they are
+        const bool tall = store.height() % 32 == 0 && to.height() % 32 == 0;
+        const int64_t grain = store.width() * (tall ? 32 : store.height());
         if (
-            store.width() != to.width() || store.height() != to.height() ||
-            view.offset % plane != 0
+            store.width() != to.width() || (!tall && store.height() != to.height()) ||
+            view.offset % grain != 0
         ) {
             return -1;
         }
-        return view.offset / plane * side_of(store).matrix;
+        const Side side = side_of(store);
+        return view.offset / grain * (tall ? side.wide : side.matrix);
     }
 
     // The jumps of a view whose tiles (in rows: pages of elements) are whole ones of
@@ -1338,6 +1341,18 @@ namespace nn::plan {
         const uint32_t bands = band == 0 ? 1 : parts_of(side.wide, band);
         const uint32_t each = band == 0 ? side.pages : side.pages / side.wide;
         command.cores = bands * std::min(card.cores / bands, each);
+        MapHead head;
+        std::memcpy(&head, command.block.data(), sizeof(head));
+        for (const MapOutput& write : writes) {
+            command.cuts.push_back([head, first = write.first, size = command.cores](
+                uint32_t rank, Patches& made
+            ) {
+                const MapShare share = share_of(head, rank, size);
+                for (uint32_t i = 0; i < share.runs; ++i) {
+                    made.add(first + share.first + i * share.step, share.count);
+                }
+            });
+        }
         commands.push_back(std::move(command));
         for (const auto& [part, output] : after) {
             plan_move(sizes, part, output, card, commands);

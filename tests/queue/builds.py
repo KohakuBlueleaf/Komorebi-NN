@@ -72,7 +72,7 @@ def simulated(probe, library, folder, cards, seed, first=1, bank=1 << 17, limit=
         copy = Path(folder) / f"card{seed}_{cards}_{card}.so"
         shutil.copy(library, copy)
         copies.append(str(copy))
-    in_flight, channel = 8, 64 << 20
+    in_flight, channel = 32, 64 << 20
     return probe.simulated(
         copies, bank, channel, in_flight, seed, first, first % (1 << 32), limit
     )

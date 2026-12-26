@@ -377,6 +377,7 @@ namespace nn {
         step.finish();
         PACK((give(compute, tokens.done, kEnd)));
         if (whole && p.sums.cores != 0) {
+            PACK((give(compute, tokens.done, 1)));
             add_sums(compute, p.sums, core, arena, tokens.done, came);
         }
     }

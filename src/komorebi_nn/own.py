@@ -28,6 +28,7 @@ import komorebi as km
 import torch
 
 from komorebi_nn import _C
+from komorebi_nn.plain import current_numerics
 
 DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 
@@ -71,8 +72,9 @@ class _Planned:
             name: cards.described(shape, DTYPES[dtype])
             for name, (shape, dtype) in tensors.items()
         }
-        options = {} if fidelity is None else {"fidelity": fidelity}
-        self.made = made(cls, session, own, **options, **described, **constants)
+        self.made = made(
+            cls, session, own, fidelity=fidelity, **described, **constants
+        )
         run.addon(self.made.lowered)
         everywhere = (0, session.graph.ranks)
         # one command an island: the same but for its group, as both hold the same
@@ -130,16 +132,20 @@ class Kernel:
         }
         sides = {n: (t.shape, t.dtype) for n, t in zip(self.names, tensors)}
         sides[self.result] = (shape, dtype)
-        key = (tuple(sides.values()), tuple(constants.items()))
+        fidelity = self.fidelity or current_numerics().fidelity
+        key = (tuple(sides.values()), tuple(constants.items()), fidelity)
         with self._lock:
             if self._cards is not device._open:  # closed since: its programs are gone
                 self._planned, self._cards = {}, device._open
             if key not in self._planned:
                 self._check(sides)
-                _C.synchronize()
-                self._planned[key] = _Planned(
-                    self._cards, self.cls, sides, constants, self.fidelity
-                )
+                _C.hold(True)  # adding it takes commands of the session's own
+                try:
+                    self._planned[key] = _Planned(
+                        self._cards, self.cls, sides, constants, fidelity
+                    )
+                finally:
+                    _C.hold(False)
             return self._planned[key], shape, dtype
 
     def _check(self, sides):
@@ -189,6 +195,7 @@ def kernel(cls, *, dtype=None, fidelity=None, grad=None, **given):
     constants come by name too, as values or as functions of the inputs. `dtype`: the
     result's, the first input's when not given. `grad`: a function of the result's
     gradient and the inputs that gives each input's gradient (or None), in order.
+    `fidelity`: its products' phases; not given, those of numerics() at the call.
 
     It is compiled at its first call with new shapes (seconds), and runs in the queue
     with every other operation of the device."""

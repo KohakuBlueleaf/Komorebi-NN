@@ -12,6 +12,7 @@
 
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
+#include "bridge/numerics.hpp"
 #include "face/op.hpp"
 #include "face/packed.hpp"
 #include "face/random.hpp"
@@ -440,6 +441,13 @@ namespace knn::face {
             },
             free
         );
+        m.def(
+            "hold",
+            [](bool on) {
+                bridge().hold(on);
+            },
+            free
+        );
         m.def("memory", [] {
             const Memory x = bridge().device().memory();
             return std::make_tuple(x.allocated, x.peak, x.total);
@@ -496,12 +504,20 @@ namespace knn::face {
             }
             return all;
         });
-        m.def("set_fast", [](bool fast) {
-            bridge().set_precision(fast ? Precision::fast : Precision::full);
+        numerics::set_backward([] {
+            return torch::autograd::get_current_graph_task_id() != -1;
         });
-        m.def("fast", [] {
-            return bridge().precision() == Precision::fast;
+        m.def("numerics", [] {
+            const Numerics now = numerics::current();
+            return std::make_tuple(int(now.fidelity), now.approx, now.strict);
         });
+        m.def("numerics_push", [](int fidelity, bool approx, bool strict) {
+            if (fidelity < 0 || fidelity > int(Fidelity::hifi4)) {
+                throw std::invalid_argument("no such fidelity");
+            }
+            numerics::push({Fidelity(fidelity), approx, strict});
+        });
+        m.def("numerics_pop", &numerics::pop);
         m.def("default_generator", [] {
             return default_generator();
         });
@@ -548,8 +564,10 @@ namespace knn::face {
                 for (const at::Tensor& t : tensors) {
                     in.push_back(input(t));
                 }
-                return make(
-                    Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                return (
+                    make(
+                        Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                    )
                 );
             },
             free

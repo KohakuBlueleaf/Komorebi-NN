@@ -388,6 +388,8 @@ def main():
     began, count = time.monotonic(), collections.Counter()
     found, far, failed = collections.Counter(), collections.Counter(), []
     names = [name for name in FAMILIES if asked.only in name]
+    if not names:
+        parser.error(f"no family has {asked.only!r} in its name: {', '.join(FAMILIES)}")
     for number in range(asked.first, asked.first + asked.cases):  # of all in turn
         for family in names:
             if time.monotonic() - began > asked.seconds:

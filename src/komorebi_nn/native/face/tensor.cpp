@@ -503,7 +503,8 @@ namespace knn::face {
     bool widened(const at::Tensor& out, const at::Tensor& in) {
         const TtStorage& st = storage_of(in);
         const bool wider = (
-            in.scalar_type() == at::kBFloat16 && held_as(out.scalar_type()) == DType::fp32
+            in.scalar_type() == at::kBFloat16 &&
+            held_as(out.scalar_type()) == DType::fp32
         );
         if (
             !wider || !Bridge::is_open(st.base) || st.dtype != in.scalar_type() ||

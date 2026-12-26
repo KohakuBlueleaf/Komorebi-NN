@@ -33,7 +33,7 @@ namespace nn {
         uint8_t masked, causal;  // causal: query r sees keys 0 .. r
 
         // Dropout: a weight's number is its batch, head, query and key times the steps
-        // (even; a key's 1), and it is kept where that draw is below `below`, of 2^24.
+        // (even; a key's 1), and it is kept where that draw is below `below`, of 2^16.
         uint8_t drops;
         uint32_t heads;  // of a batch
         uint32_t batch_step, head_step, row_step;
@@ -98,8 +98,8 @@ namespace nn {
         uint16_t strips;
 
         // A turn: at most block_rows rows a core, all of one head, against its keys in
-        // blocks of block_keys tiles.
-        uint8_t block_rows, block_keys;
+        // blocks of block_keys tiles, the first of first_keys.
+        uint8_t block_rows, block_keys, first_keys;
         uint16_t blocks;
         uint8_t slots_q, slots_k, stages, lanes;
 
@@ -123,6 +123,24 @@ namespace nn {
         return ProductBlock::cut(
             {0, p.keys}, false, block * p.block_keys, p.block_keys
         );
+    }
+
+    // An attention's first block is small: compute starts on it while the rest lands.
+    inline Band key_block(const Attention& p, uint32_t block) {
+        const uint32_t at = block == 0 ? 0 : p.first_keys + (block - 1) * p.block_keys;
+        return ProductBlock::cut(
+            {0, p.keys}, false, at, block == 0 ? p.first_keys : p.block_keys
+        );
+    }
+
+    // Blocks of keys of a turn.
+    template <typename Shape>
+    inline uint32_t key_blocks_of(const Shape& p) {
+        return (p.keys + p.block_keys - 1) / p.block_keys;
+    }
+
+    inline uint32_t key_blocks_of(const Attention& p) {
+        return p.blocks;
     }
 
     // Where the mask's tiles of block `number` of a core's lie, [rows][keys].

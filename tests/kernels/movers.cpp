@@ -28,9 +28,6 @@ namespace {
     constexpr uint32_t kIdle = 50000000;  // turns of all CPUs without a step: stuck
     constexpr uint32_t kMostCores = 128, kCpus = 3;
     constexpr uint32_t kStack = 1 << 16;
-    constexpr uint32_t kWords = 64;  // the shared ones, local.py's `tickets`
-    constexpr uint64_t kTile = uint64_t(1)
-        << 60;  // a NoC address of a core, not a bank
 
     // A storage of the call: page p of `bytes` is in bank p % banks. None: not told.
     struct Area {
@@ -54,7 +51,7 @@ namespace {
 
     // What the library's caller reads back.
     struct Counts {
-        uint64_t reads, read_bytes, writes, written_bytes, runs, turns, tagged, added;
+        uint64_t reads, read_bytes, writes, written_bytes, runs, turns, tagged;
     };
 
     struct Buffer {
@@ -69,14 +66,10 @@ namespace {
 
     // A core: its L1 and what its CPUs have under way.
     struct Tile {
-        uint32_t arena = 0, words = 0;
+        uint32_t arena = 0;
         Buffer buffers[kBuffers];
         std::vector<Access> tagged[16], sent;
         uint32_t tag = 0;
-        bool added = false;  // an add whose answer is not here yet
-        bool lost = false;   // and never comes, or late
-        std::vector<uint32_t> late;
-        uint32_t answer = 0, answer_at = 0;
         Zone source, target, copy_from, copy_to;
     };
 
@@ -93,13 +86,10 @@ namespace {
     std::vector<uint32_t> left;  // the CPUs whose part has not ended
     uint32_t running = 0, idle = 0;
     Tile tiles[kMostCores];
-    Tile* here = tiles;  // the core of the CPU that runs
-    uint32_t cores_used = 0, slot_used = 0;
+    Tile* here = tiles;                    // the core of the CPU that runs
     uint32_t block_bytes = 0;              // of a block's source pages
     bool keeps = false;                    // Blocks::keep
     std::unordered_set<uint64_t> written;  // the command's pages
-    // An answer was lost: a page may be written twice, the values are the reference's.
-    bool any_lost = false;
 
     // The first fault of a command, kept.
     bool check(bool fine, const char* format, ...) {
@@ -117,12 +107,7 @@ namespace {
     uint8_t* dram(const Access& access, bool write) {
         const uint32_t bank = access.noc >> 36, address = access.noc;
         const char* what = write ? "write" : "read";
-        if (!check(
-            access.noc < kTile && bank < banks,
-            "%s of no bank: %#llx",
-            what,
-            access.noc
-        )) {
+        if (!check(bank < banks, "%s of no bank: %#llx", what, access.noc)) {
             return nullptr;
         }
         bool fine = areas.empty();
@@ -196,11 +181,6 @@ namespace {
             return {me};
         }
 
-        uint64_t core_noc(uint32_t index, uint32_t address) const {
-            check(index < cores_used, "core %u of %u", index, cores_used);
-            return kTile | uint64_t(index) << 32 | (address - here->arena);
-        }
-
         template <typename Ready>
         bool wait(Ready ready) {
             while (dice() % 4 == 0 || !ready()) {
@@ -241,14 +221,6 @@ namespace km {
         const uint32_t* words;
         uint32_t bytes;
     };
-
-    inline void atomic_return_reset(uint32_t, uint32_t) {
-    }
-
-    inline uint32_t wall() {
-        static uint32_t clock = 0;
-        return clock += 100;
-    }
 }  // namespace km
 
 constexpr uint32_t noc_index = 0, noc_mode = 0, write_at_cmd_buf = 0;
@@ -364,69 +336,9 @@ inline void noc_async_write_one_packet(uint32_t from, uint64_t to, uint32_t byte
             "write from arena byte %d",
             int(from - here->target.at)
         ) &&
-        check(written.insert(to).second || any_lost, "a page is written twice")
+        check(written.insert(to).second, "a page is written twice")
     ) {
         here->sent.push_back(access);
-    }
-}
-
-// Adds to a word of a core; the old value comes back later (Tile::added).
-template <uint32_t kMode, bool kReturns>
-inline void noc_fast_atomic_increment(
-    uint32_t,
-    uint32_t,
-    uint64_t to,
-    uint32_t,
-    uint32_t by,
-    uint32_t wrap,
-    bool linked,
-    bool posted,
-    uint32_t answer_at
-) {
-    const uint32_t core = to >> 32 & 0xFFFFFF, offset = to;
-    const uint32_t word = here->words - here->arena + 4 * slot_used;
-    ++counts.added;
-    if (check(
-        (to & kTile) != 0 && core < cores_used && offset == word,
-        "an add to core %u, byte %u of its L1",
-        core,
-        offset
-    ) &&
-        check(by == 1 && wrap == 31 && !linked && !posted, "an add of %u", by) &&
-        check(!here->added, "a second add before the first one's answer") &&
-        check(
-            answer_at == here->arena + nn::kAnswerAt,
-            "an answer to arena byte %d",
-            int(answer_at - here->arena)
-        )) {
-        uint32_t& value = word_at(tiles[core].words + 4 * slot_used);
-        here->added = true;
-        here->answer = value++;
-        here->answer_at = answer_at;
-        if (!here->late.empty() && dice() % 2 == 0) {  // it comes in this one's place
-            word_at(answer_at) = here->late.back();
-            here->late.pop_back();
-        }
-        here->lost = dice() % 8 == 0;  // on a card one in some 10^7
-        any_lost = any_lost || here->lost;
-    }
-}
-
-inline bool ncrisc_noc_nonposted_atomics_flushed(uint32_t) {
-    return !here->added;
-}
-
-// Adds to a word of a core and returns nothing: the cores that draw no more.
-inline void noc_semaphore_inc(uint64_t to, uint32_t by) {
-    const uint32_t core = to >> 32 & 0xFFFFFF, offset = to;
-    if (check(
-        (to & kTile) != 0 && core < cores_used && by == 1 &&
-            offset == here->words - here->arena + 4 * (kWords / 2 + slot_used),
-        "a count at core %u, byte %u of its L1",
-        core,
-        offset
-    )) {
-        ++word_at(tiles[core].words + 4 * (kWords / 2 + slot_used));
     }
 }
 
@@ -593,7 +505,7 @@ namespace {
     }
 
     constexpr size_t kTileBytes = (
-        kArenaBytes + kWords * 4 + kBuffers * kBufferBytes + sizeof(Blocks)
+        kArenaBytes + kBuffers * kBufferBytes + sizeof(Blocks)
     );
 
     // A core as a command finds it: whatever the last one left, but no token.
@@ -614,36 +526,26 @@ namespace {
                 std::abort();
             }
             tile.arena = reinterpret_cast<uintptr_t>(at);
-            tile.words = tile.arena + kArenaBytes;
         }
         for (uint32_t i = 0; i < kBuffers; ++i) {
             tile.buffers[i].fifo_num_pages = kDepths[i];
-            tile.buffers[i].at = tile.words + kWords * 4 + i * kBufferBytes;
+            tile.buffers[i].at = tile.arena + kArenaBytes + i * kBufferBytes;
             tile.buffers[i].received = tile.buffers[i].acked = 0;
         }
         for (std::vector<Access>& under_way : tile.tagged) {
             under_way.clear();
         }
         tile.sent.clear();
-        tile.late.clear();
         tile.tag = 0;
-        tile.added = false;
     }
 
     void check_end(const Tile& tile) {
         for (const std::vector<Access>& under_way : tile.tagged) {
             check(under_way.empty(), "a read is left");
         }
-        check(
-            tile.sent.empty() && tile.tag == 0 && !tile.added,
-            "a write or a tag is left"
-        );
+        check(tile.sent.empty() && tile.tag == 0, "a write or a tag is left");
         for (const Buffer& buffer : tile.buffers) {
             check(buffer.received == buffer.acked, "a token is left");
-        }
-        for (uint32_t i = 0; i < kWords; ++i) {
-            const uint32_t word = word_at(tile.words + 4 * i);
-            check(word == 0, "a shared word is left at %u", word);
         }
     }
 
@@ -697,37 +599,25 @@ const char* nn_run_blocks(
     wrong[0] = 0;
     counts = {};
     written.clear();
-    any_lost = false;
-    cores_used = cores;
-    slot_used = (slot_used + 1) % (kWords / 2);
     idle = 0;
     left.clear();
     for (uint32_t rank = 0; rank < cores; ++rank) {
         Tile& tile = tiles[rank];
         begin(tile);
-        const uint32_t at = tile.words + kWords * 4 + kBuffers * kBufferBytes;
+        const uint32_t at = tile.arena + kArenaBytes + kBuffers * kBufferBytes;
         std::memcpy(l1(at), block, sizeof(Blocks));
         const Blocks& p = *reinterpret_cast<const Blocks*>(uintptr_t(at));
         check_places(p, tile);
         check(p.parts - 1u < kMostParts && p.count % p.parts == 0, "%u parts", p.parts);
         check(uint64_t(p.count) * cores <= UINT32_MAX, "%u blocks", p.count);
-        check(uint64_t(p.own) * cores <= p.count, "%u blocks of its own", p.own);
-        check(p.batch <= kMostGiven, "%u blocks at a time", p.batch);
         const km::Block given{reinterpret_cast<const uint32_t*>(uintptr_t(at)), size};
         Core& core = kernels[rank];
         core.me = rank;
-        const uint32_t arena = tile.arena, words = tile.words;
+        const uint32_t arena = tile.arena;
         parts[kCpus * rank] = [=, &core] {
             check(
                 read_blocks(
-                    core,
-                    given,
-                    arena,
-                    {kWork, kReady, kDrained, kFreed},
-                    words,
-                    slot_used,
-                    rank,
-                    cores
+                    core, given, arena, {kWork, kReady, kDrained, kFreed}, rank, cores
                 ),
                 "mover A gave up"
             );
@@ -751,23 +641,10 @@ const char* nn_run_blocks(
     while (wrong[0] == 0 && !left.empty()) {
         running = left[dice() % left.size()];
         here = &tiles[running / kCpus];
-        if (here->added && dice() % 4 == 0) {
-            if (!here->lost) {
-                word_at(here->answer_at) = here->answer;
-            } else if (dice() % 2 == 0) {
-                here->late.push_back(here->answer);
-            }
-            here->added = false;
-        }
         swapcontext(&all, &cpus[running]);
     }
     for (uint32_t rank = 0; rank < cores && wrong[0] == 0; ++rank) {
         check_end(tiles[rank]);
-    }
-    if (wrong[0] != 0) {  // what a fault left is not the next command's
-        for (uint32_t rank = 0; rank < cores; ++rank) {
-            std::memset(l1(tiles[rank].words), 0, kWords * 4);
-        }
     }
     const uint64_t made[] = {
         counts.reads,
@@ -776,8 +653,7 @@ const char* nn_run_blocks(
         counts.written_bytes,
         counts.runs,
         counts.turns,
-        counts.tagged,
-        counts.added
+        counts.tagged
     };
     std::memcpy(totals, made, sizeof(made));
     return wrong[0] == 0 ? nullptr : wrong;

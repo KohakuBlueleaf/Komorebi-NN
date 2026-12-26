@@ -433,14 +433,9 @@ namespace nn {
 
         // Some of the block's tiles; false: the last has gone.
         bool write_some() {
-            const uint32_t bytes = tile_bytes(p_.out.type), wide = block_.columns.count;
+            const uint32_t bytes = tile_bytes(p_.out.type);
             for (uint32_t n = 0; n < 4 && tile_ < end_; ++n, ++tile_, from_ += bytes) {
-                const uint32_t i = tile_ / wide, j = tile_ - i * wide;
-                const uint32_t page = (
-                    batch_page(p_.out, block_.run) +
-                    static_cast<int32_t>(block_.rows.first + i) * p_.out.row +
-                    static_cast<int32_t>(block_.columns.first + j) * p_.out.column
-                );
+                const uint32_t page = out_page(p_, block_, tile_);
                 noc_async_write_one_packet_with_trid(
                     from_, page_noc(p_.out.address, page, bytes, 0), bytes, kTagResults
                 );

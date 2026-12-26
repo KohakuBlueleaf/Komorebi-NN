@@ -36,8 +36,8 @@
 //   statistics in fp32, 2^-18 relative. matmul, conv, attention and their gradients:
 //   accumulated in fp32. fp32 operands: the error at most 2^-18 times the sum of the
 //   products' magnitudes. bf16 operands: the matrix unit cuts factors, 2^-13.6 of the
-//   result's root mean square at 1024 terms, 2^-12.2 with Precision::fast (HiFi3,
-//   HiFi2). block floats: the nearest value the shared exponent allows.
+//   result's root mean square at 1024 terms at HiFi3 and HiFi4, 2^-12.2 at HiFi2, the
+//   default (numerics.hpp). block floats: the nearest value the shared exponent allows.
 #pragma once
 
 #include <array>
@@ -158,6 +158,9 @@ namespace knn {
         // The result of a class of the user's own, of tensors whole on every card.
         Tensor own(const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape);
         Tensor softmax(const Input& in, int dim, bool log, DType dtype);
+        Tensor softmax_backward(
+            const Input& g, const Input& y, int dim, bool log, DType dtype
+        );
 
         // x normalised over the dims in `dims`, then times weight plus bias (null:
         // none; x's rank, broadcast). center false: by the mean square alone. Layer,
@@ -341,13 +344,8 @@ namespace knn {
             device_->wait();
         }
 
-        // Applies to the calls made while it is set, from any thread.
-        void set_precision(Precision p) {
-            device_->precision = p;
-        }
-
-        Precision precision() const {
-            return device_->precision;
+        void hold(bool on) {
+            device_->hold(on);
         }
 
         // Counts since the bridge was made.

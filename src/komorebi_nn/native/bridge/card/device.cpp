@@ -11,6 +11,7 @@
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
+#include "bridge/numerics.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
@@ -232,6 +233,7 @@ namespace knn {
         command.cores = from.cores;
         command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
         command.indexed = from.indexed;
+        command.chained = true;
         command.block = block;
         return command;
     }
@@ -350,7 +352,7 @@ namespace knn {
         const int n = cards();
         bool keeps = key.keeps() && poison_ < 0;
         if (keeps) {
-            key.add(std::string_view(name)).add(precision.load()).alike(operands);
+            key.add(std::string_view(name)).add(int(phases())).alike(operands);
             keeps = key.keeps();
         }
         std::shared_ptr<const KeptPlan> kept;
@@ -461,6 +463,7 @@ namespace knn {
             case Call::attention_backward:
             case Call::reduce:
             case Call::softmax:
+            case Call::softmax_backward:
             case Call::normalize:
             case Call::normalize_backward:
                 return true;
@@ -593,7 +596,7 @@ namespace knn {
                 const plan::View to = see(whole);
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
                     return (
-                        plan(c, views, tiles, fidelity(), at, products_[c], commands)
+                        plan(c, views, tiles, phases(), at, products_[c], commands)
                     );
                 });
             });
@@ -753,6 +756,21 @@ namespace knn {
             });
     }
 
+    void CardDevice::softmax_backward(
+        const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
+    ) {
+        run("softmax_backward",
+            {dx, g.base, y.base},
+            CallKey::of(dim, log, g, y, dx),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (y.local(see.card).count() != 0) {
+                    plan::plan_softmax_backward(
+                        see(g), see(y), dim, log, see(dx), at, commands
+                    );
+                }
+            });
+    }
+
     void CardDevice::normalize(
         const Operand& x,
         const Operand& weight,
@@ -907,8 +925,17 @@ namespace knn {
         );
     }
 
-    nn::Fidelity CardDevice::fidelity() const {
-        return precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3;
+    nn::Fidelity CardDevice::phases() {
+        // LoFi is not built: its products run at the least there is. Attention's run at
+        // HiFi3 where HiFi4 is asked for.
+        switch (numerics::current().fidelity) {
+            case Fidelity::hifi3:
+                return nn::kHiFi3;
+            case Fidelity::hifi4:
+                return nn::kHiFi4;
+            default:
+                return nn::kHiFi2;
+        }
     }
 
     void CardDevice::attention(
@@ -941,7 +968,7 @@ namespace knn {
                     lse ? &sums : nullptr,
                     how.scale,
                     weighing(how, q, see, mask),
-                    fidelity(),
+                    phases(),
                     at,
                     commands
                 );
@@ -991,7 +1018,7 @@ namespace knn {
                     see(lse),
                     how.scale,
                     weighing(how, q, see, mask),
-                    fidelity(),
+                    phases(),
                     see(dq),
                     see(dk),
                     see(dv),

@@ -24,21 +24,6 @@ namespace nn::plan {
         return page;
     }
 
-    // Whether each core has blocks enough to ask for its last ones.
-    inline bool given_out(uint32_t count, uint32_t cores) {
-        return cores > 1 && count / cores >= 2;
-    }
-
-    // Which blocks the cores have for their own, and how the others are given out: one
-    // half of an even share, for the slowest core makes two thirds of it.
-    inline void share_out(Blocks& p, uint32_t cores) {
-        constexpr uint32_t kBatches = 16;  // of an even share
-        const uint32_t even = p.count / cores;
-        const bool shared = given_out(p.count, cores);
-        p.own = shared ? std::min<uint32_t>(even / 2, UINT16_MAX) : 0;
-        p.batch = shared ? std::clamp<uint32_t>(even / kBatches, 1, kMostGiven) : 0;
-    }
-
     // `next` as a part of `all`, where they are alike but for the storage read and the
     // pages; false: they are not.
     inline bool add_part(Blocks& all, Blocks next, const Card& card) {
@@ -123,7 +108,7 @@ namespace nn::plan {
             const uint32_t cores = std::min(card.cores, p.count);
             // and the first block's way through the core, which nothing overlaps
             const double turns = (
-                given_out(p.count, cores)
+                p.count / cores >= 2
                     ? double(p.count) / cores + 1.5
                     : (p.count + cores - 1) / cores * kUneven + 1
             );

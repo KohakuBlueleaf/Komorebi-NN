@@ -1,4 +1,4 @@
-// The values of a weight or a bias in L1, as pack lays them where they are used.
+// What pack does with values in L1: a weight or a bias as it lays them, and zeros.
 #pragma once
 
 #include <stdint.h>
@@ -9,7 +9,19 @@
 
 #include <riscv_vector.h>
 
+#include "../common/copy.hpp"
+
 namespace nn {
+
+    // `bytes` of zeros, a multiple of 4.
+    inline void clear_words(uint32_t from, uint32_t bytes) {
+        const auto none = __riscv_vmv_v_x_u32m4(0, 16);
+        for (uint32_t at = 0; at < bytes; at += 64) {
+            const uint32_t n = bytes - at < 64 ? (bytes - at) / 4 : 16;
+            __riscv_vse32_v_u32m4(reinterpret_cast<uint32_t*>(from + at), none, n);
+        }
+        settle_stores(from + bytes - 4);
+    }
 
     // 16 values from element `first` on, as fp32; `fill` where there are none.
     inline vuint32m4_t affine(uint32_t from, uint8_t type, uint32_t first, float fill) {

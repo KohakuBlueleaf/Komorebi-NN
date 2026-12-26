@@ -190,19 +190,6 @@ namespace nn {
         uint64_t casters_[2] = {};       // each lane's
     };
 
-    // Whether all this mover's writes are acknowledged but those of results. The count
-    // of all is read first: a result acknowledged in between never hides a cast.
-    inline bool casts_landed() {
-        const uint32_t left = (
-            noc_nonposted_writes_acked[noc_index] -
-            NOC_STATUS_READ_REG(noc_index, NIU_MST_WR_ACK_RECEIVED)
-        );
-        return (
-            left ==
-            NOC_STATUS_READ_REG(noc_index, NIU_MST_REQS_OUTSTANDING_ID(kTagResults))
-        );
-    }
-
     // A lane's caster: sends the parts that are with it to the group's other cores, a
     // broadcast for each run of those that touch. No other caster's may meet it on its
     // way: the caster is the core where its NoC enters the group.
@@ -216,7 +203,6 @@ namespace nn {
                 route.caster(lane) != core.args().me
             ) {
                 next_ = total_;
-                landed_ = true;
                 return;
             }
             each_run(
@@ -229,9 +215,8 @@ namespace nn {
             );
         }
 
-        // At the end every cast is acknowledged: the next command's meet none of them.
         bool done() const {
-            return landed_;
+            return next_ >= total_;
         }
 
         void clear() {
@@ -251,12 +236,8 @@ namespace nn {
                 goes = true;
             }
             if (state_ == kNone) {
-                if (next_ >= total_) {
-                    if (landed_ || !casts_landed()) {
-                        return goes;
-                    }
-                    landed_ = true;
-                    return true;
+                if (done()) {
+                    return goes;
                 }
                 valid_ = kValid + route_.place(next_);
                 if (cell(route_.cells, valid_) != (kHanded | (next_ + 1))) {
@@ -351,7 +332,6 @@ namespace nn {
         const Route& route_;
         const uint32_t lane_, total_;
         uint32_t next_, valid_ = 0, runs_ = 0;
-        bool landed_ = false;
 
         enum State : uint32_t { kNone, kData, kWord } state_ = kNone;
 

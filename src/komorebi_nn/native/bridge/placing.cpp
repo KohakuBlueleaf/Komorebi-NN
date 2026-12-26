@@ -415,9 +415,13 @@ namespace knn {
     bool in_rows(const Input& in) {
         const Dims &sizes = in.view.sizes, &base = in.base.shape;
         const int n = sizes.size(), m = base.size();
+        // whole tile rows go on from one matrix into the next, however high they are
         const bool matrices = (
             in.base.layout == Layout::tile && n > 1 && sizes[n - 1] == base[m - 1] &&
-            sizes[n - 2] == base[m - 2]
+            (
+                sizes[n - 2] == base[m - 2] ||
+                (sizes[n - 2] % 32 == 0 && base[m - 2] % 32 == 0)
+            )
         );
         return is_float(in.dtype()) && in_order(in.view, base) && !matrices;
     }

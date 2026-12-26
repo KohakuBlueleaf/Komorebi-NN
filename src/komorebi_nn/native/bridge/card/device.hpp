@@ -63,6 +63,9 @@ namespace knn {
             const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
         ) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
+        void softmax_backward(
+            const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
+        ) override;
         void normalize(
             const Operand& x,
             const Operand& weight,
@@ -142,7 +145,8 @@ namespace knn {
         using Planner = std::function<
             void(Views& see, const nn::plan::Card& at, Commands& commands)>;
 
-        nn::Fidelity fidelity() const;
+        // The products' phases, by the calling thread's numerics.
+        static nn::Fidelity phases();
 
         // Queues the commands `plan` gives each card, their i-th ones as one call.
         // operands: every tensor the commands name, but for the scratch it makes.
