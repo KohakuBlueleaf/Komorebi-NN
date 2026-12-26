@@ -324,8 +324,13 @@ movers cannot read this way is copied by a move first.
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
   Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
   by it, so the best comes first and most are never opened. An SDXL U-Net's 44 kinds of product
-  are planned in 0.25 s, once each. Of ten cuts measured for each of eight convolutions, the one
-  chosen is within 4 % of the best.
+  are planned in 0.25 s, once each. The estimate's terms are fitted to the measured times of some
+  1,400 plans of 81 products and convolutions. For shapes a fit has not seen, the cut taken is about
+  5 % slower than the best one measured.
+- Where a card's DRAM lies cuts a row's broadcast in two (`Product::panels`), and which columns those are
+  differs from card to card: a plan made with other columns can lay a rectangle the other way round.
+- Bands of columns begin with different blocks of the result (`Seat::first_block`): with blocks one tile
+  wide all bands would write to the same bank at the same time.
 - Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
   An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
   all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
@@ -340,30 +345,31 @@ movers cannot read this way is copied by a move first.
   with the weight until the weight is written.
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
-Microseconds of a call in a chain of the same, bf16, HiFi2, one P150A. "Products" is the time of the
+Microseconds of a call in a chain of the same, bf16, HiFi2, with a bias, one P150A. "Products" is the time of the
 tile products alone on 120 cores, "DRAM" that of every operand read once and the result written, at
 495.6 GB/s; "before" is the kernel this one replaced, in which both operands were cast to whole rows and
 columns of the grid. (`tests/kernels/contract_times.py` measures single plans.)
 
 | Linear, batch x rows x inputs to outputs | Products | DRAM | Before | Now |
 |---|---:|---:|---:|---:|
-| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 54 |
-| 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 697 |
-| 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 34 |
+| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 36 |
+| 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 804 |
+| 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 30 |
+| 1 x 1,024 x 1,280 to 1,280 | 10 | 17 | - | 45 |
 | 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 63 |
-| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 287 |
-| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 157 |
+| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 266 |
+| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 155 |
 | 2 x 4,096 x 640 to 5,120 | 162 | 204 | 569 | 293 |
-| 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 167 |
+| 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 165 |
 
 | Convolution, inputs to outputs, images | Products | DRAM | Before | Now |
 |---|---:|---:|---:|---:|
-| 1 x 1, 1,920 to 640, 2 of 64 x 64 | 61 | 90 | 229 | 144 |
-| 3 x 3, 1,280 to 1,280, 2 of 32 x 32 | 182 | 81 | 405 | 340 |
-| 3 x 3, 640 to 640, 2 of 64 x 64 | 182 | 57 | 387 | 361 |
-| 3 x 3, 320 to 320, 2 of 128 x 128 | 182 | 88 | 341 | 447 |
-| 3 x 3, 512 to 512, 1 of 128 x 128 | 233 | 77 | 495 | 587 |
-| 3 x 3, 256 to 256, 1 of 512 x 512 | 932 | 544 | 2,824 | 3,009 |
+| 1 x 1, 1,920 to 640, 2 of 64 x 64 | 61 | 90 | 229 | 146 |
+| 3 x 3, 1,280 to 1,280, 2 of 32 x 32 | 182 | 81 | 405 | 353 |
+| 3 x 3, 640 to 640, 2 of 64 x 64 | 182 | 57 | 387 | 356 |
+| 3 x 3, 320 to 320, 2 of 128 x 128 | 182 | 88 | 341 | 395 |
+| 3 x 3, 512 to 512, 1 of 128 x 128 | 233 | 77 | 495 | 567 |
+| 3 x 3, 256 to 256, 1 of 512 x 512 | 932 | 544 | 2,824 | 2,964 |
 | 3 x 3, 256 to 128, 1 of 1,024 x 1,024 | 1,864 | 1,626 | 8,938 | 9,129 |
 | 3 x 3, 128 to 128, 1 of 1,024 x 1,024 | 932 | 1,084 | 3,807 | 4,930 |
 
@@ -458,21 +464,22 @@ map of f; "one call" the product that ends itself. "Alone" is the product withou
 
 | Batch x rows x inputs to outputs | Alone | gelu, two calls | One | silu, two | One | relu, two | One |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 2 x 1,024 x 1,280 to 5,120 | 186 | 320 | 229 | 313 | 196 | 332 | 186 |
-| 32 x 197 x 768 to 3,072 | 196 | 451 | 301 | 435 | 264 | 475 | 198 |
-| 1 x 4,096 x 1,152 to 4,608 | 254 | 475 | 288 | 463 | 337 | 497 | 254 |
+| 2 x 1,024 x 1,280 to 5,120 | 163 | 297 | 163 | 290 | 171 | 309 | 162 |
+| 32 x 197 x 768 to 3,072 | 204 | 455 | 251 | 441 | 237 | 481 | 203 |
+| 1 x 4,096 x 1,152 to 4,608 | 247 | 467 | 281 | 458 | 246 | 492 | 247 |
+| 2 x 1,024 x 1,280 to 10,240 | 266 | 509 | 307 | 497 | 308 | 534 | 269 |
 
 With a second weight, to so many outputs, of twice as many columns. "Product" is the one that makes both sums
 of one weight, "and a map" that and the map of both; "two products" makes them of two weights.
 
 | Batch x rows x inputs to outputs, f | Product | And a map | Two products and a map | One call |
 |---|---:|---:|---:|---:|
-| 2 x 1,024 x 1,280 to 5,120, gelu | 277 | 501 | 595 | 353 |
-| 2 x 4,096 x 640 to 2,560, gelu | 298 | 679 | 774 | 292 |
-| 1 x 512 x 1,024 to 2,816, silu | 95 | 135 | 149 | 100 |
-| 1 x 512 x 4,096 to 11,008, silu | 868 | 995 | 1,220 | 665 |
-| 1 x 2,048 x 2,048 to 5,632, silu | 461 | 693 | 797 | 577 |
-| 1 x 2,048 x 4,096 to 11,008, silu | 2,388 | 2,779 | 2,989 | 2,542 |
+| 2 x 1,024 x 1,280 to 5,120, gelu | 266 | 491 | 548 | 314 |
+| 2 x 4,096 x 640 to 2,560, gelu | 293 | 676 | 726 | 295 |
+| 1 x 512 x 1,024 to 2,816, silu | 62 | 109 | 118 | 67 |
+| 1 x 512 x 4,096 to 11,008, silu | 635 | 768 | 855 | 610 |
+| 1 x 2,048 x 2,048 to 5,632, silu | 463 | 694 | 724 | 578 |
+| 1 x 2,048 x 4,096 to 11,008, silu | 1,872 | 2,263 | 2,229 | 2,011 |
 
 The error against float64, of the result's root mean square: 0.0049 at HiFi2 for (a b1) gelu(a b2) of 1,024 x
 1,280 to 5,120, 0.0056 by a product and a map; 0.0017 and 0.0034 at HiFi4.
