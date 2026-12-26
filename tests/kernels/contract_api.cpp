@@ -35,10 +35,6 @@ namespace nn {
     ) {
         noc_async_read_one_packet(self + from, to, bytes);
     }
-
-    inline void read_page(uint64_t from, uint32_t to, uint32_t bytes, bool) {
-        noc_async_read_one_packet(from, to, bytes);
-    }
 }  // namespace nn
 
 inline void invalidate_l1_cache() {

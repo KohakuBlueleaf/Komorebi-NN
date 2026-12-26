@@ -46,31 +46,6 @@ namespace nn {
     constexpr uint32_t kTagPlus = 12;
     static_assert(kTagB + kMostSlots <= kTagGather && kTagPlus < 16);
 
-#if !defined(NN_HOST_CARD)
-    // A read of a page from any bank. `told`: the one before it by this command buffer
-    // was of the same length.
-    inline void read_page(uint64_t from, uint32_t to, uint32_t bytes, bool told) {
-        while (!noc_cmd_buf_ready(noc_index, read_cmd_buf)) {
-            ;
-        }
-        if (!told) {
-            NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_AT_LEN_BE, bytes);
-        }
-        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_RET_ADDR_LO, to);
-        NOC_CMD_BUF_WRITE_REG(
-            noc_index, read_cmd_buf, NOC_TARG_ADDR_LO, static_cast<uint32_t>(from)
-        );
-        NOC_CMD_BUF_WRITE_REG(
-            noc_index,
-            read_cmd_buf,
-            NOC_TARG_ADDR_COORDINATE,
-            static_cast<uint32_t>(from >> NOC_ADDR_COORD_SHIFT) & NOC_COORDINATE_MASK
-        );
-        NOC_CMD_BUF_WRITE_REG(noc_index, read_cmd_buf, NOC_CMD_CTRL, NOC_CTRL_SEND_REQ);
-        noc_reads_num_issued[noc_index] += 1;
-    }
-#endif
-
     // Reads chunks of whole pages, those at one place under a transaction id of their
     // own: a chunk's lines are rows of a, or columns of b.
     class Pager {
@@ -105,34 +80,24 @@ namespace nn {
             return some.count * bytes_;
         }
 
-        // Asks for some pages; false: for the last of them.
         bool issue() {
-            uint32_t some = 16;
-            if (noc_available_transactions(noc_index, tag_ + place_) < some) {
+            constexpr uint32_t kSome = 8;
+            if (noc_available_transactions(noc_index, tag_ + place_) < kSome) {
                 return true;  // its counter holds no more (ReadRoom)
             }
             noc_async_read_set_trid(tag_ + place_);
-            bool more = true, told = false;
-            while (some != 0 && more) {  // a run of channels: pages evenly apart
-                uint32_t run = at_.channels.count - at_.channel;
-                run = run < at_.left ? run : at_.left;
-                run = run < some ? run : some;
-                some -= run;
-                int32_t page = (
+            bool more = true;
+            for (uint32_t i = 0; i < kSome && more; ++i) {
+                const uint32_t page = (
                     base_ +
                     static_cast<int32_t>(at_.taps.first + at_.tap) * pages_.tap +
                     static_cast<int32_t>(at_.channels.first + at_.channel) * along()
                 );
-                for (uint32_t i = 0; i < run; ++i, page += along(), told = true) {
-                    read_page(
-                        page_noc(address_, page, bytes_, 0),
-                        at_.to + i * bytes_,
-                        bytes_,
-                        told
-                    );
-                }
+                noc_async_read_one_packet(
+                    page_noc(address_, page, bytes_, 0), at_.to, bytes_
+                );
                 const uint32_t line = at_.line;
-                more = advance(at_, run);
+                more = advance(at_);
                 if (line != at_.line) {
                     start_line();
                 }
@@ -161,7 +126,7 @@ namespace nn {
                         left_ == pages_.turned
                     );
                 }
-            } while (advance(part, 1));
+            } while (advance(part));
         }
 
     private:
@@ -190,15 +155,13 @@ namespace nn {
             }
         }
 
-        // `n` tiles on, no more than to the next tap's; false: there are none.
-        bool advance(Part& at, uint32_t n) const {
-            at.left -= n;
-            if (at.left == 0) {
+        // To the next tile; false: there is none.
+        bool advance(Part& at) const {
+            if (--at.left == 0) {
                 return false;
             }
-            at.to += n * bytes_;
-            at.channel += n;
-            if (at.channel == at.channels.count) {
+            at.to += bytes_;
+            if (++at.channel == at.channels.count) {
                 at.channel = 0;
                 if (++at.tap == at.taps.count) {
                     at.tap = 0;

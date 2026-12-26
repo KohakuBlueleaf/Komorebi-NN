@@ -40,36 +40,36 @@ namespace nn::plan {
     };
 
     // What the parts of a product take, in a core's clock cycles: fitted to the measured
-    // times of some 1,250 cuts of 81 products and convolutions.
+    // times of some 1,400 plans of 81 products and convolutions.
     struct Costs {
         double phases[4] = {32, 48, 64, 3600};  // a tile product, by Fidelity
-        double chunk = 454;                     // the start of a chunk
-        double step = 70;       // the least of a subblock's products with one of k
-        double sum = 52;         // a tile of sums loaded and packed, a chunk
-        double packed = 135;     // a tile packed as the result at once
+        double chunk = 563;                     // the start of a chunk
+        double step = 85;        // the least of a subblock's products with one of k
+        double sum = 43;         // a tile of sums loaded and packed, a chunk
+        double packed = 107;     // a tile packed as the result at once
         double turn = 90;        // a tile of a transposed in L1
-        double finish = 81;      // a tile of sums to its result
+        double finish = 98;      // a tile of sums to its result
         double begin = 64;       // a tile that a sum begins with, or that is added to it
         // A tile with its tail, by Tail: of pack, which drives the vector unit for it.
         double tails[4] = {0, 2000, 2150, 300};
         double early = 10800;    // from asking for what is added to a block to its use
         double flip = 250;       // a tile of a flipped product's result, turned
-        double exchange = 4100;  // sums between a band's cores, a block
+        double exchange = 3600;  // sums between a band's cores, a block
         double share = 403;      // a tile of sums, from core to core
-        double start = 13300;    // a command, its first read and its end
+        double start = 14600;    // a command, its first read and its end
         // Bytes a cycle: the DRAM's, and what each mover's NoC reads and writes.
-        double dram = 350, read_a = 313, read_b = 179, write_a = 122, write_b = 219;
+        double dram = 409, read_a = 302, read_b = 180, write_a = 116, write_b = 205;
         double gathered = 1.40;  // of a byte of a tile read by its faces
-        double issue = 106;      // a page, by the mover that asks for it and casts it
-        double wait = 5400;      // from a free place to its next part, beside its tiles
-        double held = 0.6;       // of a chunk that serves all blocks, before compute begins
+        double issue = 89;       // a page, by the mover that asks for it and casts it
+        double wait = 7800;      // from a free place to its next part, beside its tiles
+        double held = 0.565;     // of a chunk that serves all blocks, before compute begins
         double read = 667;       // a tile read by its faces
         double copy = 37.4;      // a run of rows copied in L1
         double clear = 678;      // a tile's padding made zero
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
-        double down = 89, along = 82, over = 174, sent = 40;
-        double link = 77;   // for each copy that a link of the grid passes on
-        double hot = 0.36;  // of the reads that wait in one bank
+        double down = 64, along = 70, over = 108, sent = 40;
+        double link = 111;    // for each copy that a link of the grid passes on
+        double hot = 0.4365;  // of the reads that wait in one bank
         // Of the DRAM's time, what a gather's makers wait beside `read`.
         double serial = 0.3;
     };
@@ -1927,7 +1927,7 @@ namespace nn::plan {
             gates == 1 ? cycles(2 * n, Tail::None, false)
                        : std::max(gates, 1) * cycles(n, Tail::None, false)
         );
-        return cycles(n, tail, gates != 0) < apart + bytes / (0.56 * Costs{}.dram);
+        return cycles(n, tail, gates != 0) < apart + bytes / (0.48 * Costs{}.dram);
     }
 
     // The window of a convolution, one value for each spatial dimension.
