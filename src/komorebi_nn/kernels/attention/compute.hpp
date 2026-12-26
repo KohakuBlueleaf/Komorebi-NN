@@ -119,17 +119,17 @@ namespace nn {
 
         // ---- products into Dst from tile `to` on ----
 
-        // Math's part is that of the call's phases, one copy each; unpack's is the same
-        // for all.
+        // Math's part is that of the call's phases; unpack's is the same for all.
+        // HiFi2's is inline, the others a call away.
         template <MathFidelity phases>
-        __attribute__((noinline)) void begin_at(bool turned, uint32_t across, uint32_t inner) {
+        void begin_at(bool turned, uint32_t across, uint32_t inner) {
             mm_no_mop_init_short_fidelity<phases>(
                 left_, right_, turned, across, 1, inner
             );
         }
 
         template <MathFidelity phases>
-        __attribute__((noinline)) void product_at(
+        void product_at(
             uint32_t a,
             uint32_t b,
             uint32_t to,
@@ -142,22 +142,43 @@ namespace nn {
             );
         }
 
-        void product_begin(bool turned, uint32_t across, uint32_t inner) {
-#if defined(TRISC_MATH)
+        __attribute__((noinline)) void begin_other(
+            bool turned, uint32_t across, uint32_t inner
+        ) {
             if (fidelity_ == kHiFi3) {
                 begin_at<MathFidelity::HiFi3>(turned, across, inner);
             } else if (fidelity_ == kHiFi4) {
                 begin_at<MathFidelity::HiFi4>(turned, across, inner);
-            } else if (fidelity_ == kLoFi) {
-                begin_at<MathFidelity::LoFi>(turned, across, inner);
             } else {
-                begin_at<MathFidelity::HiFi2>(turned, across, inner);
+                begin_at<MathFidelity::LoFi>(turned, across, inner);
             }
-#else
-            mm_no_mop_init_short_fidelity<MathFidelity::HiFi2>(
-                left_, right_, turned, across, 1, inner
-            );
+        }
+
+        __attribute__((noinline)) void product_other(
+            uint32_t a,
+            uint32_t b,
+            uint32_t to,
+            bool turned,
+            uint32_t across,
+            uint32_t inner
+        ) {
+            if (fidelity_ == kHiFi3) {
+                product_at<MathFidelity::HiFi3>(a, b, to, turned, across, inner);
+            } else if (fidelity_ == kHiFi4) {
+                product_at<MathFidelity::HiFi4>(a, b, to, turned, across, inner);
+            } else {
+                product_at<MathFidelity::LoFi>(a, b, to, turned, across, inner);
+            }
+        }
+
+        void product_begin(bool turned, uint32_t across, uint32_t inner) {
+#if defined(TRISC_MATH)
+            if (fidelity_ != kHiFi2) {
+                begin_other(turned, across, inner);
+                return;
+            }
 #endif
+            begin_at<MathFidelity::HiFi2>(turned, across, inner);
         }
 
         void product(
@@ -169,20 +190,12 @@ namespace nn {
             uint32_t inner
         ) {
 #if defined(TRISC_MATH)
-            if (fidelity_ == kHiFi3) {
-                product_at<MathFidelity::HiFi3>(a, b, to, turned, across, inner);
-            } else if (fidelity_ == kHiFi4) {
-                product_at<MathFidelity::HiFi4>(a, b, to, turned, across, inner);
-            } else if (fidelity_ == kLoFi) {
-                product_at<MathFidelity::LoFi>(a, b, to, turned, across, inner);
-            } else {
-                product_at<MathFidelity::HiFi2>(a, b, to, turned, across, inner);
+            if (fidelity_ != kHiFi2) {
+                product_other(a, b, to, turned, across, inner);
+                return;
             }
-#else
-            matmul_block_no_mop_fidelity<MathFidelity::HiFi2>(
-                left_, right_, a, b, to, turned, across, 1, inner
-            );
 #endif
+            product_at<MathFidelity::HiFi2>(a, b, to, turned, across, inner);
         }
 
         // -1e30 into Dst tile `to`, where a row's last key tile needs any.

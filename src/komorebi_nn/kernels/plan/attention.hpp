@@ -360,8 +360,13 @@ namespace nn::plan {
         // and P v then stay in fp32. |q|^2 < 2^(e_q + 1), |k|^2 < 2^(e_k + 1).
         constexpr double kShortT = 90;
         const double most = std::log2(kShortT * kShortT / (double(factor) * factor));
+        // Under 5 key tiles the norms cost more than the short form saves: none of it.
         p.short_limit = (
-            static_cast<int16_t>(std::clamp(std::floor(most) - 2, -1000.0, 1000.0))
+            p.keys < 5
+                ? -1000
+                : static_cast<int16_t>(
+                    std::clamp(std::floor(most) - 2, -1000.0, 1000.0)
+                )
         );
         p.grid_x = card.columns;
         p.stages = p.lanes = 1;
