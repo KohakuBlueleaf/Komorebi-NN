@@ -314,11 +314,12 @@ inline bool ncrisc_noc_read_with_transaction_id_flushed(uint32_t, uint32_t id) {
     return true;
 }
 
-// How many reads more the tag's counter holds; the last one asked for lands meanwhile.
+// How many reads more the tag's counter holds; where that is one or none, the last one
+// asked for lands meanwhile: a kernel keeps one back.
 inline uint32_t noc_available_transactions(uint32_t, uint32_t id) {
     std::vector<Access>& under_way = here->tagged[id];
     const uint32_t room = NOC_MAX_TRANSACTION_ID_COUNT - under_way.size();
-    if (room == 0) {
+    if (room <= 1) {
         land(under_way.back());
         under_way.pop_back();
     }

@@ -1212,7 +1212,11 @@ namespace knn {
         const Operand& dk,
         const Operand& dv
     ) {
-        plain_attention(how, q, k);
+        const Dims kept = how.mask ? how.mask.shape : Dims{};
+        const bool rows = (
+            kept.size() == 4 && kept[2] == 1 && kept[3] == k.shape[2] && k.shape[2] > 1
+        );
+        plain_attention(how, q, k, rows);
         run("attention_backward",
             with_mask(
                 {
