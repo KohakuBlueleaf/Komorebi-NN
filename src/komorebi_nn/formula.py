@@ -13,6 +13,8 @@ cards share it as they share every map, and KOMOREBI_NN_DEVICE=host runs it too.
 
 import functools
 import inspect
+import itertools
+import weakref
 
 import torch
 from komorebi.dsl.front.front import TileFunction
@@ -33,6 +35,9 @@ INSTEAD = {
     "cast": "the results' types are kernel(..., dtype=)",
     "matmul": "a product is torch's `a @ b`, or a class with a km.thread",
 }
+#: Kernels by name, for torch.compile: a trace takes a string for a constant, and an int
+#: that differs from the last one for a symbol.
+_KERNELS, _NUMBERS = weakref.WeakValueDictionary(), itertools.count()
 KEEPS = ("mul", "div", "neg", "abs")  # what keeps a relative error as it is
 
 
@@ -108,6 +113,13 @@ class Formula:
         self.function = function
         self.signature = inspect.signature(function.function)
         names = list(self.signature.parameters)
+        self._defaults = {
+            name: p.default
+            for name, p in self.signature.parameters.items()
+            if p.default is not p.empty
+        }
+        self._names, self._key = tuple(names), f"kernel {next(_NUMBERS)}"
+        _KERNELS[self._key] = self
         self.grad = Formula(grad) if isinstance(grad, TileFunction) else grad
         inner = self.grad._call if isinstance(self.grad, Formula) else None
         self._takes = len(names)
@@ -125,15 +137,50 @@ class Formula:
         return f"kernel({self.function.name}{self.signature})"
 
     def __call__(self, *given, **named):
+        if torch.compiler.is_dynamo_compiling():
+            return self._in_graph(given, named)
         if named or len(given) != self._takes:
             bound = self.signature.bind(*given, **named)
             bound.apply_defaults()
             given = bound.args
         return self._call(given)
 
+    def _in_graph(self, given, named):
+        """The call as torch.compile traces it: an operator, one map of the graph."""
+        values = list(given)
+        for name in self._names[len(given) :]:
+            values.append(named[name] if name in named else self._defaults[name])
+        if len(values) != len(self._names) or len(given) + len(named) > len(values):
+            raise TypeError(f"{self!r}: its arguments are {', '.join(self._names)}")
+        kinds = tuple(isinstance(v, torch.Tensor) for v in values)
+        tensors = [v for v in values if isinstance(v, torch.Tensor)]
+        learns = torch.is_grad_enabled() and any(t.requires_grad for t in tensors)
+        if learns and self.grad is not None and not isinstance(self.grad, Formula):
+            text, call = repr(self), functools.partial(_given, self._key, kinds)
+            return _Differentiable.apply(text, self.grad, call, *values)
+        return _given(self._key, kinds, values)
+
     def build(self, *inputs):
         """Nothing: a formula is not compiled. A kernel of a class has the same call."""
         return self
+
+
+@torch.compiler.assume_constant_result
+def _entry(key, kinds):
+    """The number that graphs have of the kernel `key` for these kinds of inputs, and
+    whether it gives several results."""
+    call = _KERNELS[key]._call
+    return call.entry(kinds), call.several(kinds)
+
+
+def _given(key, kinds, values):
+    """The operator of a graph that is this call."""
+    tensors = [v for v in values if isinstance(v, torch.Tensor)]
+    numbers = [float(v) for v in values if not isinstance(v, torch.Tensor)]
+    which, several = _entry(key, kinds)
+    if several:
+        return tuple(torch.ops.komorebi_nn.formula.several(tensors, numbers, which))
+    return torch.ops.komorebi_nn.formula.default(tensors, numbers, which)
 
 
 def _steps(function, kinds):
@@ -176,10 +223,13 @@ class _Differentiable(torch.autograd.Function):
         made = ctx.grad(*gradients, *values)
         made = made if isinstance(made, tuple) else (made,)
         places = [k for k, v in enumerate(values) if isinstance(v, torch.Tensor)]
+        if len(made) == len(values):  # one for each input, the numbers too
+            made = tuple(made[k] for k in places)
         if len(made) != len(places):
             raise RuntimeError(
                 f"{ctx.text}: its grad gives {len(made)} gradients, and it was called "
-                f"with {len(places)} tensors: one for each, in their order"
+                f"with {len(values)} inputs, {len(places)} of them tensors: one for "
+                "each input, or for each tensor"
             )
         out = [None] * len(values)
         for k, one in zip(places, made, strict=True):
