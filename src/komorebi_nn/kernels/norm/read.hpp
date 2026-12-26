@@ -10,6 +10,21 @@
 
 namespace nn {
 
+    // The hardware counts at most 255 reads under way of a transaction id: at 256 it
+    // says that all have landed. This counts those asked of one, and lets them land
+    // before they are more.
+    struct ReadsOf {
+        uint32_t id, asked = 0;
+
+        void take(uint32_t count) {
+            asked += count;
+            if (asked > 255) {
+                noc_async_read_barrier_with_trid(id, noc_index);
+                asked = count;
+            }
+        }
+    };
+
     // `count` pages of a dense storage from page `first` on.
     inline void read_dense(
         uint32_t address, uint32_t first, uint32_t count, uint8_t type, uint32_t to
