@@ -183,16 +183,20 @@ namespace nn::rows {
     }
 
     // Four values that stand below one another in L`to` .. L`to + 3`, each: 8 columns
-    // of rows `at` .. `at + 3` of a register; `none` where there is no weight, or no
-    // bias.
+    // of rows `at` .. `at + 3` of a register, 1 more with `ones`; `none` where there is
+    // no weight, or no bias.
     template <uint32_t to>
     [[gnu::always_inline]] inline void load_four(
-        bool there, bool half, uint32_t at, uint32_t none
+        bool there, bool half, uint32_t at, uint32_t none, bool ones = false
     ) {
         if (there) {
             TT_SFPLOAD(to, half ? kBits : kFp32, ADDR_MOD_7, at);
             if (half) {
                 TTI_SFPSHFT(16, 0, to, 1);
+            }
+            if (ones) {
+                TTI_SFPADDI(0x3F80, to, 0);
+                TTI_SFPNOP;  // the sum takes two
             }
         } else {
             TT_SFPLOADI(to, sfpi::SFPLOADI_MOD0_FLOATB, none);
@@ -213,7 +217,9 @@ namespace nn::rows {
                                                                  // columns
             const uint32_t pair = i >> 2 << 1, odd = i & 2;
             const uint32_t row = (first + pair) * 2 + odd;
-            load_four<0>(there & 1, halves & 1, kWeight * kTile + row, 0x3F80);
+            load_four<0>(
+                there & 1, halves & 1, kWeight * kTile + row, 0x3F80, there & 4
+            );
             load_four<4>(there & 2, halves & 2, kBias * kTile + row, 0);
             TTI_SFPTRANSP(0, 0, 0, 0);
             const uint32_t to = kFactors * kTile + pair * 16 + odd;
@@ -232,9 +238,9 @@ namespace nn::rows {
     // in x's place, a bf16 as the packer takes it, rounded to nearest. L4 and L5 hold
     // the even ones' weight and bias, L6 and L7 the odd ones'. Neither waits for its
     // sums: the other's instruction is between.
-    template <bool half>
+    template <bool half, bool to_half>
     [[gnu::always_inline]] inline void apply_columns(uint32_t x) {
-        constexpr uint32_t length = 10 + 4 * half;
+        constexpr uint32_t length = 10 + 2 * half + 2 * to_half;
         constexpr uint32_t row = kState * kTile;
         constexpr uint32_t rounding = p_sfpu::LREG12;  // vConstIntPrgm0
         TTI_REPLAY(0, length, 1, 1);
@@ -250,12 +256,12 @@ namespace nn::rows {
         TTI_SFPMAD(1, 2, 3, 1, 0);
         TTI_SFPMAD(0, 4, 5, 0, 0);
         TTI_SFPMAD(1, 6, 7, 1, 0);
-        if constexpr (half) {
+        if constexpr (to_half) {
             TTI_SFPIADD(0, rounding, 0, sfpi::SFPIADD_MOD1_CC_NONE);
             TTI_SFPIADD(0, rounding, 1, sfpi::SFPIADD_MOD1_CC_NONE);
         }
         constexpr uint32_t format = (
-            half ? sfpi::SFPSTORE_MOD0_FMT_HI16 : sfpi::SFPSTORE_MOD0_FMT_FP32
+            to_half ? sfpi::SFPSTORE_MOD0_FMT_HI16 : sfpi::SFPSTORE_MOD0_FMT_FP32
         );
         TT_SFPSTORE(0, format, ADDR_MOD_7, x);
         TT_SFPSTORE(1, format, kNextBand, x + 2);
@@ -271,7 +277,7 @@ namespace nn::rows {
     }
 
     // Tiles `first` .. `first + tiles - 1` made y.
-    template <bool half>
+    template <bool half, bool to_half>
     __attribute__((noinline)) void apply(uint32_t first, uint32_t tiles) {
 #pragma GCC unroll 0
         for (uint32_t side = 2 * first; side < 2 * (first + tiles); ++side) {
@@ -280,7 +286,7 @@ namespace nn::rows {
             TT_SFPLOAD(5, kFp32, ADDR_MOD_7, at + 4);
             TT_SFPLOAD(6, kFp32, ADDR_MOD_7, at + 2);
             TT_SFPLOAD(7, kFp32, ADDR_MOD_7, at + 6);
-            apply_columns<half>((side >> 1) * kTile + (side & 1) * 16);
+            apply_columns<half, to_half>((side >> 1) * kTile + (side & 1) * 16);
         }
     }
 

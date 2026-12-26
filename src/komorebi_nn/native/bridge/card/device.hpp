@@ -46,7 +46,16 @@ namespace knn {
             const Operand& b,
             const Operand& bias,
             const Operand& plus,
+            const Ending& end,
             const Tensor& out
+        ) override;
+        bool ends_sooner(
+            const Operand& a,
+            int64_t n,
+            DType out,
+            bool biased,
+            nn::Tail tail,
+            int gates
         ) override;
         void conv(
             const Operand& x,
@@ -84,7 +93,8 @@ namespace knn {
             const Operand& y,
             const Operand& mean,
             const Operand& rstd,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) override;
         void statistics(
             const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
@@ -260,6 +270,7 @@ namespace knn {
         std::atomic<int64_t> poison_only_{-1};  // the one command; negative: all
         std::atomic<int64_t> poisonable_{0};    // the commands since
         std::mutex products_lock_;
+        std::map<std::vector<int64_t>, bool> ends_;  // ends_sooner(), by its arguments
         std::vector<nn::plan::Products> products_;        // of each card
         std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address
     };

@@ -122,6 +122,14 @@ namespace knn {
         Dims stride, pad_low, pad_high, dilation;
     };
 
+    // What a product's result is made before it is written: `tail` of it. With a
+    // `gate`, a second [k, n] beside b, of its dtype, and `gate_bias` beside bias: what
+    // the first two make, times `tail` of what these make of the same a.
+    struct Ending {
+        nn::Tail tail = nn::Tail::None;
+        Operand gate{}, gate_bias{};
+    };
+
     // Which keys a query sees, and the scores' factor. `mask` (null: none) is broadcast
     // to [B, H, Sq, Sk]: a u8 mask keeps the keys that are not 0, a float mask is added
     // to the scores. causal: query r sees keys 0 .. r. offsets_q / offsets_k (empty:
@@ -314,7 +322,8 @@ namespace knn {
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
         // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
-        // x. With a tail y is that function of it, and nobody has what it was.
+        // x; y may be bf16 of an fp32 x. With a tail y is that function of it, and
+        // nobody has what it was. With `ones` the weight is 1 and what is given.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
@@ -324,7 +333,8 @@ namespace knn {
             const Operand& y,
             const Operand& mean,
             const Operand& rstd,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) = 0;
         // The mean and the variance, the mean squared difference, of x over `dims`:
         // fp32, those of size 1. What a normalisation split over cards combines.
@@ -353,13 +363,28 @@ namespace knn {
         // is [k, n] for every matrix of a. Leading dims broadcast. bias (null: none):
         // [n]; plus (null: none), added too: as out, bf16 or fp32. b may be a block
         // float. Or a [t, m, k] and b [t, k, n], out [m, n]: the sum of the t products.
+        // Ended as `end` says, where it says anything.
         virtual void matmul(
             const Operand& a,
             const Operand& b,
             const Operand& bias,
             const Operand& plus,
+            const Ending& end,
             const Tensor& out
         ) = 0;
+        // Whether matmul() of a [.., m, k], as each card has it, and matrices [k, n]
+        // ends its result sooner than a map after it would. `gates`: 0 without a gate,
+        // else how many products make the two factors for the map.
+        virtual bool ends_sooner(
+            const Operand& a,
+            int64_t n,
+            DType out,
+            bool biased,
+            nn::Tail tail,
+            int gates
+        ) {
+            return true;
+        }
         // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O];
         // plus (null) as out. On each card the groups are x's channels there over w's
         // second size. out, like dx and max_pool's results, is a new tensor made

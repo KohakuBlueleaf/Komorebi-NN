@@ -49,7 +49,7 @@ namespace nn {
         uint32_t page,
         uint8_t type,
         uint32_t to,
-        ReadsOf& reads
+        ReadRoom& reads
     ) {
         const uint32_t shift = item_shift(type);
         for (uint32_t i = here.begins; i <= here.ends; ++i) {
@@ -70,7 +70,7 @@ namespace nn {
 
     // What a turn needs besides tiles: of many small images up to four hundred reads.
     inline void read_values_of(
-        const GroupNorm& p, uint32_t arena, const GroupSeat& here, ReadsOf& reads
+        const GroupNorm& p, uint32_t arena, const GroupSeat& here, ReadRoom& reads
     ) {
         const uint32_t to = arena + p.at_affine;
         if (p.weighted & 1) {
@@ -83,7 +83,7 @@ namespace nn {
     }
 
     inline void read_values_of(
-        const GroupGrad& p, uint32_t arena, const GroupSeat& here, ReadsOf& reads
+        const GroupGrad& p, uint32_t arena, const GroupSeat& here, ReadRoom& reads
     ) {
         for (uint32_t cell = here.first_cell; cell <= here.last_cell; ++cell) {
             const uint32_t k = cell - cell / p.grid.cells() * p.grid.cells();
@@ -464,7 +464,7 @@ namespace nn {
         uint32_t reading_ = 0, making_ = 0;    // turns
         uint32_t place_ = 0, make_place_ = 0;  // of the next batches
         uint32_t words_[kTags];
-        ReadsOf values_{kValuesTag};
+        ReadRoom values_{kValuesTag};
         uint32_t begun_ = 0, given_ = 0;     // batches that are read
         uint32_t notes_ = 0;                 // of the statistics
         uint32_t made_ = 0, made_kept_ = 0;  // batches given to make a result of

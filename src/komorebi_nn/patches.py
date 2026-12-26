@@ -1,9 +1,12 @@
 """What torch does in Python for its built-in devices only, for tt too: printing,
 saving, torch.compile, and parameters kept on every card. And safetensors' files,
-and the optimizers' default form.
+and the optimizers' default form. And two lists of devices in libraries.
 """
 
+import functools
+import importlib.util
 import os
+import sys
 
 import torch
 from torch.nn.modules.module import register_module_parameter_registration_hook
@@ -119,8 +122,84 @@ def _open_on_tt(open_file):
     return safe_open
 
 
+def _known_to_kernels(module):
+    """transformers has `kernels` look for other code for a model's layers whenever it
+    trains or is spread; that raises for a device it does not list. None is found."""
+    check = module._validate_device_type
+
+    @functools.wraps(check)
+    def validate(device_type):
+        if device_type != "tt":
+            check(device_type)
+
+    module._validate_device_type = validate
+
+
+def _known_to_have_bf16(module):
+    """transformers' Trainer asks this for bf16=True."""
+    others = module.is_torch_bf16_gpu_available
+    module.is_torch_bf16_gpu_available = lambda: others() or torch.tt.is_available()
+
+
+def _known_to_trainer(module):
+    """transformers' Trainer goes through a list of devices and ends at the CPU."""
+    arguments = module.TrainingArguments
+    choose = arguments.__dict__["_setup_devices"].func
+
+    @functools.wraps(choose)
+    def chosen(self):
+        device = choose(self)
+        if device.type != "cpu" or self.use_cpu or not torch.tt.is_available():
+            return device
+        self._n_gpu = 1
+        return torch.device("tt", 0)
+
+    arguments._setup_devices = functools.cached_property(chosen)
+    arguments._setup_devices.__set_name__(arguments, "_setup_devices")
+
+
+#: What is changed in a module of a library when a script imports it.
+LATER = {
+    "kernels._internals.layer.kernelize": _known_to_kernels,
+    "transformers.training_args": _known_to_trainer,
+    "transformers.utils.import_utils": _known_to_have_bf16,
+}
+
+
+class _AfterImport:
+    """Finds the modules of LATER as Python does, and changes each once it has run."""
+
+    def __init__(self, changes):
+        self.changes = dict(changes)
+
+    def find_spec(self, name, path=None, target=None):
+        """The module's own spec; None for every other module."""
+        change = self.changes.pop(name, None)
+        spec = importlib.util.find_spec(name) if change else None
+        if spec is None or spec.loader is None:
+            return None
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            _changed(module, change)
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+def _changed(module, change):
+    try:
+        change(module)
+    except (AttributeError, KeyError):  # another version of the library: as it is
+        pass
+
+
 def install():
     """Installs them all."""
+    for name in LATER.keys() & sys.modules.keys():
+        _changed(sys.modules[name], LATER[name])
+    sys.meta_path.insert(0, _AfterImport(LATER))
     if safetensors is not None:
         opened = _open_on_tt(safetensors.safe_open)
         safetensors.safe_open = safetensors.torch.safe_open = opened

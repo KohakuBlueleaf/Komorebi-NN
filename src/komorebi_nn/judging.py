@@ -14,8 +14,9 @@ from torch.utils._pytree import tree_flatten, tree_map
 
 from komorebi_nn import _C
 
-#: What rounding to a type moves a number by at most, over the number.
-STEP = {torch.bfloat16: 2.0**-9, torch.float16: 2.0**-12, torch.float32: 2.0**-24}
+#: What rounding to a type moves a number by, over the number: the root mean square,
+#: which is about half of the most, 2^-8 for a bf16.
+STEP = {torch.bfloat16: 2.0**-9, torch.float16: 2.0**-12, torch.float32: 2.0**-25}
 #: How many times what rounding explains an error may be: over all elements (root mean
 #: square), and at the worst one. Right calls of a real model's step stay
 #: below 1.3 and 12.
@@ -184,9 +185,10 @@ def _dice(shape, dice):
     return _DICE.repeat(times)[start : start + count].view(shape)
 
 
-def _run(func, args, kwargs, dtype, dice=None):
+def _run(func, args, kwargs, dtype, dice=None, up=False):
     """The results of a call on the CPU with every real number in `dtype`; `dice`: a
-    generator, and each input times 1 + a step of its type times a normal number."""
+    generator, and each input times 1 + a step of its type times a normal number;
+    `up`: each a step larger."""
 
     def wide(x):
         if isinstance(x, torch.dtype) and x.is_floating_point:
@@ -198,6 +200,8 @@ def _run(func, args, kwargs, dtype, dice=None):
         y = x.to(dtype.to_complex() if x.is_complex() else dtype, copy=True)
         if dice is not None and x.dim() and x.dtype in STEP:
             y *= 1 + _dice(x.shape, dice) * STEP[x.dtype]
+        if up and x.dim() and x.dtype in STEP:
+            y += y.abs() * STEP[x.dtype]
         return y
 
     with torch.no_grad():
@@ -467,7 +471,9 @@ def compared(got, exact, moved, elements=None):
     if not moved:
         return Verdict(elements=count, of=of)
     spread = torch.stack([m[some].double() - exact for m in moved])
-    spread = spread.square().mean(0).sqrt()
+    alike = spread[MOVES:].abs()
+    spread = spread[:MOVES].square().mean(0).sqrt()
+    spread = torch.cat([spread[None], alike]).amax(0)
     size = _rms(exact)
     short = step == STEP[torch.float32] and bool((got == got.bfloat16()).all())
     floor = _rms(spread) + size * step + least
@@ -498,6 +504,9 @@ def _judged(func, args, kwargs, got, elements, seed):
         moved = []
         if not all(map(_equal, results, exact)):
             moved = [_run(one, given, named, nudged, dice) for _ in range(MOVES)]
+            # In fp32 a long sum rounds at each of its steps, by as much as its terms
+            # moved alike would move it, where independent moves cancel.
+            moved += [] if short else [_run(one, given, named, nudged, up=True)]
         for i, y in enumerate(results):
             if y is None or i >= len(exact) or exact[i] is None or not y.numel():
                 continue

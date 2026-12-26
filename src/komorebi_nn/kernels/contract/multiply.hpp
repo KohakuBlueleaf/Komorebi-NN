@@ -13,6 +13,7 @@
 #include "api/compute/tile_move_copy.h"
 #include "../common/tokens.hpp"
 #include "../common/watch.hpp"
+#include "../map/short.hpp"
 #include "product.h"
 #include "vector.hpp"
 
@@ -101,6 +102,7 @@ namespace nn {
             arena_(arena),
             ready_(ready),
             formats_(formats),
+            ends_(p.tail != Tail::None || p.pairs != 0),
             feed_a_(ready.a, p.block_m * p.block_t * p.block_c, p.parts_a),
             feed_b_(ready.b, p.block_n * p.block_t * p.block_c, p.parts_b) {
             a_ = formats.a[p.a.type == kFp32];
@@ -122,6 +124,11 @@ namespace nn {
         }
 
         bool run() {
+            if (ends_) {
+                PACK((ckernel::addr_mod_t{
+                    .srca = {.incr = 0}, .srcb = {.incr = 0}, .dest = {.incr = 0}
+                }.set(ADDR_MOD_7)));
+            }
             const uint32_t blocks = blocks_of(p_);
             for (uint32_t number = 0; number < blocks; ++number) {
                 if (!make(number)) {
@@ -130,6 +137,9 @@ namespace nn {
                 NN_EVENT(kEnds, number);
             }
             settle();
+            if (ends_) {
+                leave_vectors();  // the next command's math may take the vector unit
+            }
             // Whole rounds of the places: the next command begins where these do.
             for (uint32_t a = 0; a < 2; ++a) {
                 while (made_[a] != 0 && made_[a] % places(a) != 0) {
@@ -247,13 +257,17 @@ namespace nn {
             uint32_t out,
             uint32_t to,
             uint32_t count,
-            bool turned = false
+            bool turned = false,
+            bool ends = false
         ) {
             settle();
             read_at(in, from);
             write_at(out, to);
-            for (uint32_t at = 0; at < count; at += kDstTiles) {
-                const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
+            const uint32_t pairs = ends ? p_.pairs : 0;
+            const bool spare = ends && p_.tail == Tail::Gelu && pairs == 0;
+            const uint32_t most = kDstTiles - spare;
+            for (uint32_t at = 0; at < count; at += most) {
+                const uint32_t n = count - at < most ? count - at : most;
                 if (turned) {
                     copy_init(in);
                 }
@@ -269,11 +283,59 @@ namespace nn {
                 }
                 tile_regs_commit();
                 tile_regs_wait();
-                for (uint32_t i = 0; i < n; ++i) {
-                    pack_tile<true>(i, out, at + i);
+                if (ends) {
+                    end(n);
+                }
+                for (uint32_t i = 0; i < n; i += 1 + pairs) {
+                    pack_tile<true>(i, out, (at + i) >> pairs);
                 }
                 tile_regs_release();
             }
+        }
+
+        // `tail` of the first `tiles` tiles of the half of Dst that math has handed to
+        // pack, by pack: math multiplies into the other half meanwhile. A gelu needs
+        // the last tile for itself. With pairs each other tile is made
+        // its product with `tail` of the next one.
+        void end(uint32_t tiles) {
+#if defined(TRISC_PACK)
+            const Tail tail = p_.tail;
+            TTI_SEMWAIT(
+                p_stall::STALL_SFPU | p_stall::STALL_SYNC,
+                semaphore::t6_sem(semaphore::MATH_PACK),
+                p_stall::STALL_ON_ZERO
+            );
+            ckernel::math::set_dst_write_addr<
+                DstTileShape::Tile32x32,
+                UnpackDestination::SrcRegs>(0);
+            for (uint8_t i = 0; i < tiles; i += 1 + p_.pairs) {
+                const Operand y(i + p_.pairs, nullptr);
+                if (tail == Tail::Gelu && p_.pairs != 0) {
+                    times_gelu(i * kVectors, y.at);
+                    continue;
+                }
+                if (tail == Tail::Gelu) {
+                    gelu_short(y.at, y, (kDstTiles - 1) * kVectors, false);
+                } else if (tail == Tail::Silu) {
+                    silu_short(y.at, y, false);
+                } else if (tail == Tail::Relu) {
+                    relu_short(y.at);
+                }
+                if (p_.pairs != 0) {
+                    times(i * kVectors, y.at);
+                }
+            }
+            TTI_STALLWAIT(
+                p_stall::STALL_SYNC | p_stall::STALL_PACK, p_stall::WAIT_SFPU
+            );
+#endif
+        }
+
+        // Math goes on once pack has done with the vector unit.
+        void leave_vectors() {
+            PACK((ckernel::tensix_sync()));
+            PACK((compute_.hand(ckernel::ThreadId::MathThreadId, 1)));
+            MATH((compute_.handed(ckernel::ThreadId::PackThreadId)));
         }
 
         // The chunk's a, whose tiles hold their transposes, turned back.
@@ -430,6 +492,7 @@ namespace nn {
                 return true;
             }
             const bool flipped = p_.flipped;
+            const uint32_t pairs = straight_ ? p_.pairs : 0;  // of sums, one result
             const uint32_t across = flipped ? high : wide, down = flipped ? wide : high;
             start(across, down, inner);
             for (uint32_t m = rows.first; m < rows.first + rows.count; m += high) {
@@ -458,10 +521,14 @@ namespace nn {
                     }
                     tile_regs_commit();
                     tile_regs_wait();
+                    if (straight_ && ends_) {
+                        end(high * wide);
+                    }
                     for (uint32_t i = 0; i < high; ++i) {
-                        for (uint32_t j = 0; j < wide; ++j) {
+                        for (uint32_t j = 0; j < wide; j += 1 + pairs) {
                             const uint32_t at = flipped ? j * high + i : i * wide + j;
-                            pack_tile<true>(at, out, (m + i) * columns + n + j);
+                            const uint32_t to = (m + i) * columns + n + j;
+                            pack_tile<true>(at, out, to >> pairs);
                         }
                     }
                     tile_regs_release();
@@ -536,7 +603,7 @@ namespace nn {
 
         // Adds the sums the group's other cores sent for this core's share.
         void add(const Band& own) {
-            const uint32_t place = place_tiles(p_);
+            const uint32_t place = place_sums(p_);
             pack_reconfig_data_format(formats_.sums);
             pack_reconfig_l1_acc(1);
             for (uint32_t s = 0; s < here_.shares; ++s) {
@@ -580,7 +647,7 @@ namespace nn {
             if (!shared && !p_.adds) {
                 return true;
             }
-            const Band own = band(block.tiles(), here_.shares, here_.share);
+            const Band own = sums_of(p_, block, here_.shares, here_.share);
             if (shared) {
                 if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
                     return false;
@@ -609,13 +676,19 @@ namespace nn {
 
         // The result made of the sums, at `to`.
         bool finish(const ProductBlock& block, uint32_t to) {
-            const Band own = band(block.tiles(), here_.shares, here_.share);
+            const Band own = sums_of(p_, block, here_.shares, here_.share);
             reconfig_data_format_srca(formats_.sums);
             copy_init(formats_.sums);
             pack_reconfig_data_format(out_);
             pack_reconfig_l1_acc(0);
             const uint32_t from = arena_ + p_.at_sum + own.first * kSumBytes;
-            copy(formats_.sums, from, out_, to, own.count, p_.flipped);
+            copy(formats_.sums, from, out_, to, own.count, p_.flipped, ends_);
+            if (
+                ends_ &&
+                (p_.fidelity == kVector || (p_.biased && !p_.joined))
+            ) {
+                leave_vectors();  // the next block's math takes it
+            }
             return true;
         }
 
@@ -678,6 +751,7 @@ namespace nn {
         uint32_t a_, b_, out_;
         uint32_t in0_, in1_;  // of these, what SrcB takes, and SrcA
         bool straight_;
+        const bool ends_;  // the result is a function of the sums
         Feed feed_a_, feed_b_;
         uint32_t shape_ = 0;     // the units are set for these subblocks
         uint32_t bias_ = 0;      // the block's, in L1

@@ -49,6 +49,18 @@ def product(draw):
 
         weights = [y, draw.normal(*lead, rows, o), *draw.of([], [draw.normal(o)])]
         return f"matmul plus to {o}", (*lead, rows, c), weights, call
+    if draw.of(True, False):  # one that ends its result, with a second weight or not
+        tail, gated = draw.of("silu", "gelu", "relu"), draw.of(True, False)
+
+        def ended(x, y, *gate):
+            if x.device.type != "cpu":
+                return komorebi_nn._C.product(x, y, None, None, tail, *gate)
+            end = getattr(F, tail)
+            return (x @ y) * end(x @ gate[0]) if gate else end(x @ y)
+
+        weights = [draw.normal(c, o) / c**0.5 for _ in range(1 + gated)]
+        what = f"matmul to {o}, {tail}{' of a gate' * gated}"
+        return what, (*lead, rows, c), weights, ended
     return f"matmul to {o}", (*lead, rows, c), [y], torch.matmul
 
 

@@ -1,6 +1,6 @@
 // Compute's part of what is made of the rows of tiles, whatever it is: a core holds a
 // tile row in L1, brings its tiles into the registers as often as it needs them, and
-// y replaces x.
+// y replaces x: of half its size it stays behind the tiles that are read again.
 #pragma once
 
 #include <stdint.h>
@@ -22,8 +22,10 @@ namespace nn {
             p_(p),
             arena_(arena),
             bytes_(p.page_bytes()),
+            y_bytes_(p.y_bytes()),
             ragged_(p.width % 32),
-            wide_(p.type != kBf16) {
+            wide_(p.type != kBf16),
+            y_wide_(p.y_type != kBf16) {
 #if defined(TRISC_MATH)
             rows::set_steps();
             ckernel::tensix_sync();
@@ -91,7 +93,7 @@ namespace nn {
         ) {
             _llk_packer_wait_for_math_done_();
             for (uint32_t i = 0; i < tiles; ++i) {
-                pack_page((first & 2) + i, row.data + (first + i) * bytes_, wide_);
+                pack_page((first & 2) + i, row.data + (first + i) * y_bytes_, y_wide_);
             }
             _llk_pack_dest_section_done_<kSync, true, false>();
             return written(compute, row, first, tiles, done, drained);
@@ -114,11 +116,11 @@ namespace nn {
             Slot* slot = reinterpret_cast<Slot*>(arena_ + p_.at_slots);
             slot += row.seat * p_.writes() + begin / 4;
             *slot = {
-                row.data + begin * bytes_,
+                row.data + begin * y_bytes_,
                 p_.y_page + row.row * p_.wide + begin,
                 end - begin,
                 p_.y,
-                bytes_,
+                y_bytes_,
                 0,
                 0,
                 {}
@@ -129,8 +131,8 @@ namespace nn {
 #endif
 
         const RowNorm& p_;
-        const uint32_t arena_, bytes_, ragged_;
-        const bool wide_;  // 32 bits an element
+        const uint32_t arena_, bytes_, y_bytes_, ragged_;
+        const bool wide_, y_wide_;  // 32 bits an element
     };
 
     // `Rows`: what is done with each row.

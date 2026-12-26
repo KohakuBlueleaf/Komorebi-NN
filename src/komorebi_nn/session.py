@@ -169,15 +169,21 @@ class Log:
     @contextlib.contextmanager
     def metal_lines(self):
         """tt-metal's logger, made at its first line and kept, writes to the file and
-        not to stdout; TT_LOGGER_FILE, when set, decides instead."""
-        chosen = {"TT_LOGGER_FILE", "TT_METAL_LOGGER_FILE"} & os.environ.keys()
-        if not chosen:
-            os.environ["TT_LOGGER_FILE"] = str(self.path)
+        not to stdout, and its reports go into a folder beside it, not into the
+        script's; TT_LOGGER_FILE and TT_METAL_LOGS_PATH, when set, decide instead."""
+        ours = {}
+        if not {"TT_LOGGER_FILE", "TT_METAL_LOGGER_FILE"} & os.environ.keys():
+            ours["TT_LOGGER_FILE"] = str(self.path)
+        if "TT_METAL_LOGS_PATH" not in os.environ:
+            folder = self.path.with_suffix("")
+            folder.mkdir(parents=True, exist_ok=True)
+            ours["TT_METAL_LOGS_PATH"] = str(folder)
+        os.environ.update(ours)
         try:
             yield
         finally:
-            if not chosen:
-                del os.environ["TT_LOGGER_FILE"]
+            for name in ours:
+                del os.environ[name]
 
 
 def refuse_held(cards):

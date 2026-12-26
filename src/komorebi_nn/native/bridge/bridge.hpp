@@ -176,7 +176,8 @@ namespace knn {
         // group (on a view with the groups a dim of their own), batch and RMS
         // normalisation. mean (null without center) and rstd, 1 / sqrt(var + eps):
         // fp32, reduced dims of size 1. With a `tail` y is that function of it, made
-        // before it is written.
+        // before it is written; its type is x's, or `to`: bf16 of an fp32 x. With
+        // `ones` the weight is 1 and what is given.
         struct Normalized {
             Input y, mean, rstd;
         };
@@ -188,7 +189,9 @@ namespace knn {
             const Input& bias,
             double eps,
             bool center = true,
-            nn::Tail tail = nn::Tail::None
+            nn::Tail tail = nn::Tail::None,
+            std::optional<DType> to = {},
+            bool ones = false
         );
 
         // The mean and the variance (over the count) that normalize() has for x: fp32,
@@ -222,14 +225,18 @@ namespace knn {
         // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
         // transposed operand is a view. bias (null: none): [n]. b may be a block float.
         // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
-        // before the result is rounded.
+        // before the result is rounded. With a `tail`, that function of it all;
+        // with a gate, as b a matrix [k, n], (a b + bias) tail(a gate + gate_bias).
         Input matmul(
             const Input& a,
             const Input& b,
             const Input& bias,
             DType dtype,
             bool open = false,
-            const Input& plus = {}
+            const Input& plus = {},
+            nn::Tail tail = nn::Tail::None,
+            const Input& gate = {},
+            const Input& gate_bias = {}
         );
         // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
         // copied to lie dense after the one before it.
@@ -385,7 +392,9 @@ namespace knn {
 
         // The copy of `base` at `at`, its dims in `order` (empty: as they are), its
         // numbers rounded to `bits` bits (0: not; laid()): kept beside it until it is
-        // written, made now when there is none. `base` itself where that is one.
+        // written, made now when there is none. `base` itself where that is one. `bits`
+        // kInRows: its elements in rows, where it lies.
+        static constexpr int kInRows = -1;
         Tensor kept(
             const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
         );
@@ -453,8 +462,15 @@ namespace knn {
         Tensor fresh(
             DType dtype, const Dims& shape, Placement placement, bool rows = false
         );
-        // A new tensor that lies as `like` does, and is seen as it is.
-        Operand fresh_as(const Input& like, Placement at, Call call, int position);
+        // A new tensor that lies as `like` does, and is seen as it is; of its type, or
+        // of `to`.
+        Operand fresh_as(
+            const Input& like,
+            Placement at,
+            Call call,
+            int position,
+            std::optional<DType> to = {}
+        );
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double steps);
         Tensor filled(DType dtype, const Dims& shape, double value);
@@ -466,7 +482,9 @@ namespace knn {
             const Input& bias,
             double eps,
             bool center,
-            nn::Tail tail
+            nn::Tail tail,
+            DType to,
+            bool ones
         );
         NormalizeGrads normalize_backward_in_order(
             const Input& grad,
