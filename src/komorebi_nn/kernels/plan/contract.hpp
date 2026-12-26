@@ -66,6 +66,7 @@ namespace nn::plan {
         double clear = 678;      // a tile's padding made zero
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 66, along = 86, over = 110, sent = 40;
+        double link = 50;  // for each copy that a link of the grid passes on
         double hot = 0.38;  // of the reads that wait in one bank
         // Of the DRAM's time, what a gather's makers wait beside `read`: measured, with
         // it the choice among ten cuts of eight convolutions is within 4 % of the best.
@@ -292,7 +293,12 @@ namespace nn::plan {
         const uint32_t cores = uint32_t(p.share_x) * p.share_y;
         Sends sends{cast(p.rect_x, p.rect_y), 0};
         if (p.rect_x > 1 && p.rect_y > 1) {
-            sends.b = cores > 1 ? cores * costs.sent : 0;
+            // To one core after another: the copies of all casters that stand side by
+            // side pass the link behind the last of them.
+            const double along = p.rect_x * (p.share_x - 1) * p.share_y;
+            const double down = p.rect_y * (p.share_y - 1);
+            const double copies = std::max(along, down);
+            sends.b = std::max((cores - 1) * costs.sent, copies * costs.link);
         } else {
             sends.b = cast(p.share_x, p.share_y);
         }
