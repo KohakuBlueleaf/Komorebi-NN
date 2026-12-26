@@ -86,6 +86,7 @@ namespace nn {
         uint32_t share;             // heads of q that a head of k and v has
         uint32_t rest;              // keys of the last key tile; 0: all 32
         uint32_t rest_head;         // columns of q's last tile; 0: all 32
+        uint32_t rest_rows;         // queries of the last query tile row; 0: all 32
         uint32_t lse;  // bank address of the rows' logarithms, a line a tile row; or 0
         uint32_t scale;  // fp32: of a score, times log2(e)
         Weights weights;
@@ -107,6 +108,10 @@ namespace nn {
         uint32_t at_q, at_k, at_stage, at_ones, at_mask, at_p, at_state, at_sum, at_out;
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
+        uint32_t at_norm;            // a tile the largest norm of rows is read from
+        // The short form takes a block of keys while the exponents of the largest
+        // |q row|^2 and |k row|^2, unbiased, add to at most this.
+        int16_t short_limit;
     };
 
     static_assert(sizeof(Attention) <= kBlockBytes);

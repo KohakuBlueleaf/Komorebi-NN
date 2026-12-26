@@ -214,6 +214,7 @@ namespace nn::plan {
         place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
+        place(p.at_norm, kSumBytes);
         return at <= arena;
     }
 
@@ -349,11 +350,19 @@ namespace nn::plan {
         p.keys = up(keys, 32);
         p.rest = keys % 32;
         p.rest_head = q.sizes[rank - 1] % 32;
+        p.rest_rows = q.sizes[rank - 2] % 32;
         p.head = std::min<int64_t>(head, 255);
         p.value = std::min<int64_t>(value, 254);
         p.fidelity = fidelity;
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
         std::memcpy(&p.scale, &factor, sizeof(factor));
+        // Powers lie in [2^-T, 2^T] while |factor| |q| |k| <= T: a sum over the keys
+        // and P v then stay in fp32. |q|^2 < 2^(e_q + 1), |k|^2 < 2^(e_k + 1).
+        constexpr double kShortT = 90;
+        const double most = std::log2(kShortT * kShortT / (double(factor) * factor));
+        p.short_limit = (
+            static_cast<int16_t>(std::clamp(std::floor(most) - 2, -1000.0, 1000.0))
+        );
         p.grid_x = card.columns;
         p.stages = p.lanes = 1;
         const uint32_t high = card.cores / card.columns, total = p.runs * p.rows;
