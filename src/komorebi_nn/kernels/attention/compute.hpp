@@ -289,8 +289,7 @@ namespace nn {
                 masked_ = w_.masked;
                 blank_ = 0;
                 if (
-                    w_.lengths &&
-                    !take_range(turn % p_.slots_q, turns.run, turns.count)
+                    w_.lengths && !take_range(turn % p_.slots_q, turns.run, turns.count)
                 ) {
                     ok = false;
                     break;
@@ -357,8 +356,10 @@ namespace nn {
         // key get sums of 0 and no v.
         bool take_range(uint32_t slot, uint32_t run, uint32_t rows) {
             uint32_t word = 0;
-            const uint32_t at = RowTable::entry(
-                arena_ + p_.at_table[0], run - here_.rows.first / p_.rows
+            const uint32_t at = (
+                RowTable::entry(
+                    arena_ + table_at(p_, 0), run - here_.rows.first / p_.rows
+                )
             );
             UNPACK((invalidate_l1_cache()));
             UNPACK((word = *l1_words(at)));
@@ -368,7 +369,7 @@ namespace nn {
             PACK((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
             range_ = Range::of(word);
             masked_ = range_.general;
-            turn_tiles_ = arena_ + p_.at_turns + slot * 8 * kBf16Tile;
+            turn_tiles_ = arena_ + turns_at(p_) + slot * kTurnBytes;
             for (uint32_t row = 0; row < rows; ++row) {
                 // causal, a row of the first key tile may see no key of it: as masked
                 masked_ |= w_.causal && range_.head && place(row) == range_.first;
@@ -513,8 +514,8 @@ namespace nn {
         // Math makes a step's scores while pack does the vector unit's work on the one
         // before; two rows take turns, and their values meet between the next two's.
         bool attend(uint32_t rows, uint32_t number, uint32_t block) {
-            const Band keys = key_block(
-                p_, number, w_.lengths ? range_.tiles : p_.keys
+            const Band keys = (
+                key_block(p_, number, w_.lengths ? range_.tiles : p_.keys)
             );
             if (keys.count == 0) {
                 return true;
@@ -609,8 +610,8 @@ namespace nn {
                 w_.lengths
                     ? hidden(row.row, first + at, n)
                     : last_keys(
-                          w_, place(row.row), first + at + n - 1, p_.keys, p_.rest
-                      )
+                        w_, place(row.row), first + at + n - 1, p_.keys, p_.rest
+                    )
             );
             if (!score(row, at, n, step, last)) {
                 return false;
@@ -745,7 +746,7 @@ namespace nn {
                         make_power<false, true>(i, count);
                     } else {
                         masked_ ? make_power<true>(i, count)
-                                  : make_power<false>(i, count);
+                                : make_power<false>(i, count);
                     }
                     after_vector();
                     pack_wide(false);
