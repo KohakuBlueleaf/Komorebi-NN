@@ -10,7 +10,9 @@ namespace nn {
 
     constexpr uint32_t kBatchLoops = 6;
     constexpr uint32_t kPanels = 4;
-    constexpr uint32_t kMostSlots = 4;     // chunks of an operand in L1
+    constexpr uint32_t kMostSlots = 4;     // chunks or parts a mover makes at once
+    constexpr uint32_t kMostPlaces = 16;   // of an operand's chunks in L1
+    constexpr uint32_t kMadeTokens = 16;   // of kernels.py's `made` and `made_a`
     constexpr uint32_t kTablePage = 2048;  // bytes of a page of the table of copies
     constexpr uint32_t kMostTiles = 240;   // of a chunk: a transaction id counts 255
     constexpr uint32_t kSumBytes = 4096;   // a tile of sums, fp32
@@ -51,9 +53,10 @@ namespace nn {
         uint32_t rest;    // elements of the last channel tile; 0: all 32
         uint32_t each;    // of every so many channels, where they are several matrices'
 
-        // Cells of cell_x x cell_y cores, each with some runs or some rows of one run,
-        // cut in bands; split_x x split_y neighbours share the channels of a sum.
-        uint8_t grid_x, cells_x, cells, cell_x, cell_y, split_x, split_y;
+        // A cell has some runs; each of its split_x x split_y areas a share of the
+        // channels; an area's rect_x x rect_y cores the same rows, each other columns.
+        uint8_t grid_x, cells_x, cells, cell_x, cell_y;
+        uint8_t rect_x, rect_y, split_x, split_y;
         uint8_t panels[kPanels];  // first columns of the runs one multicast covers
 
         // A core's work: down x across blocks of block_m x block_n tiles, sums of
@@ -68,12 +71,28 @@ namespace nn {
         uint16_t raw_rows;   // the most source tile rows held
         uint8_t keeps_rows;  // for a group's next taps
 
+        // How chunks come: in parts of some tiles, line by line.
+        uint8_t slots_a, slots_b;  // chunks in L1
+        uint8_t parts_a, parts_b;  // of a chunk
+        uint8_t held_a, held_b;    // 1: one chunk serves all blocks of a run
+        uint8_t swapped;           // 1: lane 0 of a is mover B, of b mover A
+        uint8_t lanes_a, lanes_b;  // casters of a group, one on each mover's NoC
+        uint8_t hands;             // movers of a core that make parts of a
+        // An area's rectangles in groups of share_x x share_y: b's chunks are read once
+        // for the cores of a group that have the same columns.
+        uint8_t share_x, share_y;
+        // Parts to be handed to the caster that each core of a group makes; 0: the
+        // caster reads all, each into its own place.
+        uint8_t stages_a, stages_b;
+
+        // How results go: by mover A `by_a` blocks of eight, by mover B the others,
+        // each from places of its own for so many blocks, a power of two.
+        uint8_t by_a, places_a, places_b;
+        uint8_t in_place;  // 1: a result is packed over the sums it is made from
+        uint8_t stays;     // 1: the whole result is at at_out after the command
+        uint8_t joined;    // 1: the bias is one more channel, times ones
+
         // L1, in bytes from the arena's start.
-        uint8_t slots_a, slots_b;
-        uint8_t lanes_a, lanes_b;    // movers of a core that make an operand's chunks
-        uint8_t stages_a, stages_b;  // chunks to be cast that a maker holds
-        uint8_t ahead;     // chunks before its turn that pages to be cast are read
-        uint8_t in_place;  // 1: the result is packed over the sums it is made from
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;
         uint32_t at_turned, at_turned_b;     // tiles compute transposes, or makes fp32
         uint32_t at_table, at_raw, at_zero;  // of a gather's lane 0; lane 1's behind
@@ -109,9 +128,18 @@ namespace nn {
         uint32_t first, count;
     };
 
-    // The bands the rows of a run are cut in, over all cells that share it.
+    // The bands the rows of a run are cut in, over the rectangles of an area.
     inline uint32_t row_bands(const Product& p) {
-        return p.cell_y / p.split_y * (p.runs == 1 ? p.cells : 1);
+        return (p.cell_x / p.rect_x / p.split_x * (p.cell_y / p.rect_y / p.split_y));
+    }
+
+    // The groups that each read the columns of b that they share.
+    inline uint32_t copies_of_b(const Product& p) {
+        return row_bands(p) / (uint32_t(p.share_x) * p.share_y);
+    }
+
+    inline uint32_t column_bands(const Product& p) {
+        return uint32_t(p.rect_x) * p.rect_y;
     }
 
     // Part `index` of n things in `parts` even parts.
@@ -120,59 +148,114 @@ namespace nn {
         return {first, n * (index + 1) / parts - first};
     }
 
-    // Cores in a row or a column of the grid that hold the same chunks of an operand.
+    // Cores in a row or a column of the grid that hold the same rows or keys.
     struct Strip {
         uint32_t first, count, rank;  // grid column (or row) of the first
     };
 
+    // Cores that hold the same chunks of an operand: across x down, evenly apart. One
+    // of them casts to all on a NoC: two casters in one rectangle can lose a flit.
+    struct Group {
+        uint32_t x, y;  // of the first
+        uint32_t step_x, step_y, across, down;
+
+        uint32_t count() const {
+            return across * down;
+        }
+
+        // The core of the grid.
+        uint32_t core(uint32_t rank, uint32_t grid_x) const {
+            const uint32_t line = rank / across;
+            return (y + line * step_y) * grid_x + x + (rank - line * across) * step_x;
+        }
+
+        // The caster on NoC `noc`: where that NoC's way through the group begins.
+        uint32_t caster(uint32_t noc, uint32_t grid_x) const {
+            return core(noc == 0 ? 0 : count() - 1, grid_x);
+        }
+    };
+
+    // Calls each(first core, columns, rows) for the parts of a group one broadcast
+    // reaches: cores that touch, in one panel of the grid.
+    template <typename Each>
+    inline void each_run(
+        const Group& g, const uint8_t* panels, uint32_t grid_x, const Each& each
+    ) {
+        const uint32_t high = g.step_y == 1 ? g.down : 1;
+        for (uint32_t row = 0; row < g.down; row += high) {
+            for (uint32_t column = 0, end; column < g.across; column = end) {
+                end = g.step_x == 1 ? g.across : column + 1;
+                for (uint32_t i = 0; end > column + 1 && i < kPanels; ++i) {
+                    const uint32_t panel = panels[i];
+                    if (panel > g.x + column && panel < g.x + end) {
+                        end = panel - g.x;
+                    }
+                }
+                each(g.core(row * g.across + column, grid_x), end - column, high);
+            }
+        }
+    }
+
     // What core `core` of the grid does in a product.
     struct Seat {
         bool in;
-        uint32_t x, y;
         Band runs, rows, columns, channels;
         uint32_t row_band;
-        Strip a, b;              // along its row, down its column
-        uint32_t share, shares;  // in the group that sums one band
-        uint32_t group_x, group_y;
-        uint32_t first_group;  // of the channels, of a block's chunks
+        Group a, b;              // a rectangle; its place in all rectangles of an area
+        uint32_t share, shares;  // among the cores that sum one band
+        uint32_t first_group;    // of the channels, of a block's chunks
 
         Seat(const Product& p, uint32_t core) {
-            x = core % p.grid_x;
-            y = core / p.grid_x;
+            const uint32_t x = core % p.grid_x, y = core / p.grid_x;
             const uint32_t cell_x = x / p.cell_x, cell_y = y / p.cell_y;
             const uint32_t cell = cell_y * p.cells_x + cell_x;
             in = cell_x < p.cells_x && cell < p.cells;
             if (!in) {
                 return;
             }
-            const uint32_t cx = x - cell_x * p.cell_x, cy = y - cell_y * p.cell_y;
-            const uint32_t bx = cx / p.split_x, by = cy / p.split_y;
-            const uint32_t sx = cx - bx * p.split_x, sy = cy - by * p.split_y;
-            share = sy * p.split_x + sx;
-            shares = p.split_x * p.split_y;
-            group_x = x - sx;
-            group_y = y - sy;
-            first_group = cell * p.groups / p.cells;
-            row_band = by + (p.runs == 1 ? cell * (p.cell_y / p.split_y) : 0);
-            runs = p.runs == 1 ? Band{0, 1} : band(p.runs, p.cells, cell);
-            rows = band(p.rows, row_bands(p), row_band);
-            columns = band(p.columns, p.cell_x / p.split_x, bx);
+            const uint32_t in_x = x % p.cell_x, in_y = y % p.cell_y;
+            // This rectangle of the cell, then of its area.
+            const uint32_t rx = in_x / p.rect_x, ry = in_y / p.rect_y;
+            const uint32_t wide = p.cell_x / p.rect_x / p.split_x;
+            const uint32_t high = p.cell_y / p.rect_y / p.split_y;
+            const uint32_t ax = rx % wide, ay = ry % high;
+            const uint32_t px = in_x % p.rect_x, py = in_y % p.rect_y;
+            share = ry / high * p.split_x + rx / wide;
+            shares = uint32_t(p.split_x) * p.split_y;
+            area_x_ = wide * p.rect_x;
+            area_y_ = high * p.rect_y;
+            first_ = core - rx / wide * area_x_ - ry / high * area_y_ * p.grid_x;
+            // Cores that share neither rows nor columns begin at other channels: a
+            // channel's tiles may all lie in one bank of the DRAM.
+            const uint32_t apart = ay / p.share_y * (wide / p.share_x) + ax / p.share_x;
+            const uint32_t many = p.cells * copies_of_b(p);
+            first_group = (cell * copies_of_b(p) + apart) * p.groups / many;
+            row_band = ay * wide + ax;
+            runs = band(p.runs, p.cells, cell);
+            rows = band(p.rows, wide * high, row_band);
+            columns = band(p.columns, column_bands(p), py * p.rect_x + px);
             channels = band(p.channels, shares, share);
-            a = {x, 1, 0};
-            b = {y, 1, 0};
-            if (p.split_x == 1 && p.cell_x > 1) {
-                a = {x - cx, p.cell_x, cx};
-            }
-            if (p.split_y == 1 && p.cell_y > 1) {
-                b = {y - cy, p.cell_y, cy};
-            }
+            a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
+            b = {
+                x - ax % p.share_x * p.rect_x,
+                y - ay % p.share_y * p.rect_y,
+                p.rect_x,
+                p.rect_y,
+                p.share_x,
+                p.share_y
+            };
         }
 
-        // The grid's core that holds share `s` of this core's group.
+        // The grid's core that holds share `s` of this core's band.
         uint32_t peer(const Product& p, uint32_t s) const {
-            const uint32_t sy = s / p.split_x;
-            return (group_y + sy) * p.grid_x + group_x + s - sy * p.split_x;
+            const uint32_t down = s / p.split_x;
+            return (
+                first_ + (s - down * p.split_x) * area_x_ + down * area_y_ * p.grid_x
+            );
         }
+
+    private:
+        uint32_t first_, area_x_, area_y_;  // share 0's core; an area's sides
     };
 
     // ProductBlock number `at` of a core: which run, and which tiles of the whole.
@@ -220,9 +303,16 @@ namespace nn {
             return block.tiles() == 0 || inner() == 0;
         }
 
+        // The block's.
+        uint32_t number() const {
+            return number_;
+        }
+
     private:
+        uint32_t number_;
+
         Chunk(const Product& p, const Seat& here, uint32_t number, uint32_t at) :
-            block(p, here, number) {
+            block(p, here, number), number_(number) {
             const uint32_t chunk = at - number * p.groups * p.pieces;
             // Channels in the inner loop, for a channel's pages are often in one bank;
             // where source rows are kept, the taps that share them.
@@ -238,12 +328,56 @@ namespace nn {
         }
     };
 
+    // The blocks of a run, and those that one chunk of an operand serves.
+    inline uint32_t blocks_a_run(const Product& p) {
+        return uint32_t(p.down) * p.across;
+    }
+
+    inline uint32_t served(const Product& p, bool held) {
+        return held ? blocks_a_run(p) : 1;
+    }
+
     inline uint32_t blocks_of(const Product& p) {
         return uint32_t(p.turns) * p.down * p.across;
     }
 
     inline uint32_t chunks_of(const Product& p) {
         return blocks_of(p) * p.groups * p.pieces;
+    }
+
+    // The parts of an operand (a: `left`) that come to a core.
+    inline uint32_t parts_of(const Product& p, bool left) {
+        const uint32_t each = served(p, left ? p.held_a : p.held_b);
+        return chunks_of(p) / each * (left ? p.parts_a : p.parts_b);
+    }
+
+    // Tiles of a part of a chunk of so many.
+    inline uint32_t part_tiles(uint32_t tiles, uint32_t parts) {
+        return (tiles + parts - 1) / parts;
+    }
+
+    // Whether mover A writes a block's result.
+    inline bool written_by_a(const Product& p, uint32_t block) {
+        const uint32_t n = block & 7;
+        return (n + 1) * p.by_a / 8 != n * p.by_a / 8;
+    }
+
+    // Tiles between two blocks' places at at_out: the largest share of a block.
+    inline uint32_t place_tiles(const Product& p) {
+        const uint32_t shares = uint32_t(p.split_x) * p.split_y;
+        return (uint32_t(p.block_m) * p.block_n + shares - 1) / shares;
+    }
+
+    constexpr uint32_t kOnesBytes = 2048;  // a tile whose column 0 is ones
+    constexpr uint32_t kRawBytes = 128;    // 32 elements of a bias, as they are read
+
+    // Blocks one after the other that take the same bias, and how many are in L1.
+    inline uint32_t bias_serves(const Product& p) {
+        return p.across == 1 ? p.down : 1;
+    }
+
+    inline uint32_t bias_places(const Product& p) {
+        return p.across == 1 && p.turns == 1 ? 1 : 2;
     }
 
     constexpr uint32_t tile_bytes(uint8_t type) {

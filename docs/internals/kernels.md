@@ -292,14 +292,15 @@ other rows of its storage, which the movers gather by a table the planner made. 
 kernels asks which of the two it runs. An operand the movers cannot read this way is copied by
 a move first.
 
-- The cores of a row share a's chunks and those of a column b's: each is read or made once and
+- Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
   fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
   times the best plans found.
-- What the estimate does not explain: cells side by side in a grid row, each casting its own a,
-  take 1.4 to 1.9 times as long as one of them alone, and the same plan's time varies with where
-  a large image lies. So plans of several cells (640 channels at 64 x 64, VAE convolutions of 256
-  and 512 channels) are up to 1.7 times slower than the best.
+- Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
+  An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
+  all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
+  Groups of cores that each read b for themselves (`share_x` x `share_y`) take a 3 x 3 convolution
+  of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
@@ -319,6 +320,31 @@ a move first.
 
 The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
 channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
+
+### Broadcasts that never meet
+
+The chip's documentation (tt-isa-documentation, `BlackholeA0/NoC/MemoryMap.md`,
+`NOC_CMD_PATH_RESERVE`) says of a broadcast that finds a router's channel held by another one,
+two or more hops from where it began, that it "can lose a flit and hang the NoC". Short of that,
+it is tried again after a random wait, which costs tens of microseconds. A broadcast that reserves
+no path is safe from this, but may wait in a circle with others that cross it. So no broadcasts of
+two cores that can be on their way together may pass one router of one NoC:
+
+- **One caster for a group of cores on each NoC, the core where that NoC enters the group**
+  (`Group::caster`): the first on NoC 0, which runs right and down, the last on NoC 1, which runs
+  left and up. A NoC runs one way round: a caster inside its group would send round the whole
+  row or column, through every other group there.
+- **One operand to a NoC** where both are cast: a row's way and a column's cross.
+- **No path is reserved** (`broadcast` of `contract/cells.hpp`), so none is refused. A core's own
+  packets, to one rectangle or several, take one channel and queue behind one another: the word
+  after a part arrives after it, and no packet waits in a circle. A part is sent only to places
+  known to be free, so none waits for a receiver.
+
+The broadcasts of two calls cannot meet: only exclusive commands cast, and one begins when every
+core has left all commands before it, its writes acknowledged (`leave`).
+
+`tests/kernels/routes.hpp` follows the ways of a product's broadcasts through the routers, and
+`test_contract.py` refuses a plan in which two casters' ways meet.
 
 ## An attention
 
