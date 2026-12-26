@@ -409,11 +409,12 @@ def without_room():
     used, _, total = knn._C.memory()
     piece, left = 1 << 22, 1 << 27
     rows = (total - used - left) // (1 << 22)
-    whole = torch.zeros(rows, 1 << 20, device="tt")
+    # replicated: on several cards zeros take no memory before they are used
+    whole = knn.replicate(torch.zeros(rows, 1 << 20, device="tt"))
     pieces = []
     while True:
         try:
-            pieces.append(torch.zeros(piece // 4, device="tt"))
+            pieces.append(knn.replicate(torch.zeros(piece // 4, device="tt")))
         except torch.OutOfMemoryError:
             break
     del pieces[::2]

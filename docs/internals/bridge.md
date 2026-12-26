@@ -88,7 +88,8 @@ Four rules, the first that applies:
    has whole stays whole, up to 16 MiB: a split late in a step would have the gradients of all
    weights cross for the sake of one call.
 4. **A new constant has no place yet.** `zeros` and `full` note their number; the first write into
-   a part of them, or the first read, decides where they lie.
+   a part of them, or the first read, decides where they lie. Until then they take no memory on
+   several cards, so a card that has no room for them says so there and not at `zeros`.
 
 Below 4 MiB the second card saves less than the commands and the exchanges it needs: half of a call
 over 4 MiB is some 20 us, and each command that waits for another begins 15 us after it. So a call on
