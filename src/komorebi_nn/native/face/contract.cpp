@@ -357,11 +357,6 @@ namespace knn::face {
             };
         }
 
-        // A norm's 1 / sqrt(var), as torch keeps it, as var.
-        T var_of(const T& rstd) {
-            return rstd.square().reciprocal_();
-        }
-
         // The last n of so many dims.
         uint32_t last(size_t rank, size_t n) {
             return ((1u << rank) - 1) & ~((1u << (rank - n)) - 1);
@@ -1044,28 +1039,26 @@ namespace knn::face {
             return s;
         }
 
-        // The running statistics' step: in place, both in one call.
+        // The running statistics' step: in place, both in one call. `var(m)`: the
+        // variance as the map has it.
+        template <typename Var>
         void follow(
             const OptTensor& kept_mean,
             const OptTensor& kept_var,
             const T& mean,
-            const T& rstd,
-            double eps,
             double momentum,
-            int64_t n
+            int64_t n,
+            Var var
         ) {
             if (!given(kept_mean) || !mean.numel()) {
                 return;
             }
             Map m(*kept_mean);
-            const Value r = m(rstd.reshape({-1}));
+            const Value v = var(m);
             const Value a = m(*kept_mean), b = m(*kept_var);
             const double unbiased = static_cast<double>(n) / static_cast<double>(n - 1);
             m.to(*kept_mean, a * (1 - momentum) + m(mean.reshape({-1})) * momentum);
-            m.to(
-                *kept_var,
-                b * (1 - momentum) + (1.0 / (r * r) - eps) * (momentum * unbiased)
-            );
+            m.to(*kept_var, b * (1 - momentum) + v * (momentum * unbiased));
             m.run();
         }
 
@@ -1093,25 +1086,35 @@ namespace knn::face {
                         )
                 );
                 y = images.back(one ? parted(y, seen) : y);
-                follow(
-                    kept_mean,
-                    kept_var,
-                    mean,
-                    rstd,
-                    eps,
-                    momentum,
-                    x.size(1) ? x.numel() / x.size(1) : 0
-                );
+                const int64_t n = c ? x.numel() / c : 0;
+                follow(kept_mean, kept_var, mean, momentum, n, [&](Map& m) {
+                    const Value r = m(rstd.reshape({-1}));
+                    return 1.0 / (r * r) - eps;
+                });
                 return {y, mean.reshape({-1}), rstd.reshape({-1})};
             }
+            const auto times = [&](Map& m, const std::vector<int64_t>& sizes) {
+                const Value r = rsqrt(m.f(kept_var->reshape(sizes)) + eps);
+                return given(w) ? r * m.f(w->reshape(sizes)) : r;
+            };
             Map m(x.sizes());
             Value v = m.f(x);
-            v = (
-                (v - m.f(kept_mean->reshape(shape))) *
-                rsqrt(m.f(kept_var->reshape(shape)) + eps)
-            );
-            v = given(w) ? v * m.f(w->reshape(shape)) : v;
-            v = given(b) ? v + m.f(b->reshape(shape)) : v;
+            if (x.numel() > 1 << 20) {
+                // y = x by + plus, the two made once a channel: a command more, some 10
+                // us, that a small image does not save
+                const std::vector<int64_t> flat{x.size(1)};
+                Map few(flat);
+                const Value r = times(few, flat), less = few.f(*kept_mean) * r;
+                const T by = few.make(at::kFloat, r);
+                const T plus = (
+                    few.make(at::kFloat, given(b) ? few.f(*b) - less : -less)
+                );
+                few.run();
+                v = v * m.f(by.reshape(shape)) + m.f(plus.reshape(shape));
+            } else {
+                v = (v - m.f(kept_mean->reshape(shape))) * times(m, shape);
+                v = given(b) ? v + m.f(b->reshape(shape)) : v;
+            }
             return {
                 m.result(x.scalar_type(), v),
                 blank({0}, at::kFloat),
@@ -1260,10 +1263,17 @@ namespace knn::face {
             const OptTensor& kept_var,
             double momentum
         ) {
-            const auto [y, mean, rstd] = face::native_batch_norm(
-                x, {}, {}, kept_mean, kept_var, true, momentum, 0
-            );
-            return {mean, var_of(rstd)};
+            const Images images(x);
+            const T seen = images.take(x);
+            const auto made = bridge().statistics(input(seen), around(seen));
+            const std::vector<int64_t> flat{x.size(1)};
+            const T mean = make(made.first, at::kFloat).reshape(flat);
+            const T var = make(made.second, at::kFloat).reshape(flat);
+            const int64_t n = x.numel() / x.size(1);
+            follow(kept_mean, kept_var, mean, momentum, n, [&](Map& m) {
+                return m(var);
+            });
+            return {mean, var};
         }
 
         // One of each image and channel is a group normalisation with a channel a

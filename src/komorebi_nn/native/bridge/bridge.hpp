@@ -190,6 +190,10 @@ namespace knn {
             nn::Tail tail = nn::Tail::None
         );
 
+        // The mean and the variance (over the count) that normalize() has for x: fp32,
+        // the dims of `dims` of size 1.
+        std::pair<Input, Input> statistics(const Input& x, uint32_t dims);
+
         // `affine`: the shape weight and bias had. dweight and dbias in its shape, and
         // both `open`.
         struct NormalizeGrads {

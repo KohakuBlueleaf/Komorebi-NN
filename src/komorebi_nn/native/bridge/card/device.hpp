@@ -81,6 +81,9 @@ namespace knn {
             const Operand& rstd,
             nn::Tail tail
         ) override;
+        void statistics(
+            const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
+        ) override;
         void normalize_backward(
             const Operand& grad,
             const Operand& x,

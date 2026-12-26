@@ -266,7 +266,9 @@ namespace nn {
         __attribute__((noinline)) void send(uint32_t t, uint32_t hop) {
             const GroupTeams& teams = teams_[t];
             const CellGrid& grid = teams.here.grid;
-            if (teams.hops() <= hop) {
+            // the gradients' parts are dx's alone
+            const bool heeded = p_.makes() || std::is_same_v<Block, GroupNorm>;
+            if (teams.hops() <= hop || !heeded) {
                 states_[t] = kWhole;
                 return;
             }
@@ -407,6 +409,10 @@ namespace nn {
         // The next batch of a turn whose statistics are here goes to compute again.
         void make() {
             if (making_ == p_.turns || states_[making_] != kMaking) {
+                return;
+            }
+            if (!p_.makes()) {
+                ++making_;
                 return;
             }
             if (!has_make_) {

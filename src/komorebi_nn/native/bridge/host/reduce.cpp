@@ -251,6 +251,31 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::statistics(
+        const Operand& x_in, uint32_t dims, const Operand& mean, const Operand& var
+    ) {
+        count("statistics");
+        for (int c = 0; c < cards_; ++c) {
+            const Dims& shape = x_in.local(c);
+            const std::vector<double> x = read(x_in, c);
+            const Dims stat = kept_strides(shape, dims);
+            const size_t groups = kept_count(shape, dims);
+            const double n = (
+                static_cast<double>(x.size()) / std::max<size_t>(1, groups)
+            );
+            std::vector<double> m(groups, 0), v(groups, 0);
+            each<1>(shape, {stat}, [&](int64_t e, auto at) {
+                m[at[0]] += x[e] / n;
+            });
+            each<1>(shape, {stat}, [&](int64_t e, auto at) {
+                const double d = x[e] - m[at[0]];
+                v[at[0]] += d * d / n;
+            });
+            store(mean, c, m);
+            store(var, c, v);
+        }
+    }
+
     void HostDevice::normalize_backward(
         const Operand& grad,
         const Operand& x_in,

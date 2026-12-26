@@ -92,6 +92,10 @@ namespace nn {
         }
     };
 
+    // The result's address where none is asked for: of the normalisation the mean and
+    // the variance alone, of the gradients the sums by column.
+    constexpr uint32_t kNoResult = 0xffffffff;
+
     // What the blocks of a normalisation of groups and of its gradients have alike.
     // Places in the arena are in bytes from its start.
     struct GroupWork {
@@ -121,6 +125,10 @@ namespace nn {
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);
+        }
+
+        bool makes() const {
+            return y != kNoResult;
         }
 
         // The grid whose runs are the cells of turn `t`.
@@ -170,7 +178,8 @@ namespace nn {
     // The block of the normalisation.
     struct GroupNorm : GroupWork {
         uint32_t bias, bias_page;  // as the weight
-        uint32_t mean, rstd;       // dense fp32, `stats` values an image
+        uint32_t mean, rstd;       // dense fp32, `stats` values an image; without a
+                                   // result rstd's place is the variance's
         uint32_t stats;            // an image's groups, up to a multiple of four
         uint32_t eps;              // fp32 bits
         uint32_t at_lines;
