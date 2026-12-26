@@ -67,6 +67,15 @@ def test_a_training_step_is_right():
     assert "does not say that the model equals" in str(a)
 
 
+def test_a_norm_by_the_root_mean_square():
+    norm = nn.RMSNorm(64, eps=1e-6, device="tt")
+    x = torch.randn(4, 32, 64, device="tt", dtype=BF16, requires_grad=True)
+    with knn.audit() as a, torch.autocast("tt", dtype=BF16):
+        norm(x).square().sum().backward()
+    assert any("rms_norm_backward" in c.operator for c in a.calls), str(a)
+    assert {c.verdict for c in a.calls} == {"rounding"}, str(a)
+
+
 def test_where():
     a = trained("1.qkv")
     assert a.passed
@@ -149,3 +158,68 @@ def test_a_compiled_model_is_seen():
     with knn.audit() as a:
         block(x)
     assert {"norm", "qkv", "up", "down"} <= {c.module for c in a.calls}
+
+
+def test_a_sample_is_right_and_sees_a_wrong_tile():
+    """Each operator that is checked by a part of its inputs, whole and with a fault."""
+    aten = torch.ops.aten
+    d = "tt"
+    x, w = torch.randn(4, 512, 256, dtype=BF16), torch.randn(320, 256, dtype=BF16)
+    b, dy = torch.randn(320, dtype=BF16), torch.randn(4, 512, 320, dtype=BF16)
+    im, k = torch.randn(2, 64, 32, 32, dtype=BF16), torch.randn(
+        96, 64, 3, 3, dtype=BF16
+    )
+    dim, bk = torch.randn(2, 96, 32, 32, dtype=BF16), torch.randn(96, dtype=BF16)
+    q = torch.randn(2, 8, 512, 32, dtype=BF16)
+    how = ([1, 1], [1, 1], [1, 1], False, [0, 0], 1)
+    attention = aten._scaled_dot_product_fused_attention_overrideable
+    # what else a gradient of attention is given: out, lse, two offsets, ...
+    rest = (q, q[..., 0], q[:, 0, 0, 0], q[:, 0, 0, 0], 512, 512, 0.0)
+    seeds = (torch.zeros(1), torch.zeros(1))
+    every = [True, True, True]
+    calls = [
+        (aten.linear.default, (x, w, b)),
+        (aten.bmm.default, (x, x.mT.contiguous())),
+        (aten.linear_backward.default, (x, dy, w, every)),
+        (aten.convolution.default, (im, k, bk, *how)),
+        (aten.convolution_backward.default, (dim, im, k, [96], *how, every)),
+        (attention.default, (q, q, q)),
+        (attention.default, (q, q, q, None, 0.0, True)),
+        (aten.gelu.default, (x,)),
+    ]
+    back = aten._scaled_dot_product_fused_attention_overrideable_backward.default
+    for causal in (False, True):
+        given = (q, q, q, q, None, [True, True, True, False], *rest, causal, *seeds)
+        calls.append((back, given))
+    work, judging.WORK = judging.WORK, 1 << 20
+    try:
+        for func, args in calls:
+            there = torch.utils._pytree.tree_map(
+                lambda t: t.to(d) if isinstance(t, torch.Tensor) else t, args
+            )
+            out = func(*there)
+            out = list(out) if isinstance(out, (tuple, list)) else [out]
+            if func is attention.default:
+                out = out[:1]
+            verdicts, _ = judging.judged(func, args, {}, out, 1 << 16)
+            told = [v for v in verdicts if v is not None]
+            assert told, func
+            assert all(v.right for v in told), (func, told)
+            assert any(v.elements < v.of for v in told), func
+            for i, y in enumerate(out):
+                if y is None or y.dim() < 2:
+                    continue
+                bad = [t if t is None else t.cpu().clone() for t in out]
+                # a tile: 32 rows, or 32 channels, by 32 of what they hold
+                image = "convolution" in func.name() and y.size(0) == 2
+                rows = bad[i].transpose(0, 1) if image else bad[i]
+                rows = rows.flatten(1) if y.dim() == 4 else rows.flatten(0, -2)
+                rows[32:64, :32] = rows[32:64, :32].flip(0)
+                if image:
+                    rows = rows.view(y.size(1), y.size(0), *y.shape[2:]).transpose(0, 1)
+                bad[i] = rows.reshape(y.shape)
+                verdicts, _ = judging.judged(func, args, {}, bad, 1 << 16)
+                if "attention" not in func.name():  # a head may lie outside the sample
+                    assert not verdicts[i].right, (func, i, verdicts[i])
+    finally:
+        judging.WORK = work
