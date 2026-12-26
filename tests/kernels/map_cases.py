@@ -4,7 +4,7 @@ broadcast, outputs whole, through a view or in place of an input."""
 import ctypes
 
 import numpy as np
-from card import Tensor
+from card import Tensor, from_bf16, to_bf16
 from move_cases import shape_of
 
 OPS = [
@@ -79,6 +79,7 @@ OPS = [
     "to_i",
     "bits_f",
     "bits_i",
+    "turn_pairs",
 ]
 SCALAR = 0x80
 
@@ -197,6 +198,46 @@ def passed_through(rng, memory, most):
     words, more = program.words([x.words for x in inputs], views, [0] * len(sizes))
     kinds = [(x.dtype, x.view.shape) for x in inputs]
     return Case(words, more, outputs, f"through {sizes} {kinds} tiles {tiles}")
+
+
+def turned(rng, memory, most):
+    """a + turn_pairs(b), with an even last dim, of small whole numbers, which every
+    dtype holds, as do their sums; the output is written whole. Needs a card's
+    math."""
+    sizes = full_shape(rng, most) or [2]
+    sizes[-1] += sizes[-1] % 2
+
+    def small(dtype):
+        def draw(shape):
+            values = rng.integers(-100, 101, shape).astype(np.float32)
+            return to_bf16(values) if dtype == "bf16" else values
+
+        return draw
+
+    program, inputs = Program(), []
+    for k in range(2):
+        dtype = str(rng.choice(["bf16", "fp32"]))
+        inputs.append(Operand(rng, memory, dtype, sizes, small(dtype)))
+        program.step("input", False, k, k)
+    program.step("turn_pairs", False, 2, 1)
+    program.step("add", False, 3, 0, 2)
+    program.output(3, False)
+    a, b = (
+        np.broadcast_to(from_bf16(x.seen) if x.dtype == "bf16" else x.seen, sizes)
+        for x in inputs
+    )
+    turn = np.empty(sizes, np.float32)
+    turn[..., 0::2], turn[..., 1::2] = -b[..., 1::2], b[..., 0::2]
+    dtype = str(rng.choice(["bf16", "fp32"]))
+    out = Tensor(memory, dtype, sizes, bool(rng.integers(2)))
+    out.places = np.arange(int(np.prod(sizes))).reshape(sizes)
+    want = a + turn
+    want = to_bf16(want) if dtype == "bf16" else want.astype(np.float32)
+    words, more = program.words(
+        [x.words for x in inputs], [out.words()], [0] * len(sizes)
+    )
+    told = f"turned {sizes} {[x.dtype for x in inputs]} to {dtype} tiles {out.tiles:d}"
+    return Case(words, more, [(out, want)], told)
 
 
 def target(rng, memory, dtype, sizes, tiles):
