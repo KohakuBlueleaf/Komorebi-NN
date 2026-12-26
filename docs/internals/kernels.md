@@ -356,9 +356,20 @@ in one command. The matrix of scores never leaves the registers.
   heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
 - For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
   then P v and the sum of P added in fp32 in L1. The result is the one over the other.
-- A power is 2^(s - v), v the row's largest score so far. v moves only when a power would pass
-  2^16; what was summed is then rescaled.
+- A power is 2^(s - v). While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a
+  head and a block of keys, |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
+  block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that
+  sees no key has a sum of 0. |q|^2 and |k|^2 are the largest elements of each row tile times
+  itself turned, at HiFi2; the upper bits of the two are added, which bound log2 of their product
+  from above. An inf or a NaN in them fails the test. With fewer than 16 key tiles v is always
+  kept: the norms would cost as much as they save.
+- The first block of a turn that fails, and every block after it, keeps v, the row's largest score
+  so far. v moves only when a power would pass 2^16; what was summed is then rescaled.
+- The first block of keys is 3 key tiles, so compute starts before a whole block has landed.
 - The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
+- The matrix unit's products take the phases `numerics(fidelity=)` says, all four of them; the
+  rest is fp32 whatever it says. On SDXL's real q, k, v the error against float64 is 4e-2 at
+  LoFi, 4.2e-3 at HiFi2, 1.9e-3 at HiFi3 and HiFi4; a call takes within 10% of the same time.
 - Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
   heads is a view.
 - Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
@@ -379,20 +390,24 @@ in one command. The matrix of scores never leaves the registers.
 - fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
-Where the time goes, at HiFi2 (`python docs/measure/cores.py attention-4096 attention-1024 --fast`,
-one P150A):
+At HiFi2, a call in a row on one P150A: 2 x 10 heads x 4096 x 4096 x 64 takes 1.22 ms, 2 x 20
+heads x 1024 x 1024 0.23 ms; with keys of large norm (1 x 16384, 512 wide) every block keeps v.
 
-- 2 x 10 heads x 4096 x 4096 x 64 takes 1.73 ms, 855 cycles of a core for a tile of scores.
-- **Pack's thread fills first.** It issues the vector unit's work and every pack, while math makes
-  the next scores in the other half of Dst: the matrix unit works 0.19 of the time.
-- The vector unit works 430 of the 855 cycles: the powers about 290 (18 instructions for four
-  rows), the lanes' maxima and v about 130. With this power an attention cannot take much less than
-  half of what it takes now.
-- Beside it: the sums packed between the steps and v's flag read, 80; the last tile of powers, the
-  state and the packer's format switches, 70; a free slot of `stepped`, 45 (64 slots in place of 16
-  changed nothing). Some 200 more, around these in pack's thread, are not located.
-- 1024 x 1024 (0.27 to 0.32 ms) has too few rows a core to hide its start: the first blocks of
-  keys land 40 to 80 us in, and later on some cores than on others.
+Where the time of a block that keeps v goes (2 x 10 x 4096, pack's thread, each part's end
+synchronised, which keeps packing from running under the vector unit; cycles a tile of scores):
+
+| part | cycles |
+|---|---:|
+| the powers, on the vector unit | 350 |
+| v: maxima of the lanes, then the rows' v | 210 |
+| P and the state packed | 170 |
+| the packer's format switched | 55 |
+| waiting for a free slot of `stepped` | 60 |
+| the loop between steps | 55 |
+| the sums added, and the rest | 110 |
+
+Pack's thread fills first: it issues the vector unit's work and every pack, while math makes the
+next scores in the other half of Dst.
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 

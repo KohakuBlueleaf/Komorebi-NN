@@ -131,6 +131,24 @@ namespace nn::vec {
         });
     }
 
+    // The largest magnitude of each lane over the elements of tile 0, kept in L6 over
+    // calls: a NaN of either sign stays the largest.
+    inline void clear_largest() {
+        TTI_SFPMOV(0, kZero, L6, 0);
+    }
+
+    inline void largest() {
+        each_band([] {
+#pragma GCC unroll 4
+            for (uint32_t i = 0; i < 4; ++i) {
+                TT_SFPLOAD(L0, 0, kStay, (i >> 1) * 16 + (i & 1) * 2);
+                TTI_SFPSETSGN(0, 0, 0, 1);  // the sign off
+                TTI_SFPSWAP(0, L6, L0, 1);  // L6 the larger
+                TTI_SFPNOP;
+            }
+        });
+    }
+
     // L0 = the largest of its eight lanes of a row, in all of them.
     inline void row_maximum() {
         TTI_SFPSHFT2(0, L0, L1, 3);
@@ -143,6 +161,37 @@ namespace nn::vec {
         TTI_SFPSHFT2(0, L1, L1, 3);
         TTI_SFPSHFT2(0, L1, L1, 3);
         TTI_SFPSWAP(0, L0, L1, 1);
+    }
+
+    // Row r of the first four of tile 0, column 0 = the largest L6 holds of rows r
+    // mod 4; their largest is the largest of all.
+    inline void keep_largest() {
+        math::clear_dst_reg_addr();
+        TTI_SFPMOV(0, L6, L0, 0);
+        row_maximum();
+        TTI_SFPSTORE(L0, 0, kStay, 0);
+    }
+
+    // Tile 1 = a state tile for rows whose sums, the same in every column, are in tile
+    // 0: v at no shift, or 1e30 where the sum is 0; no lane moved.
+    inline void state_of_sum() {
+        load_const(L5, 7.7e-34f);  // 2^-110: a row that sees a key has 2^-64 or more
+        load_const(L4, 1e30f);
+        load_const(L3, kUnity);
+        each_band([] {
+            TTI_SFPLOAD(L0, 0, kStay, 0);
+            TTI_SFPMOV(0, L5, L1, 0);
+            TTI_SFPGT(0, L0, L1, 8);  // all ones where the sum is below
+            TTI_SFPMOV(0, L1, L2, 0);
+            TTI_SFPAND(0, L4, L2, 0);
+            TTI_SFPNOT(0, L1, L7, 0);
+            TTI_SFPAND(0, L3, L7, 0);
+            TTI_SFPOR(0, L7, L2, 0);
+            TTI_SFPSTORE(L2, 0, kStay, 64);
+            TTI_SFPSTORE(L2, 0, kStay, 64 + 16);
+            TTI_SFPSTORE(kZero, 0, kStay, 64 + 2);
+            TTI_SFPSTORE(kZero, 0, kStay, 64 + 18);
+        });
     }
 
     // The rows' v from the lanes' maxima m: 639 - m scale for the first keys; later
@@ -232,12 +281,16 @@ namespace nn::vec {
     // overlap: the second's ends at the start of the next four rows' turn.
     constexpr uint32_t kLoadA = 0 << 2 | 0, kLoadB = 1 << 2 | 3;  // macro, then LReg
 
-    template <uint32_t t>
+    template <uint32_t t, bool fixed>
     inline void power_body() {
         constexpr uint32_t v = 64 * (3 - t) + 4;  // of the next four rows
         TTI_SFPSHFT(9, L0, L0, 5);
         TTI_SFPSETEXP(127, L0, L1, 1);
-        TTI_SFPLOAD(L7, 0, kStay, v);
+        if constexpr (fixed) {
+            TTI_SFPNOP;  // v stays in L7: the steps keep their places
+        } else {
+            TTI_SFPLOAD(L7, 0, kStay, v);
+        }
         TTI_SFPMUL(L1, L1, kZero, L2, 0);
         TTI_SFPSHFT(9, L3, L3, 5);
         TTI_SFPMAD(L2, kCube, kLinear, L2, 0);
@@ -250,17 +303,19 @@ namespace nn::vec {
         TTI_SFPMAD(L5, L4, L6, L5, 0);
     }
 
-    // Score tile t in place as 2^(s scale + v - 639): two vectors at a time, each
-    // load's macro doing its multiply-add and floor while the chains go on.
-    template <uint32_t t>
+    // Score tile t in place as 2^(s scale + v - 639), two vectors at a time, a load's
+    // macro doing its multiply-add and floor. `fixed`: v is in L7, not in tile 3.
+    template <uint32_t t, bool fixed>
     inline void free_tile() {
-        TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
+        if constexpr (!fixed) {
+            TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
+        }
         TT_SFPLOADMACRO(kLoadA, 0, kStay, 0);
         TTI_SFPNOP;
         TTI_SFPNOP;
         TT_SFPLOADMACRO(kLoadB, 0, kStay, 2);
         TTI_SFPNOP;
-        power_body<t>();
+        power_body<t, fixed>();
         // The address is four rows behind, and moves on with the second vector's load.
         // The last turn's load of v is past the tile and not used.
         load_replay_buf<Exec>(0, 18, [] {
@@ -269,7 +324,7 @@ namespace nn::vec {
             TTI_SFPSTORE(L3, 0, kStay, 2);
             TT_SFPLOADMACRO(kLoadB, 0, kNext, 6);
             TTI_SFPNOP;
-            power_body<t>();
+            power_body<t, fixed>();
         });
 #pragma GCC unroll 1
         for (uint32_t i = 2; i < 16; ++i) {
@@ -280,40 +335,46 @@ namespace nn::vec {
     }
 
     // Score tile t; `bounded`: at most 2^61, where v is too large to be exact.
-    template <uint32_t t, bool bounded>
+    template <uint32_t t, bool bounded, bool fixed = false>
     inline void power_tile() {
         if constexpr (bounded) {
             bounded_tile<t>();
         } else {
-            free_tile<t>();
+            free_tile<t, fixed>();
         }
     }
 
-    template <uint32_t tiles, bool bounded>
+    template <uint32_t tiles, bool bounded, bool fixed = false>
     inline void powers() {
         load_const(L6, kC0);
+        if constexpr (fixed) {
+            load_const(L7, kUnity);
+        }
         math::clear_dst_reg_addr();
-        power_tile<0, bounded>();
+        power_tile<0, bounded, fixed>();
         if constexpr (tiles > 1) {
-            power_tile<1, bounded>();
+            power_tile<1, bounded, fixed>();
         }
         if constexpr (tiles > 2) {
-            power_tile<2, bounded>();
+            power_tile<2, bounded, fixed>();
         }
         math::clear_dst_reg_addr();
     }
 
     // Tile `tile` of powers(), of `count` made in turn: the address walks through them.
-    template <bool bounded>
+    template <bool bounded, bool fixed = false>
     inline void power(uint32_t tile, uint32_t count) {
         load_const(L6, kC0);
+        if constexpr (fixed) {
+            load_const(L7, kUnity);
+        }
         if (tile == 0) {
             math::clear_dst_reg_addr();
-            power_tile<0, bounded>();
+            power_tile<0, bounded, fixed>();
         } else if (tile == 1) {
-            power_tile<1, bounded>();
+            power_tile<1, bounded, fixed>();
         } else {
-            power_tile<2, bounded>();
+            power_tile<2, bounded, fixed>();
         }
         if (tile + 1 == count) {
             math::clear_dst_reg_addr();

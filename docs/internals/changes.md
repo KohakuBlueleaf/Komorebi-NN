@@ -11,7 +11,7 @@ calls below.
 | Call | Now |
 |---|---|
 | `capture`, `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | accepted; the function runs as it is, on any shape. `capture` does not run its `warmup` calls: a captured training step used to be taken that many times first |
-| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2 and attention at HiFi3 for `"HiFi4"`; `approx` and `strict` are accepted |
+| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2, except in attention, which has all four; `approx` and `strict` are accepted |
 | `sdpa_kernel` | accepted; there is one attention kernel |
 | `mesh([0, 1])`, `shard`, `replicate`, `colwise`, `rowwise`, `place`, `placement` | as before |
 | `block_float_`, `block_float_linears`, `DecodeLoop`, `greedy_decode`, `sdpa`, `sdpa_varlen` | as before |
