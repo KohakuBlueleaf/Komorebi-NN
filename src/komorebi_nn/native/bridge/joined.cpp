@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 
 namespace knn {
 
@@ -127,10 +128,30 @@ namespace knn {
                 }
             }
         }
+        // a planner takes a register for a step's own use, a fold two for its sums
+        const bool folds = maps.back().fold.has_value();
+        const int registers = (
+            kMapRegisters - (maps.size() > 1 ? 1 : 0) - (folds ? 2 : 0)
+        );
         try {
             made.program = e.lower();
         } catch (const Error&) {  // more than a program holds
             return std::nullopt;
+        }
+        if (made.program.registers > registers) {
+            return std::nullopt;
+        }
+        if (folds) {
+            made.fold = maps.back().fold;
+            const std::vector<Step>& steps = made.program.steps;
+            const bool placed = std::any_of(
+                steps.begin(), steps.end(), [](const Step& step) {
+                    return step.op == Op::index;
+                }
+            );
+            if (placed || made.inputs.empty()) {
+                return std::nullopt;
+            }
         }
         return made;
     }
@@ -171,14 +192,22 @@ namespace knn {
             bool joins = true;
             for (const HeldMap& before : held_[k]) {
                 for (const Operand& out : before.outputs) {
-                    joins = joins && alike(out, map.outputs[0]);
+                    // a sum has other places than what it is of
+                    joins = (
+                        joins &&
+                        (
+                            before.fold
+                                ? !reads(map, out.base)
+                                : map.fold || alike(out, map.outputs[0])
+                        )
+                    );
                     for (const Operand& other : map.inputs) {
                         const bool of_it = other.base.storage == out.base.storage;
                         joins = joins && (!of_it || same(out, other));
                     }
                 }
             }
-            if (joins) {
+            if (joins && !map.fold) {
                 Group longer = group;
                 longer.insert(longer.end(), held_[k].begin(), held_[k].end());
                 longer.push_back(map);
@@ -206,7 +235,7 @@ namespace knn {
     }
 
     void HeldMaps::give(Group group) {
-        // Whether somebody but the group holds a result: it is read later.
+        // The results that somebody but the group holds: they are read later.
         std::map<const Storage*, long> here;
         for (const HeldMap& map : group) {
             for (const auto* side : {&map.inputs, &map.outputs}) {
@@ -215,37 +244,81 @@ namespace knn {
                 }
             }
         }
+        std::set<const Storage*> held;
+        for (const HeldMap& map : group) {
+            for (const Operand& out : map.outputs) {
+                if (out.base.storage.use_count() > here[out.base.storage.get()]) {
+                    held.insert(out.base.storage.get());
+                }
+            }
+        }
+        // The fold that alone needs a map, or none.
+        const size_t none = group.size();
+        std::vector<size_t> fold(group.size(), none);
+        for (size_t k = group.size(); k-- > 0;) {
+            if (group[k].fold) {
+                fold[k] = k;
+                continue;
+            }
+            std::set<size_t> of;
+            for (const Operand& out : group[k].outputs) {
+                if (held.contains(out.base.storage.get())) {
+                    of.insert(none);
+                }
+                for (size_t later = k + 1; later < group.size(); ++later) {
+                    if (reads(group[later], out.base)) {
+                        of.insert(fold[later]);
+                    }
+                }
+            }
+            fold[k] = of.size() == 1 ? *of.begin() : none;
+        }
+        Group line;  // what no fold has to itself, then each fold with what it has
+        std::vector<size_t> ends;
+        for (size_t part = 0; part <= group.size(); ++part) {
+            const size_t of = part == 0 ? none : part - 1, from = line.size();
+            for (size_t k = 0; k < group.size(); ++k) {
+                if (fold[k] == of) {
+                    line.push_back(group[k]);
+                }
+            }
+            if (line.size() != from) {
+                ends.push_back(line.size());
+            }
+        }
         size_t from = 0;
-        while (from < group.size()) {
-            size_t to = group.size();
-            std::optional<Joint> made;
-            for (; to > from && !made; --to) {
-                const std::span<const HeldMap> part(&group[from], to - from);
-                made = joined(part, [&](const Tensor& out) {
-                    return out.storage.use_count() > here[out.storage.get()] ||
-                        std::any_of(
-                            group.begin() + to,
-                            group.end(),
-                            [&](const HeldMap& later) {
-                                return reads(later, out);
-                            }
-                        );
-                });
+        for (const size_t end : ends) {
+            while (from < end) {
+                size_t to = end;
+                std::optional<Joint> made;
+                for (; to > from && !made; --to) {
+                    const std::span<const HeldMap> part(&line[from], to - from);
+                    made = joined(part, [&](const Tensor& out) {
+                        return held.contains(out.storage.get()) ||
+                            std::any_of(
+                                line.begin() + static_cast<std::ptrdiff_t>(to),
+                                line.end(),
+                                [&](const HeldMap& later) {
+                                    return reads(later, out);
+                                }
+                            );
+                    });
+                }
+                if (!made) {
+                    throw Error("a map that was held is more than a program holds");
+                }
+                ++to;
+                std::string op;
+                std::vector<int> nodes;
+                for (size_t k = from; k < to; ++k) {
+                    op += (op.empty() ? "" : "+") + line[k].op;
+                    nodes.push_back(line[k].node);
+                }
+                if (!made->outputs.empty()) {
+                    give_(*made, op, nodes);
+                }
+                from = to;
             }
-            if (!made) {
-                throw Error("a map that was held is more than a program holds");
-            }
-            ++to;
-            std::string op;
-            std::vector<int> nodes;
-            for (size_t k = from; k < to; ++k) {
-                op += (op.empty() ? "" : "+") + group[k].op;
-                nodes.push_back(group[k].node);
-            }
-            if (!made->outputs.empty()) {
-                give_(*made, op, nodes);
-            }
-            from = to;
         }
     }
 

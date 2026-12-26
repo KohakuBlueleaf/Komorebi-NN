@@ -32,6 +32,15 @@ graph is recorded a map is held back until another kind of call reads it. The fo
 are maps whose results have the same places in the same pages, up to 8 inputs, 4 results and what a program holds; a
 small value that is broadcast is made by itself, not once more for each element.
 
+- **A sum or a mean ends a program** when it alone reads what the maps before it make: the elements are summed as they
+  are made. What somebody else reads too is written by the maps, and the sum reads it from memory.
+- **Order.** Before the first run a map is moved up to the map it reads, over at most 32 nodes and only where all else
+  it needs is there, and so is a sum that alone reads one. The distance is bounded since what is made earlier lies in
+  memory for longer.
+- **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
+  nobody reads its mean or deviation. In training the backward graph reads them, and the norm stays by itself.
+- **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
+
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.
 `torch.compile(model, backend="tt", options={"join": False})` keeps every call by itself, to compare.
 

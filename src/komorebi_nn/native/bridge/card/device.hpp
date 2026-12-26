@@ -15,6 +15,7 @@
 
 #include "bridge/card/memory.hpp"
 #include "bridge/card/plans.hpp"
+#include "bridge/joined.hpp"
 #include "kernels/plan/contract.hpp"
 
 namespace knn {
@@ -168,8 +169,17 @@ namespace knn {
             const Planner& plan
         );
         void map_now(const Program& program, Operands inputs, Operands outputs);
-        // Holds a map of a graph being recorded; false: it is to be given now.
-        bool put_off(const Program& program, Operands inputs, Operands outputs);
+        void reduce_now(
+            const Fold& how, const Program& program, Operands inputs, const Operand& out
+        );
+        // Holds a map of a graph being recorded, or a reduction of what one makes;
+        // false: it is to be given now.
+        bool put_off(
+            const Program& program,
+            Operands inputs,
+            Operands outputs,
+            const std::optional<Fold>& fold = {}
+        );
         // Adds a call given by `kept` to the thread's recorder. operands: with scratch.
         void record(
             const char* name,
