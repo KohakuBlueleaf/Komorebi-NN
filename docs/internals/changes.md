@@ -43,7 +43,7 @@ over: the tinygrad device, the command line tools.
 - float64 and float16 are accepted, with one warning that says what is held.
 - An operator without a kernel raises, names itself and says what to do. A call that fails raises with the operator
   and the shapes, and the device goes on.
-- Whole copies (`clone`, `deepcopy`, a `reshape` that must copy) cost nothing until one side is written.
+- Whole copies (`clone`, `deepcopy`, `x.copy_(y)`, a `reshape` that must copy) cost nothing until one side is written.
 - Plain `torch.compile(model)` works, in training too: a graph's calls are kept as a list and given again, and
   maps that follow one another are one call ([graphs](graphs.md)).
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
