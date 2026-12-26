@@ -593,6 +593,11 @@ next scores in the other half of Dst.
   asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
+- HiFi2 takes 7 significant bits of a matmul's left operand, cut toward 0. g is cut so where it
+  lies, so that m and g v^T are of one g: each row of D sums to 0 by mathematics, and what is left
+  goes into dq along what the keys share. On a ViT-H's saved blocks the cut takes a third to a
+  tenth off dq's and the weight's error; a part of it stays (`out`'s rounding), largest in the
+  deep blocks, whose tokens are nearly the same.
 - Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
   cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
   of them and cast to all. At a head's end each core of the strip is sent the others' parts of
