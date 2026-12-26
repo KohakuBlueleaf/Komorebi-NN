@@ -360,6 +360,11 @@ namespace knn {
             return counters_;
         }
 
+        // The copy of `base` at `at`, its dims in `order` (empty: as they are): kept
+        // beside it until it is written, made now when there is none. `base` itself
+        // where that is one.
+        Tensor kept(const Tensor& base, Placement at, const Dims& order = {});
+
     private:
         const Input& usable(const Input& in) const;
         Placement normal(Placement p) const;
@@ -397,8 +402,6 @@ namespace knn {
         // The copy kept beside `base` at a placement, its dims in `order` (empty: as
         // they are); null when there is none.
         Tensor copy_of(const Tensor& base, Placement at, const Dims& order = {});
-        // `base` at another placement: that copy, made now when there is none.
-        Tensor kept(const Tensor& base, Placement at);
         void keep(const Tensor& base, const Tensor& copy, const Dims& order);
         Tensor exchanged(const Tensor& in, Placement at, DType dtype);
         // Drops the copies of a storage that is about to be written.

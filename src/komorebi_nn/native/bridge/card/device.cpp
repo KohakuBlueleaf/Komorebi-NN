@@ -12,6 +12,7 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/numerics.hpp"
+#include "bridge/recorder.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
@@ -238,12 +239,12 @@ namespace knn {
         return command;
     }
 
-    void CardDevice::keep_plan(
-        const CallKey& key,
+    std::shared_ptr<KeptPlan> CardDevice::learned(
         std::span<const Tensor> operands,
         const CardCommands& planned,
         const std::vector<Scratch>& made,
-        const Planner& plan
+        const Planner& plan,
+        bool tabled
     ) {
         size_t asked = 0;
         bool alike = true;
@@ -258,12 +259,17 @@ namespace knn {
             }
         );
         alike = alike && asked == made.size();
-        const auto kept = alike ? learn(planned, moved, operands, made) : nullptr;
+        const std::vector<std::map<uint32_t, Tensor>> none(tabled ? 0 : cards());
+        const auto kept = (
+            alike
+                ? learn(planned, moved, operands, made, tabled ? tables_ : none)
+                : nullptr
+        );
         if (check_plans_) {
             count(kept ? "plans.learned" : "plans.not learned");
             count("plans.bytes", kept ? kept->bytes() : 0);
         }
-        plans_.add(kept, key);
+        return kept;
     }
 
     void CardDevice::repeat(
@@ -288,6 +294,9 @@ namespace knn {
                     return address(operands.at(k++), c);
                 }
             );
+        }
+        if (Recorder::current() != nullptr) {
+            record(name, operands, given, kept);
         }
         std::vector<std::vector<uint32_t>> blocks(n);
         std::vector<std::optional<Command>> commands(n);
@@ -323,6 +332,61 @@ namespace knn {
         }
     }
 
+    void CardDevice::record(
+        const char* name,
+        std::span<const Tensor> operands,
+        size_t given,
+        const KeptPlan& kept
+    ) const {
+        Recorder& recorder = *Recorder::current();
+        for (const KeptPlan::Step& from : kept.steps) {
+            Recording::Step step;
+            step.name = name;
+            const auto name_all = [&](
+                const std::vector<uint32_t>& storages,
+                std::vector<Recording::Named>& named,
+                bool written
+            ) {
+                for (const uint32_t k : storages) {
+                    if (k >= operands.size()) {
+                        const Tensor& table = kept.tables[k - operands.size()];
+                        named.push_back({
+                            recorder.slot_of_table(table),
+                            table.dtype,
+                            table.shape
+                        });
+                        continue;
+                    }
+                    const Tensor& t = operands[k];
+                    if (!written && k < given && !recorder.knows(t)) {
+                        Recorder::breaks("a value from outside the graph");
+                    }
+                    if (written && recorder.is_given(t)) {
+                        Recorder::breaks("a call that writes what the graph is given");
+                    }
+                    named.push_back({recorder.slot_of(t), t.dtype, t.shape});
+                }
+            };
+            name_all(from.reads, step.reads, false);
+            name_all(from.writes, step.writes, true);
+            for (const auto& one : from.parts) {
+                auto& part = step.parts.emplace_back();
+                if (!one) {
+                    continue;
+                }
+                part.emplace();
+                part->command = command_of(one->command, {});
+                part->block = one->block;
+                for (const KeptPlan::Place& place : one->places) {
+                    const Tensor& t = operands[place.storage];
+                    part->block[place.word] += static_cast<uint32_t>(t.offset);
+                    part->places.push_back({place.word, recorder.slot_of(t)});
+                }
+            }
+            recorder.add(std::move(step));
+        }
+    }
+
     void CardDevice::check_plan(
         const char* name,
         const Commands& fresh,
@@ -350,7 +414,8 @@ namespace knn {
     ) {
         count(name);
         const int n = cards();
-        bool keeps = key.keeps() && poison_ < 0;
+        const bool tabled = !key.keeps();  // a product: CallKey::none()
+        bool keeps = !tabled && poison_ < 0;
         if (keeps) {
             key.add(std::string_view(name)).add(int(phases())).alike(operands);
             keeps = key.keeps();
@@ -377,12 +442,27 @@ namespace knn {
         }
         if (check_plans_) {
             count(
-                !keeps ? "plans.no key" : kept ? "plans.cannot be learned" : "plans.new"
+                !keeps
+                    ? "plans.no key"
+                    : kept
+                        ? "plans.cannot be learned"
+                        : "plans.new"
             );
         }
-        if (keeps && !kept && plans_.again(key)) {
+        const bool records = Recorder::current() != nullptr;
+        if (records || (keeps && !kept && plans_.again(key))) {
             const size_t given = operands.size() - made.size();
-            keep_plan(key, std::span(operands).first(given), planned, made, plan);
+            const auto fresh = (
+                learned(std::span(operands).first(given), planned, made, plan, tabled)
+            );
+            if (records && fresh) {
+                record(name, operands, given, *fresh);
+            } else if (records) {
+                Recorder::breaks("a call that its operands' addresses change");
+            }
+            if (keeps && !kept) {
+                plans_.add(fresh, key);
+            }
         }
         // the storages a command names by their bank addresses on its card
         const auto name_all = [&](
@@ -502,16 +582,6 @@ namespace knn {
         for (const Operand& in : inputs) {
             operands.push_back(in.base);
         }
-        for (int c = 0; c < cards(); ++c) {  // parts whole pages apart go together
-            std::vector<int64_t> within;
-            for (const Operand& in : inputs) {
-                within.push_back(
-                    address(in.base, c) % bytes_of(in.dtype(), kPageElements)
-                );
-                const auto first = std::ranges::find(within, within.back());
-                key.add(first - within.begin());
-            }
-        }
         run("concat",
             std::move(operands),
             std::move(key),
@@ -595,9 +665,7 @@ namespace knn {
                 }
                 const plan::View to = see(whole);
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
-                    return (
-                        plan(c, views, tiles, phases(), at, products_[c], commands)
-                    );
+                    return plan(c, views, tiles, phases(), at, products_[c], commands);
                 });
             });
     }
@@ -709,10 +777,12 @@ namespace knn {
             run.cores = call.cores;
             for (size_t i = 0; i < call.arguments.size(); ++i) {
                 const int64_t given = call.arguments[i];
-                run.args.at(i) = (
-                    given < 0 ? address(tensors.at(-1 - given), c)
-                              : static_cast<uint32_t>(given)
-                );
+                run.args.at(i) =
+                    (
+                        given < 0
+                            ? address(tensors.at(-1 - given), c)
+                            : static_cast<uint32_t>(given)
+                    );
             }
             Command clear;
             clear.handler = call.clear;
@@ -723,6 +793,7 @@ namespace knn {
             calls[2].push_back(load_of(call.device));
             calls[3].push_back(clear);
         }
+        Recorder::breaks("a class of one's own");
         queue_->alone("own", inputs, {&out, 1}, calls);
     }
 
@@ -1111,6 +1182,7 @@ namespace knn {
     }
 
     Tensor CardDevice::nonzero(const Operand& in) {
+        Recorder::breaks("a shape that the values decide");
         const Placement same = Placement::same();
         const auto rows = [&](const Dims& shape) {
             return empty(DType::i32, shape, same, true);

@@ -164,19 +164,28 @@ namespace knn {
             const KeptPlan& kept,
             const Planner& plan
         );
+        // Adds a call given by `kept` to the thread's recorder. operands: with scratch.
+        void record(
+            const char* name,
+            std::span<const Tensor> operands,
+            size_t given,
+            const KeptPlan& kept
+        ) const;
         CardCommands plan_all(
             std::span<const Tensor> operands,
             const Planner& plan,
             bool apart,
-            const std::function<
-                uint32_t(int card, int64_t pages, uint32_t page_bytes)>& scratch
+            const std::function<uint32_t(int card, int64_t pages, uint32_t page_bytes)>&
+                scratch
         );
-        void keep_plan(
-            const CallKey& key,
+        // `planned` as it is kept; null where it cannot be. tabled: a product's, whose
+        // lock is held.
+        std::shared_ptr<KeptPlan> learned(
             std::span<const Tensor> operands,
             const CardCommands& planned,
             const std::vector<Scratch>& made,
-            const Planner& plan
+            const Planner& plan,
+            bool tabled
         );
         // Raises where command `i` of a kept plan is not what the planner gives.
         void check_plan(

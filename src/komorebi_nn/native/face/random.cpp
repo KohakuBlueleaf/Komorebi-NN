@@ -5,6 +5,7 @@
 #include <ATen/ops/dropout_native.h>
 #include <torch/csrc/autograd/custom_function.h>
 
+#include "bridge/recorder.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -70,6 +71,7 @@ namespace knn::face {
     }
 
     Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen) {
+        Recorder::breaks("random numbers");
         const at::Generator& g = gen && gen->defined() ? *gen : default_generator();
         TORCH_CHECK(
             g.device().type() == c10::DeviceType::PrivateUse1,
@@ -345,8 +347,15 @@ namespace knn::face {
             return {y, mask};
         }
 
-        // The share dropped of `x` by the numbers of `draw`, the others scaled up. It
-        // is linear, so its gradient is the same of the gradient: no mask is kept.
+        // `x` with the share dropped by the numbers of `how`, the others scaled up.
+        T dropped(const T& x, double share, const Draw& how) {
+            const double keep = 1 - share;
+            Map m(x.sizes());
+            const Value kept = m.draw(RandomKind::uniform, how) < keep;
+            return m.result(x.scalar_type(), where(kept, m.f(x) * (1 / keep), 0));
+        }
+
+        // It is linear, so its gradient is the same of the gradient: no mask is kept.
         struct Dropped : torch::autograd::Function<Dropped> {
             static T forward(
                 torch::autograd::AutogradContext* ctx,
@@ -358,13 +367,11 @@ namespace knn::face {
                 ctx->saved_data["share"] = share;
                 ctx->saved_data["seed"] = seed;
                 ctx->saved_data["offset"] = offset;
-                const double keep = 1 - share;
-                Map m(x.sizes());
-                const Draw how{
-                    static_cast<uint64_t>(seed), static_cast<uint64_t>(offset)
-                };
-                const Value kept = m.draw(RandomKind::uniform, how) < keep;
-                return m.result(x.scalar_type(), where(kept, m.f(x) * (1 / keep), 0));
+                return dropped(
+                    x,
+                    share,
+                    {static_cast<uint64_t>(seed), static_cast<uint64_t>(offset)}
+                );
             }
 
             static std::vector<T> backward(
@@ -385,8 +392,65 @@ namespace knn::face {
             }
         };
 
+        // The same in a graph, which holds operators: which numbers were drawn is a
+        // result of the first, two int64 on the host.
+        std::tuple<T, T> dropout_drawn(const T& x, double p) {
+            const Draw how = next_draw(dims(x.sizes()), std::nullopt);
+            const T numbers = at::empty({2}, at::kLong);
+            numbers.data_ptr<int64_t>()[0] = static_cast<int64_t>(how.seed);
+            numbers.data_ptr<int64_t>()[1] = static_cast<int64_t>(how.offset);
+            return {dropped(x, p, how), numbers};
+        }
+
+        T dropout_again(const T& x, double p, const T& numbers) {
+            const auto* how = numbers.data_ptr<int64_t>();
+            return dropped(
+                x, p, {static_cast<uint64_t>(how[0]), static_cast<uint64_t>(how[1])}
+            );
+        }
+
+        struct TracedDropout : torch::autograd::Function<TracedDropout> {
+            static T forward(
+                torch::autograd::AutogradContext* ctx, const T& x, double share
+            ) {
+                static const auto drawn = (
+                    c10::Dispatcher::singleton()
+                        .findSchemaOrThrow("komorebi_nn::dropout_drawn", "")
+                        .typed<std::tuple<T, T>(const T&, double)>()
+                );
+                auto [y, numbers] = drawn.call(x, share);
+                ctx->saved_data["share"] = share;
+                ctx->saved_data["numbers"] = numbers;
+                return y;
+            }
+
+            static std::vector<T> backward(
+                torch::autograd::AutogradContext* ctx, const std::vector<T>& grads
+            ) {
+                static const auto again = (
+                    c10::Dispatcher::singleton()
+                        .findSchemaOrThrow("komorebi_nn::dropout_again", "")
+                        .typed<T(const T&, double, const T&)>()
+                );
+                auto& kept = ctx->saved_data;
+                return {
+                    again.call(
+                        grads[0], kept["share"].toDouble(), kept["numbers"].toTensor()
+                    ),
+                    T()
+                };
+            }
+        };
+
         T dropout(const T& x, double p, bool train) {
-            if (!train || p <= 0 || p >= 1 || !x.is_floating_point() || !x.numel()) {
+            // Traced by torch.compile, on tensors that hold nothing. Their sizes may be
+            // symbols.
+            const bool traced = x.key_set().has(c10::DispatchKey::Python);
+            if (traced && train && p > 0 && p < 1 && x.is_floating_point()) {
+                return TracedDropout::apply(x, p);
+            }
+            const bool all = p <= 0 || p >= 1 || !x.is_floating_point() || !x.numel();
+            if (!train || traced || all) {
                 return at::native::dropout(x, p, train);
             }
             const Draw how = next_draw(dims(x.sizes()), std::nullopt);
@@ -440,6 +504,31 @@ namespace knn::face {
         }
 
     }  // namespace
+
+    TORCH_LIBRARY(komorebi_nn, m) {
+        m.def(
+            "dropout_drawn(Tensor x, float p) -> (Tensor, Tensor)",
+            {at::Tag::nondeterministic_seeded}
+        );
+        m.def("dropout_again(Tensor x, float p, Tensor numbers) -> Tensor");
+    }
+
+    TORCH_LIBRARY_IMPL(komorebi_nn, PrivateUse1, m) {
+        op(m, "dropout_drawn", &dropout_drawn);
+        op(m, "dropout_again", &dropout_again);
+    }
+
+    // for a trace: shapes alone
+    TORCH_LIBRARY_IMPL(komorebi_nn, Meta, m) {
+        m.impl("dropout_drawn", [](const T& x, double) {
+            return std::make_tuple(
+                at::empty_like(x), at::empty({2}, x.options().dtype(at::kLong))
+            );
+        });
+        m.impl("dropout_again", [](const T& x, double, const T&) {
+            return at::empty_like(x);
+        });
+    }
 
     TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m) {
         op(m, "dropout", &dropout);

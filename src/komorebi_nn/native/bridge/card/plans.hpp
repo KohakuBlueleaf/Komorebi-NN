@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,8 +35,7 @@ namespace knn {
     //   A profile times the commands and does not change them. The planners read no
     //   environment and have no state of their own but Products, which are not kept
     //   here.
-    // Of the addresses themselves a planner may read one thing, whether two lie whole
-    // pages apart: CardDevice::concat adds that.
+    // Of the addresses themselves a planner reads nothing: they are only copied.
     class CallKey {
     public:
         CallKey() {
@@ -79,6 +79,7 @@ namespace knn {
         CallKey& add(Operands operands);
         CallKey& add(const Program& program);
         CallKey& add(const Draw& draw);
+
         CallKey& add(const CallKey& part) {
             words_.insert(words_.end(), part.words_.begin(), part.words_.end());
             return *this;
@@ -119,7 +120,7 @@ namespace knn {
             return tensor ? &held_.emplace_back((*this)(tensor)) : nullptr;
         }
 
-        // Whole pages of any type, so that what lies pages apart still does.
+        // Whole pages of any type.
         static uint32_t shift(size_t storage);
 
         const int card;
@@ -139,7 +140,8 @@ namespace knn {
         uint32_t address = 0;
     };
 
-    // Storages are numbered: the call's operands, then the scratch in its order.
+    // Storages are numbered: the call's operands, then the scratch in its order, then
+    // the tables.
     struct KeptPlan {
         struct Place {
             uint32_t word, storage;
@@ -158,6 +160,7 @@ namespace knn {
 
         std::vector<uint64_t> key;
         std::vector<Scratch> scratch;
+        std::vector<Tensor> tables;  // of a product, which only a graph's list keeps
         std::vector<Step> steps;
         bool learned = true;  // false: this call is planned every time
 
@@ -170,12 +173,13 @@ namespace knn {
     // at addresses shift(k) further. Null where a word is neither the same in both nor
     // one storage's address: such a plan is not kept. It works on what it is given
     // alone, so two threads may learn one call at once: the later plan replaces its
-    // equal.
+    // equal. tables: of each card, by bank address.
     std::shared_ptr<KeptPlan> learn(
         const CardCommands& made,
         const CardCommands& moved,
         std::span<const Tensor> operands,
-        std::vector<Scratch> scratch
+        std::vector<Scratch> scratch,
+        const std::vector<std::map<uint32_t, Tensor>>& tables
     );
 
     // By their keys. A call is kept at its second time: many have a number that is
