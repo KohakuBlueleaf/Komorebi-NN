@@ -366,9 +366,12 @@ namespace nn::plan {
         // both.
         double most = std::log2(kShortT * kShortT / (double(factor) * factor)) - 0.23;
         most = most > -254 ? std::min(most, 512.0) : -254.0;  // a NaN: -254
-        // Under 5 key tiles the norms cost more than the short form saves: none of it.
+        // Under 16 key tiles the norms cost as much as the short form saves: none of
+        // it.
         p.short_limit = (
-            p.keys < 5 ? -1 : static_cast<int32_t>(std::floor((most + 254) * (1 << 15)))
+            p.keys < 16
+                ? -1
+                : static_cast<int32_t>(std::floor((most + 254) * (1 << 15)))
         );
         p.grid_x = card.columns;
         p.stages = p.lanes = 1;

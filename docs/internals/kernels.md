@@ -335,8 +335,8 @@ in one command. The matrix of scores never leaves the registers.
   block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that
   sees no key has a sum of 0. |q|^2 and |k|^2 are the largest elements of each row tile times
   itself turned, at HiFi2; the upper bits of the two are added, which bound log2 of their product
-  from above. An inf or a NaN in them fails the test. With fewer than 5 key tiles v is always
-  kept: the norms would cost more than they save.
+  from above. An inf or a NaN in them fails the test. With fewer than 16 key tiles v is always
+  kept: the norms would cost as much as they save.
 - The first block of a turn that fails, and every block after it, keeps v, the row's largest score
   so far. v moves only when a power would pass 2^16; what was summed is then rescaled.
 - The first block of keys is 3 key tiles, so compute starts before a whole block has landed.
