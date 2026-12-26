@@ -149,16 +149,18 @@ class Modulated(nn.Module):
     def __init__(self):
         super().__init__()
         self.condition = nn.Linear(64, 4 * 64)
-        self.put, self.out = nn.Linear(64, 64), nn.Linear(64, 64)
+        self.put = nn.ModuleList(nn.Linear(64, 64) for _ in range(5))
         self.whole = nn.LayerNorm(64)
 
     def forward(self, x):
+        # a linear each: of one used twice eager adds the gradients up in bf16
+        first, second, third, fourth, last = self.put
         a, b, c, d = self.condition(x.mean(1))[:, None].chunk(4, -1)
-        x = x + self.put(F.layer_norm(x, (64,)) * (1 + a) + b)
-        x = x + self.out(F.rms_norm(x, (64,)) * c)
+        x = x + first(F.layer_norm(x, (64,)) * (1 + a) + b)
+        x = x + second(F.rms_norm(x, (64,)) * c)
         y = self.whole(x)
         again = F.layer_norm(x, (64,)) + d
-        return self.put(y) + self.out(y), self.put(again), again.sum(-1)
+        return third(y) + fourth(y) + last(again), again.sum(-1)
 
 
 class Sums(nn.Module):

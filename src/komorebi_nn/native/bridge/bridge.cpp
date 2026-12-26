@@ -1674,9 +1674,13 @@ namespace knn {
             return map(e, terms, {&dtype, 1})[0].base;
         };
         if (as[col] == 0) {
-            return plus ? sum({})
-                : bias  ? move(cast(expanded(bias, shape), dtype))
-                        : filled(dtype, shape, 0);
+            return (
+                plus
+                    ? sum({})
+                    : bias
+                        ? move(cast(expanded(bias, shape), dtype))
+                        : filled(dtype, shape, 0)
+            );
         }
 
         std::vector<Way> ways;
@@ -1848,8 +1852,9 @@ namespace knn {
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand line = operand(bias, way.inputs[2], Call::conv, 2);
-        const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
-                                  : Operand{};
+        const Operand more = (
+            plus ? image(plus, way.inputs[3], Call::conv, 3) : Operand{}
+        );
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, line, more, window, out);
         return image_of(out);
