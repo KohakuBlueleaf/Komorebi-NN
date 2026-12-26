@@ -128,6 +128,15 @@ def products(draw):
     dtype, high, deep, wide = floats(draw), *shape(draw, 3, 1 << 20)
     batch = draw.choice(([], [2], [3]))
     a, b = values([*batch, high, deep], dtype), values([deep, wide], dtype)
+    if draw.random() < 0.3:  # a sum with another tensor, by one call
+        more = values([*batch, high, wide], draw.choice((F32, BF16)))
+
+        def plus(a, b, more):
+            if a.device.type != "cpu":
+                return [komorebi_nn._C.matmul_plus(a, b, None, more)]
+            return [a @ b + more]
+
+        return f"matmul plus {list(a.shape)} {list(b.shape)}", [a, b, more], plus
     return (
         f"matmul {list(a.shape)} {list(b.shape)}",
         [a, b],
@@ -142,6 +151,17 @@ def convolutions(draw):
     x, w = values([2, channels, high, wide], dtype), values(
         [out, channels, k, k], dtype
     )
+    if draw.random() < 0.3:
+        size = [(n + k // 2 * 2 - k) // stride + 1 for n in (high, wide)]
+        more = values([2, out, *size], draw.choice((F32, BF16)))
+
+        def plus(x, w, more):
+            if x.device.type != "cpu":
+                how = [stride] * 2, [k // 2] * 2, [1, 1], 1
+                return [komorebi_nn._C.conv_plus(x, w, None, more, *how)]
+            return [F.conv2d(x, w, stride=stride, padding=k // 2) + more]
+
+        return f"conv2d plus {list(x.shape)} {list(w.shape)}", [x, w, more], plus
     return (
         f"conv2d {list(x.shape)} {list(w.shape)} stride {stride}",
         [x, w],

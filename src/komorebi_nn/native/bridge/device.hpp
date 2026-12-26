@@ -346,18 +346,24 @@ namespace knn {
         // out [.., m, n] = a [.., m, k] b [.., k, n] + bias. A transposed operand is a
         // view with its last two strides swapped. a and out have one rank; b has it, or
         // is [k, n] for every matrix of a. Leading dims broadcast. bias (null: none):
-        // [n]. b may be a block float. Or a [t, m, k] and b [t, k, n], out [m, n]: the
+        // [n]; plus (null: none), added too: as out, bf16 or fp32. b may be a block float. Or a [t, m, k] and b [t, k, n], out [m, n]: the
         // sum of the t products.
         virtual void matmul(
-            const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+            const Operand& a,
+            const Operand& b,
+            const Operand& bias,
+            const Operand& plus,
+            const Tensor& out
         ) = 0;
-        // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O].
+        // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O];
+        // plus (null) as out.
         // On each card the groups are x's channels there over w's second size. out,
         // like dx and max_pool's results, is a new tensor made channels last.
         virtual void conv(
             const Operand& x,
             const Operand& w,
             const Operand& bias,
+            const Operand& plus,
             const Window& window,
             const Operand& out
         ) = 0;

@@ -101,9 +101,14 @@ namespace knn::host {
             const Tensor&
         ) override;
         void matmul(
-            const Operand&, const Operand&, const Operand&, const Tensor&
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Tensor&
         ) override;
         void conv(
+            const Operand&,
             const Operand&,
             const Operand&,
             const Operand&,

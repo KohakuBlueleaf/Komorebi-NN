@@ -135,10 +135,11 @@ namespace nn {
         Receiver<Core> chunks(core, b, parts_of(p, false), ready);
         Biases<Core> biases(core, p, here, arena, tokens.bias);
         Shares<Core> shares(core, p, here, arena, cells, tokens);
+        Added<Core> added(core, p, here, arena, tokens.plus, chunks);
         Results<Core> results(core, p, here, arena, tokens.made, false);
         return (
             make_chunks(
-                core, p, here, a, b, 1, arena, chunks, biases, shares, results
+                core, p, here, a, b, 1, arena, chunks, biases, shares, results, added
             ) &&
             core.flushed(km::kFlushAtomics, km::kStWriter)
         );

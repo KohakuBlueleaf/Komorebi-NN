@@ -388,6 +388,26 @@ namespace knn::face {
 
     }  // namespace
 
+    T conv_plus(
+        const T& x,
+        const T& w,
+        const std::optional<T>& bias,
+        const T& plus,
+        at::IntArrayRef stride,
+        at::IntArrayRef padding,
+        at::IntArrayRef dilation,
+        int64_t groups
+    ) {
+        const Window win = window(w, stride, padding, dilation);
+        const DType held = held_as(x.scalar_type());
+        return make(
+            bridge().conv(
+                image(x), input(w), input(bias), win, groups, held, image(plus)
+            ),
+            x.scalar_type()
+        );
+    }
+
     KNN_OPS(m) {
         op(m, "convolution_overrideable", &convolution);
         op(m, "convolution_backward_overrideable", &convolution_backward);
