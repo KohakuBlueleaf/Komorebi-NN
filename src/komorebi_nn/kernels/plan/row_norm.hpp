@@ -62,34 +62,66 @@ namespace nn::plan {
         return next % 32 == 0;
     }
 
-    // Whether x and y, of one type or y in bf16, are rows of tiles, whose places it
-    // gives `p`.
+    // Whether x and y are one dense row, as a tensor [.., 1, W] lies, whose places it
+    // gives `p`. y ends a storage or a tile: what follows its elements is written too.
+    inline bool one_dense_row(const View& x, const View& y, RowNorm& p) {
+        const size_t last = x.sizes.size() - 1;
+        const int64_t width = x.sizes[last];
+        const auto lies = [&](const View& view) {
+            return (
+                !view.store.tiles && view.strides[last] == 1 && view.offset % 32 == 0
+            );
+        };
+        if (std::any_of(
+            x.sizes.begin(),
+            x.sizes.end() - 1,
+            [](int64_t n) {
+                return n != 1;
+            }
+        ) ||
+            !lies(x) || !lies(y) ||
+            (width % 32 != 0 && y.offset + width != y.store.count())) {
+            return false;
+        }
+        p.dense = 1;
+        p.x_page = x.offset;
+        p.y_page = y.offset;
+        p.wide = (width + 31) / 32;
+        p.rows = 1;
+        return true;
+    }
+
+    // Whether x and y, of one type or y in bf16, are rows of tiles, or one dense row,
+    // whose places it gives `p`.
     inline bool rows_of_tiles(const View& x, const View& y, RowNorm& p) {
         const uint8_t type = x.store.type;
         const size_t rank = x.sizes.size();
         if (
-            rank < 2 || !x.store.tiles || !y.store.tiles ||
-            (y.store.type != type && y.store.type != kBf16) ||
+            rank < 2 || (y.store.type != type && y.store.type != kBf16) ||
             (type != kBf16 && type != kFp32)
         ) {
             return false;
         }
-        const View place = View::whole({0, type, true, x.sizes});
-        const int64_t x_page = pages_from(x, place, false);
-        const int64_t y_page = pages_from(y, place, true);
-        const Side side = side_of(place.store);
         p.x = x.store.address;
-        p.x_page = x_page;
         p.y = y.store.address;
-        p.y_page = y_page;
         p.type = type;
         p.y_type = y.store.type;
-        p.wide = side.wide;
-        p.parts = 1;
-        p.end = side.wide;
-        p.rows = side.pages / side.wide;
         p.width = x.sizes[rank - 1];
-        return x_page >= 0 && y_page >= 0;
+        p.parts = 1;
+        bool found = one_dense_row(x, y, p);
+        if (!found && x.store.tiles && y.store.tiles) {
+            const View place = View::whole({0, type, true, x.sizes});
+            const int64_t x_page = pages_from(x, place, false);
+            const int64_t y_page = pages_from(y, place, true);
+            const Side side = side_of(place.store);
+            p.x_page = x_page;
+            p.y_page = y_page;
+            p.wide = side.wide;
+            p.rows = side.pages / side.wide;
+            found = x_page >= 0 && y_page >= 0;
+        }
+        p.end = p.wide;
+        return found;
     }
 
     // The places in the arena, `page` bytes of them at at_page; whether a row fits.
@@ -137,7 +169,7 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         RowNorm p{};
-        if (!rows_of_tiles(x, y, p) || p.y_type != p.type) {
+        if (!rows_of_tiles(x, y, p) || p.dense || p.y_type != p.type) {
             return false;
         }
         p.flags = log ? kLogarithm : 0;
@@ -173,7 +205,7 @@ namespace nn::plan {
     ) {
         RowNorm p{}, other{};
         if (
-            !rows_of_tiles(g, dx, p) || !rows_of_tiles(y, dx, other) ||
+            !rows_of_tiles(g, dx, p) || !rows_of_tiles(y, dx, other) || p.dense ||
             p.y_type != p.type || other.y_type != other.type
         ) {
             return false;
@@ -307,15 +339,17 @@ namespace nn::plan {
             command.writes.push_back(p.mean);
         }
         append(command.block, &p, 1);
-        command.cuts = {[p, size = command.cores](uint32_t rank, Patches& made) {
-            const Band rows = p.rows_of(rank, size);
-            if (p.parts == 1) {
-                made.add(p.y_page + rows.first * p.wide, rows.count * p.wide);
-            } else if (rows.count != 0) {
-                const Band tiles = p.tiles_of(rank % p.parts);
-                made.add(p.y_page + rows.first * p.wide + tiles.first, tiles.count);
-            }
-        }};
+        if (!p.dense) {
+            command.cuts = {[p, size = command.cores](uint32_t rank, Patches& made) {
+                const Band rows = p.rows_of(rank, size);
+                if (p.parts == 1) {
+                    made.add(p.y_page + rows.first * p.wide, rows.count * p.wide);
+                } else if (rows.count != 0) {
+                    const Band tiles = p.tiles_of(rank % p.parts);
+                    made.add(p.y_page + rows.first * p.wide + tiles.first, tiles.count);
+                }
+            }};
+        }
         commands.push_back(std::move(command));
         for (const auto& [made, view] : after) {
             plan_move(view.sizes, made, view, card, commands);

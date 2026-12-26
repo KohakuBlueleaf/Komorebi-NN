@@ -117,12 +117,14 @@ namespace nn {
             slot += row.seat * p_.writes() + (begin - p_.begin) / 4;
             *slot = {
                 row.data + begin * y_bytes_,
-                p_.y_page + row.row * p_.wide + begin,
+                p_.dense ? p_.y_page + begin * 32
+                         : p_.y_page + row.row * p_.wide + begin,
                 end - begin,
                 p_.y,
                 y_bytes_,
                 0,
                 0,
+                p_.dense ? y_bytes_ / 64 : 0,
                 {}
             };
             const uint32_t to = row.helped && helps(first / 4) ? drained : done;

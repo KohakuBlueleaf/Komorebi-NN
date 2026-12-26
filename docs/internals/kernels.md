@@ -741,6 +741,13 @@ One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one 
 
 Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
 
+**One dense row.** A tensor [.., 1, W], a token of a decode, lies side by side, and so does its y. `RowNorm::dense` lets
+the kernel take and give it so: mover A reads 64 bytes a tile, in bf16 those of both upper faces, and moves the second
+half to the second face; the other 31 rows of the tile mean nothing. The writers put each tile's two half rows back side
+by side (`Slot::half`). One command on the row's cores instead of four or five on one, microseconds in bf16: 1 x 1 x
+2,048 17 for 34 as an RMS norm, 18 for 52 as a layer norm; 4,096 21 for 35 and 21 for 53. transformers' Llama writes
+its norm out by hand, which in eager stays the steps it is written in; `torch.compile` finds the formula.
+
 In a chain, with an earlier cut:
 
 | bf16, one card | Reductions and maps | `normalize` |
