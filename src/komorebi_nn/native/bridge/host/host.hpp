@@ -87,7 +87,8 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             const Operand&,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) override;
         void statistics(
             const Operand& x, uint32_t dims, const Operand& mean, const Operand& var

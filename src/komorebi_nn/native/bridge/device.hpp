@@ -314,7 +314,8 @@ namespace knn {
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
         // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
-        // x. With a tail y is that function of it, and nobody has what it was.
+        // x; y may be bf16 of an fp32 x. With a tail y is that function of it, and
+        // nobody has what it was. With `ones` the weight is 1 and what is given.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
@@ -324,7 +325,8 @@ namespace knn {
             const Operand& y,
             const Operand& mean,
             const Operand& rstd,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) = 0;
         // The mean and the variance, the mean squared difference, of x over `dims`:
         // fp32, those of size 1. What a normalisation split over cards combines.

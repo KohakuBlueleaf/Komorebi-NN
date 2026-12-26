@@ -16,6 +16,7 @@ import torch
 from torch import fx
 
 from komorebi_nn import _C
+from komorebi_nn.norm_ends import end_layer_norms
 from komorebi_nn.rms_norms import rms_norms
 
 #: The recorded runs a graph keeps: one for each way its inputs lie.
@@ -81,7 +82,7 @@ def _linear_plus(x, weight, bias, plus, dtype):
 
 
 #: What calls the device by itself, and gives new tensors.
-CALLS = {_C.group_norm, _C.matmul_plus, _C.conv_plus, _linear_plus}
+CALLS = {_C.group_norm, _C.norm_of_rows, _C.matmul_plus, _C.conv_plus, _linear_plus}
 
 ATTENTION = torch.ops.aten._scaled_dot_product_fused_attention_overrideable.default
 
@@ -774,6 +775,7 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
             first.prepend(node)  # a constant among the calls would part a list
     if joins:
         _end_norms(graph)
+        end_layer_norms(graph)
         _drop_ones(graph)
         _sums_in_products(graph)
         _maps_together(graph)

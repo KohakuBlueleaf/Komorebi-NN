@@ -84,7 +84,8 @@ namespace knn {
             const Operand& y,
             const Operand& mean,
             const Operand& rstd,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) override;
         void statistics(
             const Operand& x, uint32_t dims, const Operand& mean, const Operand& var

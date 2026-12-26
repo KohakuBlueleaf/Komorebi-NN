@@ -664,6 +664,22 @@ elements, a tile row that does not fit the arena, operands that are not whole pa
 so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
 takes 69 us so and 108 in pieces, and by the plan's estimate one of about 170 tiles as long in both.
 
+y may be bf16 of an fp32 x: the vector unit rounds it, and its pages, half as long, lie in L1 behind those of x that are
+read again. The weight and the bias may have a row for each matrix, or for several: mover A then reads them for each tile row
+it holds, from any place that begins on 32 elements, and `kOnes` adds 1 to the weight. A slice of a tensor in tiles, as a
+diffusion transformer cuts six of one product, is read from a copy of that tensor in rows, made once and kept beside it
+(`Bridge::kInRows`). Where x lies with its first dims exchanged such rows are no longer a matrix', and x is brought into
+order first.
+
+One P150A, HiFi2, y = norm(x) (1 + scale) + shift in bf16, microseconds of the card, in eager and as one call:
+
+| x | dtype of x | in order | first dims exchanged |
+|---|---|---:|---:|
+| 128 x 256 x 256 | fp32 | 651, 137 | 789, 378 |
+| 128 x 256 x 256 | bf16 | 299, 94 | 512, 229 |
+| 2 x 4,096 x 1,152 | fp32 | 732, 154 | 1,019, 429 |
+| 2 x 4,096 x 1,152 | bf16 | 347, 112 | 519, 246 |
+
 The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
 torch sees them through a view where a matrix has another number of rows.
 

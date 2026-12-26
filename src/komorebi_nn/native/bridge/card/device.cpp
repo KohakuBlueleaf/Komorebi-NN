@@ -786,8 +786,10 @@ namespace knn {
                 const plan::View* line = bias.base ? &in[2] : nullptr;
                 const plan::View* sum = plus.base ? &in[3] : nullptr;
                 const std::vector<int64_t> sizes = list(out.views[c].sizes);
-                return plan::plan_conv(
-                    in[0], in[1], line, sum, how, sizes, to, fidelity, at...
+                return (
+                    plan::plan_conv(
+                        in[0], in[1], line, sum, how, sizes, to, fidelity, at...
+                    )
                 );
             }
         );
@@ -969,11 +971,12 @@ namespace knn {
         const Operand& y,
         const Operand& mean,
         const Operand& rstd,
-        nn::Tail tail
+        nn::Tail tail,
+        bool ones
     ) {
         run("normalize",
             given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
-            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail),
+            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail, ones),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
                     plan::plan_normalize(
@@ -986,6 +989,7 @@ namespace knn {
                         see.maybe(mean),
                         see(rstd),
                         tail,
+                        ones,
                         at,
                         commands
                     );

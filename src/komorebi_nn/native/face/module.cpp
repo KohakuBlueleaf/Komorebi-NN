@@ -558,8 +558,10 @@ namespace knn::face {
                 int64_t groups,
                 std::optional<at::ScalarType> type
             ) {
-                return conv_plus(
-                    x, w, bias, plus, stride, padding, dilation, groups, type
+                return (
+                    conv_plus(
+                        x, w, bias, plus, stride, padding, dilation, groups, type
+                    )
                 );
             },
             free
@@ -579,6 +581,22 @@ namespace knn::face {
                 }
                 const naming::Scope scope("group_norm");
                 return group_norm(x, groups, weight, bias, eps, nn::Tail(tail));
+            },
+            free
+        );
+        m.def(
+            "norm_of_rows",
+            [](
+                const at::Tensor& x,
+                const std::optional<at::Tensor>& weight,
+                const std::optional<at::Tensor>& bias,
+                double eps,
+                at::ScalarType type,
+                bool ones,
+                bool center
+            ) {
+                const naming::Scope scope("layer_norm");
+                return norm_of_rows(x, weight, bias, eps, type, ones, center);
             },
             free
         );

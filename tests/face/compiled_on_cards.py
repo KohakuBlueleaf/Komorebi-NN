@@ -142,6 +142,25 @@ class WrittenOut(nn.Module):
         return first + second + other, more, self.weight * again + variance
 
 
+class Modulated(nn.Module):
+    """Norms with a scale and a shift for each image, as a diffusion transformer has
+    them, and with what else may follow one; a y that is read again stays."""
+
+    def __init__(self):
+        super().__init__()
+        self.condition = nn.Linear(64, 4 * 64)
+        self.put, self.out = nn.Linear(64, 64), nn.Linear(64, 64)
+        self.whole = nn.LayerNorm(64)
+
+    def forward(self, x):
+        a, b, c, d = self.condition(x.mean(1))[:, None].chunk(4, -1)
+        x = x + self.put(F.layer_norm(x, (64,)) * (1 + a) + b)
+        x = x + self.out(F.rms_norm(x, (64,)) * c)
+        y = self.whole(x)
+        again = F.layer_norm(x, (64,)) + d
+        return self.put(y) + self.out(y), self.put(again), again.sum(-1)
+
+
 class Sums(nn.Module):
     """Products with an add behind: alone, through views and a factor of 1, two of one
     add, on an image, and those that keep it: read twice, broadcast, by a factor."""
@@ -193,6 +212,8 @@ CASES = {
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "RMS norms written out": (WrittenOut, [(4, 16, 64)], False),
     "RMS norms, trained": (WrittenOut, [(4, 16, 64)], True),
+    "norms and what follows": (Modulated, [(4, 32, 64)], False),
+    "norms and what follows, trained": (Modulated, [(4, 32, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
     "sums in products, trained": (Sums, [(4, 16, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),

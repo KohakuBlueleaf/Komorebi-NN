@@ -438,6 +438,7 @@ int nn_plan_normalize(
             v + 1,
             v[2],
             nn::Tail::None,
+            false,
             card,
             commands
         );

@@ -165,6 +165,7 @@ namespace nn::plan {
         const View* mean,
         const View& rstd,
         Tail tail,
+        bool ones,
         const Card& card,
         std::vector<Command>& commands
     ) {
@@ -174,12 +175,15 @@ namespace nn::plan {
         );
         const bool rows = (
             dims == 1u << (x.sizes.size() - 1) &&
-            plan_rows(x, weight, bias, eps, y, mean, rstd, card, commands)
+            plan_rows(x, weight, bias, ones, eps, y, mean, rstd, card, commands)
         );
         if (
             rows ||
-            plan_groups(
-                x, weight, bias, dims, eps, &y, mean, rstd, within, card, commands
+            (
+                !ones && y.store.type == x.store.type &&
+                plan_groups(
+                    x, weight, bias, dims, eps, &y, mean, rstd, within, card, commands
+                )
             )
         ) {
             if (tail != (rows ? Tail::None : within)) {
@@ -189,6 +193,15 @@ namespace nn::plan {
                 plan_map(last.give(0), last.inputs, {y}, {}, card, commands);
             }
             return;
+        }
+        View whole;  // the weight, 1 and what is given
+        if (weight != nullptr && ones) {
+            whole = between(weight->sizes, 0, rstd, card);
+            Steps sum;
+            sum.read(0, *weight);
+            sum.step(Op::add, 0, 0, sum.scalar(1));
+            plan_map(sum.give(0), sum.inputs, {whole}, {}, card, commands);
+            weight = &whole;
         }
         const View var = between(x.sizes, dims, rstd, card);
         Steps values;
