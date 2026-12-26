@@ -293,9 +293,11 @@ kernels asks which of the two it runs. An operand the movers cannot read this wa
 a move first.
 
 - Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
-  cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
-  fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
-  times the best plans found.
+  cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
+  Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
+  by it, so the best comes first and most are never opened. An SDXL U-Net's 44 kinds of product
+  are planned in 0.25 s, once each. Of ten cuts measured for each of eight convolutions, the one
+  chosen is within 4 % of the best.
 - Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
   An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
   all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
@@ -308,18 +310,50 @@ a move first.
   other. The bridge keeps that copy with the weight until the weight is written.
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
-`python tests/kernels/contract_times.py --phases 3 --no-errors`, bf16 on one P150A:
+Microseconds of a call in a chain of the same, bf16, HiFi2, one P150A. "Products" is the time of the
+tile products alone on 120 cores, "DRAM" that of every operand read once and the result written, at
+495.6 GB/s; "before" is the kernel this one replaced, in which both operands were cast to whole rows and
+columns of the grid. (`tests/kernels/contract_times.py` measures single plans.)
 
-| Shape | us |
-|---|---:|
-| 1024 x 1024 x 1024 | 40.6 |
-| 4096 x 4096 x 4096 | 893 |
-| 3 x 3 convolution, 512 to 512 channels, 64 x 64 | 234 |
-| 3 x 3 convolution, 320 to 320 channels, 64 x 64 | 88 |
-| 3 x 3 x 3 convolution, 256 to 256 channels, 8 x 60 x 90 | 1132 |
+| Linear, batch x rows x inputs to outputs | Products | DRAM | Before | Now |
+|---|---:|---:|---:|---:|
+| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 54 |
+| 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 697 |
+| 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 34 |
+| 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 63 |
+| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 287 |
+| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 157 |
+| 2 x 4,096 x 640 to 5,120 | 162 | 204 | 569 | 293 |
+| 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 167 |
 
-The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
-channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
+| Convolution, inputs to outputs, images | Products | DRAM | Before | Now |
+|---|---:|---:|---:|---:|
+| 1 x 1, 1,920 to 640, 2 of 64 x 64 | 61 | 90 | 229 | 144 |
+| 3 x 3, 1,280 to 1,280, 2 of 32 x 32 | 182 | 81 | 405 | 340 |
+| 3 x 3, 640 to 640, 2 of 64 x 64 | 182 | 57 | 387 | 361 |
+| 3 x 3, 320 to 320, 2 of 128 x 128 | 182 | 88 | 341 | 447 |
+| 3 x 3, 512 to 512, 1 of 128 x 128 | 233 | 77 | 495 | 587 |
+| 3 x 3, 256 to 256, 1 of 512 x 512 | 932 | 544 | 2,824 | 3,009 |
+| 3 x 3, 256 to 128, 1 of 1,024 x 1,024 | 1,864 | 1,626 | 8,938 | 9,129 |
+| 3 x 3, 128 to 128, 1 of 1,024 x 1,024 | 932 | 1,084 | 3,807 | 4,930 |
+
+Where the time goes (`docs/measure/cores.py`), as shares of the whole command, the mean of the cores for
+the matrix unit, a core that ends in the middle for what its math CPU waits for:
+
+| Shape | Matrix unit | Waits for a | Waits for b |
+|---|---:|---:|---:|
+| 2 x 1,024 x 1,280 to 10,240 | 0.61 | 0.10 | 0.02 |
+| 2 x 4,096 x 640 to 5,120 | 0.58 | 0.22 | 0.03 |
+| 3 x 3, 1,280 to 1,280, 32 x 32 | 0.56 | 0.13 | 0.18 |
+| 3 x 3, 640 to 640, 64 x 64 | 0.49 | 0.25 | 0.07 |
+| 3 x 3, 320 to 320, 128 x 128 | 0.43 | 0.32 | 0.06 |
+| 3 x 3, 256 to 256, 512 x 512 | 0.35 | 0.16 | 0.27 |
+| 3 x 3, 128 to 128, 1,024 x 1,024 | 0.28 | 0.11 | 0.39 |
+
+The rest is a chunk's start, sums loaded and packed, the first chunk and the last page. The convolutions
+of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the image, a core's block of
+9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
+read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
 
 ### Broadcasts that never meet
 
