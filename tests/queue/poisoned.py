@@ -133,7 +133,7 @@ def products(draw):
 
         def plus(a, b, more):
             if a.device.type != "cpu":
-                return [komorebi_nn._C.matmul_plus(a, b, None, more)]
+                return [komorebi_nn._C.matmul_plus(a, b, None, more, None)]
             return [a @ b + more]
 
         return f"matmul plus {list(a.shape)} {list(b.shape)}", [a, b, more], plus
@@ -158,7 +158,7 @@ def convolutions(draw):
         def plus(x, w, more):
             if x.device.type != "cpu":
                 how = [stride] * 2, [k // 2] * 2, [1, 1], 1
-                return [komorebi_nn._C.conv_plus(x, w, None, more, *how)]
+                return [komorebi_nn._C.conv_plus(x, w, None, more, *how, None)]
             return [F.conv2d(x, w, stride=stride, padding=k // 2) + more]
 
         return f"conv2d plus {list(x.shape)} {list(w.shape)}", [x, w, more], plus
