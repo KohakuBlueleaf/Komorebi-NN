@@ -24,6 +24,7 @@ import komorebi_nn
 F32, BF16, I32 = torch.float32, torch.bfloat16, torch.int32
 FILLS = {"nan": math.nan, "1e30": 1e30}
 SIZES = (1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 40, 63, 64, 65, 77, 128, 200, 256, 300)
+TAILS = ("silu", "gelu", "relu")  # nn::Tail's, from 1 on
 
 
 def shape(draw, rank, most=1 << 18, sizes=SIZES):
@@ -191,16 +192,25 @@ def attentions(draw):
     return what, given, call
 
 
+def ended(x, groups, weight, tail):
+    """A group norm and the activation behind it; on the cards one call."""
+    if x.device.type != "cpu":
+        number = 1 + TAILS.index(tail)
+        return komorebi_nn._C.group_norm(x, groups, weight, weight, 1e-5, number)
+    return getattr(F, tail)(F.group_norm(x, groups, weight, weight))
+
+
 def norms(draw):
     dtype = floats(draw)
-    kind = draw.choice(("layer", "layer", "layer", "rms", "group", "batch", "softmax"))
-    if kind in ("group", "batch"):
+    kinds = ("layer", "layer", "layer", "rms", "group", "batch", "softmax", "tail")
+    kind = draw.choice(kinds)
+    if kind in ("group", "batch", "tail"):
         channels = draw.choice((8, 32, 64, 320))
         x = values([draw.choice((1, 2, 3)), channels, *shape(draw, 2, 1 << 12)], dtype)
         last = draw.random() < 0.5
         if last:
             x = x.permute(0, 2, 3, 1).contiguous()
-        groups = draw.choice((1, 4, 8))
+        groups, tail = draw.choice((1, 4, 8)), draw.choice(TAILS)
 
         def call(x, w):
             x = x.permute(0, 3, 1, 2) if last else x
@@ -210,6 +220,13 @@ def norms(draw):
 
         weight = values([channels], dtype)
         what = f"{kind}_norm {list(x.shape)} {'channels last ' * last}{groups} groups"
+        if kind == "tail":
+
+            def with_tail(x, w):
+                x = x.permute(0, 3, 1, 2) if last else x
+                return [ended(x, groups, w, tail)]
+
+            return f"{what}, then {tail}", [x, weight], with_tail
         return what, [x, weight], lambda x, w: with_gradients(call, x, w)
     sizes = shape(draw, draw.choice((2, 3)), sizes=SIZES[1:])
     if draw.random() < 0.25:

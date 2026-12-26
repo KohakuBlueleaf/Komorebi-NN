@@ -1145,7 +1145,8 @@ namespace knn {
         const Input& weight,
         const Input& bias,
         double eps,
-        bool center
+        bool center,
+        nn::Tail tail
     ) {
         const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
         Normalized out = (
@@ -1155,7 +1156,8 @@ namespace knn {
                 permuted(weight, order),
                 permuted(bias, order),
                 eps,
-                center
+                center,
+                tail
             )
         );
         return {
@@ -1197,13 +1199,34 @@ namespace knn {
         };
     }
 
+    namespace {
+
+        // The tail of a normalisation as steps, as its activation alone has them.
+        Value tail_of(Value y, nn::Tail tail, bool half) {
+            switch (tail) {
+                case nn::Tail::Silu:
+                    return half ? silu_short(y) : y / (exp(-y) + 1.0);
+                case nn::Tail::Gelu:
+                    return (
+                        half ? gelu_short(y) : y * erfc(y * -0.70710678118654752) * 0.5
+                    );
+                case nn::Tail::Relu:
+                    return max(y, 0);
+                default:
+                    return y;
+            }
+        }
+
+    }  // namespace
+
     Bridge::Normalized Bridge::normalize_in_order(
         const Input& x,
         uint32_t dims,
         const Input& weight,
         const Input& bias,
         double eps,
-        bool center
+        bool center,
+        nn::Tail tail
     ) {
         usable(x);
         const Dims& shape = x.shape();
@@ -1246,7 +1269,7 @@ namespace knn {
                 v = v + scale.input(bias.dtype());
                 read.push_back(bias);
             }
-            scale.output(v);
+            scale.output(tail_of(v, tail, like == DType::bf16));
             out.y = map(scale, read, {&like, 1})[0];
             return out;
         }
@@ -1286,7 +1309,8 @@ namespace knn {
             eps,
             y,
             center ? operand(mean, at, call, 4) : Operand{},
-            operand(rstd, at, call, 5)
+            operand(rstd, at, call, 5),
+            tail
         );
         return {as_seen(y, x), mean, rstd};
     }

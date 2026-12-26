@@ -84,7 +84,8 @@ namespace knn::host {
             double,
             const Operand&,
             const Operand&,
-            const Operand&
+            const Operand&,
+            nn::Tail tail
         ) override;
         void normalize_backward(
             const Operand&,

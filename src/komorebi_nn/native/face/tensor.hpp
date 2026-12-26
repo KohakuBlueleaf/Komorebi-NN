@@ -204,4 +204,15 @@ namespace knn::face {
     // `t` in the bridge's dtype, readable until `t` is next written.
     Input cast(const at::Tensor& t, DType dtype);
 
+    // torch's group_norm and, with a `tail`, that function of it in the same call: for
+    // a graph that sees that nobody else reads the norm's own result.
+    at::Tensor group_norm(
+        const at::Tensor& x,
+        int64_t groups,
+        const std::optional<at::Tensor>& weight,
+        const std::optional<at::Tensor>& bias,
+        double eps,
+        nn::Tail tail
+    );
+
 }  // namespace knn::face
