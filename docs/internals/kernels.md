@@ -599,11 +599,14 @@ next scores in the other half of Dst.
   asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
-- HiFi2 takes 7 significant bits of a matmul's left operand, cut toward 0. g is cut so where it
-  lies, so that m and g v^T are of one g: each row of D sums to 0 by mathematics, and what is left
-  goes into dq along what the keys share. On a ViT-H's saved blocks the cut takes a third to a
-  tenth off dq's and the weight's error; a part of it stays (`out`'s rounding), largest in the
-  deep blocks, whose tokens are nearly the same.
+- Each row of D sums to 0 by mathematics, and what is left of one goes into dq along what the keys
+  share. Two things keep it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
+  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded, so where one
+  block holds all the keys each row of D is centred, D - r P with r its sum, before D k and D^T q.
+  Where the keys take several blocks or commands the second is not done, and dq and dk are off where
+  tokens are much alike. On a ViT-H/16's blocks 5, 16 and 31 at its third step, dq against float64
+  is 0.20, 0.98, 2.4 without both, 0.069, 0.35, 0.85 with the first and 0.011, 0.025, 0.039 with
+  both (the CPU in bf16: 0.013, 0.047, 0.092).
 - Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
   cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
   of them and cast to all. At a head's end each core of the strip is sent the others' parts of

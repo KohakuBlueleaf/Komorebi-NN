@@ -598,6 +598,7 @@ namespace nn {
             l1_words(arena + p.at_blank)[i] = 0xF149F2CA;
         }
         static_cast<void>(*l1_words(arena + p.at_blank + kSumBytes - 4));
+        fill_tile(arena + p.at_blank + kSumBytes, 0xBF80BF80, 0);  // -1
         const uint32_t tiles = here.in ? uint32_t(p.slots_rows) * p.block_rows : 0;
         for (uint32_t i = 0; i < tiles; ++i) {
             noc_async_read(
