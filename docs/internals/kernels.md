@@ -671,11 +671,13 @@ torch sees them through a view where a matrix has another number of rows.
 
 `normalize_backward` (`norm/row_grad.h`, planned by `plan/row_grad.hpp`) makes dx, dweight and dbias in one
 command, under the same conditions but the last: few long rows are quicker so too, up to the longest
-that fit the arena (one tile row of 96 tiles in bf16: 211 us, and 271 in pieces). A core holds a tile row of g and x with the forward's statistics.
+that fit the arena (one tile row of 128 tiles in bf16, weight and bias: 147 us, and 181 in pieces; an RMS norm of at most
+four such rows is quicker in pieces, one in 101 us). A core holds a tile row of g and x with the forward's statistics.
 Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
 column, a pair of tile columns at a time as they land; then it makes dx of the same pages. The columns' sums
-stay in L1 from row to row, the weight beside them, a strip for each pair: the vector unit makes them of the
-weight's page at a core's first row, and at its last adds up their four rows into pages of sums. Of a matrix'
+stay in L1 from row to row, a strip for each pair, the upper half of a page of fp32; the vector unit spreads the
+weight beside them from its own page each time, and at a core's last row adds up the strips' four rows into pages of
+sums. Kept in the strip, the weight took as much again, and a row of 4,096 columns did not fit. Of a matrix'
 last tile row with 16 rows or fewer only the upper half of a page crosses.
 
 These sums leave the core before it makes dx (`norm/sums.h`). A group is a column of the grid: each core sends
@@ -689,8 +691,9 @@ and dx written at 495.6 GB/s:
 
 | Shape | Floor | Now |
 |---|---:|---:|
-| 2 x 1,024 x 1,280 | 31.7 | 65.4 |
-| 2 x 4,096 x 640 | 63.5 | 105.9 |
+| 2 x 1,024 x 1,280 | 31.7 | 63 |
+| 2 x 4,096 x 640 | 63.5 | 107 |
+| 1 x 2,048 x 4,096 | 101.5 | 182 |
 
 Of a row of 1,280 columns the vector unit takes about 13 us for dx, unpack 7 and pack 5, one after the other.
 
@@ -707,9 +710,14 @@ In a chain, with an earlier cut; before, the gradients were reductions and maps 
 Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
 dweight and dbias; in bf16 the results are within one rounding.
 
-Of rows of 4,096 columns the gradients fit in bf16 only where neither weight nor bias asks for one: 150 to 175 us for one image
-of 2,048 rows. The strips of the columns' sums do not fit beside x and g, and with them five commands take 1,271 us; in
-fp32 that begins at 3,072.
+A core holds a whole tile row of x and g, so the arena bounds the width; past it reductions and maps make the gradients,
+those of 1 x 2,048 x 4,096 in fp32 in 1,590 us. On a grid of 12 x 10 cores the widest rows are, in columns:
+
+| Gradients of | bf16 | fp32 |
+|---|---:|---:|
+| weight and bias | 4,096 | 2,464 |
+| weight alone | 4,480 | 2,624 |
+| neither | 6,112 | 3,072 |
 
 ### Rows that lie otherwise
 

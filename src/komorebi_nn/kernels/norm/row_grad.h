@@ -83,10 +83,11 @@ namespace nn {
         return at < p.pairs() ? at : at - p.pairs();
     }
 
-    // A strip holds three bands of four equal or summed rows for each of two tile
-    // columns: the weight, the sum of g d r, the sum of g.
-    constexpr uint32_t kStripBands = 3;
-    constexpr uint32_t kStripBytes = 4096, kStateBytes = 4096;
+    // A strip holds a pair of tile columns' sums so far, of g d r and of g, a band of
+    // four rows each: the upper half of a page. In the registers the pair's weight
+    // stands below them, a band a column of four equal rows.
+    constexpr uint32_t kStripBands = 2;
+    constexpr uint32_t kStripBytes = 2048, kStateBytes = 4096;
 
     // A band's first row in a register, and its first element in a page of L1.
     constexpr uint32_t band_row(uint32_t band) {
