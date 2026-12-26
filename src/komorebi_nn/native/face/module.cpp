@@ -562,31 +562,37 @@ namespace knn::face {
             free
         );
         // a class of the user's own in Komorebi: komorebi_nn/own.py
+        using OwnWords = std::tuple<
+            std::array<uint32_t, 4>,
+            std::array<uint32_t, 3>,
+            std::vector<int64_t>>;
         m.def(
             "own",
             [](
                 const std::vector<at::Tensor>& tensors,
                 const std::vector<int64_t>& sizes,
                 at::ScalarType dtype,
-                const std::array<uint32_t, 4>& own,
-                const std::array<uint32_t, 3>& device,
-                std::vector<int64_t> arguments
+                std::vector<OwnWords> given  // a card
             ) {
                 const naming::Scope scope("komorebi_nn.kernel");
-                OwnCall call;
-                call.own = {own[0], own[1]};
-                call.handler = own[2];
-                call.cores = own[3];
-                call.device = {device[0], device[1]};
-                call.clear = device[2];
-                call.arguments = std::move(arguments);
+                std::vector<OwnCall> calls;
+                for (auto& [own, device, arguments] : given) {
+                    calls.push_back({
+                        {own[0], own[1]},
+                        {device[0], device[1]},
+                        own[2],
+                        own[3],
+                        device[2],
+                        std::move(arguments),
+                    });
+                }
                 std::vector<Input> in;
                 for (const at::Tensor& t : tensors) {
                     in.push_back(input(t));
                 }
                 return (
                     make(
-                        Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                        Input(bridge().own(calls, in, held_as(dtype), dims(sizes))), dtype
                     )
                 );
             },
