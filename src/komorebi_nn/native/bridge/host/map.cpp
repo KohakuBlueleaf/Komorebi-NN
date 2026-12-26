@@ -127,6 +127,12 @@ namespace knn::host {
                     const double s = 1 / (1 + std::exp(-double(b)));
                     return static_cast<float>(a * (s * (1 + b * (1 - s))));
                 }
+                case Op::gelu_tanh_grad_short: {
+                    const double z = (b + 0.044715 * b * b * b) * 1.5957691216057307;
+                    const double s = 1 / (1 + std::exp(-z));
+                    const double dz = 1.5957691216057307 * (1 + 0.134145 * b * b);
+                    return static_cast<float>(a * (s + b * s * (1 - s) * dz));
+                }
                 case Op::gelu_grad_short: {
                     const double cdf = 0.5 * std::erfc(b * -0.70710678118654752);
                     const double density = std::exp(-0.5 * b * b) * 0.3989422804014327;

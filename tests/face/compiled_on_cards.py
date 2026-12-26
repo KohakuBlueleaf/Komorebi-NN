@@ -135,7 +135,7 @@ class WrittenOut(nn.Module):
         half = self.put(x)  # bf16 under autocast
         weight = self.weight.to(half.dtype)
         first = self.weight * self.scaled(x)[0]
-        second = weight * self.scaled(half)[0]
+        second = weight * self.scaled(half)[0] + self.weight * self.scaled(half)[0]
         other = weight * self.scaled(half, 1)[0]
         more = self.scaled(x * 2)[0] * (1 + self.weight)
         again, variance = self.scaled(x + 1)
