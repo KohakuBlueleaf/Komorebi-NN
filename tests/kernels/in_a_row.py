@@ -44,7 +44,7 @@ def product(draw):
 
         def call(x, y, more, bias=None):
             if x.device.type != "cpu":
-                return komorebi_nn._C.matmul_plus(x, y, bias, more)
+                return komorebi_nn._C.matmul_plus(x, y, bias, more, None)
             return x @ y + more + (0 if bias is None else bias)
 
         weights = [y, draw.normal(*lead, rows, o), *draw.of([], [draw.normal(o)])]
@@ -71,7 +71,7 @@ def convolution(draw):
         more, b = rest[0] if plus else None, (*rest, None)[plus]
         if plus and x.device.type != "cpu":
             how = [stride] * 2, [pad] * 2, [1, 1], groups
-            return komorebi_nn._C.conv_plus(x, w, b, more, *how)
+            return komorebi_nn._C.conv_plus(x, w, b, more, *how, None)
         y = F.conv2d(x, w, b, stride, pad, 1, groups)
         return y + more if plus else y
 
