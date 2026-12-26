@@ -995,6 +995,27 @@ namespace knn {
         return image_of(out);
     }
 
+    Input Bridge::rows(const Input& in) {
+        const Dims& shape = in.shape();
+        const int64_t wide = shape.back(), rows = shape.count() / wide;
+        const Lies now = lies(usable(in), cards_);
+        const Placement first = Placement::split(0);
+        const bool halves = now.kept && now.at == first && shape[0] % cards_ == 0;
+        const Placement at = halves ? first : kSame;
+        const Tensor made = fresh(in.dtype(), {rows, wide}, at);
+        if (made.layout != Layout::tile) {
+            return {};
+        }
+        ++counters_.calls;
+        const Operand from = located(in, at);
+        with_room([&] {
+            device_->write(
+                WriteOp::put, located(Input(made, View::whole(shape)), at), from
+            );
+        });
+        return made;
+    }
+
     Input Bridge::cast(const Input& in, DType dtype) {
         if (in.dtype() == dtype) {
             return in;
