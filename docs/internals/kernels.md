@@ -744,8 +744,21 @@ any order, so an image with height and width exchanged is not copied. Three more
 - Fewer than 16 channels leave tiles almost empty. Several such images are one image of all their channels, side by
   side, with as many times the groups; weight and bias are repeated and their gradients summed over the images.
 
-The gradients' kernel makes dx even where nobody asks for it (the first layer's): 174 us for 2 x 320 x 128 x 128, where
-the two sums alone, as reductions, took 1,108.
+**Halves.** Both kernels can stop early (`kNoResult`): mover A has nothing more made once the statistics, or the
+gradients' sums, are whole. Without y the first gives the mean and the variance (`Device::statistics`), what a batch norm
+over cards combines, and what `batch_norm_update_stats` asks for; without dx the second gives dweight and dbias, all that a
+first layer needs. With a channel a group the other halves are maps, for each constant is one value a column: with r =
+rstd, w the weight, S and B the sums dweight and dbias and n the pixels, y = x (r w) + (bias - mean r w) and dx = g (r w) -
+x (r r w S / n) + r w (mean r S / n - B / n).
+
+| Batch norm, bf16, us of the card | Whole | Statistics | Gradients | Their sums alone |
+|---|---:|---:|---:|---:|
+| 2 x 320 x 128 x 128 | 120 | 74 | 183 | 135 |
+| 8 x 64 x 112 x 112 | 107 | 65 | 161 | 112 |
+| 16 x 128 x 28 x 28 | 40 | 29 | 60 | 47 |
+
+As reductions the sums of the first took 1,108. A batch norm with kept statistics is a map; of more than a million
+elements its factor and addend are made once a channel by a small map before it: the first in 167 us, 302 before.
 
 One P150A, bf16, HiFi2, microseconds of the card, weight and bias, before and now; "convolution" is an image as one
 leaves it, "host" one that lies as torch has it on the host:

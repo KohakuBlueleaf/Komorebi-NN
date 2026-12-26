@@ -1254,6 +1254,26 @@ namespace knn {
         };
     }
 
+    std::pair<Input, Input> Bridge::statistics(const Input& x, uint32_t dims) {
+        const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
+        const Input in = permuted(usable(x), order);
+        const uint32_t over = permuted(dims, order);
+        const Lies now = lies(in, cards_);
+        const bool parts = now.at.kind == Placement::kSplit && (over >> now.at.at & 1);
+        const Placement at = now.kept && !parts ? now.at : kSame;
+        const Dims stats = reduced(in.shape(), over, true);
+        const Tensor mean = fresh(DType::fp32, stats, at);
+        const Tensor var = fresh(DType::fp32, stats, at);
+        ++counters_.calls;
+        device_->statistics(
+            operand(in, at, Call::normalize, 0),
+            over,
+            Operand(mean, cards_),
+            Operand(var, cards_)
+        );
+        return {permuted(Input(mean), back), permuted(Input(var), back)};
+    }
+
     Bridge::NormalizeGrads Bridge::normalize_backward(
         const Input& grad,
         const Input& x,
@@ -1511,12 +1531,7 @@ namespace knn {
                 ? in_line(weight, beside(weight.shape(), at), call, 4)
                 : read(weight, 4)
         };
-        // of images in pixels one command makes all three: 169 us of 2 x 320 x 128 x
-        // 128, where the sums alone take two of 1,108
-        const bool all = (
-            grouped(shape, dims) && dims != 0b1100 && x.base.layout == Layout::tile
-        );
-        const Operand dx = wanted[0] || all ? fresh_as(x, at, call, 5) : Operand{};
+        const Operand dx = wanted[0] ? fresh_as(x, at, call, 5) : Operand{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
             from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
@@ -1525,7 +1540,7 @@ namespace knn {
             dw = dw ? combined(dw, like, open) : Tensor{};
             db = db ? combined(db, like, open) : Tensor{};
         }
-        return {wanted[0] ? as_seen(dx, x) : Input{}, dw, db};
+        return {dx ? as_seen(dx, x) : Input{}, dw, db};
     }
 
     // ---- contract ----

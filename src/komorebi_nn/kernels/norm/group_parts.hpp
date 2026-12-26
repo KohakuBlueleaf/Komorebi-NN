@@ -253,7 +253,9 @@ namespace nn {
                         n
                     )
                 );
-                __riscv_vsse32_v_f32m4(&from[first].rstd, 16, roots_of(var, n), n);
+                __riscv_vsse32_v_f32m4(
+                    &from[first].rstd, 16, p_.makes() ? roots_of(var, n) : var, n
+                );
             }
             settle_stores(reinterpret_cast<uint32_t>(&from[all - 1].rstd));
         }

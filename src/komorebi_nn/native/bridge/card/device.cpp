@@ -986,6 +986,21 @@ namespace knn {
             });
     }
 
+    void CardDevice::statistics(
+        const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
+    ) {
+        run("statistics",
+            {mean.base, var.base, x.base},
+            CallKey::of(dims, x, mean, var),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (x.local(see.card).count() != 0) {
+                    plan::plan_statistics(
+                        see(x), dims, see(mean), see(var), at, commands
+                    );
+                }
+            });
+    }
+
     void CardDevice::normalize_backward(
         const Operand& grad,
         const Operand& x,

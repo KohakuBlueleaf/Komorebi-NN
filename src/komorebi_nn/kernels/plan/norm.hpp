@@ -179,7 +179,7 @@ namespace nn::plan {
         if (
             rows ||
             plan_groups(
-                x, weight, bias, dims, eps, y, mean, rstd, within, card, commands
+                x, weight, bias, dims, eps, &y, mean, rstd, within, card, commands
             )
         ) {
             if (tail != (rows ? Tail::None : within)) {
@@ -268,6 +268,43 @@ namespace nn::plan {
             root(alone);
             plan_map(alone.give(0), alone.inputs, {rstd}, {}, card, commands);
         }
+    }
+
+    // The mean and the variance of x over `dims`.
+    inline void plan_statistics(
+        const View& x,
+        uint32_t dims,
+        const View& mean,
+        const View& var,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        if (plan_groups(
+            x,
+            nullptr,
+            nullptr,
+            dims,
+            0,
+            nullptr,
+            &mean,
+            var,
+            Tail::None,
+            card,
+            commands
+        )) {
+            return;
+        }
+        Steps values;
+        values.read(0, x);
+        plan_reduce(
+            {ReduceOp::var, dims},
+            values.give(0),
+            values.inputs,
+            x.sizes,
+            {var, mean},
+            card,
+            commands
+        );
     }
 
     // With n = (x - mean) rstd and g = grad weight: dx = rstd (g - mean of g - n mean
