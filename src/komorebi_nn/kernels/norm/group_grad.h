@@ -2,7 +2,8 @@
 // normalisation, a core holds its own of x and of g, y's gradient. With d = x - mean
 // and r = rstd it adds up g and g d by column. Of a group's columns, times their
 // weights w, come a = mean(g w) and b = mean(g w d r), and dx = g (r w) - d (r r b) - r
-// a. Of all images' columns come dbias = sum(g) and dweight = sum(g d) r.
+// a. Of all images' columns come dbias = sum(g) and dweight = sum(g d) r; where no dx
+// is asked for these alone.
 #pragma once
 
 #include <stdint.h>

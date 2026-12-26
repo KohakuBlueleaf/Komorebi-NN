@@ -42,7 +42,8 @@ namespace nn {
     constexpr uint32_t kTagGather = 9;
     constexpr uint32_t kTagBias = 10;
     constexpr uint32_t kTagResults = 11;  // of writes
-    static_assert(kTagB + kMostSlots <= kTagGather && kTagResults < 16);
+    constexpr uint32_t kTagPlus = 12;
+    static_assert(kTagB + kMostSlots <= kTagGather && kTagPlus < 16);
 
     // Reads chunks of whole pages, those at one place under a transaction id of their
     // own: a chunk's lines are rows of a, or columns of b.

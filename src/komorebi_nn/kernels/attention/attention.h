@@ -31,6 +31,9 @@ namespace nn {
         // fp32 tiles; -1e30 where a query does not see a key.
         HeadPages mask;
         uint8_t masked, causal;  // causal: query r sees keys 0 .. r
+        // Or a mask alike for all queries of a head, its raw rows (`mask`: elements),
+        // which the movers read: padding says what keys are seen, else it is added.
+        uint8_t lengths;
 
         // Dropout: a weight's number is its batch, head, query and key times the steps
         // (even; a key's 1), and it is kept where that draw is below `below`, of 2^16.
@@ -55,9 +58,10 @@ namespace nn {
             return causal && row < keys ? row + 1 : keys;
         }
 
-        // Tile rows of the mask for `rows` of queries: one where they are all alike.
+        // Tile rows of the mask for `rows` of queries: one where they are all alike;
+        // of a raw row, with causal, a second for the diagonal.
         uint32_t mask_rows(uint32_t rows) const {
-            return mask.row == 0 ? 1 : rows;
+            return lengths ? 1 + causal : mask.row == 0 ? 1 : rows;
         }
     };
 
@@ -79,6 +83,43 @@ namespace nn {
                     : kLastKeys
         );
     }
+
+    // What a turn with a raw mask sees: key tiles [first, first + tiles) of its head,
+    // what to hide in the first and last, or all of them with the row's tiles added.
+    struct Range {
+        uint32_t first, tiles;
+        bool head, tail, general;
+
+        uint32_t word() const {
+            return (
+                first | tiles << 12 | uint32_t(head) << 24 | uint32_t(tail) << 25 |
+                uint32_t(general) << 26
+            );
+        }
+
+        static Range of(uint32_t word) {
+            return {
+                word & 0xFFF,
+                word >> 12 & 0xFFF,
+                (word >> 24 & 1) != 0,
+                (word >> 25 & 1) != 0,
+                (word >> 26 & 1) != 0
+            };
+        }
+    };
+
+    // What the heads of a core's turns see, from its first head on: each a range and
+    // the columns hidden in its ends.
+    struct RowTable {
+        static constexpr uint32_t kEach = 8;  // bytes
+
+        static uint32_t entry(uint32_t at, uint32_t i) {
+            return at + i * kEach;
+        }
+    };
+
+    // What a tile of a turn's steps hides, a bit each: its index among them.
+    enum TurnKeys : uint8_t { kHideTail = 1, kHideLater = 2, kHideHead = 4 };
 
     struct Attention {
         HeadPages q, k, v, out;     // their batches: the heads, `runs` of them
@@ -109,6 +150,10 @@ namespace nn {
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_norm;            // a tile the largest norm of rows is read from
+        // Of a raw mask: for each mover a row buffer and the table of what the core's
+        // heads see (RowTable), and each q slot's 8 tiles.
+        uint32_t at_row[2], at_table[2], at_turns;  // a row buffer and table a mover
+        uint32_t per_scale;  // fp32: 1 over the scale, of a raw row that is added
         // The short form takes a block of keys while the bits of the largest |q row|^2
         // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
         int32_t short_limit;
@@ -131,11 +176,16 @@ namespace nn {
     }
 
     // An attention's first block is small: compute starts on it while the rest lands.
-    inline Band key_block(const Attention& p, uint32_t block) {
+    // Of `keys` key tiles, counted from the first of them.
+    inline Band key_block(const Attention& p, uint32_t block, uint32_t keys) {
         const uint32_t at = block == 0 ? 0 : p.first_keys + (block - 1) * p.block_keys;
         return ProductBlock::cut(
-            {0, p.keys}, false, at, block == 0 ? p.first_keys : p.block_keys
+            {0, keys}, false, at, block == 0 ? p.first_keys : p.block_keys
         );
+    }
+
+    inline Band key_block(const Attention& p, uint32_t block) {
+        return key_block(p, block, p.keys);
     }
 
     // Blocks of keys of a turn.
@@ -154,8 +204,11 @@ namespace nn {
     template <typename Shape>
     inline uint32_t mask_bytes(const Shape& p) {
         const uint32_t tiles = p.weights.mask_rows(p.block_rows) * p.block_keys;
+        const Weights& w = p.weights;
         return (
-            p.weights.masked ? kMaskSlots * tiles * tile_bytes(p.weights.mask.type) : 0
+            w.masked || w.lengths
+                ? kMaskSlots * tiles * tile_bytes(w.lengths ? kFp32 : w.mask.type)
+                : 0
         );
     }
 

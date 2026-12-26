@@ -48,10 +48,11 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         const GroupShape shape(x, dims);
-        if (!shape.fits || mean == nullptr || dx == nullptr) {
+        if (!shape.fits || mean == nullptr) {
             return false;
         }
         GroupGrad p{};
+        p.y = kNoResult;
         Command command;
         const auto pages = [&](
             const View& view, uint32_t& at, uint32_t& page, bool to
@@ -71,14 +72,14 @@ namespace nn::plan {
             step = shape.images == 1 ? 0 : view.strides[0];
             command.reads.push_back(at);
             return (
-                !view.store.tiles && view.store.type == kFp32 &&
+                view.offset >= 0 && !view.store.tiles && view.store.type == kFp32 &&
                 view.sizes[0] == shape.images && view.sizes[2] == shape.groups &&
                 (shape.groups == 1 || view.strides[2] == 1)
             );
         };
         if (
             !pages(x, p.x, p.x_page, false) || !pages(g, p.g, p.g_page, false) ||
-            !pages(*dx, p.y, p.y_page, true) ||
+            (dx != nullptr && !pages(*dx, p.y, p.y_page, true)) ||
             !stats(*mean, p.mean, p.mean_first, p.mean_step) ||
             !stats(rstd, p.rstd, p.rstd_first, p.rstd_step)
         ) {

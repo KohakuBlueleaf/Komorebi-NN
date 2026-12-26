@@ -288,11 +288,11 @@ of 2^-24 of the result, on about 16,000 values an operand type that include the 
 
 ## A product
 
-`nn::Product` (`contract/product.h`) is `out[i, j] = sum over k of a[i, k] b[k, j] + bias[j]`. A
-convolution is the same product: k runs over taps and channels, and a's rows for a tap are
-other rows of its storage, which the movers gather by a table the planner made. No line of the
-kernels asks which of the two it runs. An operand the movers cannot read this way is copied by
-a move first.
+`nn::Product` (`contract/product.h`) is `out[i, j] = sum over k of a[i, k] b[k, j] + bias[j] +
+plus[i, j]`, the last two where they are given. A convolution is the same product: k runs over
+taps and channels, and a's rows for a tap are other rows of its storage, which the movers gather
+by a table the planner made. No line of the kernels asks which of the two it runs. An operand the
+movers cannot read this way is copied by a move first.
 
 - Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
@@ -358,6 +358,55 @@ The rest is a chunk's start, sums loaded and packed, the first chunk and the las
 of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the image, a core's block of
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
+
+### A product that adds a tensor
+
+`out = a b + bias + plus` is one call: a residual's `x + h` costs neither the write of h nor the
+two reads and the write of a map. `plus` has the result's shape and is bf16 or fp32.
+
+- Mover B reads the tiles of `plus` that its core sums, while the block's chunks come: all but the last
+  `Product::ahead` chunks have some. Asked for at once they hold up the chunks (up to 31 us a call);
+  with `ahead` of 0, 1 or 2 the times are within 8 us of each other.
+- Compute adds them to the finished sums in L1, in fp32, before the result is rounded. So the
+  result is rounded once, where a product and a map round twice: at HiFi2 the error against float64
+  is 0.0029 of the result for 0.0032, at HiFi4 0.0017 for 0.0022.
+- `plus` has to lie as the result does. Where it does not, the planner copies it first; that too
+  was quicker than two calls for each of the four shapes tried, by 49 to 277 us at HiFi2.
+- The result may be written over `plus`: a page of it is read by the core that later writes it.
+- A product without `plus` takes what it took before.
+
+Microseconds of a call in a chain, bf16, HiFi2, one P150A at 1,350 MHz, two images or batches where no
+other number is given. "Alone" is the product without the sum.
+
+| Shape | Alone | Product, then a map | One call | Saved |
+|---|---:|---:|---:|---:|
+| 1,024 x 1,280 to 1,280 | 72 | 120 | 80 | 39 |
+| 1,024 x 5,120 to 1,280 | 159 | 206 | 161 | 45 |
+| 4,096 x 640 to 640 | 71 | 162 | 105 | 57 |
+| 4,096 x 2,560 to 640 | 170 | 271 | 192 | 79 |
+| 3 x 3, 1,280 to 1,280, 32 x 32 | 352 | 398 | 359 | 39 |
+| 3 x 3, 640 to 640, 64 x 64 | 373 | 465 | 369 | 96 |
+| 3 x 3, 320 to 320, 128 x 128 | 465 | 648 | 478 | 170 |
+| 3 x 3, 512 to 512, 1 of 128 x 128 | 605 | 755 | 631 | 124 |
+| 3 x 3, 512 to 512, 1 of 256 x 256 | 2,343 | 2,899 | 2,604 | 295 |
+
+What the math CPU waits for (`docs/measure/cores.py`), the mean of the cores as shares of the command,
+without and with `plus`; "tokens" has the wait for `plus`, for sums and for the bias:
+
+| Shape | Tokens | a | b |
+|---|---:|---:|---:|
+| 1,024 x 1,280 to 1,280 | 0.00, 0.10 | 0.15, 0.04 | 0.04, 0.14 |
+| 1,024 x 5,120 to 1,280 | 0.05, 0.05 | 0.08, 0.08 | 0.06, 0.06 |
+| 4,096 x 640 to 640 | 0.00, 0.16 | 0.52, 0.12 | 0.00, 0.02 |
+| 4,096 x 2,560 to 640 | 0.07, 0.07 | 0.08, 0.12 | 0.12, 0.13 |
+| 3 x 3, 1,280 to 1,280, 32 x 32 | 0.02, 0.02 | 0.12, 0.13 | 0.13, 0.15 |
+| 3 x 3, 640 to 640, 64 x 64 | 0.02, 0.03 | 0.23, 0.13 | 0.08, 0.08 |
+| 3 x 3, 320 to 320, 128 x 128 | 0.01, 0.02 | 0.28, 0.25 | 0.04, 0.05 |
+| 3 x 3, 512 to 512, 1 of 128 x 128 | 0.03, 0.03 | 0.22, 0.23 | 0.17, 0.21 |
+| 3 x 3, 512 to 512, 1 of 256 x 256 | 0.01, 0.01 | 0.08, 0.09 | 0.06, 0.10 |
+
+Small products wait for `plus` itself: they have few chunks to read it beside. The last shape ends late
+in the grid's top rows, with `plus` or without: with it the median core is done after 0.73 of the time.
 
 ### Which operand loses a bit at HiFi2
 
@@ -744,8 +793,21 @@ any order, so an image with height and width exchanged is not copied. Three more
 - Fewer than 16 channels leave tiles almost empty. Several such images are one image of all their channels, side by
   side, with as many times the groups; weight and bias are repeated and their gradients summed over the images.
 
-The gradients' kernel makes dx even where nobody asks for it (the first layer's): 174 us for 2 x 320 x 128 x 128, where
-the two sums alone, as reductions, took 1,108.
+**Halves.** Both kernels can stop early (`kNoResult`): mover A has nothing more made once the statistics, or the
+gradients' sums, are whole. Without y the first gives the mean and the variance (`Device::statistics`), what a batch norm
+over cards combines, and what `batch_norm_update_stats` asks for; without dx the second gives dweight and dbias, all that a
+first layer needs. With a channel a group the other halves are maps, for each constant is one value a column: with r =
+rstd, w the weight, S and B the sums dweight and dbias and n the pixels, y = x (r w) + (bias - mean r w) and dx = g (r w) -
+x (r r w S / n) + r w (mean r S / n - B / n).
+
+| Batch norm, bf16, us of the card | Whole | Statistics | Gradients | Their sums alone |
+|---|---:|---:|---:|---:|
+| 2 x 320 x 128 x 128 | 120 | 74 | 183 | 135 |
+| 8 x 64 x 112 x 112 | 107 | 65 | 161 | 112 |
+| 16 x 128 x 28 x 28 | 40 | 29 | 60 | 47 |
+
+As reductions the sums of the first took 1,108. A batch norm with kept statistics is a map; of more than a million
+elements its factor and addend are made once a channel by a small map before it: the first in 167 us, 302 before.
 
 One P150A, bf16, HiFi2, microseconds of the card, weight and bias, before and now; "convolution" is an image as one
 leaves it, "host" one that lies as torch has it on the host:

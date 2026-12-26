@@ -9,6 +9,7 @@
 #include "../common/watch.hpp"
 #include "cells.hpp"
 #include "pages.hpp"
+#include "stream.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
@@ -19,6 +20,7 @@ namespace nn {
         uint32_t summed;  // pack: this core's sums of a block are whole
         uint32_t came;    // mover B: the others' sums are here
         uint32_t made;    // pack: a block's result is ready to be written
+        uint32_t plus;    // mover B: what is added to a block's result is here
     };
 
     // The bias of the columns of each block, or once of all blocks where they have the
@@ -347,6 +349,121 @@ namespace nn {
         const uint32_t arena_, cells_, summed_, came_, total_;
         uint32_t number_ = 0;
         State state_ = kSummed;
+    };
+
+    // Brings what is added to each block's result, of the tiles this core finishes.
+    template <typename Core>
+    class Added {
+    public:
+        Added(
+            Core& core,
+            const Product& p,
+            const Seat& here,
+            uint32_t arena,
+            uint32_t token,
+            const Receiver<Core>& chunks
+        ) :
+            p_(p),
+            here_(here),
+            chunks_(chunks),
+            at_(arena + plus_place(p, here)),
+            token_(token),
+            total_(p.adds ? blocks_of(p) : 0) {
+            core.produce(token);
+        }
+
+        bool done() const {
+            return number_ == total_;
+        }
+
+        void clear() {
+        }
+
+        bool step() {
+            if (done()) {
+                return false;
+            }
+            if (state_ == kFree) {
+                if (unread(token_) != 0) {
+                    return false;
+                }
+                block_ = ProductBlock(p_, here_, number_);
+                const Band own = band(block_.tiles(), here_.shares, here_.share);
+                tile_ = own.first;
+                own_ = own.count;
+                end_ = own.first + own.count;
+                to_ = at_;
+                state_ = kReads;
+                return true;
+            }
+            if (state_ == kReads) {
+                const uint32_t to = allowed();
+                if (tile_ >= to && tile_ < end_) {
+                    return false;
+                }
+                read_some(to);
+                state_ = tile_ < end_ ? kReads : kComes;
+                return true;
+            }
+            if (!ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagPlus)) {
+                return false;
+            }
+            cb_push_back(token_, 1);
+            ++number_;
+            state_ = kFree;
+            return true;
+        }
+
+#if defined(NN_WATCH)
+        uint32_t why() const {
+            return (
+                done()
+                    ? watch::kDone
+                    : state_ == kFree
+                        ? watch::kCompute
+                        : watch::kDram
+            );
+        }
+#endif
+
+    private:
+        // Up to which tile the block's may be asked for: as many of them as have come of
+        // its chunks of b but the last `ahead`. All cores' at once hold up the chunks.
+        uint32_t allowed() const {
+            const uint32_t chunks = p_.groups * p_.pieces;
+            if (p_.held_b || chunks <= p_.ahead) {
+                return end_;
+            }
+            const uint32_t before = number_ * chunks * p_.parts_b;
+            const uint32_t all = (chunks - p_.ahead) * p_.parts_b, came = chunks_.came();
+            const uint32_t some = came < before ? 0 : std::min(came - before, all);
+            const uint32_t first = end_ - own_;
+            return first + own_ * some / all;
+        }
+
+        // Some of the block's tiles, up to `to`.
+        void read_some(uint32_t to) {
+            const uint32_t bytes = tile_bytes(p_.plus_type);
+            noc_async_read_set_trid(kTagPlus);
+            for (uint32_t n = 0; n < 4 && tile_ < to; ++n, ++tile_, to_ += bytes) {
+                const uint32_t page = out_page(p_, block_, tile_);
+                noc_async_read_one_packet(
+                    page_noc(p_.plus, page, bytes, 0), to_, bytes
+                );
+            }
+            noc_async_read_set_trid(0);
+        }
+
+        enum State : uint32_t { kFree, kReads, kComes };
+
+        const Product& p_;
+        const Seat& here_;
+        const Receiver<Core>& chunks_;
+        const uint32_t at_, token_, total_;
+        uint32_t number_ = 0;
+        ProductBlock block_{p_, here_, 0};
+        uint32_t tile_ = 0, own_ = 0, end_ = 0, to_ = 0;
+        State state_ = kFree;
     };
 
     // Writes the blocks' results that this mover has to write.

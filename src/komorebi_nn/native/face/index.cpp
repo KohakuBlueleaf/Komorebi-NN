@@ -2,6 +2,7 @@
 #include <ATen/ExpandUtils.h>
 #include <ATen/native/IndexingUtils.h>
 
+#include "bridge/recorder.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -1197,10 +1198,22 @@ namespace knn::face {
             );
         }
 
+        // A check of values in a trace, which cannot read them (one_hot's classes): the
+        // card says that an index is outside its dim where `right` is false.
+        void assert_async(const T& right, std::string_view message) {
+            const std::string text = "_assert_async(\"" + std::string(message) + "\")";
+            const naming::Scope scope(lasting(text));
+            const T one = at::zeros({1}, right.options().dtype(at::kFloat));
+            Map m({1});
+            const T wrong = m.result(at::kInt, m(right.reshape({1})) == 0);
+            bridge().gather(input(one), 0, input(wrong));
+        }
+
     }  // namespace
 
     KNN_OPS(m) {
         op(m, "gather.out", &gather_out);
+        op(m, "_assert_async.msg", &assert_async);
         op(m, "index_select", &index_select);
         op_out(m, "index_select.out", &index_select);
         op(m, "take", &take);

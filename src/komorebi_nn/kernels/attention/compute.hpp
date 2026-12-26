@@ -286,6 +286,15 @@ namespace nn {
                 );
                 first_ = turns.first;
                 head_ = w_.head_number(turns.run);
+                masked_ = w_.masked;
+                blank_ = 0;
+                if (
+                    w_.lengths &&
+                    !take_range(turn % p_.slots_q, turns.run, turns.count)
+                ) {
+                    ok = false;
+                    break;
+                }
                 // the short form while the rows' and each block's norms allow it
                 short_ = p_.short_limit >= 0 && turns.count != 0;
                 short_rows_ = 0;
@@ -298,7 +307,7 @@ namespace nn {
                             kChunkB,
                             (
                                 compute_.wait_front(ready_.b, 1) &&
-                                (!w_.masked || compute_.wait_front(ready_.words, 1))
+                                (!words_ || compute_.wait_front(ready_.words, 1))
                             )
                         )
                     );
@@ -306,7 +315,7 @@ namespace nn {
                         NN_EVENT(kStarts, block);
                         ok = attend(turns.count, i, block);
                         cb_pop_front(ready_.b, 1);
-                        if (w_.masked) {
+                        if (words_) {
                             cb_pop_front(ready_.words, 1);
                         }
                     }
@@ -334,7 +343,55 @@ namespace nn {
         }
 
         uint32_t seen(uint32_t row) const {
-            return w_.seen(place(row), p_.keys);
+            if (!w_.lengths) {
+                return w_.seen(place(row), p_.keys);
+            }
+            // from the turn's first key tile
+            const uint32_t all = w_.seen(place(row), p_.keys);
+            const uint32_t end = range_.first + range_.tiles;
+            const uint32_t last = all < end ? all : end;
+            return last > range_.first ? last - range_.first : 0;
+        }
+
+        // The turn's range, from mover A's table of the core's heads; rows that see no
+        // key get sums of 0 and no v.
+        bool take_range(uint32_t slot, uint32_t run, uint32_t rows) {
+            uint32_t word = 0;
+            const uint32_t at = RowTable::entry(
+                arena_ + p_.at_table[0], run - here_.rows.first / p_.rows
+            );
+            UNPACK((invalidate_l1_cache()));
+            UNPACK((word = *l1_words(at)));
+            UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, word)));
+            UNPACK((compute_.hand(ckernel::ThreadId::PackThreadId, word)));
+            MATH((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
+            PACK((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
+            range_ = Range::of(word);
+            masked_ = range_.general;
+            turn_tiles_ = arena_ + p_.at_turns + slot * 8 * kBf16Tile;
+            for (uint32_t row = 0; row < rows; ++row) {
+                // causal, a row of the first key tile may see no key of it: as masked
+                masked_ |= w_.causal && range_.head && place(row) == range_.first;
+                if (seen(row) != 0) {
+                    continue;
+                }
+                blank_ |= 1u << row;
+                tile_regs_acquire_math_clear();
+                tile_regs_commit();
+                tile_regs_wait();
+                pack_wide(true);
+                pack_adds(false);
+                for (uint32_t j = 0; j <= p_.value; ++j) {
+                    write_at(wide_, sum(row, j));
+                    pack_tile<true>(0, wide_, 0);
+                }
+                tile_regs_release_math_clear();
+                if (!settled()) {
+                    return false;
+                }
+                make_state(row, kStates - 1);
+            }
+            return blank_ == 0 || settled();
         }
 
         // A row's state after step `step`; kStates of them are kept.
@@ -456,9 +513,15 @@ namespace nn {
         // Math makes a step's scores while pack does the vector unit's work on the one
         // before; two rows take turns, and their values meet between the next two's.
         bool attend(uint32_t rows, uint32_t number, uint32_t block) {
-            const Band keys = key_block(p_, number);
-            begin_ = keys.first;
-            masks_ = w_.masked ? arena_ + mask_slot(p_, block) : 0;
+            const Band keys = key_block(
+                p_, number, w_.lengths ? range_.tiles : p_.keys
+            );
+            if (keys.count == 0) {
+                return true;
+            }
+            block_first_ = keys.first;
+            begin_ = (w_.lengths ? range_.first : 0) + keys.first;
+            masks_ = masked_ ? arena_ + mask_slot(p_, block) : 0;
             k_ = (
                 arena_ + p_.at_k +
                 block % p_.slots_k * block_tiles(p_, p_.block_keys) * kBf16Tile
@@ -543,7 +606,11 @@ namespace nn {
                 return false;  // the state the step begins from
             }
             const uint32_t last = (
-                last_keys(w_, place(row.row), first + at + n - 1, p_.keys, p_.rest)
+                w_.lengths
+                    ? hidden(row.row, first + at, n)
+                    : last_keys(
+                          w_, place(row.row), first + at + n - 1, p_.keys, p_.rest
+                      )
             );
             if (!score(row, at, n, step, last)) {
                 return false;
@@ -605,14 +672,18 @@ namespace nn {
                 load_wide(state(row.row, step + kStates - 1), 3);
                 reconfig_data_format_srca(wide_, right_);
             }
-            load_last(last, arena_ + p_.at_mask, count - 1);
-            if (w_.masked) {
-                const uint32_t line = w_.mask_rows(row.row + 1) - 1;
-                load_masks(
-                    w_.mask.type,
-                    masks_ + (line * tiles_ + at) * tile_bytes(w_.mask.type),
-                    count
-                );
+            if (w_.lengths) {
+                load_hidden(row.row, at, count, last);
+            } else {
+                load_last(last, arena_ + p_.at_mask, count - 1);
+                if (w_.masked) {
+                    const uint32_t line = w_.mask_rows(row.row + 1) - 1;
+                    load_masks(
+                        w_.mask.type,
+                        masks_ + (line * tiles_ + at) * tile_bytes(w_.mask.type),
+                        count
+                    );
+                }
             }
             read_at(left_, q_ + row.row * p_.head * kBf16Tile);
             read_at(right_, k_ + at * kBf16Tile);
@@ -644,7 +715,7 @@ namespace nn {
                 if (short_) {
                     make_powers<false, true>(count);
                 } else {
-                    w_.masked ? make_powers<true>(count) : make_powers<false>(count);
+                    masked_ ? make_powers<true>(count) : make_powers<false>(count);
                 }
                 pack_end();
                 pack_wide(false);
@@ -673,7 +744,7 @@ namespace nn {
                     if (short_) {
                         make_power<false, true>(i, count);
                     } else {
-                        w_.masked ? make_power<true>(i, count)
+                        masked_ ? make_power<true>(i, count)
                                   : make_power<false>(i, count);
                     }
                     after_vector();
@@ -781,7 +852,7 @@ namespace nn {
             if (!arrived(row.item)) {
                 return false;
             }
-            const uint32_t start = begin_ / kStep;
+            const uint32_t start = block_first_ / kStep;
             if (short_) {
                 return sum_keys(row, 0, row.end, start != 0);
             }
@@ -827,7 +898,8 @@ namespace nn {
             write_at(left_, arena_ + p_.at_out);
             reconfig_data_format_srca(right_, wide_);
             copy_init(wide_);
-            const uint32_t most = w_.masked ? kStep - 1 : kStep;  // v's place in Dst
+            const bool blanks = masked_ || blank_ != 0;
+            const uint32_t most = blanks ? kStep - 1 : kStep;  // v's place in Dst
             for (uint32_t row = 0; row < rows; ++row) {
                 for (uint32_t j = 0; j < p_.value; j += most) {
                     const uint32_t n = p_.value - j < most ? p_.value - j : most;
@@ -835,14 +907,14 @@ namespace nn {
                     for (uint32_t i = 0; i < n; ++i) {
                         load_wide(sum(row, j + i), i);
                     }
-                    if (w_.masked) {
+                    if (blanks) {
                         load_wide(last_state(row), 2);
                     }
                     load_wide(sum(row, p_.value), 3);
                     tile_regs_commit();
                     tile_regs_wait();
                     pack_begin();
-                    PACK((vec::divide(n, w_.times, w_.masked)));
+                    PACK((vec::divide(n, w_.times, blanks)));
                     pack_end();
                     for (uint32_t i = 0; i < n; ++i) {
                         pack_tile<true>(i, left_, row * p_.value + j + i);
@@ -871,7 +943,49 @@ namespace nn {
 
         // The state after the last keys the row sees.
         uint32_t last_state(uint32_t row) const {
+            if ((blank_ >> row & 1) != 0) {
+                return state(row, kStates - 1);
+            }
             return state(row, (seen(row) - 1) / kStep);
+        }
+
+        // What the step of key tiles [at, at + n) of the range hides, of a row: in its
+        // last tile, and with one tile in its first too (TurnKeys).
+        uint32_t hidden(uint32_t row, uint32_t at, uint32_t n) const {
+            const uint32_t last = at + n - 1;
+            if (range_.general) {
+                return w_.causal && range_.first + last == place(row) ? kHideLater : 0;
+            }
+            uint32_t bits = range_.tail && last + 1 == range_.tiles ? kHideTail : 0;
+            bits |= w_.causal && range_.first + last == place(row) ? kHideLater : 0;
+            bits |= n == 1 && range_.head && last == 0 ? kHideHead : 0;
+            return bits;
+        }
+
+        // The tiles added to a step's scores: of the range's first and last keys, or
+        // of a general row, with the diagonal's last where `last` says so.
+        void load_hidden(uint32_t row, uint32_t at, uint32_t count, uint32_t last) {
+            if (range_.general) {
+                load_masks(kFp32, masks_ + at * 4096, count);
+                if (last != 0) {
+                    reconfig_data_format_srca(right_, wide_);
+                    load_wide(masks_ + (tiles_ + at + count - 1) * 4096, count - 1);
+                    reconfig_data_format_srca(wide_, right_);
+                }
+                return;
+            }
+            if (count > 1 && range_.head && block_first_ + at == 0) {
+                load_hidden_tile(kHideHead, 0);
+            }
+            if (last != 0) {
+                load_hidden_tile(last, count - 1);
+            }
+        }
+
+        void load_hidden_tile(uint32_t bits, uint32_t to) {
+            read_at(right_, turn_tiles_ + bits * kBf16Tile);
+            copy_init(right_);
+            copy_tile(right_, 0, to);
         }
 
         const Attention& p_;
@@ -881,6 +995,12 @@ namespace nn {
                                                  // row, their head's first number
         uint32_t k_ = 0, tiles_ = 0, begin_ = 0;  // the block's keys, their first
         uint32_t masks_ = 0;
+        const bool words_ = w_.masked || w_.lengths;  // a token a block from mover A
+        bool masked_ = false;       // the turn's scores get tiles added
+        uint32_t blank_ = 0;        // rows of the turn that see no key
+        Range range_{};             // of the turn, with a raw mask
+        uint32_t turn_tiles_ = 0;   // its tiles
+        uint32_t block_first_ = 0;  // the block's first key tile of the range
         static constexpr int32_t kNoBound = 1 << 28;  // above every short_limit
         bool short_ = false;                          // the block's form, no v
         uint32_t short_rows_ = 0;  // rows of the turn whose last step was short

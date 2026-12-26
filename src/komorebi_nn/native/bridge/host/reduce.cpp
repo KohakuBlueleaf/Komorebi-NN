@@ -111,28 +111,6 @@ namespace knn::host {
         }
     }
 
-    void HostDevice::moments(
-        const Operand& in, uint32_t dims, const Tensor& mean, const Tensor& var
-    ) {
-        count("reduce");
-        for (int c = 0; c < cards_; ++c) {
-            const Dims& shape = in.local(c);
-            const std::vector<double> x = read(in, c);
-            const Dims to = kept_strides(shape, dims);
-            const size_t n = kept_count(shape, dims);
-            const double each_of = n ? static_cast<double>(x.size()) / n : 0;
-            std::vector<double> m(n, 0), v(n, 0);
-            each<1>(shape, {to}, [&](int64_t e, auto at) {
-                m[at[0]] += x[e] / each_of;
-            });
-            each<1>(shape, {to}, [&](int64_t e, auto at) {
-                v[at[0]] += (x[e] - m[at[0]]) * (x[e] - m[at[0]]) / each_of;
-            });
-            store(mean, cards_, c, m);
-            store(var, cards_, c, v);
-        }
-    }
-
     void HostDevice::own(
         std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
     ) {
@@ -270,6 +248,31 @@ namespace knn::host {
             if (mean) {
                 store(mean, c, m);
             }
+        }
+    }
+
+    void HostDevice::statistics(
+        const Operand& x_in, uint32_t dims, const Operand& mean, const Operand& var
+    ) {
+        count("statistics");
+        for (int c = 0; c < cards_; ++c) {
+            const Dims& shape = x_in.local(c);
+            const std::vector<double> x = read(x_in, c);
+            const Dims stat = kept_strides(shape, dims);
+            const size_t groups = kept_count(shape, dims);
+            const double n = (
+                static_cast<double>(x.size()) / std::max<size_t>(1, groups)
+            );
+            std::vector<double> m(groups, 0), v(groups, 0);
+            each<1>(shape, {stat}, [&](int64_t e, auto at) {
+                m[at[0]] += x[e] / n;
+            });
+            each<1>(shape, {stat}, [&](int64_t e, auto at) {
+                const double d = x[e] - m[at[0]];
+                v[at[0]] += d * d / n;
+            });
+            store(mean, c, m);
+            store(var, c, v);
         }
     }
 

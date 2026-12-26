@@ -6,6 +6,7 @@
 
 #include "../contract/movers.hpp"
 #include "attention.h"
+#include "lengths.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
@@ -196,14 +197,17 @@ namespace nn {
             const Attention& p,
             const AttentionSeat& here,
             uint32_t arena,
-            uint32_t ready
+            uint32_t ready,
+            Table& table
         ) :
             p_(p),
             arena_(arena),
             ready_(ready),
             turns_(p, here),
-            total_(turns_of(p, here)) {
+            total_(turns_of(p, here)),
+            table_(table) {
             core.produce(ready);
+            filled_[0] = filled_[1] = ~0u;
         }
 
         bool done() const {
@@ -211,6 +215,19 @@ namespace nn {
         }
 
         void clear() {
+        }
+
+        // Asks for the first turn's q, so that a raw mask's rows are read with it.
+        void ask() {
+            if (done()) {
+                return;
+            }
+            turns_.next();
+            reading_ = true;
+            at_ = 0;
+            while (at_ < turns_.count * p_.head) {
+                read_some();
+            }
         }
 
         bool step() {
@@ -227,26 +244,14 @@ namespace nn {
             }
             const uint32_t tag = kTagA, pages = turns_.count * p_.head;
             if (at_ < pages) {
-                const uint32_t slot = given_ % p_.slots_q * p_.block_rows * p_.head;
-                noc_async_read_set_trid(tag);
-                for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
-                    const uint32_t row = at_ / p_.head, column = at_ - row * p_.head;
-                    const uint32_t page = (
-                        batch_page(p_.q, turns_.run) +
-                        static_cast<int32_t>(turns_.first + row * p_.strip) * p_.q.row +
-                        static_cast<int32_t>(column) * p_.q.column
-                    );
-                    noc_async_read_one_packet(
-                        page_noc(p_.q.address, page, kBf16Tile, 0),
-                        arena_ + p_.at_q + (slot + at_) * kBf16Tile,
-                        kBf16Tile
-                    );
-                }
-                noc_async_read_set_trid(0);
+                read_some();
                 return true;
             }
             if (!ncrisc_noc_read_with_transaction_id_flushed(noc_index, tag)) {
                 return false;
+            }
+            if (p_.weights.lengths) {
+                fill_tiles(given_ % p_.slots_q);
             }
             const uint32_t slot = given_ % p_.slots_q * p_.block_rows * p_.head;
             for (uint32_t i = 1; p_.rest_head != 0 && i <= turns_.count; ++i) {
@@ -278,11 +283,51 @@ namespace nn {
 #endif
 
     private:
+        // Asks for some more pages of the turn's q.
+        void read_some() {
+            const uint32_t pages = turns_.count * p_.head;
+            const uint32_t slot = given_ % p_.slots_q * p_.block_rows * p_.head;
+            noc_async_read_set_trid(kTagA);
+            for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
+                const uint32_t row = at_ / p_.head, column = at_ - row * p_.head;
+                const uint32_t page = (
+                    batch_page(p_.q, turns_.run) +
+                    static_cast<int32_t>(turns_.first + row * p_.strip) * p_.q.row +
+                    static_cast<int32_t>(column) * p_.q.column
+                );
+                noc_async_read_one_packet(
+                    page_noc(p_.q.address, page, kBf16Tile, 0),
+                    arena_ + p_.at_q + (slot + at_) * kBf16Tile,
+                    kBf16Tile
+                );
+            }
+            noc_async_read_set_trid(0);
+        }
+
+        // The tiles the turn's steps may add, unless the slot holds them.
+        void fill_tiles(uint32_t slot) {
+            const uint32_t at = table_.entry(turns_.run);
+            const Range range = Range::of(*l1_words(at));
+            const uint32_t hides = *l1_words(at + 4);
+            const uint32_t made = hides | uint32_t(range.general) << 16;
+            if (!range.general && made != filled_[slot]) {
+                filled_[slot] = made;
+                fill_turn_tiles(
+                    arena_ + p_.at_turns + slot * 8 * kBf16Tile,
+                    hides & 0xFF,
+                    hides >> 8 & 0xFF,
+                    p_.weights.causal
+                );
+            }
+        }
+
         const Attention& p_;
         const uint32_t arena_, ready_;
         Turns turns_;
         const uint32_t total_;
         uint32_t given_ = 0, at_ = 0;
+        uint32_t filled_[2];  // of each slot's tiles: the columns they hide
+        Table& table_;
         bool reading_ = false;
     };
 
@@ -294,12 +339,14 @@ namespace nn {
             return true;
         }
 
-        KeyBlocks(const Attention& p, const AttentionSeat& here) :
-            p_(p), turns_(p, here) {
+        KeyBlocks(const Attention& p, const AttentionSeat& here, Table& table) :
+            p_(p), turns_(p, here), table_(table) {
         }
 
-        uint32_t bytes(uint32_t number) const {
-            const Band keys = key_block(p_, number % p_.blocks);
+        uint32_t bytes(uint32_t number) {
+            const uint32_t turn = number / p_.blocks;
+            const Range range = walk(turn);
+            const Band keys = key_block(p_, number - turn * p_.blocks, range.tiles);
             return block_tiles(p_, keys.count) * kBf16Tile;
         }
 
@@ -310,12 +357,12 @@ namespace nn {
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
             const uint32_t turn = number / p_.blocks;
-            for (; turned_ <= turn; ++turned_) {
-                turns_.next();
-            }
+            const Range range = walk(turn);
             place_ = place;
             to_[place] = to;
-            keys_[place] = key_block(p_, number - turn * p_.blocks);
+            run_[place] = runs_[turn % kTurns];
+            keys_[place] = key_block(p_, number - turn * p_.blocks, range.tiles);
+            keys_[place].first += range.first;
             at_ = 0;
             return block_tiles(p_, keys_[place].count) * kBf16Tile;
         }
@@ -333,7 +380,7 @@ namespace nn {
                 const uint32_t line = n / wide, in = n - line * wide;
                 const uint32_t key = keys.first + (value ? line : in);
                 const uint32_t page = (
-                    batch_page(from, turns_.run / p_.share) +
+                    batch_page(from, run_[place_] / p_.share) +
                     static_cast<int32_t>(key) * from.row +
                     static_cast<int32_t>(value ? in : line) * from.column
                 );
@@ -378,10 +425,29 @@ namespace nn {
             clear_tile(to_[place] + tile * kBf16Tile, 1, p_.rest, true);
         }
 
+        // Turns a maker or its caster may be apart.
+        static constexpr uint32_t kTurns = 8;
+
+        // The range of turn `turn`, walked to in order.
+        Range walk(uint32_t turn) {
+            for (; turned_ <= turn; ++turned_) {
+                turns_.next();
+                Range range{0, p_.keys, false, false, false};
+                if (p_.weights.lengths) {
+                    range = Range::of(*l1_words(table_.entry(turns_.run)));
+                }
+                ranges_[turned_ % kTurns] = range.word();
+                runs_[turned_ % kTurns] = turns_.run;
+            }
+            return Range::of(ranges_[turn % kTurns]);
+        }
+
         const Attention& p_;
         Turns turns_;
+        Table& table_;
         Band keys_[kMostSlots] = {};
-        uint32_t to_[kMostSlots] = {};
+        uint32_t to_[kMostSlots] = {}, run_[kMostSlots] = {};
+        uint32_t ranges_[kTurns] = {}, runs_[kTurns] = {};
         uint32_t turned_ = 0, place_ = 0, at_ = 0;
     };
 
@@ -531,14 +597,22 @@ namespace nn {
         }
         const Route route = route_k(p, here, arena, cells);
         const uint32_t total = turns_of(p, here) * p.blocks;
-        Queries<Core> queries(core, p, here, arena, ready);
+        Table table(p, here, arena, 0);
+        Queries<Core> queries(core, p, here, arena, ready, table);
+        if (p.weights.lengths) {
+            table.ask();
+            queries.ask();
+            table.make();
+        }
         MaskBlocks<Core, Attention, Turns> masks(
             core, p, Turns(p, here), p.strip, p.rest, 0, arena, words
         );
-        KeyBlocks blocks(p, here);
+        RowSeen row;
+        RowMasks<Core> rows(core, p, here, arena, words, row);
+        KeyBlocks blocks(p, here, table);
         Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total);
         return (
-            run_all(core, queries, masks, maker) &&
+            run_all(core, queries, masks, rows, maker) &&
             core.flushed(km::kFlushAtomics, km::kStReader)
         );
     }
@@ -560,8 +634,13 @@ namespace nn {
         }
         const Route route = route_k(p, here, arena, cells);
         const uint32_t total = turns_of(p, here) * p.blocks;
+        Table table(p, here, arena, 1);
+        if (p.weights.lengths) {
+            table.ask();
+            table.make();
+        }
         Receiver<Core> keys(core, route, total, ready);
-        KeyBlocks blocks(p, here);
+        KeyBlocks blocks(p, here, table);
         Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total);
         Attended<Core> results(core, p, here, arena, made);
         return (

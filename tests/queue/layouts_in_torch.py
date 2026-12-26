@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 import komorebi_nn
 
-IMAGES = (2, 64, 32, 32), (8, 3, 32, 32), (3, 8, 17, 23), (2, 16, 28, 28), (5, 32, 7, 7)
+IMAGES = (2, 64, 32, 32), (4, 80, 64, 64), (8, 3, 32, 32), (3, 8, 17, 23), (2, 16, 28, 28), (5, 32, 7, 7)
 
 # whether x's gradient is asked for, and whether y's lies as x does
 ASKED = (True, True), (True, False), (False, False)
@@ -87,6 +87,7 @@ OF_ROWS = {
 OF_IMAGES = {
     "group": lambda x, w, b, kept: F.group_norm(x, groups_of(len(w)), w, b),
     "batch": lambda x, w, b, kept: F.batch_norm(x, *kept, w, b, training=True),
+    "batch, not training": lambda x, w, b, kept: F.batch_norm(x, *kept, w, b),
     "instance": lambda x, w, b, kept: F.instance_norm(x, weight=w, bias=b),
     "instance, kept": lambda x, w, b, kept: F.instance_norm(x, *kept, w, b),
     "layer, all but the first": lambda x, w, b, kept: spread(x, w, b, x.dim() - 1),

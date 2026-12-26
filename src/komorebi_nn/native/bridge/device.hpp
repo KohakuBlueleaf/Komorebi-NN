@@ -297,12 +297,6 @@ namespace knn {
         // partial gets this card's term.
         static constexpr size_t kMostNorms = 72;
         virtual void norms(NormTerm term, Operands inputs, const Tensor& out) = 0;
-        // Over `dims`, the mean of what each card holds of `in` and the mean squared
-        // difference from that, fp32: line c of `mean` and `var`, [cards, ..in's dims,
-        // those of `dims` 1] split along the first. 0 where a card holds nothing.
-        virtual void moments(
-            const Operand& in, uint32_t dims, const Tensor& mean, const Tensor& var
-        ) = 0;
         // A class of the user's own in Komorebi, its tensors whole and in tiles.
         virtual void own(
             std::span<const OwnCall> each,
@@ -333,6 +327,11 @@ namespace knn {
             const Operand& rstd,
             nn::Tail tail
         ) = 0;
+        // The mean and the variance, the mean squared difference, of x over `dims`:
+        // fp32, those of size 1. What a normalisation split over cards combines.
+        virtual void statistics(
+            const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
+        ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,
         // and are this card's term when placed partial.
@@ -353,18 +352,24 @@ namespace knn {
         // out [.., m, n] = a [.., m, k] b [.., k, n] + bias. A transposed operand is a
         // view with its last two strides swapped. a and out have one rank; b has it, or
         // is [k, n] for every matrix of a. Leading dims broadcast. bias (null: none):
-        // [n]. b may be a block float. Or a [t, m, k] and b [t, k, n], out [m, n]: the
-        // sum of the t products.
+        // [n]; plus (null: none), added too: as out, bf16 or fp32. b may be a block
+        // float. Or a [t, m, k] and b [t, k, n], out [m, n]: the sum of the t products.
         virtual void matmul(
-            const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+            const Operand& a,
+            const Operand& b,
+            const Operand& bias,
+            const Operand& plus,
+            const Tensor& out
         ) = 0;
-        // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O].
-        // On each card the groups are x's channels there over w's second size. out,
-        // like dx and max_pool's results, is a new tensor made channels last.
+        // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O];
+        // plus (null) as out. On each card the groups are x's channels there over w's
+        // second size. out, like dx and max_pool's results, is a new tensor made
+        // channels last.
         virtual void conv(
             const Operand& x,
             const Operand& w,
             const Operand& bias,
+            const Operand& plus,
             const Window& window,
             const Operand& out
         ) = 0;

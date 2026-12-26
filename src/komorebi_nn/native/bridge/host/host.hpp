@@ -71,7 +71,6 @@ namespace knn::host {
         void map(const Program&, Operands, Operands) override;
         void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void norms(NormTerm, Operands, const Tensor&) override;
-        void moments(const Operand&, uint32_t, const Tensor&, const Tensor&) override;
         void own(
             std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
         ) override;
@@ -90,6 +89,9 @@ namespace knn::host {
             const Operand&,
             nn::Tail tail
         ) override;
+        void statistics(
+            const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
+        ) override;
         void normalize_backward(
             const Operand&,
             const Operand&,
@@ -102,9 +104,14 @@ namespace knn::host {
             const Tensor&
         ) override;
         void matmul(
-            const Operand&, const Operand&, const Operand&, const Tensor&
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Tensor&
         ) override;
         void conv(
+            const Operand&,
             const Operand&,
             const Operand&,
             const Operand&,

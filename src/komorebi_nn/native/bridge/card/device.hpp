@@ -42,12 +42,17 @@ namespace knn {
         ) override;
         void map(const Program& program, Operands inputs, Operands outputs) override;
         void matmul(
-            const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+            const Operand& a,
+            const Operand& b,
+            const Operand& bias,
+            const Operand& plus,
+            const Tensor& out
         ) override;
         void conv(
             const Operand& x,
             const Operand& w,
             const Operand& bias,
+            const Operand& plus,
             const Window& window,
             const Operand& out
         ) override;
@@ -61,9 +66,6 @@ namespace knn {
         ) override;
 
         void norms(NormTerm term, Operands inputs, const Tensor& out) override;
-        void moments(
-            const Operand& in, uint32_t dims, const Tensor& mean, const Tensor& var
-        ) override;
         void own(
             std::span<const OwnCall> each,
             std::span<const Tensor> inputs,
@@ -83,6 +85,9 @@ namespace knn {
             const Operand& mean,
             const Operand& rstd,
             nn::Tail tail
+        ) override;
+        void statistics(
+            const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
         ) override;
         void normalize_backward(
             const Operand& grad,

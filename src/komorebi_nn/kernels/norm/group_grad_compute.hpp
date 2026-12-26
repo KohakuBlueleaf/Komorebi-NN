@@ -364,9 +364,11 @@ namespace nn {
 #endif
             },
             [&](uint32_t t) {
-                PACK(
-                    (GroupLevels(p, arena, teams_of(p, arena, t).here).make_factors())
-                );
+#if defined(TRISC_PACK)
+                if (p.makes()) {
+                    GroupLevels(p, arena, teams_of(p, arena, t).here).make_factors();
+                }
+#endif
             },
             [&](const GroupBatch& batch) {
                 step.make(batch, arena + p.at_factors + batch.column * 4096, [&] {

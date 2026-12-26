@@ -449,8 +449,8 @@ namespace knn::face {
             if (traced && train && p > 0 && p < 1 && x.is_floating_point()) {
                 return TracedDropout::apply(x, p);
             }
-            const bool all = p <= 0 || p >= 1 || !x.is_floating_point() || !x.numel();
-            if (!train || traced || all) {
+            const bool some = p > 0 && p < 1 && x.is_floating_point();
+            if (!train || traced || !some || x.numel() == 0) {
                 return at::native::dropout(x, p, train);
             }
             const Draw how = next_draw(dims(x.sizes()), std::nullopt);
