@@ -305,6 +305,8 @@ a move first.
   of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
+- Products asked for LoFi run at HiFi2. One phase was tried and was hardly quicker, at three to six times
+  the error: with four fp32 tiles in Dst, unpack brings a new tile for every product.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
   with the weight until the weight is written.
