@@ -146,8 +146,8 @@ namespace knn {
             }
             const Tensor out = device.empty(result, shape, to);
             const Tensor reference = host->empty(result, shape, to);
-            device.exchange(a, out);
-            host->exchange(b, reference);
+            device.exchange({&a, 1}, {&out, 1});
+            host->exchange({&b, 1}, {&reference, 1});
             const std::string wrong = differs(device, out, *host, reference);
             if (!wrong.empty()) {
                 return (
@@ -189,7 +189,7 @@ namespace knn {
             }
             sums.push_back(device.empty(result, shape, Placement::same()));
             references.push_back(host->empty(result, shape, Placement::same()));
-            host->exchange(term, references.back());
+            host->exchange({&term, 1}, {&references.back(), 1});
         }
         device.combine(terms, sums);
         for (int k = 0; k < count; ++k) {
@@ -238,8 +238,10 @@ namespace knn {
                     dice_ = Dice(seed_ * 1000003 + turn);
                     const std::string wrong = one();
                     if (!wrong.empty()) {
-                        return "call " + std::to_string(turn) + ", time " +
-                            std::to_string(time) + ": " + wrong;
+                        return (
+                            "call " + std::to_string(turn) + ", time " +
+                            std::to_string(time) + ": " + wrong
+                        );
                     }
                 }
             }

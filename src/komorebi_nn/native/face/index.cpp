@@ -40,7 +40,7 @@ namespace knn::face {
             return index;
         }
 
-        Tensor taken(const T& self, int dim, const Input& index) {
+        Input taken(const T& self, int dim, const Input& index) {
             return bridge().gather(elements(self), dim, fitted(index, self));
         }
 
@@ -766,7 +766,15 @@ namespace knn::face {
                 }
                 g = g * scale.unsqueeze(1).to(g.scalar_type());
             }
-            return at::zeros({rows, wide}, grad.options()).index_add(0, flat, g);
+            const DType held = held_as(grad.scalar_type());
+            return (
+                make(
+                    bridge().added_rows(
+                        input(flat.unsqueeze(1)), input(g), rows, held, true
+                    ),
+                    grad.scalar_type()
+                )
+            );
         }
 
         T& embedding_renorm_(T& self, const T& indices, double most, double p) {

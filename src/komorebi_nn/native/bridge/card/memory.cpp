@@ -21,6 +21,11 @@ namespace knn {
         constexpr int64_t kLineBytes = 600 << 10;
         // Terms of fewer pages are packed side by side and cross as one tensor.
         constexpr int64_t kPackedPages = 512;
+        // Terms of fewer pages go whole to the other card: what adding all of them
+        // takes longer than adding half is less than what a second crossing costs.
+        constexpr int64_t kWholePages = 2048;
+        // So many tensors at most cross in one stretch in which nothing else runs.
+        constexpr size_t kTogether = 16;
         constexpr size_t kStretches = KNQ_BLOCK_WORDS * 4 / sizeof(nn::Stretch);
 
         // Where a box lies in a grid stored in row-major order: `runs` runs of `run`
@@ -226,56 +231,81 @@ namespace knn {
         };
     }
 
-    void CardMemory::send(
-        const Tensor& in, const Tensor& out, std::span<const Sends> turns
-    ) {
-        Recorder::breaks("a call across cards");
-        const auto bytes = static_cast<uint32_t>(bytes_of(in.dtype, kPageElements));
-        std::vector<std::vector<std::optional<Command>>> calls;
-        bool crosses = false;
-        for (const Sends& parts : turns) {
-            auto& commands = calls.emplace_back(cards());
-            for (int c = 0; c < cards(); ++c) {
-                if (!parts[c]) {
-                    continue;
-                }
-                const Send& part = *parts[c];
-                const int64_t pages = part.here.pages * part.here.runs;
-                // one run on one side takes the other side's cut
-                const int64_t run = std::min(part.here.pages, part.there.pages);
-                const auto step = [&](const Runs& side) {
-                    return static_cast<uint32_t>(side.runs == 1 ? run : side.step);
-                };
-                const bool across = part.to != c;
-                Command command;
-                command.handler = send_ & 0xFF;
-                command.program = send_ >> 8;
-                command.first = across ? workers(c) : 0;
-                command.cores = static_cast<uint32_t>(
-                    across ? 1 : std::min<int64_t>({pages, kCopyCores, workers(c)})
-                );
-                command.args = {
-                    address(in, c),
-                    static_cast<uint32_t>(pages),
-                    address(out, part.to),
-                    static_cast<uint32_t>(part.to),
-                    bytes,
-                    static_cast<uint32_t>(part.here.first),
-                    static_cast<uint32_t>(part.there.first),
-                    static_cast<uint32_t>(run),
-                    step(part.here),
-                    step(part.there),
-                };
-                crosses = crosses || across;
-                commands[c] = command;
-            }
+    std::optional<Command> CardMemory::sent(const Crossing& one, int card) const {
+        const std::optional<Send>& part = one.parts[card];
+        if (!part) {
+            return std::nullopt;
         }
-        if (crosses) {
+        const int64_t pages = part->here.pages * part->here.runs;
+        // one run on one side takes the other side's cut
+        const int64_t run = std::min(part->here.pages, part->there.pages);
+        const auto step = [&](const Runs& side) {
+            return static_cast<uint32_t>(side.runs == 1 ? run : side.step);
+        };
+        const bool across = part->to != card;
+        Command command;
+        command.handler = send_ & 0xFF;
+        command.program = send_ >> 8;
+        command.first = across ? workers(card) : 0;
+        command.cores = static_cast<uint32_t>(
+            across ? 1 : std::min<int64_t>({pages, kCopyCores, workers(card)})
+        );
+        command.args = {
+            address(one.in, card),
+            static_cast<uint32_t>(pages),
+            address(one.out, part->to),
+            static_cast<uint32_t>(part->to),
+            static_cast<uint32_t>(bytes_of(one.in.dtype, kPageElements)),
+            static_cast<uint32_t>(part->here.first),
+            static_cast<uint32_t>(part->there.first),
+            static_cast<uint32_t>(run),
+            step(part->here),
+            step(part->there),
+        };
+        return command;
+    }
+
+    void CardMemory::cross(std::span<const Crossing> all) {
+        Recorder::breaks("a call across cards");
+        using Calls = std::vector<std::vector<std::optional<Command>>>;
+        for (size_t k = 0; k < all.size(); k += kTogether) {
+            const auto some = all.subspan(k, std::min(kTogether, all.size() - k));
+            std::vector<Tensor> from, to;
+            Calls across;
+            for (const Crossing& one : some) {
+                std::vector<std::optional<Command>> commands(cards());
+                bool any = false;
+                for (int c = 0; c < cards(); ++c) {
+                    if (one.parts[c] && one.parts[c]->to != c) {
+                        commands[c] = sent(one, c);
+                        any = true;
+                    }
+                }
+                if (any) {
+                    from.push_back(one.in);
+                    to.push_back(one.out);
+                    across.push_back(std::move(commands));
+                }
+            }
             // Pages crossing beside calls that load the DRAM can stop the NoC for good
             // (Komorebi, docs/reference/hazards.md): nothing runs beside them.
-            queue_->alone("exchange", {&in, 1}, {&out, 1}, calls);
-        } else {
-            queue_->together("exchange", {&in, 1}, {&out, 1}, calls, false);
+            if (!across.empty()) {
+                queue_->alone("exchange", from, to, across);
+            }
+        }
+        for (const Crossing& one : all) {  // what stays on its card runs beside others
+            std::vector<std::optional<Command>> commands(cards());
+            bool any = false;
+            for (int c = 0; c < cards(); ++c) {
+                if (one.parts[c] && one.parts[c]->to == c) {
+                    commands[c] = sent(one, c);
+                    any = true;
+                }
+            }
+            if (any) {
+                const Calls calls{std::move(commands)};
+                queue_->together("exchange", {&one.in, 1}, {&one.out, 1}, calls, false);
+            }
         }
     }
 
@@ -298,7 +328,7 @@ namespace knn {
 
     // Each card c takes what card c + `turn` holds of its part of `out`.
     void CardMemory::round(
-        const Tensor& in, const Tensor& out, int turn, std::vector<Sends>& whole
+        const Tensor& in, const Tensor& out, int turn, Rounds& made
     ) {
         const int rank = in.shape.size(), n = cards();
         std::vector<Box> wanted(n);
@@ -344,11 +374,11 @@ namespace knn {
             return;
         }
         if (direct) {
-            whole.push_back(std::move(parts));
+            made.crossings.push_back({in, out, std::move(parts)});
             return;
         }
         if (turn == 0) {
-            write(WriteOp::put, part_of(out, wanted), part_of(in, wanted));
+            made.placed.emplace_back(part_of(out, wanted), part_of(in, wanted));
             return;
         }
         // the holder makes the box contiguous, its pages cross, the taker places it
@@ -368,16 +398,30 @@ namespace knn {
             }
         }
         write(WriteOp::put, part_of(packed, packs), part_of(in, given));
-        send(packed, got, {&parts, 1});
-        write(WriteOp::put, part_of(out, wanted), part_of(got, gots));
+        made.crossings.push_back({packed, got, std::move(parts)});
+        made.placed.emplace_back(part_of(out, wanted), part_of(got, gots));
     }
 
-    void CardMemory::exchange(const Tensor& in, const Tensor& out) {
-        before_reading({&in, 1});
+    void CardMemory::exchange(std::span<const Tensor> in, std::span<const Tensor> out) {
+        before_reading(in);
+        Rounds made;
+        for (size_t k = 0; k < in.size(); ++k) {
+            exchange_in(in[k], out[k], made);
+        }
+        if (!made.crossings.empty()) {
+            cross(made.crossings);
+        }
+        for (const auto& [to, from] : made.placed) {
+            write(WriteOp::put, to, from);
+        }
+    }
+
+    // What takes `in` to `out`, added to `made`.
+    void CardMemory::exchange_in(const Tensor& in, const Tensor& out, Rounds& made) {
         if (in.shape.empty()) {  // one element: a dim of 1, for the boxes
             Tensor from = in, to = out;
             from.shape = to.shape = {1};
-            exchange(from, to);
+            exchange_in(from, to, made);
             return;
         }
         const int n = cards();
@@ -390,7 +434,7 @@ namespace knn {
             );
             combine({&in, 1}, {&sum, 1});
             if (!whole) {
-                exchange(sum, out);
+                exchange_in(sum, out, made);
             }
             return;
         }
@@ -401,7 +445,7 @@ namespace knn {
             same.output(same.input(in.dtype));
             const Operand from(in, n), to(cast, n);
             map(same.lower(), {&from, 1}, {&to, 1});
-            exchange(cast, out);
+            exchange_in(cast, out, made);
             return;
         }
         if (
@@ -409,11 +453,11 @@ namespace knn {
             out.placement == Placement::same() && in.layout == out.layout
         ) {
             const Runs all{0, Pages(out, n, 0).count()};
-            std::vector<Sends> turns(n, Sends(n));
             for (int c = 0; c < n; ++c) {
-                turns[c][in.placement.at] = Send{c, all, all};
+                Sends parts(n);
+                parts[in.placement.at] = Send{c, all, all};
+                made.crossings.push_back({in, out, std::move(parts)});
             }
-            send(in, out, turns);
             return;
         }
         // what every card holds each has at home
@@ -421,12 +465,8 @@ namespace knn {
             in.placement.kind == Placement::kSame ||
             in.placement.kind == Placement::kPartial
         );
-        std::vector<Sends> whole;
         for (int turn = 0; turn < (home ? 1 : n); ++turn) {
-            round(in, out, turn, whole);
-        }
-        if (!whole.empty()) {
-            send(in, out, whole);
+            round(in, out, turn, made);
         }
     }
 
@@ -493,29 +533,31 @@ namespace knn {
     }
 
     // Each card adds up an equal share of the pages, padding and all, and sends it to
-    // the others: every card has the same sum.
-    void CardMemory::add_up(const Tensor& term, const Tensor& sum) {
+    // the others: every card has the same sum. Small terms of two cards go whole to the
+    // other instead and cross once: a + b is b + a. What crosses for all of them does
+    // so together.
+    void CardMemory::add_up(
+        std::span<const Tensor> terms, std::span<const Tensor> sums
+    ) {
         const int n = cards();
-        const int64_t pages = Pages(term, n, 0).count();
-        // the pages in order, whatever the shape and the layout
-        const auto paged = [&](Tensor t) {
-            t.layout = Layout::tile;
-            t.shape = {pages, kTileSide, kTileSide};
-            t.placement = Placement::same();
-            return t;
+
+        struct Sum {
+            Tensor terms, sums;  // the pages in order, whatever the shape and layout
+            int64_t pages;
+            bool whole;
+            std::vector<Box> share;
+            std::vector<Operand> given;
         };
-        const Tensor terms = paged(term), sums = paged(sum);
-        std::vector<Box> share(n);
-        for (int c = 0; c < n; ++c) {
-            const Range range = extent(pages, n, c);
-            share[c] = {{range.begin, 0, 0}, {range.size, kTileSide, kTileSide}};
-        }
+
+        std::vector<Sum> all;
+        std::vector<Crossing> there, back;
         // each card's part to the one `turn` before it: that card's share, or its own
-        const auto shares = [&](int turn, bool own, bool packed) {
+        const auto shares = [&](const Sum& of, int turn, bool own, bool packed) {
             Sends parts(n);
             for (int c = 0; c < n; ++c) {
                 const int to = (c + n - turn) % n;
-                const Range range = extent(pages, n, own ? c : to);
+                const Range range = of.whole ? Range{0, of.pages}
+                                             : extent(of.pages, n, own ? c : to);
                 if (range.size != 0) {
                     parts[c] = Send{
                         to,
@@ -526,23 +568,64 @@ namespace knn {
             }
             return parts;
         };
-        std::vector<Operand> given{part_of(terms, share)};
-        for (int turn = 1; turn < n; ++turn) {
-            const Tensor got = (
-                make(terms.dtype, Layout::tile, terms.shape, Placement::split(0))
-            );
-            const Sends parts = shares(turn, false, true);
-            send(terms, got, {&parts, 1});
-            given.emplace_back(got, n);
+        for (size_t k = 0; k < terms.size(); ++k) {
+            const int64_t pages = Pages(terms[k], n, 0).count();
+            const auto paged = [&](Tensor t) {
+                t.layout = Layout::tile;
+                t.shape = {pages, kTileSide, kTileSide};
+                t.placement = Placement::same();
+                return t;
+            };
+            Sum one{
+                paged(terms[k]), paged(sums[k]), pages, n == 2 && pages < kWholePages
+            };
+            for (int c = 0; c < n; ++c) {
+                const Range range = one.whole ? Range{0, pages} : extent(pages, n, c);
+                one.share.push_back({
+                    {range.begin, 0, 0},
+                    {range.size, kTileSide, kTileSide}
+                });
+            }
+            one.given.push_back(part_of(one.terms, one.share));
+            for (int turn = 1; turn < n; ++turn) {
+                const Tensor got = (
+                    make(
+                        one.terms.dtype,
+                        Layout::tile,
+                        one.terms.shape,
+                        one.whole ? Placement::same() : Placement::split(0)
+                    )
+                );
+                there.push_back({one.terms, got, shares(one, turn, false, true)});
+                one.given.emplace_back(got, n);
+            }
+            all.push_back(std::move(one));
         }
+        cross(there);
+        for (size_t k = 0; k < all.size(); ++k) {
+            Sum& one = all[k];
+            sum_of(one.given, part_of(one.sums, one.share), terms[k].placement.combine);
+            for (int turn = 1; turn < n && !one.whole; ++turn) {
+                back.push_back({one.sums, one.sums, shares(one, turn, true, false)});
+            }
+        }
+        if (!back.empty()) {
+            cross(back);
+        }
+    }
+
+    // `to` = the sum, or the largest or smallest, of `given`.
+    void CardMemory::sum_of(
+        std::vector<Operand> given, const Operand& to, Placement::Combine how
+    ) {
         while (given.size() > 1) {
             const size_t taken = std::min<size_t>(given.size(), kMapInputs);
-            const bool last = taken == given.size();
+            const DType dtype = given[0].dtype();
             Expr all;
-            Value value = all.input(terms.dtype);
+            Value value = all.input(dtype);
             for (size_t i = 1; i < taken; ++i) {
-                const Value next = all.input(terms.dtype);
-                switch (term.placement.combine) {
+                const Value next = all.input(dtype);
+                switch (how) {
                     case Placement::kSum:
                         value = value + next;
                         break;
@@ -553,57 +636,62 @@ namespace knn {
                 }
             }
             all.output(value);
-            const Operand to = (
-                last
-                    ? part_of(sums, share)
-                    : Operand(
-                        make(terms.dtype, Layout::tile, terms.shape, Placement::split(0)),
-                        n
+            Operand out = to;
+            if (taken < given.size()) {
+                out = given[0];
+                const Dims& shape = given[1].base.shape;
+                out = (
+                    Operand(
+                        make(dtype, Layout::tile, shape, given[1].base.placement), cards()
                     )
-            );
-            map(all.lower(), {given.data(), taken}, {&to, 1});
+                );
+            }
+            map(all.lower(), {given.data(), taken}, {&out, 1});
             given.erase(given.begin(), given.begin() + taken);
-            given.insert(given.begin(), to);
+            given.insert(given.begin(), out);
         }
-        std::vector<Sends> turns;
-        for (int turn = 1; turn < n; ++turn) {
-            turns.push_back(shares(turn, true, false));
-        }
-        send(sums, sums, turns);
     }
 
-    // A large tensor is added up where it lies; the small ones side by side, as one.
+    // The small ones side by side, as one; all in the same crossings.
     void CardMemory::combine(
         std::span<const Tensor> terms, std::span<const Tensor> sums
     ) {
         before_reading(terms);
         count("exchange");
-        std::vector<Tensor> small, results;
+        std::vector<Tensor> small, results, from, to;
         int64_t pages = 0;
         for (size_t k = 0; k < terms.size(); ++k) {
             const int64_t own = Pages(terms[k], cards(), 0).count();
             if (own >= kPackedPages) {
-                add_up(terms[k], sums[k]);
+                from.push_back(terms[k]);
+                to.push_back(sums[k]);
             } else if (own != 0) {
                 small.push_back(terms[k]);
                 results.push_back(sums[k]);
                 pages += own;
             }
         }
-        if (small.size() < 3) {  // packing takes as long as their lines
-            for (size_t k = 0; k < small.size(); ++k) {
-                add_up(small[k], results[k]);
-            }
-            return;
+        const bool packs = small.size() >= 3;  // of fewer, packing takes as long
+        Tensor sum;
+        if (packs) {
+            const Dims shape{pages, kTileSide, kTileSide};
+            const Tensor packed = (
+                make(terms[0].dtype, Layout::tile, shape, terms[0].placement)
+            );
+            sum = make(sums[0].dtype, Layout::tile, shape, Placement::same());
+            listed(small, packed, true);
+            from.push_back(packed);
+            to.push_back(sum);
+        } else {
+            from.insert(from.end(), small.begin(), small.end());
+            to.insert(to.end(), results.begin(), results.end());
         }
-        const Dims shape{pages, kTileSide, kTileSide};
-        const Tensor packed = (
-            make(terms[0].dtype, Layout::tile, shape, terms[0].placement)
-        );
-        const Tensor sum = make(sums[0].dtype, Layout::tile, shape, Placement::same());
-        listed(small, packed, true);
-        add_up(packed, sum);
-        listed(results, sum, false);
+        if (!from.empty()) {
+            add_up(from, to);
+        }
+        if (packs) {
+            listed(results, sum, false);
+        }
     }
 
     // ---- the calls' ends, memory, counts ----

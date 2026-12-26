@@ -56,6 +56,8 @@
 namespace knn {
 
     struct Way;
+    struct Lies;
+    struct Seam;
 
     // The operator the calling thread is running, for messages (a name that outlives
     // the calls made under it; null: none). A device keeps it with a call it queues.
@@ -91,6 +93,9 @@ namespace knn {
         // The placement a new tensor gets: split on its first dim that has at least one
         // element a card when it is large, else the same on every card.
         Placement placement_for(DType dtype, const Dims& shape) const;
+        // Whether `made` bytes made of `in`, which every card has whole, stay whole: a
+        // split late in a step has the gradients of all weights summed for one call.
+        bool stays_whole(const Input& in, double made) const;
         Tensor empty(DType dtype, const Dims& shape, Placement placement);
         Tensor upload(
             const void* data, DType dtype, const Dims& shape, Placement placement
@@ -98,7 +103,23 @@ namespace knn {
         // Row-major host elements of `in`; waits for the calls that write it.
         void download(const Input& in, void* data);
         // A tensor of its own with the same values, placed elsewhere.
-        Tensor place(const Input& in, Placement placement);
+        // `role`: what calls may do about where the copy lies.
+        Tensor place(
+            const Input& in,
+            Placement placement,
+            Storage::Role role = Storage::Role::data
+        );
+        // Where a new tensor of `shape` goes so that `value`, written through `view` of
+        // it, crosses to no other card.
+        Placement place_beside(
+            const Dims& shape, DType dtype, const View& view, const Input& value
+        ) const;
+        // No card has all of `in`.
+        bool parts(const Input& in) const;
+        // `value` in every element.
+        Tensor filled(
+            DType dtype, const Dims& shape, double value, Placement placement
+        );
 
         // ---- open terms ----
 
@@ -166,8 +187,8 @@ namespace knn {
         Tensor own(
             std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
         );
-        Tensor softmax(const Input& in, int dim, bool log, DType dtype);
-        Tensor softmax_backward(
+        Input softmax(const Input& in, int dim, bool log, DType dtype);
+        Input softmax_backward(
             const Input& g, const Input& y, int dim, bool log, DType dtype
         );
 
@@ -198,8 +219,8 @@ namespace knn {
         // the dims of `dims` of size 1.
         std::pair<Input, Input> statistics(const Input& x, uint32_t dims);
 
-        // `affine`: the shape weight and bias had. dweight and dbias in its shape and of
-        // type `sums`, and both `open`.
+        // `affine`: the shape weight and bias had. dweight and dbias in its shape and
+        // of type `sums`, and both `open`.
         struct NormalizeGrads {
             Input x, weight, bias;
         };
@@ -329,7 +350,7 @@ namespace knn {
         );
         Input concat(Inputs inputs, int dim);
         // As Device::gather(). An index out of range raises at the result's next use.
-        Tensor gather(const Input& in, int dim, const Input& index);
+        Input gather(const Input& in, int dim, const Input& index);
 
         // ---- scatter, scan, order ----
 
@@ -341,6 +362,15 @@ namespace knn {
             int dim,
             const Input& index,
             const Input& source
+        );
+        // [rows, w] of zeros, to whose row index[i] the row i of source [n, w] is
+        // added: an embedding's gradient. index: i32 [n, 1].
+        Tensor added_rows(
+            const Input& index,
+            const Input& source,
+            int64_t rows,
+            DType dtype,
+            bool open = false
         );
         // (values, positions); positions only for max and min.
         std::pair<Tensor, Tensor> scan(
@@ -402,10 +432,23 @@ namespace knn {
     private:
         const Input& usable(const Input& in) const;
         Placement normal(Placement p) const;
-        // The way that takes the least time; `seconds`: the call on one card.
-        Way choose(const std::vector<Way>& ways, Inputs inputs, double seconds);
-        // Seconds to have `in` at `at`.
-        double moving(const Input& in, Placement at);
+        // Seconds of a call on one card, by the bytes it moves and what it multiplies;
+        // and of an exchange in which each card sends so many bytes.
+        double seconds(double bytes, double multiplies = 0) const;
+        double crossing(double bytes) const;
+        // How a call runs; `seconds`: on one card; `made`: the bytes of its result.
+        Way choose(
+            const std::vector<Way>& ways, Inputs inputs, double seconds, double made
+        );
+        // Seconds to have `in`, which lies as `now`, at `at`.
+        double moving(const Input& in, const Lies& now, Placement at);
+        // The role of what is made of `inputs`.
+        static Storage::Role made_of(Inputs inputs);
+        // folded(), in memory of its own where it does not lie so.
+        Input joined(const Input& in, Seam seam);
+        // The factor `in` of a product whose inner dim is a fold: on each card what it
+        // has of it, as one dim.
+        Operand folded_inner(const Input& in, Seam seam, int position);
 
         // `in` at a placement, as argument `position` of `call`: a view as it lies
         // where the device takes it, else contiguous. apart: from a storage of its own.
@@ -447,6 +490,10 @@ namespace knn {
             const Tensor& base, const Tensor& copy, const Dims& order, int bits = 0
         );
         Tensor exchanged(const Tensor& in, Placement at, DType dtype);
+        // Several that cross together.
+        std::vector<Tensor> exchanged(
+            std::span<const Tensor> in, Placement at, DType dtype
+        );
         // Drops the copies of a storage that is about to be written.
         void written(const Tensor& t);
         // Drops the copy used longest ago; false when there is none.
@@ -472,7 +519,7 @@ namespace knn {
             std::optional<DType> to = {}
         );
         // Where a call that works along `dim` alone runs.
-        Placement along(const Input& in, int dim, double steps);
+        Placement along(const Input& in, int dim, double passes);
         Tensor filled(DType dtype, const Dims& shape, double value);
         // normalize() and its backward on operands turned to x's order.
         Normalized normalize_in_order(
@@ -497,6 +544,24 @@ namespace knn {
             DType sums,
             std::array<bool, 3> wanted,
             bool open
+        );
+        // A map of a few values to fp32 ones that every card has, however large: what
+        // the halves of a normalisation both read.
+        std::vector<Input> whole(const Expr& expr, Inputs inputs);
+        // mean and rstd over dims of which one is split over the cards, at `at`: each
+        // card's own, combined.
+        std::pair<Tensor, Tensor> pooled(
+            const Input& x, Placement at, uint32_t dims, double eps, bool center
+        );
+        NormalizeGrads gradients_in_steps(
+            const Input& grad,
+            const Input& x,
+            const Input& mean,
+            const Input& rstd,
+            uint32_t dims,
+            const Input& weight,
+            Placement at,
+            std::array<bool, 3> wanted
         );
         // A partial result combined and rounded to `dtype`; or left open as such a one.
         Tensor combined(const Tensor& partial, DType dtype, bool open = false);
