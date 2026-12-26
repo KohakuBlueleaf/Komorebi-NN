@@ -84,3 +84,6 @@ others run as they do without it. `a.table(by="module")` has a row for each modu
 A fault that is so small is not told from rounding.
 
 **What it does not see.** Random numbers, classes of Komorebi and packed attention are not compared. The table counts them.
+
+**Reporting a fault.** Open an issue with what `print(a)` says, the line of your script that it names, whether the call is
+wrong alone (`fault`) or only in the run (`changes`), and the versions: `pip list | grep -i "torch\|komorebi"`.
