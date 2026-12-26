@@ -282,10 +282,18 @@ namespace knn::face {
                 static_cast<int64_t>(t.storage().nbytes() / c10::elementSize(st.dtype))
             );
             const View v = view_of(t);
+            const DType held = held_as(st.dtype);
             if (const auto shape = dims_along(v, count)) {
-                const DType held = held_as(st.dtype);
                 const Placement at = bridge().place_beside(*shape, held, v, value);
                 st.base = bridge().filled(held, *shape, *st.constant, at);
+                st.constant.reset();
+                return;
+            }
+            const auto made = static_cast<double>(bytes_of(held, count));
+            if (!bridge().parts(value) && bridge().stays_whole(value, made)) {
+                st.base = bridge().filled(
+                    held, {count}, *st.constant, Placement::same()
+                );
                 st.constant.reset();
             }
         }

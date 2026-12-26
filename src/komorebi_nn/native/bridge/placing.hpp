@@ -47,6 +47,7 @@ namespace knn {
         double part = 1;
         double bytes = 0;
         bool open = false;
+        double more = 0;  // seconds that this way takes beside its part of the work
     };
 
     // The common shape of two that broadcast; raises naming both when they do not.

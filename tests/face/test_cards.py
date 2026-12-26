@@ -231,9 +231,10 @@ def test_a_batch_norm_crosses_once_each_way(cards, counted, close):
     there = copy.deepcopy(norm).to("tt")
     x = torch.randn(16, 8, 12, 12) * torch.linspace(0.1, 4, 16).view(-1, 1, 1, 1)
     x[8:] += 3
-    a, b = x.clone().requires_grad_(), x.to("tt").requires_grad_()
+    # placed by hand: so small a tensor would be gathered instead
+    a, b = x.clone().requires_grad_(), knn.shard(x.to("tt"), 0).requires_grad_()
     g = torch.randn_like(x)
-    h = g.to("tt")
+    h = knn.shard(g.to("tt"), 0)
     y, expected = there(b), norm(a)
     _, counts = counted(lambda: there(b.detach()))
     assert counts["exchanges"] == (1 if cards > 1 else 0)

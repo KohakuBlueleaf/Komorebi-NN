@@ -93,6 +93,9 @@ namespace knn {
         // The placement a new tensor gets: split on its first dim that has at least one
         // element a card when it is large, else the same on every card.
         Placement placement_for(DType dtype, const Dims& shape) const;
+        // Whether `made` bytes made of `in`, which every card has whole, stay whole: a
+        // split late in a step has the gradients of all weights summed for one call.
+        bool stays_whole(const Input& in, double made) const;
         Tensor empty(DType dtype, const Dims& shape, Placement placement);
         Tensor upload(
             const void* data, DType dtype, const Dims& shape, Placement placement

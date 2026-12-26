@@ -145,6 +145,19 @@ namespace knn {
         return kSame;
     }
 
+    bool Bridge::stays_whole(const Input& in, double made) const {
+        if (in.base.storage->role != Storage::Role::data) {
+            return false;
+        }
+        const int64_t count = std::min(in.shape().count(), in.base.count());
+        const auto from = static_cast<double>(split_from_);
+        const auto bytes = static_cast<double>(bytes_of(in.dtype(), count));
+        return (
+            bytes_of(DType::fp32, count) >= split_from_ / 4 &&
+            made <= std::max(4 * from, 1.5 * bytes)  // the same with its padding
+        );
+    }
+
     Placement Bridge::normal(Placement p) const {
         return cards_ == 1 && p.kind != Placement::kPartial ? kSame : p;
     }
@@ -186,13 +199,16 @@ namespace knn {
             return ways.back();
         }
         std::vector<Lies> now;
-        bool split = false, data = false;
+        bool split = false, data = false, stays = false;
         for (const Input& in : inputs) {
             now.push_back(in ? lies(in, cards_) : Lies{});
-            split = split || (in && !(now.back().kept && now.back().at == kSame));
+            // one that was gathered before is whole as well
+            const bool whole = now.back().kept && now.back().at == kSame;
+            split = split || (in && !whole && !copy_of(in.base, kSame));
             data = data || (in && in.base.storage->role == Storage::Role::data);
+            stays = stays || (in && stays_whole(in, made));
         }
-        const bool splits = !split && data && made >= split_from_;
+        const bool splits = !split && data && made >= split_from_ && !stays;
 
         struct Price {
             bool follows = false;  // reads what is split where it is, and stays there
@@ -200,6 +216,9 @@ namespace knn {
             double time = 0;
         };
 
+        // measured: what a second card's commands and the waits between them cost a
+        // step for each call that leaves data every card has whole
+        constexpr double kLeaves = 5e-5;
         std::vector<Price> prices;
         bool any = false;
         for (const Way& way : ways) {
@@ -217,7 +236,7 @@ namespace knn {
                 reads = reads || (now[k].at == way.inputs[k] && !(now[k].at == kSame));
             }
             price.follows = (moves == 0 && reads && way.out.kind == Placement::kSplit);
-            price.time = way.part * seconds + moves;
+            price.time = way.part * seconds + way.more + moves;
             if (way.bytes && !(way.open && reads)) {
                 price.time += crossing(way.bytes);
             }
@@ -236,6 +255,9 @@ namespace knn {
             }
             if (splits && !parts) {
                 price.time += 1e9;  // only where nothing can be split
+            }
+            if (stays && !split && parts) {
+                price.time += kLeaves;
             }
             if (best == ways.size()) {
                 best = k;
@@ -1232,7 +1254,8 @@ namespace knn {
     ) const {
         const Lies there = lies(value, cards_);
         if (there.kept && there.at == kSame) {
-            return placement_for(dtype, shape);
+            const auto made = static_cast<double>(bytes_of(dtype, shape.count()));
+            return stays_whole(value, made) ? kSame : placement_for(dtype, shape);
         }
         for (int d = 0; there.kept && d < shape.size(); ++d) {
             Tensor split;
@@ -1461,8 +1484,16 @@ namespace knn {
         // The ways of a normalisation over `dims`: split along another dim; or, where x
         // is split along one of them already, in steps with the statistics combined.
         std::vector<Way> normalize_ways(
-            const Dims& shape, uint32_t dims, const Lies& now, int cards, int64_t stats
+            const Dims& shape,
+            uint32_t dims,
+            const Lies& now,
+            int cards,
+            int64_t stats,
+            double work
         ) {
+            // measured: from the statistics to the pass that uses them, each a call
+            // that waits for the one before
+            constexpr double kSteps = 1e-4;
             std::vector<Way> ways;
             for (int i = 0; i < shape.size(); ++i) {
                 const Placement at = Placement::split(i);
@@ -1472,8 +1503,10 @@ namespace knn {
                 if (!(dims >> i & 1) && shape[i] >= cards) {
                     ways.push_back({{at}, at, part});
                 } else if (now.kept && now.at == at) {
-                    // two passes as in one command, and its statistics cross once
-                    ways.push_back({{at}, at, part, 8.0 * stats});
+                    // two passes for one, and its statistics cross between them: only
+                    // x staying where it is makes it the quicker one
+                    const double more = (1 - part) * work + kSteps;
+                    ways.push_back({{at}, at, part, 8.0 * stats, false, more});
                 }
             }
             ways.push_back({{kSame}, kSame});
@@ -1601,11 +1634,12 @@ namespace knn {
             const Tensor none = filled(f, stats, kNaN);
             return {fresh(like, shape, kSame), center ? Input(none) : Input{}, none};
         }
-        const auto ways = (
-            normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count())
-        );
         const auto bytes = static_cast<double>(bytes_of(like, shape.count()));
-        const Placement at = choose(ways, {&x, 1}, seconds(3 * bytes), bytes).out;
+        const double work = seconds(2 * bytes);
+        const auto ways = (
+            normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count(), work)
+        );
+        const Placement at = choose(ways, {&x, 1}, work, bytes).out;
         Normalized out;
         if (at.kind == Placement::kSplit && (dims >> at.at & 1)) {
             std::tie(out.mean, out.rstd) = pooled(x, at, dims, eps, center);
@@ -1861,11 +1895,18 @@ namespace knn {
         for (int i = 0; i < shape.size() && i < affine.size(); ++i) {
             summed |= (affine[i] == 1 && shape[i] != 1) ? 1u << i : 0;
         }
-        const auto ways = (
-            normalize_ways(shape, dims, lies(x, cards_), cards_, rstd.shape().count())
-        );
         const auto bytes = static_cast<double>(bytes_of(like, shape.count()));
-        const Placement at = choose(ways, {&x, 1}, seconds(5 * bytes), bytes).out;
+        const double work = seconds(3 * bytes);
+        Lies now = lies(x, cards_);
+        now = now.kept && now.at == kSame ? lies(grad, cards_) : now;
+        auto ways = (
+            normalize_ways(shape, dims, now, cards_, rstd.shape().count(), work)
+        );
+        for (Way& way : ways) {
+            way.inputs.push_back(way.inputs[0]);
+        }
+        const Input both[] = {x, grad};
+        const Placement at = choose(ways, both, work, bytes).out;
         const bool split = at.kind == Placement::kSplit;
         const Dims stats = reduced(shape, dims, true);
         if (split && (dims >> at.at & 1) && affine == stats) {
