@@ -84,6 +84,16 @@ def _linear_backward(x, d, w, mask):
     )
 
 
+def _rms_norm_backward(d, x, shape, rstd, w, mask):
+    """By the written derivative, from the 1 / rms that the forward kept."""
+    over = list(range(-len(shape), 0))
+    z = x * rstd
+    g = d if w is None else d * w
+    dx = rstd * (g - z * (g * z).mean(over, keepdim=True)) if mask[0] else None
+    asked = mask[1] and w is not None
+    return dx, (d * z).reshape(-1, *shape).sum(0) if asked else None
+
+
 FORMULAS = {
     "neg": torch.neg,
     "recip": torch.reciprocal,
@@ -128,6 +138,7 @@ FORMS = {
         _attention_backward
     ),
     "aten::linear_backward": _linear_backward,
+    "aten::_fused_rms_norm_backward": _rms_norm_backward,
     "komorebi_nn::formula": lambda *given: _formula(*given)[0],
     "komorebi_nn::formula.several": _formula,
     "komorebi_nn::formula_gradients": _formula_gradients,

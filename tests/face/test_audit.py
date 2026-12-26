@@ -67,6 +67,15 @@ def test_a_training_step_is_right():
     assert "does not say that the model equals" in str(a)
 
 
+def test_a_norm_by_the_root_mean_square():
+    norm = nn.RMSNorm(64, eps=1e-6, device="tt")
+    x = torch.randn(4, 32, 64, device="tt", dtype=BF16, requires_grad=True)
+    with knn.audit() as a, torch.autocast("tt", dtype=BF16):
+        norm(x).square().sum().backward()
+    assert any("rms_norm_backward" in c.operator for c in a.calls), str(a)
+    assert {c.verdict for c in a.calls} == {"rounding"}, str(a)
+
+
 def test_where():
     a = trained("1.qkv")
     assert a.passed
