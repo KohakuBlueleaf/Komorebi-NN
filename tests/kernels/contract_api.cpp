@@ -33,8 +33,7 @@ namespace nn {
 inline void invalidate_l1_cache() {
 }
 
-#include "../../src/komorebi_nn/kernels/contract/gather.hpp"
-#include "../../src/komorebi_nn/kernels/contract/pages.hpp"
+#include "../../src/komorebi_nn/kernels/contract/chunks.hpp"
 
 namespace {
 
@@ -94,17 +93,15 @@ namespace {
         });
     }
 
-    // A chunk made part by part, `each` tiles in one, as the makers do.
-    template <typename Fill>
-    void fill_all(Fill& fill, const nn::Chunk& chunk, uint32_t each, uint32_t at) {
-        const uint32_t tiles = fill.lines(chunk) * chunk.inner();
-        for (uint32_t first = 0; first < tiles; first += each) {
-            const nn::Band some{first, std::min(each, tiles - first)};
-            fill.begin(chunk, some, at + first * fill.tile(), 0);
-            while (fill.issue()) {
-                ;
+    // Chunk `number` of a stream made part by part, as the makers do.
+    void fill_all(nn::Chunks& chunks, uint32_t number, uint32_t parts, uint32_t at) {
+        for (uint32_t part = 0; part < parts; ++part) {
+            if (chunks.begin(number * parts + part, at + chunks.offset(part, 0), 0)) {
+                while (chunks.issue()) {
+                    ;
+                }
+                chunks.finish(0);
             }
-            fill.finish(0);
         }
     }
 
@@ -227,7 +224,6 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             continue;
         }
         std::memset(l1, 0x7F, nn::kArenaBytes);  // NaN where nothing is written
-        nn::Pager pages_a(p, p.a, true), pages_b(p, p.b, false);
         nn::Gather rows(p, here, arena, kInL1, 0);
         std::vector<bool> summed(nn::blocks_of(p));
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {
@@ -240,24 +236,12 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             if (!same_group(here.a, of_a.a, p) || !same_group(here.b, of_b.b, p)) {
                 return 1 + core;  // two cores of a group disagree on who casts
             }
-            // One chunk may serve many blocks: then the first block's.
-            const uint32_t for_a = (
-                at / nn::served(p, p.held_a) * nn::served(p, p.held_a)
-            );
-            const uint32_t for_b = (
-                at / nn::served(p, p.held_b) * nn::served(p, p.held_b)
-            );
-            const nn::Chunk left(p, of_a, for_a), right(p, of_b, for_b);
+            nn::Chunks left(p, of_a, p.gather ? &rows : nullptr, true);
+            nn::Chunks right(p, of_b, nullptr, false);
             std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
-            const uint32_t whole = p.block_t * p.block_c;
-            const uint32_t each_a = nn::part_tiles(p.block_m * whole, p.parts_a);
-            const uint32_t each_b = nn::part_tiles(p.block_n * whole, p.parts_b);
-            if (p.gather) {
-                fill_all(rows, left, p.block_m * whole, to_a);
-            } else {
-                fill_all(pages_a, left, each_a, to_a);
-            }
-            fill_all(pages_b, right, each_b, to_b);
+            // One chunk may serve many blocks.
+            fill_all(left, at / nn::served(p, p.held_a), p.parts_a, to_a);
+            fill_all(right, at / nn::served(p, p.held_b), p.parts_b, to_b);
             if (chunk.empty()) {
                 continue;
             }

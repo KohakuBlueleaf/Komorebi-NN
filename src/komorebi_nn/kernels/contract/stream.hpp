@@ -222,36 +222,53 @@ namespace nn {
         void clear() {
         }
 
-        // Casts the next part once it is here: `part(number)` gives its place and
-        // bytes.
-        template <typename Part>
-        bool step(const Part& part) {
-            bool goes = false;
+        // The part to cast next, where it is here; else ~0.
+        __attribute__((noinline)) uint32_t next() {
             if (state_ == kWord && ncrisc_noc_nonposted_writes_sent(noc_index)) {
                 // Only now may compute use it here, and give its place back.
                 set_cell(route_.cells, valid_, next_ + 1);
                 NN_EVENT(kCast, next_);
                 state_ = kNone;
                 next_ += route_.lanes;
+            }
+            if (state_ != kNone || done()) {
+                return ~0u;
+            }
+            valid_ = kValid + route_.place(next_);
+            return cell(route_.cells, valid_) == (kHanded | (next_ + 1)) ? next_ : ~0u;
+        }
+
+        // Begins to cast it, its bytes at `part`.
+        __attribute__((noinline)) void begin(const Band& part) {
+            bytes_ = part;
+            set_cell(route_.cells, kSend + lane_, next_ + 1);
+            invalidate_l1_cache();
+            static_cast<void>(cell(route_.cells, kSend + lane_));  // it is in L1
+            word_ = cell_at(route_.cells, kSend + lane_);
+            at_ = run_at_ = 0;
+            state_ = kData;
+        }
+
+        // Gives the NoC the part's packets, then its word, run after run, as it takes
+        // them: the mover asks for pages meanwhile.
+        __attribute__((noinline)) bool send() {
+            bool goes = false;
+            while (state_ == kData && noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
+                const Run& run = run_[run_at_];
                 goes = true;
-            }
-            if (state_ == kNone) {
-                if (done()) {
-                    return goes;
+                if (at_ < bytes_.count) {
+                    const uint32_t from = bytes_.first + at_;
+                    write(run, from, from, packet(at_));
+                    at_ += kPacket;
+                    continue;
                 }
-                valid_ = kValid + route_.place(next_);
-                if (cell(route_.cells, valid_) != (kHanded | (next_ + 1))) {
-                    return goes;
+                write(run, word_, valid_at(), 4);
+                at_ = 0;
+                if (++run_at_ == runs_) {
+                    state_ = kWord;
                 }
-                bytes_ = part(next_);
-                set_cell(route_.cells, kSend + lane_, next_ + 1);
-                invalidate_l1_cache();
-                static_cast<void>(cell(route_.cells, kSend + lane_));  // it is in L1
-                word_ = cell_at(route_.cells, kSend + lane_);
-                at_ = run_at_ = 0;
-                state_ = kData;
             }
-            return send() || goes;
+            return goes;
         }
 
 #if defined(NN_WATCH)
@@ -271,28 +288,6 @@ namespace nn {
         // On a grid of 12 x 10: 2 x 2 rectangles' places, each sent its own.
         static constexpr uint32_t kMostRuns = 30;
         static constexpr uint32_t kPacket = NOC_MAX_BURST_SIZE;
-
-        // Gives the NoC the part's packets, then its word, run after run, as it takes
-        // them: the mover asks for pages meanwhile.
-        bool send() {
-            bool goes = false;
-            while (state_ == kData && noc_cmd_buf_ready(noc_index, write_cmd_buf)) {
-                const Run& run = run_[run_at_];
-                goes = true;
-                if (at_ < bytes_.count) {
-                    const uint32_t from = bytes_.first + at_;
-                    write(run, from, from, packet(at_));
-                    at_ += kPacket;
-                    continue;
-                }
-                write(run, word_, valid_at(), 4);
-                at_ = 0;
-                if (++run_at_ == runs_) {
-                    state_ = kWord;
-                }
-            }
-            return goes;
-        }
 
         static void write(const Run& run, uint32_t from, uint32_t to, uint32_t bytes) {
             if (run.one) {
@@ -340,23 +335,24 @@ namespace nn {
         Run run_[kMostRuns];
     };
 
-    // Makes a lane's parts by Fill (begin: its bytes or 0; issue until false; landed;
-    // finish), and casts all of the lane's where this core is its caster.
-    template <typename Core, typename Fill>
-    class Maker {
+    // The parts of a lane that this core makes, in turns with the others of its group:
+    // begun, in L1, then in their place, with their caster; and that caster, where it
+    // is this core. What makes them is a Maker's.
+    template <typename Core>
+    class Parts {
     public:
-        Maker(
-            Core& core, const Route& route, Fill& fill, uint32_t lane, uint32_t total
+        __attribute__((noinline)) Parts(
+            Core& core, const Route& route, uint32_t lane, uint32_t total, bool several
         ) :
             core_(core),
             route_(route),
-            fill_(fill),
             caster_(core, route, lane, total),
             lane_(lane),
             total_(total),
             each_(route.makers() * route.hands),
             alone_(route.group.count() == 1),
-            staged_(route.stages != 0) {
+            staged_(route.stages != 0),
+            several_(several) {
             own_ = landed_ = total_;
             for (uint32_t i = 0; i < each_ && lane < route.hands; i += route.hands) {
                 if (route.maker(i + lane) == core.args().me) {
@@ -367,23 +363,6 @@ namespace nn {
 
         bool done() const {
             return landed_ >= total_ && caster_.done();
-        }
-
-        bool step() {
-            if (done()) {
-                return false;
-            }
-            invalidate_l1_cache();
-            bool goes = false;
-            while (landed_ != own_ && land()) {
-                goes = true;
-            }
-            if (!caster_.done()) {
-                goes |= caster_.step([&](uint32_t part) {
-                    return Band{place_at(part), fill_.bytes(part)};
-                });
-            }
-            return (own_ < total_ && issue()) || goes;
         }
 
         void clear() {
@@ -405,6 +384,71 @@ namespace nn {
         }
 #endif
 
+    protected:
+        // Which of the parts this maker has under way: counted by its own, for places
+        // may be more than it can keep apart.
+        uint32_t which(uint32_t part) const {
+            return part / each_ % route_.most();
+        }
+
+        // Its stage.
+        uint32_t stage_of(uint32_t part) const {
+            const uint32_t stage = lane_ * route_.stages + which(part);
+            return route_.stage + stage * route_.part_bytes;
+        }
+
+        // Whether part own_ may be begun (several at once where they are read alone):
+        // as soon as it has a stage, or its place here is free.
+        __attribute__((noinline)) bool may_begin() const {
+            if (
+                own_ >= total_ || own_ - landed_ == route_.most() * each_ ||
+                (!several_ && own_ != landed_ && state_ == kFilling)
+            ) {
+                return false;
+            }
+            return staged_ || own_ < cell(route_.cells, kUsed) + route_.places();
+        }
+
+        // The oldest part under way, which is in L1, a step on: to its caster, at
+        // `place`. False: a core has not freed the place, or the NoC has not sent it.
+        __attribute__((noinline)) bool pass(uint32_t place) {
+            if (state_ == kFilling) {
+                NN_EVENT(kLanded, landed_);
+                state_ = kFull;
+                return true;
+            }
+            if (state_ == kFull) {
+                if (!free(landed_)) {
+                    return false;
+                }
+                take(landed_);
+                const uint32_t valid = kValid + route_.place(landed_);
+                if (staged_) {
+                    hand(place, cell_at(route_.cells, valid));
+                    state_ = kHanding;
+                    return true;
+                }
+                const uint32_t word = landed_ + 1;
+                set_cell(route_.cells, valid, alone_ ? word : kHanded | word);
+            } else if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
+                return false;
+            }
+            state_ = kFilling;
+            landed_ += each_;
+            return true;
+        }
+
+        enum State : uint32_t { kFilling, kFull, kHanding };
+
+        Core& core_;
+        const Route& route_;
+        Caster<Core> caster_;
+        const uint32_t lane_, total_, each_;
+        const bool alone_, staged_, several_;
+        uint32_t own_, landed_;  // this maker's next part to begin, to give out
+        uint32_t filled_[kMostSlots] = {};  // bytes made
+        State state_ = kFilling;
+
     private:
         // Whether every core of the group has freed the place of `part`.
         bool free(uint32_t part) const {
@@ -420,98 +464,12 @@ namespace nn {
             }
         }
 
-        // Which of the parts this maker has under way: counted by its own, for places
-        // may be more than it can keep apart.
-        uint32_t which(uint32_t part) const {
-            return part / each_ % route_.most();
-        }
-
-        // Where a part is made: a stage of this lane, or its place.
-        uint32_t made_at(uint32_t part) const {
-            const uint32_t stage = lane_ * route_.stages + which(part);
-            return staged_ ? route_.stage + stage * route_.part_bytes : place_at(part);
-        }
-
-        uint32_t place_at(uint32_t part) const {
-            const uint32_t chunk = part / route_.parts;
-            return (
-                route_.slots + chunk % route_.count * route_.bytes +
-                fill_.offset(part - chunk * route_.parts, chunk)
-            );
-        }
-
-        // Whether part own_ may be begun (several at once where a Fill reads whole
-        // pages, kPages): as soon as it has a stage, or its place here is free.
-        bool may_begin() const {
-            if (
-                own_ >= total_ || own_ - landed_ == route_.most() * each_ ||
-                (!Fill::kPages && own_ != landed_ && state_ == kFilling)
-            ) {
-                return false;
-            }
-            return staged_ || own_ < cell(route_.cells, kUsed) + route_.places();
-        }
-
-        bool issue() {
-            if (!issuing_) {
-                if (!may_begin()) {
-                    return false;
-                }
-                NN_EVENT(kBegun, own_);
-                bytes_ = fill_.begin(own_, made_at(own_), which(own_));
-                issuing_ = true;
-            }
-            if (bytes_ == 0 || !fill_.issue()) {
-                filled_[which(own_)] = bytes_;
-                issuing_ = false;
-                own_ += each_;
-            }
-            return true;
-        }
-
-        // The oldest part under way: in L1, then with its caster.
-        bool land() {
-            const uint32_t at = which(landed_);
-            if (state_ == kFilling) {
-                if (filled_[at] != 0) {
-                    if (!fill_.landed(at)) {
-                        return false;
-                    }
-                    fill_.finish(at);
-                }
-                NN_EVENT(kLanded, landed_);
-                state_ = kFull;
-                return true;
-            }
-            if (state_ == kFull) {
-                if (!free(landed_)) {
-                    return false;
-                }
-                take(landed_);
-                const uint32_t valid = kValid + route_.place(landed_);
-                if (!staged_) {
-                    const uint32_t word = landed_ + 1;
-                    set_cell(route_.cells, valid, alone_ ? word : kHanded | word);
-                } else {
-                    hand(filled_[at], cell_at(route_.cells, valid));
-                    state_ = kHanding;
-                    return true;
-                }
-            } else if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
-                return false;
-            }
-            state_ = kFilling;
-            landed_ += each_;
-            return true;
-        }
-
         // The part to the caster's place, then its word.
-        void hand(uint32_t bytes, uint32_t valid) {
+        void hand(uint32_t place, uint32_t valid) {
             const uint32_t to = route_.caster(landed_ % route_.lanes);
+            const uint32_t bytes = filled_[which(landed_)];
             if (bytes != 0) {
-                noc_async_write(
-                    made_at(landed_), core_.core_noc(to, place_at(landed_)), bytes
-                );
+                noc_async_write(stage_of(landed_), core_.core_noc(to, place), bytes);
             }
             const uint32_t word = kSend + lane_ + 2;
             set_cell(route_.cells, word, kHanded | (landed_ + 1));
@@ -519,20 +477,82 @@ namespace nn {
             static_cast<void>(cell(route_.cells, word));  // the store is in L1
             noc_async_write(cell_at(route_.cells, word), core_.core_noc(to, valid), 4);
         }
+    };
 
-        enum State : uint32_t { kFilling, kFull, kHanding };
+    // Makes a lane's parts by Fill (begin: its bytes or 0; issue until false; landed;
+    // finish), and casts all of the lane's where this core is its caster.
+    template <typename Core, typename Fill>
+    class Maker : public Parts<Core> {
+    public:
+        Maker(
+            Core& core, const Route& route, Fill& fill, uint32_t lane, uint32_t total
+        ) :
+            Parts<Core>(core, route, lane, total, fill.several()), fill_(fill) {
+        }
 
-        Core& core_;
-        const Route& route_;
+        bool step() {
+            if (this->done()) {
+                return false;
+            }
+            invalidate_l1_cache();
+            bool goes = false;
+            while (this->landed_ != this->own_ && land()) {
+                goes = true;
+            }
+            if (!this->caster_.done()) {
+                const uint32_t part = this->caster_.next();
+                if (part != ~0u) {
+                    this->caster_.begin({place_at(part), fill_.bytes(part)});
+                }
+                goes |= this->caster_.send();
+            }
+            return (this->own_ < this->total_ && issue()) || goes;
+        }
+
+    private:
+        uint32_t place_at(uint32_t part) const {
+            const Route& route = this->route_;
+            const uint32_t chunk = part / route.parts;
+            return (
+                route.slots + chunk % route.count * route.bytes +
+                fill_.offset(part - chunk * route.parts, chunk)
+            );
+        }
+
+        bool issue() {
+            const uint32_t own = this->own_, which = this->which(own);
+            if (!issuing_) {
+                if (!this->may_begin()) {
+                    return false;
+                }
+                NN_EVENT(kBegun, own);
+                const uint32_t to = this->staged_ ? this->stage_of(own) : place_at(own);
+                bytes_ = fill_.begin(own, to, which);
+                issuing_ = true;
+            }
+            if (bytes_ == 0 || !fill_.issue()) {
+                this->filled_[which] = bytes_;
+                issuing_ = false;
+                this->own_ += this->each_;
+            }
+            return true;
+        }
+
+        bool land() {
+            const uint32_t at = this->which(this->landed_);
+            if (this->state_ == this->kFilling && this->filled_[at] != 0) {
+                if (!fill_.landed(at)) {
+                    return false;
+                }
+                fill_.finish(at);
+            }
+            const bool goes = this->state_ == this->kFull && this->staged_;
+            return this->pass(goes ? place_at(this->landed_) : 0);
+        }
+
         Fill& fill_;
-        Caster<Core> caster_;
-        const uint32_t lane_, total_, each_;
-        const bool alone_, staged_;
-        uint32_t own_, landed_;  // this maker's next part to begin, to give out
         uint32_t bytes_ = 0;
-        uint32_t filled_[kMostSlots] = {};  // bytes made
         bool issuing_ = false;
-        State state_ = kFilling;
     };
 
 }  // namespace nn

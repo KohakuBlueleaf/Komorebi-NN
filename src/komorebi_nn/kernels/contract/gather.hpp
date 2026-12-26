@@ -68,7 +68,6 @@ namespace nn {
 
     class Gather {
     public:
-        static constexpr bool kPages = false;
         static constexpr uint32_t kTilesAStep = 4;  // the mover looks up between them
         static constexpr uint32_t kRowsAStep = 4;
 
@@ -89,7 +88,7 @@ namespace nn {
             zero_(arena + p.at_zero + lane * kZeroBytes),
             self_(self),
             line_(16u << item_shift(p.a.type)) {
-            if (lane >= p.hands) {
+            if (!p.gather || lane >= p.hands) {
                 return;  // no hand of the plan: past the zeros the source rows begin
             }
             for (uint32_t at = 0; at < kZeroBytes; at += 4) {
@@ -97,16 +96,8 @@ namespace nn {
             }
         }
 
-        uint32_t lines(const Chunk& chunk) const {
-            return chunk.block.rows.count;
-        }
-
-        uint32_t tile() const {
-            return line_ * 64;
-        }
-
         // Begins to make a whole chunk at `to`.
-        uint32_t begin(const Chunk& chunk, Band, uint32_t to, uint32_t) {
+        uint32_t begin(const Chunk& chunk, uint32_t to) {
             to_ = to;
             channels_ = chunk.channels;
             left_ = chunk.block.rows.count * chunk.taps.count;
@@ -136,7 +127,7 @@ namespace nn {
         bool issue() {
             switch (state_) {
                 case kTable:
-                    if (landed(0)) {
+                    if (landed()) {
                         invalidate_l1_cache();
                         start_rows();
                     }
@@ -147,7 +138,7 @@ namespace nn {
                     }
                     return true;
                 case kRowsCome:
-                    if (landed(0)) {
+                    if (landed()) {
                         NN_SINCE(kReads, asked_);
                         state_ = kMake;
                     }
@@ -157,11 +148,8 @@ namespace nn {
             }
         }
 
-        bool landed(uint32_t) const {
+        bool landed() const {
             return ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagGather);
-        }
-
-        void finish(uint32_t) {
         }
 
     private:

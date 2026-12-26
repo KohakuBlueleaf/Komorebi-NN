@@ -48,23 +48,12 @@ namespace nn {
     // own: a chunk's lines are rows of a, or columns of b.
     class Pager {
     public:
-        static constexpr bool kPages = true;
-
         Pager(const Product& p, const Pages& pages, bool left) :
             p_(p),
             pages_(pages),
             left_(left),
             bytes_(tile_bytes(pages.type)),
             tag_(left ? kTagA : kTagB) {
-        }
-
-        // The chunk's rows of a, or columns of b.
-        uint32_t lines(const Chunk& chunk) const {
-            return left_ ? chunk.block.rows.count : chunk.block.columns.count;
-        }
-
-        uint32_t tile() const {
-            return bytes_;
         }
 
         // Begins to read tiles `some` of the chunk's, counted line by line, to `to`.
