@@ -192,6 +192,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - Outputs have one shape. One that is not whole pages of its storage goes through a `scratch`
   storage and a write; the neighbours in its pages stay. An output may be the view of an input;
   a write that adds is such a map.
+- At most eight values are held at once. Where a program needs more, an input is given up and read again before its next
+  use (`Expr::lower`); one whose own values are more than eight is refused.
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 

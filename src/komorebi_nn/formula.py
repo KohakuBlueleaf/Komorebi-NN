@@ -1,0 +1,188 @@
+"""A formula of your own as an operation on tensors: a km.tile_function, as it is
+written, on tensors of any shape that torch would broadcast.
+
+    @km.tile_function
+    def gated(h, g):
+        return km.silu(h) * g
+
+    gate = komorebi_nn.kernel(gated)
+    y = gate(h, g)
+
+It is one of the device's own maps (docs/internals/kernels.md): nothing is compiled, the
+cards share it as they share every map, and KOMOREBI_NN_DEVICE=host runs it too."""
+
+import functools
+import inspect
+
+import torch
+from komorebi.dsl.front.front import TileFunction
+from komorebi.dsl.tile import trace
+from komorebi.dsl.tile.ir import Block, Node
+
+from komorebi_nn import _C
+
+#: The steps a map has; every other line of a tile function is about whole tiles.
+STEPS = {
+    *("add", "sub", "mul", "div", "max", "min", "neg", "abs", "exp", "exp2"),
+    *("sigmoid", "silu", "tanh", "erf", "log", "sqrt", "rsqrt", "recip", "relu"),
+    *("square", "where", "const", "tensor", "given"),
+}
+INSTEAD = {
+    "row": "give the operand with one row: it is broadcast over the others",
+    "col": "give the operand with one column: it is broadcast over the others",
+    "cast": "the results' types are kernel(..., dtype=)",
+    "matmul": "a product is torch's `a @ b`, or a class with a km.thread",
+}
+KEEPS = ("mul", "div", "neg", "abs")  # what keeps a relative error as it is
+
+
+class Traced:
+    """A tile function's steps for one mix of tensors and numbers, and which of them
+    are its results."""
+
+    def __init__(self, function, tensors):
+        self.name = function.name
+        self.lines, self.known = [], {}
+        leaves, counts = [], {True: 0, False: 0}
+        for is_tensor in tensors:
+            attrs = {"at": counts[is_tensor]}
+            leaves.append(Block(Node("tensor" if is_tensor else "given", (), attrs)))
+            counts[is_tensor] += 1
+        with trace.Tracer(None):
+            made = function.function(*leaves)
+            self.several = isinstance(made, tuple)
+            values = [trace._node(one) for one in (made if self.several else (made,))]
+        self.results = [self.line(value) for value in values]
+
+    def line(self, node):
+        """The number of the step that gives `node`; the same one for equal nodes."""
+        kind, attrs = node.kind, node.attrs
+        if kind not in STEPS:
+            raise TypeError(
+                f"{self.name}, {node.line}: `{kind}` is not element by element, and a "
+                "kernel of a formula is: "
+                + INSTEAD.get(kind, "write a class with a km.handler (kernel()'s text)")
+            )
+        operands = [self.line(each) for each in node.args]
+        number = 0.0
+        if kind == "where":
+            test = self.put(attrs["compare"], operands[:2])
+            operands = [test, *operands[2:]]
+        elif kind == "const":
+            kind, number = "number", attrs["value"]
+        elif kind in ("tensor", "given"):
+            operands = [attrs["at"]]
+        return self.put(kind, operands, number)
+
+    def put(self, kind, operands, number=0.0):
+        """The number of this step, a new one or the one that is there."""
+        key = (kind, tuple(operands), number)
+        if key not in self.known:
+            self.known[key] = len(self.lines)
+            self.lines.append((kind, list(operands), number))
+        return self.known[key]
+
+    def shortened(self):
+        """The steps for bf16 in and out: silu to a bf16's accuracy where it is of a
+        tensor as given and only factors follow, which keep its relative error."""
+        exact = set()
+        for at in reversed(range(len(self.lines))):
+            kind, operands, _ = self.lines[at]
+            if at in exact or kind not in KEEPS:
+                exact |= {each for each in operands if kind not in ("tensor", "given")}
+        out = list(self.lines)
+        for at, (kind, operands, _) in enumerate(self.lines):
+            if kind == "silu" and at not in exact:
+                if self.lines[operands[0]][0] == "tensor":
+                    out[at] = ("silu_short", operands, 0.0)
+        return out
+
+
+class Formula:
+    """What kernel() returns for a km.tile_function: call it with tensors and numbers as
+    the function is called."""
+
+    def __init__(self, function, dtype=None, grad=None):
+        if dtype is not None and not dtype.is_floating_point:
+            raise TypeError(f"kernel({function.name}): dtype={dtype} is no real type")
+        self.function = function
+        self.signature = inspect.signature(function.function)
+        names = list(self.signature.parameters)
+        self.grad = Formula(grad) if isinstance(grad, TileFunction) else grad
+        inner = self.grad._call if isinstance(self.grad, Formula) else None
+        self._takes = len(names)
+        self._call = _C.Formula(
+            function.name,
+            repr(self),
+            names,
+            dtype,
+            inner,
+            functools.partial(_steps, function),
+            functools.partial(_outside, repr(self), self.grad),
+        )
+
+    def __repr__(self):
+        return f"kernel({self.function.name}{self.signature})"
+
+    def __call__(self, *given, **named):
+        if named or len(given) != self._takes:
+            bound = self.signature.bind(*given, **named)
+            bound.apply_defaults()
+            given = bound.args
+        return self._call(given)
+
+    def build(self, *inputs):
+        """Nothing: a formula is not compiled. A kernel of a class has the same call."""
+        return self
+
+
+def _steps(function, kinds):
+    """The steps of a tile function, as the native formula takes them."""
+    steps = Traced(function, kinds)
+    return steps.lines, steps.shortened(), steps.results, steps.several
+
+
+def _outside(text, grad, call, values):
+    """A call that needs a gradient which is no formula: a function in Python."""
+    if grad is None:
+        raise RuntimeError(
+            f"{text} has no gradient: give kernel(..., grad=a tile function, or any "
+            "function, of the results' gradients and then the inputs), or call it in "
+            "torch.no_grad()"
+        )
+    return _Differentiable.apply(text, grad, call, *values)
+
+
+class _Differentiable(torch.autograd.Function):
+    """A call whose gradient is a function in Python."""
+
+    @staticmethod
+    def forward(ctx, text, grad, call, *values):
+        """The formula's results."""
+        ctx.text, ctx.grad = text, grad
+        ctx.numbers = [None if isinstance(v, torch.Tensor) else v for v in values]
+        ctx.save_for_backward(
+            *(v if isinstance(v, torch.Tensor) else None for v in values)
+        )
+        return call(values)
+
+    @staticmethod
+    def backward(ctx, *gradients):
+        """What the function gives, summed where an input was broadcast."""
+        values = [
+            number if tensor is None else tensor
+            for tensor, number in zip(ctx.saved_tensors, ctx.numbers, strict=True)
+        ]
+        made = ctx.grad(*gradients, *values)
+        made = made if isinstance(made, tuple) else (made,)
+        places = [k for k, v in enumerate(values) if isinstance(v, torch.Tensor)]
+        if len(made) != len(places):
+            raise RuntimeError(
+                f"{ctx.text}: its grad gives {len(made)} gradients, and it was called "
+                f"with {len(places)} tensors: one for each, in their order"
+            )
+        out = [None] * len(values)
+        for k, one in zip(places, made, strict=True):
+            if one is not None and ctx.needs_input_grad[3 + k]:
+                out[k] = one.sum_to_size(values[k].shape).to(values[k].dtype)
+        return None, None, None, *out
