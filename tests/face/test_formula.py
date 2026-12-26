@@ -1,5 +1,7 @@
 """Formulas of a user's own (komorebi_nn.kernel of a km.tile_function) against torch."""
 
+import gc
+
 import komorebi as km
 import pytest
 import torch
@@ -119,6 +121,68 @@ def test_gradient_of_the_gradient(close):
     close(one, F.silu(h).detach().cpu())
     with pytest.raises(RuntimeError, match="gated_slope.* has no gradient"):
         torch.autograd.grad(gate(h, g).sum(), h, create_graph=True)
+
+
+def test_a_number_s_gradient_is_left_out(close):
+    h = torch.randn(8, 8)
+    mine, torchs = h.to("tt").requires_grad_(), h.clone().requires_grad_()
+    for call in (gate, knn.kernel(gated, grad=lambda d, h, g: gated_grads(d, h, g))):
+        mine.grad = torchs.grad = None
+        call(mine, 0.5).sum().backward()
+        right(torchs, 0.5).sum().backward()
+        close(mine.grad, torchs.grad)
+
+
+def gated_grads(d, h, g):
+    return d * g * torch.sigmoid(h) * (1 + h * (1 - torch.sigmoid(h))), None
+
+
+GRAPHS = {
+    "between maps": lambda h, g: gate(h * 0.5, g) + 1,
+    "a number, by name": lambda h, g: gate(g=0.5, h=h) * g,
+    "broadcast": lambda h, g: gate(h, g[:1]),
+    "several": lambda h, g: knn_three(h, g, 0.7)[0] * 2,
+    "gradient in Python": lambda h, g: in_python(h, g) * 2,
+}
+knn_three = knn.kernel(
+    three,
+    grad=lambda x, y, z, a, b, k: (
+        torch.where(a > b, x * k, 0),
+        torch.where(a > b, 0, x),
+    ),
+)
+in_python = knn.kernel(
+    gated, grad=lambda d, h, g: (*gated_grads(d, h, g)[:1], d * F.silu(h))
+)
+
+
+@pytest.mark.parametrize("name", GRAPHS)
+def test_whole_in_a_graph(close, name):
+    given, got = torch.randn(2, 40, 64), []
+    torch._dynamo.reset()
+    for call in (GRAPHS[name], torch.compile(GRAPHS[name], fullgraph=True)):
+        for _ in range(2):  # the graph records its first run
+            h, g = (t.to("tt").requires_grad_() for t in given)
+            y = call(h, g)
+            y.square().sum().backward()
+        got.append((y, h.grad, g.grad))
+    for eager, compiled in zip(*got, strict=True):
+        close(compiled, eager.detach().cpu())
+
+
+def test_a_graph_outlives_its_kernel(close):
+    h, g = torch.randn(2, 8, 8)
+
+    def made():
+        one = knn.kernel(gated)
+        call = torch.compile(lambda h, g: one(h, g), fullgraph=True)
+        call(h.to("tt"), g.to("tt"))
+        return call
+
+    for _ in range(3):  # the same line, compiled for another kernel
+        call = made()
+        gc.collect()
+        close(call(h.to("tt"), g.to("tt")), right(h, g))
 
 
 def test_what_is_refused():

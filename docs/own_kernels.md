@@ -68,8 +68,8 @@ results and about 90 operations; a longer one is two formulas.
 ### Its gradient
 
 Without more, a call that needs a gradient is an error. `grad=` gives it, as a formula too. It takes **the gradient of
-each result first, then the inputs** as they were given, and returns one gradient for each input that is a tensor, in
-their order:
+each result first, then the inputs** as they were given, and returns a gradient for each input, in their order. For an
+input that is always a number it may leave the gradient out:
 
 ```python
 @km.tile_function
@@ -117,18 +117,20 @@ vector unit, not the matrix unit's.
 
 ### In a compiled model
 
-`torch.compile` does not see into a formula: it ends a graph before the call and begins another after it. Values and
-gradients are right, but the operators on both sides are no longer given together, and `fullgraph=True` is an error. A
-layer of two products with `silu(h * 0.5) * g + 0.125` between them, bf16 on one card, in microseconds:
+`torch.compile` takes a formula and its gradient as operators of the graph, with no break, and
+[joins them](internals/graphs.md#maps-joined) with the elementwise operators around them. A layer of two products with
+`gate(h * 0.5, g) + 0.125` between them, bf16 on one card, in microseconds; the four are one command when compiled:
 
 | | forward, 64 rows | with the backward | forward, 1024 rows | with the backward |
 |---|---|---|---|---|
-| the formula | 141 | 481 | 146 | 584 |
-| the formula, model compiled | 166 | 774 | 203 | 780 |
-| torch's operators, model compiled | 92 | 382 | 123 | 478 |
+| the formula | 142 | 639 | 142 | 513 |
+| the formula, model compiled | 112 | 554 | 122 | 438 |
+| `F.silu(h * 0.5) * g`, model compiled | 107 | 514 | 118 | 428 |
 
-So in a model that you compile, write an elementwise formula with torch's operators: the graph
-[joins them](internals/graphs.md#maps-joined) into one map by itself. A formula of your own is for a model that runs as it is.
+A fraction given to a formula is a constant of the graph: each new value compiles another, and torch gives up after eight.
+One that changes from step to step is given as a tensor on the card, `gate(h, torch.tensor(k, device="tt"))`, for one graph.
+A gradient that is a function in Python is traced as what it calls. A gradient of the gradient works in a model that is not
+compiled.
 
 ## A class
 
