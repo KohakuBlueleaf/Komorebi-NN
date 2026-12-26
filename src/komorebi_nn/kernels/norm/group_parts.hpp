@@ -17,16 +17,6 @@ namespace nn {
 
     using PerColumn = vfloat32m4_t;  // 16 columns
 
-    // `bytes` of zeros, a multiple of 4.
-    inline void clear_words(uint32_t from, uint32_t bytes) {
-        const auto none = __riscv_vmv_v_x_u32m4(0, 16);
-        for (uint32_t at = 0; at < bytes; at += 64) {
-            const uint32_t n = bytes - at < 64 ? (bytes - at) / 4 : 16;
-            __riscv_vse32_v_u32m4(reinterpret_cast<uint32_t*>(from + at), none, n);
-        }
-        settle_stores(from + bytes - 4);
-    }
-
     // 1 / x to the last bit or the one before; x > 0.
     inline float inverse_of(float x) {
         float y = (

@@ -52,6 +52,29 @@ def attention(heads, rows, keys):
     return lambda: F.scaled_dot_product_attention(q, k, v)
 
 
+def attention_backward(batch, heads, tokens, causal=False, dropout=0.0):
+    """The gradients of an attention of batch x heads over tokens x 64."""
+    q, k, v = (
+        tensor(batch, tokens, heads * 64)
+        .view(batch, tokens, heads, 64)
+        .transpose(1, 2)
+        .detach()
+        .requires_grad_()
+        for _ in range(3)
+    )
+    with torch.enable_grad():
+        out = F.scaled_dot_product_attention(
+            q, k, v, is_causal=causal, dropout_p=dropout
+        )
+    g = tensor(*out.shape, scale=tokens**-0.5)
+
+    def call():
+        with torch.enable_grad():
+            return torch.autograd.grad(out, (q, k, v), g, retain_graph=True)
+
+    return call
+
+
 def convolution(channels, outputs, size):
     """A 3 x 3 convolution of 2 images, channels last."""
     image = tensor(2, 4, size, size).to(memory_format=torch.channels_last)
@@ -73,6 +96,16 @@ def norm(rows, channels):
     return lambda: F.layer_norm(x, (channels,), w, b)
 
 
+def norm_backward(rows, channels):
+    """The gradients of `norm`: x's, the weight's and the bias'."""
+    x, w, b = tensor(2, rows, channels), tensor(channels), tensor(channels)
+    g = tensor(2, rows, channels)
+    _, mean, rstd = torch.native_layer_norm(x, (channels,), w, b, 1e-5)
+    return lambda: torch.ops.aten.native_layer_norm_backward(
+        g, x, (channels,), mean, rstd, w, b, (True, True, True)
+    )
+
+
 def groups(channels, size):
     """A group norm of 2 images, as a convolution leaves them."""
     x = tensor(2, size * size, channels).transpose(1, 2)
@@ -92,6 +125,9 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "attention-1024": lambda: attention(20, 1024, 1024),
     "attention-4096": lambda: attention(10, 4096, 4096),
     "attention-text": lambda: attention(20, 1024, 77),
+    "backward-256": lambda: attention_backward(2, 8, 256),
+    "backward-language": lambda: attention_backward(64, 4, 256, True, 0.1),
+    "backward-diffusion": lambda: attention_backward(128, 4, 256),
     "gelu": lambda: elementwise(lambda x, _: F.gelu(x), 1024, 5120),
     "silu": lambda: elementwise(lambda x, _: F.silu(x), 1024, 5120),
     "gelu-backward": lambda: elementwise(torch.ops.aten.gelu_backward, 1024, 5120),
@@ -100,6 +136,8 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "add": lambda: elementwise(torch.add, 1024, 1280),
     "norm": lambda: norm(1024, 1280),
     "norm-640": lambda: norm(4096, 640),
+    "norm-backward": lambda: norm_backward(1024, 1280),
+    "norm-backward-640": lambda: norm_backward(4096, 640),
     "groups-320": lambda: groups(320, 128),
     "groups-1280": lambda: groups(1280, 32),
     "conv-1280": lambda: convolution(1280, 1280, 32),
@@ -183,7 +221,6 @@ def main():
     torch.zeros(1, device="tt")  # opens the card
     notes = Notes(sys.modules["komorebi_nn.device"]._open)
     names = [a for a in sys.argv[1:] if a != "--fast"]
-    komorebi_nn._C.set_fast("--fast" in sys.argv)  # HiFi2 in place of HiFi3
     for name in names or CASES:
         call = CASES[name]()
         for _ in range(3):

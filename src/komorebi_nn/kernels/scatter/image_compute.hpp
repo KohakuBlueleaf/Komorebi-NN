@@ -31,8 +31,8 @@ namespace nn {
             }
             return;
         }
-        const ImageItem* items = reinterpret_cast<const ImageItem*>(
-            uintptr_t(job.list)
+        const ImageItem* items = (
+            reinterpret_cast<const ImageItem*>(uintptr_t(job.list))
         );
         for (uint32_t i = 0; i < job.count; ++i) {
             const uint32_t place = items[i].place, word = items[i].word;
@@ -91,6 +91,7 @@ namespace nn {
 #if !defined(NN_HOST_CARD)
         const ScatterImage& call = *reinterpret_cast<const ScatterImage*>(arena);
         const Sums sums = call.sums;
+        PACK((give(compute, done, 1)));  // its image is whole
         add_sums(compute, sums, core, arena, done, came);
 #endif
     }

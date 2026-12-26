@@ -28,6 +28,7 @@ namespace nn {
         uint32_t wide, width;           // tiles of a row, its columns
         uint32_t over;                  // 1 / width, fp32 bits
         uint32_t held;                  // tile rows in L1 at once
+        uint32_t ahead;                 // pairs of tile columns read at once
         uint32_t at_slots, at_lines, at_state, at_weight, at_strips, at_rows;
         uint8_t type, weight_type, flags, pad;  // `type`: of g, x and dx
         Sums sums;                              // dweight's and dbias'
@@ -71,8 +72,16 @@ namespace nn {
     struct GradPiece {
         uint32_t g, x, dx,
             state;  // state: a mean and an rstd a row, in columns 0 and 1
-        uint32_t row, seat, lines, pad;
+        uint32_t row, seat, lines;
+        uint32_t first, last;  // whether it is the core's first, its last
+        uint32_t start;        // the pair of tile columns it begins with
     };
+
+    // Pair `i` of a row that begins with pair `start`: cores begin at different banks.
+    inline uint32_t pair_of(const RowGrad& p, uint32_t start, uint32_t i) {
+        const uint32_t at = start + i;
+        return at < p.pairs() ? at : at - p.pairs();
+    }
 
     // A strip holds three bands of four equal or summed rows for each of two tile
     // columns: the weight, the sum of g d r, the sum of g.
@@ -87,6 +96,10 @@ namespace nn {
     constexpr uint32_t band_word(uint32_t band) {
         return (band >> 2) * 512 + (band & 3) * 64;
     }
+
+    // Pack's word to mover B, before or among the pages of dx: the core's sums are
+    // whole.
+    constexpr uint32_t kSumsWhole = 1;
 
     constexpr uint32_t kMostPieces = 3;
     constexpr uint32_t kGradPiecesAt = 512;  // the GradPieces, after the block

@@ -4,7 +4,7 @@ they are accepted and run the ordinary way.
 
 import contextlib
 import functools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from komorebi_nn import _C
 
@@ -28,41 +28,44 @@ def capture(fn, *example_inputs, warmup=3, copy_outputs=True, **more):
     return Captured(fn)
 
 
+FIDELITIES = ("LoFi", "HiFi2", "HiFi3", "HiFi4")
+
+
 @dataclass(frozen=True)
 class Numerics:
-    """The settings of the products: "LoFi" is the fast one, the others are exact."""
+    """The settings a call is made with. `fidelity`: how many phases multiply two bf16;
+    HiFi2 leaves out the last bit of one factor. `approx` and `strict` are kept for
+    scripts that set them: no kernel here has a rougher form, or a bound to lift."""
 
-    fidelity: str = "HiFi4"
+    fidelity: str = "HiFi2"
     approx: bool = False
+    strict: bool = False
 
 
 def current_numerics():
-    """The settings in force."""
-    return Numerics("LoFi", True) if _C.fast() else Numerics()
+    """The calling thread's settings."""
+    fidelity, approx, strict = _C.numerics()
+    return Numerics(FIDELITIES[fidelity], approx, strict)
 
 
 class numerics(contextlib.ContextDecorator):
-    """A scope whose products are cheaper and less exact with fidelity="LoFi" or
-    approx=True, and full precision otherwise. It holds for the whole process."""
+    """A scope, with or as a decorator, whose calls are made with these settings; what
+    is left out stays as it is around it. Each thread has its own scopes, and backward()
+    inside one makes its gradients with it."""
 
     def __init__(self, fidelity=None, approx=None, strict=None, attention=None):
-        if fidelity not in (None, "LoFi", "HiFi2", "HiFi3", "HiFi4"):
-            raise ValueError(
-                f"fidelity is LoFi, HiFi2, HiFi3 or HiFi4, got {fidelity!r}"
-            )
-        self.fast = None
-        if fidelity is not None or approx is not None:
-            self.fast = fidelity == "LoFi" or (fidelity is None and bool(approx))
-        self.before = []
+        if fidelity not in (None, *FIDELITIES):
+            raise ValueError(f"fidelity is one of {FIDELITIES}, got {fidelity!r}")
+        given = {"fidelity": fidelity, "approx": approx, "strict": strict}
+        self.given = {name: value for name, value in given.items() if value is not None}
 
     def __enter__(self):
-        self.before.append(_C.fast())
-        if self.fast is not None:
-            _C.set_fast(self.fast)
-        return current_numerics()
+        now = replace(current_numerics(), **self.given)
+        _C.numerics_push(FIDELITIES.index(now.fidelity), now.approx, now.strict)
+        return now
 
     def __exit__(self, *error):
-        _C.set_fast(self.before.pop())
+        _C.numerics_pop()
 
 
 def numerics_for(module, **settings):

@@ -142,7 +142,8 @@ namespace knn {
         using Planner = std::function<
             void(Views& see, const nn::plan::Card& at, Commands& commands)>;
 
-        nn::Fidelity fidelity() const;
+        // The products' phases, by the calling thread's numerics.
+        static nn::Fidelity phases();
 
         // Queues the commands `plan` gives each card, their i-th ones as one call.
         // operands: every tensor the commands name, but for the scratch it makes.

@@ -49,6 +49,7 @@ tt-metal's lines go there instead.
 | `KOMOREBI_NN_DEVICE` | `host` runs the calls on the CPU, without a card |
 | `KOMOREBI_NN_CARDS` | how many cards the first use opens |
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
+| `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it: `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |
 | `KOMOREBI_NN_SPLIT_FROM` | the size from which a tensor is split over two cards |
 
