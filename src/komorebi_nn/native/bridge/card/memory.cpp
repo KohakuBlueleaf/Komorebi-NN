@@ -270,7 +270,13 @@ namespace knn {
                 commands[c] = command;
             }
         }
-        queue_->together("exchange", {&in, 1}, {&out, 1}, calls, crosses);
+        if (crosses) {
+            // Pages crossing beside calls that load the DRAM can stop the NoC for good
+            // (Komorebi, docs/reference/hazards.md): nothing runs beside them.
+            queue_->alone("exchange", {&in, 1}, {&out, 1}, calls);
+        } else {
+            queue_->together("exchange", {&in, 1}, {&out, 1}, calls, false);
+        }
     }
 
     // `boxes[c]` of `tensor` as card c holds it; a card whose box is empty has none.
