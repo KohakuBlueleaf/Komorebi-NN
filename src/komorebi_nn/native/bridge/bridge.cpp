@@ -1673,8 +1673,12 @@ namespace knn {
             e.output(mean);
             dtypes.push_back(f);
         }
-        const auto made = map(e, read, dtypes);
-        return {center ? made[1].base : Tensor{}, made[0].base};
+        std::vector<Input> into;  // whole, whatever their size: both halves read them
+        for (size_t k = 0; k < dtypes.size(); ++k) {
+            into.emplace_back(fresh(f, stats, kSame));
+        }
+        map(e, read, dtypes, nullptr, into);
+        return {center ? into[1].base : Tensor{}, into[0].base};
     }
 
     // With n = (x - mean) rstd over N elements, and weight one number for them all: the

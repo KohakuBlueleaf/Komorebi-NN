@@ -64,30 +64,54 @@ view of it that has the asked shape.
 
 A tensor is on every card (`same`), on one (`one`), or split over them along a dim
 (`split`): card c holds `ceil(n / cards)` elements from `c * ceil(n / cards)`, the last cards
-fewer or none. Any size can be split. A new tensor of at least 1 MiB is split along its first
-dim that has an element for each card; a smaller one is `same`.
+fewer or none. Any size can be split.
 
-Every call takes inputs placed in any way, and picks among the ways to run it below the one
-that takes the least time by the device's `Rates`:
+### Where a tensor lies
 
-- the busiest card's work over the rate of one card;
-- for each exchange its start and its bytes over the link's rate. Reading a part of a `same`
-  tensor is no exchange;
-- one start more when the result is split, for the exchange it may need later.
+Four rules, the first that applies:
 
-So a small call stays `same`, work worth sharing is split and its result stays split.
+1. **What you placed stays there.** `shard`, `replicate`, `colwise`, `rowwise` and `place` mark a
+   tensor, and an in-place write leaves it where it is. A call that needs it elsewhere takes
+   another way if there is one, and works on a copy if there is none. A weight you `shard` stays split.
+2. **A weight is whole on every card**, unless you placed it, and so is what is made of weights
+   alone: its bf16 copy under autocast, the optimizer's state.
+3. **Everything else follows its data.** A new tensor of at least 1 MiB (`KOMOREBI_NN_SPLIT_FROM`)
+   is split along its first dim that has an element for each card, a smaller one is `same`. From
+   there a call runs where its operands are split, and its result is split the same way. So a
+   batch that was split once stays split to the loss and back.
+4. **A new constant has no place yet.** `zeros` and `full` note their number; the first write into
+   a part of them, or the first read, decides where they lie.
+
+A call leaves the split of its operands only where that is quicker even with the way back: `choose()`
+compares the ways of the table below by
+
+- the busiest card's work: the bytes the call reads and writes over `Rates::memory`, or its
+  multiplications over `Rates::multiplies`, whichever takes longer;
+- each exchange: its start, which includes waiting for the calls before it, and the bytes a card
+  sends over the link's rate. Reading a part of a `same` tensor is no exchange;
+- the same once more for a result that then lies elsewhere than the operands did. Ways that take
+  equally long: the outermost dim.
+
+These are two numbers for all operators, and no table of constants. Against calls timed alone on one
+card they are within a factor of two for maps, sums and norms of 100 us and more: `relu` of 256 x 64 x 32
+x 32 took 224 us (estimate 224), `gelu` 551 (447), a sum 120 (112), batch norm 221 (336), a linear of
+8192 rows from 512 to 2048 141 (172). Shorter calls take up to three times the estimate, because starting
+a call is not in it. It is furthest off, by ten times, for a product whose rows lie transposed in memory.
+
+A view that folds two dims into one, `[N, L, C]` seen as `[N L, C]`, is worked on with the two dims
+apart, so that a tensor split along `L` is not fetched for it (`Seam` in `placing.hpp`).
 
 A tensor gathered for a call is kept beside the split one and serves later calls, until the
 tensor is written, or a card has no room: then the copies go first, the one used longest ago
-before the others. A weight is gathered once a training step.
+before the others.
 
 | Call | Ways, besides everything `same` |
 |---|---|
 | map | everything split along one dim |
-| map in place | where the tensor it writes is |
+| map in place | where the weight, the placed tensor or else the first one it writes is |
 | reduce | split along a kept dim; along a reduced dim (sum, mean, max, min: a term a card) |
 | softmax, scan, sort | split along another dim |
-| normalize and its gradients | split along a dim not normalised; along a normalised one, the statistics from a term a card |
+| normalize and its gradients | split along a dim not normalised; along a normalised one (a batch norm's batch) each card's own statistics, which cross once each way |
 | matmul | a batch dim, a's rows, or b's columns split; the inner dim split (a term a card) |
 | conv | the batch; the output channels (w split along O, x `same`); whole groups |
 | conv_input_grad | the batch; the input channels (w split along C); whole groups |
@@ -106,8 +130,9 @@ A product, a reduction and the gradients of a weight or a bias may leave their r
 `partial`, each card with its own term (`placement()` says `Partial(sum)`). The first read of any
 open tensor sums the terms of all of them, in the same few commands for one tensor or a hundred:
 each card has its share of the pages from every card, adds the shares up in fp32, rounds once
-and gives its share back to every card. A large tensor is summed where it lies; the small ones are
-copied side by side first and cross as one. So a training step's backward exchanges nothing, and the
+and gives its share back to every card. Below 8 MiB between two cards the terms go across whole
+instead, and each card adds them all up: one crossing, not two. A large tensor is summed where it lies;
+the small ones are copied side by side first. All tensors of one sum cross together. So a training step's backward exchanges nothing, and the
 optimizer, a norm or a clip sums once.
 
 - Adding two open tensors and scaling one by a number work on the terms and stay open: gradients
@@ -127,10 +152,12 @@ The link cores serve one line after another, and a line takes them 4 to 8 us wha
 So one core names all the pages of a tensor in one put line, from DRAM to DRAM; a box of many
 short runs is packed first. It is a put and not a get: a link core that sends a long line does
 not pass its own card's request on before the end, so two cards that ask each other take turns.
-On several cards the last core does only this, and the others compute meanwhile.
+On several cards the last core does only this. Nothing else runs on the cards meanwhile: pages that
+cross beside calls that load the DRAM can stop the network on the chip for good. So an exchange waits for
+all calls before it, and what several tensors need crosses in one go.
 
-`tests/queue/on_cards.py --cards 0,1 --calls 0 --rates` measures it, and the planner takes its rate
-and start from there. Two p150a cards over four links, both ways at once, each call waiting
+`tests/queue/on_cards.py --cards 0,1 --calls 0 --rates` measures it. The planner's start is
+longer, 70 us, since it counts the wait. Two p150a cards over four links, both ways at once, each call waiting
 for the one before:
 
 | Bytes each way | A call | GB/s each way |

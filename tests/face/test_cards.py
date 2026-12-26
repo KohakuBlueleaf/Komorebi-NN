@@ -207,6 +207,65 @@ def test_placing_by_hand(cards, close):
     assert knn.placement(layer.weight) == where
 
 
+def test_a_placed_weight_stays_split(cards, close):
+    """Through the calls that read it, its gradient and an optimizer's steps."""
+    layer, there = nn.Linear(64, 48), nn.Linear(64, 48).to("tt")
+    there.load_state_dict(layer.state_dict())
+    there = knn.colwise(there)
+    where = knn.placement(there.weight)
+    assert cards == 1 or where.startswith("Sharded")
+    x = torch.randn(32, 64)
+    for m, given in ((layer, x), (there, x.to("tt"))):
+        optimizer = torch.optim.SGD(m.parameters(), lr=0.1, momentum=0.9)
+        for _ in range(3):
+            optimizer.zero_grad()
+            m(given).square().mean().backward()
+            optimizer.step()
+    assert knn.placement(there.weight) == where
+    close(there.weight, layer.weight, 1e-4, 1e-4)
+
+
+def test_a_batch_norm_crosses_once_each_way(cards, counted, close):
+    """And gives what the CPU gives, for halves of the batch that are not alike."""
+    norm = nn.BatchNorm2d(8)
+    there = copy.deepcopy(norm).to("tt")
+    x = torch.randn(16, 8, 12, 12) * torch.linspace(0.1, 4, 16).view(-1, 1, 1, 1)
+    x[8:] += 3
+    a, b = x.clone().requires_grad_(), x.to("tt").requires_grad_()
+    g = torch.randn_like(x)
+    h = g.to("tt")
+    y, expected = there(b), norm(a)
+    _, counts = counted(lambda: there(b.detach()))
+    assert counts["exchanges"] == (1 if cards > 1 else 0)
+    norm(a.detach())
+    _, counts = counted(lambda: y.backward(h))
+    assert counts["exchanges"] == (1 if cards > 1 else 0)
+    expected.backward(g)
+    close(y, expected, 1e-4, 1e-4)
+    close(b.grad, a.grad, 1e-3, 1e-4)
+    close(there.weight.grad, norm.weight.grad, 1e-3, 1e-3)
+    close(there.bias.grad, norm.bias.grad, 1e-3, 1e-3)
+    close(there.running_mean, norm.running_mean, 1e-4, 1e-4)
+    close(there.running_var, norm.running_var, 1e-4, 1e-4)
+
+
+def test_what_follows_a_split_does_not_cross(counted, close):
+    """Dims folded into one, and constants written into."""
+    x, w = torch.randn(32, 16, 64), torch.randn(64, 24)
+    a, b = x.to("tt"), knn.replicate(w.to("tt"))
+
+    def run(x, w):
+        flat = x.transpose(0, 1).reshape(16, 32, 64).flatten(0, 1)
+        into = torch.zeros(3, 16, 32, 64, device=x.device)
+        into[1] = x.transpose(0, 1)
+        return (flat * 2) @ w, into * 3
+
+    got, counts = counted(lambda: run(a, b))
+    assert counts["exchanges"] == 0
+    for one, expected in zip(got, run(x, w), strict=True):
+        close(one, expected, 1e-4, 1e-4)
+
+
 def test_random_numbers_do_not_depend_on_the_cards(cards):
     torch.manual_seed(7)
     x = torch.randn(64, 8, device="tt").cpu()
