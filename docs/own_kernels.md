@@ -115,6 +115,21 @@ once, which is what it saves on large tensors.
 `numerics(fidelity=)` and `km.tile_function(fidelity=)` do not change a formula: its products are fp32 ones of the
 vector unit, not the matrix unit's.
 
+### In a compiled model
+
+`torch.compile` does not see into a formula: it ends a graph before the call and begins another after it. Values and
+gradients are right, but the operators on both sides are no longer given together, and `fullgraph=True` is an error. A
+layer of two products with `silu(h * 0.5) * g + 0.125` between them, bf16 on one card, in microseconds:
+
+| | forward, 64 rows | with the backward | forward, 1024 rows | with the backward |
+|---|---|---|---|---|
+| the formula | 141 | 481 | 146 | 584 |
+| the formula, model compiled | 166 | 774 | 203 | 780 |
+| torch's operators, model compiled | 92 | 382 | 123 | 478 |
+
+So in a model that you compile, write an elementwise formula with torch's operators: the graph
+[joins them](internals/graphs.md#maps-joined) into one map by itself. A formula of your own is for a model that runs as it is.
+
 ## A class
 
 A class of Komorebi says which tiles a core reads, what it keeps in its memory and what it sends to others. Write one for
