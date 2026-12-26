@@ -118,7 +118,7 @@ namespace knn::face {
                 product(a, b, self, out);
                 return out;
             }
-            const Tensor p = bridge().matmul(input(a), input(b), {}, DType::fp32);
+            const Input p = bridge().matmul(input(a), input(b), {}, DType::fp32);
             Map m(out);
             Value v = m(p);
             v = alpha.equal(1) ? v : v * alpha.toDouble();
@@ -225,6 +225,20 @@ namespace knn::face {
         ) {
             const T one = w.dim() == 1 ? w.unsqueeze(0) : w;
             const T g = w.dim() == 1 ? grad.unsqueeze(-1) : grad;
+            if (g.dim() > 2 && g.is_floating_point() && !g.is_complex()) {
+                // the rows of both in the order that the gradient's have in memory
+                const Input in = input(g);
+                const Dims order = order_of(in.view);
+                if (order.back() == g.dim() - 1 && rows_apart(in)) {
+                    const auto to = sizes_of(order), back = sizes_of(inverse(order));
+                    auto [dx, dw, db] = (
+                        face::linear_backward(x.permute(to), g.permute(to), one, wanted)
+                    );
+                    dx = dx.defined() ? dx.permute(back) : dx;
+                    dw = dw.defined() ? dw.reshape(w.sizes()) : dw;
+                    return {dx, dw, db};
+                }
+            }
             const int64_t n = one.size(0) ? g.numel() / one.size(0) : 0;
             T dx, dw, db;
             if (wanted[0]) {

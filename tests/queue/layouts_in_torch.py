@@ -17,7 +17,14 @@ IMAGES = (2, 64, 32, 32), (8, 3, 32, 32), (3, 8, 17, 23), (2, 16, 28, 28), (5, 3
 
 # whether x's gradient is asked for, and whether y's lies as x does
 ASKED = (True, True), (True, False), (False, False)
-ROWS = (32, 64, 512), (3, 100, 96), (40, 4, 768), (2, 17, 100), (1, 1, 256), (2, 2, 4096)
+ROWS = (
+    (32, 64, 512),
+    (3, 100, 96),
+    (40, 4, 768),
+    (2, 17, 100),
+    (1, 1, 256),
+    (2, 2, 4096),
+)
 
 
 def rows(shape, dtype):
@@ -79,10 +86,19 @@ def spread(x, w, b, dims):
     return F.layer_norm(x, sizes, w * 1.5, b)
 
 
+def square(w, b):
+    """A matrix with w on its diagonal, whose gradient is then no sum of many terms
+    that cancel."""
+    apart = w.detach().outer(b.detach())
+    return apart + 4 * torch.diag(torch.ones_like(w)) + torch.diag(w)
+
+
 OF_ROWS = {
     "layer": lambda x, w, b, kept: F.layer_norm(x, x.shape[-1:], w, b),
     "layer, bare": lambda x, w, b, kept: F.layer_norm(x, x.shape[-1:]) + 0 * w * b,
     "rms": lambda x, w, b, kept: F.rms_norm(x, x.shape[-1:], w, 1e-6) + 0 * b,
+    "gelu": lambda x, w, b, kept: F.gelu(x) * w + b,
+    "linear": lambda x, w, b, kept: F.linear(x, square(w, b), b),
 }
 OF_IMAGES = {
     "group": lambda x, w, b, kept: F.group_norm(x, groups_of(len(w)), w, b),
@@ -109,7 +125,9 @@ def away(got, right):
     got, right = got.detach(), right.detach()
     if got.shape != right.shape or not got.isfinite().all():
         return float("inf")
-    return float((got.cpu().double() - right).abs().max() / right.abs().max().clamp(1e-9))
+    return float(
+        (got.cpu().double() - right).abs().max() / right.abs().max().clamp(1e-9)
+    )
 
 
 def look(call, x, channels, of_x, beside):
@@ -149,7 +167,7 @@ def main():
                     if max(errors) > most:
                         off += 1
                         said = " ".join(f"{e:.1e}" for e in errors)
-                        print(f"{what} norm, {name}, {list(x.shape)} {dtype}: {said}")
+                        print(f"{what}, {name}, {list(x.shape)} {dtype}: {said}")
     print(f"{cases} cases, {off} off")
     komorebi_nn.close()
     return off > 0

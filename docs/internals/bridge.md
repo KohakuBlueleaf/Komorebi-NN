@@ -28,6 +28,12 @@ summary: The interface between the torch side and the cards - its files, how a c
 4. makes the outputs (`Device::empty`) and gives the device operands: a base tensor and one
    view of it a card.
 
+Rows that are swapped with a batch (`x.transpose(0, 1)`, as torch's own encoder does between its attention
+and the rest) are taken in the order they have in memory: a linear and a map go over them so, and their result
+lies the same way, with nothing copied. Where two operands lie in different orders, or a product has a matrix a
+batch, `Bridge::ordered` copies one into the other's order and keeps the copy beside its base. Read row by row
+instead, a linear of 8192 rows from 512 to 2048 took 1,500 us and not 140.
+
 So a `Device` checks nothing and knows no broadcasting of ranks, no dtype promotion and no
 placement rule: it does the same work on each card, on that card's part. `x[:, 1:3] += y`, heads
 split from a projection and a transposed operand are one pass over the data. A map writes

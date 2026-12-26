@@ -848,6 +848,7 @@ namespace knn {
         out_shape = permuted(out_shape, order);
         for (Input& in : aligned) {
             in = permuted(in, order);
+            in = !image && in.shape() == out_shape ? ordered(in) : in;
         }
         for (Input& to : into) {
             to = permuted(to, order);
@@ -1530,7 +1531,30 @@ namespace knn {
 
     // ---- contract ----
 
-    Tensor Bridge::matmul(
+    Input Bridge::ordered(const Input& in) {
+        if (!rows_apart(usable(in))) {
+            return in;
+        }
+        const Dims &shape = in.base.shape, all = shape.strides();
+        const int rank = in.shape().size();
+        Dims order;
+        uint32_t left = (1u << shape.size()) - 1;
+        for (int i = 0; i < rank && rank == shape.size() && in.view.offset == 0; ++i) {
+            for (int d = 0; d < rank; ++d) {
+                const bool same = shape[d] == in.shape()[i];
+                const bool step = shape[d] == 1 || all[d] == in.view.strides[i];
+                if (left >> d & 1 && same && step) {
+                    left &= ~(1u << d);
+                    order.push_back(d);
+                    break;
+                }
+            }
+        }
+        const bool dims = rank == shape.size() && order.size() == rank;
+        return dims ? kept(in.base, in.base.placement, order) : move(in);
+    }
+
+    Input Bridge::matmul(
         const Input& a_in, const Input& b_in, const Input& bias, DType dtype, bool open
     ) {
         require(
@@ -1538,7 +1562,15 @@ namespace knn {
             "matmul: an operand has less than 2 dims"
         );
         const int rank = std::max(a_in.shape().size(), b_in.shape().size());
-        const Input a = with_rank(a_in, rank);
+        if (b_in.shape().size() == 2 && rows_apart(a_in)) {
+            // One matrix for all rows: taken as they lie, and the result lies so too.
+            const Dims order = order_of(a_in.view);
+            const Input rows = permuted(a_in, order);
+            if (order.back() == rank - 1 && !rows_apart(rows)) {
+                return permuted(matmul(rows, b_in, bias, dtype, open), inverse(order));
+            }
+        }
+        const Input a = with_rank(ordered(a_in), rank);
         const Input b = b_in.shape().size() == 2 ? b_in : with_rank(b_in, rank);
         const Dims &as = a.shape(), &bs = b.shape();
         const int row = rank - 2, col = rank - 1, br = bs.size() - 2, bc = br + 1;
