@@ -94,8 +94,10 @@ Scratch a planner asks for is a storage, freed with the call and used again only
   every storage at an address shifted by a number of its own: a word that differs by one of those
   numbers is that storage's address, one that is the same is part of the plan, and with any other
   the plan is not kept.
+- The words that say which random numbers a draw has are found in the same way and set at each call;
+  the key has all else of the draw.
 - A plan is kept at a call's second time. Many calls have a number that is another at every step (an
-  optimizer's, a random draw's) and come once.
+  optimizer's) and come once.
 - Two operands that share a storage at different places may overlap, and no word of the key would
   say so: such a call is planned every time, and so is one whose plan could not be kept.
 - A planner may read one thing of the addresses themselves, whether two lie whole pages apart: a

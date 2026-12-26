@@ -238,11 +238,19 @@ layout of what is made of them).
 
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
-`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
-flat tensor's rows taken as matrices. In microseconds on one card, before and now: `gelu` of a
-half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; of the lower half of 1 x
-2048 x 5120, 241 and 64; a sum of a half, 119 and 65. A view that is written is still made
-elsewhere and moved.
+`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, a flat
+tensor's rows taken as matrices, and a head split, turned or not, whose width is whole tiles.
+Such a view does not turn the result after its own order, so the result lies in tiles. A matrix
+that all matrices take is read so too, again for each, unless a core's part reads its pages more
+than once: then they are composed once and kept. In microseconds on one card, before and now:
+`gelu` of a half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; `neg` of half
+the heads of 2 x 8 x 1024 x 128 split from a projection, 160 and 20. A view that is written is
+still made elsewhere and moved.
+
+A map of one bf16 input runs at a copy's speed, the DRAM's, while its math takes some 55 cycles
+a vector of 32 elements or less, about 40 recorded instructions: 128 x 256 x 1,024 elements copy
+in 0.37 ms on one card, `gelu_short`'s 41 instructions take 0.36 and eight joined adds and
+products (4.8 cycles each, the raise and the rounding beside them) 0.39.
 
 A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
 composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
@@ -411,6 +419,49 @@ without and with `plus`; "tokens" has the wait for `plus`, for sums and for the 
 
 Small products wait for `plus` itself: they have few chunks to read it beside. The last shape ends late
 in the grid's top rows, with `plus` or without: with it the median core is done after 0.73 of the time.
+
+### A product that ends its result
+
+`out = f(a b + bias + plus)`, f one of silu, gelu and relu (`Tail` in `common/tail.h`), is one call:
+neither the sums are written nor read again. `_C.product` from Python; eager calls never do it.
+
+- **Pack applies f, to the tiles math has handed over**, while the matrix unit multiplies into the other
+  half of Dst. Where all of k is one chunk (`straight` in `plan/contract.hpp`) the sums never go to L1; else
+  f follows the last sum. A gelu takes pack about 2,150 cycles a tile, a silu 2,000, a relu 300
+  (`Costs::tails`): the planner spreads this work too, so a product with a gelu may be cut otherwise.
+- The functions are those of a map for a bf16 result (`map/short.hpp`). An fp32 result with a silu or gelu
+  is made by a product and an exact map.
+- Where the estimate says that a product and a map are sooner done, the bridge calls those
+  (`plan::ends_sooner`).
+
+**With a second weight**, `out = (a b + bias) f(a gate + gate_bias)`: GEGLU's two halves of one weight, or the two
+tensors of a SwiGLU. A gate is a matrix as b, of its dtype. Its columns lie between b's (`Product::pairs`):
+column 2 j of the sums is of b, 2 j + 1 of the gate, whose pages have an address of their own (`Twin`), so
+that both sums of a result are in Dst together and one result is written.
+
+Microseconds of a call in a row, bf16, HiFi2, one P150A at 1,350 MHz. "Two calls" is the product and a
+map of f; "one call" the product that ends itself. "Alone" is the product without f.
+
+| Batch x rows x inputs to outputs | Alone | gelu, two calls | One | silu, two | One | relu, two | One |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 x 1,024 x 1,280 to 5,120 | 186 | 320 | 229 | 313 | 196 | 332 | 186 |
+| 32 x 197 x 768 to 3,072 | 196 | 451 | 301 | 435 | 264 | 475 | 198 |
+| 1 x 4,096 x 1,152 to 4,608 | 254 | 475 | 288 | 463 | 337 | 497 | 254 |
+
+With a second weight, to so many outputs, of twice as many columns. "Product" is the one that makes both sums
+of one weight, "and a map" that and the map of both; "two products" makes them of two weights.
+
+| Batch x rows x inputs to outputs, f | Product | And a map | Two products and a map | One call |
+|---|---:|---:|---:|---:|
+| 2 x 1,024 x 1,280 to 5,120, gelu | 277 | 501 | 595 | 353 |
+| 2 x 4,096 x 640 to 2,560, gelu | 298 | 679 | 774 | 292 |
+| 1 x 512 x 1,024 to 2,816, silu | 95 | 135 | 149 | 100 |
+| 1 x 512 x 4,096 to 11,008, silu | 868 | 995 | 1,220 | 665 |
+| 1 x 2,048 x 2,048 to 5,632, silu | 461 | 693 | 797 | 577 |
+| 1 x 2,048 x 4,096 to 11,008, silu | 2,388 | 2,779 | 2,989 | 2,542 |
+
+The error against float64, of the result's root mean square: 0.0049 at HiFi2 for (a b1) gelu(a b2) of 1,024 x
+1,280 to 5,120, 0.0056 by a product and a map; 0.0017 and 0.0034 at HiFi4.
 
 ### Which operand loses a bit at HiFi2
 
@@ -674,6 +725,22 @@ It is not taken (`plan_rows` says no, and the next section's commands run) for r
 elements, a tile row that does not fit the arena, operands that are not whole pages, and few rows
 so long that one core each is slower than all cores on pieces of them: one tile row of 128 tiles
 takes 69 us so and 108 in pieces, and by the plan's estimate one of about 170 tiles as long in both.
+
+y may be bf16 of an fp32 x: the vector unit rounds it, and its pages, half as long, lie in L1 behind those of x that are
+read again. The weight and the bias may have a row for each matrix, or for several: mover A then reads them for each tile row
+it holds, from any place that begins on 32 elements, and `kOnes` adds 1 to the weight. A slice of a tensor in tiles, as a
+diffusion transformer cuts six of one product, is read from a copy of that tensor in rows, made once and kept beside it
+(`Bridge::kInRows`). Where x lies with its first dims exchanged such rows are no longer a matrix', and x is brought into
+order first.
+
+One P150A, HiFi2, y = norm(x) (1 + scale) + shift in bf16, microseconds of the card, in eager and as one call:
+
+| x | dtype of x | in order | first dims exchanged |
+|---|---|---:|---:|
+| 128 x 256 x 256 | fp32 | 651, 137 | 789, 378 |
+| 128 x 256 x 256 | bf16 | 299, 94 | 512, 229 |
+| 2 x 4,096 x 1,152 | fp32 | 732, 154 | 1,019, 429 |
+| 2 x 4,096 x 1,152 | bf16 | 347, 112 | 519, 246 |
 
 The rows' mean and rstd are kept 32 to a line of 128 bytes, a matrix' first row at a line's beginning:
 torch sees them through a view where a matrix has another number of rows.

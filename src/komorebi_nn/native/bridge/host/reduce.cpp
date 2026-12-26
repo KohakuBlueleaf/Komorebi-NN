@@ -196,7 +196,8 @@ namespace knn::host {
         const Operand& y,
         const Operand& mean,
         const Operand& rstd,
-        nn::Tail tail
+        nn::Tail tail,
+        bool ones
     ) {
         count("normalize");
         for (int c = 0; c < cards_; ++c) {
@@ -226,22 +227,10 @@ namespace knn::host {
             const Dims add = bias ? spread(bias.local(c), shape) : none;
             each<3>(shape, {stat, by, add}, [&](int64_t e, auto at) {
                 x[e] = (
-                    (x[e] - m[at[0]]) * v[at[0]] * (weight ? w[at[1]] : 1) +
+                    (x[e] - m[at[0]]) * v[at[0]] * (weight ? w[at[1]] + ones : 1) +
                     (bias ? b[at[2]] : 0)
                 );
-                switch (tail) {
-                    case nn::Tail::None:
-                        break;
-                    case nn::Tail::Silu:
-                        x[e] = x[e] / (1 + std::exp(-x[e]));
-                        break;
-                    case nn::Tail::Gelu:
-                        x[e] = x[e] * std::erfc(x[e] * -std::sqrt(0.5)) / 2;
-                        break;
-                    case nn::Tail::Relu:
-                        x[e] = x[e] < 0 ? 0 : x[e];
-                        break;
-                }
+                x[e] = ended(tail, x[e]);
             });
             store(y, c, x);
             store(rstd, c, v);

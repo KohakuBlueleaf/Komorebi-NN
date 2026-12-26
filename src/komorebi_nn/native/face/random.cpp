@@ -70,8 +70,46 @@ namespace knn::face {
         return g;
     }
 
+    Draw Generator::take(uint64_t count) {
+        const std::lock_guard<std::mutex> hold(mutex_);
+        // a draw starts at a pair, and the low word of its counter does not wrap
+        uint64_t from = used + (used & 1);
+        if ((from >> 1 & 0xFFFFFFFF) + count / 2 > uint64_t{1} << 32) {
+            from = ((from >> 33) + 1) << 33;
+        }
+        used = from + count;
+        return {key, from};
+    }
+
+    void tell(const Draw& draw, const int64_t* seed, const int64_t* offset) {
+        Recorder* const recorder = Recorder::current();
+        if (recorder == nullptr) {
+            return;
+        }
+        const int number = recorder->number_of(draw);
+        if (number < 0) {
+            return Recorder::breaks("random numbers");
+        }
+        recorder->told.insert_or_assign(seed, Recorder::Told{number, false});
+        recorder->told.insert_or_assign(offset, Recorder::Told{number, true});
+    }
+
+    Draw told(const int64_t* seed, const int64_t* offset) {
+        const Draw draw{static_cast<uint64_t>(*seed), static_cast<uint64_t>(*offset)};
+        Recorder* const recorder = Recorder::current();
+        if (recorder == nullptr || recorder->told.contains(seed)) {
+            return draw;  // drawn in the same list
+        }
+        const auto a = recorder->known.find(seed), b = recorder->known.find(offset);
+        if (a == recorder->known.end() || b == recorder->known.end()) {
+            Recorder::breaks("random numbers");
+        } else {
+            recorder->draws({draw, 0, a->second, b->second});
+        }
+        return draw;
+    }
+
     Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen) {
-        Recorder::breaks("random numbers");
         const at::Generator& g = gen && gen->defined() ? *gen : default_generator();
         TORCH_CHECK(
             g.device().type() == c10::DeviceType::PrivateUse1,
@@ -81,14 +119,13 @@ namespace knn::face {
         );
         auto* own = static_cast<Generator*>(g.unsafeGetGeneratorImpl());
         const uint64_t count = Bridge::random_count(shape);
-        const std::lock_guard<std::mutex> hold(own->mutex_);
-        // a draw starts at a pair, and the low word of its counter does not wrap
-        uint64_t from = own->used + (own->used & 1);
-        if ((from >> 1 & 0xFFFFFFFF) + count / 2 > uint64_t{1} << 32) {
-            from = ((from >> 33) + 1) << 33;
+        const Draw draw = own->take(count);
+        if (own != default_generator().unsafeGetGeneratorImpl()) {
+            Recorder::breaks("numbers of a generator of its own");
+        } else if (Recorder* const recorder = Recorder::current()) {
+            recorder->draws({draw, count});
         }
-        own->used = from + count;
-        return {own->key, from};
+        return draw;
     }
 
     namespace {
@@ -397,16 +434,16 @@ namespace knn::face {
         std::tuple<T, T> dropout_drawn(const T& x, double p) {
             const Draw how = next_draw(dims(x.sizes()), std::nullopt);
             const T numbers = at::empty({2}, at::kLong);
-            numbers.data_ptr<int64_t>()[0] = static_cast<int64_t>(how.seed);
-            numbers.data_ptr<int64_t>()[1] = static_cast<int64_t>(how.offset);
+            auto* const at = numbers.data_ptr<int64_t>();
+            at[0] = static_cast<int64_t>(how.seed);
+            at[1] = static_cast<int64_t>(how.offset);
+            tell(how, at, at + 1);
             return {dropped(x, p, how), numbers};
         }
 
         T dropout_again(const T& x, double p, const T& numbers) {
-            const auto* how = numbers.data_ptr<int64_t>();
-            return dropped(
-                x, p, {static_cast<uint64_t>(how[0]), static_cast<uint64_t>(how[1])}
-            );
+            const auto* const at = numbers.data_ptr<int64_t>();
+            return dropped(x, p, told(at, at + 1));
         }
 
         struct TracedDropout : torch::autograd::Function<TracedDropout> {

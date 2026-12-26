@@ -583,6 +583,42 @@ namespace knn::face {
             free
         );
         m.def(
+            "product",
+            [](
+                const at::Tensor& a,
+                const at::Tensor& b,
+                const std::optional<at::Tensor>& bias,
+                const std::optional<at::Tensor>& plus,
+                const std::optional<std::string>& tail,
+                const std::optional<at::Tensor>& gate,
+                const std::optional<at::Tensor>& gate_bias,
+                std::optional<at::ScalarType> dtype
+            ) {
+                const auto of = (
+                    !tail
+                        ? nn::Tail::None
+                        : *tail == "silu"
+                            ? nn::Tail::Silu
+                            : *tail == "gelu" ? nn::Tail::Gelu : nn::Tail::Relu
+                );
+                TORCH_CHECK(
+                    of != nn::Tail::Relu || *tail == "relu",
+                    "a product ends with silu, gelu or relu, not ",
+                    *tail
+                );
+                return product(a, b, bias, plus, of, gate, gate_bias, dtype);
+            },
+            py::arg("a"),
+            py::arg("b"),
+            py::arg("bias") = py::none(),
+            py::arg("plus") = py::none(),
+            py::arg("tail") = py::none(),
+            py::arg("gate") = py::none(),
+            py::arg("gate_bias") = py::none(),
+            py::arg("dtype") = py::none(),
+            free
+        );
+        m.def(
             "conv_plus",
             [](
                 const at::Tensor& x,
@@ -618,6 +654,22 @@ namespace knn::face {
                 }
                 const naming::Scope scope("group_norm");
                 return group_norm(x, groups, weight, bias, eps, nn::Tail(tail));
+            },
+            free
+        );
+        m.def(
+            "norm_of_rows",
+            [](
+                const at::Tensor& x,
+                const std::optional<at::Tensor>& weight,
+                const std::optional<at::Tensor>& bias,
+                double eps,
+                at::ScalarType type,
+                bool ones,
+                bool center
+            ) {
+                const naming::Scope scope("layer_norm");
+                return norm_of_rows(x, weight, bias, eps, type, ones, center);
             },
             free
         );

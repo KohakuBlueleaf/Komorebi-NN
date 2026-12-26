@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "../common/reads.hpp"
 #include "../common/tokens.hpp"
 #include "product.h"
 
@@ -44,34 +45,6 @@ namespace nn {
     constexpr uint32_t kTagResults = 11;  // of writes
     constexpr uint32_t kTagPlus = 12;
     static_assert(kTagB + kMostSlots <= kTagGather && kTagPlus < 16);
-
-    // The hardware counts at most 255 reads under way of a transaction id: at 256 the
-    // count is 0 again, and says that all have landed. One that asks for more under an
-    // id than that takes them from here, and waits where there is no room. The count is
-    // looked at once for many reads; an id's reads all come from one of these. A load can
-    // pass the store that sent the last read, which is then not counted yet: one less is
-    // given out. `noc_async_read_set_trid` waits for that store, so after it the count is
-    // whole.
-    class ReadRoom {
-    public:
-        explicit ReadRoom(uint32_t tag) : tag_(tag) {
-        }
-
-        // `n` reads, no more than kLook, may be asked for.
-        void take(uint32_t n) {
-            while (left_ < n) {
-                const uint32_t room = noc_available_transactions(noc_index, tag_);
-                left_ = room < kLook ? 0 : room - 1;
-            }
-            left_ -= n;
-        }
-
-    private:
-        static constexpr uint32_t kLook = 128;
-
-        const uint32_t tag_;
-        uint32_t left_ = 0;
-    };
 
     // Reads chunks of whole pages, those at one place under a transaction id of their
     // own: a chunk's lines are rows of a, or columns of b.
@@ -121,7 +94,7 @@ namespace nn {
                     static_cast<int32_t>(at_.channels.first + at_.channel) * along()
                 );
                 noc_async_read_one_packet(
-                    page_noc(pages_.address, page, bytes_, 0), at_.to, bytes_
+                    page_noc(address_, page, bytes_, 0), at_.to, bytes_
                 );
                 const uint32_t line = at_.line;
                 more = advance(at_);
@@ -168,6 +141,7 @@ namespace nn {
 
         void start_line() {
             const uint32_t line = at_.line;
+            address_ = pages_.address;
             if (left_) {  // rows go on through the batches where b has none
                 const uint32_t matrix = line / p_.matrix;
                 base_ = (
@@ -175,10 +149,9 @@ namespace nn {
                     static_cast<int32_t>(line - matrix * p_.matrix) * pages_.row
                 );
             } else {
-                base_ = (
-                    batch_page(pages_, at_.run) +
-                    static_cast<int32_t>(line) * pages_.column
-                );
+                const Column column = column_of(p_, pages_, p_.gate, at_.run, line);
+                address_ = column.address;
+                base_ = column.page;
             }
         }
 
@@ -204,6 +177,7 @@ namespace nn {
         const uint32_t bytes_, tag_;
         Part parts_[kMostSlots] = {}, at_ = {};
         uint32_t place_ = 0;
+        uint32_t address_ = 0;
         int32_t base_ = 0;
     };
 

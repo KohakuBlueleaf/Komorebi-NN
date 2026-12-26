@@ -139,6 +139,7 @@ MISSING = {
     "nn.functional.fractional_max_pool2d",
     "nn.functional.fractional_max_pool3d",
     "nn.functional.grid_sample",
+    "nn.functional.interpolate.inter-area",  # torch: CPU only
     "norm.nuc",
     "ormqr",
     "pca_lowrank",

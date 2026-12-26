@@ -115,6 +115,7 @@ namespace nn {
                     )
                 );
             }
+            noc_async_read_set_trid(0);  // only then is the id's count whole (ReadRoom)
             *piece_at(seat) = {
                 x + p_.wide * p_.page_bytes(),
                 x,
@@ -143,6 +144,7 @@ namespace nn {
                 read_page(p_.x, p_.x_page + page, piece.x + t * bytes, used);
                 read_page(p_.g, p_.g_page + page, piece.g + t * bytes, used);
             }
+            noc_async_read_set_trid(0);
             ++begun_;
         }
 

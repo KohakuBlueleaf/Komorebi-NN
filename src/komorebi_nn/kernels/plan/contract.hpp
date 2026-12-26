@@ -49,6 +49,8 @@ namespace nn::plan {
         double turn = 90;        // a tile of a transposed in L1
         double finish = 77.1;    // a tile of sums to its result
         double begin = 64;       // a tile that a sum begins with, or that is added to it
+        // A tile with its tail, by Tail: of pack, which drives the vector unit for it.
+        double tails[4] = {0, 2000, 2150, 300};
         double early = 10800;    // from asking for what is added to a block to its use
         double flip = 250;       // a tile of a flipped product's result, turned
         double exchange = 4036;  // sums between a band's cores, a block
@@ -95,6 +97,11 @@ namespace nn::plan {
         return p.keeps_rows ? p.taps : p.block_t;
     }
 
+    // Tile columns of sums of the fullest core.
+    inline uint32_t columns_most(const Product& p) {
+        return up(p.columns >> p.pairs, column_bands(p)) << p.pairs;
+    }
+
     // Bytes of a tile of what is added to the result.
     inline uint32_t added_bytes(const Product& p) {
         return p.adds ? tile_bytes(p.plus_type) : 0;
@@ -102,7 +109,8 @@ namespace nn::plan {
 
     // What all cores write, and read to add to it.
     inline double out_bytes(const Product& p) {
-        return double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
+        const uint32_t columns = p.columns >> p.pairs;
+        return double(p.runs) * p.rows * columns * tile_bytes(p.out.type);
     }
 
     inline double plus_bytes(const Product& p) {
@@ -151,7 +159,7 @@ namespace nn::plan {
         // What is added comes to this core's own place among the others' sums.
         place(
             p.at_came,
-            place_tiles(p) * (shares > 1 ? uint64_t(shares) * kSumBytes : added_bytes(p))
+            place_sums(p) * (shares > 1 ? uint64_t(shares) * kSumBytes : added_bytes(p))
         );
         const bool wide = p.fidelity == kVector;
         place(
@@ -192,7 +200,7 @@ namespace nn::plan {
     // Tiles of sums of the fullest core, and the channel tiles of each.
     inline double sums_of(const Product& p) {
         return (
-            double(up(p.rows, row_bands(p))) * up(p.columns, column_bands(p)) * p.turns
+            double(up(p.rows, row_bands(p))) * columns_most(p) * p.turns
         );
     }
 
@@ -238,7 +246,16 @@ namespace nn::plan {
         if (p.adds) {
             cycles += blocks_of(p) * costs.chunk + sums / shares * costs.begin;
         }
-        return cycles;
+        // Pack ends tiles beside the products of the next ones. Where the sums went by
+        // way of L1 it does so between two blocks: this core's chunks wait, and with
+        // them those of all cores that share them.
+        const double tail = (
+            sums / shares / (1 + p.pairs) * costs.tails[static_cast<int>(p.tail)]
+        );
+        if (straight(p)) {
+            return std::max(cycles, tail == 0 ? 0 : tail + chunks_of(p) * costs.chunk);
+        }
+        return cycles + tail * (2 - 1.0 / blocks_of(p));
     }
 
     // The multicasts of `wide` columns of the grid from `first` on.
@@ -405,7 +422,7 @@ namespace nn::plan {
             up(p.rows, row_bands(p)) * k * p.turns * (p.held_a ? 1 : p.across)
         );
         const double b = (
-            up(p.columns, column_bands(p)) * k * p.turns * (p.held_b ? 1 : p.down)
+            columns_most(p) * k * p.turns * (p.held_b ? 1 : p.down)
         );
         const Reads reads = reads_of(p, costs, hot, copies, held_taps(p));
         const double bytes_a = reads.a, bytes_b = reads.b;
@@ -510,6 +527,11 @@ namespace nn::plan {
         const uint32_t m = p.block_m, n = p.block_n;
         p.sub_m = m >= 2 && n >= 2 ? 2 : m >= 4 ? 4 : m;
         p.sub_n = m >= 2 && n >= 2 ? 2 : m >= 2 ? 1 : std::min(n, 4u);
+        // A gelu alone takes one of the tiles.
+        if (p.tail == Tail::Gelu && p.pairs == 0 && straight(p)) {
+            p.sub_m = m >= 3 ? 3 : m >= 2 && n < 3 ? 2 : 1;
+            p.sub_n = p.sub_m > 1 ? 1 : std::min(n, 3u);
+        }
     }
 
     constexpr uint32_t kMostInner = 128;  // tiles of a chunk along the channels and taps
@@ -831,7 +853,7 @@ namespace nn::plan {
 
     inline Floor floor_of(Product p, const Card& card, const Costs& costs) {
         Floor floor{
-            double(up(p.rows, row_bands(p))), double(up(p.columns, column_bands(p)))
+            double(up(p.rows, row_bands(p))), double(columns_most(p))
         };
         const uint32_t shares = p.split_x * p.split_y, c = up(p.channels, shares);
         const double sums = floor.m * floor.n * p.turns;
@@ -900,6 +922,17 @@ namespace nn::plan {
         });
     }
 
+    // Into how many blocks a band of `most` lines is cut: some numbers, each a quarter
+    // above the one before, and every line for itself.
+    inline std::vector<uint32_t> cuts_of(uint32_t most) {
+        std::vector<uint32_t> cuts;
+        for (uint32_t steps = 1; steps < most; steps += up(steps, 4)) {
+            cuts.push_back(steps);
+        }
+        cuts.push_back(most);
+        return cuts;
+    }
+
     // The best blocks for the cores of `p`; its cycles are 1e30 where none take less
     // than `most`.
     inline Estimate best_blocks(
@@ -912,7 +945,7 @@ namespace nn::plan {
         double most
     ) {
         const uint32_t m = up(p.rows, row_bands(p));
-        const uint32_t n = up(p.columns, column_bands(p));
+        const uint32_t n = columns_most(p);
         const uint32_t c = up(p.channels, p.split_x * p.split_y);
         Product best = p;
         Estimate time;
@@ -922,18 +955,19 @@ namespace nn::plan {
             uint32_t down, uint32_t across, uint32_t taps, uint32_t channels
         ) {
             Product q = p;
-            if (up(m, down) > 255 || up(n, across) > 255 || channels > 255) {
+            const uint32_t wide = up(n >> p.pairs, across) << p.pairs;
+            if (up(m, down) > 255 || wide > 255 || channels > 255) {
                 return false;
             }
             q.block_m = up(m, down);
-            q.block_n = up(n, across);
+            q.block_n = up(n >> p.pairs, across) << p.pairs;
             q.down = up(m, q.block_m);
             q.across = up(n, q.block_n);
-            subblock(q);
             q.block_t = taps;
             q.block_c = channels;
             q.pieces = up(p.taps, taps);
             q.groups = up(c, channels);
+            subblock(q);
             if (least_of(q, costs) >= time.cycles) {
                 return true;  // too slow, and smaller blocks are slower
             }
@@ -953,21 +987,18 @@ namespace nn::plan {
         };
         for (const auto& [taps, channels] : chunk_sizes(p.taps, c)) {
             if (taps == p.taps && channels == c) {  // one operand is held, one streams
-                for (
-                    uint32_t steps = 1; steps <= std::max(m, n); steps += up(steps, 4)
-                ) {
-                    if (steps <= m) {
-                        consider(steps, 1, taps, channels);
-                    }
-                    if (steps <= n && steps > 1) {
-                        consider(1, steps, taps, channels);
-                    }
+                for (const uint32_t steps : cuts_of(m)) {
+                    consider(steps, 1, taps, channels);
+                }
+                for (const uint32_t steps : cuts_of(n >> p.pairs)) {
+                    consider(1, steps, taps, channels);
                 }
             }
         }
         const auto sizes = chunk_sizes(p.taps, c);
         const auto least = [&](uint32_t down, uint32_t across) {
-            const uint32_t block_m = std::min(up(m, down), 255u), block_n = up(n, across);
+            const uint32_t block_m = std::min(up(m, down), 255u);
+            const uint32_t block_n = up(n >> p.pairs, across) << p.pairs;
             return least_of(
                 p, floor, costs, copies, block_m, double(m) / block_m, up(n, block_n)
             );
@@ -977,7 +1008,10 @@ namespace nn::plan {
                 break;
             }
             bool fitted = false;
-            for (uint32_t across = 1; across <= n && !fitted; across += up(across, 4)) {
+            const uint32_t most = n >> p.pairs;
+            for (
+                uint32_t across = 1; across <= most && !fitted; across += up(across, 4)
+            ) {
                 if (least(down, across) >= time.cycles) {
                     break;
                 }
@@ -1107,8 +1141,8 @@ namespace nn::plan {
             const uint32_t cells = std::min(p.runs, cut.cells);
             const double turns = up(p.runs, cells);
             if (
-                rows > p.rows || columns > p.columns || shares > p.channels ||
-                turns > 65535
+                rows > p.rows || columns > p.columns >> p.pairs ||
+                shares > p.channels || turns > 65535
             ) {
                 continue;
             }
@@ -1470,12 +1504,16 @@ namespace nn::plan {
             addresses[i] = std::exchange(parts[i]->address, 0);
         }
         const uint32_t plus = std::exchange(p.plus, 0);
+        const uint32_t gate = std::exchange(p.gate.address, 0);
+        const uint32_t gate_bias = std::exchange(p.gate_bias.address, 0);
         const Products::Made& made = products.of(p, p.gather ? source : nullptr, card);
         p = made.product;
         for (int i = 0; i < 4; ++i) {
             parts[i]->address = addresses[i];
         }
         p.plus = plus;
+        p.gate.address = gate;
+        p.gate_bias.address = gate_bias;
         Command command;
         command.kernel = Kernel::contract_product;
         // Cores 0 .. cores - 1 of the grid's rows; those outside every cell do nothing.
@@ -1494,6 +1532,12 @@ namespace nn::plan {
         if (p.adds) {
             command.reads.push_back(p.plus);
         }
+        if (p.pairs) {
+            command.reads.push_back(p.gate.address);
+            if (p.biased) {
+                command.reads.push_back(p.gate_bias.address);
+            }
+        }
         command.writes = {p.out.address};
         command.exclusive = p.cell_x * p.cell_y > 1;
         if (p.gather) {
@@ -1504,7 +1548,7 @@ namespace nn::plan {
             const Seat here(p, rank);
             for (uint32_t i = 0; here.in && i < blocks_of(p); ++i) {
                 const ProductBlock block(p, here, i);
-                const Band own = band(block.tiles(), here.shares, here.share);
+                const Band own = results_of(p, block, here.shares, here.share);
                 for (uint32_t tile = own.first; tile < own.first + own.count; ++tile) {
                     made.add(out_page(p, block, tile), 1);
                 }
@@ -1545,6 +1589,63 @@ namespace nn::plan {
             whole_pages(View::whole(kept(lines, card, commands)), p.bias);
         }
         join(p.bias);
+    }
+
+    // A second weight, and its bias where the first has one: views of the first ones'
+    // shapes. Where their pages lie otherwise than those, all are copied.
+    struct Gate {
+        const View* b = nullptr;
+        const View* bias = nullptr;
+    };
+
+    // Whether two operands' pages differ in where they begin alone.
+    inline bool twins(const Pages& a, const Pages& b) {
+        return (
+            a.tap == b.tap && a.row == b.row && a.column == b.column &&
+            a.type == b.type && a.turned == b.turned && a.loops == b.loops &&
+            std::equal(a.sizes, a.sizes + a.loops, b.sizes) &&
+            std::equal(a.steps, a.steps + a.loops, b.steps)
+        );
+    }
+
+    // Makes each column of the result of one of b and one of the gate: p.b, p.bias and
+    // p.columns are set for the first weight alone.
+    inline void set_gate(
+        Product& p,
+        const Gate& gate,
+        const View& b,
+        const View* bias,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const auto lies = [&](const View& view) {
+            Pages pages{};
+            if (!whole_pages(view, pages)) {
+                whole_pages(View::whole(kept(view, card, commands)), pages);
+            }
+            join(pages);
+            pages.loops = 0;
+            return pages;
+        };
+        Pages second = lies(*gate.b);
+        if (!twins(p.b, second)) {
+            p.b = lies(View::whole(kept(b, card, commands)));
+            second = lies(View::whole(kept(*gate.b, card, commands)));
+        }
+        p.gate = {second.address, second.first};
+        if (bias) {
+            Product other{};
+            set_bias(other, *gate.bias, 1, card, commands);
+            if (other.biased != p.biased || !twins(p.bias, other.bias)) {
+                const View first = View::whole(kept(*bias, card, commands));
+                const View next = View::whole(kept(*gate.bias, card, commands));
+                set_bias(p, first, 1, card, commands);
+                set_bias(other, next, 1, card, commands);
+            }
+            p.gate_bias = {other.bias.address, other.bias.first};
+        }
+        p.pairs = 1;
+        p.columns *= 2;
     }
 
     // Adds `plus`, of the result's shape, to the result, whose elements lie in `out`, a
@@ -1607,6 +1708,7 @@ namespace nn::plan {
         const View& b,
         const View* bias,
         const View* plus,
+        Tail tail,
         const Store& out,
         Fidelity fidelity,
         const Card& card,
@@ -1614,6 +1716,7 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         Product p{};
+        p.tail = tail;
         const int64_t k = a.sizes[2];
         p.each = up(k, 32);
         // [t, k, lines] with the tile rows of all matrices evenly apart
@@ -1653,13 +1756,16 @@ namespace nn::plan {
     }
 
     // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n] + plus [.., m, n], out in
-    // tiles; one matrix of several of a and b: their sum. `fidelity`: the phases where
-    // none is fp32.
+    // tiles, or `tail` of that; one matrix of several of a and b: their sum. `fidelity`:
+    // the phases where none is fp32. With a gate, a matrix as b is: (a b + bias)
+    // `tail`(a gate + its bias).
     inline Estimate plan_matmul(
         View a,
         View b,
         const View* bias,
         const View* plus,
+        Tail tail,
+        const Gate& gate,
         const Store& out,
         Fidelity fidelity,
         const Card& card,
@@ -1680,7 +1786,9 @@ namespace nn::plan {
         }
         if (a.sizes.size() > rank) {
             return (
-                plan_summed(a, b, bias, plus, out, fidelity, card, products, commands)
+                plan_summed(
+                    a, b, bias, plus, tail, out, fidelity, card, products, commands
+                )
             );
         }
         // The operand with the result's batch dimensions: one it lacks, or has once,
@@ -1699,6 +1807,7 @@ namespace nn::plan {
             return all;
         };
         Product p{};
+        p.tail = tail;
         if (!whole_pages(spread(b), p.b)) {
             whole_pages(spread(View::whole(kept(b, card, commands))), p.b);
         }
@@ -1759,11 +1868,61 @@ namespace nn::plan {
         if (plus) {
             set_plus(p, *plus, View::whole(out).strides, out, card, commands);
         }
+        if (gate.b) {
+            set_gate(p, gate, b, bias, card, commands);
+        }
         return (
             plan_product(
                 p, rows ? &source : nullptr, fidelity, card, products, commands
             )
         );
+    }
+
+    // Whether a product [.., m, k] by [k, n] that ends itself, with a gate or without,
+    // is sooner done by the estimates than one that writes its sums and a map that ends
+    // them.
+    inline bool ends_sooner(
+        const std::vector<int64_t>& rows,  // of a: its sizes but the last
+        int64_t k,
+        int64_t n,
+        uint8_t type,
+        uint8_t out,
+        bool biased,
+        Tail tail,
+        int gates,  // 0, or the products that make the two factors for the map
+        Fidelity fidelity,
+        Card card,
+        Products& products
+    ) {
+        card.scratch = [](int64_t, uint32_t) { return uint32_t(0); };
+        const auto sized = [&](int64_t last) {
+            std::vector<int64_t> sizes = rows;
+            sizes.push_back(last);
+            return sizes;
+        };
+        const View a = View::whole({0, type, true, sized(k)});
+        const auto cycles = [&](int64_t wide, Tail end, bool pairs) {
+            const View b = View::whole({0, type, true, {k, wide}});
+            const View bias = View::whole({0, type, false, {wide}});
+            const View* const line = biased ? &bias : nullptr;
+            const Gate gate{pairs ? &b : nullptr, pairs ? line : nullptr};
+            const Store to{0, out, true, sized(wide)};
+            std::vector<Command> none;
+            return plan_matmul(
+                a, b, line, nullptr, end, gate, to, fidelity, card, products, none
+            )
+                .cycles;
+        };
+        // What the map reads and writes, at six tenths of what the DRAM gives.
+        double bytes = (gates ? 3 : 2) * double(n) * (1u << item_shift(out));
+        for (const int64_t size : rows) {
+            bytes *= size;
+        }
+        const double apart = (
+            gates == 1 ? cycles(2 * n, Tail::None, false)
+                       : std::max(gates, 1) * cycles(n, Tail::None, false)
+        );
+        return cycles(n, tail, gates != 0) < apart + bytes / (0.6 * Costs{}.dram);
     }
 
     // The window of a convolution, one value for each spatial dimension.

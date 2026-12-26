@@ -51,6 +51,12 @@ small value that is broadcast is made by itself, not once more for each element.
   be bf16 and the weight fp32: y is cast to fp32 then, as the formula has it. Only that formula: another dimension, `1 + weight`, or a
   step that somebody else reads too stays as written. Its result is rounded to bf16 once, after the weight; written out
   it is rounded before the weight and again after. With `"join": False` the graph stays as it is.
+- **What stands behind a layer norm or an RMS norm** is made by its call (`src/komorebi_nn/norm_ends.py`): a product with
+  a scale or with 1 + scale, a sum with a shift, and the cast to bf16 that autocast puts before a linear, once for each
+  that reads y. Scale and shift have a row for each matrix, as a diffusion transformer computes them, or one for all.
+  Where somebody else reads the norm's own result, as DiT's backward does, all stays as it is. The result is rounded to
+  bf16 once. One card, wall ms, without and with it: DiT of `examples/diffusion.py`, 128 images, forward 16.9 and 14.2;
+  a Llama of 4 layers, 1,024 wide, on 2 x 1,024 tokens under autocast 9.1 and 8.7, its training step 30.5 and 30.1.
 - **What needs no input** is made once, when the graph is compiled, and kept by it (`src/komorebi_nn/constants.py`): up
   to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. It ends with the device, as weights
   do: a function compiled before `mesh()` opens other cards is compiled again. A call that stands twice in the graph is
@@ -66,7 +72,7 @@ quantiser made of casts: between joined maps it does not round, and with `"join"
 
 ## What a list does not hold
 
-Random numbers, a value read by the host or sent by it, a call across cards, a class of one's own
+Numbers of a generator that a script brings, a value read by the host or sent by it, a call across cards, a class of one's own
 (`komorebi_nn.own`) and a shape that the values decide. Such a node runs as in eager between two lists. The first run
 finds out which they are, and the second is recorded around them. A result whose terms still lie on several cards
 stays outside too, with what reads it: when they are summed decides how the sum is rounded. So the backward graph of
@@ -79,6 +85,11 @@ list, the graph is recorded again.
 An input that is a part of a larger tensor may be in another place of it at each call, such as a sampler's
 `timesteps[i]` or a loader's `data[i : i + n]`. One of up to 1,024 elements is copied before each run, which is one
 command. A larger one is copied from the call on that finds it in another place; that call records the graph once more.
+
+Random numbers do lie in a list. The words of a command that say which numbers it draws are written anew at each run, in
+the order in which the graph draws, so the numbers are eager's and the generator ends where eager leaves it. A dropout
+keeps which numbers it drew and no mask; its gradient draws them again, also in a list. A dropout and the maps before
+and behind it are one program.
 
 ## Against eager
 

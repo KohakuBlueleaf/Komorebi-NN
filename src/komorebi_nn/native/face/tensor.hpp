@@ -223,6 +223,19 @@ namespace knn::face {
         const at::Tensor& plus,
         std::optional<at::ScalarType> type = {}
     );
+    // f(a b + bias + plus), or (a b + bias) f(a gate + gate_bias), f a `tail`, by one
+    // call: for a graph that sees that nobody else reads what f takes. `type`: the
+    // result's, else a's.
+    at::Tensor product(
+        const at::Tensor& a,
+        const at::Tensor& b,
+        const std::optional<at::Tensor>& bias,
+        const std::optional<at::Tensor>& plus,
+        nn::Tail tail,
+        const std::optional<at::Tensor>& gate,
+        const std::optional<at::Tensor>& gate_bias,
+        std::optional<at::ScalarType> type = {}
+    );
     at::Tensor conv_plus(
         const at::Tensor& x,
         const at::Tensor& w,
@@ -272,6 +285,19 @@ namespace knn::face {
         const std::optional<at::Tensor>& bias,
         double eps,
         nn::Tail tail
+    );
+
+    // A layer norm over the last dim, or without `center` an RMS norm, and its mean and
+    // 1 / std; y is of `type`. The weight and the bias broadcast with x: a row for each
+    // matrix too. With `ones` the weight is 1 and what is given.
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> norm_of_rows(
+        const at::Tensor& x,
+        const std::optional<at::Tensor>& weight,
+        const std::optional<at::Tensor>& bias,
+        double eps,
+        at::ScalarType type,
+        bool ones,
+        bool center
     );
 
 }  // namespace knn::face

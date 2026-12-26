@@ -46,7 +46,16 @@ namespace knn {
             const Operand& b,
             const Operand& bias,
             const Operand& plus,
+            const Ending& end,
             const Tensor& out
+        ) override;
+        bool ends_sooner(
+            const Operand& a,
+            int64_t n,
+            DType out,
+            bool biased,
+            nn::Tail tail,
+            int gates
         ) override;
         void conv(
             const Operand& x,
@@ -84,7 +93,8 @@ namespace knn {
             const Operand& y,
             const Operand& mean,
             const Operand& rstd,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) override;
         void statistics(
             const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
@@ -165,19 +175,22 @@ namespace knn {
 
         // Queues the commands `plan` gives each card, their i-th ones as one call.
         // operands: every tensor the commands name, but for the scratch it makes.
-        // key: all else that `plan` reads.
+        // key: all else that `plan` reads. draws: the call's, which it takes by
+        // Views::draw.
         void run(
             const char* name,
             std::vector<Tensor> operands,
             CallKey key,
-            const Planner& plan
+            const Planner& plan,
+            std::span<const Draw> draws = {}
         );
         // run() by the plan of an earlier call.
         void repeat(
             const char* name,
             std::vector<Tensor> operands,
             const KeptPlan& kept,
-            const Planner& plan
+            const Planner& plan,
+            std::span<const Draw> draws
         );
         void map_now(const Program& program, Operands inputs, Operands outputs);
         void reduce_now(
@@ -196,7 +209,8 @@ namespace knn {
             const char* name,
             std::span<const Tensor> operands,
             size_t given,
-            const KeptPlan& kept
+            const KeptPlan& kept,
+            std::span<const Draw> draws
         ) const;
         CardCommands plan_all(
             std::span<const Tensor> operands,
@@ -212,7 +226,8 @@ namespace knn {
             const CardCommands& planned,
             const std::vector<Scratch>& made,
             const Planner& plan,
-            bool tabled
+            bool tabled,
+            std::span<const Draw> draws
         );
         // Raises where command `i` of a kept plan is not what the planner gives.
         void check_plan(
@@ -260,6 +275,7 @@ namespace knn {
         std::atomic<int64_t> poison_only_{-1};  // the one command; negative: all
         std::atomic<int64_t> poisonable_{0};    // the commands since
         std::mutex products_lock_;
+        std::map<std::vector<int64_t>, bool> ends_;  // ends_sooner(), by its arguments
         std::vector<nn::plan::Products> products_;        // of each card
         std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address
     };

@@ -321,15 +321,18 @@ namespace nn::plan {
         bool placed = false;
 
     private:
+        std::vector<uint8_t> constants_;  // the places of plain numbers in `scalars`
+
         uint8_t scalar(uint32_t bits) {
-            size_t i = 0;
-            while (i < scalars.size() && scalars[i] != bits) {
-                ++i;
+            // not a draw's, which are others at the next call by the same plan
+            for (const uint8_t i : constants_) {
+                if (scalars[i] == bits) {
+                    return kScalarBit | i;
+                }
             }
-            if (i == scalars.size()) {
-                scalars.push_back(bits);
-            }
-            return kScalarBit | static_cast<uint8_t>(i);
+            constants_.push_back(static_cast<uint8_t>(scalars.size()));
+            scalars.push_back(bits);
+            return kScalarBit | constants_.back();
         }
 
         uint8_t operand(uint8_t given, bool integer) {
@@ -619,6 +622,8 @@ namespace nn::plan {
         int64_t first;
         Jumps jumps;
         bool straight;  // no jumps after all
+        // pages of `place` after which the storage's come again (a broadcast)
+        int64_t again = INT64_MAX;
     };
 
     inline std::optional<Jumped> jumped(const View& view, const View& place) {
@@ -640,19 +645,19 @@ namespace nn::plan {
             }
         };
         Jumped found{};
-        int64_t dims = rank;   // the dimensions not yet taken: of matrices, of elements
-        int64_t grain, pages;  // elements of one step of a matrix, and its pages
+        size_t dims = rank;  // the dimensions not yet taken: of matrices, of elements
+        const int64_t width = store.width(), height = store.height();
+        // tile rows go on from one matrix of the storage into the next
+        const bool tall = height % 32 == 0;
+        const Side from = to.tiles ? side_of(store) : Side{};
+        // the elements the view reaches beside and below its first
+        int64_t column = 0, row = 0;
         if (to.tiles) {
             const int64_t wide = to.width(), high = rank > 1 ? to.height() : 1;
-            const int64_t width = store.width(), height = store.height();
-            const int64_t column = view.offset % width;
-            const int64_t row = view.offset / width % height;
-            const Side from = side_of(store);
-            // tile rows go on from one matrix of the storage into the next
-            const bool tall = height % 32 == 0;
+            column = view.offset % width;
+            row = view.offset / width % height;
             if (
                 view.sizes[rank - 1] != wide || column % 32 != 0 || row % 32 != 0 ||
-                column + wide > width || (!tall && row + high > height) ||
                 (wide > 1 && view.strides[rank - 1] != 1) ||
                 (
                     rank > 1 &&
@@ -664,8 +669,6 @@ namespace nn::plan {
             ) {
                 return std::nullopt;
             }
-            grain = tall ? 32 * width : width * height;
-            pages = tall ? from.wide : from.matrix;
             found.first = (
                 view.offset / (width * height) * from.matrix + row / 32 * from.wide +
                 column / 32
@@ -673,6 +676,8 @@ namespace nn::plan {
             add((wide + 31) / 32, 1);
             add((high + 31) / 32, from.wide);
             dims = rank > 1 ? rank - 2 : 0;
+            column += wide;
+            row += high;
         } else {
             int64_t run = 1;  // elements side by side in the storage and the view
             while (
@@ -683,8 +688,6 @@ namespace nn::plan {
             if (view.offset % kPageItems != 0 || run % kPageItems != 0) {
                 return std::nullopt;
             }
-            grain = kPageItems;
-            pages = 1;
             found.first = view.offset / kPageItems;
             add(run / kPageItems, 1);
         }
@@ -694,22 +697,49 @@ namespace nn::plan {
             if (size == 1) {
                 continue;
             }
-            if (step <= 0 || step % grain != 0) {
+            if (step < 0) {
                 return std::nullopt;
             }
-            add(size, step / grain * pages);
+            if (step == 0 && found.again == INT64_MAX) {
+                found.again = 1;
+                for (const auto& [some, apart] : levels) {
+                    found.again *= some;
+                }
+            }
+            if (!to.tiles) {
+                if (step % kPageItems != 0) {
+                    return std::nullopt;
+                }
+                add(size, step / kPageItems);
+                continue;
+            }
+            // a step of matrices, rows and columns, each of whole tiles
+            const int64_t rows = step / width, across = step % width;
+            const int64_t matrices = tall ? 0 : rows / height;
+            const int64_t down = rows - matrices * height;
+            if (down % 32 != 0 || across % 32 != 0) {
+                return std::nullopt;
+            }
+            column += (size - 1) * across;
+            row += (size - 1) * down;
+            add(size, matrices * from.matrix + down / 32 * from.wide + across / 32);
         }
-        if (levels.size() > 3) {
+        // no step may run off the end of a row or a matrix into the next
+        if (to.tiles && (column > width || (!tall && row > height))) {
             return std::nullopt;
         }
-        levels.resize(3, {INT32_MAX, 0});
-        found.jumps = {
-            static_cast<uint32_t>(levels[0].first),
-            static_cast<uint32_t>(levels[1].second),
-            static_cast<uint32_t>(levels[1].first),
-            static_cast<uint32_t>(levels[2].second)
-        };
-        found.straight = levels[1].first == INT32_MAX;
+        if (levels.size() > kJumpLevels + 1) {
+            return std::nullopt;
+        }
+        found.straight = levels.size() == 1;
+        found.jumps.run = static_cast<uint32_t>(levels[0].first);
+        levels.resize(kJumpLevels + 1, {INT32_MAX, 0});
+        for (uint32_t i = 0; i < kJumpLevels; ++i) {
+            found.jumps.levels[i] = {
+                static_cast<uint32_t>(levels[i + 1].first),
+                static_cast<uint32_t>(levels[i + 1].second)
+            };
+        }
         return found;
     }
 
@@ -886,7 +916,9 @@ namespace nn::plan {
             std::vector<Command>& commands,
             uint32_t band = 0
         ) :
-            sources(inputs.size()), band_(band) {
+            sources(inputs.size()),
+            band_(band),
+            share_((pages_of(place.store) + card.cores - 1) / card.cores) {
             for (size_t k = 0; k < inputs.size(); ++k) {
                 add(sizes, inputs[k], place, k);
             }
@@ -928,6 +960,7 @@ namespace nn::plan {
 
         std::vector<Again> again_;
         const uint32_t band_;  // MapHead::band
+        const int64_t share_;  // pages of a core's part
 
         static MapInput direct(const View& input, int64_t page) {
             return {
@@ -970,7 +1003,9 @@ namespace nn::plan {
                 reads.push_back(direct(input, page));
                 return;
             }
-            if (const auto whole = jumped(input, place)) {
+            // pages that come again within a core's share are composed once and kept
+            const auto whole = jumped(input, place);
+            if (whole && whole->again >= share_) {
                 reads.push_back(direct(input, whole->first));
                 if (!whole->straight) {
                     reads.back().reading = kPaged;
@@ -1135,7 +1170,10 @@ namespace nn::plan {
 
     inline PageCost cost_of(const View& input, const View& place) {
         PageCost cost;
-        if (pages_from(input, place, false) >= 0 || jumped(input, place)) {
+        const auto whole = jumped(input, place);
+        if (
+            pages_from(input, place, false) >= 0 || (whole && whole->again == INT64_MAX)
+        ) {
             return cost;
         }
         if (is_row(input, place)) {

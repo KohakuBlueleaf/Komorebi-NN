@@ -1,11 +1,15 @@
 """The package's own calls: packed attention, block floats, decoding, statistics."""
 
+import importlib
+import sys
+
 import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 import komorebi_nn as knn
+from komorebi_nn import patches
 
 
 def test_attention_with_key_lengths(close):
@@ -146,3 +150,40 @@ def test_norms_keep_the_weights_gradients_whole(norm):
     ):
         assert got.dtype == torch.float32
         assert (got.cpu() - right).abs().max() < 1e-5 * right.abs().max()
+
+
+def test_a_library_is_changed_when_it_is_imported(tmp_path, monkeypatch):
+    """And one that has changed since is left as it is."""
+    (tmp_path / "knn_late.py").write_text("def ask():\n    return False\n")
+    (tmp_path / "knn_other.py").write_text("")
+
+    def change(module):
+        ask = module.ask
+        module.ask = lambda: not ask()
+
+    monkeypatch.syspath_prepend(tmp_path)
+    for name in ("knn_late", "knn_other"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    finder = patches._AfterImport({"knn_late": change, "knn_other": change})
+    monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+    assert importlib.import_module("knn_late").ask()
+    assert not hasattr(importlib.import_module("knn_other"), "ask")
+    assert not finder.changes
+
+
+def test_a_script_for_cuda_with_its_name_replaced():
+    model = nn.Linear(8, 8).to("tt")
+    optimizer = torch.optim.AdamW(model.parameters())
+    scaler = torch.tt.amp.GradScaler(init_scale=16.0)
+    with torch.tt.amp.autocast():
+        y = model(torch.ones(2, 8, device="tt"))
+    assert y.dtype == torch.bfloat16
+    scaler.scale(y.sum()).backward()
+    before = model.weight.detach().cpu()
+    scaler.step(optimizer)
+    scaler.update()
+    assert not torch.equal(before, model.weight.detach().cpu())
+    states = torch.tt.get_rng_state_all()
+    a = torch.rand(4, device="tt")
+    torch.tt.set_rng_state_all(states)
+    assert torch.equal(a, torch.rand(4, device="tt"))

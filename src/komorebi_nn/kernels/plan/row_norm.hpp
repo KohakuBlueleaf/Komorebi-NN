@@ -24,12 +24,52 @@ namespace nn::plan {
         return fits ? view.offset / kPageItems : -1;
     }
 
-    // Whether x and y, of one type, are rows of tiles, whose places it gives `p`.
+    // Dense values a column for each `each` tile rows of x, or for all (0), as the
+    // kernel finds them: from element `first` on, `step` to the next; false: they lie
+    // otherwise.
+    inline bool lines_of(
+        const View& view, const View& x, uint32_t& first, uint32_t& step, uint32_t& each
+    ) {
+        const size_t last = view.sizes.size() - 1;
+        const uint8_t type = view.store.type;
+        if (
+            view.store.tiles || view.sizes[last] != x.sizes[last] ||
+            view.strides[last] != 1 || view.offset % 32 != 0 ||
+            (type != kBf16 && type != kFp32) ||
+            (last > 0 && view.sizes[last - 1] != 1 && view.strides[last - 1] != 0)
+        ) {
+            return false;
+        }
+        const int64_t high = last > 0 ? (x.sizes[last - 1] + 31) / 32 : 1;
+        int64_t rows = high, lines = 1, next = 0;
+        for (size_t i = last - (last > 0); i-- > 0;) {
+            if (x.sizes[i] == 1) {
+                continue;
+            }
+            const bool same = view.sizes[i] == 1 || view.strides[i] == 0;
+            if (same && lines == 1) {
+                rows *= x.sizes[i];
+            } else if (lines == 1 || view.strides[i] == next * lines) {
+                next = lines == 1 ? view.strides[i] : next;
+                lines *= x.sizes[i];
+            } else {
+                return false;
+            }
+        }
+        first = view.offset;
+        step = next;
+        each = lines == 1 ? 0 : rows;
+        return next % 32 == 0;
+    }
+
+    // Whether x and y, of one type or y in bf16, are rows of tiles, whose places it
+    // gives `p`.
     inline bool rows_of_tiles(const View& x, const View& y, RowNorm& p) {
         const uint8_t type = x.store.type;
         const size_t rank = x.sizes.size();
         if (
-            rank < 2 || !x.store.tiles || !y.store.tiles || y.store.type != type ||
+            rank < 2 || !x.store.tiles || !y.store.tiles ||
+            (y.store.type != type && y.store.type != kBf16) ||
             (type != kBf16 && type != kFp32)
         ) {
             return false;
@@ -43,6 +83,7 @@ namespace nn::plan {
         p.y = y.store.address;
         p.y_page = y_page;
         p.type = type;
+        p.y_type = y.store.type;
         p.wide = side.wide;
         p.rows = side.pages / side.wide;
         p.width = x.sizes[rank - 1];
@@ -59,7 +100,10 @@ namespace nn::plan {
         room(p.at_slots, uint64_t(kMostHeld) * p.writes() * 64);
         room(p.at_lines, kMostHeld * 256);
         room(p.at_page, page);
-        room(p.at_affine, p.scaled() ? 2 * 4096 * uint64_t(p.affine_pages()) : 0);
+        room(
+            p.at_affine,
+            p.scaled() ? uint64_t(p.each != 0 ? kMostHeld : 1) * p.affine_bytes() : 0
+        );
         p.at_rows = at;
         p.ahead = 2;  // batches: with 8 the last core has its tiles 3 us later
         const uint64_t row = p.row_bytes();
@@ -90,7 +134,7 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         RowNorm p{};
-        if (!rows_of_tiles(x, y, p)) {
+        if (!rows_of_tiles(x, y, p) || p.y_type != p.type) {
             return false;
         }
         p.flags = log ? kLogarithm : 0;
@@ -125,7 +169,10 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         RowNorm p{}, other{};
-        if (!rows_of_tiles(g, dx, p) || !rows_of_tiles(y, dx, other)) {
+        if (
+            !rows_of_tiles(g, dx, p) || !rows_of_tiles(y, dx, other) ||
+            p.y_type != p.type || other.y_type != other.type
+        ) {
             return false;
         }
         p.with = other.x;
@@ -146,11 +193,13 @@ namespace nn::plan {
         return true;
     }
 
-    // Whether it planned y = (x - mean) rstd weight + bias over the last dimension.
+    // Whether it planned y = (x - mean) rstd weight + bias over the last dimension;
+    // with `ones` the weight is 1 and what is given.
     inline bool plan_rows(
         const View& x,
         const View* weight,
         const View* bias,
+        bool ones,
         double eps,
         const View& y,
         const View* mean,
@@ -158,30 +207,29 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
-        const size_t rank = x.sizes.size();
         RowNorm p{};
         if (!rows_of_tiles(x, y, p) || p.width < 32) {
             return false;
         }
-        const auto affine = [&](
-            const View* view, uint32_t& at, uint32_t& page, uint8_t& kind, uint8_t flag
-        ) {
-            if (view == nullptr) {
-                return true;
+        uint32_t of_weight = 0, of_bias = 0;  // `each`
+        if (weight != nullptr) {
+            if (!lines_of(*weight, x, p.weight_first, p.weight_step, of_weight)) {
+                return false;
             }
-            const int64_t first = (
-                view->sizes[rank - 1] == x.sizes[rank - 1] ? affine_page(*view) : -1
-            );
-            at = view->store.address;
-            page = first;
-            kind = view->store.type;
-            p.flags |= flag;
-            return first >= 0;
-        };
-        if (
-            !affine(weight, p.weight, p.weight_page, p.weight_type, kWeighted) ||
-            !affine(bias, p.bias, p.bias_page, p.bias_type, kBiased)
-        ) {
+            p.weight = weight->store.address;
+            p.weight_type = weight->store.type;
+            p.flags |= kWeighted | (ones ? kOnes : 0);
+        }
+        if (bias != nullptr) {
+            if (!lines_of(*bias, x, p.bias_first, p.bias_step, of_bias)) {
+                return false;
+            }
+            p.bias = bias->store.address;
+            p.bias_type = bias->store.type;
+            p.flags |= kBiased;
+        }
+        p.each = std::max(of_weight, of_bias);
+        if (std::min(of_weight, of_bias) != 0 && of_weight != of_bias) {
             return false;
         }
         const float over = 1.0 / double(p.width), least = eps;
