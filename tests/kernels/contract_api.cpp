@@ -110,15 +110,22 @@ namespace {
 extern "C" {
 
 int nn_plan_matmul(
-    const int64_t* words, int with_bias, int fidelity, uint32_t cores, uint32_t scratch
+    const int64_t* words,
+    int with_bias,
+    int with_plus,
+    int fidelity,
+    uint32_t cores,
+    uint32_t scratch
 ) {
     const View a = view_of(words), b = view_of(words), out = view_of(words);
     const View bias = with_bias ? view_of(words) : View{};
+    const View plus = with_plus ? view_of(words) : View{};
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return into_tiles(out.store, card, commands, [&](const Store& to) {
-            const View* plus = with_bias ? &bias : nullptr;
+            const View *row = with_bias ? &bias : nullptr;
+            const View *sum = with_plus ? &plus : nullptr;
             const auto how = static_cast<nn::Fidelity>(fidelity);
-            return plan_matmul(a, b, plus, to, how, card, products, commands);
+            return plan_matmul(a, b, row, sum, to, how, card, products, commands);
         });
     });
 }
@@ -128,12 +135,14 @@ int nn_plan_conv(
     const int64_t* words,
     const int64_t* window,
     int with_bias,
+    int with_plus,
     int fidelity,
     uint32_t cores,
     uint32_t scratch
 ) {
     const View x = view_of(words), w = view_of(words), out = view_of(words);
     const View bias = with_bias ? view_of(words) : View{};
+    const View plus = with_plus ? view_of(words) : View{};
     const size_t rank = x.sizes.size(), d = rank - 2;
     const std::vector<int64_t> sizes(window, window + rank);
     window += rank;
@@ -144,9 +153,12 @@ int nn_plan_conv(
     };
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return into_tiles(out.store, card, commands, [&](const Store& to) {
-            const View* plus = with_bias ? &bias : nullptr;
+            const View *line = with_bias ? &bias : nullptr;
+            const View *sum = with_plus ? &plus : nullptr;
             const auto of = static_cast<nn::Fidelity>(fidelity);
-            return plan_conv(x, w, plus, how, sizes, to, of, card, products, commands);
+            return plan_conv(
+                x, w, line, sum, how, sizes, to, of, card, products, commands
+            );
         });
     });
 }
@@ -332,6 +344,17 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                                 ((line ? c : item_of(0, c)) << nn::item_shift(p.bias.type)),
                             p.bias.type
                         )
+                    );
+                }
+                if (p.adds) {
+                    const uint32_t page = nn::batch_page(p.out, run) +
+                        int32_t(i) * p.out.row + int32_t(j) * p.out.column;
+                    value += value_at(
+                        image + nn::page_noc(
+                                    p.plus, page, nn::tile_bytes(p.plus_type), 0
+                                ) +
+                            (item_of(r, c) << nn::item_shift(p.plus_type)),
+                        p.plus_type
                     );
                 }
                 const float result = value;
