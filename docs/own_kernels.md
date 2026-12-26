@@ -1,0 +1,154 @@
+---
+title: Kernels of your own
+summary: One formula as an operation on tensors with its gradient, what it may contain, what it costs, and when to write a class of Komorebi instead.
+---
+
+# Kernels of your own
+
+`komorebi_nn.kernel` makes an operation out of something you wrote for the card. There are two ways. A **formula** says
+what one element of the result is, and is all that most operations need. A **class** of Komorebi says what each core
+does, for a computation that is not element by element.
+
+## A formula
+
+```python
+import komorebi as km
+import komorebi_nn
+
+@km.tile_function
+def gated(h, g):
+    return km.silu(h) * g
+
+gate = komorebi_nn.kernel(gated)
+y = gate(h, g)          # h and g are tensors on "tt"
+```
+
+Read `gated` as if `h` and `g` were numbers: it is computed for every element. The functions come from `komorebi`
+instead of `torch`, and `komorebi_nn.kernel` turns it into an operation. There is nothing to compile and nothing to
+size; the first call runs at once. [own_kernel.py](../examples/own_kernel.py) trains a layer with one.
+
+**Tensors.** A call takes tensors as torch's own operators do:
+
+- any shape, and any view: slices, transposed, flipped, expanded, what a convolution gave;
+- broadcast as torch broadcasts: a row, a column, one value, missing dimensions in front;
+- of different types. The result has the type torch would give it, `float32` for a `float32` and a `bfloat16`; or say it,
+  `kernel(gated, dtype=torch.bfloat16)`. In between everything is computed in fp32 and rounded once, at the end;
+- on the card. A tensor on the CPU is refused with its name, and is not copied for you.
+
+**Numbers.** Any argument may be a number: `gate(h, 0.5)`. A new number costs nothing. Arguments can also be given by
+name, and have defaults, as in any Python function.
+
+**Several results.** A function that returns two values gives two tensors:
+
+```python
+@km.tile_function
+def split(x, at):
+    return km.maximum(x - at, 0.0), km.minimum(x - at, 0.0)
+
+above, below = komorebi_nn.kernel(split)(x, 0.25)
+```
+
+### What it may contain
+
+| | |
+|---|---|
+| arithmetic | `+` `-` `*` `/`, `-x`, `abs(x)`, Python numbers; a power as `x * x` or `km.square(x)` |
+| functions | `km.exp`, `exp2`, `log`, `sqrt`, `rsqrt`, `reciprocal`, `sigmoid`, `silu`, `tanh`, `erf`, `relu`, `square`, `floor` |
+| two values | `km.maximum(a, b)`, `km.minimum(a, b)` |
+| a choice | `km.where(a > b, x, y)`, with `>` `<` `>=` `<=` `==` `!=` between values or a value and a number |
+
+GELU, for one, is `0.5 * x * (1 + km.erf(x * 0.70710678))`. An `if` on a value is written with `km.where`; an `if` on
+something Python knows is an ordinary `if`. One formula may call another. The function runs once for each way of
+mixing tensors and numbers, to be read, and not again: a `print` in it prints once.
+
+A formula sees one element. A sum over a row, a product of matrices or a neighbour's value is not in it: use torch's
+operators beside it, or a class. Such a line is refused by name at the first call. One formula has at most 8 tensors, 4
+results and about 90 operations; a longer one is two formulas.
+
+### Its gradient
+
+Without more, a call that needs a gradient is an error. `grad=` gives it, as a formula too. It takes **the gradient of
+each result first, then the inputs** as they were given, and returns one gradient for each input that is a tensor, in
+their order:
+
+```python
+@km.tile_function
+def gated_slope(d, h, g):          # d: the gradient of y
+    s = km.sigmoid(h)
+    return d * g * s * (1 + h * (1 - s)), d * km.silu(h)      # of h, of g
+
+gate = komorebi_nn.kernel(gated, grad=gated_slope)
+gate(h, g).sum().backward()
+```
+
+What the backward does not need (`g` is a constant) is not computed. Where an input was broadcast, its gradient is
+summed to its shape for you. A gradient that is more than a formula is an ordinary Python function with the same
+arguments, `grad=lambda d, h, g: (...)`, over torch's operators and other kernels; it may return `None` for an input. For a
+gradient of the gradient, `grad=` is itself a kernel with a `grad=`.
+
+To check a gradient, compare it with torch's on the CPU, in `float64`:
+
+```python
+a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
+(torch.nn.functional.silu(a) * b).sum().backward()          # a.grad beside h.grad
+```
+
+### What it costs
+
+`silu(h) * g` in bf16 on one card, in microseconds a call, 60 calls after another and the wait for the last:
+
+| | formula | `F.silu(h) * g` | the class below |
+|---|---|---|---|
+| 64 x 512 | 10 | 19 | 43 |
+| 512 x 1280 | 16 | 32 | 55 |
+| 2048 x 5120 | 161 | 304 | 233 |
+| 64 x 512, with the backward | 144 | 185 | 255 |
+| 2048 x 5120, with the backward | 1122 | 1150 | 1094 |
+
+The small ones are the host's time to give the command; the card is done sooner.
+
+A formula is one of the device's own [maps](internals/kernels.md#a-map): it runs in the queue with every other operation,
+several cards share it as they share those, and `KOMOREBI_NN_DEVICE=host` runs it without a card. Written with torch's
+operators, each of them reads its inputs from the card's memory and writes its result there; a formula reads and writes
+once, which is what it saves on large tensors.
+
+`numerics(fidelity=)` and `km.tile_function(fidelity=)` do not change a formula: its products are fp32 ones of the
+vector unit, not the matrix unit's.
+
+### In a compiled model
+
+`torch.compile` does not see into a formula: it ends a graph before the call and begins another after it. Values and
+gradients are right, but the operators on both sides are no longer given together, and `fullgraph=True` is an error. A
+layer of two products with `silu(h * 0.5) * g + 0.125` between them, bf16 on one card, in microseconds:
+
+| | forward, 64 rows | with the backward | forward, 1024 rows | with the backward |
+|---|---|---|---|---|
+| the formula | 141 | 481 | 146 | 584 |
+| the formula, model compiled | 166 | 774 | 203 | 780 |
+| torch's operators, model compiled | 92 | 382 | 123 | 478 |
+
+So in a model that you compile, write an elementwise formula with torch's operators: the graph
+[joins them](internals/graphs.md#maps-joined) into one map by itself. A formula of your own is for a model that runs as it is.
+
+## A class
+
+A class of Komorebi says which tiles a core reads, what it keeps in its memory and what it sends to others. Write one for
+what a formula cannot say, or to try an order of work of your own.
+[own_kernel_class.py](../examples/own_kernel_class.py) has the gate above as a class, twice as long;
+[Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
+
+```python
+matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)
+```
+
+- `kernel` is told which tensor is the result, by a function that gives its shape, and the class's constants. `grad=` is a
+  Python function, with the arguments a formula's has.
+- Its tensors are `bfloat16` or `float32` in whole tiles: the last two dimensions are multiples of 32. It gives one
+  result.
+- It is built at its first call, about 4 s; [`build`](running.md#building-before-a-card-is-taken) takes that ahead. A class
+  with a thread is built for each set of shapes, one with a handler for the types alone (and for a tensor's width, where
+  it reads rows of tiles).
+- Some 45 of them are held at once, in 4 MiB of each of a card's DRAM banks; of threads over large tensors fewer, since
+  their tables lie in the cores' memory. The next one takes the place of the one not used for longest; when that is
+  called again it is put back in 0.2 s, on two cards 0.5 s, and nothing is compiled.
+- On several cards each card computes the whole result from whole inputs, wherever those were.

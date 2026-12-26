@@ -37,7 +37,9 @@ a card only when these are done:
 
 Everything else may run at the same time and end in any order. The
 unit is the storage: two calls that write different parts of one storage run one after
-the other, unless they are given `together`, as the parts of one exchange are.
+the other, unless they are given `together`, as the parts of an exchange within the cards are.
+Pages that cross to another card go `alone`: beside calls that load the DRAM they can stop the network on the
+chip for good (Komorebi's `docs/reference/hazards.md`), so nothing runs while they cross.
 
 A call that works on other cards must say so (`crosses`), and it may touch there only what
 its `reads` and `writes` name. Whoever writes a call names every
@@ -232,6 +234,7 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
+| `python tests/queue/images_in_torch.py --cards 2` | group, batch and instance norms and their gradients by how the image lies in memory, against the CPU |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians

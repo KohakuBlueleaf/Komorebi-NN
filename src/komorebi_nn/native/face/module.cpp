@@ -13,6 +13,7 @@
 #include "bridge/card/device.hpp"
 #include "bridge/host/host.hpp"
 #include "bridge/numerics.hpp"
+#include "face/formula.hpp"
 #include "face/op.hpp"
 #include "face/packed.hpp"
 #include "face/random.hpp"
@@ -576,6 +577,7 @@ namespace knn::face {
             },
             free
         );
+        bind_formula(m);
         // a class of the user's own in Komorebi: komorebi_nn/own.py
         using OwnWords = std::tuple<
             std::array<uint32_t, 4>,

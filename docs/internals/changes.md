@@ -18,7 +18,8 @@ calls below.
 | `block_float_`, `block_float_linears`, `DecodeLoop`, `greedy_decode`, `sdpa`, `sdpa_varlen` | as before |
 | `KTT_*` environment variables | not read |
 
-Not carried over: writing kernels as torch ops, the tinygrad device, the command line tools.
+Kernels as torch ops are written with `komorebi_nn.kernel` now ([kernels of your own](../own_kernels.md)). Not carried
+over: the tinygrad device, the command line tools.
 
 ## Dropped
 

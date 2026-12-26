@@ -48,11 +48,12 @@ import komorebi as km
 import torch
 from komorebi.device import mock
 from komorebi.dsl.compiler import handler_methods
-from komorebi.dsl.front.front import constants_of
+from komorebi.dsl.front.front import TileFunction, constants_of
 from komorebi.dsl.threads.regular.reader import tensors_of
 from komorebi.program.addon.code import RoomError
 
 from komorebi_nn import _C
+from komorebi_nn.formula import Formula
 from komorebi_nn.plain import FIDELITIES, current_numerics
 
 DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
@@ -463,8 +464,10 @@ class _Differentiable(torch.autograd.Function):
 
 
 def kernel(cls, *, dtype=None, fidelity=None, min_fidelity=None, grad=None, **given):
-    """The class `cls`, a km.Program with a thread over tensors or with one handler, as
-    an operation.
+    """`cls` as an operation: a km.tile_function, a formula of elements, on tensors of
+    any shape (formula.py; it takes `dtype` and `grad` alone, and `grad` may be a
+    formula too: of the results' gradients and then the inputs); or a class, a
+    km.Program with a thread over tensors or with one handler. Of a class:
 
     The one tensor named in `given` is the result, by a function of the inputs that
     gives its shape; the others are the inputs, in the class's order. The class's
@@ -479,6 +482,8 @@ def kernel(cls, *, dtype=None, fidelity=None, min_fidelity=None, grad=None, **gi
     which build() takes ahead. Then it runs in the queue with every other operation, on
     several cards whole on each. Some 45 such programs are kept at once; the one not
     used for longest makes room for the next, and comes back without compiling."""
+    if isinstance(cls, TileFunction):
+        return _formula(cls, dtype, grad, fidelity or min_fidelity, given)
     form = form_of(cls)
     results = [name for name in given if name in form.tensors]
     if len(results) != 1 or not callable(given[results[0]]):
@@ -508,3 +513,13 @@ def kernel(cls, *, dtype=None, fidelity=None, min_fidelity=None, grad=None, **gi
         )
     shape = given.pop(results[0])
     return Kernel(form, results[0], shape, dtype, fidelity, min_fidelity, grad, given)
+
+
+def _formula(function, dtype, grad, fidelity, given):
+    if fidelity or given:
+        named = ["fidelity"] if fidelity else list(given)
+        raise TypeError(
+            f"kernel({function.name}): a formula takes dtype= and grad= alone, not "
+            f"{', '.join(named)}=: the results have the shape of the inputs"
+        )
+    return Formula(function, dtype, grad)

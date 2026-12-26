@@ -622,9 +622,17 @@ namespace knn {
         }
     }
 
-    bool CardDevice::put_off(const Program& program, Operands inputs, Operands outputs) {
+    bool CardDevice::put_off(
+        const Program& program,
+        Operands inputs,
+        Operands outputs,
+        const std::optional<Fold>& fold
+    ) {
         Recorder* const recorder = Recorder::current();
         if (recorder == nullptr || !recorder->joins) {
+            return false;
+        }
+        if (fold && (!recorder->held || !recorder->held->has_maker(inputs[0].base))) {
             return false;
         }
         if (recorder->held == nullptr) {
@@ -638,7 +646,11 @@ namespace knn {
                     const size_t first = to.steps();
                     const std::string where = std::exchange(to.where, {});
                     const char* const before = std::exchange(current_op(), lasting(op));
-                    map_now(map.program, map.inputs, map.outputs);
+                    if (map.fold) {
+                        reduce_now(*map.fold, map.program, map.inputs, map.outputs[0]);
+                    } else {
+                        map_now(map.program, map.inputs, map.outputs);
+                    }
                     current_op() = before;
                     to.where = where;
                     to.together.push_back({first, to.steps(), nodes});
@@ -660,13 +672,14 @@ namespace knn {
         if (!fresh || !program.draws.empty()) {
             return false;
         }
-        const char* const op = current_op();
+        const char *const op = current_op(), *const call = fold ? "reduce" : "map";
         recorder->held->hold({
             program,
             {inputs.begin(), inputs.end()},
             {outputs.begin(), outputs.end()},
-            (op != nullptr ? op : "map") + recorder->where,
-            recorder->node
+            (op != nullptr ? op : call) + recorder->where,
+            recorder->node,
+            fold
         });
         return true;
     }
@@ -798,31 +811,60 @@ namespace knn {
         Expr values;
         const Value value = values.input(in.dtype());
         values.output(is_float(out.dtype) && !places ? to_f(value) : value);
-        const plan::Program steps = program_of(values.lower());
-        // of a card that holds no elements: what changes no other's term
-        const bool most = op == ReduceOp::max, least = op == ReduceOp::min;
-        const double big = is_float(out.dtype) ? INFINITY : INT32_MAX;
-        const double neutral = most ? -big : least ? big : 0;
-        const Operand whole(out, cards());
-        double count = 1;  // reduced to one, over all cards
+        Fold how{op, dims, correction, 1, {}};
         for (int i = 0; i < in.shape.size(); ++i) {
-            count *= dims >> i & 1 ? static_cast<double>(in.shape[i]) : 1;
+            how.count *= dims >> i & 1 ? static_cast<double>(in.shape[i]) : 1;
         }
-        const plan::Reduction how{
-            static_cast<plan::ReduceOp>(op), dims, correction, count
+        for (const View& view : in.views) {
+            how.sizes.push_back(view.sizes);
+        }
+        const Program program = values.lower();
+        const Operand whole(out, cards());
+        // which of two equal values comes first hangs on how they are rounded
+        const bool sums = op == ReduceOp::sum || op == ReduceOp::mean;
+        if (!sums || !put_off(program, {&in, 1}, {&whole, 1}, how)) {
+            reduce_now(how, program, {&in, 1}, whole);
+        }
+    }
+
+    void CardDevice::reduce_now(
+        const Fold& how, const Program& program, Operands inputs, const Operand& out
+    ) {
+        // of a card that holds no elements: what changes no other's term
+        const bool most = how.op == ReduceOp::max, least = how.op == ReduceOp::min;
+        const double big = is_float(out.dtype()) ? INFINITY : INT32_MAX;
+        const double neutral = most ? -big : least ? big : 0;
+        const plan::Reduction as{
+            static_cast<plan::ReduceOp>(how.op), how.dims, how.correction, how.count
         };
+        std::vector<Tensor> operands{out.base};
+        for (const Operand& in : inputs) {
+            operands.push_back(in.base);
+        }
+        CallKey key = (
+            CallKey::of(
+                how.op, how.dims, how.correction, how.count, program, inputs, out
+            )
+        );
+        for (const Dims& sizes : how.sizes) {
+            key.add(sizes);
+        }
         run("reduce",
-            {out, in.base},
-            CallKey::of(op, dims, correction, in, out),
+            std::move(operands),
+            std::move(key),
             [&](Views& see, const plan::Card& at, Commands& commands) {
-                const plan::View from = see(in), to = see(whole);
-                if (in.local(see.card).count() == 0) {
+                const Dims& sizes = how.sizes[see.card];
+                const plan::View to = see(out);
+                if (sizes.count() == 0) {
                     fill(to, neutral, at, commands);
-                } else {
-                    plan::plan_reduce(
-                        how, steps, {from}, from.sizes, {to}, at, commands
-                    );
+                    return;
                 }
+                std::vector<plan::View> from;
+                for (const Operand& in : inputs) {
+                    from.push_back(see(in));
+                }
+                const plan::Program steps = program_of(program);
+                plan::plan_reduce(as, steps, from, list(sizes), {to}, at, commands);
             });
     }
 

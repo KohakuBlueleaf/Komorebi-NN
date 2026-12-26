@@ -19,15 +19,24 @@
 
 namespace nn::plan {
 
-    // Clock cycles of a core, as attention's planner counts them.
+    // Clock cycles of a core, as attention's planner counts them: fitted to the strip
+    // heights of 36 shapes (tests/kernels/attention_times.py).
     struct Rates {
         double phases[4] = {36, 54, 72, 3600};  // a tile product, by Fidelity
-        double cast = 34;                       // a bf16 tile's way over a NoC
         double issue = 70;                      // a page read by a mover
-        double dram = 360;                      // bytes a cycle, all banks together
         double start = 9500;                    // a command, its first read and its end
-        double exchange = 5000;                 // a round of sums between cores
-        double share = 230;                     // a tile of sums, from core to core
+        // the forward
+        double tile = 200;     // a score tile, beside its products
+        double dram = 210;     // bytes of keys and values a cycle, all banks together
+        double feed = 200;     // a tile of keys and values along its strip
+        double alone = 14000;  // a turn of a core with no strip to share its reads
+        // the gradients
+        double pair = 500;          // a pair of tiles, beside its products
+        double pair_dram = 300;     // bytes a cycle, all banks together
+        double exchange = 2500;     // a round of sums between cores
+        double share = 900;         // a tile of sums, from core to core
+        double pair_alone = 40000;  // a head of a core with no strip
+        uint32_t strip = 0;  // for measurements: the only strip height weighed; 0: all
     };
 
     // What the parts of a product take, in a core's clock cycles.
@@ -1466,7 +1475,6 @@ namespace nn::plan {
             parts[i]->address = addresses[i];
         }
         p.plus = plus;
-        if (getenv("AHEAD")) p.ahead = atoi(getenv("AHEAD"));
         Command command;
         command.kernel = Kernel::contract_product;
         // Cores 0 .. cores - 1 of the grid's rows; those outside every cell do nothing.

@@ -82,11 +82,11 @@ int main() {
         if (command.kernel == Kernel::attention_backward) {
             const AttentionBackward p = block_of<AttentionBackward>(command);
             std::printf(
-                "BACKWARD = {'commands': %zu, 'cores': %u, 'heads': %u, 'parts': %u, "
+                "BACKWARD = {'commands': %zu, 'cores': %u, 'heads': %u, "
                 "'block': (%u, %u),\n    'memory': [('p', %u), ('d', %u), ('dq', %u), "
                 "('dk, dv', %u), ('keys', %u), ('out', %u)]}\n",
-                commands.size(), command.cores, p.runs, p.parts, p.block_rows,
-                p.block_keys, p.at_p, p.at_d, p.at_dq, p.at_sums, p.at_keys, p.at_out
+                commands.size(), command.cores, p.runs, p.block_rows, p.block_keys,
+                p.at_p, p.at_d, p.at_dq, p.at_sums, p.at_keys, p.at_out
             );
         }
     }

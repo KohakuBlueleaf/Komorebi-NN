@@ -192,6 +192,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - Outputs have one shape. One that is not whole pages of its storage goes through a `scratch`
   storage and a write; the neighbours in its pages stay. An output may be the view of an input;
   a write that adds is such a map.
+- At most eight values are held at once. Where a program needs more, an input is given up and read again before its next
+  use (`Expr::lower`); one whose own values are more than eight is refused.
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
@@ -417,6 +419,10 @@ in one command. The matrix of scores never leaves the registers.
   heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
 - For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
   then P v and the sum of P added in fp32 in L1. The result is the one over the other.
+- The strip's height is the one an estimate takes least time for: the longer of the compute of a
+  strip, turn by turn at its slowest core's pace, and of bringing the keys, whose strip of one
+  core pays each turn's reads alone. Its constants are fitted to 36 shapes at every height;
+  `tests/kernels/attention_times.py` measures the table again.
 - A power is 2^(s - v). While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a
   head and a block of keys, |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
   block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that
@@ -684,8 +690,37 @@ the lines served first write while the others read, but only if a line's tiles l
 x 256 has a tile column a bank and takes 342 us so, 165 down the grid. The gradients (`norm/group_grad.h`) read
 two tensors and have two turns at most.
 
-The statistics lie dense, an image's from a multiple of four on. Channels-first tensors, dense rows and
-images of one row take reductions and maps.
+The statistics lie dense, an image's from a multiple of four on. The planner gives dense rows, images of one row and
+channels-first tensors to reductions and maps, but few of these come to it:
+
+**An image that lies otherwise** is brought into a matrix with a row a pixel first (`Images`, `face/contract.cpp`;
+`Bridge::pixels`): one from the host, a pixel shuffle's result, a slice. y lies so too, as after a convolution. The copy
+is one read and one write, where the reductions and maps took ten times the kernel's time or more. Pixels may come in
+any order, so an image with height and width exchanged is not copied. Three more forms lead to the same kernel:
+
+- A batch norm is a group norm of one image, all images' pixels below one another, with a channel a group. Not on two
+  cards that have half the images each: these combine their statistics.
+- An instance norm without kept statistics is a group norm with a channel a group.
+- Fewer than 16 channels leave tiles almost empty. Several such images are one image of all their channels, side by
+  side, with as many times the groups; weight and bias are repeated and their gradients summed over the images.
+
+The gradients' kernel makes dx even where nobody asks for it (the first layer's): 174 us for 2 x 320 x 128 x 128, where
+the two sums alone, as reductions, took 1,108.
+
+One P150A, bf16, HiFi2, microseconds of the card, weight and bias, before and now; "convolution" is an image as one
+leaves it, "host" one that lies as torch has it on the host:
+
+| Image | Norm | Forward, convolution | Forward, host | Gradients, convolution | Gradients, host |
+|---|---|---:|---:|---:|---:|
+| 2 x 320 x 128 x 128 | group | 112, 111 | 2,774, 280 | 174, 173 | 6,549, 346 |
+| | batch | 275, 130 | 292, 299 | 991, 177 | 1,173, 348 |
+| | instance | 320, 111 | 322, 282 | 1,073, 169 | 1,075, 339 |
+| 16 x 16 x 112 x 112 | group | 71, 71 | 664, 194 | 111, 110 | 1,894, 234 |
+| 16 x 3 x 224 x 224 | group | 904, 126 | 603, 119 | 2,599, 200 | 1,971, 198 |
+
+What is left of the difference is the copy, 168 us of the first image's 280. Slower than before are two
+forwards, whose gradients are faster: a batch or instance norm of a host image, a tenth in bf16 and a fifth in fp32 (2 x
+320 x 128 x 128: 437, now 533), and a 3-D signal of few channels from the host (16 x 8 x 12,544: 164, now 341).
 
 One P150A, bf16, HiFi2, 32 groups, weight and bias, microseconds of one command alone:
 

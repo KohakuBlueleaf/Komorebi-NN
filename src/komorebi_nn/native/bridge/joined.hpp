@@ -1,5 +1,5 @@
-// Maps of a graph held back while it is recorded, so that one that reads another's
-// result continues its program: what nobody reads in between is never written.
+// Maps of a graph held back while it is recorded: one that reads another's result
+// continues its program, and a sum may end one. What nobody else reads is not written.
 #pragma once
 
 #include <functional>
@@ -13,22 +13,34 @@
 
 namespace knn {
 
-    // One call of Device::map, and the node of the graph it is of.
+    // What Device::reduce makes of a program's one result.
+    struct Fold {
+        ReduceOp op;
+        uint32_t dims;
+        double correction = 0;
+        double count = 1;         // of the elements reduced to one, over all cards
+        std::vector<Dims> sizes;  // of the values on each card
+    };
+
+    // One call of Device::map, or of Device::reduce with `fold`, and the node of the
+    // graph it is of.
     struct HeldMap {
         Program program;
         std::vector<Operand> inputs, outputs;
         std::string op;
         int node = -1;
+        std::optional<Fold> fold;
     };
 
     // Several maps as one: `outputs` are those of the maps' that `wanted` names.
     struct Joint {
         Program program;
         std::vector<Operand> inputs, outputs;
+        std::optional<Fold> fold;  // the last one's
     };
 
-    // The maps, each after those it reads, as one map; null past the limits of a
-    // program. Values between them are not rounded to the types they had.
+    // The maps, each after those it reads, the last perhaps with a fold, as one; null
+    // past a program's limits. Values between are not rounded to the types they had.
     std::optional<Joint> joined(
         std::span<const HeldMap> maps,
         const std::function<bool(const Tensor& output)>& wanted
@@ -60,7 +72,8 @@ namespace knn {
     private:
         using Group = std::vector<HeldMap>;  // each after those it reads
 
-        // Gives a group, in parts where one program cannot hold it.
+        // Gives a group, in parts where one program cannot hold it. A fold takes the
+        // maps that nobody else needs, the others come before it.
         void give(Group group);
         // A group taken out of `held_`.
         Group taken(size_t k);

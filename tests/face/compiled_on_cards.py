@@ -79,6 +79,43 @@ def scaled(x):
     return gate, torch.where(keep, gate * mean + b, a) * level.float()
 
 
+def rewritten(x):
+    """A map's operands written after it, by calls that write in place."""
+    held = x * 2 + 1
+    first = held.sigmoid() * x
+    held[:, 2:5] = x[:, :3]
+    second = held.tanh() + first
+    held.index_fill_(1, torch.tensor([0, 7], device=x.device), 0.5)
+    return first + 1, second, held
+
+
+def summed(x):
+    """Sums of maps: of one that nobody else reads, of one that is read again, two of
+    one map, one of truths, one over all."""
+    a, b = x.chunk(2, -1)
+    gate = a * b + 1
+    more = gate * a
+    square = (gate - b).square()
+    return (
+        (gate * b.sigmoid()).sum(1),
+        gate.sum((0, 1), keepdim=True) + gate.mean(-1, keepdim=True),
+        more.sum(-1) * 2,
+        more.transpose(-1, -2) @ b,
+        square.sum(1) + square.mean(1),
+        (gate > a).sum(1),
+        (x.exp() + 3).mean(),
+    )
+
+
+def norms():
+    """Group norms that end with each function a norm can make, and with others."""
+    ends = nn.SiLU(), nn.GELU(), nn.ReLU(), nn.GELU("tanh"), nn.Sigmoid()
+    parts = [nn.Conv2d(4, 32, 3, 1, 1)]
+    for end in ends:
+        parts += [nn.GroupNorm(8, 32), end, nn.Conv2d(32, 32, 1)]
+    return nn.Sequential(*parts)
+
+
 def empty(x):
     return x[:, :0].sum(1) + x.mean(1), x[:, 9:9]
 
@@ -94,6 +131,10 @@ CASES = {
     "random numbers": (lambda: drawn, [(4, 16, 64)], False),
     "joined": (lambda: joined, [(4, 16, 64)], False),
     "scaled": (lambda: scaled, [(4, 16, 64)], False),
+    "written after a map": (lambda: rewritten, [(4, 16, 64)], False),
+    "sums": (lambda: summed, [(4, 16, 64)], False),
+    "norms and their ends": (norms, [(2, 4, 32, 32)], False),
+    "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
     "other shapes": (lambda: Attention(0.0), [(4, 16, 64), (2, 40, 64)], False),
 }
@@ -102,6 +143,10 @@ CASES = {
 def _compiled(call):
     """With the calls of eager, each by itself."""
     return torch.compile(call, backend=compiled.backend, options={"join": False})
+
+
+def _name(node):
+    return getattr(node.target, "__name__", str(node.target)).partition(".")[0]
 
 
 def near(name, dtype, eager, ours):
@@ -117,8 +162,10 @@ def near(name, dtype, eager, ours):
             of = collections.defaultdict(list)
             for made in stretch.made:
                 for command in made.commands:
-                    of[command].append(str(made.node.target).split(".")[1])
+                    of[command].append(_name(made.node))
             together.update("+".join(some) for some in of.values() if len(some) > 1)
+            tails = [n.meta["tail"] for n in graph.nodes if "tail" in n.meta]
+            together.update(f"group norm+{_name(n)}" for n in tails)
     print(f"  joined: {far:.1e} from eager, {dict(together)}", flush=True)
     return far < (1e-5 if dtype == torch.float32 else 2e-2)
 
@@ -130,6 +177,7 @@ def run(name, dtype, through):
     torch.manual_seed(0)
     call = make()
     model = call.to("tt").train(trains) if isinstance(call, nn.Module) else None
+    step_of = torch.optim.SGD(model.parameters(), 0.01, 0.9) if trains else None
     call, given = through(call), []
     for step in range(4):
         x = torch.randn(shapes[step % len(shapes)], device="tt", dtype=torch.float32)
@@ -143,7 +191,54 @@ def run(name, dtype, through):
         if model is not None:
             given += [t.cpu() for t in model.buffers()]
             given += [p.grad.cpu() for p in model.parameters() if p.grad is not None]
+            given += [p.detach().cpu() for p in model.parameters()]
+        if trains:  # it writes what the next run's lists read
+            step_of.step()
     return given
+
+
+def moved():
+    """How often a graph is recorded for eight calls as a sampler and a loader make
+    them, and whether the results are eager's: one line a case, true where the third
+    call and the later ones are given from a list."""
+
+    def call(x, t):
+        level = t.expand(x.shape[0])[:, None].float() * 0.01
+        return (x * level.to(x.dtype) + 1).tanh() @ x.transpose(-1, -2)
+
+    def late(x, t):  # the part is read behind random numbers alone
+        y = (x @ x.transpose(-1, -2)) + torch.rand_like(x[:, :1]) * 0
+        return y * t.float()
+
+    times, data = torch.linspace(999, 1, 8), torch.randn(8 * 64, 128)
+    ways = {
+        "views of one element": (call, [(data[:64], times[i]) for i in range(8)]),
+        "of an integer": (call, [(data[:64], times.long()[i]) for i in range(8)]),
+        "of its own": (call, [(data[:64], times[i].clone()) for i in range(8)]),
+        "views of rows": (call, [(data[64 * i :][:64], times[0]) for i in range(8)]),
+        "read late": (late, [(data[:64], times[i]) for i in range(8)]),
+    }
+    good, first = True, compiled.Graph._first
+    for name, (what, given) in ways.items():
+        torch._dynamo.reset()
+        firsts = []
+        compiled.Graph._first = lambda g, *a, to=firsts: to.append(1) or first(g, *a)
+        ours, counts, same = _compiled(what), [], True
+        whole = {}
+        for x, t in given:
+            pair = []
+            for one in (x, t):  # as the host has it: a view of a tensor on the card
+                base = one if one._base is None else one._base
+                if id(base) not in whole:
+                    whole[id(base)] = base.to("tt")
+                at = (one.shape, one.stride(), one.storage_offset())
+                pair.append(whole[id(base)].as_strided(*at))
+            same &= torch.equal(what(*pair).cpu(), ours(*pair).cpu())
+            counts.append(len(firsts))
+        compiled.Graph._first = first
+        print(f"  {name}: same {same}, recorded after each call {counts}")
+        good &= same and counts[-1] == counts[2]
+    return good
 
 
 def without_room():
@@ -198,6 +293,28 @@ def names_its_line():
     return False
 
 
+def names_all_its_lines():
+    """Whether a joined call has the script's line of each of its parts, in the profile
+    and so in an error, when the list is given again."""
+    folder = Path(tempfile.mkdtemp())
+    (folder / "parts.py").write_text(
+        "def parts(x, y):\n    a = x.sin()\n    b = a * y\n    return b.sum(0)\n"
+    )
+    sys.path.insert(0, str(folder))
+    from parts import parts  # noqa: PLC0415
+
+    call, x = torch.compile(parts), torch.randn(64, 64, device="tt")
+    for _ in range(3):
+        call(x, x).cpu()
+    knn.synchronize()
+    knn._C.time(True)
+    call(x, x)
+    knn.synchronize()
+    names = [name for name, *_ in knn._C.time(False)]
+    print(f"  {names}")
+    return len(set(names)) == 1 and all(f"parts.py:{i}" in names[0] for i in (2, 3, 4))
+
+
 def main():
     """A line for each case; 1 where one is not eager's to the bit."""
     build = compiled.Graph.__init__
@@ -237,12 +354,16 @@ def main():
             )
             GRAPHS.clear()
             wrong += not near(name, dtype, eager, run(name, dtype, torch.compile))
+    stays = moved()
+    print(f"a part of a tensor in another place needs no new list: {stays}")
     fits = without_room()
     print(f"right where there is no room for the list: {fits}")
     told = names_its_line()
     print(f"an error names the script's line: {told}")
+    parts = names_all_its_lines()
+    print(f"a joined call names the lines of its parts: {parts}")
     knn.close()
-    return int(wrong != 0 or not told or not fits)
+    return int(wrong != 0 or not told or not fits or not parts or not stays)
 
 
 if __name__ == "__main__":

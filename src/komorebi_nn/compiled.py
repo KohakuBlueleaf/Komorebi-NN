@@ -20,6 +20,10 @@ from komorebi_nn import _C
 #: The recorded runs a graph keeps: one for each way its inputs lie.
 MOST_RUNS = 16
 
+#: An input of so many elements at most that is a part of another tensor is copied for
+#: each run: a sampler's `times[i]` lies one element further at every step.
+FEW = 1024
+
 #: Operators that write a part of what they are given: the form that writes in place,
 #: for one whose input nobody reads later.
 IN_PLACE = {
@@ -46,6 +50,24 @@ CALLED = {
     torch.ops.aten.view.default: torch.reshape,
     torch.ops.aten.copy.default: _copied,
 }
+
+#: Functions that a group norm makes of its y as it writes it, by the number of
+#: `_C.group_norm`'s tail.
+TAILS = {
+    torch.ops.aten.silu.default: 1,
+    torch.ops.aten.gelu.default: 2,
+    torch.ops.aten.relu.default: 3,
+}
+
+#: Casts, which are maps that torch does not mark as pointwise.
+CASTS = {torch.ops.aten._to_copy.default, torch.ops.aten.copy.default}
+
+#: Sums that may end a map's program.
+SUMS = {torch.ops.aten.sum.dim_IntList, torch.ops.aten.mean.dim}
+
+#: Over so many nodes a map is moved to the one it reads: what it makes is alive for
+#: as many more.
+NEAR = 32
 
 ATTENTION = torch.ops.aten._scaled_dot_product_fused_attention_overrideable.default
 
@@ -125,7 +147,9 @@ def _line(node):
     if not calls:
         return ""
     file, line = calls[-1].split(", ")[:2]
-    return f" at {file[6:-1]}:{line.removeprefix('line ')}"
+    tail = node.meta.get("tail")  # the node whose function it makes too
+    ends = f"+{tail.target.__name__.partition('.')[0]}{_line(tail)}" if tail else ""
+    return f" at {file[6:-1]}:{line.removeprefix('line ')}{ends}"
 
 
 def _is_random(node):
@@ -143,8 +167,9 @@ def _is_random(node):
 class Graph:
     """A graph of aten operators as a function of its inputs."""
 
-    def __init__(self, module, joins=True):
+    def __init__(self, module, joins=True, backward=False):
         self.module = module
+        self.few = 0 if backward else FEW  # what a forward leaves lies as it did
         self.joins = joins  # maps that read each other's results are one call
         self.nodes = list(module.graph.nodes)
         self.place = {node: i for i, node in enumerate(self.nodes)}
@@ -170,6 +195,7 @@ class Graph:
             if node.target is ATTENTION and any(n.args[1] == 1 for n in node.users)
         }
         self.runs = deque(maxlen=MOST_RUNS)
+        self.moving = set()  # inputs that lie in another place of a tensor each time
         self._boxed_call = True  # what torch looks for: the arguments come as one list
 
     def _values(self):
@@ -179,9 +205,12 @@ class Graph:
         for i, node in enumerate(self.nodes):
             root[i] = i
             schema = getattr(node.target, "_schema", None)
-            views = schema is None or any(
-                a.alias_info is not None and not a.alias_info.is_write
-                for a in schema.arguments
+            views = node.target is not _C.group_norm and (
+                schema is None
+                or any(
+                    a.alias_info is not None and not a.alias_info.is_write
+                    for a in schema.arguments
+                )
             )
             if node.op == "call_function" and views and node.all_input_nodes:
                 root[i] = root[self.place[node.all_input_nodes[0]]]
@@ -254,17 +283,39 @@ class Graph:
         """The outputs. It takes the arguments as one list and empties it, so that what
         only the graph reads is freed on the way."""
         values = [None] * len(self.nodes)
+        copied = {self.inputs[k] for k in _C.small_parts(args, self.few)}
         for i, value in zip(self.inputs, args, strict=True):
             values[i] = value
         args.clear()
+        for i in copied | self.moving:
+            if _C.is_part(values[i]):
+                values[i] = values[i].clone()
         plain = tuple(
             values[i] for i in self.inputs if not isinstance(values[i], torch.Tensor)
         )
         key = (plain, _C.numerics())
+        moved = set()
         for run in self.runs:
-            if run.key == key and self._again(run, values):
+            if run.key == key and self._again(run, values, moved):
                 return values[-1]
+        if moved:
+            self._copy_from_now(moved)
+            for i in moved:
+                values[i] = values[i].clone()
         return self._first(key, values)
+
+    def _copy_from_now(self, moved):
+        """Has every later call copy these inputs: parts of a tensor that are in another
+        place of it each time. The runs were made with them as they lay."""
+        self.moving |= moved
+        self.runs.clear()
+
+    def _moved(self, stretch, values):
+        """The inputs of the graph that are seen as this stretch had them, but are in
+        another place of a tensor."""
+        found = stretch.listed.moved([values[i] for i in stretch.inputs])
+        found = {stretch.inputs[k] for k in found}.intersection(self.inputs)
+        return {i for i in found if _C.is_part(values[i])}
 
     def _give(self, stretch, values):
         """Gives a stretch's list; False, with nothing done, where a value lies in
@@ -278,9 +329,9 @@ class Graph:
             self._free(i, values)
         return True
 
-    def _again(self, run, values):
+    def _again(self, run, values, moved):
         """Gives a run again; False, with nothing done, where the inputs of its first
-        list lie in another way than they did."""
+        list lie in another way than they did: `moved` gets those in another place."""
         began = False
         for stretch in run.stretches:
             listed = stretch.listed is not None
@@ -291,10 +342,15 @@ class Graph:
             crowded = listed and stretch.listed.fits(
                 [values[i] for i in stretch.inputs]
             )
-            if listed and not crowded and not began:
-                return False
-            if listed and not crowded and run in self.runs:
-                self.runs.remove(run)  # what it was made with is laid anew since
+            if listed and not crowded:
+                elsewhere = self._moved(stretch, values)
+                if not began:
+                    moved |= elsewhere
+                    return False
+                if elsewhere:
+                    self._copy_from_now(elsewhere)
+                elif run in self.runs:
+                    self.runs.remove(run)  # what it was made with is laid anew since
             for i in stretch.nodes:
                 values[i] = self._call(i, values)
                 self._free(i, values)
@@ -488,7 +544,93 @@ def _stack_selected(graph):
         graph.erase_node(node)
 
 
-def compile_graph(module, example_inputs, joins=True):
+def _end_norms(graph):
+    """A group norm whose y one function alone reads makes that function's result."""
+    norm = torch.ops.aten.native_group_norm.default
+    for node in [n for n in graph.nodes if n.target is norm]:
+        read = [n for n in node.users if n.users]
+        if len(read) != 1 or read[0].target is not operator.getitem or read[0].args[1]:
+            continue  # its mean and deviation are read: by a backward graph
+        (y,) = read
+        end = next(iter(y.users))
+        if len(y.users) != 1 or end.target not in TAILS or end.args != (y,):
+            continue
+        a, b = y.meta["val"], end.meta["val"]
+        exact = end.kwargs.get("approximate", "none") == "none"
+        if not exact or a.dtype != b.dtype or a.shape != b.shape:
+            continue
+        x, weight, bias, *_, groups, eps = node.args
+        with graph.inserting_before(end):
+            given = (x, groups, weight, bias, eps, TAILS[end.target])
+            whole = graph.call_function(_C.group_norm, given)
+        whole.meta = {**node.meta, "val": b, "tail": end}
+        end.replace_all_uses_with(whole)
+        for gone in (end, *node.users, node):
+            graph.erase_node(gone)
+
+
+def _is_map(node):
+    random = torch.Tag.nondeterministic_seeded in getattr(node.target, "tags", ())
+    marked = torch.Tag.pointwise in getattr(node.target, "tags", ())
+    return node.target in CASTS or (marked and not random)
+
+
+def _maps_together(graph):
+    """Moves maps, and sums that alone read one, up to the map that they read, so that
+    they are given as one: any order of the graph gives the same values."""
+    nodes = list(graph.nodes)
+    schemas = [getattr(n.target, "_schema", None) for n in nodes]
+    if any(schema is not None and schema.is_mutable for schema in schemas):
+        return
+    place = {node: i for i, node in enumerate(nodes)}
+    done = set()
+
+    def alike(a, b):
+        a, b = a.meta.get("val"), b.meta.get("val")
+        both = isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor)
+        return both and a.shape == b.shape
+
+    def missing(node):
+        """The views that `node` waits for alone; None: it waits for something else."""
+        found = []
+        for read in node.all_input_nodes:
+            if read in done or read in found:
+                continue
+            view = read.target is operator.getitem or getattr(
+                read.target, "is_view", False
+            )
+            before = missing(read) if view else None
+            if before is None:
+                return None
+            found += [n for n in before if n not in found] + [read]
+        return found
+
+    for node in nodes:
+        if node in done:
+            continue
+        done.add(node)
+        last, reads = node, deque([node] if _is_map(node) else [])
+        while reads:
+            made = reads.popleft()
+            for user in sorted(made.users, key=place.__getitem__):
+                joins = (_is_map(user) and alike(made, user)) or (
+                    user.target in SUMS and len(made.users) == 1
+                )
+                near = place[user] - place[node] <= NEAR
+                if user in done or not joins or not near:
+                    continue
+                views = missing(user)
+                if views is None:
+                    continue
+                for moved in (*views, user):
+                    last.append(moved)
+                    last = moved
+                    done.add(moved)
+                if _is_map(user):
+                    reads.append(user)
+
+
+def compile_graph(module, example_inputs, joins=True, backward=False):
     """A graph of aten operators as a function; on the host device each operator runs
     as it does in eager."""
     graph = module.graph
@@ -497,7 +639,10 @@ def compile_graph(module, example_inputs, joins=True):
     for node in [n for n in graph.nodes if n.op == "get_attr"]:
         if node is not first:
             first.prepend(node)  # a constant among the calls would part a list
-    return Graph(module, joins)
+    if joins:
+        _end_norms(graph)
+        _maps_together(graph)
+    return Graph(module, joins, backward)
 
 
 @functools.cache
@@ -542,6 +687,6 @@ def backend(module, example_inputs, options=None):
     with _whole_operators():
         return aot_autograd(
             fw_compiler=build,
-            bw_compiler=build,
+            bw_compiler=functools.partial(build, backward=True),
             inference_compiler=build,
         )(module, example_inputs)

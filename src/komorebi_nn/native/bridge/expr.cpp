@@ -1,5 +1,6 @@
 #include "bridge/expr.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
 
@@ -204,7 +205,57 @@ namespace knn {
         outputs_.push_back(v.id);
     }
 
+    namespace {
+
+        // The operations a device keeps a value of its own for, in a register no value
+        // of the program is in.
+        bool wants_spare(Op op) {
+            switch (op) {
+                case Op::draw_normal:
+                case Op::pow:
+                case Op::asinh:
+                case Op::acosh:
+                case Op::atanh:
+                case Op::erf:
+                case Op::erfc:
+                case Op::erfinv:
+                case Op::lgamma:
+                case Op::digamma:
+                case Op::gelu_short:
+                case Op::gelu_grad_short:
+                case Op::idiv:
+                case Op::gcd:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+    }  // namespace
+
     Program Expr::lower() const {
+        const std::optional<Program> once = lowered(kMapRegisters, false);
+        const bool tight = !once ||
+            (once->registers == kMapRegisters &&
+             std::ranges::any_of(once->steps, [](const Step& step) {
+                 return wants_spare(step.op);
+             }));
+        if (!tight) {
+            return *once;
+        }
+        if (std::optional<Program> again = lowered(kMapRegisters - 1, true)) {
+            return *again;
+        }
+        if (once) {
+            return *once;
+        }
+        if (std::optional<Program> again = lowered(kMapRegisters, true)) {
+            return *again;
+        }
+        throw Error("map: more than 8 values are alive at once");
+    }
+
+    std::optional<Program> Expr::lowered(int registers, bool again) const {
         const int n = static_cast<int>(nodes_.size());
         auto check = [](bool ok, const char* what) {
             if (!ok) {
@@ -237,17 +288,64 @@ namespace knn {
         p.draws = draws_;
         std::vector<int> where(n, -1);  // operand code of each value made so far
         std::array<bool, kMapRegisters> taken{};
-        auto take = [&] {
-            for (int r = 0; r < kMapRegisters; ++r) {
-                if (!taken[r]) {
-                    taken[r] = true;
-                    p.registers = std::max(p.registers, r + 1);
-                    return static_cast<uint8_t>(r);
+        // The next step from `from` on that reads the value; n: an output alone.
+        auto next = [&](int id, int from) {
+            for (int k = from; k < n; ++k) {
+                const Node& at = nodes_[k];
+                if (
+                    last[k] >= 0 && !leaf(k) && (at.a == id || at.b == id || at.c == id)
+                ) {
+                    return k;
                 }
             }
-            throw Error("map: more than 8 values are alive at once");
+            return n;
         };
-        auto operand = [&](int id) -> uint8_t {
+        // With `again`: the input that is read latest from step `from` on leaves its
+        // register and is read again there; one that step `held` reads stays.
+        auto drop = [&](int from, int held) {
+            int out = -1, latest = -1;
+            for (int id = 0; id < n; ++id) {
+                const Op op = nodes_[id].op;
+                const bool stays = (
+                    nodes_[id].is_scalar || (op != Op::input && op != Op::index) ||
+                    where[id] < 0 || last[id] < from ||
+                    (
+                        held >= 0 &&
+                        (
+                            nodes_[held].a == id || nodes_[held].b == id ||
+                            nodes_[held].c == id
+                        )
+                    )
+                );
+                if (!stays && next(id, from) > latest) {
+                    latest = next(id, from);
+                    out = id;
+                }
+            }
+            if (out >= 0) {
+                taken[where[out]] = false;
+                where[out] = -1;
+            }
+            return out >= 0;
+        };
+        bool fits = true;
+        auto take = [&](int from, int held) -> uint8_t {
+            for (int turn = 0; turn < 2; ++turn) {
+                for (int r = 0; r < registers; ++r) {
+                    if (!taken[r]) {
+                        taken[r] = true;
+                        p.registers = std::max(p.registers, r + 1);
+                        return static_cast<uint8_t>(r);
+                    }
+                }
+                if (!again || from >= n || !drop(from, held)) {
+                    break;
+                }
+            }
+            fits = false;
+            return 0;
+        };
+        auto operand = [&](int id, int reader) -> uint8_t {
             if (id < 0) {
                 return 0;
             }
@@ -258,7 +356,7 @@ namespace knn {
                     where[id] = kScalar + static_cast<int>(p.scalars.size());
                     p.scalars.push_back(leaf_node.value);
                 } else {
-                    const uint8_t r = take();
+                    const uint8_t r = take(reader, reader);
                     p.steps.push_back({
                         leaf_node.op,
                         leaf_node.kind,
@@ -276,21 +374,27 @@ namespace knn {
             }
             const Node& node = nodes_[id];
             Step step{node.op, nodes_[node.op == Op::where ? node.b : node.a].kind};
-            step.a = operand(node.a);
-            step.b = operand(node.b);
-            step.c = operand(node.c);
+            step.a = operand(node.a, id);
+            step.b = operand(node.b, id);
+            step.c = operand(node.c, id);
             for (int used : {node.a, node.b, node.c}) {
                 if (used >= 0 && last[used] == id && where[used] < kScalar) {
                     taken[where[used]] = false;
                 }
             }
-            step.dst = take();
+            step.dst = take(id + 1, -1);
+            if (!fits) {
+                return std::nullopt;
+            }
             where[id] = step.dst;
             p.steps.push_back(step);
         }
         for (int id : outputs_) {
-            p.outputs.push_back(operand(id));
+            p.outputs.push_back(operand(id, n));
             p.output_kinds.push_back(nodes_[id].kind);
+        }
+        if (!fits) {
+            return std::nullopt;
         }
         check(p.steps.size() <= kMapSteps, "steps");
         return p;

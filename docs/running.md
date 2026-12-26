@@ -24,19 +24,13 @@ It builds, on pretended cards, everything a session loads: for one card and, on 
 --cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first use of a card and
 ends the script there.
 
-A kernel of your own (`komorebi_nn.kernel`) is built at its first call, about 4 s of compiling. `build` takes that
-ahead, and under `kmr prebuild` off the card, when it stands before the script's first tensor on `tt`:
+A [kernel of your own](own_kernels.md) that is a formula has nothing to build. One that is a class is built at its first
+call, about 4 s of compiling. `build` takes that ahead, and under `kmr prebuild` off the card, when it stands before the
+script's first tensor on `tt`:
 
 ```python
-matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)
 matmul.build(((1024, 512), torch.bfloat16), ((512, 640), torch.bfloat16))
 ```
-
-A class with a thread is built for each set of shapes, one with a handler for the types alone (and for a tensor's width,
-where it reads rows of tiles). Some 45 of them are held at once, in 4 MiB of each of a card's DRAM banks; of threads over
-large tensors fewer, since their tables lie in the cores' memory. The next one takes the place of the one not used for
-longest; when that is called again it is put back in 0.2 s, on two cards 0.5 s, and nothing is compiled. On several
-cards each card computes the whole result from whole inputs, wherever those were.
 
 ## Where it is kept
 
