@@ -727,6 +727,9 @@ namespace knn::face {
         // The k-th kept element takes the k-th of the source.
         T& masked_scatter_(T& self, const T& mask, const T& source) {
             const T m = mask.expand(self.sizes());
+            if (!source.numel() && !m.any().item<bool>()) {
+                return self;  // what the gradient of a selection of nothing asks
+            }
             const T at = at::cumsum(m.reshape({-1}), 0).view(self.sizes()) - 1;
             const T picked = (
                 at::take(source, at.clamp(0, std::max<int64_t>(0, source.numel() - 1)))
