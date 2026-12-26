@@ -195,8 +195,8 @@ namespace knn {
         // the dims of `dims` of size 1.
         std::pair<Input, Input> statistics(const Input& x, uint32_t dims);
 
-        // `affine`: the shape weight and bias had. dweight and dbias in its shape, and
-        // both `open`.
+        // `affine`: the shape weight and bias had. dweight and dbias in its shape and of
+        // type `sums`, and both `open`.
         struct NormalizeGrads {
             Input x, weight, bias;
         };
@@ -209,6 +209,7 @@ namespace knn {
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
+            DType sums,
             std::array<bool, 3> wanted,
             bool open = false
         );
@@ -472,6 +473,7 @@ namespace knn {
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
+            DType sums,
             std::array<bool, 3> wanted,
             bool open
         );

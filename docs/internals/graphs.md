@@ -42,6 +42,12 @@ small value that is broadcast is made by itself, not once more for each element.
   between the product and the add are undone on the other term, and a factor of exactly 1 is taken out.
 - **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
   nobody reads its mean or deviation. In training the backward graph reads them, and the norm stays by itself.
+- **An RMS norm written out** is one call. transformers' Llama, and the models that copy it, have it as a cast to
+  float32, `pow(2).mean(-1, keepdim=True)`, `rsqrt` of that plus eps, a product, the cast back and the weight: eight calls
+  in eager. `src/komorebi_nn/rms_norms.py` finds this formula in the graph that torch gives before autograd and puts
+  torch's own RMS norm there, so its gradient is one call too. Only that formula: another dimension, `1 + weight`, or a
+  step that somebody else reads too stays as written. Its result is rounded to bf16 once, after the weight; written out
+  it is rounded before the weight and again after. With `"join": False` the graph stays as it is.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
 
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.
@@ -68,8 +74,9 @@ command. A larger one is copied from the call on that finds it in another place;
 ## Against eager
 
 - A functional graph copies where eager writes in place. A write into a part of a tensor that nobody reads later is
-  made in place here too. Left over are the running means of a batch norm, three small commands more a layer and
-  training step, and an input that the script writes into, which torch copies back after the graph.
+  made in place here too. What a script changes among its inputs, such as a batch norm's running means, torch copies
+  back after the graph: where the new value lies as the old one did, the tensor takes its memory and nothing is
+  copied. `x.copy_(y)` does so in eager too; the first write to one of the two gives it memory of its own.
 - Operators that torch's tracer takes apart in Python although the device has them whole (`interpolate`, `dropout`)
   are kept whole. `a, b, c = x` is traced as three selects; their gradients are stacked in one call as in eager.
 - The tensors that a backward graph reads last are freed when its list has been given, not one after another: a

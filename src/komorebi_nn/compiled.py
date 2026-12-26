@@ -16,6 +16,7 @@ import torch
 from torch import fx
 
 from komorebi_nn import _C
+from komorebi_nn.rms_norms import rms_norms
 
 #: The recorded runs a graph keeps: one for each way its inputs lie.
 MOST_RUNS = 16
@@ -818,6 +819,7 @@ def backend(module, example_inputs, options=None):
 
     joins = (options or {}).get("join", True)
     build = functools.partial(compile_graph, joins=joins)
+    module = rms_norms(module) if joins else module
     with _whole_operators():
         return aot_autograd(
             fw_compiler=build,

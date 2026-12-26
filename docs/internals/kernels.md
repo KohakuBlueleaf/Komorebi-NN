@@ -719,8 +719,10 @@ fp32 that begins at 3,072.
 
 Rows that are not whole tile rows of matrices are brought into one matrix `[rows, W]` first (`Rows`,
 `face/contract.cpp`; `Bridge::rows`), and a gradient that lies otherwise than x is brought to lie as x does: a read and
-a write, where the reductions and maps took ten times as long and more. x with two dims exchanged is taken as it lies if
-its matrices are whole tiles. This is not rare: in `nn.TransformerEncoderLayer` with `norm_first=True` attention works
+a write, where the reductions and maps took ten times as long and more. The gradient does need this move: with batch and
+sequence exchanged, the 32 rows of one of its tiles belong to 32 tiles of x, so no other order of reading whole tiles
+brings the two together. Other addresses would do only where the exchanged dims are whole tiles apart, and so x with two
+dims exchanged is taken as it lies if its matrices are whole tiles. This is not rare: in `nn.TransformerEncoderLayer` with `norm_first=True` attention works
 with the sequence first, and the first norm's gradient comes with batch and sequence exchanged. Under autocast these
 norms are fp32, x and result, as torch has it for CUDA.
 
@@ -1048,6 +1050,12 @@ it without asking).
 That check runs a core's movers one after the other, so it cannot see one write where another reads.
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
+
+**At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
+then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some
+of its calls were made of what the core's memory held before, without an error. What asks for more than that takes its
+reads from a `ReadRoom` (`contract/pages.hpp`), which waits where there is no room; the tests' host card counts the
+reads of each id and stops at the 256th.
 
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of

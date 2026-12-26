@@ -553,7 +553,7 @@ The rest, and what changed from Kohaku-TT, is in [changes](docs/internals/change
 | [src/komorebi_nn/kernels](src/komorebi_nn/kernels) | the [kernels](docs/internals/kernels.md), a folder a family, and their planners |
 | [tests](tests) | the operators, models, kernels and the queue |
 | [docs/measure](docs/measure) | the scripts behind the numbers of this page |
-| [docs](docs) | [running](docs/running.md), [kernels of your own](docs/own_kernels.md), [measured](docs/measured.md), and the internals |
+| [docs](docs) | [running](docs/running.md), [kernels of your own](docs/own_kernels.md), [which call is wrong](docs/auditing.md), [measured](docs/measured.md), and the internals |
 
 ## Tests
 
