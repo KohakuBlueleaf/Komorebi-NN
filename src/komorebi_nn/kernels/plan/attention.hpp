@@ -356,17 +356,19 @@ namespace nn::plan {
         p.fidelity = fidelity;
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
         std::memcpy(&p.scale, &factor, sizeof(factor));
-        // Powers lie in [2^-T, 2^T] while |factor| |q| |k| <= T: a sum over the keys
-        // and P v then stay in fp32. |q|^2 < 2^(e_q + 1), |k|^2 < 2^(e_k + 1).
-        constexpr double kShortT = 90;
-        const double most = std::log2(kShortT * kShortT / (double(factor) * factor));
+        // The short form takes keys while |factor| |q| |k| <= T: every power then lies
+        // in [2^-T, 2^T]. The sum of P v over 2^14 keys is at most 2^(T + 14) |v|, in
+        // fp32 while |v| < 2^49; where a row's scores are all near -T, |v| under 2^-62
+        // is lost.
+        constexpr double kShortT = 64;
+        // Compute adds the bits of |q|^2 and |k|^2: bits / 2^23 - 127 is at least
+        // log2 x - 0.0861, and the matrix unit's norms are up to 1.6 % low. 0.23 for
+        // both.
+        double most = std::log2(kShortT * kShortT / (double(factor) * factor)) - 0.23;
+        most = most > -254 ? std::min(most, 512.0) : -254.0;  // a NaN: -254
         // Under 5 key tiles the norms cost more than the short form saves: none of it.
         p.short_limit = (
-            p.keys < 5
-                ? -1000
-                : static_cast<int16_t>(
-                    std::clamp(std::floor(most) - 2, -1000.0, 1000.0)
-                )
+            p.keys < 5 ? -1 : static_cast<int32_t>(std::floor((most + 254) * (1 << 15)))
         );
         p.grid_x = card.columns;
         p.stages = p.lanes = 1;

@@ -330,11 +330,13 @@ in one command. The matrix of scores never leaves the registers.
   heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
 - For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
   then P v and the sum of P added in fp32 in L1. The result is the one over the other.
-- A power is 2^(s - v). While f |q| |k| <= 90 (f the scale times log2 e) for a core's rows of a
-  head and a block of keys, |f s| <= 90 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
-  block is summed with no maxima and no v. A row that sees no key has a sum of 0. |q|^2 and |k|^2
-  are the largest elements of each row tile times itself turned; only their exponents are compared.
-  With fewer than 5 key tiles v is always kept: the norms would cost more than they save.
+- A power is 2^(s - v). While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a
+  head and a block of keys, |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
+  block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that
+  sees no key has a sum of 0. |q|^2 and |k|^2 are the largest elements of each row tile times
+  itself turned, at HiFi2; the upper bits of the two are added, which bound log2 of their product
+  from above. An inf or a NaN in them fails the test. With fewer than 5 key tiles v is always
+  kept: the norms would cost more than they save.
 - The first block of a turn that fails, and every block after it, keeps v, the row's largest score
   so far. v moves only when a power would pass 2^16; what was summed is then rescaled.
 - The first block of keys is 3 key tiles, so compute starts before a whole block has landed.

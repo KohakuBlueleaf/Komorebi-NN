@@ -131,7 +131,8 @@ namespace nn::vec {
         });
     }
 
-    // The largest of each lane over the elements of tile 0, kept in L6 over calls.
+    // The largest magnitude of each lane over the elements of tile 0, kept in L6 over
+    // calls: a NaN of either sign stays the largest.
     inline void clear_largest() {
         TTI_SFPMOV(0, kZero, L6, 0);
     }
@@ -141,6 +142,7 @@ namespace nn::vec {
 #pragma GCC unroll 4
             for (uint32_t i = 0; i < 4; ++i) {
                 TT_SFPLOAD(L0, 0, kStay, (i >> 1) * 16 + (i & 1) * 2);
+                TTI_SFPSETSGN(0, 0, 0, 1);  // the sign off
                 TTI_SFPSWAP(0, L6, L0, 1);  // L6 the larger
                 TTI_SFPNOP;
             }
@@ -173,7 +175,7 @@ namespace nn::vec {
     // Tile 1 = a state tile for rows whose sums, the same in every column, are in tile
     // 0: v at no shift, or 1e30 where the sum is 0; no lane moved.
     inline void state_of_sum() {
-        load_const(L5, 7.7e-34f);  // 2^-110: a row that sees a key has 2^-90 or more
+        load_const(L5, 7.7e-34f);  // 2^-110: a row that sees a key has 2^-64 or more
         load_const(L4, 1e30f);
         load_const(L3, kUnity);
         each_band([] {

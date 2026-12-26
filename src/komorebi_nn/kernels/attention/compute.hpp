@@ -287,10 +287,10 @@ namespace nn {
                 first_ = turns.first;
                 head_ = w_.head_number(turns.run);
                 // the short form while the rows' and each block's norms allow it
-                short_ = p_.short_limit > -1000 && turns.count != 0;
+                short_ = p_.short_limit >= 0 && turns.count != 0;
                 short_rows_ = 0;
                 if (short_) {
-                    ok = norm_exponent(q_, turns.count, p_.head, 1, rows_norm_);
+                    ok = norm_bits(q_, turns.count, p_.head, 1, rows_norm_);
                 }
                 for (uint32_t i = 0; ok && i < p_.blocks; ++i, ++block) {
                     ok = (
@@ -373,14 +373,12 @@ namespace nn {
             return true;
         }
 
-        // Into `exponent`, unbiased, the largest of |row|^2 of `items` rows of tiles,
-        // item i's row of `head` tiles at from + (i + h stride) tiles, h < head.
-        bool norm_exponent(
-            uint32_t from,
-            uint32_t items,
-            uint32_t head,
-            uint32_t stride,
-            int32_t& exponent
+        // Into `bits`, the fp32 bits, shifted right by 8, of the largest |row|^2 of
+        // `items` rows of tiles, item i's row of `head` tiles at
+        // from + (i + h stride) tiles, h < head; kNoBound where it is not finite.
+        // The products run at HiFi2 whatever the call's: the plan counts on its cut.
+        bool norm_bits(
+            uint32_t from, uint32_t items, uint32_t head, uint32_t stride, int32_t& bits
         ) {
             for (uint32_t i = 0; i < items; ++i) {
                 // The row tile times itself turned: its largest element is a
@@ -389,9 +387,11 @@ namespace nn {
                 tile_regs_acquire_math_clear();
                 read_at(left_, at);
                 read_at(right_, at);
-                product_begin(true, 1, head);
+                begin_at<MathFidelity::HiFi2>(true, 1, head);
                 for (uint32_t h = 0; h < head; ++h) {
-                    product(h * stride, h * stride, 0, true, 1, head);
+                    product_at<MathFidelity::HiFi2>(
+                        h * stride, h * stride, 0, true, 1, head
+                    );
                 }
                 tile_regs_commit();
                 tile_regs_wait();
@@ -420,15 +420,16 @@ namespace nn {
             UNPACK(({
                 const volatile tt_l1_ptr uint32_t* at = l1_words(arena_ + p_.at_norm);
                 for (uint32_t r = 0; r < 4; ++r) {
-                    const uint32_t e = at[16 * r] >> 23 & 0xFF;
-                    word = e > word ? e : word;
+                    const uint32_t x = at[16 * r] & 0x7FFFFFFF;
+                    word = x > word ? x : word;
                 }
             }));
             UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, word)));
             UNPACK((compute_.hand(ckernel::ThreadId::PackThreadId, word)));
             MATH((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
             PACK((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
-            exponent = static_cast<int32_t>(word) - 127;
+            // exponent 255, inf or NaN, asked by itself
+            bits = word >> 23 == 0xFF ? kNoBound : static_cast<int32_t>(word >> 8);
             return true;
         }
 
@@ -465,10 +466,9 @@ namespace nn {
             tiles_ = keys.count;
             if (short_) {
                 int32_t keys_norm = 0;
-                if (!norm_exponent(k_, keys.count, p_.head, keys.count, keys_norm)) {
+                if (!norm_bits(k_, keys.count, p_.head, keys.count, keys_norm)) {
                     return false;
                 }
-                // |q|^2 |k|^2 < 2^(e_q + e_k + 2)
                 if (rows_norm_ + keys_norm > p_.short_limit) {
                     short_ = false;
                     if (keys.first != 0 && !take_up(rows, keys.first)) {
@@ -881,9 +881,10 @@ namespace nn {
                                                  // row, their head's first number
         uint32_t k_ = 0, tiles_ = 0, begin_ = 0;  // the block's keys, their first
         uint32_t masks_ = 0;
-        bool short_ = false;       // the block's form, no v
+        static constexpr int32_t kNoBound = 1 << 28;  // above every short_limit
+        bool short_ = false;                          // the block's form, no v
         uint32_t short_rows_ = 0;  // rows of the turn whose last step was short
-        int32_t rows_norm_ = 0;    // the exponent of the turn's largest |q row|^2
+        int32_t rows_norm_ = 0;    // the bits of the turn's largest |q row|^2
         uint32_t issued_ = 0, landed_ = 0;  // the steps given to pack, and done
         uint32_t last_[kTurnRows] = {};     // of each row of the turn, its last step
     };

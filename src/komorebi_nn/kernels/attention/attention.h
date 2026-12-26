@@ -109,9 +109,9 @@ namespace nn {
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_norm;            // a tile the largest norm of rows is read from
-        // The short form takes a block of keys while the exponents of the largest
-        // |q row|^2 and |k row|^2, unbiased, add to at most this.
-        int16_t short_limit;
+        // The short form takes a block of keys while the bits of the largest |q row|^2
+        // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
+        int32_t short_limit;
     };
 
     static_assert(sizeof(Attention) <= kBlockBytes);
