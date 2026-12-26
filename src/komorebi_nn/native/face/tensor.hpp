@@ -95,6 +95,9 @@ namespace knn::face {
     // `t` is its whole storage in row-major order; or in any order of its dims.
     bool covers(const at::Tensor& t);
     bool fills(const at::Tensor& t);
+    // Each is all of its storage, and these hold the same elements at the same places
+    // of memory alike: one can take the other's.
+    bool lies_as(const at::Tensor& a, const at::Tensor& b);
     // Nothing has been written to the storage of `t`.
     bool is_blank(const at::Tensor& t);
 

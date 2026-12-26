@@ -1,8 +1,8 @@
-"""Normalisations by how their input lies in memory, with their gradients, against float64
-on the CPU: images from a convolution, from the host, turned, cut, of 3 and of 5 dims; rows
-in order, with two dims exchanged, cut, of matrices a few rows high. The gradient lies as the
-input, or in order. Ends with 1 when something is off. Without a card:
-KOMOREBI_NN_DEVICE=host."""
+"""Normalisations by how their input lies in memory, with their gradients, against
+float64 on the CPU: images from a convolution, from the host, turned, cut, of 3 and of 5
+dims; rows in order, with two dims exchanged, cut, of matrices a few rows high. The
+gradient lies as the input, or in order. Ends with 1 when something is off. Without a
+card: KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import itertools
@@ -13,11 +13,25 @@ import torch.nn.functional as F
 
 import komorebi_nn
 
-IMAGES = (2, 64, 32, 32), (4, 80, 64, 64), (8, 3, 32, 32), (3, 8, 17, 23), (2, 16, 28, 28), (5, 32, 7, 7)
+IMAGES = (
+    (2, 64, 32, 32),
+    (4, 80, 64, 64),
+    (8, 3, 32, 32),
+    (3, 8, 17, 23),
+    (2, 16, 28, 28),
+    (5, 32, 7, 7),
+)
 
 # whether x's gradient is asked for, and whether y's lies as x does
 ASKED = (True, True), (True, False), (False, False)
-ROWS = (32, 64, 512), (3, 100, 96), (40, 4, 768), (2, 17, 100), (1, 1, 256), (2, 2, 4096)
+ROWS = (
+    (32, 64, 512),
+    (3, 100, 96),
+    (40, 4, 768),
+    (2, 17, 100),
+    (1, 1, 256),
+    (2, 2, 4096),
+)
 
 
 def rows(shape, dtype):
@@ -110,7 +124,9 @@ def away(got, right):
     got, right = got.detach(), right.detach()
     if got.shape != right.shape or not got.isfinite().all():
         return float("inf")
-    return float((got.cpu().double() - right).abs().max() / right.abs().max().clamp(1e-9))
+    return float(
+        (got.cpu().double() - right).abs().max() / right.abs().max().clamp(1e-9)
+    )
 
 
 def look(call, x, channels, of_x, beside):
