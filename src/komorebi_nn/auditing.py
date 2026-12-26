@@ -296,10 +296,9 @@ class audit(TorchDispatchMode):
             return out
         try:
             call.results, exact = self._judged(func, host, made)
-        except Exception as error:  # whatever the CPU says: told, the script goes on
-            why = str(error).strip().partition("\n")[0][:90]
+        except judging.NotJudged as error:  # told, and the script goes on
             call.verdict = "not checked"
-            call.note = f"{type(error).__name__} on the CPU: {why}"
+            call.note = str(error).strip().partition("\n")[0][:110]
             return out
         if not all(v.right for v in call.results):
             self._again(call, func, host, there)
@@ -430,12 +429,13 @@ class audit(TorchDispatchMode):
         lines = [
             "The error over what rounding explains. Bounds: "
             f"{judging.WHOLE:.0f} over all elements, {judging.WORST:.0f} at the worst "
-            f"one; {judging.FINE:.0f} times as much where all inputs are fp32",
+            f"one; {judging.FINE:.0f} times as much where all inputs are fp32. "
+            "0.00: the exact result, rounded",
             f"{'':13}all elements    worst one   relative     at",
             "calls wrong  median  most  median  most      most  HiFi4  " + by,
         ]
         for name, calls in kinds[:rows]:
-            found = [v for c in calls for v in c.results if not v.why]
+            found = [c.worst for c in calls if not c.worst.why]
             wrong = sum(c.verdict != "rounding" for c in calls)
             full = [c.full for c in calls if c.full is not None]
             numbers = " " * 36

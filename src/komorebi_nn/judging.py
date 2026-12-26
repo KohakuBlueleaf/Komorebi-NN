@@ -26,6 +26,10 @@ FINE = 4.0
 MOVES = 2  # runs with moved inputs
 
 
+class NotJudged(RuntimeError):
+    """The CPU could not make the call."""
+
+
 def is_real(x):
     """Whether it is a tensor of numbers that are rounded."""
     return isinstance(x, torch.Tensor) and (x.is_floating_point() or x.is_complex())
@@ -509,4 +513,8 @@ def judged(func, args, kwargs, got, elements=1 << 18, seed=0):
     `args` and `kwargs` as they were before the call, on the CPU. `elements`: of a
     larger result a sample of so many, and rows of a costly one; None: all of it, only
     then the exact results are whole."""
-    return _POOL.submit(_judged, func, args, kwargs, got, elements, seed).result()
+    made = _POOL.submit(_judged, func, args, kwargs, got, elements, seed)
+    failed = made.exception()  # an interruption of this thread is not one, and passes
+    if failed is not None:
+        raise NotJudged(f"{type(failed).__name__} on the CPU: {failed}") from failed
+    return made.result()
