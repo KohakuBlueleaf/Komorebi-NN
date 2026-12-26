@@ -601,6 +601,10 @@ namespace knn {
         return queue_->done(event);
     }
 
+    void CardMemory::hold(bool on) {
+        queue_->hold(on);
+    }
+
     void CardMemory::wait(uint64_t event) {
         queue_->wait(event);
     }

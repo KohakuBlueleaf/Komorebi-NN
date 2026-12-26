@@ -54,6 +54,8 @@ KERNELS = [
     "normalize_groups_backward",
     "poison",
     "scatter_images",
+    "softmax",
+    "softmax_backward",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 # The arena is one stretch of every bank whatever its page. Komorebi's own transfers keep
@@ -82,7 +84,8 @@ def families(opened, kernels=Kernels):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
-    made = kernels(session=opened, form="runtime", log=opened.log)
+    # ordered: a core takes the queue's commands one after another by itself
+    made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
 
@@ -218,7 +221,7 @@ class Cards:
         programs,
         cards=(0,),
         memory=0,
-        in_flight=8,
+        in_flight=32,
         deadline=20.0,
         log=None,
         **session,
@@ -308,8 +311,10 @@ class Cards:
             warnings.simplefilter("always")
             self.run = session.load(  # buffers: an added class has the arena's
                 self._placed(),
+                depth=WORDS["KNQ_WINDOW"],
                 deadline=deadline,
                 wait=deadline + 5.0,
+                recover=False,
                 buffers=0,
                 reserve=kernels.RESERVE,
             )

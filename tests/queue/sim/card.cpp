@@ -42,7 +42,8 @@ namespace {
         km_command_t command;
         uint32_t handle;
         int step = 0;
-        int slow = 0;  // turns it still sleeps; others are refused meanwhile
+        uint32_t turn = 0;  // which command it is, from 1
+        int slow = 0;       // turns it still sleeps
         std::vector<uint8_t> out;
         uint32_t result = 0;
         bool late = false;
@@ -53,7 +54,7 @@ namespace {
     std::deque<Job> jobs;
     std::deque<kmx_event> events;
     bool own;  // the cores hold program CALL_OWN, else every other one
-    uint32_t next_handle;
+    uint32_t next_handle, given;
     alignas(64) uint8_t blocks[KNQ_REGION_BYTES];
 
     uint8_t* page(uint32_t card, uint32_t address, uint32_t bytes, uint64_t number) {
@@ -126,6 +127,16 @@ namespace {
             for (size_t i = 0; i < job.out.size() / 4; ++i) {
                 to[i] += from[i];
             }
+        } else if (handler == CALL_ALONE) {
+            job.out.resize(uint64_t(c.a1) * CALL_PAGE);
+            auto* words = reinterpret_cast<float*>(job.out.data());
+            std::fill(words, words + job.out.size() / 4, 1.0f);
+            const bool alone = std::none_of(
+                jobs.begin(), jobs.end(), [&](const Job& one) {
+                    return one.turn < job.turn;
+                }
+            );
+            job.result = alone ? 0 : 9;
         } else if (handler == CALL_FAIL) {
             job.result = c.a1;
         } else if (handler == CALL_HANG) {
@@ -184,6 +195,23 @@ namespace {
         }
     }
 
+    // As the kernels do (nn::enter): whether a command that this one names is not done.
+    bool waits(const Job& job) {
+        const km_command_t& c = job.command;
+        const uint32_t handler = c.hdr & 0xFF, program = c.hdr >> 24;
+        const bool chains = (
+            program == 2 ||
+            (
+                program == 0 && handler >= CALL_FILL && handler <= CALL_ALONE &&
+                handler != CALL_STAMP
+            )
+        );
+        return chains && std::any_of(jobs.begin(), jobs.end(), [&](const Job& one) {
+            const uint32_t back = job.turn - one.turn;
+            return one.turn < job.turn && back < 32 && c.a5 >> back & 1;
+        });
+    }
+
     void advance() {
         if (jobs.empty() || dice() % 4 == 0) {
             return;
@@ -194,15 +222,7 @@ namespace {
             --job.slow;
             return;
         }
-        const bool any_slow = std::any_of(jobs.begin(), jobs.end(), [](const Job& one) {
-            return one.slow > 0;
-        });
-        if (job.step == 0 && dice() % (any_slow ? 2 : 64) == 0) {
-            events.push_back({job.handle, KM_EVENT_REJECTED, KMX_REJECT_BUSY, 0});
-            if (any_slow || dice() % 2) {
-                events.push_back({0, KMX_EVENT_WAKE, 0, 0});
-            }
-            jobs.erase(jobs.begin() + at);
+        if (job.step == 0 && waits(job)) {
             return;
         }
         const uint32_t program = job.command.hdr >> 24;
@@ -224,7 +244,8 @@ namespace {
         if (++job.step == 4) {
             const uint32_t kind = job.late ? KM_EVENT_TIMEOUT : KM_EVENT_DONE;
             const bool result = (job.command.hdr >> 8) & KM_FLAG_RESULT;
-            events.push_back({job.handle, kind, 0, result ? job.result : 77});
+            const uint32_t number = (job.turn + 5) << KM_EVENT_SEQUENCE_SHIFT;
+            events.push_back({job.handle, kind, number, result ? job.result : 77});
             jobs.erase(jobs.begin() + at);
         }
     }
@@ -261,13 +282,15 @@ void kmx_command(
 }
 
 int kmx_submit(const km_command_t* command, uint32_t* handle) {
-    if (jobs.size() >= 16) {
+    if (jobs.size() >= 32) {
         return KMX_FULL;
     }
     *handle = ++next_handle;
     jobs.emplace_back().command = *command;
     jobs.back().handle = *handle;
-    jobs.back().slow = dice() % 5000 == 0 ? 20000 : 0;
+    jobs.back().turn = ++given + sim->others;
+    // often long enough for the host to give the next ones meanwhile
+    jobs.back().slow = dice() % 4 == 0 ? dice() % 100000 : 0;
     return KMX_OK;
 }
 

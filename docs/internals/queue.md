@@ -25,7 +25,8 @@ Calls have one number each, the same on every card, in the order the host gave t
 (calls from several threads: the order in which they took the queue's lock).
 
 **The rule.** A call sees the values left by the calls given before it that write what it
-reads, and by no later one. For that, call *n* starts on a card only when these are done:
+reads, and by no later one. For that, call *n* reads and writes on
+a card only when these are done:
 
 1. every earlier call that writes a storage *n* reads or writes, or that reads a storage *n*
    writes: on that card;
@@ -34,7 +35,7 @@ reads, and by no later one. For that, call *n* starts on a card only when these 
 3. every earlier call that used memory now part of a storage *n* writes for the first time;
 4. call *n* - 32 and all before it, on that card.
 
-Everything else may run at the same time and end in any order, at most 8 commands a card. The
+Everything else may run at the same time and end in any order. The
 unit is the storage: two calls that write different parts of one storage run one after
 the other, unless they are given `together`, as the parts of one exchange are.
 
@@ -53,6 +54,21 @@ that call ends. A call that writes a storage has waited for all of its earlier c
 replaces both sets. A freed range of memory keeps the sets of the storages that were there,
 and a new storage starts with them (rule 3): nothing waits when memory is freed or taken.
 For rule 2 the entry names the other cards, and the thread reads their word of the status page.
+
+**Who waits.** The thread gives a card's commands to the dispatcher in the order of their calls,
+and every core takes them one after another by itself (Komorebi's `ordered=True`). A call of
+one card is *chained*: the thread gives it at once, and its cores wait before they read, cast or
+write (`nn::enter`). The queue writes into the command which of the card's commands before it
+those are, as distances: bit *d* for the *d*-th before it. A core reads from the first core of its
+row whether every core has left that command, its writes acknowledged. A command whose cores
+write into one another's memory (`exclusive`) waits so for all before it. A command that one of
+these has itself waited for is not asked for again (`Queue::before`). What is done on another card
+(rule 2) no core sees: for that the thread waits, and with it what comes after, while the cores
+still wait for this card's commands by themselves. So does it for a transfer, and for a program
+of one's own (`Queue::alone`), which waits for every call. A call that has no command on a card
+is looked through there: who waits for it waits for what it waited for; if that is another card,
+the thread waits until the call is done. Nobody can wait in a ring: a core waits only for commands before its own, and
+the oldest one can always go on.
 
 `tests/queue/test_queue.py` runs the thread's own code on simulated cards that end commands in
 any order, each reading its inputs at one moment and writing its output in two later ones.
@@ -215,6 +231,7 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `python tests/queue/scans_in_torch.py --cards 2` | cumsum, cumprod, cummax, cummin and sampling against the CPU, and what one costs |
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
+| `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians

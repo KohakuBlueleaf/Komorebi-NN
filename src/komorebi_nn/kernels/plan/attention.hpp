@@ -234,7 +234,12 @@ namespace nn::plan {
             for (uint32_t keys = 12; keys > 0; keys -= kStep) {
                 p.block_rows = rows;
                 p.block_keys = std::min(keys, up(p.keys, kStep) * kStep);
-                p.blocks = up(p.keys, p.block_keys);
+                p.first_keys = p.keys > p.block_keys ? kStep : p.block_keys;
+                p.blocks = (
+                    p.keys > p.block_keys
+                        ? 1 + up(p.keys - p.first_keys, p.block_keys)
+                        : 1
+                );
                 p.slots_k = 2;
                 for (const uint32_t slots : {2u, 1u}) {
                     p.slots_q = slots;
@@ -392,6 +397,20 @@ namespace nn::plan {
         }
         command.exclusive = best.strip > 1;
         command.block = bytes_of(best);
+        command.cuts = {[p = best](uint32_t rank, Patches& made) {
+            const AttentionSeat here(p, rank);
+            for (Turns turns(p, here); turns.next();) {
+                for (uint32_t i = 0; i < turns.count * p.value; ++i) {
+                    const uint32_t row = i / p.value;
+                    made.add(
+                        batch_page(p.out, turns.run) +
+                            int32_t(turns.first + row * p.strip) * p.out.row +
+                            int32_t(i - row * p.value) * p.out.column,
+                        1
+                    );
+                }
+            }
+        }};
         commands.push_back(command);
         results.move(commands);
         return least;

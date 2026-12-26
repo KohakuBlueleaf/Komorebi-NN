@@ -273,7 +273,34 @@ namespace knn {
         return barrier_.last;
     }
 
+    void Queue::hold(bool on) {
+        Lock lock(mutex_);
+        if (!on) {
+            holder_.reset();
+            freed_.notify_all();
+            return;
+        }
+        gate(lock);
+        holder_ = std::this_thread::get_id();  // first: else others go on giving calls
+        try {
+            until(lock, [&] {
+                return reaped_ == next_ - 1;
+            });
+        } catch (...) {  // an interrupt
+            holder_.reset();
+            freed_.notify_all();
+            throw;
+        }
+    }
+
+    void Queue::gate(Lock& lock) {
+        freed_.wait(lock, [&] {
+            return !holder_ || *holder_ == std::this_thread::get_id();
+        });
+    }
+
     void Queue::make_room(size_t calls, Lock& lock) {
+        gate(lock);
         require_alive();
         reap();
         constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
@@ -286,8 +313,9 @@ namespace knn {
             }
             return used + calls * kMost <= KNQ_LINES;
         };
-        if (!room()) {
+        while (!room()) {  // until() lets go of the lock at times
             until(lock, room);
+            gate(lock);
             require_alive();
         }
     }
@@ -402,6 +430,27 @@ namespace knn {
         return number;
     }
 
+    Queue::Before Queue::before(
+        const Card& card, uint64_t call, uint32_t after, bool all
+    ) {
+        Before before;
+        for (uint32_t back = 1; back < KNQ_WINDOW && back < call; ++back) {
+            const uint32_t place = (call - back) % KNQ_WINDOW;
+            const Card::Part& part = card.parts[place];
+            if (part.turn != 0) {
+                // cores that write into one another's memory: all must have left it
+                const uint32_t turn = card.commands + 1 - part.turn;
+                if ((all || after >> place & 1) && !(before.behind >> turn & 1)) {
+                    before.turns |= 1u << turn;
+                    before.behind |= 1u << turn | part.behind << turn;
+                }
+            } else if (after >> place & 1) {  // no core did it: what it waited for
+                after |= part.after;
+            }
+        }
+        return before;
+    }
+
     void Queue::store(
         int at,
         uint32_t lines,
@@ -421,6 +470,19 @@ namespace knn {
         if (command && command->indexed) {
             kind |= KNQ_INDEXED;
         }
+        const bool chained = command && command->chained;
+        const bool exclusive = command && command->flags & KM_FLAG_EXCLUSIVE;
+        Before before;
+        if (chained) {
+            before = Queue::before(card, call, after, exclusive);
+            kind |= KNQ_CHAINED;
+        } else if (exclusive) {
+            after = ~0u;
+        }
+        card.commands += command != nullptr;
+        card.parts[call % KNQ_WINDOW] = {
+            command ? card.commands : 0, after, before.behind
+        };
         if (command && timed) {
             kind |= KNQ_TIMED;
             std::memset(
@@ -435,10 +497,10 @@ namespace knn {
         put(KNQ_E_AFTER, after);
         put(KNQ_E_CARDS, cards);
         if (command) {
-            put(
-                KNQ_E_HEADER,
-                command->handler | command->flags << 8 | command->program << 24
-            );
+            put(KNQ_E_HEADER,
+                command->handler |
+                    (command->flags & ~uint32_t{KM_FLAG_EXCLUSIVE}) << 8 |
+                    command->program << 24);
             put(
                 KNQ_E_GROUP,
                 (card.spec.first_core + command->first) | command->cores << 16
@@ -446,6 +508,9 @@ namespace knn {
             put(KNQ_E_BLOCK, static_cast<uint32_t>(command->block.size()));
             for (uint32_t i = 0; i < command->args.size(); ++i) {
                 put(KNQ_E_ARGUMENTS + i, command->args[i]);
+            }
+            if (chained) {
+                put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);
             }
             for (uint32_t i = 0; i < command->block.size(); ++i) {
                 put(KNQ_E_BODY + i, command->block[i]);

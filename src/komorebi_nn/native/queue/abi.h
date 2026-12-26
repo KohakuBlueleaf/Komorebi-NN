@@ -17,6 +17,9 @@
 #define KNQ_PAYLOAD 12u
 #define KNQ_WORD(p) ((p) + (p) / 3u + 1u) /* payload word p's place in its line */
 
+/* Commands go to the cores in the order of their calls: an entry that waits holds up
+ * those behind it, a chained one goes at once and its cores wait by themselves. */
+
 /* An entry: one line or more. Payload words of the whole entry, in order. */
 #define KNQ_E_KIND 0u   /* KNQ_* kind | KNQ_INDEXED | KNQ_TIMED | lines << 8 */
 #define KNQ_E_NUMBER 1u /* the call's number */
@@ -29,6 +32,9 @@
 #define KNQ_E_BLOCK 6u  /* words of its block (0: none), after the arguments */
 #define KNQ_E_ARGUMENTS 7u
 #define KNQ_E_BODY 18u /* the block's first word: even, for the thread copies pairs */
+/* of a chained command, its argument for that: bit d, the card's d-th command before
+ * it, which every core must have left before this one reads or writes */
+#define KNQ_A_BEFORE 5u
 #define KNQ_BLOCK_WORDS 256u /* the largest block */
 
 /* Kinds. */
@@ -36,6 +42,8 @@
 #define KNQ_NOTHING 1u
 #define KNQ_COMMAND 2u /* with KM_FLAG_RESULT its result is 0 or the kernel's error */
 #define KNQ_END 3u     /* the thread returns once every call before it is done */
+/* with KNQ_COMMAND: its cores wait for this card's commands, not the thread */
+#define KNQ_CHAINED 0x20u
 #define KNQ_INDEXED 0x40u /* with KNQ_COMMAND: it tells an index outside its dim */
 #define KNQ_TIMED 0x80u   /* with KNQ_COMMAND: its times are told (KNQ_TIMES) */
 
@@ -78,6 +86,7 @@
 #define KNQ_BROKEN_RING 2u  /* the command ring failed: the word its status */
 #define KNQ_BROKEN_BLOCK 3u /* a block could not be written: the word its status */
 #define KNQ_BROKEN_EVENT 4u /* an event of no call in flight: the word its handle */
+#define KNQ_BROKEN_ORDER 5u /* a command came between this queue's: the word a call */
 
 #define KNQ_HANDLER_SERVE 1u /* starts a thread's list, with these arguments: */
 /* a0 the list's offset from the thread's argument block

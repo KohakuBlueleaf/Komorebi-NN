@@ -33,8 +33,8 @@ matmul.build(((1024, 512), torch.bfloat16), ((512, 640), torch.bfloat16))
 ```
 
 A class with a thread is built for each set of shapes, one with a handler for the types alone (and for a tensor's width,
-where it reads rows of tiles). 49 of them are held at once, in 4 MiB of each of a card's DRAM banks. The next one takes the
-place of the one not used for longest; when that is called again it is put back in 0.2 s, on two cards 0.4 s, and
+where it reads rows of tiles). Some 45 of them are held at once, in 4 MiB of each of a card's DRAM banks. The next one takes the
+place of the one not used for longest; when that is called again it is put back in 0.2 s, on two cards 0.5 s, and
 nothing is compiled. On several cards each card computes the whole result from whole inputs, wherever those were.
 
 ## Where it is kept

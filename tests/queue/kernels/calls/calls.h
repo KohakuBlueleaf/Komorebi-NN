@@ -13,6 +13,10 @@
 /* a1 not 0: the thread (times.c) reads that tile's clock, as reading a3 */
 /* a2 not 0: the reader writes {tile, its notes} to the page a2 */
 
+/* On the simulated card alone: a0 out, a1 pages, all ones; reports the error 9 where a
+ * command before it is still under way. */
+#define CALL_ALONE 7u
+
 /* The program whose load takes the cores from all the others, on the simulated card. */
 #define CALL_OWN 3u
 

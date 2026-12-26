@@ -114,7 +114,9 @@ KINDS = {
 
 
 def norm(x):
-    return F.layer_norm(x, x.shape[-1:]) if x.dim() < 4 else F.group_norm(x, 1)
+    if x.dim() < 4 or x[0].numel() == 1:  # torch refuses a group of one value
+        return F.layer_norm(x, x.shape[-1:])
+    return F.group_norm(x, 1)
 
 
 BEFORE = {

@@ -233,6 +233,7 @@ namespace knn {
         command.cores = from.cores;
         command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
         command.indexed = from.indexed;
+        command.chained = true;
         command.block = block;
         return command;
     }
@@ -462,6 +463,7 @@ namespace knn {
             case Call::attention_backward:
             case Call::reduce:
             case Call::softmax:
+            case Call::softmax_backward:
             case Call::normalize:
             case Call::normalize_backward:
                 return true;
@@ -751,6 +753,21 @@ namespace knn {
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (in.local(see.card).count() != 0) {
                     plan::plan_softmax(see(in), dim, log, see(out), at, commands);
+                }
+            });
+    }
+
+    void CardDevice::softmax_backward(
+        const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
+    ) {
+        run("softmax_backward",
+            {dx, g.base, y.base},
+            CallKey::of(dim, log, g, y, dx),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                if (y.local(see.card).count() != 0) {
+                    plan::plan_softmax_backward(
+                        see(g), see(y), dim, log, see(dx), at, commands
+                    );
                 }
             });
     }

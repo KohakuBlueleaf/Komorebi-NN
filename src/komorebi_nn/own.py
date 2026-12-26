@@ -36,6 +36,7 @@ size. An int it takes is given by name, as K is above, and may differ at every c
     gate = komorebi_nn.kernel(Gate, y=lambda h, g: h.shape)
 """
 
+import contextlib
 import copy
 import importlib
 import inspect
@@ -55,7 +56,7 @@ from komorebi_nn.plain import FIDELITIES, current_numerics
 
 DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 # Bytes of every bank for the programs of kernels: a Product's parts are 41 KB, and the
-# commands' words name 49 programs beside the device's own.
+# commands' words name 47 programs beside the device's own (62 less its overlays' last).
 RESERVE = 4 << 20
 CALLS = 4096  # the shapes whose words a program keeps
 
@@ -298,6 +299,20 @@ class _Planned:
         return call
 
 
+@contextlib.contextmanager
+def _held():
+    """Every call done and those of other threads waiting: a program is added, and taken
+    out, by commands of the session's own, which may not come between the queue's."""
+    if mock.active():  # a prebuild has no queue
+        yield
+        return
+    _C.hold(True)
+    try:
+        yield
+    finally:
+        _C.hold(False)
+
+
 class Kernel:
     """What kernel() returns: call it with the class's inputs, in their order."""
 
@@ -397,11 +412,10 @@ class Kernel:
         self._check(sides)
         planned = self._planned.get(key())
         if planned is None:
-            if not mock.active():
-                _C.synchronize()  # a program is added, and taken out, between commands
-            planned = _Planned(
-                self._cards, self.form, sides, constants, fidelity, self._planned
-            )
+            with _held():
+                planned = _Planned(
+                    self._cards, self.form, sides, constants, fidelity, self._planned
+                )
             planned.key = key()  # a handler's widths are known now
             self._planned[planned.key] = planned
         self._cards.kept.used(planned)
@@ -451,8 +465,8 @@ def kernel(cls, *, dtype=None, fidelity=None, min_fidelity=None, grad=None, **gi
 
     It is compiled at its first call with new shapes, a handler with new types: seconds,
     which build() takes ahead. Then it runs in the queue with every other operation, on
-    several cards whole on each. 49 such programs are kept at once; the one not used for
-    longest makes room for the next, and comes back without compiling."""
+    several cards whole on each. Some 45 such programs are kept at once; the one not
+    used for longest makes room for the next, and comes back without compiling."""
     form = form_of(cls)
     results = [name for name in given if name in form.tensors]
     if len(results) != 1 or not callable(given[results[0]]):

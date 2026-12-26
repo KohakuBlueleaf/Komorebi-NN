@@ -160,6 +160,9 @@ namespace knn {
             std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
         );
         Tensor softmax(const Input& in, int dim, bool log, DType dtype);
+        Tensor softmax_backward(
+            const Input& g, const Input& y, int dim, bool log, DType dtype
+        );
 
         // x normalised over the dims in `dims`, then times weight plus bias (null:
         // none; x's rank, broadcast). center false: by the mean square alone. Layer,
@@ -341,6 +344,10 @@ namespace knn {
 
         void wait() {
             device_->wait();
+        }
+
+        void hold(bool on) {
+            device_->hold(on);
         }
 
         // Counts since the bridge was made.

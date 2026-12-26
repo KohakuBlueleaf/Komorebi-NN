@@ -21,7 +21,16 @@ from komorebi_nn.kernels.kernels import Kernels
 MAILBOX, MAILBOX_WORDS = 96, 3360  # tt-metal's words of a Blackhole core
 MARK, WORDS, MHZ = 0x4E4E5700, 512, 1350  # watch.hpp's
 CPUS = ["mover A", "mover B", "unpack", "math", "pack"]
-SLOTS = {4: "token", 5: "room", 6: "reads", 7: "writes", 8: "a", 9: "b", 10: "units"}
+SLOTS = {
+    4: "token",
+    5: "room",
+    6: "reads",
+    7: "writes",
+    8: "a",
+    9: "b",
+    10: "units",
+    11: "before",
+}
 WHY = ["done", "compute", "arrival", "place", "turn", "dram", "sends"]
 
 
@@ -96,6 +105,12 @@ def norm(rows, channels):
     return lambda: F.layer_norm(x, (channels,), w, b)
 
 
+def softmax(rows, columns, dtype=torch.bfloat16):
+    """A softmax of 8 matrices over their columns."""
+    x = torch.randn(8, rows, columns, device="tt", dtype=dtype)
+    return lambda: x.softmax(-1)
+
+
 def norm_backward(rows, channels):
     """The gradients of `norm`: x's, the weight's and the bias'."""
     x, w, b = tensor(2, rows, channels), tensor(channels), tensor(channels)
@@ -136,6 +151,7 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "add": lambda: elementwise(torch.add, 1024, 1280),
     "norm": lambda: norm(1024, 1280),
     "norm-640": lambda: norm(4096, 640),
+    "softmax": lambda: softmax(1024, 1024),
     "norm-backward": lambda: norm_backward(1024, 1280),
     "norm-backward-640": lambda: norm_backward(4096, 640),
     "groups-320": lambda: groups(320, 128),

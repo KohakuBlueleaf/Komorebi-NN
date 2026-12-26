@@ -29,6 +29,7 @@ def calls_program(number=0):
     return km.Program(
         f"calls{number}",
         defines={"CALLS_NUMBER": number},
+        ordered=True,
         kernels=HERE / "kernels" / "calls",
         buffers=[
             km.Buffer(0, **page),
@@ -49,7 +50,7 @@ def with_calls(opened, copies):
     """`copies` of the test's kernels beside the package's, whose `send` the exchange
     needs, all with one set of compute options."""
     made = [calls_program(n) for n in range(copies)]
-    made.append(Kernels(session=opened, form="runtime", beside=made[:1]))
+    made.append(Kernels(session=opened, form="runtime", ordered=True, beside=made[:1]))
     compute = made[-1].compute | made[0].compute
     for program in made:
         program.compute = compute
@@ -328,7 +329,7 @@ def main():
     parser.add_argument("--hangs", action="store_true")
     parser.add_argument("--bulk", action="store_true")
     parser.add_argument("--deadline", type=float, default=20.0)
-    parser.add_argument("--in-flight", type=int, default=8)
+    parser.add_argument("--in-flight", type=int, default=32)
     parser.add_argument("--programs", type=int, default=1, help="copies of the test's")
     parser.add_argument("--rates", action="store_true", help="a card's and a link's")
     parser.add_argument("--account", action="store_true", help="of a dependent call")

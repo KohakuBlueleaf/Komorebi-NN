@@ -161,6 +161,32 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::softmax_backward(
+        const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
+    ) {
+        count("softmax_backward");
+        for (int c = 0; c < cards_; ++c) {
+            const Dims& shape = y.local(c);
+            std::vector<double> grad = read(g, c);
+            const std::vector<double> made = read(y, c);
+            lines(shape, dim, [&](int64_t first, int64_t step) {
+                const int64_t end = first + shape[dim] * step;
+                double sum = 0;
+                for (int64_t e = first; e < end; e += step) {
+                    sum += log ? grad[e] : grad[e] * made[e];
+                }
+                for (int64_t e = first; e < end; e += step) {
+                    grad[e] = (
+                        log
+                            ? grad[e] - std::exp(made[e]) * sum
+                            : made[e] * (grad[e] - sum)
+                    );
+                }
+            });
+            store(dx, cards_, c, grad);
+        }
+    }
+
     void HostDevice::normalize(
         const Operand& x_in,
         const Operand& weight,

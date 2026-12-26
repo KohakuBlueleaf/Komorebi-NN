@@ -969,6 +969,16 @@ namespace nn::plan {
             command.reads.push_back(p.table);
         }
         command.block = bytes_of(p);
+        command.cuts = {[p](uint32_t rank, Patches& made) {
+            const Seat here(p, rank);
+            for (uint32_t i = 0; here.in && i < blocks_of(p); ++i) {
+                const ProductBlock block(p, here, i);
+                const Band own = band(block.tiles(), here.shares, here.share);
+                for (uint32_t tile = own.first; tile < own.first + own.count; ++tile) {
+                    made.add(out_page(p, block, tile), 1);
+                }
+            }
+        }};
         commands.push_back(command);
         return made.time;
     }

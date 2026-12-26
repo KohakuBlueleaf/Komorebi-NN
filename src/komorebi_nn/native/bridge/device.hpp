@@ -73,6 +73,7 @@ namespace knn {
         map_output,
         reduce,
         softmax,
+        softmax_backward,
         normalize,
         normalize_backward,
         matmul,
@@ -232,6 +233,12 @@ namespace knn {
 
         // Waits for every call given so far. Raises nothing: failures stay on storages.
         virtual void wait() = 0;
+
+        // on: waits for every call, then other threads' calls wait until hold(false):
+        // the session gives the cards commands of its own meanwhile.
+        virtual void hold(bool) {
+        }
+
         // A mark in the order of the calls; whether every call before it is done; wait.
         virtual uint64_t event() = 0;
         virtual bool done(uint64_t event) = 0;
@@ -289,6 +296,11 @@ namespace knn {
         ) = 0;
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out
+        ) = 0;
+        // dx from the gradient g of softmax's result y: y (g - sum(g y)), of a
+        // logarithm g - exp(y) sum(g).
+        virtual void softmax_backward(
+            const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
         ) = 0;
         // y = (x - mean) rstd weight + bias over the dims in `dims`, rstd being 1 /
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
