@@ -29,6 +29,7 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        int weight_bits() const override;
 
         void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
@@ -169,6 +170,9 @@ namespace knn {
             const KeptPlan& kept,
             const Planner& plan
         );
+        void map_now(const Program& program, Operands inputs, Operands outputs);
+        // Holds a map of a graph being recorded; false: it is to be given now.
+        bool put_off(const Program& program, Operands inputs, Operands outputs);
         // Adds a call given by `kept` to the thread's recorder. operands: with scratch.
         void record(
             const char* name,

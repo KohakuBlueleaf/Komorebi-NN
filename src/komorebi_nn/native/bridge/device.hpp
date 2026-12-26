@@ -179,6 +179,13 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
+        // The bits of a number of a convolution's weight that its products multiply,
+        // under the calling thread's numerics, where all its operands are bf16; 0: all.
+        // The Bridge rounds its copy of the weight to them.
+        virtual int weight_bits() const {
+            return 0;
+        }
+
         // Whether there is a kernel for `call`; asked of the convolutions' gradients,
         // which the face else makes of conv and matmul.
         virtual bool runs(Call) const {

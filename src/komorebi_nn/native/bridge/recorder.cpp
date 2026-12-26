@@ -40,7 +40,11 @@ namespace knn {
     }
 
     void Recorder::copied(
-        const Tensor& base, Placement at, const Dims& order, const Tensor& copy
+        const Tensor& base,
+        Placement at,
+        const Dims& order,
+        int bits,
+        const Tensor& copy
     ) {
         const auto& to = static_cast<const CardStorage&>(*copy.storage);
         if (is_given(copy)) {
@@ -48,7 +52,7 @@ namespace knn {
         }
         know(to);
         const uint64_t of = static_cast<const CardStorage&>(*base.storage).id;
-        copies_.push_back({to.id, of, base, at, order});
+        copies_.push_back({to.id, of, base, at, order, bits});
         copies_.back().base.storage.reset();
     }
 

@@ -364,10 +364,12 @@ namespace knn {
             return counters_;
         }
 
-        // The copy of `base` at `at`, its dims in `order` (empty: as they are): kept
-        // beside it until it is written, made now when there is none. `base` itself
-        // where that is one.
-        Tensor kept(const Tensor& base, Placement at, const Dims& order = {});
+        // The copy of `base` at `at`, its dims in `order` (empty: as they are), its
+        // numbers rounded to `bits` bits (0: not; laid()): kept beside it until it is
+        // written, made now when there is none. `base` itself where that is one.
+        Tensor kept(
+            const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
+        );
 
     private:
         const Input& usable(const Input& in) const;
@@ -393,8 +395,11 @@ namespace knn {
         Input fresh_image(DType dtype, const Dims& shape, Placement at);
         Operand new_image(DType dtype, const Dims& shape, Placement at);
         // A convolution's weight [O, I, ..] from its kept copy [.., I, O]: tiles that a
-        // product reads in place.
-        Operand weight(const Input& in, Placement at);
+        // product reads in place; or [.., O, I], its numbers rounded to `bits` bits.
+        Operand weight(const Input& in, Placement at, int bits);
+        // `in` contiguous; or, where `bits` is not 0, each number rounded to so many, the
+        // first one counted, in tiles whose lines may be wider than in's.
+        Tensor laid(const Operand& in, int bits);
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.
         Operand new_like(
@@ -404,9 +409,13 @@ namespace knn {
         // joining them again is a view. Null where they do not, or `at` splits them.
         Input joined_heads(const Input& q, const Dims& shape, Placement at);
         // The copy kept beside `base` at a placement, its dims in `order` (empty: as
-        // they are); null when there is none.
-        Tensor copy_of(const Tensor& base, Placement at, const Dims& order = {});
-        void keep(const Tensor& base, const Tensor& copy, const Dims& order);
+        // they are), rounded to `bits` (0: not); null when there is none.
+        Tensor copy_of(
+            const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
+        );
+        void keep(
+            const Tensor& base, const Tensor& copy, const Dims& order, int bits = 0
+        );
         Tensor exchanged(const Tensor& in, Placement at, DType dtype);
         // Drops the copies of a storage that is about to be written.
         void written(const Tensor& t);
