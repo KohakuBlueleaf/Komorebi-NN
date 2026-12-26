@@ -216,6 +216,19 @@ namespace knn::face {
         const at::Tensor& plus,
         std::optional<at::ScalarType> type = {}
     );
+    // f(a b + bias + plus), or (a b + bias) f(a gate + gate_bias), f a `tail`, by one
+    // call: for a graph that sees that nobody else reads what f takes. `type`: the
+    // result's, else a's.
+    at::Tensor product(
+        const at::Tensor& a,
+        const at::Tensor& b,
+        const std::optional<at::Tensor>& bias,
+        const std::optional<at::Tensor>& plus,
+        nn::Tail tail,
+        const std::optional<at::Tensor>& gate,
+        const std::optional<at::Tensor>& gate_bias,
+        std::optional<at::ScalarType> type = {}
+    );
     at::Tensor conv_plus(
         const at::Tensor& x,
         const at::Tensor& w,

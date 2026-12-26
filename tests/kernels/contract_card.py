@@ -11,6 +11,7 @@ from pathlib import Path
 
 import card
 import numpy as np
+import torch
 
 BASE = card.BASE
 HERE = Path(__file__).resolve().parent
@@ -174,6 +175,14 @@ class Case:
         return made, as_floats(words, dtype)
 
 
+TAILS = {  # by common/tail.h's Tail
+    0: lambda x: x,
+    1: lambda x: x / (1 + np.exp(np.clip(-x, None, 700))),
+    2: lambda x: torch.nn.functional.gelu(torch.from_numpy(np.array(x))).numpy(),
+    3: lambda x: np.maximum(x, 0),
+}
+
+
 def added(case, sizes, stored_as):
     """(the words, the values) of what a product adds: of its result's `sizes`, in a
     storage of the shape `stored_as` or another, bf16 or fp32."""
@@ -226,16 +235,34 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         return base.words(*view), seen(values, *view)
 
     a_words, a = operand(left, m, k, "a")
-    b_words, b = operand(right, k, n, "b")
-    words, bias = [], 0
+    # A second weight: a tensor of its own, or the other half of the first.
+    gate_kind = rng.choice(3, p=[0.6, 0.2, 0.2]) if not right and not summed else 0
+    line, halves = [n], gate_kind == 2
+    if halves:
+        base, values = case.tensor(dtype, [2 * n, k], tiles=rng.random() < 0.9)
+        line = [2 * n]
+        b_words, gate_words = (base.words([k, n], [1, k], i * n * k) for i in (0, 1))
+        b, gate = values[:n].T, values[n:].T
+    else:
+        b_words, b = operand(right, k, n, "b")
+        if gate_kind:
+            gate_words, gate = operand(right, k, n, "gate")
+    said["gate"] = int(gate_kind)
+    words, bias, gate_bias, more_bias = [], 0, 0, []
     out_type = "fp32" if dtype == "fp32" or rng.random() < 0.2 else "bf16"
     out = card.Tensor(memory, out_type, [*out_batch, m, n], rng.random() < 0.9)
     if rng.random() < 0.4:
-        held, bias = case.tensor(dtype, [n])
-        words = held.words()
+        held, bias = case.tensor(dtype, line)
+        words = held.words([n], [1], 0)
+        if halves:
+            bias, gate_bias = bias[:n], bias[n:]
+            more_bias = held.words([n], [1], n)
+        elif gate_kind:
+            held, gate_bias = case.tensor(dtype, [n], tiles=rng.random() < 0.5)
+            more_bias = held.words()
     said["out"] = out_type
     more_words, more = [], 0
-    if rng.random() < 0.4:
+    if not gate_kind and rng.random() < 0.4:
         base, more = added(case, [*out_batch, m, n], None)
         more_words = base.words()
     case.out, case.view = out, None
@@ -245,13 +272,26 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         case.want, case.scale = case.want.sum(0), case.scale.sum(0)
     case.want = case.want + bias + more
     case.scale = case.scale + np.abs(bias) + np.abs(more)
+    # A silu and a gelu as exact as a bf16: the bridge asks for no others.
+    tail = int(rng.choice([0, 0, 1, 2, 3] if out_type == "bf16" else [0, 3]))
+    if gate_kind:
+        first, second = case.want, a @ gate + gate_bias
+        case.want = first * TAILS[tail](second)
+        much = np.abs(a) @ np.abs(gate) + np.abs(gate_bias)
+        case.scale = case.scale * (np.abs(second) + 1) + np.abs(first) * much
+        more_words = [*gate_words, *more_bias]
+    else:
+        case.want = TAILS[tail](case.want)
+    said["tail"] = tail
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
     case.commands = memory.plan(
         "nn_plan_matmul",
         [*a_words, *b_words, *out.words(), *words, *more_words],
         int(bool(words)),
-        int(bool(more_words)),
+        int(bool(more_words) and not gate_kind),
+        tail,
+        int(bool(gate_kind)),
         phases,
     )
     case.estimate = memory.estimate()

@@ -412,6 +412,49 @@ without and with `plus`; "tokens" has the wait for `plus`, for sums and for the 
 Small products wait for `plus` itself: they have few chunks to read it beside. The last shape ends late
 in the grid's top rows, with `plus` or without: with it the median core is done after 0.73 of the time.
 
+### A product that ends its result
+
+`out = f(a b + bias + plus)`, f one of silu, gelu and relu (`Tail` in `common/tail.h`), is one call:
+neither the sums are written nor read again. `_C.product` from Python; eager calls never do it.
+
+- **Pack applies f, to the tiles math has handed over**, while the matrix unit multiplies into the other
+  half of Dst. Where all of k is one chunk (`straight` in `plan/contract.hpp`) the sums never go to L1; else
+  f follows the last sum. A gelu takes pack about 2,150 cycles a tile, a silu 2,000, a relu 300
+  (`Costs::tails`): the planner spreads this work too, so a product with a gelu may be cut otherwise.
+- The functions are those of a map for a bf16 result (`map/short.hpp`). An fp32 result with a silu or gelu
+  is made by a product and an exact map.
+- Where the estimate says that a product and a map are sooner done, the bridge calls those
+  (`plan::ends_sooner`).
+
+**With a second weight**, `out = (a b + bias) f(a gate + gate_bias)`: GEGLU's two halves of one weight, or the two
+tensors of a SwiGLU. A gate is a matrix as b, of its dtype. Its columns lie between b's (`Product::pairs`):
+column 2 j of the sums is of b, 2 j + 1 of the gate, whose pages have an address of their own (`Twin`), so
+that both sums of a result are in Dst together and one result is written.
+
+Microseconds of a call in a row, bf16, HiFi2, one P150A at 1,350 MHz. "Two calls" is the product and a
+map of f; "one call" the product that ends itself. "Alone" is the product without f.
+
+| Batch x rows x inputs to outputs | Alone | gelu, two calls | One | silu, two | One | relu, two | One |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 x 1,024 x 1,280 to 5,120 | 186 | 320 | 229 | 313 | 196 | 332 | 186 |
+| 32 x 197 x 768 to 3,072 | 196 | 451 | 301 | 435 | 264 | 475 | 198 |
+| 1 x 4,096 x 1,152 to 4,608 | 254 | 475 | 288 | 463 | 337 | 497 | 254 |
+
+With a second weight, to so many outputs, of twice as many columns. "Product" is the one that makes both sums
+of one weight, "and a map" that and the map of both; "two products" makes them of two weights.
+
+| Batch x rows x inputs to outputs, f | Product | And a map | Two products and a map | One call |
+|---|---:|---:|---:|---:|
+| 2 x 1,024 x 1,280 to 5,120, gelu | 277 | 501 | 595 | 353 |
+| 2 x 4,096 x 640 to 2,560, gelu | 298 | 679 | 774 | 292 |
+| 1 x 512 x 1,024 to 2,816, silu | 95 | 135 | 149 | 100 |
+| 1 x 512 x 4,096 to 11,008, silu | 868 | 995 | 1,220 | 665 |
+| 1 x 2,048 x 2,048 to 5,632, silu | 461 | 693 | 797 | 577 |
+| 1 x 2,048 x 4,096 to 11,008, silu | 2,388 | 2,779 | 2,989 | 2,542 |
+
+The error against float64, of the result's root mean square: 0.0049 at HiFi2 for (a b1) gelu(a b2) of 1,024 x
+1,280 to 5,120, 0.0056 by a product and a map; 0.0017 and 0.0034 at HiFi4.
+
 ### Which operand loses a bit at HiFi2
 
 At HiFi2 the matrix unit reads all eight bits of a bf16 number in SrcA, and seven of one in SrcB; the

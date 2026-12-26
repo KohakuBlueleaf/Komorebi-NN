@@ -146,22 +146,20 @@ namespace nn {
         void read() {
             block_ = ProductBlock(p_, here_, number_ * bias_serves(p_));
             const uint32_t bytes = tile_bytes(p_.bias.type);
-            const int32_t first = batch_page(p_.bias, block_.run);
             noc_async_read_set_trid(kTagBias);
             for (uint32_t j = 0; j < block_.columns.count; ++j) {
-                const uint32_t page = (
-                    first +
-                    static_cast<int32_t>(block_.columns.first + j) * p_.bias.column
+                const auto [address, page] = column_of(
+                    p_, p_.bias, p_.gate_bias, block_.run, block_.columns.first + j
                 );
                 const uint32_t to = p_.joined ? raw(j) : tile(j);
                 if (p_.biased == kBiasLine) {
                     const uint32_t some = bytes / 32, in = page % 32 * some;
                     noc_async_read_one_packet(
-                        page_noc(p_.bias.address, page / 32, bytes, in), to, some
+                        page_noc(address, page / 32, bytes, in), to, some
                     );
                     continue;
                 }
-                const uint64_t from = page_noc(p_.bias.address, page, bytes, 0);
+                const uint64_t from = page_noc(address, page, bytes, 0);
                 if (p_.joined) {  // row 0 of the upper faces
                     noc_async_read_one_packet(from, to, 32);
                     noc_async_read_one_packet(from + 512, to + 64, 32);
@@ -322,16 +320,16 @@ namespace nn {
     private:
         // To each core of the band the sums of its share of the block's tiles.
         void send() {
-            const uint32_t tiles = ProductBlock(p_, here_, number_).tiles();
+            const ProductBlock block(p_, here_, number_);
             for (uint32_t s = 0; s < here_.shares; ++s) {
                 if (s == here_.share) {
                     continue;
                 }
                 const uint32_t peer = here_.peer(p_, s);
-                const Band theirs = band(tiles, here_.shares, s);
+                const Band theirs = sums_of(p_, block, here_.shares, s);
                 if (theirs.count != 0) {
                     const uint32_t to = (
-                        arena_ + p_.at_came + here_.share * place_tiles(p_) * kSumBytes
+                        arena_ + p_.at_came + here_.share * place_sums(p_) * kSumBytes
                     );
                     noc_async_write(
                         arena_ + p_.at_sum + theirs.first * kSumBytes,
@@ -390,7 +388,7 @@ namespace nn {
                     return false;
                 }
                 block_ = ProductBlock(p_, here_, number_);
-                const Band own = band(block_.tiles(), here_.shares, here_.share);
+                const Band own = results_of(p_, block_, here_.shares, here_.share);
                 tile_ = own.first;
                 own_ = own.count;
                 end_ = own.first + own.count;
@@ -560,7 +558,7 @@ namespace nn {
 
         void begin() {
             block_ = ProductBlock(p_, here_, number_);
-            const Band own = band(block_.tiles(), here_.shares, here_.share);
+            const Band own = results_of(p_, block_, here_.shares, here_.share);
             tile_ = own.first;
             end_ = own.first + own.count;
             from_ = at_ + written_ % places_ * place_bytes();
