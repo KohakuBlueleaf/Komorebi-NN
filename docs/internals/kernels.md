@@ -741,6 +741,29 @@ One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one 
 
 Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
 
+**A softmax's row dealt over cores.** The same, with one exchange. A core that waited for the row's greatest value and
+then for its sum would wait twice, so each scales by the greatest of its own tiles and tells that with its sum. When all
+are here a core knows the row's greatest g; core i's sum counts exp(g_i - g) times, and the core's own exponentials are
+multiplied by that factor over the row's sum. A share that is all -inf scales by the lowest finite number: its powers
+are 0 and it is nothing against the others'. The planner reckons 0.9 us a tile of the longest share (1.3 in fp32 and for
+a logarithm) and 0.3 + 0.75 a core for the exchange. One P150A, microseconds of a call in a chain, one core a row and
+dealt:
+
+| Rows x columns | bf16 | fp32 | logarithm, bf16 |
+|---:|---:|---:|---:|
+| 32 x 320 | 14.6, 10.7 | | |
+| 32 x 1,280 | 38.2, 15.2 | 51.3, 17.1 | 47.3, 17.0 |
+| 512 x 1,280 | 38.4, 18.8 | 55.1, 26.7 | 47.6, 20.8 |
+| 1,024 x 1,280 | 41.0, 25.8 | | |
+| 2,048 x 1,280 | 51.4, 50.7 | 83.6, 82.5 | 60.6, 59.9 |
+
+One dense row is taken as it lies: 1 x 1,280 16 for 46, 1 x 32,000 75 for 127 as reductions and maps. Several dense rows,
+such as 8 x 32,000, and one of 128,256 stay reductions and maps.
+
+**A step that the compiler does not see.** A raw `TTI_INCRWC` moves the place that the vector library's loads read, and
+the compiler does not know: it left out a load that looked the same as the one before, and a band got the factor of the
+band above it. `each_band` therefore steps by `sfpi::dst_reg +=`. Raw loads and stores are never left out.
+
 **One dense row.** A tensor [.., 1, W], a token of a decode, lies side by side, and so does its y. `RowNorm::dense` lets
 the kernel take and give it so: mover A reads 64 bytes a tile, in bf16 those of both upper faces, and moves the second
 half to the second face; the other 31 rows of the tile mean nothing. The writers put each tile's two half rows back side

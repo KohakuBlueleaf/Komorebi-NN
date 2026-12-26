@@ -367,13 +367,14 @@ class Local(
                 return false;
             }
             const km::Block block = movement.block(command);
-            const uint32_t at = get_write_ptr(arena);
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::read_rows(
-                    movement, block, at, work, drained, freed, rank, size
+                    movement, block, at, work, drained, freed, rank, size, words
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.work,
                 self.drained,
                 self.freed,
