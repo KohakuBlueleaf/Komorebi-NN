@@ -357,6 +357,10 @@ in one command. The matrix of scores never leaves the registers.
   heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
 - For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
   then P v and the sum of P added in fp32 in L1. The result is the one over the other.
+- The strip's height is the one an estimate takes least time for: the longer of the compute of a
+  strip, turn by turn at its slowest core's pace, and of bringing the keys, whose strip of one
+  core pays each turn's reads alone. Its constants are fitted to 36 shapes at every height;
+  `tests/kernels/attention_times.py` measures the table again.
 - A power is 2^(s - v). While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a
   head and a block of keys, |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
   block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that

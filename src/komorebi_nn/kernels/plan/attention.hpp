@@ -297,24 +297,25 @@ namespace nn::plan {
         return most;
     }
 
-    // The cycles of `p`, its blocks chosen.
+    // The cycles of `p`, its blocks chosen: the longer of the compute of a strip, which
+    // goes turn by turn at its slowest core's pace, and of bringing the keys.
     inline double cycles_of(const Attention& p, const Rates& rates) {
         const double wide = p.head + p.value;
         const Dealt dealt = dealt_of(p);
         // A score tile: its products, the exponential, what goes to L1 and back.
         const double tile = (
-            rates.phases[p.fidelity == kLoFi ? kHiFi2 : p.fidelity] * (wide + 1) + 480 +
-            weight_cycles(p.weights, rates)
+            rates.phases[p.fidelity == kLoFi ? kHiFi2 : p.fidelity] * (wide + 1) +
+            rates.tile + weight_cycles(p.weights, rates)
         );
         const double compute = (
             double(dealt.rows) * p.keys * tile * seen_share(p.weights, p.rows, p.keys)
         );
         const double keys = p.keys * wide;  // tiles a turn reads
-        const double cast = dealt.turns * keys * (p.strip > 1 ? 2 : 1) * rates.cast;
-        const double dram = dealt.all * keys * kBf16Tile / rates.dram;
-        return (
-            rates.start + std::max(compute, std::max(cast, dram)) + 0.3 * (cast + dram)
+        const double fed = p.strip > 1 ? keys * rates.feed : rates.alone;
+        const double data = (
+            dealt.all * keys * kBf16Tile / rates.dram + dealt.turns * fed
         );
+        return rates.start + std::max(compute, data);
     }
 
     // out [.., Sq, Dv] = softmax(scale q k^T) v of the same heads, bf16; lse, if given:
@@ -329,7 +330,8 @@ namespace nn::plan {
         const Weighing& how,
         Fidelity fidelity,
         const Card& card,
-        std::vector<Command>& commands
+        std::vector<Command>& commands,
+        const Rates& rates = {}
     ) {
         Attention p{};
         Results results(card);
@@ -356,14 +358,11 @@ namespace nn::plan {
         p.fidelity = fidelity;
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
         std::memcpy(&p.scale, &factor, sizeof(factor));
-        // The short form takes keys while |factor| |q| |k| <= T: every power then lies
-        // in [2^-T, 2^T]. The sum of P v over 2^14 keys is at most 2^(T + 14) |v|, in
-        // fp32 while |v| < 2^49; where a row's scores are all near -T, |v| under 2^-62
-        // is lost.
+        // Short form while |factor| |q| |k| <= T, powers in [2^-T, 2^T]: P v of 2^14
+        // keys sums in fp32 while |v| < 2^49; a row near -T loses |v| under 2^-62.
         constexpr double kShortT = 64;
-        // Compute adds the bits of |q|^2 and |k|^2: bits / 2^23 - 127 is at least
-        // log2 x - 0.0861, and the matrix unit's norms are up to 1.6 % low. 0.23 for
-        // both.
+        // bits / 2^23 - 127 of |q|^2, |k|^2 is at least log2 x - 0.0861, and the norms
+        // are up to 1.6 % low: 0.23 for both.
         double most = std::log2(kShortT * kShortT / (double(factor) * factor)) - 0.23;
         most = most > -254 ? std::min(most, 512.0) : -254.0;  // a NaN: -254
         // Under 16 key tiles the norms cost as much as the short form saves: none of
@@ -379,6 +378,9 @@ namespace nn::plan {
         Attention best{};
         double least = 1e30;
         for (uint32_t strip = std::min(high, total); strip > 0; --strip) {
+            if (rates.strip != 0 && strip != rates.strip) {
+                continue;
+            }
             Attention now = p;
             now.strip = strip;
             now.strips = std::min(high / strip * card.columns, up(total, strip));
@@ -388,7 +390,7 @@ namespace nn::plan {
             ) {
                 continue;
             }
-            const double cycles = cycles_of(now, {});
+            const double cycles = cycles_of(now, rates);
             if (cycles < least) {
                 least = cycles;
                 best = now;
@@ -571,7 +573,7 @@ namespace nn::plan {
     }
 
     // The gradients of plan_attention's q, k and v for that of out, g; lse as it gave.
-    inline void plan_attention_backward(
+    inline double plan_attention_backward(
         const View& g,
         const View& q,
         const View& k,
@@ -585,7 +587,8 @@ namespace nn::plan {
         const View& dk,
         const View& dv,
         const Card& card,
-        std::vector<Command>& commands
+        std::vector<Command>& commands,
+        const Rates& rates = {}
     ) {
         AttentionBackward p{};
         const size_t rank = q.sizes.size();
@@ -611,7 +614,6 @@ namespace nn::plan {
 
         // Heads of k are dealt to strips of cores; the strip is chosen by time: the
         // pairs of the busiest core or the DRAM's bytes, and what the strip exchanges.
-        const Rates rates;
         const uint32_t heads = p.runs / p.share;
         p.grid_x = card.columns;
         p.stages = p.lanes = 1;
@@ -622,13 +624,16 @@ namespace nn::plan {
             (
                 rates.phases[fidelity == kLoFi ? kHiFi2 : fidelity] *
                     (3 * p.head + 2 * p.value) +
-                1500 + weight_cycles(p.weights, rates)
+                rates.pair + weight_cycles(p.weights, rates)
             ) *
             seen_share(p.weights, p.rows, p.keys)
         );
         AttentionBackward best{};
         double least = 1e30;
         for (uint32_t strip = std::min(high, p.rows); strip > 0; --strip) {
+            if (rates.strip != 0 && strip != rates.strip) {
+                continue;
+            }
             AttentionBackward now = p;
             now.strip = strip;
             now.strips = std::min(high / strip * card.columns, heads);
@@ -641,11 +646,16 @@ namespace nn::plan {
             const double compute = (
                 double(mine) * now.share * up(now.rows, strip) * now.keys * pair
             );
-            const double dram = heads * sums * (reads + 1) * kBf16Tile / rates.dram;
+            const double dram = (
+                heads * sums * (reads + 1) * kBf16Tile / rates.pair_dram
+            );
             const double exchange = (
-                strip == 1
-                    ? 0
-                    : mine * (sum_rounds(now) * rates.exchange + sums * rates.share)
+                mine *
+                (
+                    strip == 1
+                        ? rates.pair_alone
+                        : sum_rounds(now) * rates.exchange + sums * rates.share
+                )
             );
             const double cycles = rates.start + std::max(compute, dram) + exchange;
             if (cycles < least) {
@@ -733,6 +743,7 @@ namespace nn::plan {
             );
         }
         results.move(commands);
+        return least;
     }
 
 }  // namespace nn::plan
