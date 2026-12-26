@@ -625,7 +625,7 @@ namespace nn::plan {
             s.part = from ? part_ : s.side.tiles ? 32 : kPageItems;
             s.bytes = s.side.tiles ? page / 32 * s.part : page / kPageItems * s.part;
             const int64_t count = slots(from);
-            if (count > kArenaBytes / s.bytes) {
+            if (count > card_.arena / s.bytes) {
                 return false;
             }
             s.slots = count;
@@ -759,7 +759,7 @@ namespace nn::plan {
             p.from.rings = p.to.rings = 1;
             if (whole_) {  // one place for both
                 p.from.at = p.to.at = at;
-                const uint32_t most = std::min(kAhead, kArenaBytes - at) / from;
+                const uint32_t most = std::min(kAhead, card_.arena - at) / from;
                 p.from.rings = p.to.rings = std::min(most, kMostRings);
                 return most != 0;
             }
@@ -769,10 +769,10 @@ namespace nn::plan {
                     uint64_t(p.from.rings) * from + uint64_t(p.to.rings) * to
                 );
             };
-            if (all() > kArenaBytes) {
+            if (all() > card_.arena) {
                 p.stages = 1;
             }
-            if (all() > kArenaBytes) {
+            if (all() > card_.arena) {
                 return false;
             }
             for (bool grew = true; grew;) {
@@ -783,7 +783,7 @@ namespace nn::plan {
                         s->rings < 2 ||
                         (s->rings < kMostRings && s->rings * bytes < kAhead)
                     );
-                    if (wants && all() + bytes <= kArenaBytes) {
+                    if (wants && all() + bytes <= card_.arena) {
                         ++s->rings;
                         grew = true;
                     }

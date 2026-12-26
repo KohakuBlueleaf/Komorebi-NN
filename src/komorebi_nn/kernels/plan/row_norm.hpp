@@ -125,11 +125,11 @@ namespace nn::plan {
     }
 
     // The places in the arena, `page` bytes of them at at_page; whether a row fits.
-    inline bool lay_rows(RowNorm& p, uint64_t page) {
+    inline bool lay_rows(RowNorm& p, uint64_t page, uint32_t arena) {
         uint32_t at = kNormHeadBytes;
         const auto room = [&](uint32_t& place, uint64_t bytes) {
             place = at;
-            at += std::min<uint64_t>((bytes + 63) / 64 * 64, kArenaBytes);
+            at += std::min<uint64_t>((bytes + 63) / 64 * 64, arena);
         };
         room(p.at_slots, uint64_t(kMostHeld) * p.writes() * 64);
         room(p.at_lines, kMostHeld * 256);
@@ -142,10 +142,10 @@ namespace nn::plan {
         p.at_rows = at;
         p.ahead = 2;  // batches: with 8 the last core has its tiles 3 us later
         const uint64_t row = p.row_bytes();
-        if (at + row > kArenaBytes) {
+        if (at + row > arena) {
             return false;
         }
-        p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostHeld);
+        p.held = std::min<uint64_t>((arena - at) / row, kMostHeld);
         return true;
     }
 
@@ -179,7 +179,7 @@ namespace nn::plan {
         const double each = log || p.type != kBf16 ? kExactTile : kShortTile;
         if (
             each * most > 60 + (log ? 5 : 7) * even ||
-            !lay_rows(p, log ? 0 : uint64_t(p.wide) * 4096)
+            !lay_rows(p, log ? 0 : uint64_t(p.wide) * 4096, card.arena)
         ) {
             return false;
         }
@@ -215,7 +215,9 @@ namespace nn::plan {
         p.flags = kPaired | (log ? kLogarithm : 0);
         // else 45 us and 6 a page of an even share, 4 of a logarithm
         const auto [most, even] = shares_of(p, card);
-        if (kShortTile * most > 45 + (log ? 4 : 6) * even || !lay_rows(p, 0)) {
+        if (
+            kShortTile * most > 45 + (log ? 4 : 6) * even || !lay_rows(p, 0, card.arena)
+        ) {
             return false;
         }
         Command command;
@@ -303,7 +305,7 @@ namespace nn::plan {
             return false;
         }
         p.flags |= kKeepRstd | (mean != nullptr ? kKeepMean | kCentred : 0);
-        if (!lay_rows(p, 4096)) {
+        if (!lay_rows(p, 4096, card.arena)) {
             return false;
         }
 

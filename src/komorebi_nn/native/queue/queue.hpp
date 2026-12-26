@@ -43,6 +43,7 @@ namespace knn {
         uint32_t buffer = 0, chunk = 0;       // the cores' transfer buffer in L1
         uint32_t columns = 0;                 // cores of a row of its grid
         std::vector<uint32_t> panels;  // first columns of the multicast rectangles
+        uint32_t core_arena = 0;       // bytes of L1 that the kernels' commands lay out
     };
 
     struct QueueSpec {

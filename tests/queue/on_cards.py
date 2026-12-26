@@ -18,7 +18,7 @@ from komorebi.device import mock
 from replay import Replay
 
 from komorebi_nn import session
-from komorebi_nn.kernels.kernels import Kernels
+from komorebi_nn.kernels.kernels import kernels_for
 
 HERE = Path(__file__).resolve().parent
 
@@ -50,7 +50,8 @@ def with_calls(opened, copies):
     """`copies` of the test's kernels beside the package's, whose `send` the exchange
     needs, all with one set of compute options."""
     made = [calls_program(n) for n in range(copies)]
-    made.append(Kernels(session=opened, form="runtime", ordered=True, beside=made[:1]))
+    kernels = kernels_for(len(opened.cards))
+    made.append(kernels(session=opened, form="runtime", ordered=True, beside=made[:1]))
     compute = made[-1].compute | made[0].compute
     for program in made:
         program.compute = compute

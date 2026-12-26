@@ -60,7 +60,7 @@ namespace nn {
     static_assert(sizeof(Sort) <= kSortTasksAt);
     static_assert(kSortTasksAt + kMergeHalves * sizeof(SortTask) <= kSortSlotsAt);
     static_assert(kSortSlotsAt + 2 * kMergeHalves * 64 <= kSortDataAt);
-    static_assert(kSortBytes <= kArenaBytes);
+    static_assert(kSortBytes <= kArenaLeast);
 
     // Elements of a run that starts at place `at` of its line.
     inline uint32_t run_items(const Sort& call, uint32_t at) {

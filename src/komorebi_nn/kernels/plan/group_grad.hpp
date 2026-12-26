@@ -13,7 +13,7 @@ namespace nn::plan {
         const uint32_t groups = p.cell_groups();
         p.share = (sizeof(GroupLevel) * groups + 15) / 16 * 16;
         p.stat_bytes = (4 * groups + 63) / 64 * 64 + 64;
-        GroupRoom room{kGroupGradHeadBytes};
+        GroupRoom room{kGroupGradHeadBytes, card.arena};
         room(p.at_teams, sizeof(GroupTeams) * p.turns);
         room(p.at_affine, p.weighted ? kAffineBytes * uint64_t(p.columns) : 0);
         room(p.at_stats, 2 * uint64_t(p.stat_bytes) * p.cells);
@@ -21,7 +21,7 @@ namespace nn::plan {
         room(p.at_factors, 4096 * uint64_t(p.columns));
         room(p.at_parts, uint64_t(p.share) * p.cells);
         room(p.at_came, 2 * p.turns * uint64_t(p.share) * p.senders);
-        if (room.at > kArenaBytes) {
+        if (room.at > card.arena) {
             return false;
         }
         if (p.sums.results != 0) {
@@ -30,7 +30,7 @@ namespace nn::plan {
             room.at = (uint64_t(at) + 63) / 64 * 64;
         }
         alone = most.alone && p.sums.cores == 0;
-        return room.at <= kArenaBytes && room.tiles(p, most, 0);
+        return room.at <= card.arena && room.tiles(p, most, 0);
     }
 
     // Whether it planned dx, dweight and dbias (null: not asked) of g, y's gradient.

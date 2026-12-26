@@ -712,7 +712,7 @@ namespace nn::plan {
         time.cycles = most;
         hold(p);
         const auto consider = [&] {
-            if (!lay_out(p, kArenaBytes, copies)) {
+            if (!lay_out(p, card.arena, copies)) {
                 return false;
             }
             for (Share& share : shares) {
@@ -830,7 +830,7 @@ namespace nn::plan {
     }
 
     // Keeps the whole result in L1 after the command where there is room.
-    inline void keep_result(Product& p, Copies* copies) {
+    inline void keep_result(Product& p, uint32_t arena, Copies* copies) {
         Product q = p;
         q.stays = 1;
         const uint32_t blocks = blocks_of(p);
@@ -838,7 +838,7 @@ namespace nn::plan {
             q.places_b = std::bit_ceil(std::min(blocks, 2 * kMadeTokens));
             q.in_place = 0;
         }
-        if (q.by_a == 0 && blocks <= kMadeTokens && lay_out(q, kArenaBytes, copies)) {
+        if (q.by_a == 0 && blocks <= kMadeTokens && lay_out(q, arena, copies)) {
             p = q;
         }
     }
@@ -973,7 +973,7 @@ namespace nn::plan {
             }
             // As bring() says of what does not fit or takes longer.
             if (
-                too_large(q, kArenaBytes) ||
+                too_large(q, card.arena) ||
                 least_of(q, costs, banks, copies) >= time.cycles
             ) {
                 return false;
@@ -1179,7 +1179,7 @@ namespace nn::plan {
         }
         p = best;
         if (time.cycles < 1e30) {
-            keep_result(p, copies);
+            keep_result(p, card.arena, copies);
         }
         if (p.adds) {  // asked for sooner, it holds up the chunks
             p.ahead = std::min(costs.early * chunks_of(p) / time.compute, 255.0);
@@ -1448,8 +1448,8 @@ namespace nn::plan {
             if (time.cycles >= 1e30) {
                 throw std::runtime_error(
                     "product: no block of it fits the arena of " +
-                    std::to_string(kArenaBytes) +
-                    " bytes; make kArenaBytes (common/nn_abi.h) larger"
+                    std::to_string(card.arena) +
+                    " bytes; make it larger (arena_bytes, kernels/local.py)"
                 );
             }
             if (source) {

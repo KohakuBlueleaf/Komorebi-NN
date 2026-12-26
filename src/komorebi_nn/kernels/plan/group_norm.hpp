@@ -45,10 +45,10 @@ namespace nn::plan {
 
     // Places in the arena, one after the other.
     struct GroupRoom {
-        uint64_t at;
+        uint64_t at, arena;
 
         void operator()(uint32_t& place, uint64_t bytes) {
-            place = std::min<uint64_t>(at, kArenaBytes);
+            place = std::min<uint64_t>(at, arena);
             at += (bytes + 63) / 64 * 64;
         }
 
@@ -64,13 +64,13 @@ namespace nn::plan {
             p.kept = most.tiles;
             p.places = 0;
             p.helps = 1;
-            if (taken(p.kept, 0) > kArenaBytes) {
+            if (taken(p.kept, 0) > arena) {
                 p.places = 8;
                 p.helps = 0;  // its writes are on the NoC of cores that still read
-                if (taken(0, p.places) > kArenaBytes) {
+                if (taken(0, p.places) > arena) {
                     return false;
                 }
-                p.kept = (kArenaBytes - taken(0, p.places)) / (set + each);
+                p.kept = (arena - taken(0, p.places)) / (set + each);
                 p.kept = p.kept / p.batch * p.batch;
             }
             (*this)(p.at_batches, sizeof(GroupBatch) * uint64_t(p.kept + p.places));
@@ -83,7 +83,7 @@ namespace nn::plan {
     };
 
     // Where the normalisation's things lie; false: they do not fit.
-    inline bool lay_groups(GroupNorm& p, bool& alone) {
+    inline bool lay_groups(GroupNorm& p, bool& alone, uint32_t arena) {
         const GroupMost most(p);
         alone = most.alone;
         uint32_t notes = 0;
@@ -96,7 +96,7 @@ namespace nn::plan {
         }
         const uint32_t groups = p.cell_groups(), told = (groups + 3) / 4 * 4;
         p.share = sizeof(GroupPart) * groups;
-        GroupRoom room{kGroupHeadBytes};
+        GroupRoom room{kGroupHeadBytes, arena};
         room(p.at_teams, sizeof(GroupTeams) * p.turns);
         room(p.at_affine, p.weighted ? 2 * kAffineBytes * uint64_t(p.columns) : 0);
         room(p.at_page, 4096);
@@ -379,7 +379,7 @@ namespace nn::plan {
         std::memcpy(&p.eps, &least, 4);
         bool alone = true;
         if (!lay_turns(p, card, [&] {
-            return lay_groups(p, alone);
+            return lay_groups(p, alone, card.arena);
         })) {
             return false;
         }

@@ -129,7 +129,7 @@ namespace nn::plan {
         const auto lay = [&](uint32_t rows) {
             uint64_t at = kGradHeadBytes;
             const auto room = [&](uint32_t& place, uint64_t bytes) {
-                place = std::min<uint64_t>(at, kArenaBytes);
+                place = std::min<uint64_t>(at, card.arena);
                 at += (bytes + 63) / 64 * 64;
             };
             room(p.at_slots, uint64_t(rows) * p.writes() * 64);
@@ -139,14 +139,14 @@ namespace nn::plan {
             );
             room(p.at_state, rows * kStateBytes);
             room(p.at_strips, uint64_t(strips) * kStripBytes);
-            if (at + rows * row > kArenaBytes) {
+            if (at + rows * row > card.arena) {
                 return false;
             }
             p.at_rows = at;
             if (p.summed()) {
                 lay_sums(p.sums, card.cores, card.columns, true, p.at_rows);
             }
-            return p.at_rows + rows * row <= kArenaBytes;
+            return p.at_rows + rows * row <= card.arena;
         };
         p.held = kMostPieces;
         while (!lay(p.held)) {
