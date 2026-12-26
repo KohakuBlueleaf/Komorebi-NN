@@ -305,7 +305,11 @@ namespace knn {
         });
     }
 
-    uint64_t Queue::replay(const Recording& list, std::span<const Tensor> outside) {
+    uint64_t Queue::replay(
+        const Recording& list,
+        std::span<const Tensor> outside,
+        std::span<const uint32_t> words
+    ) {
         Tensor inner;  // all that lies inside
         if (std::any_of(list.inside.begin(), list.inside.end(), [](uint64_t bytes) {
             return bytes != 0;
@@ -360,6 +364,9 @@ namespace knn {
                 blocks[c] = part.block;
                 for (const Recording::Place& place : part.places) {
                     blocks[c][place.word] += part_of(place.slot, c);
+                }
+                for (const Recording::Place& place : part.given) {
+                    blocks[c][place.word] += words[place.slot];
                 }
                 commands[c] = part.command;
                 commands[c]->block = blocks[c];

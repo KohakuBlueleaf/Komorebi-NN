@@ -23,6 +23,8 @@ namespace knn {
             Command command;  // its block is `block`
             std::vector<uint32_t> block;
             std::vector<Place> places;
+            // Words that are others at each replay: `slot` is its place in those given.
+            std::vector<Place> given;
         };
 
         struct Named {

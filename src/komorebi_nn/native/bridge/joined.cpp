@@ -58,6 +58,11 @@ namespace knn {
                     held[s.dst] = in[s.a];
                 } else if (s.op == Op::index) {
                     held[s.dst] = e.index(s.a);
+                } else if (s.op >= Op::draw_bits && s.op <= Op::draw_normal) {
+                    const int kind = (
+                        static_cast<int>(s.op) - static_cast<int>(Op::draw_bits)
+                    );
+                    held[s.dst] = e.draw(static_cast<RandomKind>(kind), p.draws[s.a]);
                 } else {
                     const Kind first = s.op == Op::where ? Kind::i : s.kind;
                     const Value a = operand(s.a, first);
@@ -149,7 +154,7 @@ namespace knn {
                     return step.op == Op::index;
                 }
             );
-            if (placed || made.inputs.empty()) {
+            if (placed || made.inputs.empty() || !made.program.draws.empty()) {
                 return std::nullopt;
             }
         }
