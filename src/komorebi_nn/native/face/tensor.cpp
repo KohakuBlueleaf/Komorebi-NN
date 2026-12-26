@@ -613,6 +613,25 @@ namespace knn::face {
         );
     }
 
+    bool lies_as(const at::Tensor& a, const at::Tensor& b) {
+        if (
+            a.scalar_type() != b.scalar_type() || a.sizes() != b.sizes() ||
+            a.strides() != b.strides() || !fills(a) || !fills(b)
+        ) {
+            return false;
+        }
+        const TtStorage &x = storage_of(a), &y = storage_of(b);
+        if (!x.base || !y.base || Bridge::is_open(x.base) || Bridge::is_open(y.base)) {
+            return false;
+        }
+        const Tensor &p = x.base.base, &q = y.base.base;
+        return (
+            x.dtype == y.dtype && x.base.view == y.base.view && is_dense(y.base) &&
+            p.dtype == q.dtype && p.layout == q.layout && p.placement == q.placement &&
+            p.shape == q.shape && p.offset == q.offset
+        );
+    }
+
     Input input(const at::Tensor& t) {
         if (t.is_complex()) {
             unsupported("this operator on complex64");

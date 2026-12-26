@@ -75,8 +75,9 @@ command. A larger one is copied from the call on that finds it in another place;
 ## Against eager
 
 - A functional graph copies where eager writes in place. A write into a part of a tensor that nobody reads later is
-  made in place here too. Left over are the running means of a batch norm, three small commands more a layer and
-  training step, and an input that the script writes into, which torch copies back after the graph.
+  made in place here too. What a script changes among its inputs, such as a batch norm's running means, torch copies
+  back after the graph: where the new value lies as the old one did, the tensor takes its memory and nothing is
+  copied. `x.copy_(y)` does so in eager too; the first write to one of the two gives it memory of its own.
 - Operators that torch's tracer takes apart in Python although the device has them whole (`interpolate`, `dropout`)
   are kept whole. `a, b, c = x` is traced as three selects; their gradients are stacked in one call as in eager.
 - The tensors that a backward graph reads last are freed when its list has been given, not one after another: a

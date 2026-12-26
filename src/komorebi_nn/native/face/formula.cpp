@@ -227,6 +227,7 @@ namespace knn::face {
             bool several = false;
             int64_t grad = -1;  // its gradient's place among the formulas of graphs
             std::vector<int> learned;  // each tensor's gradient among its results
+            std::vector<Steps::Written> written = {};  // `full`, for one who reads it
 
             at::ScalarType type(at::TensorList tensors) const;
             // The results numbered `wanted` in `dtypes`, or all in the call's own type.
@@ -592,6 +593,7 @@ namespace knn::face {
             const auto made = std::make_shared<Traced>(
                 Traced{name_, text_, dtype_, Steps(full), Steps(half), results, several}
             );
+            made->written = full;
             const std::lock_guard<std::mutex> hold(lock_);
             return traced_.emplace(kinds, made).first->second;
         }
@@ -886,6 +888,10 @@ namespace knn::face {
             m, "Formula", py::custom_type_setup(&Formula::collected)
         );
         made.def(py::init<Name, std::string, Names, Type, py::object, Call, Call>());
+        m.def("formula_steps", [](int64_t which) {
+            const Kept one = listed().at(which);
+            return std::make_pair(one->written, one->results);
+        });
         made.def("__call__", &Formula::call);
         made.def("entry", &Formula::entry);
         made.def("several", [](Formula& formula, const std::vector<bool>& kinds) {

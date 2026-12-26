@@ -8,6 +8,7 @@ import torch
 
 from komorebi_nn import _C, device_module, patches
 from komorebi_nn.attention import sdpa, sdpa_varlen
+from komorebi_nn.auditing import NotFinite, audit
 from komorebi_nn.block_float import block_float_, block_float_linears, storage_format
 from komorebi_nn.decode import DecodeLoop, greedy_decode
 from komorebi_nn.device import (
@@ -48,7 +49,9 @@ __version__ = "0.1.0"
 __all__ = [
     "Captured",
     "DecodeLoop",
+    "NotFinite",
     "Numerics",
+    "audit",
     "block_float_",
     "block_float_linears",
     "capture",
