@@ -311,6 +311,7 @@ namespace nn::plan {
             }
             finish(outputs, short_f);
             fuse();
+            flips();
             spares();
         }
 
@@ -492,6 +493,24 @@ namespace nn::plan {
                 (count > 0 && step.a == r) || (count > 1 && step.b == r) ||
                 (count > 2 && step.c == r)
             );
+        }
+
+        // A negation or magnitude that only its bf16 output reads writes that itself:
+        // the sign of the bits is all that changes.
+        void flips() {
+            for (size_t i = 0; i + 1 < steps.size(); ++i) {
+                const MapStep& next = steps[i + 1];
+                const uint8_t made = steps[i].dst;
+                if (
+                    (steps[i].code == kNegF || steps[i].code == kAbsF) &&
+                    next.code == kHalf16 && next.a == made &&
+                    (next.dst == made || !taken(i + 1, made, false))
+                ) {
+                    steps[i].dst = next.dst;
+                    steps[i].halves = 1;
+                    steps.erase(steps.begin() + i + 1);
+                }
+            }
         }
 
         // A product and the sum or difference that alone reads it become one step.

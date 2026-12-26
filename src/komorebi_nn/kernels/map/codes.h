@@ -123,7 +123,7 @@ namespace nn {
     // One step on the registers dst, a, b, c.
     struct MapStep {
         uint8_t code, dst, a, b, c;
-        uint8_t halves;  // 1: a short step writes the bf16 itself
+        uint8_t halves;  // 1: a short step or a sign change writes the bf16 itself
     };
 
     // A draw's scalars. An element's number within the draw is kFirst, its row times
