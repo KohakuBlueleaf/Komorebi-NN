@@ -93,10 +93,19 @@ def spread(x, w, b, dims):
     return F.layer_norm(x, sizes, w * 1.5, b)
 
 
+def square(w, b):
+    """A matrix with w on its diagonal, whose gradient is then no sum of many terms
+    that cancel."""
+    apart = w.detach().outer(b.detach())
+    return apart + 4 * torch.diag(torch.ones_like(w)) + torch.diag(w)
+
+
 OF_ROWS = {
     "layer": lambda x, w, b, kept: F.layer_norm(x, x.shape[-1:], w, b),
     "layer, bare": lambda x, w, b, kept: F.layer_norm(x, x.shape[-1:]) + 0 * w * b,
     "rms": lambda x, w, b, kept: F.rms_norm(x, x.shape[-1:], w, 1e-6) + 0 * b,
+    "gelu": lambda x, w, b, kept: F.gelu(x) * w + b,
+    "linear": lambda x, w, b, kept: F.linear(x, square(w, b), b),
 }
 OF_IMAGES = {
     "group": lambda x, w, b, kept: F.group_norm(x, groups_of(len(w)), w, b),
@@ -166,7 +175,7 @@ def main():
                     if max(errors) > most:
                         off += 1
                         said = " ".join(f"{e:.1e}" for e in errors)
-                        print(f"{what} norm, {name}, {list(x.shape)} {dtype}: {said}")
+                        print(f"{what}, {name}, {list(x.shape)} {dtype}: {said}")
     print(f"{cases} cases, {off} off")
     komorebi_nn.close()
     return off > 0

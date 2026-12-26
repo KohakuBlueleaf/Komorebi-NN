@@ -74,8 +74,9 @@ namespace nn {
             const uint32_t e = first + k, page = e / kPageItems, in = e % kPageItems;
             const uint32_t here = kPageItems - in, left = keys - k;
             const uint32_t n = here < left ? here : left;
-            // four rows of very long keys pass the 255 an id counts
-            while (noc_available_transactions(noc_index, kTagRow) == 0) {
+            // four rows of very long keys pass the 255 an id counts; the last read may
+            // not be counted yet (ReadRoom)
+            while (noc_available_transactions(noc_index, kTagRow) <= 1) {
                 ;
             }
             noc_async_read(

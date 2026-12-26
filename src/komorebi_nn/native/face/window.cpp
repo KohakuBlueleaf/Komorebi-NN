@@ -406,7 +406,7 @@ namespace knn::face {
             const bool whole = !out.is_floating_point();
             const DType last_type = whole ? DType::fp32 : held_as(out.scalar_type());
             Input now = whole ? cast(x, DType::fp32) : input(x);
-            Tensor held;
+            Input held;
             for (int k = 0; k < n; ++k) {
                 const int last = static_cast<int>(x.dim()) - 1, d = last - k;
                 std::swap(now.view.sizes[d], now.view.sizes[last]);
@@ -415,7 +415,7 @@ namespace knn::face {
                 held = bridge().matmul(
                     now, input(w), {}, k == n - 1 ? last_type : DType::fp32
                 );
-                now = Input(held);
+                now = held;
                 std::swap(now.view.sizes[d], now.view.sizes[last]);
                 std::swap(now.view.strides[d], now.view.strides[last]);
             }

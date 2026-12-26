@@ -228,6 +228,34 @@ namespace knn::face {
         std::optional<at::ScalarType> type = {}
     );
 
+    // torch's gradients of a linear and of a convolution, the weight's and the bias'
+    // made in `type`: the sums are kept in fp32, so a cast behind would round twice.
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> linear_gradients(
+        const at::Tensor& x,
+        const at::Tensor& grad,
+        const at::Tensor& w,
+        std::array<bool, 3> wanted,
+        at::ScalarType type
+    );
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> convolution_gradients(
+        const at::Tensor& grad,
+        const at::Tensor& x,
+        const at::Tensor& w,
+        at::IntArrayRef stride,
+        at::IntArrayRef padding,
+        at::IntArrayRef dilation,
+        bool transposed,
+        int64_t groups,
+        std::array<bool, 3> wanted,
+        at::ScalarType type
+    );
+
+    // A check of values in a trace, which cannot read them (one_hot's classes): 0, of
+    // `type`. Where `right` is false the card says so, and what reads the 0 fails.
+    at::Tensor asserted(
+        const at::Tensor& right, std::string_view message, at::ScalarType type
+    );
+
     // torch's group_norm and, with a `tail`, that function of it in the same call: for
     // a graph that sees that nobody else reads the norm's own result.
     at::Tensor group_norm(
