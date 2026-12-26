@@ -245,8 +245,12 @@ namespace knn::face {
                 // the rows of both in the order that the gradient's have in memory
                 const Input in = input(g);
                 const Dims order = order_of(in.view);
-                if (order.back() == g.dim() - 1 && rows_apart(in)) {
-                    const auto to = sizes_of(order), back = sizes_of(inverse(order));
+                const auto to = sizes_of(order), back = sizes_of(inverse(order));
+                // not where rows are left out between them: no order mends that
+                if (
+                    order.back() == g.dim() - 1 && rows_apart(in) &&
+                    !rows_apart(input(g.permute(to)))
+                ) {
                     auto [dx, dw, db] = (
                         linear_backward_as(
                             x.permute(to), g.permute(to), one, wanted, type
