@@ -347,15 +347,15 @@ sets the pace.*
 **Nobody says how to split.** Before each call the device compares the ways to share it: every card doing all of it, or
 each a half along one of its dimensions, with the exchange that this may need now or later. It takes the one with the
 least time. A large batch is split along its images. The parameters stay on both cards, because every image needs them.
-A call too small to be worth an exchange simply runs twice. `shard`, `replicate`, `colwise` and `rowwise` place a tensor
+Tensors below 4 MiB are not split: each card works on all of them, because half of so short a call saves less than the
+second card's commands cost. `shard`, `replicate`, `colwise` and `rowwise` place a tensor
 by hand, and `placement(x)` says where one is.
 
 **A gradient can wait to be summed.** Each card has the gradients of its own images, and the true gradient is their sum.
 The device does not add them at once. It notes that the tensor is a sum still to be made, and makes it when somebody
 reads the number, for all such tensors in one go. In this training that is the clip: autocast has turned each weight's
 gradient back into float32 by then, which works on each card's part. So the gradients of the weights cross in one
-exchange. Another 14 gather small tensors that are quicker to work on whole. All of them together keep the cards busy
-for about a millisecond.
+exchange, and the loss in a second, very small one. Together they keep the cards busy for about a millisecond.
 
 **What the second card gives** depends on how much of the step belongs to the images. With 512 of them a step falls from
 309 to 169 ms, 1.83 times as fast: the work on the images is nearly halved. What belongs to the parameters, the norm of

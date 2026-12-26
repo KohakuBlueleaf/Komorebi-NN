@@ -266,6 +266,26 @@ def test_what_follows_a_split_does_not_cross(counted, close):
         close(one, expected, 1e-4, 1e-4)
 
 
+def test_a_split_along_rows_gives_the_same_numbers(cards, close):
+    # a card's part has 16 rows a matrix: what is made of it lies in another order
+    x, w, b = torch.randn(40, 32, 24), torch.randn(16, 24), torch.randn(16)
+    y = torch.randn(40, 32, 16)
+
+    def run(x, w, b, y):
+        x, w = x.clone().requires_grad_(), w.clone().requires_grad_()
+        out = F.linear(x, w, b)
+        flat = F.linear(x.reshape(-1, 24), w).view(40, 32, 16)
+        three = torch.stack([out, flat + y, out.transpose(0, 1).transpose(0, 1) * 2])
+        total = F.layer_norm(three.unbind(0)[1] + three[2], (16,)) + y
+        total.square().sum().backward()
+        return out, flat, three, total, x.grad, w.grad
+
+    here = run(x, w, b, y)
+    split = [knn.shard(x.to("tt"), 1), w.to("tt"), b.to("tt"), knn.shard(y.to("tt"), 1)]
+    for a, c in zip(run(*split), here, strict=True):
+        close(a, c)
+
+
 def test_random_numbers_do_not_depend_on_the_cards(cards):
     torch.manual_seed(7)
     x = torch.randn(64, 8, device="tt").cpu()

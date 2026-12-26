@@ -94,6 +94,11 @@ namespace knn {
     // Whether the rows that fill one tile of a view [.., L, C] come from so many tiles
     // of its base that a call reading them takes longer than a copy in order and it.
     bool rows_apart(const Input& in);
+    // Whether a split along the rows leaves the tiles of a card's part emptier than the
+    // whole tensor's (16 rows in a tile of 32).
+    bool part_empty(const Dims& shape, Placement at, int cards);
+    // The order of `rank` dims with `dim` before all others.
+    Dims outermost(int dim, int rank);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);

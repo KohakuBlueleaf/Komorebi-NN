@@ -81,12 +81,24 @@ Four rules, the first that applies:
    another way if there is one, and works on a copy if there is none. A weight you `shard` stays split.
 2. **A weight is whole on every card**, unless you placed it, and so is what is made of weights
    alone: its bf16 copy under autocast, the optimizer's state.
-3. **Everything else follows its data.** A new tensor of at least 1 MiB (`KOMOREBI_NN_SPLIT_FROM`)
+3. **Everything else follows its data.** A new tensor of at least 4 MiB (`KOMOREBI_NN_SPLIT_FROM`)
    is split along its first dim that has an element for each card, a smaller one is `same`. From
    there a call runs where its operands are split, and its result is split the same way. So a
    batch that was split once stays split to the loss and back.
 4. **A new constant has no place yet.** `zeros` and `full` note their number; the first write into
    a part of them, or the first read, decides where they lie.
+
+Below that size the second card saves less than the commands and the exchanges it needs: half of a
+call over 4 MiB is some 20 us, and each command that waits for another begins 15 us after it.
+A network with a batch norm in every layer needs larger tensors to gain, since each norm sums its
+statistics over the cards before the next call can begin: ResNet-18 on images of 32 x 32 gains nothing
+with a batch of 256 and is a third slower with 64. `KOMOREBI_NN_SPLIT_FROM=16777216` leaves such a
+network whole on both cards until its tensors reach 16 MiB.
+
+A split decides how a tensor lies, too. `[256, 32, 512]` split along dim 1 leaves a card 256
+matrices of 16 rows, each in tiles of 32: as many pages as the whole tensor has, and no call would be
+quicker for the split. So a product with one weight and a map put the split dim outermost and give a
+view of `[32, 256, 512]`; what must lie in its own order lies in rows, without tiles.
 
 A call leaves the split of its operands only where that is quicker even with the way back: `choose()`
 compares the ways of the table below by
@@ -102,7 +114,7 @@ These are two numbers for all operators, and no table of constants. Against call
 card they are within a factor of two for maps, sums and norms of 100 us and more: `relu` of 256 x 64 x 32
 x 32 took 224 us (estimate 224), `gelu` 551 (447), a sum 120 (112), batch norm 221 (336), a linear of
 8192 rows from 512 to 2048 141 (172). Shorter calls take up to three times the estimate, because starting
-a call is not in it. It is furthest off, by ten times, for a product whose rows lie transposed in memory.
+a call is not in it.
 
 A view that folds two dims into one, `[N, L, C]` seen as `[N L, C]`, is worked on with the two dims
 apart, so that a tensor split along `L` is not fetched for it (`Seam` in `placing.hpp`).

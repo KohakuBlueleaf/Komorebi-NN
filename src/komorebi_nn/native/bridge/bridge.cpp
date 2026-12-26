@@ -388,8 +388,11 @@ namespace knn {
     Tensor Bridge::fresh(
         DType dtype, const Dims& shape, Placement placement, bool rows
     ) {
+        const Placement at = normal(placement);
+        // rows have no empty places
+        const bool lines = rows || (cards_ > 1 && part_empty(shape, at, cards_));
         return with_room([&] {
-            return device_->empty(dtype, shape, normal(placement), rows);
+            return device_->empty(dtype, shape, at, lines);
         });
     }
 
@@ -435,7 +438,7 @@ namespace knn {
     ) {
         std::vector<Tensor> from, to, out;
         for (const Tensor& each : in) {
-            out.push_back(fresh(dtype, each.shape, at));
+            out.push_back(fresh(dtype, each.shape, at, each.layout == Layout::row));
             if (each.count()) {
                 from.push_back(each);
                 to.push_back(out.back());
@@ -947,18 +950,38 @@ namespace knn {
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
         const bool image = lead && in_pixel_rows(*lead);
-        const Dims order = (
+        Dims order = (
             image
                 ? image_order(out_shape.size())
                 : lead
                     ? order_of(lead->view)
                     : plain_order(out_shape.size())
         );
+        bool turned = false;
+        if (cards_ > 1 && !image && !placed && out_shape.size() > 2) {
+            // A split that would leave a card's tiles part empty goes outermost, unless
+            // all lies in rows, and so will the result.
+            const int rank = out_shape.size();
+            const Dims shape = permuted(out_shape, order);
+            bool tiles = false;
+            for (const Input& in : aligned) {
+                const Input seen = permuted(in, order);
+                if (seen.shape() == shape) {
+                    tiles = tiles || in.base.layout != Layout::row;
+                    turned = turned || part_empty(shape, lies(seen, cards_).at, cards_);
+                }
+            }
+            turned = turned && tiles;
+            order = turned ? permuted(order, outermost(rank - 2, rank)) : order;
+        }
         const Dims back = inverse(order);
         out_shape = permuted(out_shape, order);
         for (Input& in : aligned) {
             in = permuted(in, order);
-            in = !image && in.shape() == out_shape ? ordered(in) : in;
+            if (!image && in.shape() == out_shape) {
+                const bool lines = turned && in.base.layout == Layout::row;
+                in = lines ? Input(move(in)) : ordered(in);
+            }
         }
         for (Input& to : into) {
             to = permuted(to, order);
@@ -1685,36 +1708,33 @@ namespace knn {
     ) {
         const DType f = DType::fp32;
         const Dims stats = reduced(x.shape(), dims, true);
-        Dims lines = stats;
-        lines.insert(0, cards_);
-        const Placement line = Placement::split(0);
-        const Tensor own[] = {fresh(f, lines, line), fresh(f, lines, line)};
-        std::vector<Operand> lines_of;  // on each card its own
-        for (const Tensor& each : own) {
-            Operand to(each, cards_);
+        // [cards, mean and var, numbers], a card its own, each from a page's beginning:
+        // the pages cross as they lie, once a layer
+        const int64_t pages = (stats.count() + kPageElements - 1) / kPageElements;
+        const int64_t wide = pages * kPageElements;
+        const Tensor own = fresh(f, {cards_, 2, wide}, Placement::split(0), true);
+        std::vector<Operand> lines;
+        for (int k = 0; k < 2; ++k) {
+            Operand to(own, cards_);
             for (View& view : to.views) {
-                view.sizes = stats;
-                view.strides.erase(0);
+                view = {stats, stats.strides(), k * wide};
             }
             to.shape = stats;
             to.placement = kSame;
-            lines_of.push_back(std::move(to));
+            lines.push_back(std::move(to));
         }
         const Operand from = operand(x, at, Call::normalize, 0);
-        device_->statistics(from, dims, lines_of[0], lines_of[1]);
-        // together: the cards cross once a layer
-        const std::vector<Tensor> all = exchanged(own, kSame, f);
+        device_->statistics(from, dims, lines[0], lines[1]);
+        const Tensor all = exchanged(own, kSame, f);
         std::vector<Input> read;
         Expr e;
         std::vector<Value> means, vars;
         Value mean = e.scalar(0, Kind::f), var = mean;
         for (int c = 0; c < cards_; ++c) {
-            for (const Tensor& each : all) {
-                Input in(each, View::whole(lines));
-                in.view.offset = c * in.view.strides[0];
-                in.view.sizes.erase(0);
-                in.view.strides.erase(0);
-                read.push_back(in);
+            for (int k = 0; k < 2; ++k) {
+                read.emplace_back(
+                    all, View{stats, stats.strides(), (2 * c + k) * wide}
+                );
             }
             means.push_back(e.input(f));
             vars.push_back(e.input(f));
@@ -2009,11 +2029,14 @@ namespace knn {
         );
         const int rank = std::max(a_in.shape().size(), b_in.shape().size());
         const bool alike = !plus || plus.shape().size() == rank;
+        const auto torn = [&](const Input& in) {  // the parts' tiles are part empty
+            return cards_ > 1 && part_empty(in.shape(), lies(in, cards_).at, cards_);
+        };
         if (b_in.shape().size() == 2 && alike && rows_apart(a_in)) {
             // One matrix for all rows: taken as they lie, and the result lies so too.
             const Dims order = order_of(a_in.view);
             const Input rows = permuted(a_in, order);
-            if (order.back() == rank - 1 && !rows_apart(rows)) {
+            if (order.back() == rank - 1 && !rows_apart(rows) && !torn(rows)) {
                 const Input more = plus ? permuted(plus, order) : plus;
                 return (
                     permuted(
@@ -2078,6 +2101,17 @@ namespace knn {
             }
             const Input add = plus ? unfolded(plus, *seam) : plus;
             return joined(matmul(more, by, bias, dtype, open, add), *seam);
+        }
+        if (b.shape().size() == 2 && alike && torn(a)) {
+            // One matrix for all rows: with the split dim outermost a card's part of
+            // the result is of whole tiles, and so is all that is made of it.
+            const Dims order = outermost(row, rank);
+            const Input more = plus ? permuted(plus, order) : plus;
+            return (
+                permuted(
+                    matmul(permuted(a, order), b, bias, dtype, open, more), inverse(order)
+                )
+            );
         }
         // Of a sum over places the order is nothing: each card takes those it has.
         const auto inner = seam || cards_ == 1 ? seam : seam_of(b, cards_);

@@ -73,7 +73,7 @@ the device does not replace a module's code: write `F.rms_norm` where speed matt
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
 | `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it: `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |
-| `KOMOREBI_NN_SPLIT_FROM` | the size from which a tensor is split over two cards |
+| `KOMOREBI_NN_SPLIT_FROM` | the size in bytes from which a new tensor is split over two cards; unset, 4 MiB |
 
 `komorebi_nn.fallback_counts()` says what ran on the CPU, and `komorebi_nn.counters()` what the cards ran and exchanged.
 

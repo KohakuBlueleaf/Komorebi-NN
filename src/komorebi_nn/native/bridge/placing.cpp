@@ -344,6 +344,29 @@ namespace knn {
         return (matrices ? rows : reach / kSide + 1) > kNear;
     }
 
+    bool part_empty(const Dims& shape, Placement at, int cards) {
+        constexpr int64_t kSide = 32;
+        const int row = shape.size() - 2;
+        if (row < 1 || !(at == Placement::split(row)) || shape.count() == 0) {
+            return false;
+        }
+        const auto taken = [](int64_t rows) {  // places in tiles for a number
+            const int64_t tiles = (rows + kSide - 1) / kSide;
+            return static_cast<double>(tiles * kSide) / static_cast<double>(rows);
+        };
+        const int64_t part = (shape[row] + cards - 1) / cards;
+        return taken(part) > 1.25 * taken(shape[row]);
+    }
+
+    Dims outermost(int dim, int rank) {
+        Dims order = plain_order(rank);
+        for (int k = dim; k > 0; --k) {
+            order[k] = k - 1;
+        }
+        order[0] = dim;
+        return order;
+    }
+
     Dims inverse(const Dims& order) {
         Dims back = order;
         for (int k = 0; k < order.size(); ++k) {
