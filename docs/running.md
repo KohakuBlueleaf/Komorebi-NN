@@ -86,5 +86,10 @@ tree named by `TT_METAL_HOME`.
 `tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on
 one pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
 
+`tests/queue/pretended.py` opens a card that says at once that each call is done and computes nothing. The planner, the
+memory and the queue run over it as over a real card, at any size and in seconds, which the CPU's reference cannot show:
+it keeps no tiles and would take hours. It has no values, so it finds a crash, a missing kernel or a lack of memory, never
+a wrong number; `test_pretended.py` plans SDXL, Flux, Qwen3 and a ViT-H with it, forward and training.
+
 Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py` says
 how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.

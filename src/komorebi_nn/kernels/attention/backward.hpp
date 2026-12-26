@@ -273,7 +273,8 @@ namespace nn {
         bool prepare() {
             pack_wide(false);
             pack_adds(false);
-            if (!cut_g()) {
+            // HiFi3 and HiFi4 take all of g
+            if ((p_.fidelity == kHiFi2 || p_.fidelity == kLoFi) && !cut_g()) {
                 return false;
             }
             copy_init(right_, 1, 1);
