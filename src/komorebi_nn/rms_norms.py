@@ -4,7 +4,8 @@ operator in a compiled graph: eight calls else. What is matched is that formula:
     wide = x.to(torch.float32)
     variance = wide.pow(2).mean(-1, keepdim=True)
     y = weight * (wide * torch.rsqrt(variance + eps)).to(x.dtype)
-"""
+
+Under autocast x may be bf16 and the weight fp32, and y is fp32 then."""
 
 import operator
 
@@ -66,7 +67,7 @@ def _formula(end):
     a, w = _tensor(x), _tensor(weight)
     if a is None or w is None or a.device.type != "tt" or a.dtype not in TYPES:
         return None
-    alike = kind == a.dtype == w.dtype and w.shape == a.shape[-1:]
+    alike = kind == a.dtype and w.dtype in TYPES and w.shape == a.shape[-1:]
     return (x, weight, eps, calls) if alike else None
 
 
@@ -83,6 +84,9 @@ def rms_norms(module):
             # autocast knows this one not, and leaves its types
             made = graph.call_function(torch._fused_rms_norm, (x, shape, weight, eps))
             y = graph.call_function(operator.getitem, (made, 0))
+            both = torch.promote_types(_tensor(x).dtype, _tensor(weight).dtype)
+            if both != _tensor(x).dtype:  # the norm's result is of x's type
+                y = graph.call_method("to", (y, both))
         y.meta = dict(calls[-1].meta)
         calls[-1].replace_all_uses_with(y)
         for call in reversed(calls):
