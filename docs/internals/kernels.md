@@ -292,14 +292,15 @@ other rows of its storage, which the movers gather by a table the planner made. 
 kernels asks which of the two it runs. An operand the movers cannot read this way is copied by
 a move first.
 
-- The cores of a row share a's chunks and those of a column b's: each is read or made once and
+- Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
   fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
   times the best plans found.
-- What the estimate does not explain: cells side by side in a grid row, each casting its own a,
-  take 1.4 to 1.9 times as long as one of them alone, and the same plan's time varies with where
-  a large image lies. So plans of several cells (640 channels at 64 x 64, VAE convolutions of 256
-  and 512 channels) are up to 1.7 times slower than the best.
+- Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
+  An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
+  all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
+  Groups of cores that each read b for themselves (`share_x` x `share_y`) take a 3 x 3 convolution
+  of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
@@ -320,6 +321,31 @@ a move first.
 The 512-channel convolution is limited by L1 and by its cut: four cores each sum a quarter of the
 channels and exchange the sums. 12 x 8 cores, blocks of 11 x 2 tiles and steps of 9 taps reach 150 us.
 
+### Broadcasts that never meet
+
+The chip's documentation (tt-isa-documentation, `BlackholeA0/NoC/MemoryMap.md`,
+`NOC_CMD_PATH_RESERVE`) says of a broadcast that finds a router's channel held by another one,
+two or more hops from where it began, that it "can lose a flit and hang the NoC". Short of that,
+it is tried again after a random wait, which costs tens of microseconds. A broadcast that reserves
+no path is safe from this, but may wait in a circle with others that cross it. So no broadcasts of
+two cores that can be on their way together may pass one router of one NoC:
+
+- **One caster for a group of cores on each NoC, the core where that NoC enters the group**
+  (`Group::caster`): the first on NoC 0, which runs right and down, the last on NoC 1, which runs
+  left and up. A NoC runs one way round: a caster inside its group would send round the whole
+  row or column, through every other group there.
+- **One operand to a NoC** where both are cast: a row's way and a column's cross.
+- **No path is reserved** (`broadcast` of `contract/cells.hpp`), so none is refused. A core's own
+  packets, to one rectangle or several, take one channel and queue behind one another: the word
+  after a part arrives after it, and no packet waits in a circle. A part is sent only to places
+  known to be free, so none waits for a receiver.
+
+The broadcasts of two calls cannot meet: only exclusive commands cast, and one begins when every
+core has left all commands before it, its writes acknowledged (`leave`).
+
+`tests/kernels/routes.hpp` follows the ways of a product's broadcasts through the routers, and
+`test_contract.py` refuses a plan in which two casters' ways meet.
+
 ## An attention
 
 `nn::Attention` (`attention/attention.h`) is `out = softmax(scale q k^T) v` for many heads, bf16,
@@ -330,9 +356,20 @@ in one command. The matrix of scores never leaves the registers.
   heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
 - For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
   then P v and the sum of P added in fp32 in L1. The result is the one over the other.
-- A power is 2^(s - v), v the row's largest score so far. v moves only when a power would pass
-  2^16; what was summed is then rescaled.
+- A power is 2^(s - v). While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a
+  head and a block of keys, |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
+  block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that
+  sees no key has a sum of 0. |q|^2 and |k|^2 are the largest elements of each row tile times
+  itself turned, at HiFi2; the upper bits of the two are added, which bound log2 of their product
+  from above. An inf or a NaN in them fails the test. With fewer than 16 key tiles v is always
+  kept: the norms would cost as much as they save.
+- The first block of a turn that fails, and every block after it, keeps v, the row's largest score
+  so far. v moves only when a power would pass 2^16; what was summed is then rescaled.
+- The first block of keys is 3 key tiles, so compute starts before a whole block has landed.
 - The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
+- The matrix unit's products take the phases `numerics(fidelity=)` says, all four of them; the
+  rest is fp32 whatever it says. On SDXL's real q, k, v the error against float64 is 4e-2 at
+  LoFi, 4.2e-3 at HiFi2, 1.9e-3 at HiFi3 and HiFi4; a call takes within 10% of the same time.
 - Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
   heads is a view.
 - Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
@@ -353,20 +390,24 @@ in one command. The matrix of scores never leaves the registers.
 - fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
-Where the time goes, at HiFi2 (`python docs/measure/cores.py attention-4096 attention-1024 --fast`,
-one P150A):
+At HiFi2, a call in a row on one P150A: 2 x 10 heads x 4096 x 4096 x 64 takes 1.22 ms, 2 x 20
+heads x 1024 x 1024 0.23 ms; with keys of large norm (1 x 16384, 512 wide) every block keeps v.
 
-- 2 x 10 heads x 4096 x 4096 x 64 takes 1.73 ms, 855 cycles of a core for a tile of scores.
-- **Pack's thread fills first.** It issues the vector unit's work and every pack, while math makes
-  the next scores in the other half of Dst: the matrix unit works 0.19 of the time.
-- The vector unit works 430 of the 855 cycles: the powers about 290 (18 instructions for four
-  rows), the lanes' maxima and v about 130. With this power an attention cannot take much less than
-  half of what it takes now.
-- Beside it: the sums packed between the steps and v's flag read, 80; the last tile of powers, the
-  state and the packer's format switches, 70; a free slot of `stepped`, 45 (64 slots in place of 16
-  changed nothing). Some 200 more, around these in pack's thread, are not located.
-- 1024 x 1024 (0.27 to 0.32 ms) has too few rows a core to hide its start: the first blocks of
-  keys land 40 to 80 us in, and later on some cores than on others.
+Where the time of a block that keeps v goes (2 x 10 x 4096, pack's thread, each part's end
+synchronised, which keeps packing from running under the vector unit; cycles a tile of scores):
+
+| part | cycles |
+|---|---:|
+| the powers, on the vector unit | 350 |
+| v: maxima of the lanes, then the rows' v | 210 |
+| P and the state packed | 170 |
+| the packer's format switched | 55 |
+| waiting for a free slot of `stepped` | 60 |
+| the loop between steps | 55 |
+| the sums added, and the rest | 110 |
+
+Pack's thread fills first: it issues the vector unit's work and every pack, while math makes the
+next scores in the other half of Dst.
 
 `nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
 

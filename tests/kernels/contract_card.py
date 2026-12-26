@@ -79,6 +79,8 @@ class Memory(card.Memory):
             if kernel == card.BLOCKS:
                 self.run_blocks(cores, block)
                 continue
+            if kernel == PRODUCT and (core := self.lib.nn_broadcasts_meet(cores, block)):
+                raise RuntimeError(f"core {core - 1}'s broadcast meets another's")
             failed = (
                 self.lib.nn_host_product(cores, block)
                 if kernel == PRODUCT

@@ -24,7 +24,7 @@ class Local(
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
     ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
-    cells: km.L1[km.u32, 1, 256] = km.own(push=None, raw=True)  # contract/cells.hpp
+    cells: km.L1[km.u32, 1, 320] = km.own(push=None, raw=True)  # contract/cells.hpp
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
     # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in
@@ -41,8 +41,9 @@ class Local(
             #include "../../common/tokens.hpp"
             #include "../../contract/cells.hpp"
             #include "../../scatter/scatter.h"
-            for (uint32_t i = 0; i < nn::kCells; ++i) {
-                nn::set_cell(get_write_ptr(cells), i, 0);
+            static_assert(nn::kCells * nn::kCellBytes <= kFieldCellsPageBytes);
+            for (uint32_t i = 0; i < nn::kCells * nn::kCellBytes / 4; ++i) {
+                nn::l1_words(get_write_ptr(cells))[i] = 0;
             }
             // from the core's own page of zeros: a store a word takes 9 us
             const uint32_t to = get_write_ptr(mail);

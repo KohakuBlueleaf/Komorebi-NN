@@ -132,34 +132,10 @@ namespace nn {
             return true;
         }
 
-        // Unpack's part of a product is the same at every fidelity: one of it.
         __attribute__((noipa)) void product_begin(
             bool turned, uint32_t across, uint32_t inner
         ) {
-#if defined(TRISC_UNPACK)
-            mm_no_mop_init_short_fidelity<MathFidelity::HiFi3>(
-                left_, right_, turned, across, 1, inner
-            );
-#else
             AttentionUnit::product_begin(turned, across, inner);
-#endif
-        }
-
-        void product(
-            uint32_t a,
-            uint32_t b,
-            uint32_t to,
-            bool turned,
-            uint32_t across,
-            uint32_t inner
-        ) {
-#if defined(TRISC_UNPACK)
-            matmul_block_no_mop_fidelity<MathFidelity::HiFi3>(
-                left_, right_, a, b, to, turned, across, 1, inner
-            );
-#else
-            AttentionUnit::product(a, b, to, turned, across, inner);
-#endif
         }
 
         // Unpack's format of source A: fp32's, or bf16's.

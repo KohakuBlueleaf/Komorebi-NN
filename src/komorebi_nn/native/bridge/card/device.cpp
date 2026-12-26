@@ -417,7 +417,8 @@ namespace knn {
         const bool tabled = !key.keeps();  // a product: CallKey::none()
         bool keeps = !tabled && poison_ < 0;
         if (keeps) {
-            key.add(std::string_view(name)).add(int(phases())).alike(operands);
+            const int asked = int(numerics::current().fidelity);
+            key.add(std::string_view(name)).add(asked).alike(operands);
             keeps = key.keeps();
         }
         std::shared_ptr<const KeptPlan> kept;
@@ -996,9 +997,12 @@ namespace knn {
         );
     }
 
+    nn::Fidelity CardDevice::attention_phases() {
+        return numerics::current().fidelity == Fidelity::lofi ? nn::kLoFi : phases();
+    }
+
     nn::Fidelity CardDevice::phases() {
-        // LoFi is not built: its products run at the least there is. Attention's run at
-        // HiFi3 where HiFi4 is asked for.
+        // LoFi is built for attention alone: products run at the least there is.
         switch (numerics::current().fidelity) {
             case Fidelity::hifi3:
                 return nn::kHiFi3;
@@ -1039,7 +1043,7 @@ namespace knn {
                     lse ? &sums : nullptr,
                     how.scale,
                     weighing(how, q, see, mask),
-                    phases(),
+                    attention_phases(),
                     at,
                     commands
                 );
@@ -1089,7 +1093,7 @@ namespace knn {
                     see(lse),
                     how.scale,
                     weighing(how, q, see, mask),
-                    phases(),
+                    attention_phases(),
                     see(dq),
                     see(dk),
                     see(dv),

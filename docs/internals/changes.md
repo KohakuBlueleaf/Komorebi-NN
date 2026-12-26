@@ -12,7 +12,7 @@ calls below.
 |---|---|
 | `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | the one backend there is, which `torch.compile(model)` takes by itself for a model on tt ([graphs](graphs.md)) |
 | `capture` | accepted; the function runs as it is, on any shape. It does not run its `warmup` calls: a captured training step used to be taken that many times first |
-| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2 and attention at HiFi3 for `"HiFi4"`; `approx` and `strict` are accepted |
+| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2, except in attention, which has all four; `approx` and `strict` are accepted |
 | `sdpa_kernel` | accepted; there is one attention kernel |
 | `mesh([0, 1])`, `shard`, `replicate`, `colwise`, `rowwise`, `place`, `placement` | as before |
 | `block_float_`, `block_float_linears`, `DecodeLoop`, `greedy_decode`, `sdpa`, `sdpa_varlen` | as before |
@@ -66,6 +66,11 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
 - The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
 - Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
+- NaN and inf in a bf16 matmul, convolution or attention: the matrix unit has neither and takes
+  them for numbers near 2^128. Of the elements torch has as NaN or inf about half come out as inf
+  and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half
+  of them look like any other result. In fp32, and in every other family (sums, norms, softmax,
+  element-wise), they are where torch has them.
 
 ## Not there
 
