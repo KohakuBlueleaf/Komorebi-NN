@@ -544,6 +544,26 @@ namespace knn::face {
         m.def("place_", &place_, free);
         m.def("block_float_", &block_float_, free);
         m.def("format_of", &format_of, free);
+        m.def("matmul_plus", &matmul_plus, free);
+        m.def(
+            "conv_plus",
+            [](
+                const at::Tensor& x,
+                const at::Tensor& w,
+                const std::optional<at::Tensor>& bias,
+                const at::Tensor& plus,
+                const std::vector<int64_t>& stride,
+                const std::vector<int64_t>& padding,
+                const std::vector<int64_t>& dilation,
+                int64_t groups,
+                std::optional<at::ScalarType> type
+            ) {
+                return conv_plus(
+                    x, w, bias, plus, stride, padding, dilation, groups, type
+                );
+            },
+            free
+        );
         m.def(
             "group_norm",
             [](

@@ -169,10 +169,10 @@ namespace nn::plan {
         }
     }
 
-    // Which dims of x are the images, their rows, the groups and a group's columns; -1:
-    // there is one. `dims` are normalised over.
+    // Which dims of x are the images, their rows, the groups and a group's columns, one
+    // or several neighbours each; none: there is one. `dims` are normalised over.
     struct GroupDims {
-        int of[4] = {-1, -1, -1, -1};
+        std::vector<int> of[4];
         bool found = false;
 
         GroupDims(const std::vector<int64_t>& sizes, uint32_t dims) {
@@ -184,20 +184,36 @@ namespace nn::plan {
                 return at < sizes.size() && (dims >> at & 1) == over;
             };
             for (uint32_t i = 0; i < 4; ++i) {
-                if (more(i % 2 == 1)) {
-                    of[i] = at++;
+                while (more(i % 2 == 1)) {
+                    of[i].push_back(at++);
+                    if (i == 2 || i == 0) {
+                        break;
+                    }
                 }
             }
             more(false);
-            found = at == sizes.size() && of[1] >= 0;
+            found = at == sizes.size() && !of[1].empty();
         }
 
-        // A view by these four.
+        // A view by these four; offset -1: neighbours do not follow one another.
         View pick(const View& view) const {
             View made{view.store, {}, {}, view.offset};
-            for (const int dim : of) {
-                made.sizes.push_back(dim < 0 ? 1 : view.sizes[dim]);
-                made.strides.push_back(dim < 0 ? 0 : view.strides[dim]);
+            for (const std::vector<int>& run : of) {
+                int64_t size = 1, stride = 0;
+                for (size_t k = run.size(); k-- > 0;) {
+                    const int64_t more = view.sizes[run[k]];
+                    const int64_t step = view.strides[run[k]];
+                    if (more == 1) {
+                        continue;
+                    }
+                    if (size != 1 && step != stride * size) {
+                        made.offset = -1;
+                    }
+                    stride = size == 1 ? step : stride;
+                    size *= more;
+                }
+                made.sizes.push_back(size);
+                made.strides.push_back(stride);
             }
             return made;
         }
@@ -299,7 +315,7 @@ namespace nn::plan {
                 view.store,
                 {view.sizes[0], view.sizes[1], channels},
                 {view.strides[0], view.strides[1], 1},
-                side ? view.offset : -1
+                side && view.offset >= 0 ? view.offset : -1
             };
         }
 
@@ -307,14 +323,15 @@ namespace nn::plan {
     };
 
     // Whether it planned y = (x - mean) rstd weight + bias over the rows of images and
-    // groups of their columns, or `tail` of that where p can (GroupNorm::tail).
+    // groups of their columns, or `tail` of that where p can (GroupNorm::tail). y null:
+    // the mean, and the variance in rstd's place.
     inline bool plan_groups(
         const View& x,
         const View* weight,
         const View* bias,
         uint32_t dims,
         double eps,
-        const View& y,
+        const View* y,
         const View* mean,
         const View& rstd,
         Tail tail,
@@ -340,9 +357,11 @@ namespace nn::plan {
             p.weighted |= flag;
             return first >= 0;
         };
-        const int64_t x_page = shape.page(x, false), y_page = shape.page(y, true);
+        const int64_t x_page = shape.page(x, false);
+        const int64_t y_page = y != nullptr ? shape.page(*y, true) : 0;
         if (
-            x_page < 0 || y_page < 0 ||
+            x_page < 0 || y_page < 0 || shape.found.pick(*mean).offset < 0 ||
+            shape.found.pick(rstd).offset < 0 ||
             !affine(weight, p.weight, p.weight_page, p.weight_type, 1) ||
             !affine(bias, p.bias, p.bias_page, p.bias_type, 2)
         ) {
@@ -351,7 +370,7 @@ namespace nn::plan {
         shape.give(p, x.store.type, card);
         p.x = x.store.address;
         p.x_page = x_page;
-        p.y = y.store.address;
+        p.y = y != nullptr ? y->store.address : kNoResult;
         p.y_page = y_page;
         p.tensors = 1;
         p.batch = kBatch;
@@ -401,7 +420,10 @@ namespace nn::plan {
         if (bias != nullptr) {
             command.reads.push_back(p.bias);
         }
-        command.writes = {p.y, p.mean, p.rstd};
+        command.writes = {p.mean, p.rstd};
+        if (y != nullptr) {
+            command.writes.push_back(p.y);
+        }
         append(command.block, &p, 1);
         commands.push_back(std::move(command));
         for (const auto& [made, view] : after) {

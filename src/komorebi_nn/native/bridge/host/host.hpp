@@ -89,6 +89,9 @@ namespace knn::host {
             const Operand&,
             nn::Tail tail
         ) override;
+        void statistics(
+            const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
+        ) override;
         void normalize_backward(
             const Operand&,
             const Operand&,
@@ -101,9 +104,14 @@ namespace knn::host {
             const Tensor&
         ) override;
         void matmul(
-            const Operand&, const Operand&, const Operand&, const Tensor&
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Operand&,
+            const Tensor&
         ) override;
         void conv(
+            const Operand&,
             const Operand&,
             const Operand&,
             const Operand&,

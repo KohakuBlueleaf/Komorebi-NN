@@ -40,6 +40,15 @@ def product(draw):
             weights.append(draw.normal(o))
         return f"linear to {o}", (*lead, rows, c), weights, F.linear
     y = draw.normal(*lead, c, o) / c**0.5
+    if draw.of(True, False):  # a sum with another tensor, by one call
+
+        def call(x, y, more, bias=None):
+            if x.device.type != "cpu":
+                return komorebi_nn._C.matmul_plus(x, y, bias, more, None)
+            return x @ y + more + (0 if bias is None else bias)
+
+        weights = [y, draw.normal(*lead, rows, o), *draw.of([], [draw.normal(o)])]
+        return f"matmul plus to {o}", (*lead, rows, c), weights, call
     return f"matmul to {o}", (*lead, rows, c), [y], torch.matmul
 
 
@@ -53,11 +62,21 @@ def convolution(draw):
     if draw.of(True, False):
         weights.append(draw.normal(o))
 
-    def call(x, w, b=None):
-        return F.conv2d(x, w, b, stride, pad, 1, groups)
+    shape, plus = (draw.upto(3), c, *size), draw.of(True, False)
+    if plus:
+        out = [(n + 2 * pad - kernel) // stride + 1 for n in size]
+        weights.insert(1, draw.normal(shape[0], o, *out))
+
+    def call(x, w, *rest):
+        more, b = rest[0] if plus else None, (*rest, None)[plus]
+        if plus and x.device.type != "cpu":
+            how = [stride] * 2, [pad] * 2, [1, 1], groups
+            return komorebi_nn._C.conv_plus(x, w, b, more, *how, None)
+        y = F.conv2d(x, w, b, stride, pad, 1, groups)
+        return y + more if plus else y
 
     said = f"conv {kernel}x{kernel}/{stride} pad {pad} groups {groups} to {o}"
-    return said, (draw.upto(3), c, *size), weights, call
+    return said + (", plus" if plus else ""), shape, weights, call
 
 
 def attention(draw):

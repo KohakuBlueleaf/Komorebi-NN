@@ -107,7 +107,9 @@ namespace nn {
 #if defined(TRISC_PACK)
                 const GroupParts parts(p, arena, teams_of(p, arena, t).here);
                 parts.end();
-                parts.make_factors();
+                if (p.makes()) {
+                    parts.make_factors();
+                }
                 (void)parts.tell(line, [&](const GroupNote& what) {
                     *reinterpret_cast<GroupNote*>(note) = what;
                     note += sizeof(GroupNote);

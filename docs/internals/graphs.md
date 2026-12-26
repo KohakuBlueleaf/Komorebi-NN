@@ -37,6 +37,9 @@ small value that is broadcast is made by itself, not once more for each element.
 - **Order.** Before the first run a map is moved up to the map it reads, over at most 32 nodes and only where all else
   it needs is there, and so is a sum that alone reads one. The distance is bounded since what is made earlier lies in
   memory for longer.
+- **A product or a convolution makes a sum** where one add alone reads its result: `x + linear(y)` is one call that adds
+  x to its own sums in float32. The other term has the result's shape, not a broadcast one. Views and permutations
+  between the product and the add are undone on the other term, and a factor of exactly 1 is taken out.
 - **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
   nobody reads its mean or deviation. In training the backward graph reads them, and the norm stays by itself.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.

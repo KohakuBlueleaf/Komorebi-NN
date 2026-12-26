@@ -44,6 +44,10 @@ namespace nn {
         uint8_t fidelity;
         uint8_t biased;  // a Bias
         uint8_t gather;  // 1: a's tiles are made of rows of its storage, by the table
+        uint8_t adds;    // 1: the result is a sum with `plus`, whose pages lie as out's
+        uint8_t plus_type;
+        uint8_t ahead;  // chunks of b still to come when a block's `plus` is asked for
+        uint32_t plus;  // its address
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).
         uint32_t rows, columns, channels;
@@ -370,6 +374,12 @@ namespace nn {
     inline uint32_t place_tiles(const Product& p) {
         const uint32_t shares = uint32_t(p.split_x) * p.split_y;
         return (uint32_t(p.block_m) * p.block_n + shares - 1) / shares;
+    }
+
+    // Where a core's tiles of `plus` wait: among the sums that come from the others,
+    // its own place.
+    inline uint32_t plus_place(const Product& p, const Seat& here) {
+        return p.at_came + here.share * place_tiles(p) * kSumBytes;
     }
 
     constexpr uint32_t kOnesBytes = 2048;  // a tile whose column 0 is ones

@@ -59,6 +59,11 @@ TAILS = {
     torch.ops.aten.relu.default: 3,
 }
 
+#: Where the inputs of a product are that can add a tensor to its result.
+LINEAR = torch.ops.aten.linear.default
+CONVOLUTION = torch.ops.aten.convolution.default
+BMM = torch.ops.aten.bmm.default
+
 #: Casts, which are maps that torch does not mark as pointwise.
 CASTS = {torch.ops.aten._to_copy.default, torch.ops.aten.copy.default}
 
@@ -68,6 +73,14 @@ SUMS = {torch.ops.aten.sum.dim_IntList, torch.ops.aten.mean.dim}
 #: Over so many nodes a map is moved to the one it reads: what it makes is alive for
 #: as many more.
 NEAR = 32
+
+
+def _linear_plus(x, weight, bias, plus, dtype):
+    return _C.matmul_plus(x, weight.t(), bias, plus, dtype)
+
+
+#: What calls the device by itself, and gives new tensors.
+CALLS = {_C.group_norm, _C.matmul_plus, _C.conv_plus, _linear_plus}
 
 ATTENTION = torch.ops.aten._scaled_dot_product_fused_attention_overrideable.default
 
@@ -205,7 +218,7 @@ class Graph:
         for i, node in enumerate(self.nodes):
             root[i] = i
             schema = getattr(node.target, "_schema", None)
-            views = node.target is not _C.group_norm and (
+            views = node.target not in CALLS and (
                 schema is None
                 or any(
                     a.alias_info is not None and not a.alias_info.is_write
@@ -570,6 +583,124 @@ def _end_norms(graph):
             graph.erase_node(gone)
 
 
+def _drop_ones(graph):
+    """Takes out `x * 1` and `x / 1`, which libraries write for a factor that is a
+    setting."""
+    aten = torch.ops.aten
+    for node in list(graph.nodes):
+        if node.target not in (aten.mul.Tensor, aten.div.Tensor, aten.mul.Scalar):
+            continue
+        x, by = node.args if len(node.args) == 2 else (None, None)
+        if isinstance(by, torch.fx.Node) or isinstance(by, bool) or by != 1:
+            continue
+        x_is, is_ = x.meta["val"], node.meta["val"]
+        # what a script is given or gives must stay a tensor of its own
+        own = x.op == "call_function" and all(n.op != "output" for n in node.users)
+        if own and x_is.dtype == is_.dtype and x_is.shape == is_.shape:
+            node.replace_all_uses_with(x)
+            graph.erase_node(node)
+
+
+def _behind(node):
+    """What `node` shows, itself or through calls that only put elements in another
+    order, and these calls, the last first; each is read by the next one alone."""
+    aten, through = torch.ops.aten, []
+    orders = {aten.view.default, aten.permute.default, aten.transpose.int}
+    while (
+        node.op == "call_function"
+        and len(node.users) == 1
+        and node.target in {*orders, aten.clone.default, aten._unsafe_view.default}
+    ):
+        sizes = node.args[0].meta["val"].shape
+        if not all(isinstance(size, int) for size in sizes):
+            break  # a symbol, which only a node of the graph can say
+        through.append(node)
+        node = node.args[0]
+    return node, through
+
+
+def _undone(graph, plus, through):
+    """`plus` in the order of what `through` begins with."""
+    for node in through:
+        before = node.args[0].meta["val"]
+        if node.target is torch.ops.aten.permute.default:
+            dims = [d % before.dim() for d in node.args[1]]
+            back = sorted(range(len(dims)), key=dims.__getitem__)
+            call = (torch.ops.aten.permute.default, (plus, back))
+        elif node.target is torch.ops.aten.transpose.int:
+            call = (torch.ops.aten.transpose.int, (plus, *node.args[1:]))
+        elif node.target is torch.ops.aten.clone.default:
+            continue
+        else:
+            call = (torch.ops.aten.view.default, (plus, list(before.shape)))
+        value = plus.meta["val"]
+        plus = graph.call_function(*call)
+        plus.meta = {**node.meta, "val": before.to(value.dtype)}
+    return plus
+
+
+def _with_sum(product, dtype):
+    """The call that makes `product` and adds to it, as a function, and its arguments
+    around the tensor that is added; None: it has none."""
+    if product.target is LINEAR:
+        x, weight, bias = (*product.args, None)[:3]
+        if x.meta["val"].dim() < 2 or weight.meta["val"].dim() != 2:
+            return None
+        return _linear_plus, (x, weight, bias), (dtype,)
+    if product.target is BMM:
+        return _C.matmul_plus, (*product.args, None), (dtype,)
+    if product.target is CONVOLUTION and not product.args[6]:  # not transposed
+        x, weight, bias, stride, padding, dilation, _, _, groups = product.args
+        return (
+            _C.conv_plus,
+            (x, weight, bias),
+            (stride, padding, dilation, groups, dtype),
+        )
+    return None
+
+
+def _sums_in_products(graph):
+    """A product or convolution whose result one add alone reads makes the sum: where
+    the add stood, so that what it adds is there."""
+    place = {node: i for i, node in enumerate(graph.nodes)}
+    real = (torch.bfloat16, torch.float32)
+    for add in [n for n in graph.nodes if n.target is torch.ops.aten.add.Tensor]:
+        if add.kwargs or len(add.all_input_nodes) != 2 or len(add.args) != 2:
+            continue  # by a factor, or of a number
+        made = add.meta["val"]
+        vals = [n.meta["val"] for n in add.args]
+        if made.dtype not in real or any(
+            v.shape != made.shape or v.dtype not in real for v in vals
+        ):
+            continue
+        # of two products the later one, which the other's result waits for less long
+        for term in sorted(add.args, key=place.__getitem__, reverse=True):
+            product, through = _behind(term)
+            alone = product.op == "call_function" and len(product.users) == 1
+            call = _with_sum(product, made.dtype) if alone else None
+            if call is None:
+                continue
+            (plus,) = (n for n in add.args if n is not term)
+            function, before, after = call
+            with graph.inserting_before(add):
+                plus = _undone(graph, plus, through)
+                whole = graph.call_function(function, (*before, plus, *after))
+                shown = product.meta["val"].to(made.dtype)
+                whole.meta = {**product.meta, "val": shown, "tail": add}
+                last = whole
+                for node in reversed(through):
+                    if node.target is not torch.ops.aten.clone.default:
+                        again = graph.call_function(node.target, (last, *node.args[1:]))
+                        shown = node.meta["val"].to(made.dtype)
+                        again.meta = {**node.meta, "val": shown}
+                        last = again
+            place[last] = place[add]
+            add.replace_all_uses_with(last)
+            for gone in (add, *through, product):
+                graph.erase_node(gone)
+            break
+
+
 def _is_map(node):
     random = torch.Tag.nondeterministic_seeded in getattr(node.target, "tags", ())
     marked = torch.Tag.pointwise in getattr(node.target, "tags", ())
@@ -642,6 +773,8 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
             first.prepend(node)  # a constant among the calls would part a list
     if joins:
         _end_norms(graph)
+        _drop_ones(graph)
+        _sums_in_products(graph)
         _maps_together(graph)
     return Graph(module, joins, backward)
 
