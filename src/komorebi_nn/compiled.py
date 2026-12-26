@@ -67,7 +67,8 @@ WRITTEN_VIEW = {
 @dataclass
 class Made:
     """What a node of a graph became: the commands [first, last) of its list, and its
-    tensors (dtype, shape). Its readers are places in the graph."""
+    tensors (dtype, shape). Its readers are places in the graph; the last of them, and
+    of those of its views, is `last_read` (-1: nobody)."""
 
     node: fx.Node
     place: int
@@ -76,6 +77,7 @@ class Made:
     operands: list
     results: list
     readers: list
+    last_read: int
 
 
 @dataclass
@@ -158,6 +160,7 @@ class Graph:
         self.loose = {
             i: "random numbers" for i, node in enumerate(self.nodes) if _is_random(node)
         }
+        self.root, self.last_read = self._values()
         self.dies = self._dying()
         #: Attention whose gradient follows: its second result is read.
         self.trains = {
@@ -168,9 +171,9 @@ class Graph:
         self.runs = deque(maxlen=MOST_RUNS)
         self._boxed_call = True  # what torch looks for: the arguments come as one list
 
-    def _dying(self):
-        """The nodes that may write into their first argument: made in this graph, with
-        no reader of it, or of a view of it, after them."""
+    def _values(self):
+        """By place: the node whose value one is or is a view of, and of such a node
+        the last that reads its value, by whatever view."""
         root, last = {}, {}
         for i, node in enumerate(self.nodes):
             root[i] = i
@@ -183,15 +186,20 @@ class Graph:
                 root[i] = root[self.place[node.all_input_nodes[0]]]
             for read in node.all_input_nodes:
                 last[root[self.place[read]]] = i
+        return root, last
+
+    def _dying(self):
+        """The nodes that may write into their first argument: made in this graph, with
+        no reader of it, or of a view of it, after them."""
         found = set()
         for i, node in enumerate(self.nodes):
             name = str(node.target).removeprefix("aten.")
             if node.op != "call_function" or name not in {*IN_PLACE, *WRITTEN_VIEW}:
                 continue
             first = node.args[0]
-            of = root[self.place[first]]
+            of = self.root[self.place[first]]
             made = self.nodes[of].op == "call_function"
-            alone = self.place[first] == of and last[of] == i
+            alone = self.place[first] == of and self.last_read[of] == i
             if made and alone and node.all_input_nodes.count(first) == 1:
                 found.add(i)
         return found
@@ -390,7 +398,14 @@ class Graph:
             readers = sorted(self.place[n] for n in node.users)
             stretch.made.append(
                 Made(
-                    node, i, first, recorder.steps, operands, _described(made), readers
+                    node,
+                    i,
+                    first,
+                    recorder.steps,
+                    operands,
+                    _described(made),
+                    readers,
+                    self.last_read.get(self.root[i], -1),
                 )
             )
             self._free(i, values)
