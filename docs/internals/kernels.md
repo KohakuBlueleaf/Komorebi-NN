@@ -338,6 +338,9 @@ in one command. The matrix of scores never leaves the registers.
   so far. v moves only when a power would pass 2^16; what was summed is then rescaled.
 - The first block of keys is 3 key tiles, so compute starts before a whole block has landed.
 - The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
+- The matrix unit's products take the phases `numerics(fidelity=)` says, all four of them; the
+  rest is fp32 whatever it says. On SDXL's real q, k, v the error against float64 is 4e-2 at
+  LoFi, 4.2e-3 at HiFi2, 1.9e-3 at HiFi3 and HiFi4; a call takes within 10% of the same time.
 - Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
   heads is a view.
 - Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied

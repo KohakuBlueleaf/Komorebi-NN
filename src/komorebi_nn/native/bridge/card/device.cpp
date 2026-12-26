@@ -351,7 +351,8 @@ namespace knn {
         const int n = cards();
         bool keeps = key.keeps() && poison_ < 0;
         if (keeps) {
-            key.add(std::string_view(name)).add(int(phases())).alike(operands);
+            const int asked = int(numerics::current().fidelity);
+            key.add(std::string_view(name)).add(asked).alike(operands);
             keeps = key.keeps();
         }
         std::shared_ptr<const KeptPlan> kept;
@@ -376,7 +377,11 @@ namespace knn {
         }
         if (check_plans_) {
             count(
-                !keeps ? "plans.no key" : kept ? "plans.cannot be learned" : "plans.new"
+                !keeps
+                    ? "plans.no key"
+                    : kept
+                        ? "plans.cannot be learned"
+                        : "plans.new"
             );
         }
         if (keeps && !kept && plans_.again(key)) {
@@ -593,9 +598,7 @@ namespace knn {
                 }
                 const plan::View to = see(whole);
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
-                    return (
-                        plan(c, views, tiles, phases(), at, products_[c], commands)
-                    );
+                    return plan(c, views, tiles, phases(), at, products_[c], commands);
                 });
             });
     }
@@ -707,10 +710,12 @@ namespace knn {
             run.cores = call.cores;
             for (size_t i = 0; i < call.arguments.size(); ++i) {
                 const int64_t given = call.arguments[i];
-                run.args.at(i) = (
-                    given < 0 ? address(tensors.at(-1 - given), c)
-                              : static_cast<uint32_t>(given)
-                );
+                run.args.at(i) =
+                    (
+                        given < 0
+                            ? address(tensors.at(-1 - given), c)
+                            : static_cast<uint32_t>(given)
+                    );
             }
             Command clear;
             clear.handler = call.clear;
@@ -908,9 +913,12 @@ namespace knn {
         );
     }
 
+    nn::Fidelity CardDevice::attention_phases() {
+        return numerics::current().fidelity == Fidelity::lofi ? nn::kLoFi : phases();
+    }
+
     nn::Fidelity CardDevice::phases() {
-        // LoFi is not built: its products run at the least there is. Attention's run at
-        // HiFi3 where HiFi4 is asked for.
+        // LoFi is built for attention alone: products run at the least there is.
         switch (numerics::current().fidelity) {
             case Fidelity::hifi3:
                 return nn::kHiFi3;
@@ -951,7 +959,7 @@ namespace knn {
                     lse ? &sums : nullptr,
                     how.scale,
                     weighing(how, q, see, mask),
-                    phases(),
+                    attention_phases(),
                     at,
                     commands
                 );
@@ -1001,7 +1009,7 @@ namespace knn {
                     see(lse),
                     how.scale,
                     weighing(how, q, see, mask),
-                    phases(),
+                    attention_phases(),
                     see(dq),
                     see(dk),
                     see(dv),

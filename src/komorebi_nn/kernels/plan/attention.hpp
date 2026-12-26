@@ -303,7 +303,7 @@ namespace nn::plan {
         const Dealt dealt = dealt_of(p);
         // A score tile: its products, the exponential, what goes to L1 and back.
         const double tile = (
-            rates.phases[p.fidelity] * (wide + 1) + 480 +
+            rates.phases[p.fidelity == kLoFi ? kHiFi2 : p.fidelity] * (wide + 1) + 480 +
             weight_cycles(p.weights, rates)
         );
         const double compute = (
@@ -596,8 +596,9 @@ namespace nn::plan {
         p.dq.type = ranges > 1 ? kFp32 : kBf16;
         const double pair = (
             (
-                rates.phases[fidelity] * (3 * p.head + 2 * p.value) + 1500 +
-                weight_cycles(p.weights, rates)
+                rates.phases[fidelity == kLoFi ? kHiFi2 : fidelity] *
+                    (3 * p.head + 2 * p.value) +
+                1500 + weight_cycles(p.weights, rates)
             ) *
             seen_share(p.weights, p.rows, p.keys)
         );
