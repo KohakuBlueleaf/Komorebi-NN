@@ -32,6 +32,11 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
+        if (
+            dim + 1 == x.sizes.size() && plan_softmax_rows(x, log, out, card, commands)
+        ) {
+            return;
+        }
         const uint32_t dims = 1u << dim;
         const View most = between(x.sizes, dims, out, card);
         const View sum = between(x.sizes, dims, out, card);
