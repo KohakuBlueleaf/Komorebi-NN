@@ -126,6 +126,27 @@ def test_a_held_queue_takes_no_call_of_another_thread(made):
     assert (got.view(np.float32) == given[0]).all() and given[0] >= 780
 
 
+@pytest.mark.parametrize("through", [False, True])
+def test_an_exclusive_command_waits_for_all_before_it(made, through):
+    """Also where it waits for another card, itself or through a call that has no part
+    on this one: the commands before it have nothing to do with it and are long."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 80 + through)
+    given, came, passed = (queue.empty(2, True) for _ in range(3))
+    queue.fill(given, 0)
+    others = [queue.empty(1, True) for _ in range(4)]
+    for turn in range(300):
+        for other in others:
+            queue.fill(other, turn)
+        queue.send(came, given)
+        if through:
+            queue.copy_on(turn % 2, passed, came)
+        out = queue.empty(1, True)
+        queue.exclusive(out, passed if through else came)
+        queue.wait(queue.last())
+        assert out.failure() is None, turn
+
+
 def test_timed_calls_tell_when_they_ran(made):
     """Every call of a chain over twice the list, on each card: it is given in its turn
     and ends after the one before it. Calls given before and after are not told."""

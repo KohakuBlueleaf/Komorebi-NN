@@ -127,6 +127,16 @@ namespace {
             for (size_t i = 0; i < job.out.size() / 4; ++i) {
                 to[i] += from[i];
             }
+        } else if (handler == CALL_ALONE) {
+            job.out.resize(uint64_t(c.a1) * CALL_PAGE);
+            auto* words = reinterpret_cast<float*>(job.out.data());
+            std::fill(words, words + job.out.size() / 4, 1.0f);
+            const bool alone = std::none_of(
+                jobs.begin(), jobs.end(), [&](const Job& one) {
+                    return one.turn < job.turn;
+                }
+            );
+            job.result = alone ? 0 : 9;
         } else if (handler == CALL_FAIL) {
             job.result = c.a1;
         } else if (handler == CALL_HANG) {
@@ -191,7 +201,10 @@ namespace {
         const uint32_t handler = c.hdr & 0xFF, program = c.hdr >> 24;
         const bool chains = (
             program == 2 ||
-            (program == 0 && handler >= CALL_FILL && handler <= CALL_SUM)
+            (
+                program == 0 && handler >= CALL_FILL && handler <= CALL_ALONE &&
+                handler != CALL_STAMP
+            )
         );
         return chains && std::any_of(jobs.begin(), jobs.end(), [&](const Job& one) {
             const uint32_t back = job.turn - one.turn;

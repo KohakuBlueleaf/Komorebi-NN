@@ -39,6 +39,7 @@ typedef struct {
     uint32_t done;             /* every call up to it is done */
     /* bit n % 32: call n is taken and not done; not started; done, after `done` */
     uint32_t open, waiting, finished;
+    uint32_t across; /* of the waiting: no command here, but it waits for other cards */
     uint32_t running;   /* commands in flight */
     uint32_t given;     /* commands given to the dispatcher */
     uint32_t ahead;     /* its number of a command, less the command's turn; ~0: open */
@@ -136,6 +137,7 @@ static void tell_times(queue_t* queue, const entry_t* entry) {
 static void finish(queue_t* queue, uint32_t number) {
     const uint32_t mine = bit(number);
     queue->open &= ~mine;
+    queue->across &= ~mine;
     queue->finished |= mine;
     for (uint32_t left = queue->waiting; left != 0; left &= left - 1u) {
         queue->entry[lowest(left)].after &= ~mine;
@@ -287,6 +289,9 @@ static int take(queue_t* queue) {
         entry->cards = word_of(first, KNQ_E_CARDS) & ~(1u << queue->card);
         queue->open |= bit(number);
         queue->waiting |= bit(number);
+        if (entry->nothing && (entry->cards || (entry->after & queue->across))) {
+            queue->across |= bit(number);
+        }
     }
     queue->line += lines;
     return KMX_OK;
@@ -328,9 +333,10 @@ static int start(queue_t* queue) {
         if (!(queue->waiting & bit(number))) {
             continue;
         }
-        const int ready = (
-            entry->chained || (entry->after == 0u && others_done(queue, entry))
-        );
+        /* a chained one's cores wait for this card's commands; no core can for another
+         * card, nor for a call that waits for one and has no command here */
+        const uint32_t held = entry->chained ? queue->across : ~0u;
+        const int ready = (entry->after & held) == 0u && others_done(queue, entry);
         if (entry->nothing) { /* no core sees it: it holds up nothing */
             if (ready) {
                 queue->waiting &= ~bit(number);
@@ -454,7 +460,7 @@ static uint32_t serve(const km_command_t* command) {
     }
     queue->line = command->a6;
     queue->taken = queue->done = command->a5 - 1u;
-    queue->open = queue->waiting = queue->finished = 0u;
+    queue->open = queue->waiting = queue->across = queue->finished = 0u;
     queue->running = queue->ending = queue->given = 0u;
     queue->ahead = ~0u;
     publish(queue);

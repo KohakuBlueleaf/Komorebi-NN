@@ -430,7 +430,7 @@ namespace knn {
         return number;
     }
 
-    std::optional<Queue::Before> Queue::before(
+    Queue::Before Queue::before(
         const Card& card, uint64_t call, uint32_t after, bool all
     ) {
         Before before;
@@ -445,9 +445,6 @@ namespace knn {
                     before.behind |= 1u << turn | part.behind << turn;
                 }
             } else if (after >> place & 1) {  // no core did it: what it waited for
-                if (part.over) {
-                    return std::nullopt;
-                }
                 after |= part.after;
             }
         }
@@ -473,18 +470,18 @@ namespace knn {
         if (command && command->indexed) {
             kind |= KNQ_INDEXED;
         }
-        std::optional<Before> before;
-        if (command && command->chained && cards == 0) {
-            before = (
-                Queue::before(card, call, after, command->flags & KM_FLAG_EXCLUSIVE)
-            );
-        }
-        if (before) {
+        const bool chained = command && command->chained;
+        const bool exclusive = command && command->flags & KM_FLAG_EXCLUSIVE;
+        Before before;
+        if (chained) {
+            before = Queue::before(card, call, after, exclusive);
             kind |= KNQ_CHAINED;
+        } else if (exclusive) {
+            after = ~0u;
         }
         card.commands += command != nullptr;
         card.parts[call % KNQ_WINDOW] = {
-            command ? card.commands : 0, after, cards != 0, before ? before->behind : 0
+            command ? card.commands : 0, after, before.behind
         };
         if (command && timed) {
             kind |= KNQ_TIMED;
@@ -512,8 +509,8 @@ namespace knn {
             for (uint32_t i = 0; i < command->args.size(); ++i) {
                 put(KNQ_E_ARGUMENTS + i, command->args[i]);
             }
-            if (before) {
-                put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before->turns);
+            if (chained) {
+                put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);
             }
             for (uint32_t i = 0; i < command->block.size(); ++i) {
                 put(KNQ_E_BODY + i, command->block[i]);

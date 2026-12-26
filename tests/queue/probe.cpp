@@ -211,6 +211,36 @@ namespace {
             });
         }
 
+        // out = a on card `card`; the others have no part in it
+        uint64_t copy_on(int card, const Tensor& out, const Tensor& a) {
+            std::vector<std::optional<Command>> commands(queue->cards());
+            Command& command = commands.at(card).emplace();
+            command.handler = CALL_ADD;
+            command.program = program;
+            command.cores = share();
+            command.chained = chains;
+            command.args = {
+                address(out, card), pages(out), address(a, card), address(a, card)
+            };
+            nb::gil_scoped_release release;
+            return queue->call("copy_on", {&a, 1}, {&out, 1}, commands);
+        }
+
+        // a call whose cores write into one another's memory: an error where another
+        // command is under way
+        uint64_t exclusive(const Tensor& out, const Tensor& in) {
+            return call(
+                "exclusive",
+                CALL_ALONE,
+                {in},
+                out,
+                [&](int c) {
+                    return std::array<uint32_t, 10>{address(out, c), pages(out)};
+                },
+                KM_FLAG_RESULT | KM_FLAG_EXCLUSIVE
+            );
+        }
+
         // card c's part of `out` is card c + 1's of `in`
         uint64_t send(const Tensor& out, const Tensor& in) {
             const int cards = queue->cards();
@@ -432,6 +462,8 @@ NB_MODULE(probe, m) {
         .def("hold", &Calls::hold)
         .def("gone", &Calls::gone)
         .def("send", &Calls::send)
+        .def("copy_on", &Calls::copy_on)
+        .def("exclusive", &Calls::exclusive)
         .def("fail", &Calls::fail)
         .def("hang", &Calls::hang)
         .def("sum", &Calls::sum)

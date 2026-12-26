@@ -195,7 +195,6 @@ namespace knn {
             struct Part {
                 uint32_t turn = 0;   // which of its commands; 0: none
                 uint32_t after = 0;  // none: the calls it waited for, as KNQ_E_AFTER
-                bool over = false;   // and those on other cards
                 // bit d: the card's d-th command before it is left by all its cores
                 // once this one is (0 where the thread waited: not known here)
                 uint32_t behind = 0;
@@ -257,11 +256,9 @@ namespace knn {
             uint32_t behind = 0;  // these, and those they waited for themselves
         };
 
-        // What the card's next command waits for, for `after`. None: a call it waits
-        // for did, without a command here, wait for another card.
-        static std::optional<Before> before(
-            const Card& card, uint64_t call, uint32_t after, bool all
-        );
+        // What the cores of the card's next command wait for, for `after`; all: for
+        // every command before it. What other cards do the thread waits for.
+        static Before before(const Card& card, uint64_t call, uint32_t after, bool all);
         Command transfer(
             bool to_card,
             const Tensor& tensor,

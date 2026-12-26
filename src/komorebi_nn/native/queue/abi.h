@@ -42,7 +42,8 @@
 #define KNQ_NOTHING 1u
 #define KNQ_COMMAND 2u /* with KM_FLAG_RESULT its result is 0 or the kernel's error */
 #define KNQ_END 3u     /* the thread returns once every call before it is done */
-#define KNQ_CHAINED 0x20u /* with KNQ_COMMAND: its cores wait, not the thread */
+/* with KNQ_COMMAND: its cores wait for this card's commands, not the thread */
+#define KNQ_CHAINED 0x20u
 #define KNQ_INDEXED 0x40u /* with KNQ_COMMAND: it tells an index outside its dim */
 #define KNQ_TIMED 0x80u   /* with KNQ_COMMAND: its times are told (KNQ_TIMES) */
 
