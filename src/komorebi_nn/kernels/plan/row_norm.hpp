@@ -23,6 +23,96 @@ namespace nn::plan {
         return fits ? view.offset / kPageItems : -1;
     }
 
+    // Whether x and y, of one type, are rows of tiles, whose places it gives `p`.
+    inline bool rows_of_tiles(const View& x, const View& y, RowNorm& p) {
+        const uint8_t type = x.store.type;
+        const size_t rank = x.sizes.size();
+        if (
+            rank < 2 || !x.store.tiles || !y.store.tiles || y.store.type != type ||
+            (type != kBf16 && type != kFp32)
+        ) {
+            return false;
+        }
+        const View place = View::whole({0, type, true, x.sizes});
+        const int64_t x_page = pages_from(x, place, false);
+        const int64_t y_page = pages_from(y, place, true);
+        const Side side = side_of(place.store);
+        p.x = x.store.address;
+        p.x_page = x_page;
+        p.y = y.store.address;
+        p.y_page = y_page;
+        p.type = type;
+        p.wide = side.wide;
+        p.rows = side.pages / side.wide;
+        p.width = x.sizes[rank - 1];
+        return x_page >= 0 && y_page >= 0;
+    }
+
+    // The places in the arena, `page` bytes of them at at_page; whether a row fits.
+    inline bool lay_rows(RowNorm& p, uint64_t page) {
+        uint32_t at = kNormHeadBytes;
+        const auto room = [&](uint32_t& place, uint64_t bytes) {
+            place = at;
+            at += std::min<uint64_t>((bytes + 63) / 64 * 64, kArenaBytes);
+        };
+        room(p.at_slots, uint64_t(kMostHeld) * p.writes() * 64);
+        room(p.at_lines, kMostHeld * 256);
+        room(p.at_page, page);
+        room(p.at_affine, p.scaled() ? 2 * 4096 * uint64_t(p.affine_pages()) : 0);
+        p.at_rows = at;
+        p.ahead = 2;  // batches: with 8 the last core has its tiles 3 us later
+        const uint64_t row = uint64_t(p.wide) * p.page_bytes();
+        if (at + row > kArenaBytes) {
+            return false;
+        }
+        p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostHeld);
+        return true;
+    }
+
+    // Tiles of the core that has most of them, and an even share of them.
+    inline std::pair<double, double> shares_of(const RowNorm& p, const Card& card) {
+        return {
+            double((p.rows + card.cores - 1) / card.cores) * p.wide,
+            double(p.rows) * p.wide / card.cores
+        };
+    }
+
+    // What a tile of a softmax takes a core, in us: bf16; its logarithm, or fp32.
+    constexpr double kShortTile = 0.9, kExactTile = 1.3;
+
+    // Whether it planned a softmax of x over its last dimension, or its logarithm.
+    inline bool plan_softmax_rows(
+        const View& x,
+        bool log,
+        const View& y,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        RowNorm p{};
+        if (!rows_of_tiles(x, y, p)) {
+            return false;
+        }
+        p.flags = log ? kLogarithm : 0;
+        // a row is one core's: few long ones are quicker as reductions and maps on all
+        // cores, 60 us and 7 a page of an even share, 5 of a logarithm
+        const auto [most, even] = shares_of(p, card);
+        const double each = log || p.type != kBf16 ? kExactTile : kShortTile;
+        if (
+            each * most > 60 + (log ? 5 : 7) * even ||
+            !lay_rows(p, log ? 0 : uint64_t(p.wide) * 4096)
+        ) {
+            return false;
+        }
+        Command command;
+        command.kernel = Kernel::softmax;
+        command.cores = card.cores;
+        command.reads = {p.x};
+        command.writes = {p.y};
+        append(command.block, &p, 1);
+        commands.push_back(std::move(command));
+        return true;
+    }
+
     // Whether it planned y = (x - mean) rstd weight + bias over the last dimension.
     inline bool plan_rows(
         const View& x,
@@ -35,18 +125,11 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
-        const uint8_t type = x.store.type;
         const size_t rank = x.sizes.size();
-        if (
-            rank < 2 || !x.store.tiles || !y.store.tiles || y.store.type != type ||
-            (type != kBf16 && type != kFp32) || x.sizes[rank - 1] < 32
-        ) {
+        RowNorm p{};
+        if (!rows_of_tiles(x, y, p) || p.width < 32) {
             return false;
         }
-        const View place = View::whole({0, type, true, x.sizes});
-        const int64_t x_page = pages_from(x, place, false);
-        const int64_t y_page = pages_from(y, place, true);
-        RowNorm p{};
         const auto affine = [&](
             const View* view, uint32_t& at, uint32_t& page, uint8_t& kind, uint8_t flag
         ) {
@@ -63,47 +146,24 @@ namespace nn::plan {
             return first >= 0;
         };
         if (
-            x_page < 0 || y_page < 0 ||
             !affine(weight, p.weight, p.weight_page, p.weight_type, kWeighted) ||
             !affine(bias, p.bias, p.bias_page, p.bias_type, kBiased)
         ) {
             return false;
         }
-        const Side side = side_of(place.store);
-        p.x = x.store.address;
-        p.x_page = x_page;
-        p.y = y.store.address;
-        p.y_page = y_page;
-        p.type = type;
-        p.wide = side.wide;
-        p.rows = side.pages / side.wide;
-        p.width = x.sizes[rank - 1];
         const float over = 1.0 / double(p.width), least = eps;
         std::memcpy(&p.over, &over, 4);
         std::memcpy(&p.eps, &least, 4);
         // a row is one core's, 10 us and 0.46 a page: few long ones are quicker as
         // reductions and maps on all cores, 83 us and 2.8 a page of an even share
-        const double most = double((p.rows + card.cores - 1) / card.cores) * p.wide;
-        const double even = double(p.rows) * p.wide / card.cores;
+        const auto [most, even] = shares_of(p, card);
         if (0.46 * most > 73 + 2.8 * even) {
             return false;
         }
         p.flags |= kKeepRstd | (mean != nullptr ? kKeepMean | kCentred : 0);
-        uint32_t at = kNormHeadBytes;
-        const auto room = [&](uint32_t& place, uint64_t bytes) {
-            place = at;
-            at += std::min<uint64_t>((bytes + 63) / 64 * 64, kArenaBytes);
-        };
-        room(p.at_slots, uint64_t(kMostHeld) * p.writes() * 64);
-        room(p.at_lines, kMostHeld * 256);
-        room(p.at_page, 4096);
-        room(p.at_affine, p.scaled() ? 2 * 4096 * uint64_t(p.affine_pages()) : 0);
-        p.at_rows = at;
-        const uint64_t row = uint64_t(p.wide) * p.page_bytes();
-        if (at + row > kArenaBytes) {
+        if (!lay_rows(p, 4096)) {
             return false;
         }
-        p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostHeld);
 
         // statistics a tile row at a time: where they lie so already, there
         std::vector<std::pair<View, View>> after;
@@ -121,7 +181,6 @@ namespace nn::plan {
         kept(&rstd, p.rstd);
         Command command;
         command.kernel = Kernel::normalize;
-        p.ahead = 2;  // batches: with 8 the last core has its tiles 3 us later
         command.cores = card.cores;  // which has which rows: common/place.h
         command.reads = {p.x};
         if (weight != nullptr) {

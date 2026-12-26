@@ -15,6 +15,7 @@ namespace nn {
         kBiased = 4,
         kKeepMean = 8,
         kKeepRstd = 16,
+        kLogarithm = 32,  // of a softmax (softmax.hpp), which has none of the others
     };
 
     // The block. Places in the arena are in bytes from its start.
@@ -28,6 +29,7 @@ namespace nn {
         uint32_t eps, over;                             // fp32 bits; over: 1 / width
         uint32_t held;                                  // tile rows in L1 at once
         uint32_t ahead;                                 // batches a core reads at once
+        // at_page: the statistics' register, or a softmax's exponentials
         uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
         uint8_t type, weight_type, bias_type, flags;  // `type`: of x and y
 
