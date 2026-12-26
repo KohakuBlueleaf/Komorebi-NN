@@ -7,7 +7,7 @@ import sys
 import time
 
 import numpy as np
-from card import BASE
+from card import BASE, CORES
 from contract_card import Memory, draw_conv, draw_matmul, errors
 
 
@@ -25,6 +25,7 @@ def main():
     memory = Memory(args.megabytes, args.base)
     start, cases, found, failed = time.time(), [], [], {}
     for _ in range(args.cases):
+        memory.cores = int(rng.choice([CORES, CORES - 3]))  # of two linked cards: 117
         draw = draw_matmul if rng.random() < 0.4 else draw_conv
         cases.append(draw(memory, rng, dtype=args.dtype))
         if not args.card:  # one after the other, in the same memory
