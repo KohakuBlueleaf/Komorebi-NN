@@ -126,7 +126,9 @@ namespace nn {
             invalidate_l1_cache();
             static_cast<void>(*l1_words(ones_ + piece - 4));  // the stores are in L1
             noc_async_read_set_trid(kTagBias);
+            ReadRoom room(kTagBias);
             for (uint32_t to = ones_ + piece; to < end; to += piece) {
+                room.take(1);
                 noc_async_read_one_packet(self_ + ones_, to, piece);
             }
             noc_async_read_set_trid(0);
@@ -564,8 +566,14 @@ namespace nn {
 
         // Some of the block's tiles; false: the last has gone.
         bool write_some() {
+            constexpr uint32_t kSome = 4;
+            if (noc_available_transactions(noc_index, kTagResults) < kSome) {
+                return true;  // its counter holds no more (ReadRoom)
+            }
             const uint32_t bytes = tile_bytes(p_.out.type);
-            for (uint32_t n = 0; n < 4 && tile_ < end_; ++n, ++tile_, from_ += bytes) {
+            for (
+                uint32_t n = 0; n < kSome && tile_ < end_; ++n, ++tile_, from_ += bytes
+            ) {
                 const uint32_t page = out_page(p_, block_, tile_);
                 noc_async_write_one_packet_with_trid(
                     from_, page_noc(p_.out.address, page, bytes, 0), bytes, kTagResults

@@ -161,8 +161,10 @@ namespace nn::plan {
     // A mask alike for all queries of a head, read by the movers: its rows, dense.
     inline bool raw_rows(const View& mask, const std::vector<int64_t>& scores) {
         const uint8_t type = mask.store.type;
-        return mask.sizes[2] == 1 && mask.sizes[3] == scores[3] && scores[3] > 1 &&
-            (type == kU8 || type == kBf16 || type == kFp32);
+        return (
+            mask.sizes[2] == 1 && mask.sizes[3] == scores[3] && scores[3] > 1 &&
+            (type == kU8 || type == kBf16 || type == kFp32)
+        );
     }
 
     inline HeadPages row_pages(
@@ -205,6 +207,9 @@ namespace nn::plan {
         if (how.mask != nullptr && raw && raw_rows(*how.mask, scores)) {
             w.lengths = 1;
             w.mask = row_pages(*how.mask, scores, card, commands);
+            w.mask.row = static_cast<int32_t>(scores[3]);
+            const float per = static_cast<float>(1 / scale);
+            std::memcpy(&w.mask.column, &per, sizeof(per));
         } else if (how.mask != nullptr) {
             w.masked = 1;
             w.mask = mask_pages(*how.mask, scores, scale, card, commands);
@@ -234,12 +239,19 @@ namespace nn::plan {
         uint64_t at = 0;
         const auto place = [&](uint32_t& where, uint64_t bytes) {
             where = static_cast<uint32_t>(at);
-            at += bytes;
+            at += aligned(bytes);
         };
         const uint64_t rows = p.block_rows;
         const uint64_t block = uint64_t(block_tiles(p, p.block_keys)) * kBf16Tile;
         place(p.at_ones, kBf16Tile);
-        place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
+        const uint64_t last = (p.weights.causal ? kLastKeys : 1) * kBf16Tile;
+        place(
+            p.at_mask,
+            p.weights.lengths
+                ? p.slots_q * kTurnBytes + 2 * table_bytes(p) +
+                    2 * uint64_t(row_bytes(p.weights))
+                : last
+        );
         place(p.at_p, 4 * uint64_t(p.block_keys) * kBf16Tile);
         place(p.at_kept, p.weights.drops ? 4 * uint64_t(p.block_keys) * kBf16Tile : 0);
         place(p.at_masks, mask_bytes(p));
@@ -252,17 +264,6 @@ namespace nn::plan {
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
         place(p.at_norm, kSumBytes);
-        if (p.weights.lengths) {
-            for (uint32_t& row : p.at_row) {
-                // any type, four rows at once
-                place(row, 4 * (uint64_t(p.keys) * 32 * 4 + 128));
-            }
-            const uint64_t runs = up(uint64_t(p.runs) * p.rows, p.strips) / p.rows + 2;
-            for (uint32_t& table : p.at_table) {
-                place(table, runs * RowTable::kEach);
-            }
-            place(p.at_turns, p.slots_q * 8 * kBf16Tile);
-        }
         return at <= arena;
     }
 
@@ -406,8 +407,6 @@ namespace nn::plan {
         p.fidelity = fidelity;
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
         std::memcpy(&p.scale, &factor, sizeof(factor));
-        const float per = static_cast<float>(1 / scale);
-        std::memcpy(&p.per_scale, &per, sizeof(per));
         // Short form while |factor| |q| |k| <= T, powers in [2^-T, 2^T]: P v of 2^14
         // keys sums in fp32 while |v| < 2^49; a row near -T loses |v| under 2^-62.
         constexpr double kShortT = 64;
@@ -492,12 +491,19 @@ namespace nn::plan {
         uint64_t at = 0;
         const auto place = [&](uint32_t& where, uint64_t bytes) {
             where = static_cast<uint32_t>(at);
-            at += bytes;
+            at += aligned(bytes);
         };
         const uint64_t rows = p.block_rows, tiles = row_tiles(p), keys = key_tiles(p);
         const uint64_t pairs = rows * p.block_keys * kBf16Tile;
         const uint64_t block = p.block_keys * keys * kBf16Tile;
-        place(p.at_mask, (p.weights.causal ? kLastKeys : 1) * kBf16Tile);
+        const uint64_t last = (p.weights.causal ? kLastKeys : 1) * kBf16Tile;
+        place(
+            p.at_mask,
+            p.weights.lengths
+                ? p.slots_rows * kTurnBytes + table_bytes(p) +
+                    uint64_t(row_bytes(p.weights))
+                : last
+        );
         place(p.at_blank, kSumBytes);
         place(p.at_masks, mask_bytes(p));
         place(p.at_lse, p.slots_rows * rows * kSumBytes);
@@ -649,7 +655,7 @@ namespace nn::plan {
         p.runs = q.sizes[0] * q.sizes[1];
         p.share = q.sizes[1] / k.sizes[1];
         const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
-        p.weights = weights_of(how, scores, scale, card, commands);
+        p.weights = weights_of(how, scores, scale, card, commands, true);
         p.fidelity = fidelity;
         const float times = static_cast<float>(scale);
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
@@ -772,7 +778,7 @@ namespace nn::plan {
                 one.out.address,
                 one.lse
             };
-            if (one.weights.masked) {
+            if (one.weights.masked || one.weights.lengths) {
                 command.reads.push_back(one.weights.mask.address);
             }
             command.writes = {one.dq.address, one.dk.address, one.dv.address};

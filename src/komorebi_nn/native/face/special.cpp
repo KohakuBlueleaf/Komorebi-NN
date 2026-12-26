@@ -335,7 +335,12 @@ namespace knn::face {
         T distance(const T& difference, double p) {
             const T d = difference.abs();
             if (p == 0) {
-                return d.ne(0).to(d.scalar_type()).sum(-1);
+                const T count = d.ne(0).to(d.scalar_type()).sum(-1);
+                if (!d.requires_grad()) {
+                    return count;
+                }
+                const T all = at::ones({}, d.options().dtype(at::kBool));
+                return count + d.sum(-1).masked_fill(all, 0);  // its gradient is 0
             }
             if (p == 1) {
                 return d.sum(-1);

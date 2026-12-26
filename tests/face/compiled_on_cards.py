@@ -116,6 +116,32 @@ def norms():
     return nn.Sequential(*parts)
 
 
+class WrittenOut(nn.Module):
+    """RMS norms as transformers writes them, which become one call, and formulas like
+    it that must not: another dim, a weight of 1 + w, a variance that is read again."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.linspace(0.5, 2, 64))
+        self.put = nn.Linear(64, 64)
+
+    def scaled(self, x, dim=-1):
+        wide = x.to(torch.float32)
+        variance = wide.pow(2).mean(dim, keepdim=True)
+        wide = wide * torch.rsqrt(variance + 1e-6)
+        return wide.to(x.dtype), variance
+
+    def forward(self, x):
+        half = self.put(x)  # bf16 under autocast
+        weight = self.weight.to(half.dtype)
+        first = self.weight * self.scaled(x)[0]
+        second = weight * self.scaled(half)[0] + self.weight * self.scaled(half)[0]
+        other = weight * self.scaled(half, 1)[0]
+        more = self.scaled(x * 2)[0] * (1 + self.weight)
+        again, variance = self.scaled(x + 1)
+        return first + second + other, more, self.weight * again + variance
+
+
 class Sums(nn.Module):
     """Products with an add behind: alone, through views and a factor of 1, two of one
     add, on an image, and those that keep it: read twice, broadcast, by a factor."""
@@ -165,6 +191,8 @@ CASES = {
     "sums": (lambda: summed, [(4, 16, 64)], False),
     "norms and their ends": (norms, [(2, 4, 32, 32)], False),
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
+    "RMS norms written out": (WrittenOut, [(4, 16, 64)], False),
+    "RMS norms, trained": (WrittenOut, [(4, 16, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
     "sums in products, trained": (Sums, [(4, 16, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),

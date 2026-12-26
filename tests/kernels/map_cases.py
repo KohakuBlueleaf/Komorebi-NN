@@ -33,6 +33,7 @@ OPS = [
     "atan2",
     "silu_grad_short",
     "gelu_grad_short",
+    "gelu_tanh_grad_short",
     "sqrt",
     "rsqrt",
     "recip",

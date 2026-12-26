@@ -6,6 +6,7 @@
 
 #include "../contract/movers.hpp"
 #include "attention.h"
+#include "backward.h"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
@@ -23,8 +24,19 @@ namespace nn {
         uint32_t most = 0;            // its largest value's bits, fp32
     };
 
-    inline uint32_t row_keys(const Attention& p) {
-        return (p.keys - 1) * 32 + (p.rest != 0 ? p.rest : 32);
+    // A command's raw rows: the mask's elements, how many a head has, and 1 over the
+    // scale (fp32).
+    struct RawRows {
+        const HeadPages& mask;
+        uint32_t keys, per_scale;
+
+        uint32_t tiles() const {
+            return (keys + 31) / 32;
+        }
+    };
+
+    inline RawRows rows_of(const Weights& w) {
+        return {w.mask, row_elements(w), static_cast<uint32_t>(w.mask.column)};
     }
 
     // Element k of the row at `at`, in its own type.
@@ -52,9 +64,9 @@ namespace nn {
     }
 
     // Asks for the row of head `run` into the buffer at `to`: its elements' address.
-    inline uint32_t ask_row(const Attention& p, uint32_t run, uint32_t to) {
-        const HeadPages& mask = p.weights.mask;
-        const uint32_t item = item_shift(mask.type), keys = row_keys(p);
+    inline uint32_t ask_row(const RawRows& p, uint32_t run, uint32_t to) {
+        const HeadPages& mask = p.mask;
+        const uint32_t item = item_shift(mask.type), keys = p.keys;
         const uint32_t first = static_cast<uint32_t>(batch_page(mask, run));
         const uint32_t at = to + ((first << item) & 63);  // as the pages lie
         noc_async_read_set_trid(kTagRow);
@@ -62,6 +74,11 @@ namespace nn {
             const uint32_t e = first + k, page = e / kPageItems, in = e % kPageItems;
             const uint32_t here = kPageItems - in, left = keys - k;
             const uint32_t n = here < left ? here : left;
+            // four rows of very long keys pass the 255 an id counts; the last read may
+            // not be counted yet (ReadRoom)
+            while (noc_available_transactions(noc_index, kTagRow) <= 1) {
+                ;
+            }
             noc_async_read(
                 page_noc(mask.address, page, kPageItems << item, in << item),
                 at + (k << item),
@@ -82,8 +99,8 @@ namespace nn {
 
     // Padding: each value the largest or hidden (bool 0; -inf, or <= -5000 from a
     // largest of 0), the largest in one run; a row of one value sees every key.
-    inline void scan_row(const Attention& p, RowSeen& seen) {
-        const uint32_t type = p.weights.mask.type, keys = row_keys(p);
+    inline void scan_row(const RawRows& p, RowSeen& seen) {
+        const uint32_t type = p.mask.type, keys = p.keys;
         const bool flags = type == kU8;
         const int32_t inf = 0x7F800000, far = 0x459C4000;  // +inf, 5000
         int32_t most = -inf;
@@ -116,11 +133,11 @@ namespace nn {
 
     // The row of head `run` into `seen`, unless it holds it (heads and batch items may
     // share one), read into the buffer at `to`.
-    inline void see_row(const Attention& p, uint32_t run, uint32_t to, RowSeen& seen) {
+    inline void see_row(const RawRows& p, uint32_t run, uint32_t to, RowSeen& seen) {
         if (seen.run == run) {
             return;
         }
-        const HeadPages& mask = p.weights.mask;
+        const HeadPages& mask = p.mask;
         const bool same = (
             seen.run != ~0u && batch_page(mask, run) == batch_page(mask, seen.run)
         );
@@ -133,9 +150,9 @@ namespace nn {
     }
 
     // The keys of a turn whose head's row is `seen`.
-    inline Range range_of_row(const Attention& p, const RowSeen& seen) {
+    inline Range range_of_row(const RawRows& p, const RowSeen& seen) {
         if (seen.general) {
-            return {0, p.keys, false, false, true};
+            return {0, p.tiles(), false, false, true};
         }
         const uint32_t first = seen.first / 32, end = (seen.end + 31) / 32;
         return {
@@ -194,36 +211,37 @@ namespace nn {
         }
     }
 
-    // A mover's table of the core's heads, a row each; the first rows are asked at
-    // once, ahead of the turn's reads. Mover A's (`which` 0) is compute's too.
+    // A mover's table of its heads, a row each; the first rows are asked at once,
+    // ahead of the turn's reads.
     class Table {
     public:
         static constexpr uint32_t kAsked = 4;  // rows at once
 
+        // Heads [first, end) of the core: rows into `buffer`, the table at `table`.
         Table(
-            const Attention& p,
-            const AttentionSeat& here,
-            uint32_t arena,
-            uint32_t which
+            const RawRows& p,
+            uint32_t first,
+            uint32_t end,
+            uint32_t buffer,
+            uint32_t table
         ) :
-            p_(p), here_(here), arena_(arena), which_(which) {
+            p_(p), first_(first), end_(end), buffer_(buffer), table_(table) {
         }
 
         // Head `run`'s entry.
         uint32_t entry(uint32_t run) const {
-            const uint32_t i = run - here_.rows.first / p_.rows;
-            return RowTable::entry(arena_ + p_.at_table[which_], i);
+            return RowTable::entry(table_, run - first_);
         }
 
         void ask() {
-            const HeadPages& mask = p_.weights.mask;
-            for (uint32_t run = first(); run < end() && asked_ < kAsked; ++run) {
+            const HeadPages& mask = p_.mask;
+            for (uint32_t run = first_; run < end_ && asked_ < kAsked; ++run) {
                 const int32_t page = batch_page(mask, run);
                 if (slot_of(page) != asked_) {
                     continue;
                 }
                 page_[asked_] = page;
-                const uint32_t to = buffer() + asked_ * stride();
+                const uint32_t to = buffer_ + asked_ * stride();
                 at_[asked_++] = ask_row(p_, run, to);
             }
         }
@@ -231,8 +249,8 @@ namespace nn {
         void make() {
             rows_landed();
             RowSeen seen;
-            for (uint32_t run = first(); run < end(); ++run) {
-                const uint32_t slot = slot_of(batch_page(p_.weights.mask, run));
+            for (uint32_t run = first_; run < end_; ++run) {
+                const uint32_t slot = slot_of(batch_page(p_.mask, run));
                 if (slot < asked_) {
                     if (seen.run == ~0u || seen.at != at_[slot]) {
                         seen.at = at_[slot];
@@ -240,7 +258,7 @@ namespace nn {
                     }
                     seen.run = run;
                 } else {
-                    see_row(p_, run, buffer(), seen);  // over the first's place
+                    see_row(p_, run, buffer_, seen);  // over the first's place
                 }
                 const Range range = range_of_row(p_, seen);
                 const uint32_t head = range.head ? seen.first & 31 : 0;
@@ -248,25 +266,12 @@ namespace nn {
                 *l1_words(entry(run)) = range.word();
                 *l1_words(entry(run) + 4) = head | tail << 8;
             }
-            static_cast<void>(*l1_words(entry(first())));  // it is in L1
+            static_cast<void>(*l1_words(entry(first_)));  // it is in L1
         }
 
     private:
-        uint32_t first() const {
-            return here_.rows.first / p_.rows;
-        }
-
-        uint32_t end() const {
-            const uint32_t rows = here_.rows.count;
-            return rows == 0 ? first() : (here_.rows.first + rows - 1) / p_.rows + 1;
-        }
-
-        uint32_t buffer() const {
-            return arena_ + p_.at_row[which_];
-        }
-
         uint32_t stride() const {
-            return (row_keys(p_) << item_shift(p_.weights.mask.type)) + 127 & ~63u;
+            return (p_.keys << item_shift(p_.mask.type)) + 127 & ~63u;
         }
 
         // Which asked row `page` is; asked_ where none.
@@ -278,9 +283,8 @@ namespace nn {
             return slot;
         }
 
-        const Attention& p_;
-        const AttentionSeat& here_;
-        const uint32_t arena_, which_;
+        const RawRows p_;
+        const uint32_t first_, end_, buffer_, table_;
         uint32_t asked_ = 0;
         int32_t page_[kAsked] = {};
         uint32_t at_[kAsked] = {};
@@ -289,9 +293,9 @@ namespace nn {
     // An fp32 tile of rows alike: keys [from, from + 32) less the largest and over the
     // scale; -1e30 where hidden, past the keys, or with `later` past a query's own.
     inline void general_tile(
-        const Attention& p, const RowSeen& seen, uint32_t from, uint32_t at, bool later
+        const RawRows& p, const RowSeen& seen, uint32_t from, uint32_t at, bool later
     ) {
-        const uint32_t type = p.weights.mask.type, keys = row_keys(p);
+        const uint32_t type = p.mask.type, keys = p.keys;
         float most, per;
         const uint32_t times = p.per_scale;
         __builtin_memcpy(&most, &seen.most, 4);
@@ -325,21 +329,30 @@ namespace nn {
         }
     }
 
+    // Where the command's first key tile lies among its head's.
+    inline uint32_t first_key(const Attention&) {
+        return 0;
+    }
+
+    inline uint32_t first_key(const AttentionBackward& p) {
+        return p.key_first;
+    }
+
     // A token a block of keys for compute, as MaskBlocks gives them; where the turn's
     // row is general, its tiles first: a line of them, and with causal a second of
     // those on a query's diagonal.
-    template <typename Core>
+    template <typename Core, typename Shape, typename Turn>
     class RowMasks {
     public:
         RowMasks(
             Core& core,
-            const Attention& p,
-            const AttentionSeat& here,
+            const Shape& p,
+            const Turn& turns,
             uint32_t arena,
             uint32_t ready,
             RowSeen& seen
         ) :
-            p_(p), seen_(seen), arena_(arena), ready_(ready), turns_(p, here) {
+            p_(p), seen_(seen), arena_(arena), ready_(ready), turns_(turns) {
             more_ = p.weights.lengths && turns_.next();
             if (more_) {
                 core.produce(ready);
@@ -357,7 +370,7 @@ namespace nn {
             if (!more_ || unread(ready_) == kMaskSlots) {
                 return false;
             }
-            see_row(p_, turns_.run, arena_ + p_.at_row[0], seen_);
+            see_row(rows_of(p_.weights), turns_.run, arena_ + row_buffer(p_), seen_);
             if (seen_.general) {
                 const Band keys = key_block(p_, block_);
                 const uint32_t slot = arena_ + mask_slot(p_, given_);
@@ -365,9 +378,9 @@ namespace nn {
                 for (uint32_t line = 0; line < lines; ++line) {
                     for (uint32_t t = 0; t < keys.count; ++t) {
                         general_tile(
-                            p_,
+                            rows_of(p_.weights),
                             seen_,
-                            (keys.first + t) * 32,
+                            (first_key(p_) + keys.first + t) * 32,
                             slot + (line * keys.count + t) * 4096,
                             line == 1
                         );
@@ -376,7 +389,7 @@ namespace nn {
             }
             cb_push_back(ready_, 1);
             ++given_;
-            if (++block_ == p_.blocks) {
+            if (++block_ == key_blocks_of(p_)) {
                 block_ = 0;
                 more_ = turns_.next();
             }
@@ -384,10 +397,19 @@ namespace nn {
         }
 
     private:
-        const Attention& p_;
+        // Mover A's buffer, past the two tables of an attention.
+        static uint32_t row_buffer(const Attention& p) {
+            return table_at(p, 2);
+        }
+
+        static uint32_t row_buffer(const AttentionBackward& p) {
+            return table_at(p, 0) + table_bytes(p);
+        }
+
+        const Shape& p_;
         RowSeen& seen_;
         const uint32_t arena_, ready_;
-        Turns turns_;
+        Turn turns_;
         uint32_t block_ = 0, given_ = 0;
         bool more_ = false;
     };

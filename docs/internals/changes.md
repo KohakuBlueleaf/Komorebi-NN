@@ -43,7 +43,7 @@ over: the tinygrad device, the command line tools.
 - float64 and float16 are accepted, with one warning that says what is held.
 - An operator without a kernel raises, names itself and says what to do. A call that fails raises with the operator
   and the shapes, and the device goes on.
-- Whole copies (`clone`, `deepcopy`, a `reshape` that must copy) cost nothing until one side is written.
+- Whole copies (`clone`, `deepcopy`, `x.copy_(y)`, a `reshape` that must copy) cost nothing until one side is written.
 - Plain `torch.compile(model)` works, in training too: a graph's calls are kept as a list and given again, and
   maps that follow one another are one call ([graphs](graphs.md)).
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
@@ -53,8 +53,8 @@ over: the tinygrad device, the command line tools.
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
 - `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
-  is the device's attention kernel. A call the kernel does not take (on the cards: a mask beside causal,
-  fp32) is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
+  is the device's attention kernel. A call the kernel does not take (on the cards: a mask of a row a query beside
+  causal, fp32) is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
 - `safetensors` loads onto `device="tt"`.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
@@ -67,6 +67,8 @@ over: the tinygrad device, the command line tools.
 - Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
 - The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
 - Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
+- A query of `scaled_dot_product_attention` whose mask hides every key gives 0, and takes no part in the
+  gradients. torch gives NaN there for a bool or -inf mask.
 - NaN and inf in a bf16 matmul, convolution or attention: the matrix unit has neither and takes
   them for numbers near 2^128. Of the elements torch has as NaN or inf about half come out as inf
   and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half

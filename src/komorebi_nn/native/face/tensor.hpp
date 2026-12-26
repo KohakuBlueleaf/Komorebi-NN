@@ -95,6 +95,9 @@ namespace knn::face {
     // `t` is its whole storage in row-major order; or in any order of its dims.
     bool covers(const at::Tensor& t);
     bool fills(const at::Tensor& t);
+    // Each is all of its storage, and these hold the same elements at the same places
+    // of memory alike: one can take the other's.
+    bool lies_as(const at::Tensor& a, const at::Tensor& b);
     // Nothing has been written to the storage of `t`.
     bool is_blank(const at::Tensor& t);
 
@@ -236,6 +239,34 @@ namespace knn::face {
         at::IntArrayRef dilation,
         int64_t groups,
         std::optional<at::ScalarType> type = {}
+    );
+
+    // torch's gradients of a linear and of a convolution, the weight's and the bias'
+    // made in `type`: the sums are kept in fp32, so a cast behind would round twice.
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> linear_gradients(
+        const at::Tensor& x,
+        const at::Tensor& grad,
+        const at::Tensor& w,
+        std::array<bool, 3> wanted,
+        at::ScalarType type
+    );
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> convolution_gradients(
+        const at::Tensor& grad,
+        const at::Tensor& x,
+        const at::Tensor& w,
+        at::IntArrayRef stride,
+        at::IntArrayRef padding,
+        at::IntArrayRef dilation,
+        bool transposed,
+        int64_t groups,
+        std::array<bool, 3> wanted,
+        at::ScalarType type
+    );
+
+    // A check of values in a trace, which cannot read them (one_hot's classes): 0, of
+    // `type`. Where `right` is false the card says so, and what reads the 0 fails.
+    at::Tensor asserted(
+        const at::Tensor& right, std::string_view message, at::ScalarType type
     );
 
     // torch's group_norm and, with a `tail`, that function of it in the same call: for

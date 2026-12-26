@@ -186,7 +186,7 @@ def convolutions(draw):
 def attentions(draw):
     kind = draw.choice(
         ("", "causal", "added mask", "bool mask", "dropout", "causal dropout")
-        + ("shared heads", "long keys")
+        + ("shared heads", "long keys", "left padding", "right padding")
     )
     heads, rows, keys = draw.choice((1, 2, 5)), *shape(draw, 2, sizes=SIZES[3:])
     deep, shared = draw.choice((32, 40, 64)), heads
@@ -203,6 +203,13 @@ def attentions(draw):
             mask = mask > 0
             mask[:, 0] = True  # a row that sees nothing is nan on the CPU
         given.append(mask)
+    if kind.endswith("padding"):  # alike for all queries: a mask the movers read
+        seen = torch.arange(keys) < torch.tensor(
+            [[draw.randrange(1, keys + 1)] for _ in range(2)]
+        )
+        seen = seen.flip(-1) if kind == "left padding" else seen
+        hidden = torch.zeros(seen.shape, dtype=BF16).masked_fill(~seen, -torch.inf)
+        given.append(draw.choice((seen, hidden))[:, None, None])
 
     def attend(q, k, v, mask=None):
         dropout = 0.2 if "dropout" in kind else 0.0

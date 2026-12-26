@@ -97,9 +97,13 @@ def attention(draw):
     keys = draw.upto(90)
     kv = [draw.normal(batch, heads, keys, deep) for _ in "kv"]
     shape = (batch, heads, draw.upto(90), deep)
-    kind = draw.of("none", "none", "causal", "added", "seen")
+    kind = draw.of("none", "none", "causal", "added", "seen", "padded")
     if kind in ("added", "seen"):
         kv.append(draw.normal(draw.of(1, batch), 1, shape[2], keys))
+    if kind == "padded":  # alike for all queries: a mask the movers read
+        lengths = torch.tensor([[draw.upto(keys)] for _ in range(batch)])
+        seen = torch.arange(keys) < lengths
+        kv.append((seen.flip(-1) if draw.of(True, False) else seen)[:, None, None])
 
     def attend(q, k, v, mask=None):
         mask = mask > 0 if kind == "seen" else mask

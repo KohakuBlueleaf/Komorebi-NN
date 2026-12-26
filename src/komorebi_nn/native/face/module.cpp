@@ -545,6 +545,39 @@ namespace knn::face {
         m.def("block_float_", &block_float_, free);
         m.def("format_of", &format_of, free);
         m.def("matmul_plus", &matmul_plus, free);
+        m.def("asserted", &asserted, free);
+        m.def("linear_gradients", &linear_gradients, free);
+        m.def(
+            "convolution_gradients",
+            [](
+                const at::Tensor& grad,
+                const at::Tensor& x,
+                const at::Tensor& w,
+                const std::vector<int64_t>& stride,
+                const std::vector<int64_t>& padding,
+                const std::vector<int64_t>& dilation,
+                bool transposed,
+                int64_t groups,
+                std::array<bool, 3> wanted,
+                at::ScalarType type
+            ) {
+                return (
+                    convolution_gradients(
+                        grad,
+                        x,
+                        w,
+                        stride,
+                        padding,
+                        dilation,
+                        transposed,
+                        groups,
+                        wanted,
+                        type
+                    )
+                );
+            },
+            free
+        );
         m.def(
             "product",
             [](
@@ -594,8 +627,10 @@ namespace knn::face {
                 int64_t groups,
                 std::optional<at::ScalarType> type
             ) {
-                return conv_plus(
-                    x, w, bias, plus, stride, padding, dilation, groups, type
+                return (
+                    conv_plus(
+                        x, w, bias, plus, stride, padding, dilation, groups, type
+                    )
                 );
             },
             free

@@ -197,20 +197,24 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
-- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short` and
-  `gelu_grad_short` (a gradient times the derivative at a value) are right to 2^-11, for values
-  that come from bf16 and go to bf16; the face takes them there and the full functions elsewhere.
-  2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for gelu, 0.11 for silu, 0.17 for
-  gelu's backward and 0.15 for silu's (by the full functions 0.75 for gelu by way of `erfc`, 0.72
-  and 1.2 for the two backwards). They are recorded in the replay buffer, an instruction a cycle,
-  and round to bf16 themselves where their result is only an output, so no rounding step follows.
+- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short`,
+  `gelu_grad_short` and `gelu_tanh_grad_short` (a gradient times the derivative at a value) are
+  right to 2^-11, for values that come from bf16 and go to bf16; the face takes them there and
+  the full functions elsewhere. 2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for
+  gelu, 0.11 for silu, 0.17 for gelu's backward and 0.15 for silu's (by the full functions 0.75
+  for gelu by way of `erfc`, 0.72 and 1.2 for the two backwards). 128 x 256 x 1,024 elements of
+  the tanh form take 0.37 ms, the time of a copy of them, and 0.55 for its backward (by the full
+  functions 0.54 and 1.3). They are recorded in the replay buffer, an instruction a cycle, and
+  round to bf16 themselves where their result is only an output, so no rounding step follows.
 - `gelu_short` is x/2 + |x|/2 - |x| 2^-p, p the polynomial of degree 8 in |x| that is -log2 of the
   normal distribution below -|x|: no reciprocal, no branch, two passes (the polynomial into a
   spare register, then the rest). `gelu_grad_short` is built the same way, with 1 - |x| / t0 as a
   factor of the derivative, t0 = 0.75179 where it is 0, so that it stays relatively right there.
-  `silu_short`, `gelu_tanh_short` and `silu_grad_short` take one exponential and one reciprocal;
-  `silu_grad_short` is e (1 - t + e) / (1 + e)^2 with t = |x| and e = exp(-t), or 1 less that, and
-  takes e to 2^-18 so that the difference at its zero holds.
+  `silu_short`, `silu_grad_short` and the two of the tanh form take one exponential and one
+  reciprocal. With t = |x| and e = exp(-t), `silu_grad_short` is e (1 - t + e) / (1 + e)^2, or 1
+  less that; the tanh form is x/2 + |x|/2 - t e / (1 + e) with e = exp(-V), V = t (w0 + k3 t^2),
+  and its derivative e (1 + e - 3 V + 2 w0 t) / (1 + e)^2, or 1 less that. The two gradients take
+  e to 2^-18 so that the difference at their zero holds.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
@@ -515,6 +519,13 @@ in one command. The matrix of scores never leaves the registers.
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0; one whose keys all have the same finite value, however low, gives their softmax.
+- A mask alike for all queries ([B or 1, H or 1, 1, K]: padding) is read by the movers, a row a head of
+  a batch, and no mask tiles are made of it. Padding is one value over one run of keys, the others False,
+  -inf, or -5000 and less beside a 0. It is kept as the run: keys outside it are not computed, and the
+  tiles at its ends take one of
+  eight tiles of 0 and -1e30. A row of any other values becomes one tile a tile of keys, made by the
+  movers. A bool mask reaches the kernel as bool. The gradients read it the same way, and both allow
+  `is_causal` beside it.
 - Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
   `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
   they say so before it meets v. The sum of P is taken before. The backward draws the same tile
@@ -522,7 +533,7 @@ in one command. The matrix of scores never leaves the registers.
   keep numbers of their own, at the same rate. `python docs/measure/dropout.py` reads the mask of
   many calls and tells its rate and whether neighbours go together.
 - Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
-- fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
+- fp32, a mask of a row a query beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
 At HiFi2, a call in a row on one P150A: 2 x 10 heads x 4096 x 4096 x 64 takes 1.22 ms, 2 x 20
@@ -690,11 +701,13 @@ torch sees them through a view where a matrix has another number of rows.
 
 `normalize_backward` (`norm/row_grad.h`, planned by `plan/row_grad.hpp`) makes dx, dweight and dbias in one
 command, under the same conditions but the last: few long rows are quicker so too, up to the longest
-that fit the arena (one tile row of 96 tiles in bf16: 211 us, and 271 in pieces). A core holds a tile row of g and x with the forward's statistics.
+that fit the arena (one tile row of 128 tiles in bf16, weight and bias: 147 us, and 181 in pieces; an RMS norm of at most
+four such rows is quicker in pieces, one in 101 us). A core holds a tile row of g and x with the forward's statistics.
 Math adds up g weight and g weight (x - mean) along each row, and g (x - mean) rstd and g down each
 column, a pair of tile columns at a time as they land; then it makes dx of the same pages. The columns' sums
-stay in L1 from row to row, the weight beside them, a strip for each pair: the vector unit makes them of the
-weight's page at a core's first row, and at its last adds up their four rows into pages of sums. Of a matrix'
+stay in L1 from row to row, a strip for each pair, the upper half of a page of fp32; the vector unit spreads the
+weight beside them from its own page each time, and at a core's last row adds up the strips' four rows into pages of
+sums. Kept in the strip, the weight took as much again, and a row of 4,096 columns did not fit. Of a matrix'
 last tile row with 16 rows or fewer only the upper half of a page crosses.
 
 These sums leave the core before it makes dx (`norm/sums.h`). A group is a column of the grid: each core sends
@@ -708,8 +721,9 @@ and dx written at 495.6 GB/s:
 
 | Shape | Floor | Now |
 |---|---:|---:|
-| 2 x 1,024 x 1,280 | 31.7 | 65.4 |
-| 2 x 4,096 x 640 | 63.5 | 105.9 |
+| 2 x 1,024 x 1,280 | 31.7 | 63 |
+| 2 x 4,096 x 640 | 63.5 | 107 |
+| 1 x 2,048 x 4,096 | 101.5 | 182 |
 
 Of a row of 1,280 columns the vector unit takes about 13 us for dx, unpack 7 and pack 5, one after the other.
 
@@ -726,16 +740,23 @@ In a chain, with an earlier cut; before, the gradients were reductions and maps 
 Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
 dweight and dbias; in bf16 the results are within one rounding.
 
-Of rows of 4,096 columns the gradients fit in bf16 only where neither weight nor bias asks for one: 150 to 175 us for one image
-of 2,048 rows. The strips of the columns' sums do not fit beside x and g, and with them five commands take 1,271 us; in
-fp32 that begins at 3,072.
+A core holds a whole tile row of x and g, so the arena bounds the width; past it reductions and maps make the gradients,
+those of 1 x 2,048 x 4,096 in fp32 in 1,590 us. On a grid of 12 x 10 cores the widest rows are, in columns:
+
+| Gradients of | bf16 | fp32 |
+|---|---:|---:|
+| weight and bias | 4,096 | 2,464 |
+| weight alone | 4,480 | 2,624 |
+| neither | 6,112 | 3,072 |
 
 ### Rows that lie otherwise
 
 Rows that are not whole tile rows of matrices are brought into one matrix `[rows, W]` first (`Rows`,
 `face/contract.cpp`; `Bridge::rows`), and a gradient that lies otherwise than x is brought to lie as x does: a read and
-a write, where the reductions and maps took ten times as long and more. x with two dims exchanged is taken as it lies if
-its matrices are whole tiles. This is not rare: in `nn.TransformerEncoderLayer` with `norm_first=True` attention works
+a write, where the reductions and maps took ten times as long and more. The gradient does need this move: with batch and
+sequence exchanged, the 32 rows of one of its tiles belong to 32 tiles of x, so no other order of reading whole tiles
+brings the two together. Other addresses would do only where the exchanged dims are whole tiles apart, and so x with two
+dims exchanged is taken as it lies if its matrices are whole tiles. This is not rare: in `nn.TransformerEncoderLayer` with `norm_first=True` attention works
 with the sequence first, and the first norm's gradient comes with batch and sequence exchanged. Under autocast these
 norms are fp32, x and result, as torch has it for CUDA.
 
@@ -1063,6 +1084,12 @@ it without asking).
 That check runs a core's movers one after the other, so it cannot see one write where another reads.
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
+
+**At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
+then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some
+of its calls were made of what the core's memory held before, without an error. What asks for more than that takes its
+reads from a `ReadRoom` (`contract/pages.hpp`), which waits where there is no room; the tests' host card counts the
+reads of each id and stops at the 256th.
 
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of

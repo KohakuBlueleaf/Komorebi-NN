@@ -39,6 +39,7 @@ namespace nn::plan {
         atan2,
         silu_grad_short,
         gelu_grad_short,
+        gelu_tanh_grad_short,
         sqrt,
         rsqrt,
         recip,
@@ -138,7 +139,8 @@ namespace nn::plan {
         const bool two = (
             (code >= kAddF && code <= kFmodF) || (code >= kEqF && code <= kFmodI) ||
             (code >= kEqI && code <= kLeI) ||
-            (code >= kDiv && code <= kGeluGradShort) || (code >= kIdiv && code <= kGcd)
+            (code >= kDiv && code <= kGeluTanhGradShort) ||
+            (code >= kIdiv && code <= kGcd)
         );
         return two ? 2 : 1;
     }
@@ -284,11 +286,12 @@ namespace nn::plan {
                     );
                     made[i] = operand(given[i], i_kind);
                     if (
-                        (code == kSiluGradShort || code == kGeluGradShort) &&
+                        code >= kSiluGradShort && code <= kGeluTanhGradShort &&
                         (made[i] & kScalarBit)
                     ) {
                         throw std::invalid_argument(
-                            "silu_grad_short and gelu_grad_short take a gradient and a "
+                            "the short gradients of silu and gelu take a gradient and "
+                            "a "
                             "value, not a number: use the full functions for that"
                         );
                     }
@@ -465,8 +468,8 @@ namespace nn::plan {
                 if (steps[i].dst == r) {
                     const uint8_t code = steps[i].code;
                     if (
-                        code != kSiluShort && code != kGeluShort &&
-                        code != kSiluGradShort && code != kGeluGradShort
+                        !(code >= kSiluShort && code <= kGeluTanhShort) &&
+                        !(code >= kSiluGradShort && code <= kGeluTanhGradShort)
                     ) {
                         return false;
                     }

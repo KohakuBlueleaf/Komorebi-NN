@@ -12,11 +12,18 @@ inline bool ncrisc_noc_reads_flushed(uint32_t) {
     return true;
 }
 
-inline bool ncrisc_noc_read_with_transaction_id_flushed(uint32_t, uint32_t) {
+static bool ncrisc_noc_read_with_transaction_id_flushed(uint32_t, uint32_t id) {
+    under_way[id] = 0;
     return true;
 }
 
-inline void noc_async_read_set_trid(uint32_t) {
+static void noc_async_read_set_trid(uint32_t id) {
+    tag_now = id;
+}
+
+// How many reads more the id's counter holds; the others land meanwhile.
+static uint32_t noc_available_transactions(uint32_t, uint32_t id) {
+    return 255 - std::exchange(under_way[id], 0);
 }
 
 namespace nn {

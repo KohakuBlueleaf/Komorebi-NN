@@ -94,6 +94,21 @@ namespace nn {
         }
     };
 
+    inline uint32_t table_entries(const AttentionBackward& p) {
+        const uint32_t heads = p.runs / p.share;
+        return (heads + p.strips - 1) / p.strips * p.share;
+    }
+
+    // With a raw mask at_mask holds: each slot's 8 turn tiles, then mover A's table
+    // (RowTable), then its row buffer.
+    inline uint32_t turns_at(const AttentionBackward& p) {
+        return p.at_mask;
+    }
+
+    inline uint32_t table_at(const AttentionBackward& p, uint32_t) {
+        return p.at_mask + p.slots_rows * kTurnBytes;
+    }
+
     // The turns of a core, one after the other: for each head of k, for each head of q
     // that shares it, this core's rows of it, block_rows at a time. The cores of a
     // strip have as many turns, some without a row.

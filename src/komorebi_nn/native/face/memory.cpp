@@ -452,6 +452,13 @@ namespace knn::face {
                 copy_whole(self, src);
                 return self;
             }
+            if (lies_as(self, src)) {  // it holds the source's memory until a write
+                TtStorage& st = storage_of(self);
+                st.base = Input{};
+                st.shared.reset();
+                copy_whole(self, src);
+                return self;
+            }
             if (self.scalar_type() == src.scalar_type()) {  // moved, not computed
                 settle(self, elements(src.expand(self.sizes())));
                 return self;

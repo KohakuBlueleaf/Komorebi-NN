@@ -183,3 +183,14 @@ def test_order_is_of_the_values(dim, descending):
     order = x.to("tt").argsort(dim=dim, descending=descending, stable=True)
     expected = x.argsort(dim=dim, descending=descending, stable=True)
     assert torch.equal(order.cpu(), expected)
+
+
+def test_gradients_of_nothing():
+    """Of a selection that picks nothing, and of distances that count, it is 0."""
+    x = torch.randn(3, 2, device="tt", requires_grad=True)
+    x.masked_select(torch.zeros(3, 2, dtype=torch.bool, device="tt")).sum().backward()
+    assert x.grad.cpu().eq(0).all()
+    for y in (torch.cdist(x, x + 1, p=0.0), torch.pdist(x, p=0.0)):
+        x.grad = None
+        y.sum().backward()
+        assert x.grad.cpu().eq(0).all()

@@ -113,7 +113,8 @@ namespace nn {
         }
     };
 
-    // f(-t) = e / (1 + e), e = exp(-t): `gated` as recorded steps, the constants held.
+    // x f(x), f(x) = 1 - f(-x): max(x, 0) - t f(-t) for t = |x|, f(-t) = e / (1 + e),
+    // e = exp(-t).
     __attribute__((noinline)) void silu_short(
         uint32_t dst, const Operand& a, bool halves
     ) {

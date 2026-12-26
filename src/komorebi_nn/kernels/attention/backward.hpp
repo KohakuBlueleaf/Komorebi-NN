@@ -40,8 +40,6 @@ namespace nn {
                     arena_ + p_.at_rows +
                     turn % p_.slots_rows * p_.block_rows * row_tiles(p_) * kBf16Tile
                 );
-                g_ = q_ + rows_ * p_.head * kBf16Tile;
-                out_ = g_ + rows_ * p_.value * kBf16Tile;
                 lse_ = (
                     arena_ + p_.at_lse +
                     turn % p_.slots_rows * p_.block_rows * kSumBytes
@@ -50,33 +48,40 @@ namespace nn {
                 first_ = turns.first;
                 head_ = w_.head_number(turns.run);
                 ok = wait(ready_.a) && (rows_ == 0 || prepare());
-                if (ok && w_.causal && turns.begins) {
+                range_ = w_.masked ? kAdded : 0;
+                if (ok && w_.lengths) {
+                    take_range((turn - 1) % p_.slots_rows, turns.run);
+                }
+                if (ok && (w_.causal || w_.lengths) && turns.begins) {
                     clear_sums();
                 }
-                if (ok && w_.causal && first_ < p_.key_first && rows_ != 0) {
-                    clear_rows();  // some see none of these keys: their dq is 0
+                // some rows see none of these keys: their dq is 0
+                if (
+                    ok && rows_ != 0 &&
+                    (w_.lengths || (w_.causal && first_ < p_.key_first))
+                ) {
+                    clear_rows();
                 }
                 for (uint32_t i = 0; ok && i < blocks; ++i) {
-                    ok = (wait(ready_.b) && (!w_.masked || wait(ready_.words)));
+                    ok = (wait(ready_.b) && (!words() || wait(ready_.words)));
                     if (!ok) {
                         break;
                     }
                     keys_ = key_block(p_, i);
-                    masks_ = w_.masked ? arena_ + mask_slot(p_, masks++) : 0;
+                    masks_ = words() ? arena_ + mask_slot(p_, masks++) : 0;
                     k_ = (
                         arena_ + p_.at_keys +
                         block % p_.slots_keys * p_.block_keys * key_tiles(p_) *
                             kBf16Tile
                     );
-                    v_ = k_ + keys_.count * p_.head * kBf16Tile;
                     if (rows_ != 0 && seen(rows_ - 1) != 0) {
                         ok = weigh() && settled();
                         if (ok) {
                             add_rows(i != 0);
-                            add_keys(!turns.begins || w_.causal);
+                            add_keys(!turns.begins || w_.causal || w_.lengths);
                         }
                     }
-                    if (w_.masked) {
+                    if (words()) {
                         pop(ready_.words);
                     }
                     if (blocks > 1 || turns.ends) {
@@ -235,15 +240,15 @@ namespace nn {
             pack_adds(false);
             copy_init(right_, 1, 1);
             turn_tiles(q_, arena_ + p_.at_turned, p_.head);
-            turn_tiles(g_, turned_g(), p_.value);
+            turn_tiles(g(), turned_g(), p_.value);
             pack_wide(true);
             for (uint32_t row = 0; row < rows_; ++row) {
                 tile_regs_acquire_math_clear();
                 unpack_init(right_);
                 for (uint32_t i = 0; i < p_.value; ++i) {
-                    read_at(right_, g_ + (row * p_.value + i) * kBf16Tile);
+                    read_at(right_, g() + (row * p_.value + i) * kBf16Tile);
                     copy_tile(right_, 0, 0);
-                    read_at(right_, out_ + (row * p_.value + i) * kBf16Tile);
+                    read_at(right_, out() + (row * p_.value + i) * kBf16Tile);
                     copy_tile(right_, 0, 1);
                     math_begin();
                     MATH((i == 0 ? vec::add_dots<true>() : vec::add_dots<false>()));
@@ -267,8 +272,86 @@ namespace nn {
         uint32_t seen(uint32_t row) const {
             const uint32_t end = w_.seen(first_ + row, p_.key_first + p_.keys);
             const uint32_t begin = p_.key_first + keys_.first;
-            const uint32_t n = end > begin ? end - begin : 0;
+            const uint32_t last = w_.lengths ? p_.key_first + t1() : end;
+            const uint32_t stop = end < last ? end : last;
+            const uint32_t n = stop > begin ? stop - begin : 0;
             return n < keys_.count ? n : keys_.count;
+        }
+
+        // Whether a row sees key tile `key` of the block.
+        bool sees(uint32_t row, uint32_t key) const {
+            return key < seen(row) && (!w_.lengths || keys_.first + key >= t0());
+        }
+
+        static constexpr uint32_t kHeadHidden = 1 << 24;
+        static constexpr uint32_t kTailHidden = 1 << 25;
+        static constexpr uint32_t kAdded = 1 << 26;
+        static constexpr uint32_t kSlotOne = 1 << 27;
+
+        uint32_t t0() const {
+            return range_ & 0xFFF;
+        }
+
+        uint32_t t1() const {
+            return range_ >> 12 & 0xFFF;
+        }
+
+        bool words() const {  // a token a block from mover A
+            return w_.masked || w_.lengths;
+        }
+
+        // The turn's range of the command's key tiles, from mover A's table.
+        __attribute__((noinline)) void take_range(uint32_t slot, uint32_t run) {
+            uint32_t word = 0;
+            const uint32_t at = (
+                RowTable::entry(
+                    arena_ + table_at(p_, 0), run - here_.heads.first * p_.share
+                )
+            );
+            UNPACK((invalidate_l1_cache()));
+            UNPACK((word = *l1_words(at)));
+            UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, word)));
+            UNPACK((compute_.hand(ckernel::ThreadId::PackThreadId, word)));
+            MATH((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
+            PACK((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
+            const Range range = Range::of(word);
+            const uint32_t low = p_.key_first, high = p_.key_first + p_.keys;
+            const uint32_t first = range.general ? low : range.first;
+            const uint32_t last = range.general ? high : range.first + range.tiles;
+            const uint32_t from = (
+                (first < low        ? low : first > high ? high : first) - low
+            );
+            const uint32_t to = (last < low ? low : last > high ? high : last) - low;
+            range_ = from | to << 12 | (slot != 0 ? kSlotOne : 0);
+            if (range.general) {
+                range_ |= kAdded;
+                return;
+            }
+            range_ |= range.head && first >= low && first < high ? kHeadHidden : 0;
+            range_ |= range.tail && last > low && last <= high ? kTailHidden : 0;
+        }
+
+        // The tiles added to pair (row, key) with a raw mask; true where one was.
+        bool load_hidden(uint32_t row, uint32_t key) {
+            const uint32_t tile = keys_.first + key;
+            const bool later = w_.causal && p_.key_first + tile == first_ + row;
+            if ((range_ & kAdded) != 0) {
+                const uint32_t at = (later ? keys_.count : 0) + key;
+                load_masks(kFp32, masks_ + at * 4096, 1);
+                return true;
+            }
+            uint32_t bits = (
+                (range_ & kTailHidden) != 0 && tile + 1 == t1() ? kHideTail : 0
+            );
+            bits |= later ? kHideLater : 0;
+            bits |= (range_ & kHeadHidden) != 0 && tile == t0() ? kHideHead : 0;
+            if (bits != 0) {
+                const uint32_t slot = (range_ & kSlotOne) != 0 ? 1 : 0;
+                read_at(right_, arena_ + turns_at(p_) + (slot * 8 + bits) * kBf16Tile);
+                copy_init(right_);
+                copy_tile(right_, 0, 0);
+            }
+            return bits != 0;
         }
 
         // The head's sums made 0: later keys are not added to for early rows.
@@ -304,13 +387,13 @@ namespace nn {
                 for (uint32_t key = 0; key < keys_.count; ++key) {
                     tile_regs_acquire();
                     clear_pair();
-                    const bool sees = key < seen(row);  // else both are 0
-                    if (sees) {
+                    const bool live = sees(row, key);  // else both are 0
+                    if (live) {
                         score(row, key);
                     }
                     tile_regs_commit();
                     tile_regs_wait();
-                    if (sees) {
+                    if (live) {
                         pack_begin();
                         // no row here has a v that cancels its scores: no cap
                         PACK((vec::powers<1, false>()));
@@ -354,10 +437,13 @@ namespace nn {
             }));
         }
 
-        // Dst: the scores, g v^T, and the row's state in tile 3, which a row's first
-        // two pairs load, one into each half of Dst, and the later ones find there.
+        // Dst: the scores, g v^T, and the row's state in tile 3, which the first two
+        // pairs that see a key load, one into each half of Dst, the later ones find.
         void score(uint32_t row, uint32_t key) {
-            const bool loads = key < 2;
+            const uint32_t before = w_.lengths && t0() > keys_.first  // hidden first
+                ? t0() - keys_.first
+                : 0;
+            const bool loads = key < before + 2;
             // in line here: what a pair of tiles runs
             if (loads) {
                 reconfig_data_format_srca(right_, wide_);
@@ -365,27 +451,33 @@ namespace nn {
                 AttentionUnit::load_wide(state(row), 3);
                 reconfig_data_format_srca(wide_, right_);
             }
-            const uint32_t last = last_keys(  // the row counted from these keys' first
-                w_,
-                first_ + row - p_.key_first,
-                keys_.first + key,
-                p_.keys,
-                p_.rest_keys
-            );
-            load_last(last, arena_ + p_.at_mask, 0);
-            if (w_.masked) {
-                const uint32_t line = w_.mask_rows(row + 1) - 1;
-                load_masks(
-                    w_.mask.type,
-                    masks_ + (line * keys_.count + key) * tile_bytes(w_.mask.type),
-                    1
+            bool copied = false;
+            if (w_.lengths) {
+                copied = load_hidden(row, key);
+            } else {
+                const uint32_t last = last_keys(  // the row from these keys' first
+                    w_,
+                    first_ + row - p_.key_first,
+                    keys_.first + key,
+                    p_.keys,
+                    p_.rest_keys
                 );
+                load_last(last, arena_ + p_.at_mask, 0);
+                if (w_.masked) {
+                    const uint32_t line = w_.mask_rows(row + 1) - 1;
+                    load_masks(
+                        w_.mask.type,
+                        masks_ + (line * keys_.count + key) * tile_bytes(w_.mask.type),
+                        1
+                    );
+                }
+                copied = last != kLastKeys || w_.masked;
             }
-            if (loads || last != kLastKeys || w_.masked) {  // a copy came between
+            if (loads || copied) {  // a copy came between
                 product_begin(true, 1, 1);
             }
             multiply_lines(q_, k_, row, key, p_.head, 0);
-            multiply_lines(g_, v_, row, key, p_.value, 1);
+            multiply_lines(g(), v(), row, key, p_.value, 1);
         }
 
         // Tile `to` of Dst += row `row` of a times row `key` of b, transposed.
@@ -570,6 +662,19 @@ namespace nn {
             unpack_wide(false);
         }
 
+        // The turn's g and out behind its q, the block's v behind its k.
+        uint32_t g() const {
+            return q_ + rows_ * p_.head * kBf16Tile;
+        }
+
+        uint32_t out() const {
+            return g() + rows_ * p_.value * kBf16Tile;
+        }
+
+        uint32_t v() const {
+            return k_ + keys_.count * p_.head * kBf16Tile;
+        }
+
         const AttentionBackward& p_;
         const Weights& w_ = p_.weights;
         const BackwardSeat& here_;
@@ -578,7 +683,10 @@ namespace nn {
         uint32_t results_ = 0;                      // a token a place of them
         Band keys_{0, 0};                           // of the block
         uint32_t masks_ = 0;
-        uint32_t q_ = 0, g_ = 0, out_ = 0, lse_ = 0, k_ = 0, v_ = 0;
+        // The turn's, a word for the stack's sake: key tiles [t0, t1) seen (12 bits
+        // each), head and tail hidden, tiles added, the slot (bits 24 on).
+        uint32_t range_ = 0;
+        uint32_t q_ = 0, lse_ = 0, k_ = 0;
     };
 
     __attribute__((noipa)) inline bool make_backward(

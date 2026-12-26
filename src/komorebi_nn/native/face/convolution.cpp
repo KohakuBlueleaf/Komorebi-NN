@@ -342,7 +342,8 @@ namespace knn::face {
             return m.result(dtype, m.f(y) + m.f(bias->reshape(channel)));
         }
 
-        std::tuple<T, T, T> convolution_backward(
+        // `type`: of the weight's gradient and the bias', else w's and `grad`'s.
+        std::tuple<T, T, T> convolution_backward_as(
             const T& grad,
             const T& x,
             const T& w,
@@ -350,17 +351,18 @@ namespace knn::face {
             Ints padding,
             Ints dilation,
             bool transposed,
-            Ints,
             int64_t groups,
-            Mask3 wanted
+            Mask3 wanted,
+            std::optional<at::ScalarType> type
         ) {
+            const auto made = type.value_or(w.scalar_type());
             const Window win = window(w, stride, padding, dilation);
             T dx, dw, db;
             if (grad.numel() == 0 || x.numel() == 0) {
                 return {
                     wanted[0] ? at::zeros_like(x) : dx,
-                    wanted[1] ? at::zeros_like(w) : dw,
-                    wanted[2] ? at::zeros({grad.size(1)}, w.options()) : db
+                    wanted[1] ? at::zeros_like(w, made) : dw,
+                    wanted[2] ? at::zeros({grad.size(1)}, w.options().dtype(made)) : db
                 };
             }
             const auto dtype = x.scalar_type();
@@ -374,19 +376,55 @@ namespace knn::face {
             }
             if (wanted[1]) {
                 const T &of = transposed ? x : grad, &with = transposed ? grad : x;
-                dw = weight_grad(of, with, w.sizes(), win, groups, w.scalar_type());
+                dw = weight_grad(of, with, w.sizes(), win, groups, made);
             }
             if (wanted[2]) {
                 std::vector<int64_t> others{0};
                 for (int64_t i = 2; i < grad.dim(); ++i) {
                     others.push_back(i);
                 }
-                db = grad.sum(others);
+                db = grad.sum(others, false, type);
             }
             return {dx, dw, db};
         }
 
+        std::tuple<T, T, T> convolution_backward(
+            const T& grad,
+            const T& x,
+            const T& w,
+            Ints stride,
+            Ints padding,
+            Ints dilation,
+            bool transposed,
+            Ints,
+            int64_t groups,
+            Mask3 wanted
+        ) {
+            return convolution_backward_as(
+                grad, x, w, stride, padding, dilation, transposed, groups, wanted, {}
+            );
+        }
+
     }  // namespace
+
+    std::tuple<T, T, T> convolution_gradients(
+        const T& grad,
+        const T& x,
+        const T& w,
+        at::IntArrayRef stride,
+        at::IntArrayRef padding,
+        at::IntArrayRef dilation,
+        bool transposed,
+        int64_t groups,
+        std::array<bool, 3> wanted,
+        at::ScalarType type
+    ) {
+        return (
+            convolution_backward_as(
+                grad, x, w, stride, padding, dilation, transposed, groups, wanted, type
+            )
+        );
+    }
 
     T conv_plus(
         const T& x,
