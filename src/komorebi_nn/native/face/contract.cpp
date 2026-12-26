@@ -1166,13 +1166,16 @@ namespace knn::face {
         const at::Tensor& a,
         const at::Tensor& b,
         const std::optional<at::Tensor>& bias,
-        const at::Tensor& plus
+        const at::Tensor& plus,
+        std::optional<at::ScalarType> type
     ) {
-        const auto type = a.scalar_type();
-        const DType held = held_as(type);
-        return make(
-            bridge().matmul(input(a), input(b), input(bias), held, false, input(plus)),
-            type
+        const auto made = type.value_or(a.scalar_type());
+        const DType held = held_as(made);
+        return (
+            make(
+                bridge().matmul(input(a), input(b), input(bias), held, false, input(plus)),
+                made
+            )
         );
     }
 
