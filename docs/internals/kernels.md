@@ -495,7 +495,7 @@ in one command. The matrix of scores never leaves the registers.
 - A mask becomes tiles first: bf16 of a bool one, fp32 of one that is added, less each row's
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
-  0; one whose keys all have the same finite value, however low, gives their softmax.
+  0 and no gradient, as torch's CPU does (2.15, with a bool and with a -inf mask); one whose keys all have the same finite value, however low, gives their softmax.
 - A mask alike for all queries ([B or 1, H or 1, 1, K]: padding) is read by the movers, a row a head of
   a batch, and no mask tiles are made of it. Padding is one value over one run of keys, the others False,
   -inf, or -5000 and less beside a 0. It is kept as the run: keys outside it are not computed, and the
