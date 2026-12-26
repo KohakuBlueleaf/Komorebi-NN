@@ -1,6 +1,7 @@
 """torch.tt, the counterpart of torch.cuda. The cards in use are one device, tt:0."""
 
 import contextlib
+import types
 from dataclasses import dataclass
 
 import torch
@@ -208,3 +209,45 @@ def get_amp_supported_dtype():
 def is_bf16_supported(including_emulation=True):
     """True: bfloat16 is held and computed as it is."""
     return True
+
+
+# ---- what scripts written for torch.cuda use besides ----
+
+OutOfMemoryError = torch.OutOfMemoryError
+reset_max_memory_allocated = reset_peak_memory_stats
+
+
+def init():
+    """Nothing: the cards open at their first use."""
+
+
+def ipc_collect():
+    """Nothing: no memory is shared with other processes."""
+
+
+def get_rng_state_all():
+    """The generator's state, in a list as of one device."""
+    return [get_rng_state()]
+
+
+def set_rng_state_all(new_states):
+    """Sets what get_rng_state_all() gave."""
+    for state in new_states:
+        set_rng_state(state)
+
+
+class _Autocast(torch.amp.autocast):
+    """torch.amp.autocast("tt"), as torch.cuda.amp.autocast is for cuda."""
+
+    def __init__(self, enabled=True, dtype=torch.bfloat16, cache_enabled=True):
+        super().__init__("tt", dtype, enabled, cache_enabled)
+
+
+class _GradScaler(torch.amp.GradScaler):
+    """torch.amp.GradScaler("tt"), as torch.cuda.amp.GradScaler is for cuda."""
+
+    def __init__(self, *args, **options):
+        super().__init__("tt", *args, **options)
+
+
+amp = types.SimpleNamespace(autocast=_Autocast, GradScaler=_GradScaler)
