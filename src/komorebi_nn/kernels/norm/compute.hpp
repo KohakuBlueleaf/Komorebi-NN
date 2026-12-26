@@ -86,9 +86,12 @@ namespace nn {
             const uint32_t at = first & 2;
             wait_vectors();
             if (first % 32 == 0) {  // a page of values has those of 32 tiles
-                values_in(first / 32, kWeighted, p_.weight_type, kWeightAt);
+                const uint32_t values = (
+                    arena_ + p_.affine_at(row.seat) + first / 32 * 4096
+                );
+                values_in(values, kWeighted, p_.weight_type, kWeightAt);
                 values_in(
-                    p_.affine_pages() + first / 32, kBiased, p_.bias_type, kBiasAt
+                    values + p_.affine_pages() * 4096, kBiased, p_.bias_type, kBiasAt
                 );
             }
             tiles_in(row, first, tiles, at);
@@ -98,19 +101,22 @@ namespace nn {
                 rows::spread_factors(
                     first % 32,
                     least(p_.wide - first, 4),
-                    (p_.flags & kWeighted ? 1 : 0) | (p_.flags & kBiased ? 2 : 0),
+                    (p_.flags & kWeighted ? 1 : 0) | (p_.flags & kBiased ? 2 : 0) |
+                        (p_.flags & kOnes ? 4 : 0),
                     (p_.weight_type == kBf16 ? 1 : 0) | (p_.bias_type == kBf16 ? 2 : 0)
                 );
             }
-            wide_ ? rows::apply<false>(at, tiles) : rows::apply<true>(at, tiles);
+            !wide_        ? rows::apply<true, true>(at, tiles)
+                : y_wide_ ? rows::apply<false, false>(at, tiles)
+                          : rows::apply<false, true>(at, tiles);
             _llk_math_dest_section_done_<kSync, true>();
 #endif
         }
 
-        // Page `page` at at_affine into register `to`, if the norm has such values.
-        void values_in(uint32_t page, uint8_t flag, uint8_t type, uint32_t to) {
+        // The page of values at `at` into register `to`, if the norm has such ones.
+        void values_in(uint32_t at, uint8_t flag, uint8_t type, uint32_t to) {
             if (p_.flags & flag) {
-                UNPACK((bring(arena_ + p_.at_affine + page * 4096, type != kBf16)));
+                UNPACK((bring(at, type != kBf16)));
                 MATH((brought(to, type != kBf16)));
             }
         }
@@ -129,8 +135,10 @@ namespace nn {
             for (uint32_t i = keeps ? 0 : 1; i <= tiles; ++i) {  // 0: the statistics
                 pack_page(
                     i == 0 ? rows_state : (first & 2) + i - 1,
-                    i == 0 ? arena_ + p_.at_page : row.data + (first + i - 1) * bytes_,
-                    i == 0 || wide_
+                    i == 0
+                        ? arena_ + p_.at_page
+                        : row.data + (first + i - 1) * y_bytes_,
+                    i == 0 || y_wide_
                 );
             }
             // the statistics stay for the row's other tiles

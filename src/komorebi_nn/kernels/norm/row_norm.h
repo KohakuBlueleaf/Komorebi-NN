@@ -17,12 +17,17 @@ namespace nn {
         kKeepRstd = 16,
         kPaired = 64,     // y beside g, for a softmax's gradient (softmax_grad.hpp)
         kLogarithm = 32,  // of a softmax (softmax.hpp), which has none of the others
+        kOnes = 128,      // the weight is 1 and what is given
     };
 
     // The block. Places in the arena are in bytes from its start.
     struct RowNorm {
         uint32_t x, x_page, y, y_page;  // bank addresses, and the views' first pages
-        uint32_t weight, weight_page, bias, bias_page;  // dense, a value a column
+        // dense, a value a column: the first element, and those from there to the
+        // values of the next `each` tile rows; each 0: all rows have the same
+        uint32_t weight, weight_first, weight_step;
+        uint32_t bias, bias_first, bias_step;
+        uint32_t each;
         uint32_t with, with_page;  // kPaired: tiles as x's, a row's behind x's
         uint32_t mean, rstd;       // dense, a value a row
         uint32_t rows;             // tile rows
@@ -33,10 +38,15 @@ namespace nn {
         uint32_t ahead;            // batches a core reads at once
         // at_page: the statistics' register, or a softmax's exponentials
         uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
-        uint8_t type, weight_type, bias_type, flags;  // `type`: of x and y
+        uint8_t type, weight_type, bias_type, flags;  // `type`: of x
+        uint8_t y_type, pad[3];                       // x's, or bf16 of an fp32 x
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);
+        }
+
+        uint32_t y_bytes() const {
+            return kPageItems << item_shift(y_type);
         }
 
         // Of a tile row in L1.
@@ -80,6 +90,15 @@ namespace nn {
         // Pages of the weight, and of the bias.
         uint32_t affine_pages() const {
             return (width + kPageItems - 1) / kPageItems;
+        }
+
+        // The weight's and the bias' pages in L1, for held row `seat` or for all.
+        uint32_t affine_bytes() const {
+            return 2 * 4096 * affine_pages();
+        }
+
+        uint32_t affine_at(uint32_t seat) const {
+            return at_affine + (each != 0 ? seat * affine_bytes() : 0);
         }
     };
 
