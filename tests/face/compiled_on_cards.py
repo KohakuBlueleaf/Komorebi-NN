@@ -241,6 +241,50 @@ def moved():
     return good
 
 
+def written_parts():
+    """Whether a function that writes into a part of a tensor, which its graph is given
+    as a copy, writes into the caller's tensor, step after step in another place."""
+
+    def add(x, y):
+        x.add_(1)
+        return x * y
+
+    def put(x, y):
+        x.copy_(y * 2)
+        return y + 1
+
+    def twice(x, y):
+        x.mul_(0.9).add_(y, alpha=0.1)
+        return x + y
+
+    def at_index(x, y):
+        x[0] = y[0]
+        return x.sum() + y.sum()
+
+    good = True
+    for write in (add, put, twice, at_index):
+        for n in (8, 4096):  # below and above what is copied from the first call on
+            for trains in (False, True):
+                given = []
+                for through in (lambda f: f, _compiled):
+                    torch._dynamo.reset()
+                    torch.manual_seed(0)
+                    whole = torch.randn(6 * n, device="tt")
+                    y = torch.randn(n, device="tt")
+                    y.requires_grad_(trains and write is not at_index)
+                    call, made = through(write), []
+                    with torch.set_grad_enabled(trains):
+                        for i in range(4):
+                            part = whole[i * n :][:n]
+                            made.append(call(part, y).detach().cpu())
+                    given.append([whole.cpu(), *made])
+                same = all(map(torch.equal, *given))
+                if not same:
+                    print(f"  {write.__name__}, {n} elements, trains {trains}: WRONG")
+                good &= same
+    return good
+
+
 def without_room():
     """Whether a call is right where the memory left is in pieces too short for the
     list's one block, and is not recorded anew for it."""
@@ -356,6 +400,8 @@ def main():
             wrong += not near(name, dtype, eager, run(name, dtype, torch.compile))
     stays = moved()
     print(f"a part of a tensor in another place needs no new list: {stays}")
+    reaches = written_parts()
+    print(f"a write into such a part reaches the caller's tensor: {reaches}")
     fits = without_room()
     print(f"right where there is no room for the list: {fits}")
     told = names_its_line()
@@ -363,7 +409,9 @@ def main():
     parts = names_all_its_lines()
     print(f"a joined call names the lines of its parts: {parts}")
     knn.close()
-    return int(wrong != 0 or not told or not fits or not parts or not stays)
+    return int(
+        wrong != 0 or not told or not fits or not parts or not stays or not reaches
+    )
 
 
 if __name__ == "__main__":
