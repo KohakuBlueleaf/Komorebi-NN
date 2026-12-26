@@ -16,7 +16,10 @@ namespace nn {
     template <typename Core, typename... Parts>
     inline bool run_all(Core& core, Parts&... parts) {
         const auto step = [&] {
-            return (static_cast<uint32_t>(parts.step()) | ...) != 0;
+            uint32_t goes = 0;
+            [[maybe_unused]] uint32_t number = 0;
+            ((goes |= NN_STEP(parts, number++)), ...);
+            return goes != 0;
         };
         while (!(parts.done() && ...)) {
             if (step()) {

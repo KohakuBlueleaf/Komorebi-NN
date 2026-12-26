@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../common/tokens.hpp"
+#include "../common/watch.hpp"
 #include "pages.hpp"
 #include "product.h"
 
@@ -13,8 +14,8 @@
 namespace nn {
 
 #if !defined(NN_HOST_CARD)
-    // Reads of this core's own L1 write three registers each; the core's coordinates
-    // are told once, and the length where it changes.
+    // Reads from one core or bank write three registers each; its coordinates are told
+    // once, and the length where it changes.
     inline void local_reads_begin(uint64_t self) {
         while (!noc_cmd_buf_ready(noc_index, read_cmd_buf)) {
             ;
@@ -147,6 +148,7 @@ namespace nn {
                     return true;
                 case kRowsCome:
                     if (landed(0)) {
+                        NN_SINCE(kReads, asked_);
                         state_ = kMake;
                     }
                     return true;
@@ -191,22 +193,26 @@ namespace nn {
                     static_cast<int32_t>(channels_.first + c) * p_.a.column
                 );
                 const uint64_t from = page_noc(p_.a.address, page, 4 * face, 0);
-                for (uint32_t i = 0; i < 4; ++i) {
-                    noc_async_read_one_packet(
-                        from + i * face,
-                        plane(c, i & 1) + (place * 2 + (i >> 1)) * face,
-                        face
-                    );
-                }
+                const uint32_t near = plane(c, 0) + place * 2 * face;
+                const uint32_t far = plane(c, 1) + place * 2 * face;
+                // The other faces are of the same bank and length.
+                noc_async_read_one_packet(from, near, face);
+                const uint32_t at = static_cast<uint32_t>(from);
+                const uint64_t bank = from - at;
+                local_read(bank, at + face, far, face, true);
+                local_read(bank, at + 2 * face, near + face, face, true);
+                local_read(bank, at + 3 * face, far + face, face, true);
             }
             noc_async_read_set_trid(0);
             if (++source_ == sources_) {
+                NN_MARK(asked_);
                 state_ = kRowsCome;
             }
         }
 
         // Some of the chunk's tiles; false: the last is made.
         bool make_tiles() {
+            NN_SPAN(kMakes);
             const uint32_t face = 16 * line_, tiles = channels_.count * 4 * face;
             const uint32_t plane_bytes = p_.raw_rows * 32 * line_;
             const uint32_t* run_at = (
@@ -249,6 +255,9 @@ namespace nn {
         int32_t batch_ = 0;
         Band channels_{};
         State state_ = kMake;
+#if defined(NN_WATCH)
+        uint32_t asked_ = 0;  // the clock when the rows were
+#endif
     };
 
 }  // namespace nn

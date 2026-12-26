@@ -295,10 +295,11 @@ a move first.
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`),
   fitted to 12,300 measured plans of 68 shapes. For an SDXL U-Net's shapes its choices take 1.08
   times the best plans found.
-- What the estimate does not explain: cells side by side in a grid row, each casting its own a,
-  take 1.4 to 1.9 times as long as one of them alone, and the same plan's time varies with where
-  a large image lies. So plans of several cells (640 channels at 64 x 64, VAE convolutions of 256
-  and 512 channels) are up to 1.7 times slower than the best.
+- Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
+  An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
+  all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
+  Groups of cores that each read b for themselves (`share_x` x `share_y`) take a 3 x 3 convolution
+  of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
 - bf16 is multiplied by the matrix unit, at HiFi3, or at HiFi2 with the precision `fast`; fp32
   by the vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.

@@ -55,6 +55,9 @@ namespace nn::plan {
         double down = 66, along = 86, over = 110, sent = 40;
         double beside = 4;  // the order of the norm of what runs side by side
         double hot = 0.38;  // of the reads that wait in one bank
+        // Of the DRAM's time, what a gather's makers wait beside `read`: measured, with
+        // it the choice among ten cuts of eight convolutions is within 4 % of the best.
+        double serial = 0.3;
     };
 
     struct Estimate {
@@ -229,31 +232,36 @@ namespace nn::plan {
                         : most(wide) * (high == 1 ? costs.along : costs.over)
             );
         };
-        const uint32_t wide = p.cell_x / p.split_x, high = p.cell_y / p.split_y;
-        const uint32_t cores = row_bands(p) / copies_of_b(p);
+        const uint32_t cores = uint32_t(p.share_x) * p.share_y;
         Sends sends{cast(p.rect_x, p.rect_y), 0};
         if (p.rect_x > 1 && p.rect_y > 1) {
             sends.b = cores > 1 ? cores * costs.sent : 0;
         } else {
-            sends.b = cast(p.columns_apart() ? 1 : wide, p.rows_apart() ? 1 : high);
+            sends.b = cast(p.share_x, p.share_y);
         }
         return sends;
     }
 
-    // How much longer one chunk's reads by all cores take than if every bank had as
-    // many: `lines` lines `line` pages apart, `inner` pages `along` apart in each.
+    // How many times its even share the fullest bank gives, of pages read side by side:
+    // `lines` lines `line` pages apart, in each the pages `along` times those of
+    // `inner`.
     inline double hot_of(
-        uint32_t lines, int32_t line, uint32_t inner, int32_t along, uint32_t banks
+        uint32_t lines,
+        int32_t line,
+        const std::vector<uint32_t>& inner,
+        int32_t along,
+        uint32_t banks
     ) {
         std::vector<double> of_lines(banks), of_inner(banks), all(banks);
         const auto bank = [&](int64_t page) {
             return static_cast<size_t>((page % banks + banks) % banks);
         };
-        for (uint32_t i = 0; i < std::min(lines, 1024u); ++i) {
+        // Every `banks` lines lie in the same banks again.
+        for (uint32_t i = 0; i < (lines < 8 * banks ? lines : banks); ++i) {
             of_lines[bank(int64_t(i) * line)] += 1;
         }
-        for (uint32_t i = 0; i < inner; ++i) {
-            of_inner[bank(int64_t(i) * along)] += 1;
+        for (const uint32_t page : inner) {
+            of_inner[bank(int64_t(page) * along)] += 1;
         }
         double sum = 0;
         for (uint32_t i = 0; i < banks; ++i) {
@@ -269,10 +277,23 @@ namespace nn::plan {
         double a = 1, b = 1;
     };
 
+    // Cores that share chunks read the same channels at a time; the groups of them that
+    // share none begin at channels of their own (Seat::first_group).
     inline Hot hot_of(const Product& p, uint32_t banks) {
+        const auto channels = [&](uint32_t many) {
+            std::vector<uint32_t> pages;
+            for (uint32_t i = 0; i < many; ++i) {
+                const uint32_t first = i * p.groups / many * p.block_c;
+                for (uint32_t c = 0; c < p.block_c; ++c) {
+                    pages.push_back(first + c);
+                }
+            }
+            return pages;
+        };
+        const uint32_t many = p.cells * copies_of_b(p);
         return {
-            p.gather ? 1 : hot_of(p.rows, p.a.row, p.block_c, p.a.column, banks),
-            hot_of(p.columns, p.b.column, p.block_c, p.b.row, banks)
+            hot_of(p.rows, p.a.row, channels(many), p.a.column, banks),
+            hot_of(p.columns, p.b.column, channels(many), p.b.row, banks)
         };
     }
 
@@ -342,6 +363,8 @@ namespace nn::plan {
             make_a = (
                 whole_a / groups_a * costs.read + a * 2 * copies->runs() * costs.copy
             );
+            // A maker makes no tiles while it waits for its rows.
+            make_a += bytes_a / costs.dram * costs.serial;
         }
         double make_b = b * costs.issue;
         if (p.rest != 0 && p.fidelity != kVector) {
@@ -512,6 +535,32 @@ namespace nn::plan {
         );
     }
 
+    // The groups of an area's rectangles that may each read b for themselves. The cores
+    // of a group touch, so that no broadcast of b leaves it: where a rectangle is a row
+    // of cores, a group is a column of them, and the other way round.
+    inline std::vector<std::pair<uint8_t, uint8_t>> shares_of(const Product& p) {
+        const uint8_t wide = p.cell_x / p.rect_x / p.split_x;
+        const uint8_t high = p.cell_y / p.rect_y / p.split_y;
+        std::vector<std::pair<uint8_t, uint8_t>> shares;
+        if (p.rect_x > 1 && p.rect_y > 1) {
+            return {{wide, high}};  // sent core by core
+        }
+        if (p.rect_x == 1 && p.rect_y == 1) {
+            shares.push_back({wide, high});
+        }
+        for (uint8_t n = 1; n <= high && p.rect_y == 1; ++n) {
+            if (high % n == 0 && (wide > 1 || n < high || p.rect_x > 1)) {
+                shares.push_back({1, n});
+            }
+        }
+        for (uint8_t n = 1; n <= wide && p.rect_y > 1; ++n) {
+            if (wide % n == 0) {
+                shares.push_back({n, 1});
+            }
+        }
+        return shares;
+    }
+
     // The shortest way to bring the operands of `p` and take its results that fits and
     // takes less than `most` (else 1e30).
     inline Estimate bring(
@@ -522,7 +571,7 @@ namespace nn::plan {
         const double bytes_b = double(p.columns) * tile_bytes(p.b.type);
         const bool through = straight(p);
         Sends sends;
-        const Hot hot = hot_of(p, card.banks);
+        Hot hot;
         Product best = p;
         Estimate time;
         time.cycles = most;
@@ -541,25 +590,20 @@ namespace nn::plan {
             }
             return true;
         };
-        for (uint32_t lanes = 1; lanes < 6; ++lanes) {
+        const auto weigh = [&](uint32_t lanes) {
             p.lanes_a = lanes == 2 ? 2 : 1;
             p.lanes_b = lanes == 3 ? 2 : 1;
             // Both movers make what one casts: a gathered chunk is passed to it.
             p.hands = lanes == 2 || lanes == 4 ? 2 : 1;
-            p.apart = lanes == 5;
-            if (lanes > 1 && chunks == 1) {
-                break;
-            }
             // A broadcast that meets another on its way can stop the NoC: one operand's
             // to a NoC.
             const bool single = p.rect_x > 1 && p.rect_y > 1;
             const bool casts_b = !single && row_bands(p) > copies_of_b(p);
             if (
                 (lanes > 1 && lanes < 4 && casts_b && column_bands(p) > 1) ||
-                (lanes == 4 && (!p.gather || column_bands(p) == 1)) ||
-                (p.apart && (column_bands(p) > 1 || p.cell_x == p.split_x))
+                (lanes == 4 && (!p.gather || column_bands(p) == 1))
             ) {
-                continue;
+                return;
             }
             sends = sends_of(p, card, costs);
             // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
@@ -591,6 +635,14 @@ namespace nn::plan {
                     consider();
                     break;
                 }
+            }
+        };
+        for (const auto& [across, down] : shares_of(p)) {
+            p.share_x = across;
+            p.share_y = down;
+            hot = hot_of(p, card.banks);
+            for (uint32_t lanes = 1; lanes < (chunks == 1 ? 2u : 5u); ++lanes) {
+                weigh(lanes);
             }
         }
         if (time.cycles >= most) {
@@ -740,6 +792,9 @@ namespace nn::plan {
             p.split_x = cut.split_x;
             p.split_y = cut.split_y;
             p.cells_x = one ? 1 : card.columns / cut.cell_x;
+            const auto [across, down] = shares_of(p).front();
+            p.share_x = across;
+            p.share_y = down;
             const Sends sends = sends_of(p, card, costs);
             Cut now = cut;
             now.sends = sends.a + sends.b;

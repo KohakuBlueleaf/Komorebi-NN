@@ -24,6 +24,7 @@ namespace nn::watch {
         kChunkA,  // compute: for a chunk of a, or a turn's queries
         kChunkB,  // for a chunk of b, or a block of keys
         kUnits,   // for the units to finish
+        kMakes,   // a mover: making tiles of rows, not waiting
         kParts = 16,
         kCounts = 64,  // of the hardware's counters
         kEvents = 96,  // pairs: the clock, what
@@ -37,7 +38,8 @@ namespace nn::watch {
         kPlace,    // a core of the strip still holds the slot
         kTurn,     // the core before has not cast its chunk
         kDram,
-        kSends  // its own writes or casts are not sent
+        kSends,  // its own writes or casts are not sent
+        kSteps   // no wait: the time its steps have taken
     };
 
     constexpr uint32_t kWords = kernel_profiler::PROFILER_L1_VECTOR_SIZE;
@@ -222,6 +224,26 @@ namespace nn::watch {
 
 }  // namespace nn::watch
 
+namespace nn::watch {
+
+    // One step of a mover's part, its time noted.
+    template <typename Side>
+    inline bool step_of(Side& side, uint32_t number) {
+        const uint32_t from = clock();
+        const bool goes = side.step();
+        volatile uint32_t* const at = words() + kParts + 8 * number + kSteps;
+        *at = *at + clock() - from;
+        return goes;
+    }
+
+}  // namespace nn::watch
+
+// From a clock noted before to now, added to a slot.
+#define NN_MARK(name) name = nn::watch::clock()
+#define NN_SINCE(slot, name)                                                    \
+    nn::watch::words()[nn::watch::slot] = nn::watch::words()[nn::watch::slot] + \
+        nn::watch::clock() - (name)
+#define NN_STEP(side, number) nn::watch::step_of(side, number)
 #define NN_WAITING(sides) \
     const nn::watch::Waiting<sizeof...(sides)> nn_waiting(sides...)
 #define NN_PART() const nn::watch::Part nn_part
@@ -237,6 +259,9 @@ namespace nn::watch {
 #else
 
 #define NN_WAITING(sides)
+#define NN_MARK(name)
+#define NN_SINCE(slot, name)
+#define NN_STEP(side, number) side.step()
 #define NN_PART()
 #define NN_TIMED(slot, ...) (__VA_ARGS__)
 #define NN_SPAN(slot)
