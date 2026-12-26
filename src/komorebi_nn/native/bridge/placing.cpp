@@ -128,6 +128,64 @@ namespace knn {
         return nowhere;
     }
 
+    std::optional<Seam> seam_of(const Input& in, int cards) {
+        const Placement base = in.base.placement;
+        if (
+            base.kind != Placement::kSplit || in.shape().count() == 0 ||
+            in.shape().size() == kMaxRank
+        ) {
+            return std::nullopt;
+        }
+        const int64_t inner = in.base.shape.strides()[base.at];
+        const int64_t period = inner * in.base.shape[base.at];
+        for (int i = 0; i < in.shape().size(); ++i) {
+            const int64_t size = in.shape()[i], step = in.view.strides[i];
+            if (step <= 0 || period % step != 0 || size <= period / step) {
+                continue;
+            }
+            const Seam seam{i, period / step};
+            if (seam.inner > 1 && size % seam.inner == 0) {
+                const Lies now = lies(unfolded(in, seam), cards);
+                if (now.kept && now.at == Placement::split(i + 1)) {
+                    return seam;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    Dims unfolded(const Dims& shape, Seam seam) {
+        Dims out = shape;
+        const int64_t size = shape[seam.dim];
+        out[seam.dim] = size == 1 ? 1 : size / seam.inner;
+        out.insert(seam.dim + 1, size == 1 ? 1 : seam.inner);
+        return out;
+    }
+
+    Input unfolded(const Input& in, Seam seam) {
+        Input out = in;
+        const int64_t step = in.view.strides[seam.dim];
+        out.view.sizes = unfolded(in.view.sizes, seam);
+        out.view.strides[seam.dim] = step * seam.inner;
+        out.view.strides.insert(seam.dim + 1, step);
+        return out;
+    }
+
+    std::optional<Input> folded(const Input& in, Seam seam) {
+        Input out = in;
+        const int at = seam.dim;
+        const int64_t outer = in.view.sizes[at], inner = in.view.sizes[at + 1];
+        const int64_t step = in.view.strides[at + 1];
+        if (outer != 1 && inner != 1 && in.view.strides[at] != inner * step) {
+            return std::nullopt;
+        }
+        out.view.sizes[at] = outer * inner;
+        out.view.strides[at] = inner == 1 ? in.view.strides[at] : step;
+        out.view.sizes.erase(at + 1);
+        out.view.strides.erase(at + 1);
+        return out;
+    }
+
     Dims broadcast(const Dims& a, const Dims& b) {
         const Dims& longer = a.size() >= b.size() ? a : b;
         const Dims& shorter = a.size() >= b.size() ? b : a;

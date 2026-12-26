@@ -343,7 +343,9 @@ namespace knn::face {
                     )
                     : Placement::same()
             );
-            return make(bridge().place(elements(t), p), t.sizes(), t.scalar_type());
+            const auto role = dim ? Storage::Role::placed : Storage::Role::data;
+            const Tensor made = bridge().place(elements(t), p, role);
+            return make(made, t.sizes(), t.scalar_type());
         }
 
         // Puts `t`'s own storage at a placement, for good.
@@ -354,7 +356,9 @@ namespace knn::face {
             const T moved = placed(t, dim);
             TtStorage& st = storage_of(t);
             st.base = storage_of(moved).base;
+            st.constant.reset();
             st.everywhere = !dim;
+            keep_everywhere(t, st.everywhere);
         }
 
         // ---- block floats ----

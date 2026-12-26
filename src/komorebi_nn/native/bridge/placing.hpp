@@ -22,6 +22,22 @@ namespace knn {
     // The views that read an input placed `same` as a tensor placed `at`.
     std::vector<View> parts_of(const View& view, Placement at, int cards);
 
+    // A dim that is two of its base, `inner` elements of the second for each of the
+    // first: where the base is split along the second, each card has a stretch of every
+    // `inner`, and only a view with both dims lies split.
+    struct Seam {
+        int dim;
+        int64_t inner;
+    };
+
+    // The dim of a view that lies() finds nowhere for this reason alone.
+    std::optional<Seam> seam_of(const Input& in, int cards);
+    // The view with both dims, a size of 1 as 1 and 1; and with one again, null where
+    // its elements do not lie evenly along it.
+    Dims unfolded(const Dims& shape, Seam seam);
+    Input unfolded(const Input& in, Seam seam);
+    std::optional<Input> folded(const Input& in, Seam seam);
+
     // One way to run a call: where it wants each input, where its result is, the part
     // of the work its busiest card does, and the bytes exchanged for the result; open:
     // together with those of other results, later.

@@ -529,9 +529,10 @@ namespace knn {
         }
     }
 
-    // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
+    // Fitted to the calls of whole training steps; docs/internals/bridge.md says how
+    // near they are.
     Rates CardDevice::rates() const {
-        return {2.7e10, 5e13, 1.0e11, 3e-5};
+        return {3.0e11, 5e13, 7.0e10, 7e-5};
     }
 
     // The planners copy what their movers cannot read as it lies.
@@ -923,6 +924,40 @@ namespace knn {
                 }
                 plan::plan_tensors(
                     static_cast<plan::NormTerm>(term), from, see(out), at, commands
+                );
+            });
+    }
+
+    void CardDevice::moments(
+        const Operand& in, uint32_t dims, const Tensor& mean, const Tensor& var
+    ) {
+        run("reduce",
+            {var, mean, in.base},
+            CallKey::of(std::string_view("moments"), dims, in, mean, var),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                std::vector<plan::View> to{see(var), see(mean)};
+                for (plan::View& view : to) {  // this card's line
+                    view.sizes.erase(view.sizes.begin());
+                    view.strides.erase(view.strides.begin());
+                }
+                const Dims& sizes = in.local(see.card);
+                if (sizes.count() == 0) {
+                    for (const plan::View& view : to) {
+                        fill(view, 0, at, commands);
+                    }
+                    return;
+                }
+                plan::Steps values;
+                const plan::View from = see(in);
+                values.read(0, from);
+                plan::plan_reduce(
+                    {plan::ReduceOp::var, dims},
+                    values.give(0),
+                    values.inputs,
+                    list(sizes),
+                    to,
+                    at,
+                    commands
                 );
             });
     }

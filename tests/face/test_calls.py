@@ -79,7 +79,7 @@ def test_device_module():
 
 def test_accelerator():
     """What offloading libraries ask of the device in use."""
-    x = torch.ones(1000, device="tt")
+    x = torch.ones(1000, device="tt") + 1  # a constant alone may take none
     torch.accelerator.empty_cache()
     torch.accelerator.synchronize()
     assert torch.accelerator.memory_allocated() == torch.tt.memory_allocated() >= 4000

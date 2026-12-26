@@ -161,7 +161,23 @@ namespace knn {
         return in;
     }
 
-    Way Bridge::choose(const std::vector<Way>& ways, Inputs inputs, double seconds) {
+    double Bridge::seconds(double bytes, double multiplies) const {
+        return std::max(bytes / rates_.memory, multiplies / rates_.multiplies);
+    }
+
+    double Bridge::crossing(double bytes) const {
+        return rates_.start + bytes / rates_.link;
+    }
+
+    // The rules, in their order (docs/internals/bridge.md, "Where a tensor lies"): what
+    // the user placed is not moved while another way is left; a call follows the split
+    // its operands have, and a way that leaves it pays for the way back; of operands
+    // that every card has whole, a large result is split and a small one is not, but
+    // for work that pays for bringing it back; weights, and what is made of them alone,
+    // are no such operands.
+    Way Bridge::choose(
+        const std::vector<Way>& ways, Inputs inputs, double seconds, double made
+    ) {
         for (const Input& in : inputs) {
             usable(in);
         }
@@ -169,26 +185,80 @@ namespace knn {
         if (cards_ == 1) {
             return ways.back();
         }
-        const Way* best = nullptr;
-        double least = 0;
+        std::vector<Lies> now;
+        bool split = false, data = false;
+        for (const Input& in : inputs) {
+            now.push_back(in ? lies(in, cards_) : Lies{});
+            split = split || (in && !(now.back().kept && now.back().at == kSame));
+            data = data || (in && in.base.storage->role == Storage::Role::data);
+        }
+        const bool splits = !split && data && made >= split_from_;
+
+        struct Price {
+            bool follows = false;  // reads what is split where it is, and stays there
+            int leaves = 0;        // operands the user placed that it moves
+            double time = 0;
+        };
+
+        std::vector<Price> prices;
+        bool any = false;
         for (const Way& way : ways) {
-            double time = way.part * seconds;
-            time += way.bytes / rates_.link;
-            time += way.bytes && !way.open ? rates_.start : 0;
-            time += way.out == kSame ? 0 : rates_.start;
+            Price price;
+            double moves = 0;
+            bool reads = false;
             for (size_t k = 0; k < inputs.size(); ++k) {
-                time += inputs[k] ? moving(inputs[k], way.inputs[k]) : 0;
+                if (!inputs[k]) {
+                    continue;
+                }
+                const double take = moving(inputs[k], now[k], way.inputs[k]);
+                const auto role = inputs[k].base.storage->role.load();
+                price.leaves += take > 0 && role == Storage::Role::placed;
+                moves += take;
+                reads = reads || (now[k].at == way.inputs[k] && !(now[k].at == kSame));
             }
-            if (!best || time < least) {
-                best = &way;
-                least = time;
+            price.follows = (moves == 0 && reads && way.out.kind == Placement::kSplit);
+            price.time = way.part * seconds + moves;
+            if (way.bytes && !(way.open && reads)) {
+                price.time += crossing(way.bytes);
+            }
+            any = any || price.follows;
+            prices.push_back(price);
+        }
+        size_t best = ways.size();
+        for (size_t k = 0; k < ways.size(); ++k) {
+            Price& price = prices[k];
+            const bool parts = ways[k].out.kind == Placement::kSplit;
+            if (parts && ways[k].part >= 1) {
+                continue;  // a dim of 1: all of it on one card
+            }
+            if (parts && !price.follows && (any || !(split || splits))) {
+                price.time += crossing(made / 4);  // back to where the others are
+            }
+            if (splits && !parts) {
+                price.time += 1e9;  // only where nothing can be split
+            }
+            if (best == ways.size()) {
+                best = k;
+                continue;
+            }
+            const Price& least = prices[best];
+            const double less = least.time - price.time, same = 1e-9 * least.time;
+            const bool outer = (
+                parts && ways[best].out.kind == Placement::kSplit &&
+                ways[k].out.at < ways[best].out.at
+            );
+            if (
+                price.leaves != least.leaves
+                    ? price.leaves < least.leaves
+                    : less > same || (less >= -same && outer)
+            ) {
+                best = k;
             }
         }
-        return *best;
+        return ways[best];
     }
 
-    double Bridge::moving(const Input& in, Placement at) {
-        const Lies now = lies(in, cards_);
+    double Bridge::moving(const Input& in, const Lies& now, Placement at) {
         if (now.kept && (now.at == at || now.at == kSame)) {
             return 0;
         }
@@ -198,7 +268,9 @@ namespace knn {
         const int64_t count = (
             now.kept ? std::min(in.shape().count(), in.base.count()) : in.base.count()
         );
-        return rates_.start + bytes_of(in.dtype(), count) / rates_.link;
+        // of two cards each sends its half, or what the other needs of it
+        const double sent = now.kept && !(at == kSame) ? 1.0 / cards_ : 1;
+        return crossing(sent * bytes_of(in.dtype(), count) / cards_);
     }
 
     // ---- copies ----
@@ -222,9 +294,7 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(
-        const Tensor& base, Placement at, const Dims& order, int bits
-    ) {
+    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order, int bits) {
         if (order.empty() && base.placement == at) {
             return base;
         }
@@ -360,16 +430,29 @@ namespace knn {
 
     }  // namespace
 
-    Tensor Bridge::exchanged(const Tensor& in, Placement at, DType dtype) {
-        const Tensor out = fresh(dtype, in.shape, at);
-        if (out.count()) {
+    std::vector<Tensor> Bridge::exchanged(
+        std::span<const Tensor> in, Placement at, DType dtype
+    ) {
+        std::vector<Tensor> from, to, out;
+        for (const Tensor& each : in) {
+            out.push_back(fresh(dtype, each.shape, at));
+            if (each.count()) {
+                from.push_back(each);
+                to.push_back(out.back());
+                counters_.exchanged_bytes += bytes_of(each.dtype, each.count());
+            }
+        }
+        if (!from.empty()) {
             ++counters_.exchanges;
-            counters_.exchanged_bytes += bytes_of(in.dtype, in.count());
             with_room([&] {
-                device_->exchange(in, out);
+                device_->exchange(from, to);
             });
         }
         return out;
+    }
+
+    Tensor Bridge::exchanged(const Tensor& in, Placement at, DType dtype) {
+        return exchanged({&in, 1}, at, dtype)[0];
     }
 
     Tensor Bridge::combined(const Tensor& partial, DType dtype, bool open) {
@@ -747,13 +830,17 @@ namespace knn {
         }
     }
 
-    Tensor Bridge::place(const Input& in, Placement at) {
+    Tensor Bridge::place(const Input& in, Placement at, Storage::Role role) {
         at = normal(at);
         const Lies now = lies(usable(in), cards_);
-        if (now.kept && !(now.at == at) && !(now.at == kSame)) {
-            return exchanged(dense(in), at, in.dtype());
-        }
-        return contiguous(operand(in, at, Call::write, 1));
+        const bool crosses = now.kept && !(now.at == at) && !(now.at == kSame);
+        const Tensor out = (
+            crosses
+                ? exchanged(dense(in), at, in.dtype())
+                : contiguous(operand(in, at, Call::write, 1))
+        );
+        out.storage->role = role;
+        return out;
     }
 
     Tensor Bridge::dense(const Input& in) {
@@ -819,6 +906,15 @@ namespace knn {
             aligned.push_back(with_rank(usable(in), out_shape.size()));
         }
 
+        std::optional<Seam> seam;
+        for (size_t n = 0; n < aligned.size() && cards_ > 1 && !seam; ++n) {
+            seam = seam_of(aligned[n], cards_);
+        }
+        for (const Step& s : program.steps) {
+            if (s.op == Op::index && s.a == (seam ? seam->dim : -1)) {
+                seam.reset();
+            }
+        }
         const uint64_t drawn = random_count(out_shape);
         for (const Draw& draw : program.draws) {
             require(
@@ -831,7 +927,21 @@ namespace knn {
         if (!even.empty()) {
             even[even.size() - 1] = (even.back() + 1) / 2 * 2;
         }
-        const Dims steps = even.strides();
+        Dims steps = even.strides();
+        if (seam) {
+            steps = unfolded(Input(aligned[0].base, {out_shape, steps, 0}), *seam)
+                        .view.strides;
+            out_shape = unfolded(out_shape, *seam);
+            for (Input& in : aligned) {
+                in = unfolded(in, *seam);
+            }
+            for (Input& to : into) {
+                to = to ? unfolded(to, *seam) : to;
+            }
+            for (Step& s : program.steps) {
+                s.a += s.op == Op::index && s.a > seam->dim;
+            }
+        }
 
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
@@ -861,11 +971,28 @@ namespace knn {
             }
         }
 
-        // Where it runs: where the first tensor it writes in place is, else the way of
-        // least time.
+        // Where it runs: where a weight is that it writes in place, or what the user
+        // placed; else where the first tensor is that it writes in place; else as
+        // choose() says.
+        const auto stays = [&](size_t k) {
+            return given(k) && into[k].base.storage->role != Storage::Role::data;
+        };
+        size_t leads = 0;
+        for (size_t k = results; k-- > 0;) {
+            leads = stays(k) ? k : leads;
+        }
+        const auto wide_as = [&](const Input& in) {
+            return in.shape().count() == out_shape.count();
+        };
+        // One that every card has whole goes where the others are: its part is there.
+        const bool joins = cards_ > 1 && given(0) && !stays(leads) &&
+            is_whole(into[0]) && into[0].base.placement == kSame &&
+            std::any_of(aligned.begin(), aligned.end(), [&](const Input& in) {
+                return wide_as(in) && lies(in, cards_).at.kind == Placement::kSplit;
+            });
         std::vector<Operand> outputs(results);
         std::vector<Input> made(results);
-        Placement at = placement_for(dtypes[0], out_shape);
+        Placement at = inputs.empty() ? placement_for(dtypes[0], out_shape) : kSame;
         // Outputs written through views of one tensor stay together when it moves.
         const auto moved = [&](size_t k, const Tensor& to) {
             const Tensor from = into[k].base;
@@ -875,10 +1002,10 @@ namespace knn {
                 }
             }
         };
-        if (given(0)) {
-            outputs[0] = target(into[0]);
-            moved(0, outputs[0].base);
-            at = outputs[0].placement;
+        if (given(leads) && !joins) {
+            outputs[leads] = target(into[leads]);
+            moved(leads, outputs[leads].base);
+            at = outputs[leads].placement;
             ++counters_.calls;
         } else if (!inputs.empty()) {
             std::vector<Way> ways;
@@ -906,12 +1033,19 @@ namespace knn {
                 }
             }
             way(kSame);
-            const double steps = static_cast<double>(program.steps.size()) + 1;
-            at = choose(ways, aligned, out_shape.count() * steps / rates_.elements).out;
+            double all = 0, made = 0;
+            for (const Input& in : aligned) {
+                all += static_cast<double>(bytes_of(in.dtype(), in.shape().count()));
+            }
+            for (const DType dtype : dtypes) {
+                made += static_cast<double>(bytes_of(dtype, out_shape.count()));
+            }
+            at = choose(ways, aligned, seconds(all + made), made).out;
         }
         // Outputs elsewhere are made new: a whole one replaces its tensor, a view is
         // written after.
         std::vector<bool> after(results, false);
+        const auto role = made_of(aligned);
         const auto wide = [&](const Input& in) {
             return is_float(in.dtype()) && in.shape() == out_shape;
         };
@@ -920,7 +1054,7 @@ namespace knn {
                 return !wide(in) || in_rows(in);
             });
         for (size_t k = 0; k < results; ++k) {
-            if (k > 0 && given(k) && lies(into[k], cards_).at == at) {
+            if (!outputs[k] && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
                 moved(k, outputs[k].base);
             }
@@ -931,13 +1065,14 @@ namespace knn {
             if (direct) {
                 made[k] = outputs[k].base;
             } else {
-                after[k] = given(k) && !is_whole(into[k]);
+                after[k] = given(k) && (!is_whole(into[k]) || stays(k));
                 made[k] = (
                     image && !given(k)
                         ? fresh_image(dtypes[k], out_shape, at)
                         : Input(fresh(dtypes[k], out_shape, at, rows))
                 );
                 outputs[k] = located(made[k], at);
+                made[k].base.storage->role = role;
             }
         }
         std::vector<Operand> operands;
@@ -972,8 +1107,30 @@ namespace knn {
         std::vector<Input> out;
         for (size_t k = 0; k < results; ++k) {
             out.push_back(permuted(given(k) ? into[k] : made[k], back));
+            if (seam) {
+                out[k] = joined(out[k], *seam);
+            }
         }
         return out;
+    }
+
+    Storage::Role Bridge::made_of(Inputs inputs) {
+        auto role = Storage::Role::weight;
+        for (const Input& in : inputs) {
+            const auto its = in.base.storage->role.load();
+            if (its == Storage::Role::data) {
+                return its;
+            }
+            role = its == Storage::Role::placed ? its : role;
+        }
+        return inputs.empty() ? Storage::Role::data : role;
+    }
+
+    Input Bridge::joined(const Input& in, Seam seam) {
+        if (const auto out = folded(in, seam)) {
+            return *out;
+        }
+        return *folded(Input(move(in)), seam);
     }
 
     Input Bridge::pixels(const Input& in) {
@@ -1006,9 +1163,39 @@ namespace knn {
     }
 
     Tensor Bridge::filled(DType dtype, const Dims& shape, double value) {
+        return filled(dtype, shape, value, placement_for(dtype, shape));
+    }
+
+    Tensor Bridge::filled(
+        DType dtype, const Dims& shape, double value, Placement placement
+    ) {
+        const Input out(empty(dtype, shape, placement));
         Expr e;
         e.output(e.scalar(value, is_float(dtype) ? Kind::f : Kind::i));
-        return map(e, {}, {&dtype, 1}, &shape)[0].base;
+        return map(e, {}, {&dtype, 1}, &shape, {&out, 1})[0].base;
+    }
+
+    bool Bridge::parts(const Input& in) const {
+        return cards_ > 1 && !(in.base.placement == kSame);
+    }
+
+    Placement Bridge::place_beside(
+        const Dims& shape, DType dtype, const View& view, const Input& value
+    ) const {
+        const Lies there = lies(value, cards_);
+        if (there.kept && there.at == kSame) {
+            return placement_for(dtype, shape);
+        }
+        for (int d = 0; there.kept && d < shape.size(); ++d) {
+            Tensor split;
+            split.shape = shape;
+            split.placement = Placement::split(d);
+            const Lies now = lies({split, view}, cards_);
+            if (now.kept && now.at == there.at) {
+                return split.placement;
+            }
+        }
+        return kSame;
     }
 
     // ---- reduce ----
@@ -1023,6 +1210,24 @@ namespace knn {
         bool open
     ) {
         usable(in);
+        if (
+            const auto seam = cards_ > 1 && !keep ? seam_of(in, cards_) : std::nullopt
+        ) {
+            if (
+                dims >> seam->dim & 1 && op != ReduceOp::argmax &&
+                op != ReduceOp::argmin
+            ) {
+                const uint32_t below = (1u << seam->dim) - 1;
+                const uint32_t apart = (
+                    (dims & below) | (3u << seam->dim) | (dims & ~(below * 2 + 1)) << 1
+                );
+                return (
+                    reduce(
+                        op, unfolded(in, *seam), apart, keep, dtype, correction, open
+                    )
+                );
+            }
+        }
         const Dims& shape = in.shape();
         const Dims out_shape = reduced(shape, dims, keep);
         if (op == ReduceOp::argmax || op == ReduceOp::argmin) {
@@ -1077,7 +1282,12 @@ namespace knn {
             ways.push_back({{now.at}, now.at});
         }
         ways.push_back({{kSame}, kSame});
-        const Way way = choose(ways, {&in, 1}, shape.count() / rates_.elements);
+        const Way way = choose(
+            ways,
+            {&in, 1},
+            seconds(bytes_of(in.dtype(), shape.count())),
+            bytes_of(dtype, out_shape.count())
+        );
         const Operand from = operand(in, way.inputs[0], Call::reduce, 0);
         const bool partial = way.out.kind == Placement::kPartial;
         const Tensor out = (
@@ -1134,7 +1344,7 @@ namespace knn {
         return split ? combined(out, DType::fp32) : out;
     }
 
-    Placement Bridge::along(const Input& in, int dim, double steps) {
+    Placement Bridge::along(const Input& in, int dim, double passes) {
         std::vector<Way> ways;
         for (int i = 0; i < in.shape().size(); ++i) {
             if (i != dim && in.shape()[i] >= cards_) {
@@ -1147,11 +1357,20 @@ namespace knn {
             ways.push_back({{now.at}, now.at});
         }
         ways.push_back({{kSame}, kSame});
-        return choose(ways, {&in, 1}, in.shape().count() * steps / rates_.elements).out;
+        const auto bytes = (
+            static_cast<double>(bytes_of(in.dtype(), in.shape().count()))
+        );
+        return choose(ways, {&in, 1}, seconds(passes * bytes), bytes).out;
     }
 
-    Tensor Bridge::softmax(const Input& in, int dim, bool log, DType dtype) {
-        const Placement at = along(in, dim, 8);
+    Input Bridge::softmax(const Input& in, int dim, bool log, DType dtype) {
+        if (const auto seam = cards_ > 1 ? seam_of(in, cards_) : std::nullopt) {
+            if (seam->dim != dim) {
+                const int at = dim + (dim > seam->dim);
+                return joined(softmax(unfolded(in, *seam), at, log, dtype), *seam);
+            }
+        }
+        const Placement at = along(in, dim, 3);
         const Tensor out = fresh(dtype, in.shape(), at);
         if (out.count()) {
             device_->softmax(operand(in, at, Call::softmax, 0), dim, log, out);
@@ -1159,9 +1378,16 @@ namespace knn {
         return out;
     }
 
-    Tensor Bridge::softmax_backward(
+    Input Bridge::softmax_backward(
         const Input& g, const Input& y, int dim, bool log, DType dtype
     ) {
+        if (const auto seam = cards_ > 1 ? seam_of(y, cards_) : std::nullopt) {
+            if (seam->dim != dim) {
+                const int at = dim + (dim > seam->dim);
+                const Input a = unfolded(g, *seam), b = unfolded(y, *seam);
+                return joined(softmax_backward(a, b, at, log, dtype), *seam);
+            }
+        }
         const Placement at = along(y, dim, 4);
         const Tensor dx = fresh(dtype, y.shape(), at);
         if (dx.count()) {
@@ -1198,7 +1424,8 @@ namespace knn {
                 if (!(dims >> i & 1) && shape[i] >= cards) {
                     ways.push_back({{at}, at, part});
                 } else if (now.kept && now.at == at) {
-                    ways.push_back({{at}, at, 3 * part, 8.0 * stats});
+                    // two passes as in one command, and its statistics cross once
+                    ways.push_back({{at}, at, part, 8.0 * stats});
                 }
             }
             ways.push_back({{kSame}, kSame});
@@ -1307,36 +1534,22 @@ namespace knn {
         const auto ways = (
             normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count())
         );
-        const Placement at = choose(ways, {&x, 1}, 8.0 * shape.count() / rates_.elements).out;
+        const auto bytes = static_cast<double>(bytes_of(like, shape.count()));
+        const Placement at = choose(ways, {&x, 1}, seconds(3 * bytes), bytes).out;
         Normalized out;
         if (at.kind == Placement::kSplit && (dims >> at.at & 1)) {
+            std::tie(out.mean, out.rstd) = statistics(x, at, dims, eps, center);
             std::vector<Input> read{x};
-            if (center) {
-                out.mean = reduce(ReduceOp::mean, x, dims, true, f);
-                read.push_back(out.mean);
-            }
-            Expr square;
-            Value v = square.input(like);
-            v = center ? v - square.input(f) : v;
-            square.output(v * v);
-            const Input squares = map(square, read, {&f, 1})[0];
-            const Input var = reduce(ReduceOp::mean, squares, dims, true, f);
-            Expr root;
-            root.output(rsqrt(root.input(f) + eps));
-            out.rstd = map(root, {&var, 1}, {&f, 1})[0];
             Expr scale;
-            v = scale.input(like);
-            v = center ? v - scale.input(f) : v;
-            v = v * scale.input(f);
-            read.push_back(out.rstd);
-            if (weight) {
-                v = v * scale.input(weight.dtype());
-                read.push_back(weight);
-            }
-            if (bias) {
-                v = v + scale.input(bias.dtype());
-                read.push_back(bias);
-            }
+            Value v = scale.input(like);
+            const auto with = [&](const Input& in) {
+                read.push_back(in);
+                return scale.input(in.dtype());
+            };
+            v = center ? v - with(out.mean) : v;
+            v = v * with(out.rstd);
+            v = weight ? v * with(weight) : v;
+            v = bias ? v + with(bias) : v;
             scale.output(tail_of(v, tail, like == DType::bf16));
             out.y = map(scale, read, {&like, 1})[0];
             return out;
@@ -1391,6 +1604,117 @@ namespace knn {
         return {as_seen(y, x), mean, rstd};
     }
 
+    std::pair<Tensor, Tensor> Bridge::statistics(
+        const Input& x, Placement at, uint32_t dims, double eps, bool center
+    ) {
+        const DType f = DType::fp32;
+        const Dims stats = reduced(x.shape(), dims, true);
+        Dims lines = stats;
+        lines.insert(0, cards_);
+        const Placement line = Placement::split(0);
+        const Tensor own[] = {fresh(f, lines, line), fresh(f, lines, line)};
+        device_->moments(operand(x, at, Call::reduce, 0), dims, own[0], own[1]);
+        // together: the cards cross once a layer
+        const std::vector<Tensor> all = exchanged(own, kSame, f);
+        std::vector<Input> read;
+        Expr e;
+        std::vector<Value> means, vars;
+        Value mean = e.scalar(0, Kind::f), var = mean;
+        for (int c = 0; c < cards_; ++c) {
+            for (const Tensor& each : all) {
+                Input in(each, View::whole(lines));
+                in.view.offset = c * in.view.strides[0];
+                in.view.sizes.erase(0);
+                in.view.strides.erase(0);
+                read.push_back(in);
+            }
+            means.push_back(e.input(f));
+            vars.push_back(e.input(f));
+        }
+        const auto part = [&](int c) {
+            const Range range = extent(x.shape()[at.at], cards_, c);
+            return static_cast<double>(range.size) / x.shape()[at.at];
+        };
+        for (int c = 0; c < cards_ && center; ++c) {
+            mean = c ? mean + means[c] * part(c) : means[c] * part(c);
+        }
+        for (int c = 0; c < cards_; ++c) {
+            const Value off = center ? means[c] - mean : means[c];
+            const Value term = (vars[c] + off * off) * part(c);
+            var = c ? var + term : term;
+        }
+        std::vector<DType> dtypes{f};
+        e.output(rsqrt(var + eps));
+        if (center) {
+            e.output(mean);
+            dtypes.push_back(f);
+        }
+        const auto made = map(e, read, dtypes);
+        return {center ? made[1].base : Tensor{}, made[0].base};
+    }
+
+    // With n = (x - mean) rstd over N elements, and weight one number for them all: the
+    // sums of grad and of grad n, which are the gradients of bias and weight, cross
+    // together, and dx = rstd weight (grad - sum(grad) / N - n sum(grad n) / N).
+    Bridge::NormalizeGrads Bridge::gradients_in_steps(
+        const Input& grad,
+        const Input& x,
+        const Input& mean,
+        const Input& rstd,
+        uint32_t dims,
+        const Input& weight,
+        Placement at,
+        std::array<bool, 3> wanted
+    ) {
+        const DType f = DType::fp32, like = x.dtype();
+        const Dims stats = reduced(x.shape(), dims, true);
+        const bool level = mean || wanted[2];  // whether the sum of grad is asked for
+        const auto read = [&](const Input& in, int position) {
+            const Placement there = in ? beside(in.shape(), at) : kSame;
+            return operand(in, there, Call::normalize_backward, position);
+        };
+        std::vector<Tensor> terms, sums;
+        for (int k = 0; k < 1 + level; ++k) {
+            terms.push_back(fresh(f, stats, Placement::partial()));
+            sums.push_back(fresh(f, stats, kSame));
+        }
+        device_->normalize_backward(
+            read(grad, 0),
+            read(x, 1),
+            read(mean, 2),
+            read(rstd, 3),
+            Operand{},
+            dims,
+            Operand{},
+            terms[0],
+            level ? terms[1] : Tensor{}
+        );
+        ++counters_.exchanges;
+        with_room([&] {
+            device_->combine(terms, sums);
+        });
+        NormalizeGrads out;
+        out.weight = wanted[1] ? Input(sums[0]) : Input{};
+        out.bias = wanted[2] ? Input(sums[1]) : Input{};
+        if (wanted[0]) {
+            const double over = static_cast<double>(stats.count()) / x.shape().count();
+            Expr e;
+            std::vector<Input> given;
+            const auto with = [&](const Input& in) {
+                given.push_back(in);
+                return e.input(in.dtype());
+            };
+            const Value vx = with(x), g = with(grad), r = with(rstd);
+            const Value n = (mean ? vx - with(mean) : vx) * r;
+            Value left = g - n * (with(sums[0]) * over);
+            left = mean ? left - with(sums[1]) * over : left;
+            left = left * r;
+            e.output(weight ? left * with(weight) : left);
+            out.x = map(e, given, {&like, 1})[0];
+        }
+        return out;
+    }
+
     Bridge::NormalizeGrads Bridge::normalize_backward_in_order(
         const Input& grad,
         const Input& x,
@@ -1419,8 +1743,13 @@ namespace knn {
         const auto ways = (
             normalize_ways(shape, dims, lies(x, cards_), cards_, rstd.shape().count())
         );
-        const Placement at = choose(ways, {&x, 1}, 12.0 * shape.count() / rates_.elements).out;
+        const auto bytes = static_cast<double>(bytes_of(like, shape.count()));
+        const Placement at = choose(ways, {&x, 1}, seconds(5 * bytes), bytes).out;
         const bool split = at.kind == Placement::kSplit;
+        const Dims stats = reduced(shape, dims, true);
+        if (split && (dims >> at.at & 1) && affine == stats) {
+            return gradients_in_steps(grad, x, mean, rstd, dims, weight, at, wanted);
+        }
         if (split && (dims >> at.at & 1)) {
             // xn = (x - mean) r, g = grad weight, r = rstd:
             // dx = r (g - mean(g) - xn mean(g xn)), the means over all cards.
@@ -1509,7 +1838,33 @@ namespace knn {
 
     // ---- contract ----
 
-    Tensor Bridge::matmul(
+    Operand Bridge::folded_inner(const Input& in, Seam seam, int position) {
+        const Placement at = Placement::split(seam.dim + 1);
+        Operand out = operand(unfolded(in, seam), at, Call::matmul, position);
+        const auto even = [&](const View& v) {
+            return (
+                v.strides[seam.dim] == v.sizes[seam.dim + 1] * v.strides[seam.dim + 1]
+            );
+        };
+        if (!std::all_of(out.views.begin(), out.views.end(), even)) {
+            out = Operand(contiguous(out), cards_);
+        }
+        for (View& view : out.views) {  // on its card the dim is one again
+            view.sizes[seam.dim] *= view.sizes[seam.dim + 1];
+            view.strides[seam.dim] = view.strides[seam.dim + 1];
+            view.sizes.erase(seam.dim + 1);
+            view.strides.erase(seam.dim + 1);
+        }
+        out.shape = in.shape();
+        out.placement = Placement::split(seam.dim);
+        return (
+            out.whole() || device_->takes(Call::matmul, position, out)
+                ? out
+                : Operand(contiguous(out), cards_)
+        );
+    }
+
+    Input Bridge::matmul(
         const Input& a_in, const Input& b_in, const Input& bias, DType dtype, bool open
     ) {
         require(
@@ -1546,6 +1901,49 @@ namespace knn {
             );
         }
 
+        const auto sum = static_cast<double>(bytes_of(DType::fp32, shape.count()));
+        const auto seam = cards_ > 1 ? seam_of(a, cards_) : std::nullopt;
+        if (seam && seam->dim < col) {  // more rows, or more matrices
+            const Input more = unfolded(a, *seam);
+            Input by = b;
+            if (b.shape().size() == rank && seam->dim < row) {
+                by = unfolded(b, *seam);
+            } else if (b.shape().size() == rank && rank > 2) {
+                by.view.sizes.insert(row, 1);
+                by.view.strides.insert(row, 0);
+            }
+            return joined(matmul(more, by, bias, dtype, open), *seam);
+        }
+        // Of a sum over places the order is nothing: each card takes those it has.
+        const auto inner = seam || cards_ == 1 ? seam : seam_of(b, cards_);
+        if (inner && (seam || inner->dim == br) && !bias) {
+            const auto there = [&](const Input& in, int dim) {
+                const Lies now = lies(unfolded(in, {dim, inner->inner}), cards_);
+                const bool parts = (
+                    now.at == kSame || now.at == Placement::split(dim + 1)
+                );
+                return now.kept && parts;
+            };
+            const auto bytes = (
+                static_cast<double>(
+                    bytes_of(a.dtype(), as.count()) + bytes_of(b.dtype(), bs.count())
+                )
+            );
+            if (there(a, col) && there(b, br) && (open || sum < bytes)) {
+                usable(a);
+                usable(b);
+                ++counters_.calls;
+                const Tensor part = fresh(DType::fp32, shape, Placement::partial());
+                device_->matmul(
+                    folded_inner(a, {col, inner->inner}, 0),
+                    folded_inner(b, {br, inner->inner}, 1),
+                    {},
+                    part
+                );
+                return combined(part, dtype, open);
+            }
+        }
+
         std::vector<Way> ways;
         for (int i = 0; i < row; ++i) {
             if (shape[i] > 1) {
@@ -1568,23 +1966,21 @@ namespace knn {
             {on_col, Placement::split(br), kSame},
             Placement::partial(),
             share(as[col]),
-            static_cast<double>(bytes_of(DType::fp32, shape.count())),
+            sum,
             open && !bias
         });
         ways.push_back({{kSame, kSame, kSame}, kSame});
-        if (
-            lies(a, cards_).at == kSame && lies(b, cards_).at == kSame &&
-            bytes_of(dtype, shape.count()) < split_from_
-        ) {
-            // A small result stays whole: every call that reads it would fetch it.
-            ways.erase(ways.begin(), ways.end() - 1);
-        }
         const Input inputs[] = {a, b, bias};
+        const auto made = static_cast<double>(bytes_of(dtype, shape.count()));
+        const double all = (
+            made + bytes_of(a.dtype(), as.count()) + bytes_of(b.dtype(), bs.count())
+        );
         const Way way = (
             choose(
                 ways,
                 inputs,
-                static_cast<double>(shape.count()) * as[col] / rates_.multiplies
+                seconds(all, static_cast<double>(shape.count()) * as[col]),
+                made
             )
         );
         const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
@@ -1644,7 +2040,8 @@ namespace knn {
             choose(
                 ways,
                 inputs,
-                static_cast<double>(shape.count()) * as[0] * as[2] / rates_.multiplies
+                seconds(0, static_cast<double>(shape.count()) * as[0] * as[2]),
+                bytes_of(dtype, shape.count())
             )
         );
         const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
@@ -1700,7 +2097,9 @@ namespace knn {
         ways.push_back({{kSame, kSame, kSame}, kSame});
         const Input inputs[] = {x, w, bias};
         const double work = static_cast<double>(shape.count()) * count_from(ws, 1);
-        const Way way = choose(ways, inputs, work / rates_.multiplies);
+        const Way way = (
+            choose(ways, inputs, seconds(0, work), bytes_of(dtype, shape.count()))
+        );
         const Operand from = image(x, way.inputs[0], Call::conv, 0);
         // else the planner's copy has every group's outputs in columns of their own
         const bool columns = groups == 1 || ws[0] / groups % 32 == 0;
@@ -1743,7 +2142,9 @@ namespace knn {
         const double work = (
             static_cast<double>(grad.shape().count()) * count_from(w.shape(), 1)
         );
-        const Way way = choose(ways, inputs, work / rates_.multiplies);
+        const Way way = (
+            choose(ways, inputs, seconds(0, work), bytes_of(dtype, x_shape.count()))
+        );
         const Operand from = image(grad, way.inputs[0], Call::conv_input_grad, 0);
         const Operand by = operand(w, way.inputs[1], Call::conv_input_grad, 1);
         const Operand out = new_image(dtype, x_shape, way.out);
@@ -1780,7 +2181,9 @@ namespace knn {
         const double work = (
             static_cast<double>(grad.shape().count()) * count_from(w_shape, 1)
         );
-        const Way way = choose(ways, inputs, work / rates_.multiplies);
+        const Way way = (
+            choose(ways, inputs, seconds(0, work), bytes_of(dtype, w_shape.count()))
+        );
         const Operand from = image(grad, way.inputs[0], Call::conv_weight_grad, 0);
         const Operand by = image(x, way.inputs[1], Call::conv_weight_grad, 1);
         const bool partial = way.out.kind == Placement::kPartial;
@@ -1893,7 +2296,8 @@ namespace knn {
             choose(
                 attention_ways(q, k, how, 3, cards_),
                 inputs,
-                attention_work(q, k, v) / rates_.multiplies
+                seconds(0, attention_work(q, k, v)),
+                bytes_of(q.dtype(), shape.count())
             )
         );
         Operand from[4];
@@ -1940,7 +2344,8 @@ namespace knn {
             choose(
                 attention_ways(q, k, how, 6, cards_),
                 inputs,
-                2 * attention_work(q, k, v) / rates_.multiplies
+                seconds(0, 2 * attention_work(q, k, v)),
+                bytes_of(q.dtype(), q.shape().count())
             )
         );
         Operand from[7];
@@ -1997,7 +2402,8 @@ namespace knn {
                 {{kSame}, kSame}
             },
             {&x, 1},
-            steps / rates_.elements
+            seconds(steps * bytes_of(x.dtype(), 1)),
+            bytes_of(x.dtype(), shape.count())
         ).out;
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
@@ -2100,7 +2506,8 @@ namespace knn {
             }
         }
         ways.push_back({std::vector<Placement>(parts.size(), kSame), kSame});
-        const Placement at = choose(ways, parts, shape.count() / rates_.elements).out;
+        const auto bytes = static_cast<double>(bytes_of(dtype, shape.count()));
+        const Placement at = choose(ways, parts, seconds(2 * bytes), bytes).out;
         std::vector<Operand> from;
         for (const Input& in : parts) {
             from.push_back(
@@ -2118,7 +2525,12 @@ namespace knn {
         return permuted(made, inverse(order));
     }
 
-    Tensor Bridge::gather(const Input& in, int dim, const Input& index) {
+    Input Bridge::gather(const Input& in, int dim, const Input& index) {
+        const auto seam = cards_ > 1 ? seam_of(in, cards_) : std::nullopt;
+        if (seam && seam->dim != dim && index.shape().size() == in.shape().size()) {
+            const Input from = unfolded(in, *seam), by = unfolded(index, *seam);
+            return joined(gather(from, dim + (dim > seam->dim), by), *seam);
+        }
         const Dims &is = in.shape(), &xs = index.shape();
         require(index.dtype() == DType::i32, "gather: the index is not i32");
         bool fits = is.size() == xs.size();
@@ -2147,7 +2559,8 @@ namespace knn {
         ways.push_back({{kSame, on_dim}, on_dim, share(xs[dim])});
         ways.push_back({{kSame, kSame}, kSame});
         const Input inputs[] = {in, index};
-        const Way way = choose(ways, inputs, 2.0 * shape.count() / rates_.elements);
+        const auto made = static_cast<double>(bytes_of(in.dtype(), shape.count()));
+        const Way way = choose(ways, inputs, seconds(2 * made), made);
         const Operand from = operand(in, way.inputs[0], Call::gather, 0);
         const Operand by = operand(index, way.inputs[1], Call::gather, 1);
         const Tensor out = fresh(in.dtype(), shape, way.out);
@@ -2208,10 +2621,44 @@ namespace knn {
         return onto;
     }
 
+    Tensor Bridge::added_rows(
+        const Input& index, const Input& source, int64_t rows, DType dtype, bool open
+    ) {
+        const Dims shape{rows, source.shape()[1]};
+        const Placement s0 = Placement::split(0), s1 = Placement::split(1);
+        const DType f = DType::fp32;
+        const auto sum = static_cast<double>(bytes_of(f, shape.count()));
+        const auto made = static_cast<double>(bytes_of(dtype, shape.count()));
+        const std::vector<Way> ways{
+            {{s0, s0}, Placement::partial(), share(source.shape()[0]), sum, open},
+            {{kSame, s1}, s1, share(shape[1])},
+            {{kSame, kSame}, kSame}
+        };
+        const Input inputs[] = {index, source};
+        const double bytes = bytes_of(source.dtype(), source.shape().count()) + made;
+        const Way way = choose(ways, inputs, seconds(bytes), made);
+        const bool partial = way.out.kind == Placement::kPartial;
+        const DType held = partial ? f : dtype;
+        const Input from = cast(source, held);
+        Tensor out = filled(held, shape, 0, partial ? kSame : way.out);
+        device_->scatter(
+            ScatterOp::add,
+            out,
+            operand(index, way.inputs[0], Call::scatter, 1),
+            operand(from, way.inputs[1], Call::scatter, 2),
+            0
+        );
+        if (!partial) {
+            return out;
+        }
+        out.placement = way.out;  // each card has added its own
+        return combined(out, dtype, open);
+    }
+
     std::pair<Tensor, Tensor> Bridge::scan(
         ScanOp op, const Input& in, int dim, DType dtype
     ) {
-        const Placement at = along(in, dim, 1);
+        const Placement at = along(in, dim, 2);
         const bool places = op == ScanOp::max || op == ScanOp::min;
         const Tensor out = fresh(dtype, in.shape(), at);
         const Tensor indices = places ? fresh(DType::i32, in.shape(), at) : Tensor{};
@@ -2230,7 +2677,7 @@ namespace knn {
                 std::to_string(in.shape()[dim]) + " along dim " + std::to_string(dim)
             );
         }
-        const Placement at = along(in, dim, 32);
+        const Placement at = along(in, dim, 16);
         Dims shape = in.shape();
         shape[dim] = count;
         const Tensor out = fresh(in.dtype(), shape, at);

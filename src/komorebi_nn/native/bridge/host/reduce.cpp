@@ -111,6 +111,28 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::moments(
+        const Operand& in, uint32_t dims, const Tensor& mean, const Tensor& var
+    ) {
+        count("reduce");
+        for (int c = 0; c < cards_; ++c) {
+            const Dims& shape = in.local(c);
+            const std::vector<double> x = read(in, c);
+            const Dims to = kept_strides(shape, dims);
+            const size_t n = kept_count(shape, dims);
+            const double each_of = n ? static_cast<double>(x.size()) / n : 0;
+            std::vector<double> m(n, 0), v(n, 0);
+            each<1>(shape, {to}, [&](int64_t e, auto at) {
+                m[at[0]] += x[e] / each_of;
+            });
+            each<1>(shape, {to}, [&](int64_t e, auto at) {
+                v[at[0]] += (x[e] - m[at[0]]) * (x[e] - m[at[0]]) / each_of;
+            });
+            store(mean, cards_, c, m);
+            store(var, cards_, c, v);
+        }
+    }
+
     void HostDevice::own(
         std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
     ) {

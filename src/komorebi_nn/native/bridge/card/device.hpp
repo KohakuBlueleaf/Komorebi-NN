@@ -61,6 +61,9 @@ namespace knn {
         ) override;
 
         void norms(NormTerm term, Operands inputs, const Tensor& out) override;
+        void moments(
+            const Operand& in, uint32_t dims, const Tensor& mean, const Tensor& var
+        ) override;
         void own(
             std::span<const OwnCall> each,
             std::span<const Tensor> inputs,

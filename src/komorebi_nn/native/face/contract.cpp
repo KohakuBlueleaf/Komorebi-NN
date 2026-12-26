@@ -118,7 +118,7 @@ namespace knn::face {
                 product(a, b, self, out);
                 return out;
             }
-            const Tensor p = bridge().matmul(input(a), input(b), {}, DType::fp32);
+            const Input p = bridge().matmul(input(a), input(b), {}, DType::fp32);
             Map m(out);
             Value v = m(p);
             v = alpha.equal(1) ? v : v * alpha.toDouble();

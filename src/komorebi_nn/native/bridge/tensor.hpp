@@ -239,6 +239,12 @@ namespace knn {
         Storage(const Storage&) = delete;
         Storage& operator=(const Storage&) = delete;
 
+        // What a call may do about where it lies. data: it follows the calls. weight:
+        // it stays whole on every card. placed: it stays where the user put it, and
+        // other operands go to it.
+        enum class Role : uint8_t { data, weight, placed };
+        std::atomic<Role> role{Role::data};
+
         // The Bridge's: copies of this storage's tensors at other placements, kept
         // until it is written or a card has no room. A device does not look at them.
         struct Copies;

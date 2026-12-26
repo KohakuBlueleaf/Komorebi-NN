@@ -33,6 +33,9 @@ namespace knn::face {
         at::ScalarType dtype = at::kByte;
         // Raw bytes written into the storage (torch.load), until its first typed use.
         at::Tensor pending;
+        // Every element is this number and none is stored yet: on several cards a new
+        // constant has no place until something is written into it or reads it.
+        std::optional<double> constant;
         // Its values are kept whole on every card (parameters).
         bool everywhere = everywhere_scope();
 
@@ -95,6 +98,10 @@ namespace knn::face {
     // `t` is its whole storage in row-major order; or in any order of its dims.
     bool covers(const at::Tensor& t);
     bool fills(const at::Tensor& t);
+    // Makes `t` this number everywhere without storing it, where that is allowed.
+    bool hold_constant(const at::Tensor& t, double value);
+    // The number that every element of `t` is, when none is stored.
+    std::optional<double> constant_of(const at::Tensor& t);
     // Nothing has been written to the storage of `t`.
     bool is_blank(const at::Tensor& t);
 

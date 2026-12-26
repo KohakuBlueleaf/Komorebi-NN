@@ -7,6 +7,7 @@
 #include <torch/csrc/utils/pybind.h>
 
 #include "bridge/placing.hpp"
+#include "bridge/recorder.hpp"
 
 namespace knn::face {
     View view_of(const at::Tensor& t) {
@@ -179,8 +180,13 @@ namespace knn::face {
                 return bridge().move(base);
             }
             const DType held = base.dtype();
-            const Tensor out = bridge().empty(held, shape, place_for(t, held, shape));
-            return bridge().write(WriteOp::put, out, View::whole(base.shape()), base);
+            const View whole = View::whole(base.shape());
+            const Placement at = bridge().place_beside(shape, held, whole, base);
+            if (at == Placement::same() && bridge().parts(base)) {
+                return bridge().move(base);  // no dim of `shape` keeps it on its cards
+            }
+            const Tensor out = bridge().empty(held, shape, at);
+            return bridge().write(WriteOp::put, out, whole, base);
         }
 
         // The view of `t` in what its storage's elements lie in; they are laid in
@@ -199,6 +205,17 @@ namespace knn::face {
         void ensure_base(const at::Tensor& t) {
             TtStorage& st = storage_of(t);
             if (st.base) {
+                return;
+            }
+            if (st.constant) {
+                const DType held = held_as(st.dtype);
+                Dims shape{int64_t(t.storage().nbytes() / c10::elementSize(st.dtype))};
+                if (fills(t) && element_type(t.scalar_type()) == st.dtype) {
+                    shape = stored_shape(view_of(t));
+                }
+                const Placement place = place_for(t, held, shape);
+                st.base = bridge().filled(held, shape, *st.constant, place);
+                st.constant.reset();
                 return;
             }
             const at::ScalarType logical = t.scalar_type();
@@ -222,6 +239,55 @@ namespace knn::face {
                 st.base = b.empty(held, shape, place);
             }
             st.dtype = element;
+        }
+
+        // The dims of a storage of `count` elements that a view goes along: with them
+        // the view's dims are dims of it. None where they do not divide it.
+        std::optional<Dims> dims_along(const View& v, int64_t count) {
+            const Dims order = order_of(v);
+            std::vector<int64_t> found;
+            int64_t left = count;  // elements for one step of the dims before
+            for (int k = 0; k < order.size(); ++k) {
+                const int d = static_cast<int>(order[k]);
+                if (v.sizes[d] == 1) {
+                    continue;
+                }
+                const int64_t step = v.strides[d], whole = step * v.sizes[d];
+                if (step <= 0 || left % step != 0) {
+                    return std::nullopt;
+                }
+                if (left % whole == 0 && v.offset % whole < step) {
+                    found.insert(found.end(), {left / whole, v.sizes[d]});
+                } else {
+                    found.push_back(left / step);
+                }
+                left = step;
+            }
+            found.push_back(left);
+            std::erase(found, 1);
+            if (found.empty() || found.size() > size_t{kMaxRank}) {
+                return std::nullopt;
+            }
+            return Dims(found.begin(), found.end());
+        }
+
+        // Stores the constant under `t` so that `value`, about to be written through
+        // `t`, stays on its card.
+        void place_constant(const at::Tensor& t, const Input& value) {
+            TtStorage& st = storage_of(t);
+            if (!st.constant || element_type(t.scalar_type()) != st.dtype) {
+                return;
+            }
+            const auto count = (
+                static_cast<int64_t>(t.storage().nbytes() / c10::elementSize(st.dtype))
+            );
+            const View v = view_of(t);
+            if (const auto shape = dims_along(v, count)) {
+                const DType held = held_as(st.dtype);
+                const Placement at = bridge().place_beside(*shape, held, v, value);
+                st.base = bridge().filled(held, *shape, *st.constant, at);
+                st.constant.reset();
+            }
         }
 
         // The base of a storage read as another dtype of the same width.
@@ -445,10 +511,35 @@ namespace knn::face {
 
     void overwritten(const at::Tensor& t) {
         TtStorage& st = storage_of(t);
+        if (st.constant && fills(t)) {
+            st.constant.reset();
+        }
         if (Bridge::is_open(st.base) && fills(t)) {
             st.base = Input{};
             st.shared.reset();
         }
+    }
+
+    bool hold_constant(const at::Tensor& t, double value) {
+        Bridge& b = bridge();
+        TtStorage& st = storage_of(t);
+        if (
+            b.cards() == 1 || st.everywhere || !t.is_floating_point() || !fills(t) ||
+            Recorder::current() != nullptr
+        ) {
+            return false;
+        }
+        const auto held = host_type(held_as(t.scalar_type()));
+        st = TtStorage{};
+        st.constant = at::scalar_tensor(value, held).item<double>();
+        st.owner = bridge_if_open();
+        st.dtype = element_type(t.scalar_type());
+        return true;
+    }
+
+    std::optional<double> constant_of(const at::Tensor& t) {
+        const TtStorage& st = storage_of(t);
+        return st.dtype == t.scalar_type() ? st.constant : std::nullopt;
     }
 
     bool on_terms(
@@ -534,15 +625,26 @@ namespace knn::face {
     void keep_everywhere(const at::Tensor& t, bool on) {
         TtStorage& st = on ? closed(t) : storage_of(t);
         st.everywhere = on;
-        if (on && st.base && !(st.base.base.placement == Placement::same())) {
+        if (!on || !st.base) {
+            return;
+        }
+        if (!(st.base.base.placement == Placement::same())) {
             st.base.base = bridge().place(st.base.base, Placement::same());
         }
+        st.base.base.storage->role = Storage::Role::weight;
     }
 
     void resize_storage(c10::StorageImpl* storage, size_t bytes) {
         auto& st = *static_cast<TtStorage*>(storage->data_ptr().get_context());
         const size_t held = storage->nbytes();
+        if (st.constant && bytes > held) {
+            const Dims all{static_cast<int64_t>(held / c10::elementSize(st.dtype))};
+            const DType dtype = held_as(st.dtype);
+            st.base = bridge().filled(dtype, all, *st.constant, Placement::same());
+            st.constant.reset();
+        }
         if (bytes == 0) {
+            st.constant.reset();
             st.base = Input{};
             st.pending = at::Tensor();
         } else if (bytes > held && st.pending.defined()) {
@@ -596,7 +698,7 @@ namespace knn::face {
 
     bool is_blank(const at::Tensor& t) {
         const TtStorage& st = storage_of(t);
-        return !st.base && !st.pending.defined();
+        return !st.base && !st.pending.defined() && !st.constant;
     }
 
     bool covers(const at::Tensor& t) {
@@ -673,6 +775,7 @@ namespace knn::face {
     }
 
     void write_into(const at::Tensor& t, WriteOp op, const Input& value) {
+        place_constant(t, value);
         const Input to = place_of(t);
         storage_of(t).base.base = bridge().write(op, to.base, to.view, value);
     }
@@ -683,6 +786,17 @@ namespace knn::face {
     }
 
     void copy_whole(const at::Tensor& dst, const at::Tensor& src) {
+        if (const auto n = constant_of(src); n && hold_constant(dst, *n)) {
+            return;
+        }
+        // an open gradient in another order of its dims: the same terms, still open
+        if (TtStorage& st = storage_of(src); Bridge::is_open(st.base) && fills(src)) {
+            if (const auto lie = composed(st.base, view_of(src))) {
+                share(st, storage_of(dst));
+                settle(dst, *lie);
+                return;
+            }
+        }
         Input from = elements(src);
         if (is_dense(from) && from.base.storage == storage_of(src).base.base.storage) {
             share(storage_of(src), storage_of(dst));
@@ -701,15 +815,25 @@ namespace knn::face {
         to.owner = from.owner;
         to.dtype = from.dtype;
         to.pending = from.pending;
+        to.constant = from.constant;
         to.everywhere = from.everywhere;
     }
 
-    void settle(const at::Tensor& dst, const Input& value) {
+    void settle(const at::Tensor& dst, const Input& given) {
         if (dst.numel() == 0) {
             return;
         }
         Bridge& b = bridge();
         const DType held = held_as(dst.scalar_type());
+        Input value = given;
+        if (
+            Bridge::is_open(value) && value.dtype() == DType::bf16 &&
+            held == DType::fp32
+        ) {
+            if (const Tensor wide = b.widened(value)) {
+                value.base = wide;
+            }
+        }
         overwritten(dst);
         const bool stays =
             (  // an open value, here as it is
@@ -795,6 +919,9 @@ namespace knn::face {
         if (const auto n = face::number(t)) {
             return number(*n, t.scalar_type());
         }
+        if (const auto n = constant_of(t)) {
+            return f(*n);
+        }
         for (const auto& [known, v] : seen_) {
             if (known.is_same(t)) {
                 return v;
@@ -879,6 +1006,11 @@ namespace knn::face {
         );
         // all of memory that another holds too is not copied first: it gets its own
         const bool apart = fills(dst) && storage_of(dst).shared.use_count() > 1;
+        if (constant_of(dst) && fills(dst)) {  // its number is read already
+            storage_of(dst).constant.reset();
+        } else if (!inputs_.empty()) {
+            place_constant(dst, inputs_[0]);
+        }
         const bool fresh = apart || dst.numel() == 0 || (is_blank(dst) && fills(dst));
         expr_.output(stored(v, dst.scalar_type()));
         targets_.push_back({

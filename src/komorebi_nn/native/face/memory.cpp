@@ -74,6 +74,12 @@ namespace knn::face {
                 return st.pending;
             }
             const int64_t bytes = static_cast<int64_t>(any.storage().nbytes());
+            if (st.constant) {
+                const auto count = (
+                    bytes / static_cast<int64_t>(c10::elementSize(st.dtype))
+                );
+                return at::full({count}, *st.constant, st.dtype).view(at::kByte);
+            }
             if (!st.base) {
                 return at::zeros({bytes}, at::kByte);
             }
@@ -109,6 +115,9 @@ namespace knn::face {
                 return self;
             }
             overwritten(self);
+            if (!self.is_complex() && hold_constant(self, value.toDouble())) {
+                return self;
+            }
             Map m(self);
             if (self.is_complex()) {
                 const auto z = value.toComplexDouble();

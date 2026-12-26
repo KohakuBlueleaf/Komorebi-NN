@@ -34,7 +34,7 @@ namespace knn::host {
         Tensor empty(DType, const Dims&, Placement, bool = false) override;
         void upload(const void*, const Tensor&) override;
         void download(const Tensor&, void*) override;
-        void exchange(const Tensor&, const Tensor&) override;
+        void exchange(std::span<const Tensor>, std::span<const Tensor>) override;
 
         void wait() override {
         }
@@ -71,6 +71,7 @@ namespace knn::host {
         void map(const Program&, Operands, Operands) override;
         void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void norms(NormTerm, Operands, const Tensor&) override;
+        void moments(const Operand&, uint32_t, const Tensor&, const Tensor&) override;
         void own(
             std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
         ) override;
@@ -154,6 +155,7 @@ namespace knn::host {
     private:
         friend struct HostStorage;
 
+        void exchange_one(const Tensor& in, const Tensor& out);
         void count(const char* what, int64_t n = 1);
 
         // Tells of `call` where no card has its kernel and nobody asked runs() just
