@@ -39,10 +39,61 @@ namespace nn {
         return true;
     }
 
-    // Mover B's side. `done`: pack's word that this core's values, its part, its piece
-    // are whole; `came`: places of what other cores sent.
+    // Sends units of this core's values to core `to`, side by side from `place` on, and
+    // then sender `sender`'s bit into its `cell`.
     template <typename Core>
-    __attribute__((noinline)) bool share_sums(
+    inline void send_units(
+        Core& core,
+        const Sums& s,
+        uint32_t arena,
+        const Band& units,
+        uint32_t to,
+        uint32_t place,
+        uint32_t cell,
+        uint32_t sender
+    ) {
+        each_run(s, units, [&](uint32_t at, uint32_t from, uint32_t count) {
+            const uint32_t source = arena + s.at_own + from * kUnitBytes;
+            const uint32_t target = place + at * kUnitBytes, bytes = count * kUnitBytes;
+            if (at + count == units.count) {
+                send_part(core, to, source, target, bytes, cell, sender);
+            } else {
+                noc_async_write(source, core.core_noc(to, target), bytes);
+            }
+        });
+    }
+
+    // Mover B's side, once pack has said that this core's values are whole: each core
+    // of the line gets its part of them.
+    template <typename Core>
+    __attribute__((noinline)) void send_line(
+        Core& core, const Sums& s, uint32_t arena, uint32_t cells
+    ) {
+        const SumsSeat here(s, core.args().me);
+        NN_EVENT(kCast, 0);
+        for (uint32_t i = 1; i <= s.across; ++i) {  // not all to the same core first
+            const uint32_t j = (here.member + i) % s.across;
+            const Band part = band(s.units(), s.across, j);
+            if (j != here.member && part.count != 0) {
+                send_units(
+                    core,
+                    s,
+                    arena,
+                    part,
+                    s.core_of(here.group, j),
+                    arena + s.at_came + here.member * s.part_room() * kUnitBytes,
+                    cell_at(cells, kSumsAcross),
+                    here.member
+                );
+            }
+        }
+    }
+
+    // Then what the line has added up goes to the other lines, and the pieces to DRAM.
+    // `done`: pack's word that this core's part, its piece are whole; `came`: places of
+    // what other cores sent.
+    template <typename Core>
+    __attribute__((noinline)) bool join_sums(
         Core& core,
         const Sums& s,
         uint32_t arena,
@@ -55,24 +106,6 @@ namespace nn {
         const uint32_t across = cell_at(cells, kSumsAcross);
         const uint32_t down = cell_at(cells, kSumsDown);
         uint32_t word = 0;
-        if (!take(core, done, word)) {
-            return false;
-        }
-        for (uint32_t i = 1; i <= s.across; ++i) {  // not all to the same core first
-            const uint32_t j = (here.member + i) % s.across;
-            const Band part = band(s.units(), s.across, j);
-            if (j != here.member && part.count != 0) {
-                send_part(
-                    core,
-                    here.group * s.across + j,
-                    own + part.first * kUnitBytes,
-                    arena + s.at_came + here.member * s.part_room() * kUnitBytes,
-                    part.count * kUnitBytes,
-                    across,
-                    here.member
-                );
-            }
-        }
         if (here.part.count != 0) {
             if (!hear_units(
                 core,
@@ -86,16 +119,18 @@ namespace nn {
                 !take(core, done, word)) {
                 return false;
             }
+            NN_EVENT(kCast, 1);
             for (uint32_t i = 1; i < here.groups; ++i) {
                 const uint32_t j = (here.group + i) % here.groups;
                 const Band piece = band(here.part.count, here.groups, j);
                 if (piece.count != 0) {
-                    send_part(
+                    send_units(
                         core,
-                        j * s.across + here.member,
-                        own + (here.part.first + piece.first) * kUnitBytes,
+                        s,
+                        arena,
+                        {here.part.first + piece.first, piece.count},
+                        s.core_of(j, here.member),
                         arena + s.at_piece + here.group * s.piece_room() * kUnitBytes,
-                        piece.count * kUnitBytes,
                         down,
                         here.group
                     );
@@ -115,13 +150,14 @@ namespace nn {
                 !take(core, done, word)) {
                 return false;
             }
+            NN_EVENT(kCast, 2);
             const uint32_t first = here.part.first + here.piece.first;
             for (uint32_t unit = first; unit < first + here.piece.count; ++unit) {
                 const uint32_t which = unit / s.each, at = unit - which * s.each;
                 const SumsResult& to = s.result[which];
                 const uint32_t bytes = 32u << item_shift(to.type);
                 noc_async_write(
-                    own + unit * kUnitBytes,
+                    own + s.place(unit) * kUnitBytes,
                     page_noc(
                         to.address, to.page + at / 32, 32 * bytes, at % 32 * bytes
                     ),
@@ -133,6 +169,24 @@ namespace nn {
             core.flushed(km::kFlushSent, km::kStWriter) &&
             core.flushed(km::kFlushAtomics, km::kStWriter)
         );
+    }
+
+    // Both, for a kernel that has nothing else to do once its values are whole.
+    template <typename Core>
+    inline bool share_sums(
+        Core& core,
+        const Sums& s,
+        uint32_t arena,
+        uint32_t cells,
+        uint32_t done,
+        uint32_t came
+    ) {
+        uint32_t whole = 0;
+        if (!take(core, done, whole)) {
+            return false;
+        }
+        send_line(core, s, arena, cells);
+        return join_sums(core, s, arena, cells, done, came);
     }
 
 }  // namespace nn
@@ -178,7 +232,8 @@ namespace nn {
     }
 #endif
 
-    // Compute's side: the values at at_own are whole, and nothing else is under way.
+    // Compute's side, after the word that the values at at_own are whole; nothing else
+    // is under way.
     __attribute__((noinline)) bool add_sums(
         km::Compute& compute,
         const Sums& s,
@@ -188,39 +243,55 @@ namespace nn {
         uint32_t came
     ) {
         const SumsSeat here(s, core);
-        const uint32_t part = arena + s.at_own + here.part.first * kUnitBytes;
-        const uint32_t piece = part + here.piece.first * kUnitBytes;
         uint32_t from = 0;
-        PACK((give(compute, done, 1)));
+        // what `senders` cores sent, onto these units
+        const auto add = [&](uint32_t senders, const Band& units) {
+            for (uint32_t i = 1; i < senders; ++i) {
+                if (!take(compute, came, from)) {
+                    return false;
+                }
+#if defined(TRISC_PACK)
+                each_run(s, units, [&](uint32_t at, uint32_t place, uint32_t count) {
+                    add_units(
+                        from + at * kUnitBytes,
+                        arena + s.at_own + place * kUnitBytes,
+                        count
+                    );
+                });
+#endif
+            }
+            return true;
+        };
+#if defined(TRISC_PACK)
+        const auto whole = [&](const Band& units) {
+            const uint32_t last = s.place(units.first + units.count - 1) + 1;
+            settle_stores(arena + s.at_own + last * kUnitBytes - 4);
+            return give(compute, done, 1);
+        };
+#endif
         if (here.part.count == 0) {
             return true;
         }
-        for (uint32_t i = 1; i < here.members; ++i) {
-            if (!take(compute, came, from)) {
-                return false;
-            }
-            PACK((add_units(from, part, here.part.count)));
+        if (!add(here.members, here.part)) {
+            return false;
         }
-        PACK((settle_stores(part + here.part.count * kUnitBytes - 4)));
-        PACK((give(compute, done, 1)));
-        if (here.piece.count == 0) {
+        PACK((whole(here.part)));
+        PACK(NN_EVENT(kCast, 4));
+        const Band piece = {here.part.first + here.piece.first, here.piece.count};
+        if (piece.count == 0) {
             return true;
         }
-        for (uint32_t i = 1; i < here.groups; ++i) {
-            if (!take(compute, came, from)) {
-                return false;
-            }
-            PACK((add_units(from, piece, here.piece.count)));
+        if (!add(here.groups, piece)) {
+            return false;
         }
 #if defined(TRISC_PACK)
-        for (uint32_t i = 0; i < here.piece.count; ++i) {
-            const uint32_t unit = here.part.first + here.piece.first + i;
+        for (uint32_t unit = piece.first; unit < piece.first + piece.count; ++unit) {
             if (s.result[unit / s.each].type == kBf16) {
-                halve_unit(piece + i * kUnitBytes);
+                halve_unit(arena + s.at_own + s.place(unit) * kUnitBytes);
             }
         }
-        settle_stores(piece + here.piece.count * kUnitBytes - 4);
-        give(compute, done, 1);
+        NN_EVENT(kCast, 5);
+        whole(piece);
 #endif
         return true;
     }

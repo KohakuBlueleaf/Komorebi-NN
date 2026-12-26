@@ -109,6 +109,7 @@ namespace nn {
         uint32_t kept;      // tiles of a core that stay in L1 from sums to the result
         uint32_t places;    // of batches, for tiles that are read twice
         uint32_t turns;     // the cells come in, at most kMostTurns
+        uint32_t helps;     // whether mover A writes too once it has nothing to read
         uint32_t columns, cells;  // the most of a core, in all turns
         uint32_t senders;         // the most parts of a cell a core hears, both hops
         uint32_t share;           // bytes of a cell's parts, a multiple of 16

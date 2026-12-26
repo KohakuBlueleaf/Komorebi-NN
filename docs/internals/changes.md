@@ -11,7 +11,7 @@ calls below.
 | Call | Now |
 |---|---|
 | `capture`, `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | accepted; the function runs as it is, on any shape. `capture` does not run its `warmup` calls: a captured training step used to be taken that many times first |
-| `numerics(fidelity, approx)`, `numerics_for` | `"LoFi"` or `approx=True` is the fast product, all others the exact one |
+| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2 and attention at HiFi3 for `"HiFi4"`; `approx` and `strict` are accepted |
 | `sdpa_kernel` | accepted; there is one attention kernel |
 | `mesh([0, 1])`, `shard`, `replicate`, `colwise`, `rowwise`, `place`, `placement` | as before |
 | `block_float_`, `block_float_linears`, `DecodeLoop`, `greedy_decode`, `sdpa`, `sdpa_varlen` | as before |
@@ -27,7 +27,7 @@ Not carried over: writing kernels as torch ops, the tinygrad device, the command
 - **Layouts a user could see.** No tile padding of small or 1-D tensors and no format to choose. A convolution's
   result lies channels last on the cards; torch sees the strides it has on the CPU, so `view` works where it works
   there, and `memory_format=torch.channels_last` is never needed for speed.
-- **Switches between kernels** (about 90 environment variables). Five are left: `KOMOREBI_NN_DEVICE`,
+- **Switches between kernels** (about 90 environment variables). Six are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
   `KOMOREBI_NN_CARDS`, `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`.
 - **Gathering a strided view through an index made on the host.** Views reach a kernel as sizes and strides.
 - **Limits on `gather`.** Any dim, any size; an index out of range raises.

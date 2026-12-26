@@ -280,13 +280,17 @@ namespace knn {
             freed_.notify_all();
             return;
         }
-        do {
-            gate(lock);
+        gate(lock);
+        holder_ = std::this_thread::get_id();  // first: else others go on giving calls
+        try {
             until(lock, [&] {
                 return reaped_ == next_ - 1;
             });
-        } while (holder_ && *holder_ != std::this_thread::get_id());
-        holder_ = std::this_thread::get_id();
+        } catch (...) {  // an interrupt
+            holder_.reset();
+            freed_.notify_all();
+            throw;
+        }
     }
 
     void Queue::gate(Lock& lock) {

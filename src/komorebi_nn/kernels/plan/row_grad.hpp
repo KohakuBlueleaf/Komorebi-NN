@@ -120,6 +120,7 @@ namespace nn::plan {
             command.writes.push_back(sum->store.address);
         }
         p.sums.each = p.wide;
+        p.sums.stride = (p.wide + 31) / 32 * 32;  // pack writes pages of 32 units
 
         uint32_t at = kGradHeadBytes;
         const auto room = [&](uint32_t& place, uint64_t bytes) {
@@ -132,7 +133,7 @@ namespace nn::plan {
         room(p.at_state, kMostPieces * kStateBytes);
         room(p.at_strips, uint64_t(p.pairs()) * kStripBytes);
         if (p.summed() && at < kArenaBytes) {
-            lay_sums(p.sums, card.cores, card.columns, at);
+            lay_sums(p.sums, card.cores, card.columns, true, at);
         }
         p.at_rows = at;
         const uint64_t row = 2 * uint64_t(p.wide) * p.page_bytes();
@@ -140,6 +141,7 @@ namespace nn::plan {
             return false;
         }
         p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostPieces);
+        p.ahead = 2;  // with 4 the last core is 3 us later, with 8 it is 6
 
         const auto lines = [&](
             const View& view, uint32_t& address, uint32_t& first, uint32_t& step

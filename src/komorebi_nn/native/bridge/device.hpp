@@ -155,9 +155,6 @@ namespace knn {
     constexpr double kLeastScale = 0.01;
 
     // Bytes on the fullest card.
-    // Of matmul, conv, attention and their gradients: bridge.hpp's bounds.
-    enum class Precision : uint8_t { full, fast };
-
     struct Memory {
         int64_t allocated = 0, peak = 0, total = 0;
     };
@@ -165,9 +162,6 @@ namespace knn {
     class Device {
     public:
         virtual ~Device() = default;
-
-        // Of the calls given from now on, by any thread.
-        std::atomic<Precision> precision{Precision::full};
 
         virtual int cards() const = 0;
         // A short name of what runs the calls, e.g. "host" or "blackhole".

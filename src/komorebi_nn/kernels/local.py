@@ -484,14 +484,14 @@ class Local(
             const nn::Sums sums = reinterpret_cast<const nn::ScatterImage*>(
                 reinterpret_cast<uint32_t>(block.words)
             )->sums;
-            return nn::share_sums(
-                       movement,
-                       sums,
-                       get_write_ptr(arena),
-                       get_write_ptr(cells),
-                       done,
-                       orders
-                   ) && nn::leave(movement, left_a, left_b);
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            uint32_t whole = 0;
+            if (!nn::take(movement, done, whole)) {
+                return false;
+            }
+            nn::send_line(movement, sums, at, words);
+            return nn::join_sums(movement, sums, at, words, done, orders) &&
+                nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,

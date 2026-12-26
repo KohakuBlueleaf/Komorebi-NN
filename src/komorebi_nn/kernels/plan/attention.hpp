@@ -187,7 +187,7 @@ namespace nn::plan {
             w.counter[1] = uint32_t(draw.offset >> 33) + high;
             w.key[0] = low;
             w.key[1] = high;
-            w.below = std::ceil(double(float(keep)) * (1 << 24));
+            w.below = std::ceil(double(float(keep)) * (1 << 16));
         }
         return w;
     }
@@ -435,12 +435,7 @@ namespace nn::plan {
         place(p.at_keys, p.slots_keys * block);
         place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
         place(p.at_came, p.strip > 1 ? uint64_t(p.strip) * p.chunk * kSumBytes : 0);
-        place(
-            p.at_out,
-            std::max<uint64_t>(
-                rows * p.head * tile_bytes(p.dq.type), p.results * tile_bytes(p.dk.type)
-            )
-        );
+        place(p.at_out, uint64_t(p.places) * result_bytes(p));
         place(p.at_lines, p.slots_rows * rows * kLineBytes);
         return at <= kArenaBytes;
     }
@@ -450,6 +445,7 @@ namespace nn::plan {
     inline bool best_blocks(AttentionBackward& p) {
         p.results = 16;
         p.chunk = 4;
+        p.places = 1;
         AttentionBackward best = p;
         uint32_t most = 0;
         for (const uint32_t slots : {2u, 1u}) {
@@ -467,7 +463,13 @@ namespace nn::plan {
                 }
             }
         }
+        // A second place for a result where those blocks leave the room for it.
         p = best;
+        p.places = 2;
+        if (most != 0 && !lay_out(p)) {
+            p.places = 1;
+            lay_out(p);
+        }
         return most != 0;
     }
 

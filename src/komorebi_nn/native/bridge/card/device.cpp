@@ -11,6 +11,7 @@
 
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
+#include "bridge/numerics.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
@@ -351,7 +352,7 @@ namespace knn {
         const int n = cards();
         bool keeps = key.keeps() && poison_ < 0;
         if (keeps) {
-            key.add(std::string_view(name)).add(precision.load()).alike(operands);
+            key.add(std::string_view(name)).add(int(phases())).alike(operands);
             keeps = key.keeps();
         }
         std::shared_ptr<const KeptPlan> kept;
@@ -594,7 +595,7 @@ namespace knn {
                 const plan::View to = see(whole);
                 plan::into_tiles(to.store, at, commands, [&](const plan::Store& tiles) {
                     return (
-                        plan(c, views, tiles, fidelity(), at, products_[c], commands)
+                        plan(c, views, tiles, phases(), at, products_[c], commands)
                     );
                 });
             });
@@ -908,8 +909,17 @@ namespace knn {
         );
     }
 
-    nn::Fidelity CardDevice::fidelity() const {
-        return precision == Precision::fast ? nn::kHiFi2 : nn::kHiFi3;
+    nn::Fidelity CardDevice::phases() {
+        // LoFi is not built: its products run at the least there is. Attention's run at
+        // HiFi3 where HiFi4 is asked for.
+        switch (numerics::current().fidelity) {
+            case Fidelity::hifi3:
+                return nn::kHiFi3;
+            case Fidelity::hifi4:
+                return nn::kHiFi4;
+            default:
+                return nn::kHiFi2;
+        }
     }
 
     void CardDevice::attention(
@@ -942,7 +952,7 @@ namespace knn {
                     lse ? &sums : nullptr,
                     how.scale,
                     weighing(how, q, see, mask),
-                    fidelity(),
+                    phases(),
                     at,
                     commands
                 );
@@ -992,7 +1002,7 @@ namespace knn {
                     see(lse),
                     how.scale,
                     weighing(how, q, see, mask),
-                    fidelity(),
+                    phases(),
                     see(dq),
                     see(dk),
                     see(dv),

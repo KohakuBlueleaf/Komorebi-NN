@@ -1,6 +1,7 @@
 """Networks forward, backward and through optimizer steps, against the CPU."""
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -245,10 +246,39 @@ def test_calls_of_older_scripts(close):
     close(knn.capture(model, x)(x), expected)
     close(torch.compile(model, backend="tt")(x), expected)
     close(torch.compile(model)(x), expected)
-    with knn.numerics(fidelity="LoFi"):
-        assert knn.current_numerics().fidelity == "LoFi"
-        close(model(x), expected, 0.05, 0.05)
-    assert knn.current_numerics().fidelity == "HiFi4"
+
+
+def test_each_call_has_the_numerics_of_its_scope(close):
+    model = nn.Linear(4, 3).to("tt")
+    seen = []
+
+    class Seen(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x.clone()
+
+        @staticmethod
+        def backward(ctx, grad):
+            seen.append(knn.current_numerics().fidelity)
+            return grad
+
+    base = knn.current_numerics()
+    assert base == knn.plain.Numerics("HiFi2", False, False)
+    x = torch.randn(2, 4, device="tt", requires_grad=True)
+    with knn.numerics(fidelity="HiFi3") as outer:
+        with knn.numerics(approx=True):
+            assert knn.current_numerics() == knn.plain.Numerics("HiFi3", True, False)
+        assert knn.current_numerics() == outer
+        with ThreadPoolExecutor(1) as other:
+            assert other.submit(knn.current_numerics).result() == base
+        Seen.apply(model(x)).sum().backward()
+    assert seen == ["HiFi3"]
+    assert knn.current_numerics() == base
+    undo = knn.numerics_for(model, fidelity="HiFi4")
+    close(model(x), nn.Linear.forward(model, x).cpu())
+    undo()
+    with pytest.raises(ValueError, match="fidelity"):
+        knn.numerics(fidelity="HiFi5")
 
 
 @pytest.mark.parametrize("reduction", ["mean", "sum"])

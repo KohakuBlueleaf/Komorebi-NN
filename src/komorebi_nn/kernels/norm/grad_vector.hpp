@@ -11,8 +11,9 @@
 
 namespace nn::grads {
 
-    // Registers: two tiles of x, two of g, the pair's strip, the row's state.
-    constexpr uint32_t kX = 0, kG = 2, kStrip = 6, kState = 7;
+    // Registers: two tiles of x, two of g, dweight's and dbias' whole sums, the pair's
+    // strip, the row's state.
+    constexpr uint32_t kX = 0, kG = 2, kFolded = 4, kStrip = 6, kState = 7;
     constexpr uint32_t kTile = 64;  // rows of a register
     constexpr uint32_t kFp32 = sfpi::SFPLOAD_MOD0_FMT_FP32;
     constexpr uint32_t kBits = sfpi::SFPLOAD_MOD0_FMT_INT32;
@@ -172,6 +173,93 @@ namespace nn::grads {
         each_columns(tiles, [&](auto tile, auto i) __attribute__((always_inline)) {
             add_columns<half, summed, decltype(tile)::value, decltype(i)::value>(bands);
         });
+    }
+
+    // The strip of a pair of tiles from its register's page of raw weights, `row` the
+    // first of the pair's four rows of 16: each value four times below one another, by
+    // the transpose; without a page 1. The sums are 0, and the weight in the second
+    // tile's, or a last first one's, columns from `columns` on: nothing is known of
+    // what follows the weight.
+    __attribute__((noinline)) void make_strip(
+        uint32_t row, bool there, bool half, uint32_t tiles, int32_t columns
+    ) {
+        if (there) {
+            const uint32_t format = half ? kBits : kFp32, at = kStrip * kTile + row;
+            TT_SFPLOAD(0, format, ADDR_MOD_7, at);
+            TT_SFPLOAD(4, format, ADDR_MOD_7, at + 2);
+            if (half) {
+                TTI_SFPSHFT(16, 0, 0, 1);
+                TTI_SFPSHFT(16, 0, 4, 1);
+            }
+        } else {
+            TTI_SFPLOADI(0, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+            TTI_SFPLOADI(4, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+        }
+        TTI_SFPMOV(0, 0, 1, 0);
+        TTI_SFPMOV(0, 0, 2, 0);
+        TTI_SFPMOV(0, 0, 3, 0);
+        TTI_SFPMOV(0, 4, 5, 0);
+        TTI_SFPMOV(0, 4, 6, 0);
+        TTI_SFPMOV(0, 4, 7, 0);
+        TTI_SFPTRANSP(0, 0, 0, 0);
+        TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(0, 0));  // the even columns
+        TTI_SFPSTORE(1, kFp32, ADDR_MOD_7, strip_at(0, 0) + 16);
+        TTI_SFPSTORE(2, kFp32, ADDR_MOD_7, strip_at(1, 0));
+        TTI_SFPSTORE(3, kFp32, ADDR_MOD_7, strip_at(1, 0) + 16);
+        TTI_SFPSTORE(4, kFp32, ADDR_MOD_7, strip_at(0, 0) + 2);
+        TTI_SFPSTORE(5, kFp32, ADDR_MOD_7, strip_at(0, 0) + 18);
+        TTI_SFPSTORE(6, kFp32, ADDR_MOD_7, strip_at(1, 0) + 2);
+        TTI_SFPSTORE(7, kFp32, ADDR_MOD_7, strip_at(1, 0) + 18);
+        TTI_SFPLOADI(0, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+        each_columns(2, [&](auto tile, auto i) __attribute__((always_inline)) {
+            constexpr uint32_t t = decltype(tile)::value;
+            constexpr uint32_t in = rows::kColumns[decltype(i)::value];
+            TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(t, 1) + in);
+            TTI_SFPSTORE(0, kFp32, ADDR_MOD_7, strip_at(t, 2) + in);
+        });
+        if (columns < 32) {
+            constexpr int32_t firsts[4] = {0, 1, 16, 17};
+#pragma GCC unroll 0
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t to = (
+                    (strip_at(tiles - 1, 0) + rows::kColumns[i]) / kRows
+                );
+                v_if((vInt(sfpi::vConstTileId) & 14) >= columns - firsts[i]) {
+                    store(to, vFloat(0.0f));
+                }
+                v_endif;
+            }
+        }
+    }
+
+    // The four rows of each of the strip's sums added up, 16 columns a row from row
+    // `row` of the results' registers on: a page of these is 32 tiles' sums in their
+    // order. The transpose of four vectors has a row of each in every register.
+    template <uint32_t which>
+    [[gnu::always_inline]] inline void fold_band(uint32_t row) {
+        TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, strip_at(0, which));  // the even columns
+        TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, strip_at(0, which) + 16);
+        TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, strip_at(1, which));
+        TTI_SFPLOAD(3, kFp32, ADDR_MOD_7, strip_at(1, which) + 16);
+        TTI_SFPLOAD(4, kFp32, ADDR_MOD_7, strip_at(0, which) + 2);
+        TTI_SFPLOAD(5, kFp32, ADDR_MOD_7, strip_at(0, which) + 18);
+        TTI_SFPLOAD(6, kFp32, ADDR_MOD_7, strip_at(1, which) + 2);
+        TTI_SFPLOAD(7, kFp32, ADDR_MOD_7, strip_at(1, which) + 18);
+        TTI_SFPTRANSP(0, 0, 0, 0);
+        TTI_SFPMAD(1, kOne, 0, 0, 0);  // neither chain waits for its own sum
+        TTI_SFPMAD(5, kOne, 4, 4, 0);
+        TTI_SFPMAD(2, kOne, 0, 0, 0);
+        TTI_SFPMAD(6, kOne, 4, 4, 0);
+        TTI_SFPMAD(3, kOne, 0, 0, 0);
+        TTI_SFPMAD(7, kOne, 4, 4, 0);
+        const uint32_t to = (kFolded + which - 1) * kTile + row;
+        TT_SFPSTORE(0, kFp32, ADDR_MOD_7, to);
+        TT_SFPSTORE(4, kFp32, ADDR_MOD_7, to + 2);
+    }
+
+    __attribute__((noinline)) void fold(uint32_t row) {
+        fold_band<1>(row);
+        fold_band<2>(row);
     }
 
     // The row's sums made what dx takes.

@@ -101,29 +101,29 @@ def test_a_held_queue_takes_no_call_of_another_thread(made):
     one, total = queue.empty(4, True), queue.empty(4, True)
     queue.fill(one, int.from_bytes(np.float32(1).tobytes(), "little"))
     queue.fill(total, 0)
-    ended = threading.Event()
+    stop, given = threading.Event(), [0]
 
     def goes_on():
-        for _ in range(3000):
+        while not stop.is_set():
             queue.add(total, total, one)
-        ended.set()
+            given[0] += 1
 
     other = threading.Thread(target=goes_on)
     other.start()
-    held = 0
-    while not ended.is_set():
+    for turn in range(40):
+        while given[0] < 20 * turn:
+            time.sleep(0.0005)
         queue.hold(True)
         last = queue.last()
         time.sleep(0.002)
         queue.session_writes()
         assert queue.last() == last
         queue.hold(False)
-        time.sleep(0.002)
-        held += 1
+    stop.set()
     other.join()
     got = np.empty(4 * 4096, np.uint8)
     queue.download(total, 0, got)
-    assert (got.view(np.float32) == 3000).all() and held > 1
+    assert (got.view(np.float32) == given[0]).all() and given[0] >= 780
 
 
 def test_timed_calls_tell_when_they_ran(made):

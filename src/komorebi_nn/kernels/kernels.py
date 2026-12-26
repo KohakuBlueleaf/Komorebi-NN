@@ -19,7 +19,8 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: a chunk of a, of b; sums packed, whole, come; a block's result made.
+    # Tokens: a chunk of a, of b; sums packed, whole, come; a block's result made (of an
+    # attention's gradients, one of the two places for them).
     ready_a: km.L1[km.u32, 8, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 8, 4] = km.own(push="mover_b", raw=True)
     packed: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
@@ -27,6 +28,7 @@ class Kernels(
     summed: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
     came: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
     made: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
+    given: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
     # Formats: compute points these at tiles in the arena.
     a_bf16: km.L1[km.bf16, 1, 32, 32] = km.own(push=None)
     b_bf16: km.L1[km.bf16, 1, 32, 32] = km.own(push=None)
@@ -284,7 +286,8 @@ class Kernels(
                 rank,
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made}
+                {words, ready_a, ready_b, packed, summed, came, made},
+                given
             );
             """,
             takes=[
@@ -296,6 +299,7 @@ class Kernels(
                 self.summed,
                 self.came,
                 self.made,
+                self.given,
                 self.a_bf16,
                 self.b_bf16,
                 self.b_bfp8,
@@ -327,6 +331,7 @@ class Kernels(
                     get_write_ptr(cells),
                     ready_b,
                     made,
+                    given,
                     summed,
                     came
                 ) && nn::leave(movement, left_a, left_b);
@@ -336,6 +341,7 @@ class Kernels(
                 self.cells,
                 self.ready_b,
                 self.made,
+                self.given,
                 self.summed,
                 self.came,
                 self.left_a,
@@ -382,33 +388,15 @@ class Kernels(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../common/write.hpp"
-            #include "../../norm/row_grad.h"
-            #include "../../norm/sums.hpp"
+            #include "../../norm/grad_movers.hpp"
             if (!nn::enter(movement, command)) {
                 return false;
             }
             const km::Block block = movement.block(command);
-            if (block.bytes != sizeof(nn::RowGrad)) {
-                return false;
-            }
-            const nn::Sums sums = reinterpret_cast<const nn::RowGrad*>(
-                reinterpret_cast<uint32_t>(block.words)
-            )->sums;
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return (
-                sums.cores == 0 ||
-                nn::share_sums(
-                    movement,
-                    sums,
-                    get_write_ptr(arena),
-                    get_write_ptr(cells),
-                    done,
-                    ready_b
-                )
-            ) && nn::leave(movement, left_a, left_b);
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            return nn::write_gradients(
+                    movement, block, at, words, done, freed, ready_b
+                ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,

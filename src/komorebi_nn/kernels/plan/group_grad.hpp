@@ -26,7 +26,7 @@ namespace nn::plan {
         }
         if (p.sums.results != 0) {
             uint32_t at = room.at;
-            lay_sums(p.sums, p.grid.cores, card.columns, at);
+            lay_sums(p.sums, p.grid.cores, card.columns, false, at);
             room.at = (uint64_t(at) + 63) / 64 * 64;
         }
         alone = most.alone && p.sums.cores == 0;
@@ -123,6 +123,7 @@ namespace nn::plan {
         })) {
             return false;
         }
+        choose_writers(p, card);
         command.kernel = Kernel::normalize_groups_backward;
         command.cores = p.grid.cores;
         command.exclusive = !alone;  // its cores write to one another
