@@ -48,10 +48,12 @@ namespace nn {
         uint32_t address,
         uint32_t page,
         uint8_t type,
-        uint32_t to
+        uint32_t to,
+        ReadsOf& reads
     ) {
         const uint32_t shift = item_shift(type);
         for (uint32_t i = here.begins; i <= here.ends; ++i) {
+            reads.take(1);
             const uint32_t first = i % here.grid.wide * 32;
             noc_async_read_one_packet(
                 page_noc(
@@ -66,37 +68,39 @@ namespace nn {
         }
     }
 
-    // What a turn needs besides tiles.
+    // What a turn needs besides tiles: of many small images up to four hundred reads.
     inline void read_values_of(
-        const GroupNorm& p, uint32_t arena, const GroupSeat& here
+        const GroupNorm& p, uint32_t arena, const GroupSeat& here, ReadsOf& reads
     ) {
         const uint32_t to = arena + p.at_affine;
         if (p.weighted & 1) {
-            read_columns(here, p.weight, p.weight_page, p.weight_type, to);
+            read_columns(here, p.weight, p.weight_page, p.weight_type, to, reads);
         }
         if (p.weighted & 2) {
             const uint32_t after = to + p.columns * kAffineBytes;
-            read_columns(here, p.bias, p.bias_page, p.bias_type, after);
+            read_columns(here, p.bias, p.bias_page, p.bias_type, after, reads);
         }
     }
 
     inline void read_values_of(
-        const GroupGrad& p, uint32_t arena, const GroupSeat& here
+        const GroupGrad& p, uint32_t arena, const GroupSeat& here, ReadsOf& reads
     ) {
         for (uint32_t cell = here.first_cell; cell <= here.last_cell; ++cell) {
             const uint32_t k = cell - cell / p.grid.cells() * p.grid.cells();
+            const uint32_t groups = p.groups_of(k).count;
             for (uint32_t which = 0; which < 2; ++which) {
+                reads.take(groups / kPageItems + 2);  // the pages it may lie in
                 read_values(
                     which == 0 ? p.mean : p.rstd,
                     p.stat_first(cell, which),
-                    p.groups_of(k).count,
+                    groups,
                     arena + p.stat_place(here.held(cell), which)
                 );
             }
         }
         if (p.weighted) {
             const uint32_t to = arena + p.at_affine;
-            read_columns(here, p.weight, p.weight_page, p.weight_type, to);
+            read_columns(here, p.weight, p.weight_page, p.weight_type, to, reads);
         }
     }
 
@@ -105,7 +109,8 @@ namespace nn {
     // parts, to make a result. Nothing of a turn waits for another turn's.
     template <typename Core, typename Block>
     class GroupReader {
-        // batches under way, a transaction id each; the values a column have their own
+        // batches under way, a transaction id each, 8 reads at most; the values a
+        // column have their own
         static constexpr uint32_t kTags = 8, kValuesTag = 9;
 
         enum State : uint8_t { kAdding, kSent, kLine, kSentOn, kWhole, kMaking };
@@ -164,7 +169,7 @@ namespace nn {
             place_ = reads_from_.place();
             more_ = reads_from_.next(next_);
             noc_async_read_set_trid(kValuesTag);
-            read_values_of(p_, arena_, teams_[t].here);
+            read_values_of(p_, arena_, teams_[t].here, values_);
             noc_async_read_set_trid(0);
         }
 
@@ -459,6 +464,7 @@ namespace nn {
         uint32_t reading_ = 0, making_ = 0;    // turns
         uint32_t place_ = 0, make_place_ = 0;  // of the next batches
         uint32_t words_[kTags];
+        ReadsOf values_{kValuesTag};
         uint32_t begun_ = 0, given_ = 0;     // batches that are read
         uint32_t notes_ = 0;                 // of the statistics
         uint32_t made_ = 0, made_kept_ = 0;  // batches given to make a result of

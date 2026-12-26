@@ -84,6 +84,7 @@ MISSING = {
     "_segment_reduce.offsets",
     "cdouble",
     "chalf",
+    "cholesky",  # of torch before 2.15, as "qr"
     "cholesky_inverse",
     "cholesky_solve",
     "geqrf",
@@ -170,6 +171,7 @@ MISSING = {
     "svd_lowrank",
     "to_sparse",
     "torch.ops.aten._scaled_dot_product_flash_attention_for_cpu",
+    "qr",
     "triangular_solve",
     # of integers
     "nn.functional.avg_pool1d",

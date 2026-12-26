@@ -124,25 +124,36 @@ namespace nn::plan {
 
         // strips are the sums'; without them a longer row fits
         const uint32_t strips = p.summed() ? p.pairs() : 0;
-        uint32_t at = kGradHeadBytes;
-        const auto room = [&](uint32_t& place, uint64_t bytes) {
-            place = at;
-            at += std::min<uint64_t>((bytes + 63) / 64 * 64, kArenaBytes);
-        };
-        room(p.at_slots, uint64_t(kMostPieces) * p.writes() * 64);
-        room(p.at_lines, kMostPieces * 2 * kGradLineBytes);
-        room(p.at_weight, weight != nullptr ? 4096 * uint64_t(p.weight_pages()) : 0);
-        room(p.at_state, kMostPieces * kStateBytes);
-        room(p.at_strips, uint64_t(strips) * kStripBytes);
-        if (p.summed() && at < kArenaBytes) {
-            lay_sums(p.sums, card.cores, card.columns, true, at);
-        }
-        p.at_rows = at;
         const uint64_t row = 2 * uint64_t(p.wide) * p.page_bytes();
-        if (at + row > kArenaBytes) {
-            return false;
+        // the places for so many rows at once; whether they fit
+        const auto lay = [&](uint32_t rows) {
+            uint64_t at = kGradHeadBytes;
+            const auto room = [&](uint32_t& place, uint64_t bytes) {
+                place = std::min<uint64_t>(at, kArenaBytes);
+                at += (bytes + 63) / 64 * 64;
+            };
+            room(p.at_slots, uint64_t(rows) * p.writes() * 64);
+            room(p.at_lines, rows * 2 * kGradLineBytes);
+            room(
+                p.at_weight, weight != nullptr ? 4096 * uint64_t(p.weight_pages()) : 0
+            );
+            room(p.at_state, rows * kStateBytes);
+            room(p.at_strips, uint64_t(strips) * kStripBytes);
+            if (at + rows * row > kArenaBytes) {
+                return false;
+            }
+            p.at_rows = at;
+            if (p.summed()) {
+                lay_sums(p.sums, card.cores, card.columns, true, p.at_rows);
+            }
+            return p.at_rows + rows * row <= kArenaBytes;
+        };
+        p.held = kMostPieces;
+        while (!lay(p.held)) {
+            if (--p.held == 0) {
+                return false;
+            }
         }
-        p.held = std::min<uint64_t>((kArenaBytes - at) / row, kMostPieces);
         p.ahead = 2;  // with 4 the last core is 3 us later, with 8 it is 6
 
         const auto lines = [&](
