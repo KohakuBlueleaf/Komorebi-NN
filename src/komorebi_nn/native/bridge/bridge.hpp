@@ -29,15 +29,16 @@
 //   even. map, each step in fp32: add sub mul 2 u; div sqrt rsqrt recip 4 u; exp exp2
 //   expm1 log log2 log10 log1p 16 u; pow, trigonometric, hyperbolic, erf, erfc, erfinv
 //   32 u; silu_short gelu_short gelu_tanh_short silu_grad_short gelu_grad_short
-//   2^-11 (the first two and the gradients take a tie of their bf16 away from zero);
-//   lgamma digamma 64 u (near a zero: that times 1, absolute). sum, mean, prod,
-//   scan, scatter add: accumulated in fp32, error of a sum at most (log2(n) + 8) u
-//   times the sum of the magnitudes (scan: n u). softmax, normalize, their gradients:
-//   statistics in fp32, 2^-18 relative. matmul, conv, attention and their gradients:
-//   accumulated in fp32. fp32 operands: the error at most 2^-18 times the sum of the
-//   products' magnitudes. bf16 operands: the matrix unit cuts factors, 2^-13.6 of the
-//   result's root mean square at 1024 terms at HiFi3 and HiFi4, 2^-12.2 at HiFi2, the
-//   default (numerics.hpp). block floats: the nearest value the shared exponent allows.
+//   gelu_tanh_grad_short 2^-11 (the first two and the gradients take a tie of their
+//   bf16 away from zero); lgamma digamma 64 u (near a zero: that times 1, absolute).
+//   sum, mean, prod, scan, scatter add: accumulated in fp32, error of a sum at most
+//   (log2(n) + 8) u times the sum of the magnitudes (scan: n u). softmax, normalize,
+//   their gradients: statistics in fp32, 2^-18 relative. matmul, conv, attention and
+//   their gradients: accumulated in fp32. fp32 operands: the error at most 2^-18 times
+//   the sum of the products' magnitudes. bf16 operands: the matrix unit cuts factors,
+//   2^-13.6 of the result's root mean square at 1024 terms at HiFi3 and HiFi4, 2^-12.2
+//   at HiFi2, the default (numerics.hpp). block floats: the nearest value the shared
+//   exponent allows.
 #pragma once
 
 #include <array>
@@ -414,8 +415,8 @@ namespace knn {
         // A convolution's weight [O, I, ..] from its kept copy [.., I, O]: tiles that a
         // product reads in place; or [.., O, I], its numbers rounded to `bits` bits.
         Operand weight(const Input& in, Placement at, int bits);
-        // `in` contiguous; or, where `bits` is not 0, each number rounded to so many, the
-        // first one counted, in tiles whose lines may be wider than in's.
+        // `in` contiguous; or, where `bits` is not 0, each number rounded to so many,
+        // the first one counted, in tiles whose lines may be wider than in's.
         Tensor laid(const Operand& in, int bits);
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.

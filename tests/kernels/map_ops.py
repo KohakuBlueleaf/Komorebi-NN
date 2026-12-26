@@ -142,6 +142,13 @@ def silu_grad(g, x):
     return g * s * (1 + x * (1 - s))
 
 
+def gelu_tanh_grad(g, x):
+    z = (x + 0.044715 * x**3) * (8 / math.pi) ** 0.5
+    s = sigmoid(z)
+    slope = (1 + 0.134145 * x * x) * (8 / math.pi) ** 0.5
+    return g * (s + x * s * sigmoid(-z) * slope)
+
+
 def gelu_grad(g, x):
     cdf = each(math.erfc)(x * -(0.5**0.5)) / 2
     return g * (cdf + x * np.exp(-x * x / 2) / math.sqrt(2 * math.pi))
@@ -208,12 +215,18 @@ REAL = {
         mix(line(-14, 20), NEAR),
     ),
     "gelu_tanh_short": (
-        gated(lambda x: sigmoid((x + 0.044715 * x**3) * (8 / math.pi) ** 0.5), 10),
+        gated(lambda x: sigmoid((x + 0.044715 * x**3) * (8 / math.pi) ** 0.5), np.inf),
         2**13,
-        mix(line(-9, 20), NEAR),
+        mix(line(-10, 20), NEAR),
     ),
     "silu_grad_short": (silu_grad, 2**13, NEAR, halves(mix(line(-80, 80), NEAR))),
     "gelu_grad_short": (gelu_grad, 2**13, NEAR, halves(mix(line(-13, 20), NEAR))),
+    "gelu_tanh_grad_short": (
+        gelu_tanh_grad,
+        2**13,
+        NEAR,
+        halves(mix(line(-10, 20), NEAR)),
+    ),
 }
 COMPARE = {"eq": np.equal, "ne": np.not_equal, "lt": np.less, "le": np.less_equal}
 
