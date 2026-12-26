@@ -2,6 +2,8 @@
 // of convolutions and matrix products where it has none.
 #include "face/convolution.hpp"
 
+#include "bridge/placing.hpp"
+
 namespace knn::face {
     namespace {
 
@@ -221,8 +223,19 @@ namespace knn::face {
                     windows = windows.unfold(i + 1, reach, win.stride[i]);
                     windows = windows.slice(-1, 0, std::nullopt, win.dilation[i]);
                 }
-                met = at::empty({groups, rows, taps * in}, x.options());
-                elements(met);  // it lies as the product reads it, not as the image
+                // it lies as the product reads it, not as the image, on the cards that
+                // have the images
+                Bridge& b = bridge();
+                const Lies now = lies(elements(x), b.cards());
+                const bool images = (
+                    now.kept && now.at == Placement::split(0) &&
+                    x.size(0) % b.cards() == 0
+                );
+                const Placement at = images ? Placement::split(1) : Placement::same();
+                const Dims lines{groups, rows, taps * in};
+                met = (
+                    make(b.empty(held_as(x.scalar_type()), lines, at), x.scalar_type())
+                );
                 const auto write = [&](const T& to, const T& from) {
                     write_into(to.view(from.sizes()), WriteOp::put, elements(from));
                 };

@@ -390,6 +390,13 @@ def written_parts():
     return good
 
 
+def _taken(*shape):
+    """Zeros that have their memory: on several cards they take it when first read."""
+    zeros = torch.zeros(shape, device="tt")
+    zeros.flatten()[0].item()
+    return zeros
+
+
 def without_room():
     """Whether a call is right where the memory left is in pieces too short for the
     list's one block, and is not recorded anew for it."""
@@ -409,11 +416,11 @@ def without_room():
     used, _, total = knn._C.memory()
     piece, left = 1 << 22, 1 << 27
     rows = (total - used - left) // (1 << 22)
-    whole = torch.zeros(rows, 1 << 20, device="tt")
+    whole = _taken(rows * knn.cards(), 1 << 20)  # split: each card its rows
     pieces = []
     while True:
         try:
-            pieces.append(torch.zeros(piece // 4, device="tt"))
+            pieces.append(_taken(knn.cards() * piece // 4))
         except torch.OutOfMemoryError:
             break
     del pieces[::2]

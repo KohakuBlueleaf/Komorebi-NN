@@ -558,9 +558,10 @@ namespace knn {
         }
     }
 
-    // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
+    // Fitted to the calls of whole training steps; docs/internals/bridge.md says how
+    // near they are.
     Rates CardDevice::rates() const {
-        return {2.7e10, 5e13, 1.0e11, 3e-5};
+        return {3.0e11, 5e13, 7.0e10, 7e-5};
     }
 
     // The planners copy what their movers cannot read as it lies.

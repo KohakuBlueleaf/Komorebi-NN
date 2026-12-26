@@ -106,14 +106,14 @@ namespace knn {
         }
     }
 
-    // How fast one card works, for choosing where a call runs. Estimates: a way of
-    // running a call takes its busiest card's work over the rate, plus for each
-    // exchange `start` and its bytes over `link`.
+    // How fast one card works, for choosing where a call runs: a call takes as long as
+    // the slower of the bytes it reads and writes and the numbers it multiplies; an
+    // exchange `start` and the bytes that a card sends over `link`.
     struct Rates {
-        double elements;    // steps on elements a second (map, reduce, ..)
+        double memory;      // bytes a second from and to a card's own memory
         double multiplies;  // of matmul, conv and attention, a second
-        double link;        // bytes a second between two cards
-        double start;       // seconds before an exchange's first byte
+        double link;        // bytes a second from one card to another, each way
+        double start;       // seconds that an exchange costs whatever it carries
     };
 
     // A convolution's or a pooling's window, one value per spatial dim (1 to 3).
@@ -176,6 +176,12 @@ namespace knn {
         virtual int cards() const = 0;
         // A short name of what runs the calls, e.g. "host" or "blackhole".
         virtual const char* kind() const = 0;
+
+        // Whether a call's commands may be given again later, on other storages.
+        virtual bool keeps_calls() const {
+            return false;
+        }
+
         virtual Rates rates() const = 0;
 
         // Whether `call` can read `operand`, a view that is not whole(), as it lies.
@@ -234,7 +240,10 @@ namespace knn {
         // The values of `in` at the placement (and dtype) of `out`, between cards where
         // a part is elsewhere. From partial: the terms combined, rounded once to out's
         // dtype. Never to partial.
-        virtual void exchange(const Tensor& in, const Tensor& out) = 0;
+        // Several at once cross together, at the price of one start.
+        virtual void exchange(
+            std::span<const Tensor> in, std::span<const Tensor> out
+        ) = 0;
 
         // The same for many at once: the terms of terms[k], placed partial, into
         // sums[k], placed same. All terms are of one dtype and one Combine, all sums of
@@ -242,9 +251,7 @@ namespace knn {
         virtual void combine(
             std::span<const Tensor> terms, std::span<const Tensor> sums
         ) {
-            for (size_t k = 0; k < terms.size(); ++k) {
-                exchange(terms[k], sums[k]);
-            }
+            exchange(terms, sums);
         }
 
         // Waits for every call given so far. Raises nothing: failures stay on storages.

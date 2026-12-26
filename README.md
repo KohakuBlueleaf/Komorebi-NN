@@ -353,15 +353,15 @@ sets the pace.*
 **Nobody says how to split.** Before each call the device compares the ways to share it: every card doing all of it, or
 each a half along one of its dimensions, with the exchange that this may need now or later. It takes the one with the
 least time. A large batch is split along its images. The parameters stay on both cards, because every image needs them.
-A call too small to be worth an exchange simply runs twice. `shard`, `replicate`, `colwise` and `rowwise` place a tensor
+Tensors below 4 MiB are not split: each card works on all of them, because half of so short a call saves less than the
+second card's commands cost. `shard`, `replicate`, `colwise` and `rowwise` place a tensor
 by hand, and `placement(x)` says where one is.
 
 **A gradient can wait to be summed.** Each card has the gradients of its own images, and the true gradient is their sum.
 The device does not add them at once. It notes that the tensor is a sum still to be made, and makes it when somebody
 reads the number, for all such tensors in one go. In this training that is the clip: autocast has turned each weight's
 gradient back into float32 by then, which works on each card's part. So the gradients of the weights cross in one
-exchange. Another 14 gather small tensors that are quicker to work on whole. All of them together keep the cards busy
-for about a millisecond.
+exchange, and the loss in a second, very small one. Together they keep the cards busy for about a millisecond.
 
 **What the second card gives** depends on how much of the step belongs to the images. With 512 of them a step falls from
 309 to 169 ms, 1.83 times as fast: the work on the images is nearly halved. What belongs to the parameters, the norm of
@@ -530,7 +530,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | Repaired on 2026-12-25 | builds from before gave wrong gradients, without an error, in two cases. Layer, group and batch norm at some shapes: the weight's gradient of a layer norm at `[7, 1, 300]`, the input's of a batch norm on large images. And attention with dropout, once more than 16 million random numbers had been drawn: the gradient dropped other weights than the output. If a training of yours used one of these, update and train it again |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
-| Known fault | the gradients of attention for queries and keys, where tokens are much alike. In the third step of a ViT-H/16 from random weights, the gradient of its queries was 0.6 % off in the first block, 7 % in block 5 and 85 % in the last one, so noise; those of the values and all outputs are right. The loss does not show it. Being repaired |
+| Known fault | the gradients of attention for queries and keys where the keys are too many for one block of L1 (long sequences) and the tokens much alike: they can be several times further off than bfloat16 explains. Shorter ones were repaired on 2026-12-26: in the third step of a ViT-H/16 the gradient of the last block's queries is 4 % off, 9 % on the CPU in bfloat16, and was 240 % in builds from before |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
 | Slow so far | attention in float32, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling |
 | Cards | one or two Blackhole P150A |

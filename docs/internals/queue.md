@@ -104,6 +104,23 @@ Scratch a planner asks for is a storage, freed with the call and used again only
   concat joins such parts. Its key has which do.
 - Products keep their plans themselves (`Products` in `kernels/plan/contract.hpp`).
 
+**Eager calls are kept whole.** A plan is only the last part of a call: before it an operator writes its formula, and
+the bridge finds the shapes, the order and the place of the result, all the same again for tensors that lie alike.
+So an operator's commands are kept at its second call, as a graph's are (`face/listed.hpp`), and given from then on
+without it (`face/kept.hpp`):
+
+- What a call depends on is written out as words: the operator, the numerics and the other state of the thread that
+  operators read, every number, and of each tensor its sizes, strides and type, how its storage lies and which others
+  share that. Only a call with the same words is given from what is kept.
+- Not kept are a call that writes a tensor which holds something, one that reads or writes the host's memory (a number
+  on the host is a word), one across cards, one whose result is a view, and one below which autograd has a graph to
+  make.
+- Random numbers are drawn anew at each call, in the generator's order.
+- `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked`
+  makes each call both ways and raises where a bit differs: `tests/face/operators_on_cards.py` runs torch's samples of
+  every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
+- On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
+
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
 them is planned anew too and must be the same, word for word: run a test so after a change to a
 planner or a key. `tests/queue/again.py` does it for every family at drawn shapes.
@@ -223,6 +240,10 @@ Without a card (a tt-metal tree is needed): `pytest tests/queue`. The simulated 
 thread's own code, the test's calls, the exchange, and the moves by their own reader.
 
 On cards, through whatever shares them on the machine, with `PYTHONPATH=src:tests/queue`:
+
+`on_cards.py` loads kernels of its own, which `python -m komorebi_nn.prebuild` does not build. Build them before
+a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 tests/queue/on_cards.py
+--cards 0,1 --build DIR ..`, after one `python -c "import builds; builds.module('DIR')"` for the native module.
 
 | Command | What |
 |---|---|

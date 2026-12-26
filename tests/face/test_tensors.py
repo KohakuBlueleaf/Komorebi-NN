@@ -140,6 +140,15 @@ def test_a_copy_over_a_whole_tensor(shape):
         assert torch.equal(one.cpu(), right)
 
 
+def test_a_copy_over_a_constant_is_its_own():
+    for made in (torch.zeros, torch.ones):
+        x, y = made(64, 64, device="tt"), torch.randn(64, 64)
+        there = y.to("tt")
+        x.copy_(there)
+        there.add_(1)
+        assert torch.equal(x.cpu(), y)
+
+
 def test_copies_are_apart(close):
     x = torch.randn(4, 8)
     y = x.to("tt")

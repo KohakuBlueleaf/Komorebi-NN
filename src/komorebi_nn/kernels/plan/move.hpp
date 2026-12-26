@@ -179,6 +179,16 @@ namespace nn::plan {
         const uint32_t least = 6 - move.from.item;
         const int64_t run = run_of(columns);
         if (!move.from.tiles) {
+            // a row of 32 elements some places apart: a line holds it whole
+            int64_t apart = 0;
+            for (const auto& [step, size] : columns) {
+                if (step != 0 && size > 1 && (apart == 0 || step < apart)) {
+                    apart = step;
+                }
+            }
+            if (run == 1 && apart > 1 && apart <= kPageItems / 32) {
+                return std::min<uint32_t>(log2_floor(apart * 32 - 1) + 1, kPageShift);
+            }
             const uint32_t line = log2_floor(run);
             return (
                 line < kPageShift + 2

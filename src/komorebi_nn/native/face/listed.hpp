@@ -1,0 +1,118 @@
+// Calls kept as one list of commands, to be given again with other tensors that lie as
+// the first ones did: a stretch of a graph (recorded.cpp), or one eager call
+// (kept.hpp).
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "bridge/recorder.hpp"
+#include "face/random.hpp"
+#include "face/tensor.hpp"
+
+namespace knn::face {
+
+    // The storage of `t`, with a base from now on.
+    const TtStorage& based(const at::Tensor& t);
+
+    // A tensor as it lay, without its values: sizes over a storage, and what lay in
+    // that. Its memory is not held.
+    struct Note {
+        std::vector<int64_t> sizes, strides;
+        int64_t offset = 0;
+        size_t nbytes = 0;
+        at::ScalarType dtype = at::kFloat, element = at::kFloat;
+        Input base;       // its storage left out
+        uint64_t id = 0;  // of that; 0: there is no element and no storage
+        std::vector<uint64_t> bytes;
+        bool everywhere = false;
+
+        static Note of(const at::Tensor& t);
+
+        // Whether `t` lies the same way.
+        bool fits(const at::Tensor& t) const;
+        // Whether `t` is seen the same way, wherever it lies in whatever storage.
+        bool seen(const at::Tensor& t) const;
+        // A tensor lying so over `storage`.
+        at::Tensor over(std::shared_ptr<Storage> storage) const;
+        // Has `t`, with nothing written yet, lie so.
+        void lay(const at::Tensor& t, std::shared_ptr<Storage> storage) const;
+    };
+
+    class Listed {
+    public:
+        using Tensors = std::vector<at::Tensor>;
+        using Given = std::span<const at::Tensor* const>;
+
+        // told: the outputs that are the host's, which numbers were drawn.
+        Listed(
+            const Recorder& from,
+            std::vector<Note> inputs,
+            std::vector<Note> outputs,
+            const Tensors& told
+        );
+
+        // Whether every input lies as it did.
+        bool fits(const Tensors& given) const;
+        // The inputs that are seen as they were but lie elsewhere.
+        std::vector<size_t> moved(const Tensors& given) const;
+
+        // The outputs, once the calls are given, and the numbers told; none, with
+        // nothing done, where a tensor lies in another way than the one recorded or
+        // there is no room. numbers: those of the host that the list is given.
+        std::optional<std::pair<Tensors, Tensors>> run(
+            const Tensors& given, const Tensors& numbers
+        ) const;
+        // The same into `outputs`, with nothing written yet, for inputs that are known
+        // to lie as they did; or into new ones. False or none: there is no room.
+        bool run_into(Given given, Given outputs) const;
+        std::optional<Tensors> run_new(Given given) const;
+
+        size_t steps() const {
+            return list_.steps.size();
+        }
+
+        std::vector<uint64_t> inside() const {
+            return list_.inside;
+        }
+
+    private:
+        static constexpr size_t kNone = SIZE_MAX;  // of a tensor with no element
+
+        // Gives the calls; each storage outside. None: no room, nothing done.
+        std::optional<std::vector<Tensor>> give(
+            Given given, const Tensors& numbers, std::vector<Draw>& draws
+        ) const;
+        // The list's draws at this run.
+        std::vector<Draw> drawn(Generator& generator, const Tensors& numbers) const;
+        // The outputs over the memory they were given.
+        Tensors made(const std::vector<Tensor>& outside) const;
+        // Marks which tensors hold one memory after a run.
+        void share_all(Given given, Given outputs) const;
+
+        struct Copy {
+            size_t of;  // the storage's place in `ids_`
+            Recorder::Copy copy;
+        };
+
+        // A tensor of the host's that says which numbers were drawn.
+        struct Numbers {
+            std::vector<int64_t> sizes;
+            std::vector<Recorder::Told> which = {};
+        };
+
+        std::vector<Note> inputs_, outputs_;
+        std::vector<Recorder::Drawn> drawn_;
+        std::vector<Numbers> told_;
+        // The storages outside: the inputs', the outputs' own, the kept copies'.
+        std::vector<uint64_t> ids_;
+        std::vector<Copy> copies_;
+        std::vector<size_t> place_;  // of each input and output among them
+        Recording list_;
+        std::weak_ptr<Bridge> owner_;
+    };
+
+}  // namespace knn::face

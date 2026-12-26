@@ -207,6 +207,86 @@ def test_placing_by_hand(cards, close):
     assert knn.placement(layer.weight) == where
 
 
+def test_a_placed_weight_stays_split(cards, close):
+    """Through the calls that read it, its gradient and an optimizer's steps."""
+    layer, there = nn.Linear(64, 48), nn.Linear(64, 48).to("tt")
+    there.load_state_dict(layer.state_dict())
+    there = knn.colwise(there)
+    where = knn.placement(there.weight)
+    assert cards == 1 or where.startswith("Sharded")
+    x = torch.randn(32, 64)
+    for m, given in ((layer, x), (there, x.to("tt"))):
+        optimizer = torch.optim.SGD(m.parameters(), lr=0.1, momentum=0.9)
+        for _ in range(3):
+            optimizer.zero_grad()
+            m(given).square().mean().backward()
+            optimizer.step()
+    assert knn.placement(there.weight) == where
+    close(there.weight, layer.weight, 1e-4, 1e-4)
+
+
+def test_a_batch_norm_crosses_once_each_way(cards, counted, close):
+    """And gives what the CPU gives, for halves of the batch that are not alike."""
+    norm = nn.BatchNorm2d(8)
+    there = copy.deepcopy(norm).to("tt")
+    x = torch.randn(16, 8, 12, 12) * torch.linspace(0.1, 4, 16).view(-1, 1, 1, 1)
+    x[8:] += 3
+    # placed by hand: so small a tensor would be gathered instead
+    a, b = x.clone().requires_grad_(), knn.shard(x.to("tt"), 0).requires_grad_()
+    g = torch.randn_like(x)
+    h = knn.shard(g.to("tt"), 0)
+    y, expected = there(b), norm(a)
+    _, counts = counted(lambda: there(b.detach()))
+    assert counts["exchanges"] == (1 if cards > 1 else 0)
+    norm(a.detach())
+    _, counts = counted(lambda: y.backward(h))
+    assert counts["exchanges"] == (1 if cards > 1 else 0)
+    expected.backward(g)
+    close(y, expected, 1e-4, 1e-4)
+    close(b.grad, a.grad, 1e-3, 1e-4)
+    close(there.weight.grad, norm.weight.grad, 1e-3, 1e-3)
+    close(there.bias.grad, norm.bias.grad, 1e-3, 1e-3)
+    close(there.running_mean, norm.running_mean, 1e-4, 1e-4)
+    close(there.running_var, norm.running_var, 1e-4, 1e-4)
+
+
+def test_what_follows_a_split_does_not_cross(counted, close):
+    """Dims folded into one, and constants written into."""
+    x, w = torch.randn(32, 16, 64), torch.randn(64, 24)
+    a, b = x.to("tt"), knn.replicate(w.to("tt"))
+
+    def run(x, w):
+        flat = x.transpose(0, 1).reshape(16, 32, 64).flatten(0, 1)
+        into = torch.zeros(3, 16, 32, 64, device=x.device)
+        into[1] = x.transpose(0, 1)
+        return (flat * 2) @ w, into * 3
+
+    got, counts = counted(lambda: run(a, b))
+    assert counts["exchanges"] == 0
+    for one, expected in zip(got, run(x, w), strict=True):
+        close(one, expected, 1e-4, 1e-4)
+
+
+def test_a_split_along_rows_gives_the_same_numbers(cards, close):
+    # a card's part has 16 rows a matrix: what is made of it lies in another order
+    x, w, b = torch.randn(40, 32, 24), torch.randn(16, 24), torch.randn(16)
+    y = torch.randn(40, 32, 16)
+
+    def run(x, w, b, y):
+        x, w = x.clone().requires_grad_(), w.clone().requires_grad_()
+        out = F.linear(x, w, b)
+        flat = F.linear(x.reshape(-1, 24), w).view(40, 32, 16)
+        three = torch.stack([out, flat + y, out.transpose(0, 1).transpose(0, 1) * 2])
+        total = F.layer_norm(three.unbind(0)[1] + three[2], (16,)) + y
+        total.square().sum().backward()
+        return out, flat, three, total, x.grad, w.grad
+
+    here = run(x, w, b, y)
+    split = [knn.shard(x.to("tt"), 1), w.to("tt"), b.to("tt"), knn.shard(y.to("tt"), 1)]
+    for a, c in zip(run(*split), here, strict=True):
+        close(a, c)
+
+
 def test_random_numbers_do_not_depend_on_the_cards(cards):
     torch.manual_seed(7)
     x = torch.randn(64, 8, device="tt").cpu()

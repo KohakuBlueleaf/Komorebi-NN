@@ -1,0 +1,328 @@
+#include "face/listed.hpp"
+
+#include <algorithm>
+
+#include "bridge/card/memory.hpp"
+#include "bridge/card/plans.hpp"
+
+namespace knn::face {
+
+    namespace {
+
+        std::vector<const at::Tensor*> pointers(const Listed::Tensors& tensors) {
+            std::vector<const at::Tensor*> found;
+            for (const at::Tensor& t : tensors) {
+                found.push_back(&t);
+            }
+            return found;
+        }
+
+    }  // namespace
+
+    // ---- a tensor as it lay ----
+
+    const TtStorage& based(const at::Tensor& t) {
+        if (!closed(t).base) {
+            elements(t);
+        }
+        return storage_of(t);
+    }
+
+    Note Note::of(const at::Tensor& t) {
+        const TtStorage& st = based(t);
+        Note note{
+            t.sizes().vec(),
+            t.strides().vec(),
+            t.storage_offset(),
+            t.storage().nbytes(),
+            t.scalar_type(),
+            st.dtype,
+            st.base,
+            0,
+            {},
+            st.everywhere
+        };
+        if (!st.base) {
+            return note;
+        }
+        const auto& held = static_cast<const CardStorage&>(*st.base.base.storage);
+        note.id = held.id;
+        for (const auto& part : held.parts) {
+            note.bytes.push_back(part.bytes);
+        }
+        note.base.base.storage.reset();
+        return note;
+    }
+
+    bool Note::fits(const at::Tensor& t) const {
+        if (!seen(t) || t.storage_offset() != offset) {
+            return false;
+        }
+        const TtStorage& st = based(t);
+        const Tensor &was = base.base, &is = st.base.base;
+        if (!st.base || id == 0) {
+            return !st.base && id == 0;
+        }
+        return (
+            st.dtype == element && st.base.view == base.view && is.dtype == was.dtype &&
+            is.layout == was.layout && is.placement == was.placement &&
+            is.shape == was.shape && is.offset == was.offset
+        );
+    }
+
+    bool Note::seen(const at::Tensor& t) const {
+        return (
+            t.is_privateuseone() && t.scalar_type() == dtype &&
+            t.sizes() == at::IntArrayRef(sizes) &&
+            t.strides() == at::IntArrayRef(strides)
+        );
+    }
+
+    at::Tensor Note::over(std::shared_ptr<Storage> storage) const {
+        const at::Tensor t = blank({0}, dtype);
+        lay(t, std::move(storage));
+        return t;
+    }
+
+    void Note::lay(const at::Tensor& t, std::shared_ptr<Storage> storage) const {
+        auto* impl = t.unsafeGetTensorImpl();
+        impl->unsafe_storage().unsafeGetStorageImpl()->set_nbytes(nbytes);
+        if (
+            t.sizes() != at::IntArrayRef(sizes) ||
+            t.strides() != at::IntArrayRef(strides) || t.storage_offset() != offset
+        ) {
+            impl->set_sizes_and_strides(sizes, strides, offset);
+        }
+        TtStorage& st = storage_of(t);
+        st.base = base;
+        st.base.base.storage = std::move(storage);
+        st.owner = bridge_if_open();
+        st.dtype = element;
+        st.everywhere = everywhere;
+    }
+
+    // ---- the list ----
+
+    Listed::Listed(
+        const Recorder& from,
+        std::vector<Note> inputs,
+        std::vector<Note> outputs,
+        const Tensors& told
+    ) :
+        inputs_(std::move(inputs)),
+        outputs_(std::move(outputs)),
+        drawn_(from.drawn),
+        owner_(bridge_if_open()) {
+        for (const at::Tensor& numbers : told) {
+            Numbers& one = told_.emplace_back(numbers.sizes().vec());
+            const auto* const at = numbers.data_ptr<int64_t>();
+            for (int64_t k = 0; k < numbers.numel(); ++k) {
+                one.which.push_back(from.told.at(at + k));
+            }
+        }
+        for (const auto* notes : {&inputs_, &outputs_}) {
+            for (const Note& note : *notes) {
+                if (note.id == 0) {
+                    place_.push_back(kNone);
+                    continue;
+                }
+                const auto at = std::find(ids_.begin(), ids_.end(), note.id);
+                place_.push_back(at - ids_.begin());
+                if (at == ids_.end()) {
+                    ids_.push_back(note.id);
+                }
+            }
+        }
+        for (Recorder::Copy& copy : from.copies()) {
+            const auto of = std::find(ids_.begin(), ids_.end(), copy.of);
+            if (of == ids_.end()) {
+                throw Error("a list is not given what a copy it uses is of");
+            }
+            const auto at = static_cast<size_t>(of - ids_.begin());
+            ids_.push_back(copy.id);
+            copies_.push_back({at, std::move(copy)});
+        }
+        list_ = from.list(ids_);
+    }
+
+    bool Listed::fits(const Tensors& given) const {
+        if (given.size() != inputs_.size() || owner_.lock() != bridge_if_open()) {
+            return false;
+        }
+        for (size_t k = 0; k < given.size(); ++k) {
+            if (!inputs_[k].fits(given[k])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::vector<size_t> Listed::moved(const Tensors& given) const {
+        std::vector<size_t> found;
+        for (size_t k = 0; k < std::min(given.size(), inputs_.size()); ++k) {
+            if (inputs_[k].seen(given[k]) && !inputs_[k].fits(given[k])) {
+                found.push_back(k);
+            }
+        }
+        return found;
+    }
+
+    std::vector<Draw> Listed::drawn(
+        Generator& generator, const Tensors& numbers
+    ) const {
+        std::vector<uint64_t> given;
+        for (const at::Tensor& some : numbers) {
+            const auto* const at = some.data_ptr<int64_t>();
+            given.insert(given.end(), at, at + some.numel());
+        }
+        std::vector<Draw> draws;
+        for (const Recorder::Drawn& one : drawn_) {
+            draws.push_back(
+                one.count != 0 ? generator.take(one.count)
+                               : Draw{given.at(one.seed), given.at(one.offset)}
+            );
+        }
+        return draws;
+    }
+
+    std::optional<std::vector<Tensor>> Listed::give(
+        Given given, const Tensors& numbers, std::vector<Draw>& draws
+    ) const {
+        std::vector<Tensor> outside(ids_.size());
+        for (size_t k = 0; k < given.size(); ++k) {
+            if (place_[k] == kNone) {
+                continue;
+            }
+            auto& storage = outside[place_[k]].storage;
+            const auto& held = storage_of(*given[k]).base.base.storage;
+            if (storage != nullptr && storage != held) {
+                return std::nullopt;  // one storage then, two now
+            }
+            storage = held;
+        }
+        auto* const generator = (
+            static_cast<Generator*>(default_generator().unsafeGetGeneratorImpl())
+        );
+        const uint64_t used = generator->used;
+        if (!drawn_.empty()) {
+            draws = drawn(*generator, numbers);
+        }
+        std::vector<uint32_t> words;
+        for (const Draw& draw : draws) {
+            for (int which = 0; which < kDrawWords; ++which) {
+                words.push_back(word_of(draw, which));
+            }
+        }
+        try {
+            for (size_t k = 0; k < copies_.size(); ++k) {
+                const Recorder::Copy& copy = copies_[k].copy;
+                Tensor base = copy.base;
+                base.storage = outside[copies_[k].of].storage;
+                outside[ids_.size() - copies_.size() + k] = (bridge().kept(
+                    base, copy.at, copy.order, copy.bits
+                ));
+            }
+            Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
+            for (size_t k = 0; k < outputs_.size(); ++k) {
+                if (place_[inputs_.size() + k] == kNone) {
+                    continue;
+                }
+                auto& storage = outside[place_[inputs_.size() + k]].storage;
+                if (storage == nullptr) {
+                    storage = queue.allocate(outputs_[k].bytes);
+                }
+            }
+            queue.replay(list_, outside, words);
+        } catch (const OutOfMemory&) {  // all is allocated before the first call
+            if (!drawn_.empty()) {
+                generator->used = used;
+            }
+            return std::nullopt;
+        }
+        return outside;
+    }
+
+    void Listed::share_all(Given given, Given outputs) const {
+        std::vector<const at::Tensor*> holds(ids_.size());
+        for (size_t k = 0; k < given.size(); ++k) {
+            if (place_[k] != kNone) {
+                holds[place_[k]] = given[k];
+            }
+        }
+        for (size_t k = 0; k < outputs.size(); ++k) {
+            const size_t at = place_[inputs_.size() + k];
+            if (at == kNone) {
+                continue;
+            }
+            if (holds[at] != nullptr) {
+                share(storage_of(*holds[at]), storage_of(*outputs[k]));
+            }
+            holds[at] = outputs[k];
+        }
+    }
+
+    std::optional<std::pair<Listed::Tensors, Listed::Tensors>> Listed::run(
+        const Tensors& given, const Tensors& numbers
+    ) const {
+        if (!fits(given)) {
+            return std::nullopt;
+        }
+        const std::vector<const at::Tensor*> from = pointers(given);
+        std::vector<Draw> draws;
+        const auto outside = give(from, numbers, draws);
+        if (!outside) {
+            return std::nullopt;
+        }
+        Tensors tells;
+        for (const Numbers& one : told_) {
+            tells.push_back(at::empty(one.sizes, at::kLong));
+            for (size_t k = 0; k < one.which.size(); ++k) {
+                const Draw& draw = draws[one.which[k].draw];
+                const uint64_t word = one.which[k].offset ? draw.offset : draw.seed;
+                tells.back().data_ptr<int64_t>()[k] = static_cast<int64_t>(word);
+            }
+        }
+        Tensors all = made(*outside);
+        share_all(from, pointers(all));
+        return std::pair(std::move(all), std::move(tells));
+    }
+
+    Listed::Tensors Listed::made(const std::vector<Tensor>& outside) const {
+        Tensors all;
+        for (size_t k = 0; k < outputs_.size(); ++k) {
+            const size_t at = place_[inputs_.size() + k];
+            all.push_back(
+                outputs_[k].over(at == kNone ? nullptr : outside[at].storage)
+            );
+        }
+        return all;
+    }
+
+    std::optional<Listed::Tensors> Listed::run_new(Given given) const {
+        std::vector<Draw> draws;
+        const auto outside = give(given, {}, draws);
+        if (!outside) {
+            return std::nullopt;
+        }
+        Tensors all = made(*outside);
+        share_all(given, pointers(all));
+        return all;
+    }
+
+    bool Listed::run_into(Given given, Given outputs) const {
+        std::vector<Draw> draws;
+        const auto outside = give(given, {}, draws);
+        if (!outside) {
+            return false;
+        }
+        for (size_t k = 0; k < outputs_.size(); ++k) {
+            const size_t at = place_[inputs_.size() + k];
+            outputs_[k].lay(
+                *outputs[k], at == kNone ? nullptr : (*outside)[at].storage
+            );
+        }
+        share_all(given, outputs);
+        return true;
+    }
+
+}  // namespace knn::face

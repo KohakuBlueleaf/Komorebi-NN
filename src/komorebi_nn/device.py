@@ -10,7 +10,7 @@ import torch
 from komorebi_nn import _C
 
 #: Tensors of at least this many bytes are split over the cards when they are made.
-SPLIT_FROM = 1 << 20
+SPLIT_FROM = 4 << 20
 #: Bytes of each pretended card of the host implementation.
 HOST_MEMORY = 32 << 30
 

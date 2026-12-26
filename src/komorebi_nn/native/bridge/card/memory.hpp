@@ -37,7 +37,7 @@ namespace knn {
         ) override;
         void upload(const void* data, const Tensor& out) override;
         void download(const Tensor& in, void* data) override;
-        void exchange(const Tensor& in, const Tensor& out) override;
+        void exchange(std::span<const Tensor> in, std::span<const Tensor> out) override;
         void combine(
             std::span<const Tensor> terms, std::span<const Tensor> sums
         ) override;
@@ -100,18 +100,33 @@ namespace knn {
         std::optional<Runs> runs_of(
             const Tensor& tensor, int card, const Box& box
         ) const;
-        // Each of `turns` one call; they run together.
-        void send(const Tensor& in, const Tensor& out, std::span<const Sends> turns);
+
+        // Pages of `in` for `out`: each card's part a command.
+        struct Crossing {
+            Tensor in, out;
+            Sends parts;
+        };
+
+        // What an exchange is made of: pages that cross, and boxes placed after them.
+        struct Rounds {
+            std::vector<Crossing> crossings;
+            std::vector<std::pair<Operand, Operand>> placed;  // to, from
+        };
+
+        std::optional<Command> sent(const Crossing& one, int card) const;
+        // First what goes to another card, beside nothing else; then the rest.
+        void cross(std::span<const Crossing> all);
         Operand part_of(const Tensor& tensor, const std::vector<Box>& boxes) const;
-        // Whole pages are not sent yet but added to `direct`.
-        void round(
-            const Tensor& in, const Tensor& out, int turn, std::vector<Sends>& direct
-        );
+        void round(const Tensor& in, const Tensor& out, int turn, Rounds& made);
+        void exchange_in(const Tensor& in, const Tensor& out, Rounds& made);
         // On every card the pages of `parts`, one tensor after another, side by side
         // into `whole` (packs), or from it into the parts.
         void listed(std::span<const Tensor> parts, const Tensor& whole, bool packs);
-        // The terms of one tensor combined into `sum`, of the same pages.
-        void add_up(const Tensor& term, const Tensor& sum);
+        // The terms of each tensor combined into its sum, of the same pages.
+        void add_up(std::span<const Tensor> terms, std::span<const Tensor> sums);
+        void sum_of(
+            std::vector<Operand> given, const Operand& to, Placement::Combine how
+        );
 
         uint32_t send_;  // the handler, its program << 8
         mutable std::mutex mutex_;
