@@ -5,10 +5,17 @@
 #include <ATen/native/transformers/attention.h>
 #include <ATen/native/transformers/sdp_utils_cpp.h>
 
+#include "face/recorded.hpp"
 #include "face/op.hpp"
 #include "face/random.hpp"
 
 namespace knn::face {
+
+    bool& sums_kept() {
+        thread_local bool kept = false;
+        return kept;
+    }
+
     namespace {
 
         using T = at::Tensor;
@@ -253,9 +260,10 @@ namespace knn::face {
                     on.userEnabledOverrideableSDP()
                 ) &&
                 q.dim() == 4 && k.dim() == 4 && v.dim() == 4 &&
-                q.size(0) == k.size(0) && k.size(0) == v.size(0) &&
-                k.size(1) == v.size(1) && k.size(1) && q.size(1) % k.size(1) == 0 &&
-                q.numel() && k.numel() && v.numel() &&
+                q.sym_size(0) == k.sym_size(0) && k.sym_size(0) == v.sym_size(0) &&
+                k.sym_size(1) == v.sym_size(1) && k.sym_size(1) != 0 &&
+                q.sym_size(1) % k.sym_size(1) == 0 && q.sym_numel() != 0 &&
+                k.sym_numel() != 0 && v.sym_numel() != 0 &&
                 !(given(mask) && (mask->requires_grad() || mask->dim() > 4))
             );
             return (
@@ -336,7 +344,8 @@ namespace knn::face {
                 );
             }
             const bool trains = (
-                q.requires_grad() || k.requires_grad() || v.requires_grad()
+                sums_kept() || q.requires_grad() || k.requires_grad() ||
+                v.requires_grad()
             );
             const bool backward = (
                 trains && kernel(&Bridge::attends_backward, q, k, v, call)

@@ -10,6 +10,7 @@ from torch.nn.modules.module import register_module_parameter_registration_hook
 from torch.optim import adam, sgd
 
 from komorebi_nn import _C, placing
+from komorebi_nn.compiled import backend
 
 try:
     import safetensors
@@ -44,10 +45,10 @@ def _reduce_tensor(self, proto):
 
 
 def _compile_graph(self, graph, inputs):
-    """torch.compile's default backend: a graph with tt tensors runs as it is."""
+    """torch.compile's default backend: for a graph with tt tensors, tt's."""
     held = [*inputs, *graph.parameters(), *graph.buffers()]
     if any(isinstance(t, torch.Tensor) and t.device.type == "tt" for t in held):
-        return graph
+        return backend(graph, inputs)
     return _compile(self, graph, inputs)
 
 

@@ -12,16 +12,17 @@
 namespace nn {
 
     enum Cell : uint32_t {
-        kValid = 0,              // a slot's chunk number + 1
-        kFree = kMostSlots,      // cores that have freed a slot, for each lane's chunks
-        kSend = 3 * kMostSlots,  // the word each lane casts
-        kSide = kSend + 2,       // of one operand; b's follow a's
-        kArrived = 2 * kSide,    // sums of the block that have come
-        kEmptied,                // cores whose place for this core's sums is free
-        kParts,                  // of a reduction: parts of bundles that have come
-        kSumsAcross,             // norm/sums.h: a bit for each core whose part has come
-        kSumsDown,               // and for each group whose piece has
-        kTeams,                  // norm/group_norm.h: the same, of four turns
+        kValid = 0,           // of a part in L1: its number + 1
+        kSend = kMostPlaces,  // the word each lane casts, and each hands on
+        kFree = kSend + 4,    // words: cores that freed a part's place, by lane
+        kUsed = kFree + kMostPlaces / 2,  // parts whose places this core has freed
+        kSide,                            // of one operand; b's follow a's
+        kArrived = 2 * kSide,             // sums of the block that have come
+        kEmptied,     // cores whose place for this core's sums is free
+        kParts,       // of a reduction: parts of bundles that have come
+        kSumsAcross,  // norm/sums.h: a bit for each core whose part has come
+        kSumsDown,    // and for each group whose piece has
+        kTeams,       // norm/group_norm.h: the same, of four turns
         kCells = kTeams + 16
     };
 
@@ -39,19 +40,29 @@ namespace nn {
         *l1_words(cell_at(cells, which)) = word;
     }
 
-    // One more in a cell of another core.
+    // One more in a word of another core.
     template <typename Core>
-    inline void count(Core& core, uint32_t to, uint32_t cells, uint32_t which) {
-        noc_semaphore_inc(core.core_noc(to, cell_at(cells, which)), 1);
+    inline void count_at(Core& core, uint32_t to, uint32_t address) {
+        noc_semaphore_inc(core.core_noc(to, address), 1);
     }
 
-    // The NoC address of `address` on every core of a strip, from core `first` on in
-    // steps of `step`; NoC 1 runs from the far corner to the near one.
     template <typename Core>
-    inline uint64_t strip_noc(
-        Core& core, uint32_t first, uint32_t step, uint32_t count, uint32_t address
+    inline void count(Core& core, uint32_t to, uint32_t cells, uint32_t which) {
+        count_at(core, to, cell_at(cells, which));
+    }
+
+    // The NoC address of `address` on every core of across x down from core `first` on;
+    // NoC 1 runs from the far corner to the near one.
+    template <typename Core>
+    inline uint64_t rect_noc(
+        Core& core,
+        uint32_t first,
+        uint32_t across,
+        uint32_t down,
+        uint32_t grid_x,
+        uint32_t address
     ) {
-        const uint32_t last = first + (count - 1) * step;
+        const uint32_t last = first + (down - 1) * grid_x + across - 1;
         const uint64_t near = core.core_noc(noc_index == 0 ? first : last, 0);
         const uint64_t far = core.core_noc(noc_index == 0 ? last : first, 0);
         return (
@@ -62,6 +73,25 @@ namespace nn {
                 NOC_UNICAST_ADDR_Y(far),
                 address
             )
+        );
+    }
+
+    // One packet to the `others` cores of rect_noc's. It reserves no path: a
+    // reservation refused on the way can stop the NoC. A core's packets to all its
+    // rectangles queue behind one another on one channel, so they arrive in order, and
+    // none waits in a circle while no other core's broadcast crosses their way.
+    inline void broadcast(uint32_t from, uint64_t to, uint32_t bytes, uint32_t others) {
+        ncrisc_noc_fast_write_any_len<noc_mode>(
+            noc_index,
+            write_cmd_buf,
+            from,
+            to,
+            bytes,
+            NOC_MULTICAST_WRITE_VC,
+            true,   // a broadcast
+            false,  // not linked
+            others,
+            false  // no path reserved
         );
     }
 

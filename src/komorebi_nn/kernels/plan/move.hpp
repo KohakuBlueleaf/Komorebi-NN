@@ -607,7 +607,8 @@ namespace nn::plan {
         ) {
             return false;
         }
-        into->to.side.address = out->from.side.address = scratch_of(between, card);
+        into->to.side.address = scratch_of(between, card);
+        out->from.side.address = out->part[0].address = into->to.side.address;
         commands.push_back(command_of(*into, card));
         commands.push_back(command_of(*out, card));
         return true;

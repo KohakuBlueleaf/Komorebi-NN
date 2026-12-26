@@ -503,7 +503,8 @@ namespace knn::face {
     bool widened(const at::Tensor& out, const at::Tensor& in) {
         const TtStorage& st = storage_of(in);
         const bool wider = (
-            in.scalar_type() == at::kBFloat16 && held_as(out.scalar_type()) == DType::fp32
+            in.scalar_type() == at::kBFloat16 &&
+            held_as(out.scalar_type()) == DType::fp32
         );
         if (
             !wider || !Bridge::is_open(st.base) || st.dtype != in.scalar_type() ||
@@ -676,15 +677,10 @@ namespace knn::face {
         storage_of(t).base.base = bridge().write(op, to.base, to.view, value);
     }
 
-    namespace {
-
-        // Marks that `to` will hold the memory of `from`.
-        void share(TtStorage& from, TtStorage& to) {
-            from.shared = from.shared ? from.shared : std::make_shared<bool>(true);
-            to.shared = from.shared;
-        }
-
-    }  // namespace
+    void share(TtStorage& from, TtStorage& to) {
+        from.shared = from.shared ? from.shared : std::make_shared<bool>(true);
+        to.shared = from.shared;
+    }
 
     void copy_whole(const at::Tensor& dst, const at::Tensor& src) {
         Input from = elements(src);
@@ -881,7 +877,9 @@ namespace knn::face {
             " into a tensor of sizes ",
             dst.sizes()
         );
-        const bool fresh = dst.numel() == 0 || (is_blank(dst) && fills(dst));
+        // all of memory that another holds too is not copied first: it gets its own
+        const bool apart = fills(dst) && storage_of(dst).shared.use_count() > 1;
+        const bool fresh = apart || dst.numel() == 0 || (is_blank(dst) && fills(dst));
         expr_.output(stored(v, dst.scalar_type()));
         targets_.push_back({
             dst,
@@ -927,6 +925,10 @@ namespace knn::face {
             if (into[k]) {
                 storage_of(dst).base.base = results[k].base;
             } else {
+                if (TtStorage& st = storage_of(dst); st.base) {
+                    st.base = Input{};
+                    st.shared.reset();
+                }
                 settle(dst, results[k]);
             }
         }

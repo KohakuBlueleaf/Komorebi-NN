@@ -214,6 +214,7 @@ namespace nn::plan {
         place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
+        place(p.at_norm, kSumBytes);
         return at <= arena;
     }
 
@@ -302,7 +303,7 @@ namespace nn::plan {
         const Dealt dealt = dealt_of(p);
         // A score tile: its products, the exponential, what goes to L1 and back.
         const double tile = (
-            rates.phases[p.fidelity] * (wide + 1) + 480 +
+            rates.phases[p.fidelity == kLoFi ? kHiFi2 : p.fidelity] * (wide + 1) + 480 +
             weight_cycles(p.weights, rates)
         );
         const double compute = (
@@ -349,11 +350,29 @@ namespace nn::plan {
         p.keys = up(keys, 32);
         p.rest = keys % 32;
         p.rest_head = q.sizes[rank - 1] % 32;
+        p.rest_rows = q.sizes[rank - 2] % 32;
         p.head = std::min<int64_t>(head, 255);
         p.value = std::min<int64_t>(value, 254);
         p.fidelity = fidelity;
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
         std::memcpy(&p.scale, &factor, sizeof(factor));
+        // The short form takes keys while |factor| |q| |k| <= T: every power then lies
+        // in [2^-T, 2^T]. The sum of P v over 2^14 keys is at most 2^(T + 14) |v|, in
+        // fp32 while |v| < 2^49; where a row's scores are all near -T, |v| under 2^-62
+        // is lost.
+        constexpr double kShortT = 64;
+        // Compute adds the bits of |q|^2 and |k|^2: bits / 2^23 - 127 is at least
+        // log2 x - 0.0861, and the matrix unit's norms are up to 1.6 % low. 0.23 for
+        // both.
+        double most = std::log2(kShortT * kShortT / (double(factor) * factor)) - 0.23;
+        most = most > -254 ? std::min(most, 512.0) : -254.0;  // a NaN: -254
+        // Under 16 key tiles the norms cost as much as the short form saves: none of
+        // it.
+        p.short_limit = (
+            p.keys < 16
+                ? -1
+                : static_cast<int32_t>(std::floor((most + 254) * (1 << 15)))
+        );
         p.grid_x = card.columns;
         p.stages = p.lanes = 1;
         const uint32_t high = card.cores / card.columns, total = p.runs * p.rows;
@@ -397,6 +416,20 @@ namespace nn::plan {
         }
         command.exclusive = best.strip > 1;
         command.block = bytes_of(best);
+        command.cuts = {[p = best](uint32_t rank, Patches& made) {
+            const AttentionSeat here(p, rank);
+            for (Turns turns(p, here); turns.next();) {
+                for (uint32_t i = 0; i < turns.count * p.value; ++i) {
+                    const uint32_t row = i / p.value;
+                    made.add(
+                        batch_page(p.out, turns.run) +
+                            int32_t(turns.first + row * p.strip) * p.out.row +
+                            int32_t(i - row * p.value) * p.out.column,
+                        1
+                    );
+                }
+            }
+        }};
         commands.push_back(command);
         results.move(commands);
         return least;
@@ -587,8 +620,9 @@ namespace nn::plan {
         p.dq.type = ranges > 1 ? kFp32 : kBf16;
         const double pair = (
             (
-                rates.phases[fidelity] * (3 * p.head + 2 * p.value) + 1500 +
-                weight_cycles(p.weights, rates)
+                rates.phases[fidelity == kLoFi ? kHiFi2 : fidelity] *
+                    (3 * p.head + 2 * p.value) +
+                1500 + weight_cycles(p.weights, rates)
             ) *
             seen_share(p.weights, p.rows, p.keys)
         );

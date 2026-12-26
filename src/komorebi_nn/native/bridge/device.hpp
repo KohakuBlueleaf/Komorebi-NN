@@ -233,6 +233,12 @@ namespace knn {
 
         // Waits for every call given so far. Raises nothing: failures stay on storages.
         virtual void wait() = 0;
+
+        // on: waits for every call, then other threads' calls wait until hold(false):
+        // the session gives the cards commands of its own meanwhile.
+        virtual void hold(bool) {
+        }
+
         // A mark in the order of the calls; whether every call before it is done; wait.
         virtual uint64_t event() = 0;
         virtual bool done(uint64_t event) = 0;

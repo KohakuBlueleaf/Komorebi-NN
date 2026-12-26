@@ -21,10 +21,10 @@ komorebi_nn = "komorebi_nn.plain:loaded"
 
 # Kohaku-TT's names for torch.compile(backend=..), found by torch when it needs them.
 [project.entry-points."torch_dynamo_backends"]
-tt = "komorebi_nn.plain:as_it_is"
-ktt_tt = "komorebi_nn.plain:as_it_is"
-ktt_tt_aot = "komorebi_nn.plain:as_it_is"
-ktt_fuse = "komorebi_nn.plain:as_it_is"
+tt = "komorebi_nn.compiled:backend"
+ktt_tt = "komorebi_nn.compiled:backend"
+ktt_tt_aot = "komorebi_nn.compiled:backend"
+ktt_fuse = "komorebi_nn.compiled:backend"
 
 [project.urls]
 Repository = "https://github.com/KohakuBlueleaf/Komorebi-NN"

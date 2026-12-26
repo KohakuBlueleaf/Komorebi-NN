@@ -1341,6 +1341,18 @@ namespace nn::plan {
         const uint32_t bands = band == 0 ? 1 : parts_of(side.wide, band);
         const uint32_t each = band == 0 ? side.pages : side.pages / side.wide;
         command.cores = bands * std::min(card.cores / bands, each);
+        MapHead head;
+        std::memcpy(&head, command.block.data(), sizeof(head));
+        for (const MapOutput& write : writes) {
+            command.cuts.push_back([head, first = write.first, size = command.cores](
+                uint32_t rank, Patches& made
+            ) {
+                const MapShare share = share_of(head, rank, size);
+                for (uint32_t i = 0; i < share.runs; ++i) {
+                    made.add(first + share.first + i * share.step, share.count);
+                }
+            });
+        }
         commands.push_back(std::move(command));
         for (const auto& [part, output] : after) {
             plan_move(sizes, part, output, card, commands);

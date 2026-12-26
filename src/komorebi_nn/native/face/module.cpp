@@ -16,6 +16,7 @@
 #include "face/op.hpp"
 #include "face/packed.hpp"
 #include "face/random.hpp"
+#include "face/recorded.hpp"
 #include "queue/places.hpp"
 
 namespace knn::face {
@@ -441,6 +442,14 @@ namespace knn::face {
             },
             free
         );
+        m.def(
+            "hold",
+            [](bool on) {
+                bridge().hold(on);
+            },
+            free
+        );
+        bind_recorded(m);
         m.def("memory", [] {
             const Memory x = bridge().device().memory();
             return std::make_tuple(x.allocated, x.peak, x.total);
@@ -557,8 +566,10 @@ namespace knn::face {
                 for (const at::Tensor& t : tensors) {
                     in.push_back(input(t));
                 }
-                return make(
-                    Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                return (
+                    make(
+                        Input(bridge().own(call, in, held_as(dtype), dims(sizes))), dtype
+                    )
                 );
             },
             free

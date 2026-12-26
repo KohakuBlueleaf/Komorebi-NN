@@ -253,6 +253,18 @@ namespace nn {
                 const uint32_t last = slot + i * p_.head - 1;
                 clear_tile(arena_ + p_.at_q + last * kBf16Tile, 1, p_.rest_head, false);
             }
+            // rows past the last query, whose norms the short form reads: 0
+            for (uint32_t i = 0; p_.rest_rows != 0 && i < turns_.count; ++i) {
+                if (turns_.first + i * p_.strip + 1 != p_.rows) {
+                    continue;
+                }
+                for (uint32_t j = 0; j < p_.head; ++j) {
+                    const uint32_t at = slot + i * p_.head + j;
+                    clear_tile(
+                        arena_ + p_.at_q + at * kBf16Tile, 1, p_.rest_rows, true
+                    );
+                }
+            }
             cb_push_back(ready_, 1);
             ++given_;
             reading_ = false;
@@ -281,6 +293,16 @@ namespace nn {
 
         KeyBlocks(const Attention& p, const AttentionSeat& here) :
             p_(p), turns_(p, here) {
+        }
+
+        uint32_t bytes(uint32_t number) const {
+            const Band keys = key_block(p_, number % p_.blocks);
+            return block_tiles(p_, keys.count) * kBf16Tile;
+        }
+
+        // A chunk is one part.
+        uint32_t offset(uint32_t, uint32_t) const {
+            return 0;
         }
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
@@ -463,19 +485,20 @@ namespace nn {
     inline Route route_k(
         const Attention& p, const AttentionSeat& here, uint32_t arena, uint32_t cells
     ) {
-        return {
-            here.strip,
-            {1, {here.strip.count}},
-            here.strip.first * p.grid_x + here.x,
-            p.grid_x,
-            arena + p.at_k,
-            p.slots_k,
-            block_tiles(p, p.block_keys) * kBf16Tile,
-            arena + p.at_stage,
-            p.stages,
-            p.lanes,
-            cells
-        };
+        return (
+            whole_chunks(
+                here.strip,
+                here.x,
+                p.grid_x,
+                arena + p.at_k,
+                p.slots_k,
+                block_tiles(p, p.block_keys) * kBf16Tile,
+                arena + p.at_stage,
+                p.stages,
+                p.lanes,
+                cells
+            )
+        );
     }
 
     // Mover A's part.
@@ -510,7 +533,7 @@ namespace nn {
             core, p, Turns(p, here), p.strip, p.rest, 0, arena, words
         );
         KeyBlocks blocks(p, here);
-        Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total, p.slots_k);
+        Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total);
         return (
             run_all(core, queries, masks, maker) &&
             core.flushed(km::kFlushAtomics, km::kStReader)
@@ -536,10 +559,7 @@ namespace nn {
         const uint32_t total = turns_of(p, here) * p.blocks;
         Receiver<Core> keys(core, route, total, ready);
         KeyBlocks blocks(p, here);
-        // Narrow heads read one block ahead, so that the first is not late; a wider
-        // head's block takes too long to read beside its products: all slots.
-        const uint32_t ahead = p.head + p.value > 4 ? p.slots_k : 1;
-        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total, ahead);
+        Maker<Core, KeyBlocks> maker(core, route, blocks, 0, total);
         Attended<Core> results(core, p, here, arena, made);
         return (
             run_all(core, keys, results, maker) &&

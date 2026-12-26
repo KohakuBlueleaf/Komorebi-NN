@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <span>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bridge/device.hpp"
@@ -66,6 +68,9 @@ namespace knn {
         uint32_t first = 0, cores = 1;  // counted from the card's first core
         uint32_t flags = 0;             // KM_FLAG_*
         bool indexed = false;           // it tells an index outside its dim
+        // Its cores wait for those of the commands before it (nn::enter), not the
+        // thread.
+        bool chained = false;
         std::array<uint32_t, 10> args{};
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
@@ -73,6 +78,7 @@ namespace knn {
     };
 
     class CardStorage;
+    struct Recording;
 
     // What becomes of a storage's values, for the calls that read them: it outlives the
     // storage. Under the queue's lock.
@@ -134,6 +140,14 @@ namespace knn {
             std::span<const std::vector<std::optional<Command>>> calls
         );
 
+        // The calls of a list kept, in their order, each as call() gives it. outside:
+        // the storages of its slots that have a number there. The last one's number.
+        uint64_t replay(const Recording& list, std::span<const Tensor> outside);
+
+        // on: every call is done, and those of other threads wait until hold(false), so
+        // that the session's own commands do not come between the queue's.
+        void hold(bool on);
+
         // Fills pages [first, first + pages) of `out` on `card`: `fill` writes
         // them into the memory it is given before this returns.
         using Fill = std::function<void(uint8_t* to, uint64_t first, uint64_t pages)>;
@@ -179,7 +193,19 @@ namespace knn {
             uint64_t allocated = 0;  // bytes in every bank
             uint64_t peak = 0;
             std::deque<Span> spans;
-            uint64_t span_id = 0;  // the first of `spans`
+            uint64_t span_id = 0;   // the first of `spans`
+            uint32_t commands = 0;  // given to this card
+
+            // What this card did in call n, at n % KNQ_WINDOW.
+            struct Part {
+                uint32_t turn = 0;   // which of its commands; 0: none
+                uint32_t after = 0;  // none: the calls it waited for, as KNQ_E_AFTER
+                // bit d: the card's d-th command before it is left by all its cores
+                // once this one is (0 where the thread waited: not known here)
+                uint32_t behind = 0;
+            };
+
+            std::array<Part, KNQ_WINDOW> parts{};
         };
 
         struct Operand {
@@ -216,6 +242,8 @@ namespace knn {
             std::optional<Uses>& after,
             Lock& lock
         );
+        // Waits while another thread holds the queue.
+        void gate(Lock& lock);
         // Waits until `calls` more fit in the list, whatever they are.
         void make_room(size_t calls, Lock& lock);
         void store(
@@ -227,6 +255,15 @@ namespace knn {
             const Command* command,
             bool timed
         );
+
+        struct Before {
+            uint32_t turns = 0;   // bit d: the d-th command before it
+            uint32_t behind = 0;  // these, and those they waited for themselves
+        };
+
+        // What the cores of the card's next command wait for, for `after`; all: for
+        // every command before it. What other cards do the thread waits for.
+        static Before before(const Card& card, uint64_t call, uint32_t after, bool all);
         Command transfer(
             bool to_card,
             const Tensor& tensor,
@@ -261,6 +298,8 @@ namespace knn {
         void release(CardStorage& storage);
 
         std::mutex mutex_;
+        std::optional<std::thread::id> holder_;
+        std::condition_variable freed_;  // of its holder
         std::vector<Card> cards_;
         volatile uint8_t* status_;
         uint32_t banks_;
@@ -293,9 +332,11 @@ namespace knn {
 
         std::vector<Part> parts;
         const uint32_t banks;
+        const uint64_t id = next_id();  // of this storage alone, ever
 
     private:
         friend class Queue;
+        static uint64_t next_id();
         std::shared_ptr<Queue> queue_;
         std::shared_ptr<Fate> fate_;
         Uses reads_, writes_;

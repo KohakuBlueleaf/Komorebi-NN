@@ -27,28 +27,22 @@ namespace nn::plan {
     // `next` as a part of `all`, where they are alike but for the storage read and the
     // pages; false: they are not.
     inline bool add_part(Blocks& all, Blocks next, const Card& card) {
-        const uint32_t page_bytes = kPageItems << all.from.side.item;
-        const uint32_t was = all.from.side.address, is = next.from.side.address;
-        const uint32_t least = std::min(was, is), apart = std::max(was, is) - least;
         const uint64_t count = uint64_t(all.count) + next.count;
         if (
-            next.parts != 1 || all.parts == kMostParts || apart % page_bytes != 0 ||
+            next.parts != 1 || all.parts == kMostParts ||
             next.count != all.count / all.parts || count * card.cores > UINT32_MAX
         ) {
             return false;
         }
         Blocks made = all;
         for (Blocks* p : {&made, &next}) {
-            const BlockPart first{take_page(p->from.side), take_page(p->to.side)};
-            const uint32_t further = (
-                (p->from.side.address - least) / page_bytes * card.banks
-            );
+            const uint32_t from = take_page(p->from.side), to = take_page(p->to.side);
             for (uint32_t i = 0; i < p->parts; ++i) {
-                p->part[i].from += first.from + further;
-                p->part[i].to += first.to;
+                p->part[i].from += from;
+                p->part[i].to += to;
             }
-            p->from.side.address = least;
-            p->from.side.pages = p->to.side.pages = 0;  // not the kernel's
+            p->from.side.address = all.from.side.address;  // the parts have their own
+            p->from.side.pages = p->to.side.pages = 0;     // not the kernel's
         }
         const BlockPart last = next.part[0];
         next.part[0] = {};
@@ -456,6 +450,7 @@ namespace nn::plan {
             }
             p.count = blocks();
             p.parts = 1;
+            p.part[0].address = p.from.side.address;
             p.keep = move_.keep;
             p.way = way_;
             p.loops = loops_.size();
