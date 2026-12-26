@@ -1280,15 +1280,23 @@ namespace knn::face {
             bool cudnn
         ) {
             const bool kept = given(kept_mean) || given(kept_var);
-            if (kept || !of_input || x.dim() < 3 || !x.numel()) {
+            // a trace's sizes may be symbols
+            const auto n = x.dim() < 3 ? c10::SymInt(0) : x.sym_size(0);
+            const auto c = x.dim() < 3 ? c10::SymInt(0) : x.sym_size(1);
+            if (kept || !of_input || x.dim() < 3 || x.sym_numel() == 0) {
                 return (
                     at::native::instance_norm(
                         x, w, b, kept_mean, kept_var, of_input, momentum, eps, cudnn
                     )
                 );
             }
-            const int64_t n = x.size(0), c = x.size(1), rest = x.numel() / (n * c);
-            return std::get<0>(at::native_group_norm(x, w, b, n, c, rest, c, eps));
+            const auto rest = x.sym_numel() / (n * c);
+            const int64_t groups = c.guard_int(__FILE__, __LINE__);
+            return (
+                std::get<0>(
+                    at::native_group_norm_symint(x, w, b, n, c, rest, groups, eps)
+                )
+            );
         }
 
         // ---- softmax ----
