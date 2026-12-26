@@ -78,6 +78,9 @@ namespace nn {
                     if (state_ == kCleaned) {
                         for (uint32_t row = 0; row < 32; ++row) {
                             halves(ones_)[first_of(row, true)] = 0x3F80;
+                            if (p_.flipped) {
+                                halves(ones_)[first_of(row, true) + 1] = 0x3F80;
+                            }
                         }
                         state_ = kRead;
                         return true;
@@ -174,11 +177,24 @@ namespace nn {
                 }
                 const uint32_t to = tile(j), from = raw(j);
                 for (uint32_t i = 0; i < 32; ++i) {
-                    halves(to)[first_of(i, p_.b.turned)] = (halves(
-                        from
-                    )[i + (lies || i < 16 ? 0 : 16)]);
+                    const uint32_t at = first_of(i, p_.b.turned);
+                    const uint32_t value = halves(from)[i + (lies || i < 16 ? 0 : 16)];
+                    if (p_.flipped) {
+                        const uint32_t last = last_bit(value);
+                        halves(to)[at] = value - (last != 0);
+                        halves(to)[at + 1] = last;
+                    } else {
+                        halves(to)[at] = value;
+                    }
                 }
             }
+        }
+
+        // What the last bit of a bf16 number adds to it.
+        static uint32_t last_bit(uint32_t value) {
+            const uint32_t power = value >> 7 & 0xFF;
+            const bool some = (value & 1) != 0 && power > 7 && power != 0xFF;
+            return some ? (value & 0x8000) | (power - 7) << 7 : 0;
         }
 
         // Row 0 of the upper faces also in rows 1 to 3: the vector unit loads four.

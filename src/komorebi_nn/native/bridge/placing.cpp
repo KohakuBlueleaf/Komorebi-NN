@@ -215,6 +215,30 @@ namespace knn {
         return base[n - 2] % pixels == 0;
     }
 
+    bool in_pixel_tiles(const Input& in) {
+        const Dims &sizes = in.view.sizes, &steps = in.view.strides;
+        const Dims& base = in.base.shape;
+        const int rank = sizes.size(), n = base.size();
+        if (
+            rank < 3 || n < 2 || in.base.layout != Layout::tile || sizes.count() == 0 ||
+            base.back() != sizes[1] || (sizes[1] != 1 && steps[1] != 1)
+        ) {
+            return false;
+        }
+        int64_t step = base.back();
+        for (int d = rank - 1; d > 1; --d) {
+            if (sizes[d] != 1 && steps[d] != step) {
+                return false;
+            }
+            step *= sizes[d];
+        }
+        const int64_t matrix = base[n - 2] * base.back();
+        return (
+            (sizes[0] == 1 || steps[0] == step) && step % matrix == 0 &&
+            in.view.offset % matrix == 0
+        );
+    }
+
     Dims inverse(const Dims& order) {
         Dims back = order;
         for (int k = 0; k < order.size(); ++k) {

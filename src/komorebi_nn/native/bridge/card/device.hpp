@@ -30,6 +30,7 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        int weight_bits() const override;
 
         void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
@@ -61,7 +62,9 @@ namespace knn {
 
         void norms(NormTerm term, Operands inputs, const Tensor& out) override;
         void own(
-            const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+            std::span<const OwnCall> each,
+            std::span<const Tensor> inputs,
+            const Tensor& out
         ) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void softmax_backward(
