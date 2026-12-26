@@ -374,7 +374,7 @@ class Cards:
         from komorebi_nn import own as kernels  # noqa: PLC0415
 
         own = self.programs[0]
-        own.ahead(kernels.example(self.session.island(0), own))
+        own.ahead(kernels.example(self, own))
         return {own: (0, self.session.graph.ranks)}
 
     def workers(self, i):

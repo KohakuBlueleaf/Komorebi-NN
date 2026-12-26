@@ -84,10 +84,15 @@ def options(own):
     return {k: v for k, v in own.compute.items() if k not in each}
 
 
-def example(session, own):
-    """The program of Example."""
-    x, w, y = (session.empty((64, 64), "bfloat16", layout="tile") for _ in range(3))
-    return Example(session, form="runtime", compute=options(own), x=x, w=w, y=y).lowered
+def example(cards, own):
+    """The program of Example, made on the first card."""
+    x, w, y = (cards.described((64, 64), "bfloat16") for _ in range(3))
+    made = Example(
+        cards.session.island(0), form="runtime", compute=options(own), x=x, w=w, y=y
+    )
+    # now, not when Python collects it: a load wants the memory of all cards alike
+    made.free()
+    return made.lowered
 
 
 class Threads:
