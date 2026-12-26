@@ -3,8 +3,7 @@
 
 #include <stdint.h>
 
-#include "gather.hpp"
-#include "pages.hpp"
+#include "chunks.hpp"
 #include "results.hpp"
 #include "stream.hpp"
 
@@ -60,74 +59,6 @@ namespace nn {
         };
     }
 
-    // A Pager or a Gather as a Maker's fill: part `number` of an operand's stream.
-    template <typename Fill>
-    class Chunks {
-    public:
-        static constexpr bool kPages = Fill::kPages;
-
-        Chunks(const Product& p, const Seat& here, Fill& fill, bool left) :
-            p_(p),
-            here_(here),
-            fill_(fill),
-            parts_(left ? p.parts_a : p.parts_b),
-            each_(part_tiles(
-                (left ? p.block_m : p.block_n) * p.block_t * p.block_c, parts_
-            )),
-            served_(served(p, left ? p.held_a : p.held_b)),
-            chunk_(p, here, 0) {
-        }
-
-        uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
-            if (number / parts_ != at_) {
-                at_ = number / parts_;
-                chunk_ = Chunk(p_, here_, at_ * served_);
-            }
-            const Band tiles = tiles_of(fill_.lines(chunk_) * chunk_.inner(), number);
-            return tiles.count == 0 ? 0 : fill_.begin(chunk_, tiles, to, place);
-        }
-
-        uint32_t bytes(uint32_t number) {
-            if (number / parts_ != sized_) {
-                sized_ = number / parts_;
-                const Chunk chunk(p_, here_, sized_ * served_);
-                size_ = fill_.lines(chunk) * chunk.inner();
-            }
-            return tiles_of(size_, number).count * fill_.tile();
-        }
-
-        // Bytes from a chunk's start to its part `part`.
-        uint32_t offset(uint32_t part, uint32_t) const {
-            return part * each_ * fill_.tile();
-        }
-
-        bool issue() {
-            return fill_.issue();
-        }
-
-        bool landed(uint32_t place) const {
-            return fill_.landed(place);
-        }
-
-        void finish(uint32_t place) {
-            fill_.finish(place);
-        }
-
-    private:
-        // Of a chunk of `tiles`, those of part `number`.
-        Band tiles_of(uint32_t tiles, uint32_t number) const {
-            return ProductBlock::cut({0, tiles}, false, number % parts_ * each_, each_);
-        }
-
-        const Product& p_;
-        const Seat& here_;
-        Fill& fill_;
-        const uint32_t parts_, each_, served_;
-        Chunk chunk_;  // number at_, of the last part begun
-        uint32_t at_ = 0;
-        uint32_t sized_ = ~0u, size_ = 0;  // a chunk and its tiles, of the last cast
-    };
-
     // Mover `mover`'s makers, lane 0 of one operand and lane 1 of the other, beside
     // `rest`.
     template <typename Core, typename... Rest>
@@ -142,22 +73,13 @@ namespace nn {
         Rest&... rest
     ) {
         const uint32_t lane_a = mover ^ p.swapped;
-        Pager pages_b(p, p.b, false);
-        Chunks<Pager> chunks_b(p, here, pages_b, false);
-        Maker<Core, Chunks<Pager>> maker_b(
+        Gather rows(p, here, arena, core.core_noc(core.args().me, 0), lane_a);
+        Chunks chunks_a(p, here, p.gather ? &rows : nullptr, true);
+        Chunks chunks_b(p, here, nullptr, false);
+        Maker<Core, Chunks> maker_b(
             core, b, chunks_b, 1 - lane_a, parts_of(p, false)
         );
-        const uint32_t total = parts_of(p, true);
-        if (p.gather) {
-            const uint64_t self = core.core_noc(core.args().me, 0);
-            Gather rows(p, here, arena, self, lane_a);
-            Chunks<Gather> chunks_a(p, here, rows, true);
-            Maker<Core, Chunks<Gather>> maker_a(core, a, chunks_a, lane_a, total);
-            return run_all(core, rest..., maker_b, maker_a);
-        }
-        Pager pages_a(p, p.a, true);
-        Chunks<Pager> chunks_a(p, here, pages_a, true);
-        Maker<Core, Chunks<Pager>> maker_a(core, a, chunks_a, lane_a, total);
+        Maker<Core, Chunks> maker_a(core, a, chunks_a, lane_a, parts_of(p, true));
         return run_all(core, rest..., maker_b, maker_a);
     }
 
