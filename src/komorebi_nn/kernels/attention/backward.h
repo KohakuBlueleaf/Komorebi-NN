@@ -22,6 +22,11 @@ namespace nn {
         uint8_t rest_head, rest_value;
         uint8_t head, value;  // tiles across: of q and k, of v
         uint8_t fidelity;
+        // Where the keys take several blocks or commands, D's rows cannot be centred
+        // over the keys at hand: a pass before, kMeansPass, makes each row's mean m of
+        // g v^T under P over all keys, a line a tile row, and the gradients' commands,
+        // kGivenMeans, take it in place of g . out. Both kNoPass otherwise.
+        uint8_t pass;
         Weights weights;
 
         // The heads of k are dealt to `strips` strips of `strip` cores of a grid
@@ -46,8 +51,14 @@ namespace nn {
 
     static_assert(sizeof(AttentionBackward) <= kBlockBytes);
 
-    // A place for a result: a turn's dq, or `results` tiles of dk and dv.
+    enum BackwardPass : uint8_t { kNoPass, kMeansPass, kGivenMeans };
+
+    // A place for a result: a turn's dq, or `results` tiles of dk and dv; of the pass,
+    // a turn's means, a tile a row.
     inline uint32_t result_bytes(const AttentionBackward& p) {
+        if (p.pass == kMeansPass) {
+            return uint32_t(p.block_rows) * kSumBytes;
+        }
         const uint32_t dq = uint32_t(p.block_rows) * p.head * tile_bytes(p.dq.type);
         const uint32_t dk = p.results * tile_bytes(p.dk.type);
         return dq > dk ? dq : dk;

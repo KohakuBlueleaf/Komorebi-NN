@@ -33,7 +33,10 @@ namespace nn {
             begin(p_.factor);
             const uint32_t blocks = key_blocks(p_);
             // One block with all the head's keys: D's rows can be made to sum to 0.
-            const bool all_keys = blocks == 1 && p_.dq.type != kFp32;
+            const bool all_keys = (
+                blocks == 1 && p_.dq.type != kFp32 && p_.pass == kNoPass
+            );
+            const bool pass = p_.pass == kMeansPass;
             BackwardTurns turns(p_, here_);
             uint32_t turn = 0, block = 0, masks = 0;
             bool ok = true;
@@ -55,12 +58,15 @@ namespace nn {
                 if (ok && w_.lengths) {
                     take_range((turn - 1) % p_.slots_rows, turns.run);
                 }
-                if (ok && (w_.causal || w_.lengths) && turns.begins) {
+                if (pass && ok && rows_ != 0) {
+                    zero(r_row(0), rows_);  // the rows' -r, block by block
+                }
+                if (!pass && ok && (w_.causal || w_.lengths) && turns.begins) {
                     clear_sums();
                 }
                 // some rows see none of these keys: their dq is 0
                 if (
-                    ok && rows_ != 0 &&
+                    !pass && ok && rows_ != 0 &&
                     (w_.lengths || (w_.causal && first_ < p_.key_first))
                 ) {
                     clear_rows();
@@ -79,7 +85,9 @@ namespace nn {
                     );
                     if (rows_ != 0 && seen(rows_ - 1) != 0) {
                         ok = weigh() && settled() && (!all_keys || center());
-                        if (ok) {
+                        if (ok && pass) {
+                            add_r();
+                        } else if (ok) {
                             add_rows(i != 0);
                             add_keys(!turns.begins || w_.causal || w_.lengths);
                         }
@@ -94,8 +102,11 @@ namespace nn {
                 }
                 pop(ready_.a);
                 ok = (
-                    ok && (rows_ == 0 || (settled() && give_rows())) &&
-                    (!turns.ends || gather_keys())
+                    ok &&
+                    (
+                        rows_ == 0 || (settled() && (pass ? give_means() : give_rows()))
+                    ) &&
+                    (pass || !turns.ends || gather_keys())
                 );
             }
             end();
@@ -284,7 +295,7 @@ namespace nn {
             for (uint32_t row = 0; row < rows_; ++row) {
                 tile_regs_acquire_math_clear();
                 unpack_init(right_);
-                for (uint32_t i = 0; i < p_.value; ++i) {
+                for (uint32_t i = 0; p_.pass != kGivenMeans && i < p_.value; ++i) {
                     read_at(right_, g() + (row * p_.value + i) * kBf16Tile);
                     copy_tile(right_, 0, 0);
                     read_at(right_, out() + (row * p_.value + i) * kBf16Tile);
@@ -298,6 +309,18 @@ namespace nn {
                 math_begin();
                 MATH((vec::set_rows()));
                 math_end();
+                if (p_.pass == kGivenMeans) {
+                    // the means' tiles lie behind the logarithms'
+                    const uint32_t means = p_.slots_rows * p_.block_rows * kSumBytes;
+                    reconfig_data_format_srca(right_, wide_);
+                    copy_init(wide_);
+                    AttentionUnit::load_wide(lse_ + means + row * kSumBytes, 1);
+                    reconfig_data_format_srca(wide_, right_);
+                    math_begin();
+                    MATH((vec::take_means()));
+                    math_end();
+                    MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
+                }
                 tile_regs_commit();
                 tile_regs_wait();
                 write_at(wide_, state(row));
@@ -560,6 +583,60 @@ namespace nn {
                 pack_tiles(wide_, 0, n);
                 tile_regs_release_math_clear();
             }
+        }
+
+        // The pass's: -r += D (-1) over the block's keys, r D's sum of a row in every
+        // column.
+        void add_r() {
+            pack_wide(true);
+            pack_adds(true);
+            for (uint32_t row = 0; row < rows_; ++row) {
+                const uint32_t n = seen(row);
+                if (n != 0) {
+                    add_line(
+                        arena_ + p_.at_d + row * keys_.count * kBf16Tile,
+                        arena_ + p_.at_blank + kSumBytes,  // a tile of -1
+                        0,
+                        n,
+                        1,
+                        r_row(row)
+                    );
+                }
+            }
+        }
+
+        // The pass's: each row's mean over all keys, in every column of a tile.
+        bool give_means() {
+            if (!compute_.reserve_back(results_, 1)) {
+                return false;
+            }
+            const uint32_t place = given_++ % p_.places;
+            const uint32_t to = arena_ + p_.at_out + place * result_bytes(p_);
+            pack_wide(true);
+            pack_adds(false);
+            write_at(wide_, to);
+            unpack_wide(true);
+            for (uint32_t row = 0; row < rows_; ++row) {
+                tile_regs_acquire_math_clear();
+                unpack_init(wide_);
+                load_wide(r_row(row), 0);
+                load_wide(state(row), 1);
+                math_begin();
+                MATH((vec::means()));
+                math_end();
+                MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
+                tile_regs_commit();
+                tile_regs_wait();
+                pack_tile<true>(2, wide_, row);
+                tile_regs_release_math_clear();
+            }
+            unpack_wide(false);
+            cb_push_back(results_, 1);
+            return true;
+        }
+
+        uint32_t r_row(uint32_t row) const {
+            return arena_ + p_.at_dq + row * kSumBytes;
         }
 
         // Each row of D is made to sum to 0, as by mathematics it does, where `out`

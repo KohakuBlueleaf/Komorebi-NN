@@ -620,6 +620,33 @@ namespace nn::vec {
         }
     }
 
+    // Tile 2 = the state's m, tile 1's, less tile 0, -r in every column of a row: the
+    // pass's mean of g v^T under P, m + r.
+    inline void means() {
+        each_band([] {
+            TTI_SFPLOAD(L7, 0, kStay, 64 + 2);
+#pragma GCC unroll 4
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                TT_SFPLOAD(L0, 0, kStay, at);
+                TTI_SFPMOV(0, L0, L1, 1);  // r
+                TTI_SFPMAD(L7, kOne, L1, L2, 0);
+                TTI_SFPNOP;
+                TT_SFPSTORE(L2, 0, kStay, 128 + at);
+            }
+        });
+    }
+
+    // The state's m = tile 1's largest of a row: a mean in its first column, among
+    // -1e30s.
+    inline void take_means() {
+        each_band([] {
+            TTI_SFPLOAD(L0, 0, kStay, 64);
+            row_maximum();
+            TTI_SFPSTORE(L0, 0, kStay, kState + 2);
+        });
+    }
+
     // Tile 1 = scale times tile 0 times (tile 1 - m), m in the state's left odd
     // columns; `drops`: tile 1 times tile 2 before, tile 0 times it after.
     template <bool drops>
