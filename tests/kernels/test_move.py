@@ -12,8 +12,10 @@ from move_cases import case_of
 
 
 def way_of(block):
-    """The `way` of a command's nn::Blocks: it comes behind both sides, whose spans are
-    as many as each says."""
+    """The `way` of a command's nn::Blocks: whole, or packed, where it comes behind both
+    sides, whose spans are as many as each says."""
+    if len(block) == 1024:
+        return block[281]
     at = 0
     for _ in range(2):
         at += 60 + 12 * int.from_bytes(block[at + 56 : at + 58], "little")

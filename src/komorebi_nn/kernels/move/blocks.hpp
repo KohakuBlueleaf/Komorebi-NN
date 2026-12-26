@@ -91,8 +91,10 @@ namespace nn {
         uint32_t work, ready, drained, freed;
     };
 
-    // Lays a command's block out as the Blocks at `arena`; false: it is not one.
-    inline bool lay_out(const km::Block& block, uint32_t arena) {
+    // Lays a command's packed block out as the Blocks at `arena`; false: it is not one.
+    __attribute__((noinline)) inline bool lay_out(
+        const km::Block& block, uint32_t arena
+    ) {
         uint32_t taken = 0;
         each_part(
             *reinterpret_cast<const Blocks*>(arena), [&](uint32_t at, uint32_t bytes) {
@@ -120,7 +122,12 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
-        if (!lay_out(block, arena)) {
+        if (block.bytes == sizeof(Blocks)) {
+            for (uint32_t i = 0; i < sizeof(Blocks) / 4; ++i) {
+                l1_words(arena)[i] = block.words[i];
+            }
+            invalidate_l1_cache();
+        } else if (!lay_out(block, arena)) {
             return false;
         }
         const Blocks& p = *reinterpret_cast<const Blocks*>(arena);
@@ -215,11 +222,12 @@ namespace nn {
         return give(core, next, kEnd);
     }
 
-    // Mover B's part. It reads the Blocks that mover A laid out: they are there when
-    // the first token is.
+    // Mover B's part. Of a packed block it reads what mover A laid out, which is there
+    // when the first token is.
     template <typename Core>
     __attribute__((noinline)) bool write_blocks(
         Core& core,
+        const km::Block& block,
         uint32_t arena,
         uint32_t ready,
         uint32_t done,
@@ -227,13 +235,19 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
-        if (!core.wait([&] {
+        const bool all = block.bytes == sizeof(Blocks);
+        const auto begun = [&] {
             return unread(ready) != 0 || unread(done) != 0;
-        })) {
+        };
+        if (!all && !core.wait(begun)) {
             return false;
         }
         invalidate_l1_cache();
-        const Blocks& p = *reinterpret_cast<const Blocks*>(arena);
+        const Blocks& p = (
+            *reinterpret_cast<const Blocks*>(
+                all ? reinterpret_cast<uint32_t>(block.words) : arena
+            )
+        );
         const BlockSide& s = p.to;
         const BlockShare share(p, rank, size);
         const uint32_t made = p.way == kWholePages ? ready : done;

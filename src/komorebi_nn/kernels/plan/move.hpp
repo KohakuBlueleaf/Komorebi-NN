@@ -521,8 +521,12 @@ namespace nn::plan {
         }
     }
 
-    // A command's block of `blocks`, and back.
-    inline std::vector<uint8_t> packed(const Blocks& blocks) {
+    // A command's block of `blocks`, and back. Packed where the move may be short; all
+    // cores' windows into tiles take a fourth longer so, the cause is not known.
+    inline std::vector<uint8_t> packed(const Blocks& blocks, const Card& card) {
+        if (blocks.loops > 2 && blocks.count > card.cores) {
+            return bytes_of(blocks);
+        }
         std::vector<uint8_t> bytes;
         const auto* const all = reinterpret_cast<const uint8_t*>(&blocks);
         each_part(blocks, [&](uint32_t at, uint32_t count) {
@@ -533,6 +537,10 @@ namespace nn::plan {
 
     inline Blocks unpacked(const std::vector<uint8_t>& bytes) {
         Blocks blocks{};
+        if (bytes.size() == sizeof(Blocks)) {
+            std::memcpy(&blocks, bytes.data(), sizeof(Blocks));
+            return blocks;
+        }
         const uint8_t* next = bytes.data();
         each_part(blocks, [&](uint32_t at, uint32_t count) {
             std::memcpy(reinterpret_cast<uint8_t*>(&blocks) + at, next, count);
@@ -547,7 +555,7 @@ namespace nn::plan {
         command.cores = std::min(card.cores, blocks.count);
         command.reads = {blocks.from.side.address};
         command.writes = {blocks.to.side.address};
-        command.block = packed(blocks);
+        command.block = packed(blocks, card);
         return command;
     }
 
@@ -781,7 +789,7 @@ namespace nn::plan {
             return false;
         }
         command.cores = std::min(card.cores, all.count);
-        command.block = packed(all);
+        command.block = packed(all, card);
         command.reads.push_back(next.reads[0]);
         return true;
     }

@@ -609,11 +609,15 @@ const char* nn_run_blocks(
         std::memcpy(l1(at), block, size);
         static Blocks p;
         const uint8_t* next = block;
-        each_part(p, [&](uint32_t to, uint32_t count) {
-            std::memcpy(reinterpret_cast<uint8_t*>(&p) + to, next, count);
-            next += count;
-        });
-        check(next == block + size, "a block of %u bytes", size);
+        if (size == sizeof(Blocks)) {
+            std::memcpy(&p, block, size);
+        } else {
+            each_part(p, [&](uint32_t to, uint32_t count) {
+                std::memcpy(reinterpret_cast<uint8_t*>(&p) + to, next, count);
+                next += count;
+            });
+            check(next == block + size, "a block of %u bytes", size);
+        }
         check_places(p, tile);
         check(p.parts - 1u < kMostParts && p.count % p.parts == 0, "%u parts", p.parts);
         check(uint64_t(p.count) * cores <= UINT32_MAX, "%u blocks", p.count);
@@ -634,7 +638,7 @@ const char* nn_run_blocks(
         };
         parts[kCpus * rank + 2] = [=, &core] {
             check(
-                write_blocks(core, arena, kReady, kDone, kFreed, rank, cores),
+                write_blocks(core, given, arena, kReady, kDone, kFreed, rank, cores),
                 "mover B gave up"
             );
         };
