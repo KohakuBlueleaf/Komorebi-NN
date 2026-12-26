@@ -133,7 +133,13 @@ namespace knn::host {
         }
     }
 
-    void HostDevice::exchange(const Tensor& in, const Tensor& out) {
+    void HostDevice::exchange(std::span<const Tensor> in, std::span<const Tensor> out) {
+        for (size_t k = 0; k < in.size(); ++k) {
+            exchange_one(in[k], out[k]);
+        }
+    }
+
+    void HostDevice::exchange_one(const Tensor& in, const Tensor& out) {
         count("exchange");
         const int64_t count = in.count();
         std::vector<char> whole(count * 4);
@@ -364,7 +370,7 @@ namespace knn::host {
     // ---- counts and rates ----
 
     Rates HostDevice::rates() const {
-        return {5e10, 2e12, 5e10, 1e-5};
+        return {3e11, 2e12, 5e10, 1e-5};
     }
 
     void HostDevice::count(const char* what, int64_t n) {

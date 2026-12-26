@@ -36,16 +36,28 @@ namespace nn {
                 const Band tiles = p_.batch(row.row, i);
                 add(row, tiles, i == 0, i == p_.whole_batches());
             }
+            if (p_.parts > 1 && !share(compute, next, drained)) {
+                return false;
+            }
             MATH((rows::end(
                 p_.flags & kCentred,
                 __builtin_bit_cast(float, p_.over),
                 __builtin_bit_cast(float, p_.eps)
             )));
-            for (uint32_t first = 0; first < p_.wide; first += 2) {
-                make(row, first, least(p_.wide - first, 2), first == 0);
+            // the statistics stay in their register for y, which math makes meanwhile
+            if (p_.flags & (kKeepMean | kKeepRstd)) {
+                MATH((_llk_math_dest_section_done_<kSync, true>()));
+#if defined(TRISC_PACK)
+                if (!keep(compute, row, done)) {
+                    return false;
+                }
+#endif
+            }
+            for (uint32_t first = p_.begin; first < p_.end; first += 2) {
+                make(row, first, least(p_.end - first, 2), first == p_.begin);
 #if defined(TRISC_PACK)
                 if (!pack(
-                    compute, row, first, least(p_.wide - first, 2), done, drained
+                    compute, row, first, least(p_.end - first, 2), done, drained
                 )) {
                     return false;
                 }
@@ -56,15 +68,28 @@ namespace nn {
         }
 
     private:
+#if defined(TRISC_MATH)
+        void begin() {
+            wide_ ? rows::begin<false>(p_.flags & kCentred)
+                  : rows::begin<true>(p_.flags & kCentred);
+        }
+#endif
+
         // A batch into the row's sums; the last tile of a row may end early.
         void add(const NormRow& row, const Band& batch, bool begins, bool ragged) {
             wait_vectors();
+            if (begins && p_.shares_pivot()) {
+                tiles_in(row, p_.pivot_tile(row.row), 1, 0);
+                MATH((_llk_math_eltwise_sfpu_start_(0)));
+                MATH((begin()));
+                wait_vectors();
+                begins = false;
+            }
             tiles_in(row, batch.first, batch.count, 0);
 #if defined(TRISC_MATH)
             _llk_math_eltwise_sfpu_start_(0);
             if (begins) {
-                wide_ ? rows::begin<false>(p_.flags & kCentred)
-                      : rows::begin<true>(p_.flags & kCentred);
+                begin();
             }
             if (ragged) {
                 if (!wide_) {
@@ -77,6 +102,37 @@ namespace nn {
 #endif
         }
 
+        // The core's sums told to the row's other cores, and theirs joined with them:
+        // all in one order, so all get the same bits.
+        template <typename Next>
+        __attribute__((noinline)) bool share(
+            km::Compute& compute, Next next, uint32_t drained
+        ) {
+            const uint32_t pages = arena_ + p_.at_sums;
+            MATH((_llk_math_dest_section_done_<kSync, true>()));
+#if defined(TRISC_PACK)
+            pack_state(pages + p_.member * 4096);
+            if (!give(compute, drained, kShare)) {
+                return false;
+            }
+#endif
+            if (!next()) {
+                return false;
+            }
+            constexpr uint32_t kMost = 7;  // registers: all but the state's
+            for (uint32_t first = 0; first < p_.parts; first += kMost) {
+                const uint32_t count = least(p_.parts - first, kMost);
+                wait_vectors();
+                for (uint32_t i = 0; i < count; ++i) {
+                    UNPACK((bring(pages + (first + i) * 4096, true)));
+                    MATH((brought(i, true)));
+                }
+                MATH((_llk_math_eltwise_sfpu_start_(0)));
+                MATH((rows::join(count, first == 0)));
+            }
+            return true;
+        }
+
         // y of a pair of tiles, in registers 0 and 1 or 2 and 3: pack empties the ones
         // while the others are filled.
         void make(const NormRow& row, uint32_t first, uint32_t tiles, bool begins) {
@@ -85,10 +141,13 @@ namespace nn {
             }
             const uint32_t at = first & 2;
             wait_vectors();
-            if (first % 32 == 0) {  // a page of values has those of 32 tiles
-                values_in(first / 32, kWeighted, p_.weight_type, kWeightAt);
+            if (begins || first % 32 == 0) {  // a page of values has those of 32 tiles
+                const uint32_t values = (
+                    arena_ + p_.affine_at(row.seat) + first / 32 * 4096
+                );
+                values_in(values, kWeighted, p_.weight_type, kWeightAt);
                 values_in(
-                    p_.affine_pages() + first / 32, kBiased, p_.bias_type, kBiasAt
+                    values + p_.affine_pages() * 4096, kBiased, p_.bias_type, kBiasAt
                 );
             }
             tiles_in(row, first, tiles, at);
@@ -97,20 +156,23 @@ namespace nn {
             if (at == 0) {
                 rows::spread_factors(
                     first % 32,
-                    least(p_.wide - first, 4),
-                    (p_.flags & kWeighted ? 1 : 0) | (p_.flags & kBiased ? 2 : 0),
+                    least(p_.end - first, 4),
+                    (p_.flags & kWeighted ? 1 : 0) | (p_.flags & kBiased ? 2 : 0) |
+                        (p_.flags & kOnes ? 4 : 0),
                     (p_.weight_type == kBf16 ? 1 : 0) | (p_.bias_type == kBf16 ? 2 : 0)
                 );
             }
-            wide_ ? rows::apply<false>(at, tiles) : rows::apply<true>(at, tiles);
+            !wide_        ? rows::apply<true, true>(at, tiles)
+                : y_wide_ ? rows::apply<false, false>(at, tiles)
+                          : rows::apply<false, true>(at, tiles);
             _llk_math_dest_section_done_<kSync, true>();
 #endif
         }
 
-        // Page `page` at at_affine into register `to`, if the norm has such values.
-        void values_in(uint32_t page, uint8_t flag, uint8_t type, uint32_t to) {
+        // The page of values at `at` into register `to`, if the norm has such ones.
+        void values_in(uint32_t at, uint8_t flag, uint8_t type, uint32_t to) {
             if (p_.flags & flag) {
-                UNPACK((bring(arena_ + p_.at_affine + page * 4096, type != kBf16)));
+                UNPACK((bring(at, type != kBf16)));
                 MATH((brought(to, type != kBf16)));
             }
         }
@@ -124,32 +186,24 @@ namespace nn {
             uint32_t done,
             uint32_t drained
         ) {
-            const bool keeps = first == 0 && p_.flags & (kKeepMean | kKeepRstd);
             _llk_packer_wait_for_math_done_();
-            for (uint32_t i = keeps ? 0 : 1; i <= tiles; ++i) {  // 0: the statistics
-                pack_page(
-                    i == 0 ? rows_state : (first & 2) + i - 1,
-                    i == 0 ? arena_ + p_.at_page : row.data + (first + i - 1) * bytes_,
-                    i == 0 || wide_
-                );
+            for (uint32_t i = 0; i < tiles; ++i) {
+                pack_page((first & 2) + i, row.data + (first + i) * y_bytes_, y_wide_);
             }
-            // the statistics stay for the row's other tiles
             _llk_pack_dest_section_done_<kSync, true, false>();
-            if (!written(compute, row, first, tiles, done, drained)) {
-                return false;
-            }
-            // behind the row's first slot
-            const uint32_t end = first + tiles;
-            return (
-                first >= 4 || (end != 4 && end != p_.wide) || keep(compute, row, done)
-            );
+            return written(compute, row, first, tiles, done, drained);
+        }
+
+        // The state register, made, to `at`.
+        void pack_state(uint32_t at) {
+            _llk_packer_wait_for_math_done_();
+            pack_page(rows_state, at, true);
+            _llk_pack_dest_section_done_<kSync, true, false>();
         }
 
         // The row's mean and rstd from the register's page, 32 values each.
         bool keep(km::Compute& compute, const NormRow& row, uint32_t done) {
-            if (!(p_.flags & (kKeepMean | kKeepRstd))) {
-                return true;
-            }
+            pack_state(arena_ + p_.at_page);
             ckernel::tensix_sync();
             invalidate_l1_cache();
             const uint32_t* page = (

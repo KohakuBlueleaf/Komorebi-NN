@@ -22,6 +22,22 @@ namespace knn {
     // The views that read an input placed `same` as a tensor placed `at`.
     std::vector<View> parts_of(const View& view, Placement at, int cards);
 
+    // A dim that is two of its base, `inner` elements of the second for each of the
+    // first: where the base is split along the second, each card has a stretch of every
+    // `inner`, and only a view with both dims lies split.
+    struct Seam {
+        int dim;
+        int64_t inner;
+    };
+
+    // The dim of a view that lies() finds nowhere for this reason alone.
+    std::optional<Seam> seam_of(const Input& in, int cards);
+    // The view with both dims, a size of 1 as 1 and 1; and with one again, null where
+    // its elements do not lie evenly along it.
+    Dims unfolded(const Dims& shape, Seam seam);
+    Input unfolded(const Input& in, Seam seam);
+    std::optional<Input> folded(const Input& in, Seam seam);
+
     // One way to run a call: where it wants each input, where its result is, the part
     // of the work its busiest card does, and the bytes exchanged for the result; open:
     // together with those of other results, later.
@@ -31,6 +47,7 @@ namespace knn {
         double part = 1;
         double bytes = 0;
         bool open = false;
+        double more = 0;  // seconds that this way takes beside its part of the work
     };
 
     // The common shape of two that broadcast; raises naming both when they do not.
@@ -46,6 +63,9 @@ namespace knn {
     // It reads the whole of a tensor of floats in order, and not as matrices in tiles:
     // what is made of it lies in rows too.
     bool in_rows(const Input& in);
+    // Whether the view's tiles are whole tiles of its storage in the view's own order:
+    // a map's reader takes them as they lie (kernels/plan/map.hpp).
+    bool whole_tiles(const Input& in);
 
     // The order a tensor's dims lie in memory, from the slowest: order[k] is a dim.
     // Dims of size 1 keep their place; an expanded or flipped view has the plain order.
@@ -78,6 +98,11 @@ namespace knn {
     // Whether the rows that fill one tile of a view [.., L, C] come from so many tiles
     // of its base that a call reading them takes longer than a copy in order and it.
     bool rows_apart(const Input& in);
+    // Whether a split along the rows leaves the tiles of a card's part emptier than the
+    // whole tensor's (16 rows in a tile of 32).
+    bool part_empty(const Dims& shape, Placement at, int cards);
+    // The order of `rank` dims with `dim` before all others.
+    Dims outermost(int dim, int rank);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);

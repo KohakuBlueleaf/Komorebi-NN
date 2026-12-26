@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
+#include "../common/tail.h"
 
 namespace nn {
 
@@ -39,17 +40,28 @@ namespace nn {
     // as a page.
     enum Bias : uint8_t { kNoBias, kBiasTiles, kBiasLine };
 
+    // A second weight or its bias: its pages lie as those of the first.
+    struct Twin {
+        uint32_t address;
+        int32_t first;
+    };
+
     struct Product {
         Pages a, b, out, bias;
+        Twin gate, gate_bias;  // with `pairs`
         uint8_t fidelity;
         uint8_t biased;  // a Bias
         uint8_t gather;  // 1: a's tiles are made of rows of its storage, by the table
         uint8_t adds;    // 1: the result is a sum with `plus`, whose pages lie as out's
         uint8_t plus_type;
+        Tail tail;      // the result is this function of the sums
+        uint8_t pairs;  // 0 or 1
         uint8_t ahead;  // chunks of b still to come when a block's `plus` is asked for
         uint32_t plus;  // its address
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).
+        // With `pairs` a column of the result is made of two of sums side by side, b's
+        // and gate's: the first times `tail` of the second. `columns` counts the sums'.
         uint32_t rows, columns, channels;
         uint32_t taps;
         uint32_t runs;    // products one after the other, spread over the cells
@@ -211,7 +223,8 @@ namespace nn {
         uint32_t row_band;
         Group a, b;              // a rectangle; its place in all rectangles of an area
         uint32_t share, shares;  // among the cores that sum one band
-        uint32_t first_group;    // of the channels, of a block's chunks
+        uint16_t first_group;    // of the channels, of a block's chunks
+        uint16_t first_block;    // of columns, of a row of blocks
 
         Seat(const Product& p, uint32_t core) {
             const uint32_t x = core % p.grid_x, y = core / p.grid_x;
@@ -241,7 +254,12 @@ namespace nn {
             row_band = ay * wide + ax;
             runs = band(p.runs, p.cells, cell);
             rows = band(p.rows, wide * high, row_band);
-            columns = band(p.columns, column_bands(p), py * p.rect_x + px);
+            // A block of few columns is read from few banks and written to few: the same
+            // ones for all bands, did each begin with its first.
+            const uint32_t column_band = py * p.rect_x + px;
+            first_block = column_band % p.across;
+            columns = band(p.columns >> p.pairs, column_bands(p), column_band);
+            columns = {columns.first << p.pairs, columns.count << p.pairs};
             channels = band(p.channels, shares, share);
             a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
             b = {
@@ -278,7 +296,8 @@ namespace nn {
             const bool none = turn >= here.runs.count;
             run = here.runs.first + turn;
             row_block = block / p.across;
-            column_block = block - row_block * p.across;
+            column_block = block - row_block * p.across + here.first_block;
+            column_block -= column_block >= p.across ? p.across : 0;
             rows = cut(here.rows, none, row_block * p.block_m, p.block_m);
             columns = cut(here.columns, none, column_block * p.block_n, p.block_n);
         }
@@ -373,13 +392,33 @@ namespace nn {
     // Tiles between two blocks' places at at_out: the largest share of a block.
     inline uint32_t place_tiles(const Product& p) {
         const uint32_t shares = uint32_t(p.split_x) * p.split_y;
-        return (uint32_t(p.block_m) * p.block_n + shares - 1) / shares;
+        const uint32_t tiles = uint32_t(p.block_m) * p.block_n >> p.pairs;
+        return (tiles + shares - 1) / shares;
+    }
+
+    // Between two shares' places of a block's sums.
+    inline uint32_t place_sums(const Product& p) {
+        return place_tiles(p) << p.pairs;
+    }
+
+    // The tiles of a block's result that share `s` of a band finishes; of its sums.
+    inline Band results_of(
+        const Product& p, const ProductBlock& block, uint32_t shares, uint32_t s
+    ) {
+        return band(block.tiles() >> p.pairs, shares, s);
+    }
+
+    inline Band sums_of(
+        const Product& p, const ProductBlock& block, uint32_t shares, uint32_t s
+    ) {
+        const Band own = results_of(p, block, shares, s);
+        return {own.first << p.pairs, own.count << p.pairs};
     }
 
     // Where a core's tiles of `plus` wait: among the sums that come from the others,
     // its own place.
     inline uint32_t plus_place(const Product& p, const Seat& here) {
-        return p.at_came + here.share * place_tiles(p) * kSumBytes;
+        return p.at_came + here.share * place_sums(p) * kSumBytes;
     }
 
     constexpr uint32_t kOnesBytes = 2048;  // a tile whose column 0 is ones
@@ -416,16 +455,33 @@ namespace nn {
         return page;
     }
 
+    // Column `j` of the sums of batch `run` in b, or in the bias: which pages it is of,
+    // and which one of them.
+    struct Column {
+        uint32_t address, page;
+    };
+
+    inline Column column_of(
+        const Product& p, const Pages& pages, const Twin& twin, uint32_t run, uint32_t j
+    ) {
+        const bool second = (j & p.pairs) != 0;
+        const int32_t page = (
+            batch_page(pages, run) + static_cast<int32_t>(j >> p.pairs) * pages.column +
+            (second ? twin.first - pages.first : 0)
+        );
+        return {second ? twin.address : pages.address, static_cast<uint32_t>(page)};
+    }
+
     // The page of tile `tile` of a block of the result, its tiles row-major.
     inline uint32_t out_page(
         const Product& p, const ProductBlock& block, uint32_t tile
     ) {
-        const uint32_t i = tile / block.columns.count;
-        const uint32_t j = tile - i * block.columns.count;
+        const uint32_t wide = block.columns.count >> p.pairs;
+        const uint32_t i = tile / wide, j = tile - i * wide;
         return (
             batch_page(p.out, block.run) +
             static_cast<int32_t>(block.rows.first + i) * p.out.row +
-            static_cast<int32_t>(block.columns.first + j) * p.out.column
+            static_cast<int32_t>((block.columns.first >> p.pairs) + j) * p.out.column
         );
     }
 

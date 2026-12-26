@@ -106,20 +106,28 @@ namespace knn {
         }
     }
 
-    // How fast one card works, for choosing where a call runs. Estimates: a way of
-    // running a call takes its busiest card's work over the rate, plus for each
-    // exchange `start` and its bytes over `link`.
+    // How fast one card works, for choosing where a call runs: a call takes as long as
+    // the slower of the bytes it reads and writes and the numbers it multiplies; an
+    // exchange `start` and the bytes that a card sends over `link`.
     struct Rates {
-        double elements;    // steps on elements a second (map, reduce, ..)
+        double memory;      // bytes a second from and to a card's own memory
         double multiplies;  // of matmul, conv and attention, a second
-        double link;        // bytes a second between two cards
-        double start;       // seconds before an exchange's first byte
+        double link;        // bytes a second from one card to another, each way
+        double start;       // seconds that an exchange costs whatever it carries
     };
 
     // A convolution's or a pooling's window, one value per spatial dim (1 to 3).
     // pad_low and pad_high are the elements added before and after the dim.
     struct Window {
         Dims stride, pad_low, pad_high, dilation;
+    };
+
+    // What a product's result is made before it is written: `tail` of it. With a
+    // `gate`, a second [k, n] beside b, of its dtype, and `gate_bias` beside bias: what
+    // the first two make, times `tail` of what these make of the same a.
+    struct Ending {
+        nn::Tail tail = nn::Tail::None;
+        Operand gate{}, gate_bias{};
     };
 
     // Which keys a query sees, and the scores' factor. `mask` (null: none) is broadcast
@@ -232,7 +240,10 @@ namespace knn {
         // The values of `in` at the placement (and dtype) of `out`, between cards where
         // a part is elsewhere. From partial: the terms combined, rounded once to out's
         // dtype. Never to partial.
-        virtual void exchange(const Tensor& in, const Tensor& out) = 0;
+        // Several at once cross together, at the price of one start.
+        virtual void exchange(
+            std::span<const Tensor> in, std::span<const Tensor> out
+        ) = 0;
 
         // The same for many at once: the terms of terms[k], placed partial, into
         // sums[k], placed same. All terms are of one dtype and one Combine, all sums of
@@ -240,9 +251,7 @@ namespace knn {
         virtual void combine(
             std::span<const Tensor> terms, std::span<const Tensor> sums
         ) {
-            for (size_t k = 0; k < terms.size(); ++k) {
-                exchange(terms[k], sums[k]);
-            }
+            exchange(terms, sums);
         }
 
         // Waits for every call given so far. Raises nothing: failures stay on storages.
@@ -320,7 +329,8 @@ namespace knn {
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
         // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
-        // x. With a tail y is that function of it, and nobody has what it was.
+        // x; y may be bf16 of an fp32 x. With a tail y is that function of it, and
+        // nobody has what it was. With `ones` the weight is 1 and what is given.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
@@ -330,7 +340,8 @@ namespace knn {
             const Operand& y,
             const Operand& mean,
             const Operand& rstd,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) = 0;
         // The mean and the variance, the mean squared difference, of x over `dims`:
         // fp32, those of size 1. What a normalisation split over cards combines.
@@ -359,13 +370,28 @@ namespace knn {
         // is [k, n] for every matrix of a. Leading dims broadcast. bias (null: none):
         // [n]; plus (null: none), added too: as out, bf16 or fp32. b may be a block
         // float. Or a [t, m, k] and b [t, k, n], out [m, n]: the sum of the t products.
+        // Ended as `end` says, where it says anything.
         virtual void matmul(
             const Operand& a,
             const Operand& b,
             const Operand& bias,
             const Operand& plus,
+            const Ending& end,
             const Tensor& out
         ) = 0;
+        // Whether matmul() of a [.., m, k], as each card has it, and matrices [k, n]
+        // ends its result sooner than a map after it would. `gates`: 0 without a gate,
+        // else how many products make the two factors for the map.
+        virtual bool ends_sooner(
+            const Operand& a,
+            int64_t n,
+            DType out,
+            bool biased,
+            nn::Tail tail,
+            int gates
+        ) {
+            return true;
+        }
         // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O];
         // plus (null) as out. On each card the groups are x's channels there over w's
         // second size. out, like dx and max_pool's results, is a new tensor made

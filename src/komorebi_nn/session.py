@@ -26,7 +26,8 @@ from komorebi.program import thread
 from komorebi.session import process
 from komorebi.session.dispatch.left import DriverFile
 
-from komorebi_nn.kernels.kernels import Kernels
+from komorebi_nn.kernels.kernels import kernels_for
+from komorebi_nn.kernels.local import arena_bytes
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
@@ -80,11 +81,12 @@ def _words(header):
 WORDS = _words(HERE / "native" / "queue" / "abi.h")
 
 
-def families(opened, kernels=Kernels):
+def families(opened):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
     # ordered: a core takes the queue's commands one after another by itself
+    kernels = kernels_for(len(opened.cards))
     made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
@@ -169,15 +171,21 @@ class Log:
     @contextlib.contextmanager
     def metal_lines(self):
         """tt-metal's logger, made at its first line and kept, writes to the file and
-        not to stdout; TT_LOGGER_FILE, when set, decides instead."""
-        chosen = {"TT_LOGGER_FILE", "TT_METAL_LOGGER_FILE"} & os.environ.keys()
-        if not chosen:
-            os.environ["TT_LOGGER_FILE"] = str(self.path)
+        not to stdout, and its reports go into a folder beside it, not into the
+        script's; TT_LOGGER_FILE and TT_METAL_LOGS_PATH, when set, decide instead."""
+        ours = {}
+        if not {"TT_LOGGER_FILE", "TT_METAL_LOGGER_FILE"} & os.environ.keys():
+            ours["TT_LOGGER_FILE"] = str(self.path)
+        if "TT_METAL_LOGS_PATH" not in os.environ:
+            folder = self.path.with_suffix("")
+            folder.mkdir(parents=True, exist_ok=True)
+            ours["TT_METAL_LOGS_PATH"] = str(folder)
+        os.environ.update(ours)
         try:
             yield
         finally:
-            if not chosen:
-                del os.environ["TT_LOGGER_FILE"]
+            for name in ours:
+                del os.environ[name]
 
 
 def refuse_held(cards):
@@ -431,6 +439,7 @@ class Cards:
             transfer.chunk,
             nocs.grid[0],
             sum(1 << first for first, _ in nocs.panels),
+            arena_bytes(len(self.session.cards)),
         ]
 
     def _serving(self, status, count):

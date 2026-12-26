@@ -7,10 +7,12 @@ namespace knn::host {
         const Operand& b_in,
         const Operand& bias,
         const Operand& plus,
+        const Ending& end,
         const Tensor& out
     ) {
         count("matmul");
-        for (int c = 0; c < cards_; ++c) {
+        // a times a second operand, and a bias.
+        const auto product = [&](int c, const Operand& b_in, const Operand& bias) {
             const Dims &as = a_in.local(c), &bs = b_in.local(c);
             const Dims shape = out.local(cards_, c);
             const std::vector<double> a = read(a_in, c);
@@ -45,9 +47,23 @@ namespace knn::host {
             for (size_t e = 0; bias && e < y.size(); ++e) {
                 y[e] += add[e % n];
             }
+            return y;
+        };
+        for (int c = 0; c < cards_; ++c) {
+            std::vector<double> y = product(c, b_in, bias);
             const std::vector<double> more = read(plus, c);
             for (size_t e = 0; plus && e < y.size(); ++e) {
                 y[e] += more[e];
+            }
+            if (end.gate) {
+                const std::vector<double> gate = product(c, end.gate, end.gate_bias);
+                for (size_t e = 0; e < y.size(); ++e) {
+                    y[e] *= ended(end.tail, gate[e]);
+                }
+            } else {
+                for (double& each : y) {
+                    each = ended(end.tail, each);
+                }
             }
             store(out, cards_, c, y);
         }

@@ -13,6 +13,7 @@ namespace nn {
     constexpr uint32_t kMapOutputs = 4;
     constexpr uint32_t kMapRegisters = 8;
     constexpr uint32_t kMostBatch = 16;
+    constexpr uint32_t kFewBatch = 4;               // where no core has 16 pages
     constexpr uint32_t kBatches = 3;                // read, computed, written
     constexpr uint32_t kMostKept = 256;             // composed pages kept
     constexpr uint32_t kKeptBytes = kMostKept * 8;  // their numbers
@@ -46,10 +47,16 @@ namespace nn {
         kRowFaces,
     };
 
-    // Page p of the outputs is the storage's page first + p % run + step (p / run %
-    // count) + far (p / run / count): rows of tiles and matrices that are not in a row.
+    constexpr uint32_t kJumpLevels = 3;
+
+    // Page p of the outputs is the storage's page first + p % run, and for each level
+    // step times the level's digit of p / run, the finest first.
     struct Jumps {
-        uint32_t run, step, count, far;
+        uint32_t run;
+
+        struct Level {
+            uint32_t count, step;
+        } levels[kJumpLevels];
     };
 
     // Whether an input's source is in the block, and its pages' places in the batch.

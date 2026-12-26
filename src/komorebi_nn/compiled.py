@@ -17,6 +17,7 @@ from torch import fx
 
 from komorebi_nn import _C
 from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
+from komorebi_nn.norm_ends import end_layer_norms
 from komorebi_nn.rms_norms import rms_norms
 
 #: The recorded runs a graph keeps: one for each way its inputs lie.
@@ -85,6 +86,7 @@ def _linear_plus(x, weight, bias, plus, dtype):
 CALLS = {
     _C.asserted,
     _C.group_norm,
+    _C.norm_of_rows,
     _C.matmul_plus,
     _C.conv_plus,
     _C.linear_gradients,
@@ -868,6 +870,7 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
     _checks_are_read(graph)
     if joins:
         _end_norms(graph)
+        end_layer_norms(graph)
         _drop_ones(graph)
         _sums_in_products(graph)
         _wide_gradients(graph)

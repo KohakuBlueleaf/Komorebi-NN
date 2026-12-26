@@ -45,6 +45,6 @@ namespace nn {
 
     static_assert(sizeof(Nonzero) <= kNonzeroTasksAt);
     static_assert(2 * sizeof(NonzeroTask) <= kNonzeroSlotsAt - kNonzeroTasksAt);
-    static_assert(kNonzeroMadeAt + 2 * kNonzeroMadeBytes <= kArenaBytes);
+    static_assert(kNonzeroMadeAt + 2 * kNonzeroMadeBytes <= kArenaLeast);
 
 }  // namespace nn

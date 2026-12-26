@@ -18,7 +18,10 @@ namespace nn {
         uint32_t bytes;    // of a page
         uint32_t offset;   // where in the page `part` bytes go; part 0: a whole page
         uint32_t part;
-        uint32_t pad[9];
+        // not 0: the first rows of `count` tiles, side by side from element `page` of a
+        // dense target on; half a row's bytes, which are a face's own row
+        uint32_t half;
+        uint32_t pad[8];
     };
 
     static_assert(sizeof(Slot) == 64);

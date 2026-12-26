@@ -4,7 +4,7 @@ command, never of the build."""
 
 import komorebi as km
 
-from komorebi_nn.kernels.local import Local
+from komorebi_nn.kernels.local import Local, arena_bytes
 
 
 class Kernels(
@@ -578,3 +578,17 @@ class Kernels(
             takes=[self.ready, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
+
+
+class KernelsOfSeveral(
+    Kernels,
+    compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
+):
+    """Kernels as a load over several cards has room for them."""
+
+    arena: km.L1[km.u32, 1, arena_bytes(2) // 4] = km.own(push=None, raw=True)
+
+
+def kernels_for(cards):
+    """The program that a load over so many cards runs."""
+    return Kernels if cards == 1 else KernelsOfSeveral

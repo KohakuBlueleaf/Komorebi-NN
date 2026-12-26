@@ -15,6 +15,20 @@
 
 namespace knn::host {
 
+    // What a tail makes of a number.
+    inline double ended(nn::Tail tail, double x) {
+        switch (tail) {
+            case nn::Tail::Silu:
+                return x / (1 + std::exp(-x));
+            case nn::Tail::Gelu:
+                return x * std::erfc(x * -std::sqrt(0.5)) / 2;
+            case nn::Tail::Relu:
+                return x < 0 ? 0 : x;
+            default:
+                return x;
+        }
+    }
+
     struct HostStorage;
 
     class HostDevice final : public Device {
@@ -34,7 +48,7 @@ namespace knn::host {
         Tensor empty(DType, const Dims&, Placement, bool = false) override;
         void upload(const void*, const Tensor&) override;
         void download(const Tensor&, void*) override;
-        void exchange(const Tensor&, const Tensor&) override;
+        void exchange(std::span<const Tensor>, std::span<const Tensor>) override;
 
         void wait() override {
         }
@@ -87,7 +101,8 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             const Operand&,
-            nn::Tail tail
+            nn::Tail tail,
+            bool ones
         ) override;
         void statistics(
             const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
@@ -108,6 +123,7 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             const Operand&,
+            const Ending&,
             const Tensor&
         ) override;
         void conv(
@@ -162,6 +178,7 @@ namespace knn::host {
     private:
         friend struct HostStorage;
 
+        void exchange_one(const Tensor& in, const Tensor& out);
         void count(const char* what, int64_t n = 1);
 
         // Tells of `call` where no card has its kernel and nobody asked runs() just

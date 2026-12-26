@@ -51,6 +51,12 @@ small value that is broadcast is made by itself, not once more for each element.
   be bf16 and the weight fp32: y is cast to fp32 then, as the formula has it. Only that formula: another dimension, `1 + weight`, or a
   step that somebody else reads too stays as written. Its result is rounded to bf16 once, after the weight; written out
   it is rounded before the weight and again after. With `"join": False` the graph stays as it is.
+- **What stands behind a layer norm or an RMS norm** is made by its call (`src/komorebi_nn/norm_ends.py`): a product with
+  a scale or with 1 + scale, a sum with a shift, and the cast to bf16 that autocast puts before a linear, once for each
+  that reads y. Scale and shift have a row for each matrix, as a diffusion transformer computes them, or one for all.
+  Where somebody else reads the norm's own result, as DiT's backward does, all stays as it is. The result is rounded to
+  bf16 once. One card, wall ms, without and with it: DiT of `examples/diffusion.py`, 128 images, forward 16.9 and 14.2;
+  a Llama of 4 layers, 1,024 wide, on 2 x 1,024 tokens under autocast 9.1 and 8.7, its training step 30.5 and 30.1.
 - **What needs no input** is made once, when the graph is compiled, and kept by it (`src/komorebi_nn/constants.py`): up
   to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. It ends with the device, as weights
   do: a function compiled before `mesh()` opens other cards is compiled again. A call that stands twice in the graph is

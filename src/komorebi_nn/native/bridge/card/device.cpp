@@ -113,6 +113,9 @@ namespace knn {
         check_plans_(std::getenv("KOMOREBI_NN_CHECK_PLANS") != nullptr),
         tables_(cards()) {
         for (int c = 0; c < cards(); ++c) {
+            if (queue_->spec(c).core_arena < nn::kArenaLeast) {
+                throw std::runtime_error("the kernels' arena is below kArenaLeast");
+            }
             products_.emplace_back([this, c](const std::vector<uint32_t>& words) {
                 return keep(words, c);
             });
@@ -215,7 +218,12 @@ namespace knn {
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
-                workers(c), queue_->banks(), between, spec.columns, spec.panels
+                workers(c),
+                queue_->banks(),
+                between,
+                spec.columns,
+                spec.panels,
+                spec.core_arena
             };
             Views see(cards(), c, given, apart);
             plan(see, at, planned[c]);
@@ -558,9 +566,10 @@ namespace knn {
         }
     }
 
-    // Measured but for `multiplies`, an estimate: tests/queue/on_cards.py --rates.
+    // Fitted to the calls of whole training steps; docs/internals/bridge.md says how
+    // near they are.
     Rates CardDevice::rates() const {
-        return {2.7e10, 5e13, 1.0e11, 3e-5};
+        return {3.0e11, 5e13, 7.0e10, 7e-5};
     }
 
     // The planners copy what their movers cannot read as it lies.
@@ -782,21 +791,74 @@ namespace knn {
             });
     }
 
+    bool CardDevice::ends_sooner(
+        const Operand& a, int64_t n, DType out, bool biased, nn::Tail tail, int gates
+    ) {
+        const Dims& sizes = a.local(0);
+        std::vector<int64_t> key(sizes.begin(), sizes.end());
+        for (const int64_t more : {
+                 n,
+                 int64_t(a.dtype()),
+                 int64_t(out),
+                 int64_t(biased),
+                 int64_t(tail),
+                 int64_t(gates),
+                 int64_t(phases())
+             }) {
+            key.push_back(more);
+        }
+        const std::lock_guard lock(products_lock_);
+        const auto found = ends_.find(key);
+        if (found != ends_.end()) {
+            return found->second;
+        }
+        const CardSpec& spec = queue_->spec(0);
+        const bool sooner = plan::ends_sooner(
+            {sizes.begin(), sizes.end() - 1},
+            sizes.back(),
+            n,
+            static_cast<uint8_t>(a.dtype()),
+            static_cast<uint8_t>(out),
+            biased,
+            tail,
+            gates,
+            phases(),
+            {
+                workers(0),
+                queue_->banks(),
+                {},
+                spec.columns,
+                spec.panels,
+                spec.core_arena
+            },
+            products_[0]
+        );
+        ends_.emplace(std::move(key), sooner);
+        return sooner;
+    }
+
     void CardDevice::matmul(
         const Operand& a,
         const Operand& b,
         const Operand& bias,
         const Operand& plus,
+        const Ending& end,
         const Tensor& out
     ) {
         product(
             "matmul",
-            {&a, &b, &bias, &plus},
+            {&a, &b, &bias, &plus, &end.gate, &end.gate_bias},
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* row = bias.base ? &in[2] : nullptr;
                 const plan::View* sum = plus.base ? &in[3] : nullptr;
-                return plan::plan_matmul(in[0], in[1], row, sum, to, fidelity, at...);
+                const plan::Gate gate{
+                    end.gate.base ? &in[4] : nullptr,
+                    end.gate_bias.base ? &in[5] : nullptr
+                };
+                return plan::plan_matmul(
+                    in[0], in[1], row, sum, end.tail, gate, to, fidelity, at...
+                );
             }
         );
     }
@@ -1003,11 +1065,12 @@ namespace knn {
         const Operand& y,
         const Operand& mean,
         const Operand& rstd,
-        nn::Tail tail
+        nn::Tail tail,
+        bool ones
     ) {
         run("normalize",
             given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
-            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail),
+            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail, ones),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
                     plan::plan_normalize(
@@ -1020,6 +1083,7 @@ namespace knn {
                         see.maybe(mean),
                         see(rstd),
                         tail,
+                        ones,
                         at,
                         commands
                     );

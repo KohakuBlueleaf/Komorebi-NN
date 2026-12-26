@@ -48,7 +48,8 @@ run, set it for the prebuild too.
 What the build and tt-metal report, the kernel and L1 tables and tt-metal's log lines, goes to
 `komorebi-nn-card<N>.log` in Komorebi's cache, written anew by each process; a card that does not open prints the file's
 path. Komorebi's own examples print their report; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set,
-tt-metal's lines go there instead.
+tt-metal's lines go there instead. tt-metal's reports, which it would write into a folder `generated` where the script
+runs, go to `komorebi-nn-card<N>/` beside the log, or where `TT_METAL_LOGS_PATH` says.
 
 ## An RMS norm written out
 
@@ -73,7 +74,7 @@ the device does not replace a module's code: write `F.rms_norm` where speed matt
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
 | `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it: `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |
-| `KOMOREBI_NN_SPLIT_FROM` | the size from which a tensor is split over two cards |
+| `KOMOREBI_NN_SPLIT_FROM` | the size in bytes from which a new tensor is split over two cards; unset, 4 MiB |
 
 `komorebi_nn.fallback_counts()` says what ran on the CPU, and `komorebi_nn.counters()` what the cards ran and exchanged.
 
@@ -84,6 +85,11 @@ tree named by `TT_METAL_HOME`.
 
 `tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on
 one pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
+
+`tests/queue/pretended.py` opens a card that says at once that each call is done and computes nothing. The planner, the
+memory and the queue run over it as over a real card, at any size and in seconds, which the CPU's reference cannot show:
+it keeps no tiles and would take hours. It has no values, so it finds a crash, a missing kernel or a lack of memory, never
+a wrong number; `test_pretended.py` plans SDXL, Flux, Qwen3 and a ViT-H with it, forward and training.
 
 Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py` says
 how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.

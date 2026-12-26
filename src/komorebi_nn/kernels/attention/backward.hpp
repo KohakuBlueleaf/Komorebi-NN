@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "api/compute/eltwise_binary.h"
 #include "api/compute/transpose_dest.h"
 #include "backward.h"
 #include "compute.hpp"
@@ -31,6 +32,8 @@ namespace nn {
         bool run() {
             begin(p_.factor);
             const uint32_t blocks = key_blocks(p_);
+            // One block with all the head's keys: D's rows can be made to sum to 0.
+            const bool all_keys = blocks == 1 && p_.dq.type != kFp32;
             BackwardTurns turns(p_, here_);
             uint32_t turn = 0, block = 0, masks = 0;
             bool ok = true;
@@ -75,7 +78,7 @@ namespace nn {
                             kBf16Tile
                     );
                     if (rows_ != 0 && seen(rows_ - 1) != 0) {
-                        ok = weigh() && settled();
+                        ok = weigh() && settled() && (!all_keys || center());
                         if (ok) {
                             add_rows(i != 0);
                             add_keys(!turns.begins || w_.causal || w_.lengths);
@@ -226,6 +229,38 @@ namespace nn {
             }
         }
 
+        // The turn's g cut where it lies to what the matrix unit takes of it in g v^T
+        // and P^T g: then m = g . out is of the same g, and D's rows sum to 0 by as
+        // much more (where tokens are alike, D is a small difference of large terms).
+        __attribute__((noipa)) bool cut_g() {
+            const uint32_t count = rows_ * p_.value;
+            unpack_init(right_);
+            read_at(right_, g());
+            write_at(left_, g());
+            for (uint32_t at = 0; at < count; at += kDstTiles) {
+                const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
+                tile_regs_acquire_math_clear();
+                for (uint32_t i = 0; i < n; ++i) {
+                    copy_tile(right_, at + i, i);
+                }
+                math_begin();
+                MATH((vec::cut_left(n)));
+                math_end();
+                MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
+                tile_regs_commit();
+                tile_regs_wait();
+                for (uint32_t i = 0; i < n; ++i) {
+                    pack_tile<true>(i, left_, at + i);
+                }
+                tile_regs_release_math_clear();
+            }
+            return settled();
+        }
+
+        uint32_t fix_row(uint32_t row) const {
+            return arena_ + p_.at_dq + (p_.block_rows * p_.head + row) * kSumBytes;
+        }
+
         uint32_t turned_g() const {
             return arena_ + p_.at_turned + rows_ * p_.head * kBf16Tile;
         }
@@ -238,6 +273,10 @@ namespace nn {
         bool prepare() {
             pack_wide(false);
             pack_adds(false);
+            // HiFi3 and HiFi4 take all of g
+            if ((p_.fidelity == kHiFi2 || p_.fidelity == kLoFi) && !cut_g()) {
+                return false;
+            }
             copy_init(right_, 1, 1);
             turn_tiles(q_, arena_ + p_.at_turned, p_.head);
             turn_tiles(g(), turned_g(), p_.value);
@@ -521,6 +560,54 @@ namespace nn {
                 pack_tiles(wide_, 0, n);
                 tile_regs_release_math_clear();
             }
+        }
+
+        // Each row of D is made to sum to 0, as by mathematics it does, where `out`
+        // was rounded: D - r P, r the row's sum of the D that was made (with dropout P
+        // is of the kept weights, and the sum only nearly 0). Else what is left goes
+        // into dq and dk along what the keys, and the queries, share.
+        __attribute__((noipa)) bool center() {
+            pack_wide(false);
+            pack_adds(false);
+            for (uint32_t row = 0; row < rows_; ++row) {
+                const uint32_t n = seen(row);
+                if (n == 0) {
+                    continue;
+                }
+                tile_regs_acquire_math_clear();
+                read_at(left_, arena_ + p_.at_d + row * keys_.count * kBf16Tile);
+                read_at(right_, arena_ + p_.at_blank + kSumBytes);  // -1
+                product_begin(false, 1, n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    product(i, 0, 0, false, 1, n);
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+                write_at(left_, fix_row(row));  // -r in every column
+                pack_tile<true>(0, left_, 0);
+                tile_regs_release_math_clear();
+            }
+            if (!settled()) {
+                return false;
+            }
+            pack_adds(true);
+            mul_init(left_, right_, false);  // = into Dst
+            for (uint32_t row = 0; row < rows_; ++row) {
+                for (uint32_t key = 0; key < seen(row); ++key) {
+                    const uint32_t at = row * keys_.count + key;
+                    tile_regs_acquire_math_clear();
+                    read_at(left_, fix_row(row));  // -r
+                    read_at(right_, arena_ + p_.at_p + at * kBf16Tile);
+                    mul_tiles(left_, right_, 0, 0, 0);
+                    tile_regs_commit();
+                    tile_regs_wait();
+                    write_at(left_, arena_ + p_.at_d);
+                    pack_tile<true>(0, left_, at);
+                    tile_regs_release_math_clear();
+                }
+            }
+            pack_adds(false);
+            return settled();
         }
 
         // dq += D k.

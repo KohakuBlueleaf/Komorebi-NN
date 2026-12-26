@@ -156,6 +156,27 @@ class WrittenOut(nn.Module):
         return first + second + other, more, self.weight * again + variance
 
 
+class Modulated(nn.Module):
+    """Norms with a scale and a shift for each image, as a diffusion transformer has
+    them, and with what else may follow one; a y that is read again stays."""
+
+    def __init__(self):
+        super().__init__()
+        self.condition = nn.Linear(64, 4 * 64)
+        self.put = nn.ModuleList(nn.Linear(64, 64) for _ in range(5))
+        self.whole = nn.LayerNorm(64)
+
+    def forward(self, x):
+        # a linear each: of one used twice eager adds the gradients up in bf16
+        first, second, third, fourth, last = self.put
+        a, b, c, d = self.condition(x.mean(1))[:, None].chunk(4, -1)
+        x = x + first(F.layer_norm(x, (64,)) * (1 + a) + b)
+        x = x + second(F.rms_norm(x, (64,)) * c)
+        y = self.whole(x)
+        again = F.layer_norm(x, (64,)) + d
+        return third(y) + fourth(y) + last(again), again.sum(-1)
+
+
 class Sums(nn.Module):
     """Products with an add behind: alone, through views and a factor of 1, two of one
     add, on an image, and those that keep it: read twice, broadcast, by a factor."""
@@ -209,6 +230,8 @@ CASES = {
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "RMS norms written out": (WrittenOut, [(4, 16, 64)], False),
     "RMS norms, trained": (WrittenOut, [(4, 16, 64)], True),
+    "norms and what follows": (Modulated, [(4, 32, 64)], False),
+    "norms and what follows, trained": (Modulated, [(4, 32, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
     "sums in products, trained": (Sums, [(4, 16, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
@@ -367,6 +390,13 @@ def written_parts():
     return good
 
 
+def _taken(*shape):
+    """Zeros that have their memory: on several cards they take it when first read."""
+    zeros = torch.zeros(shape, device="tt")
+    zeros.flatten()[0].item()
+    return zeros
+
+
 def without_room():
     """Whether a call is right where the memory left is in pieces too short for the
     list's one block, and is not recorded anew for it."""
@@ -386,11 +416,11 @@ def without_room():
     used, _, total = knn._C.memory()
     piece, left = 1 << 22, 1 << 27
     rows = (total - used - left) // (1 << 22)
-    whole = torch.zeros(rows, 1 << 20, device="tt")
+    whole = _taken(rows * knn.cards(), 1 << 20)  # split: each card its rows
     pieces = []
     while True:
         try:
-            pieces.append(torch.zeros(piece // 4, device="tt"))
+            pieces.append(_taken(knn.cards() * piece // 4))
         except torch.OutOfMemoryError:
             break
     del pieces[::2]

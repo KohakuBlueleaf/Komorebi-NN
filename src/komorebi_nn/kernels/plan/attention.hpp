@@ -279,7 +279,7 @@ namespace nn::plan {
     }
 
     // The largest blocks that fit: keys to 12 tiles, rows to `most`; false: none do.
-    inline bool best_blocks(Attention& p, uint32_t most) {
+    inline bool best_blocks(Attention& p, uint32_t most, uint32_t arena) {
         for (uint32_t rows = std::min(most, 13u); rows > 0; --rows) {
             for (uint32_t keys = 12; keys > 0; keys -= kStep) {
                 p.block_rows = rows;
@@ -293,7 +293,7 @@ namespace nn::plan {
                 p.slots_k = 2;
                 for (const uint32_t slots : {2u, 1u}) {
                     p.slots_q = slots;
-                    if (lay_out(p, kArenaBytes)) {
+                    if (lay_out(p, arena)) {
                         return true;
                     }
                 }
@@ -317,7 +317,7 @@ namespace nn::plan {
         p.weights.causal = p.weights.masked = p.weights.drops = 1;
         p.weights.mask.type = kFp32;
         p.weights.mask.row = 1;
-        return head <= 255 * 32 && value <= 254 * 32 && best_blocks(p, 1);
+        return head <= 255 * 32 && value <= 254 * 32 && best_blocks(p, 1, kArenaLeast);
     }
 
     // What the strips of `p` do, by Turns: a turn is some rows of one head, whose keys
@@ -435,7 +435,7 @@ namespace nn::plan {
             now.strips = std::min(high / strip * card.columns, up(total, strip));
             if (
                 head > 255 || value > 254 ||
-                !best_blocks(now, up(up(total, now.strips), strip))
+                !best_blocks(now, up(up(total, now.strips), strip), card.arena)
             ) {
                 continue;
             }
@@ -448,8 +448,8 @@ namespace nn::plan {
         if (least >= 1e30) {
             throw std::runtime_error(
                 "attention: one query tile row of heads " + std::to_string(head * 32) +
-                " wide does not fit the arena of " + std::to_string(kArenaBytes) +
-                " bytes; make kArenaBytes (common/nn_abi.h) larger"
+                " wide does not fit the arena of " + std::to_string(card.arena) +
+                " bytes; make it larger (arena_bytes, kernels/local.py)"
             );
         }
         Command command;
@@ -487,7 +487,7 @@ namespace nn::plan {
     }
 
     // Lays `p` out in the arena; false: it does not fit.
-    inline bool lay_out(AttentionBackward& p) {
+    inline bool lay_out(AttentionBackward& p, uint32_t arena) {
         uint64_t at = 0;
         const auto place = [&](uint32_t& where, uint64_t bytes) {
             where = static_cast<uint32_t>(at);
@@ -504,7 +504,7 @@ namespace nn::plan {
                     uint64_t(row_bytes(p.weights))
                 : last
         );
-        place(p.at_blank, kSumBytes);
+        place(p.at_blank, 2 * kSumBytes);  // and a tile of -1
         place(p.at_masks, mask_bytes(p));
         place(p.at_lse, p.slots_rows * rows * kSumBytes);
         place(p.at_rows, p.slots_rows * rows * tiles * kBf16Tile);
@@ -512,19 +512,19 @@ namespace nn::plan {
         place(p.at_state, rows * kSumBytes);
         place(p.at_p, pairs);
         place(p.at_d, pairs);
-        place(p.at_dq, rows * p.head * kSumBytes);
+        place(p.at_dq, rows * (p.head + 1) * kSumBytes);  // dq, then r a row
         place(p.at_sums, p.keys * keys * kSumBytes);
         place(p.at_keys, p.slots_keys * block);
         place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
         place(p.at_came, p.strip > 1 ? uint64_t(p.strip) * p.chunk * kSumBytes : 0);
         place(p.at_out, uint64_t(p.places) * result_bytes(p));
         place(p.at_lines, p.slots_rows * rows * kLineBytes);
-        return at <= kArenaBytes;
+        return at <= arena;
     }
 
     // The most pairs of tiles at once that fit, two slots worth twice as many; false:
     // not one does.
-    inline bool best_blocks(AttentionBackward& p) {
+    inline bool best_blocks(AttentionBackward& p, uint32_t arena) {
         p.results = 16;
         p.chunk = 4;
         p.places = 1;
@@ -538,7 +538,7 @@ namespace nn::plan {
                 const uint32_t share = up(p.rows, p.strip);
                 for (uint32_t rows = std::min(share, 8u); rows; --rows) {
                     p.block_rows = rows;
-                    if (rows * keys * slots > most && lay_out(p)) {
+                    if (rows * keys * slots > most && lay_out(p, arena)) {
                         most = rows * keys * slots;
                         best = p;
                     }
@@ -548,9 +548,9 @@ namespace nn::plan {
         // A second place for a result where those blocks leave the room for it.
         p = best;
         p.places = 2;
-        if (most != 0 && !lay_out(p)) {
+        if (most != 0 && !lay_out(p, arena)) {
             p.places = 1;
-            lay_out(p);
+            lay_out(p, arena);
         }
         return most != 0;
     }
@@ -575,14 +575,15 @@ namespace nn::plan {
 
     // The key tiles a command takes, so that their sums leave half the arena to the
     // rest; 0: more than kKeyRanges commands.
-    inline uint32_t key_range(const AttentionBackward& p) {
+    inline uint32_t key_range(const AttentionBackward& p, uint32_t arena) {
         const uint64_t each = uint64_t(key_tiles(p)) * kSumBytes;
-        const uint32_t most = std::max<uint64_t>(kArenaBytes / 2 / each, 1);
+        const uint32_t most = std::max<uint64_t>(arena / 2 / each, 1);
         const uint32_t ranges = up(p.keys, most);
         return ranges <= kKeyRanges ? up(p.keys, ranges) : 0;
     }
 
-    // Whether the gradients of heads of these sizes fit a core, with any mask.
+    // Whether the gradients of heads of these sizes fit a core of any load, with any
+    // mask.
     inline bool fits_backward(int64_t rows, int64_t keys, int64_t head, int64_t value) {
         AttentionBackward p{};
         p.strip = p.share = p.stages = p.lanes = 1;
@@ -593,8 +594,8 @@ namespace nn::plan {
         if (!set_head(p, rows, keys, head, value)) {
             return false;
         }
-        p.keys = key_range(p);
-        return p.keys != 0 && best_blocks(p);
+        p.keys = key_range(p, kArenaLeast);
+        return p.keys != 0 && best_blocks(p, kArenaLeast);
     }
 
     // fp32 pages in scratch for the terms of a sum: `terms` of `view`'s sizes, their
@@ -664,7 +665,7 @@ namespace nn::plan {
 
         // Long heads' keys are taken a range a command.
         const uint32_t all = p.keys, rest = p.rest_keys;
-        const uint32_t range = key_range(p);
+        const uint32_t range = key_range(p, card.arena);
         const uint32_t ranges = range != 0 ? up(all, range) : 1;
         p.keys = range != 0 ? range : all;
 
@@ -693,7 +694,7 @@ namespace nn::plan {
             AttentionBackward now = p;
             now.strip = strip;
             now.strips = std::min(high / strip * card.columns, heads);
-            if (!narrow || range == 0 || !best_blocks(now)) {
+            if (!narrow || range == 0 || !best_blocks(now, card.arena)) {
                 continue;
             }
             const uint32_t mine = up(heads, now.strips);
@@ -722,8 +723,8 @@ namespace nn::plan {
         if (least >= 1e30) {
             throw std::runtime_error(
                 "attention's gradient: a head of " + std::to_string(keys) +
-                " keys does not fit the arena of " + std::to_string(kArenaBytes) +
-                " bytes; make kArenaBytes (common/nn_abi.h) larger"
+                " keys does not fit the arena of " + std::to_string(card.arena) +
+                " bytes; make it larger (arena_bytes, kernels/local.py)"
             );
         }
         p = best;
