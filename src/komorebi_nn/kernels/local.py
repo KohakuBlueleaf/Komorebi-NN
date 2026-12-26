@@ -4,7 +4,11 @@ handler and fill its block; no size, dtype or operation is known here."""
 
 import komorebi as km
 
-ARENA_WORDS = 204800  # 819,200 bytes: kArenaBytes of common/nn_abi.h
+
+def arena_bytes(cards):
+    """Bytes of a core's arena in a load over so many cards: several leave less of L1,
+    for the runtime's kernels between them. kArenaLeast (common/nn_abi.h) at least."""
+    return 819200 if cards == 1 else 802816
 
 
 class Local(
@@ -18,7 +22,8 @@ class Local(
     the arena, to find what reads it unwritten.
     """
 
-    arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
+    # laid out by each command, a family's own way: */arena.hpp
+    arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
     work: km.L1[km.u32, 34, 16] = km.own(push="mover_a", raw=True)  # lists to copy
     done: km.L1[km.u32, 66, 16] = km.own(push="pack", raw=True)  # pages to write
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
@@ -825,7 +830,7 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../common/poison.hpp"
-            nn::fill_arena(get_write_ptr(arena), command.a0);
+            nn::fill_arena(get_write_ptr(arena), kFieldArenaPageBytes, command.a0);
             return nn::leave(movement, left_a, left_b);
             """,
             takes=[self.arena, self.left_a, self.left_b],

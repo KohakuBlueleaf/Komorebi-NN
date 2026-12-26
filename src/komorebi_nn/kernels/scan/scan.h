@@ -53,6 +53,6 @@ namespace nn {
     constexpr uint32_t kScanMadeBytes = 2 * kScanPages * 4096;  // values, places
 
     static_assert(sizeof(Scan) <= kScanTasksAt);
-    static_assert(kScanMadeAt + 2 * kScanMadeBytes <= kArenaBytes);
+    static_assert(kScanMadeAt + 2 * kScanMadeBytes <= kArenaLeast);
 
 }  // namespace nn

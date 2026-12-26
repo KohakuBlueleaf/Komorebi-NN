@@ -51,6 +51,7 @@ namespace knn {
             card.buffer = static_cast<uint32_t>(at[kBuffer]);
             card.chunk = static_cast<uint32_t>(at[kChunk]);
             card.columns = static_cast<uint32_t>(at[kColumns]);
+            card.core_arena = static_cast<uint32_t>(at[kCoreArena]);
             for (uint32_t x = 0; x < card.columns; ++x) {
                 if (at[kPanels] >> x & 1) {
                     card.panels.push_back(x);

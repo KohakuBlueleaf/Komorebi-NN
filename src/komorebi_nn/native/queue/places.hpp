@@ -23,6 +23,7 @@ namespace knn {
         kChunk,
         kColumns,
         kPanels,
+        kCoreArena,
         kPlaces
     };
 

@@ -113,6 +113,9 @@ namespace knn {
         check_plans_(std::getenv("KOMOREBI_NN_CHECK_PLANS") != nullptr),
         tables_(cards()) {
         for (int c = 0; c < cards(); ++c) {
+            if (queue_->spec(c).core_arena < nn::kArenaLeast) {
+                throw std::runtime_error("the kernels' arena is below kArenaLeast");
+            }
             products_.emplace_back([this, c](const std::vector<uint32_t>& words) {
                 return keep(words, c);
             });
@@ -215,7 +218,12 @@ namespace knn {
             };
             const CardSpec& spec = queue_->spec(c);
             const plan::Card at{
-                workers(c), queue_->banks(), between, spec.columns, spec.panels
+                workers(c),
+                queue_->banks(),
+                between,
+                spec.columns,
+                spec.panels,
+                spec.core_arena
             };
             Views see(cards(), c, given, apart);
             plan(see, at, planned[c]);
@@ -814,7 +822,14 @@ namespace knn {
             tail,
             gates,
             phases(),
-            {workers(0), queue_->banks(), {}, spec.columns, spec.panels},
+            {
+                workers(0),
+                queue_->banks(),
+                {},
+                spec.columns,
+                spec.panels,
+                spec.core_arena
+            },
             products_[0]
         );
         ends_.emplace(std::move(key), sooner);

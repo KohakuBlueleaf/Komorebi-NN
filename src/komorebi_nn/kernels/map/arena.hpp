@@ -76,7 +76,7 @@ namespace nn {
     };
     constexpr uint32_t kMapBytes = kMapRoom.end();
 
-    static_assert(kMapBytes <= kArenaBytes);
+    static_assert(kMapBytes <= kArenaLeast);
     static_assert(kLineAt + 1024 <= kMapRunsAt);
 
     // A kept page: its number among the distinct ones, the last batch that read it.

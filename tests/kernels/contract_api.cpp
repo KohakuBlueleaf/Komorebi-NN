@@ -254,7 +254,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         if (!here.in) {
             continue;
         }
-        std::memset(l1, 0x7F, nn::kArenaBytes);  // NaN where nothing is written
+        std::memset(l1, 0x7F, nn::kArenaLeast);  // NaN where nothing is written
         nn::Gather rows(p, here, arena, kInL1, 0);
         std::vector<bool> summed(nn::blocks_of(p));
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {

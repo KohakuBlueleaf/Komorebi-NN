@@ -34,9 +34,10 @@ program of a load at once: as three programs, each with its own slots, they took
   first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
   always there. A new family is an overlay unless a model's step changes to it at most of its
   calls.
-- One arena, `arena`, laid out by each command itself. It is as large as the load on several
-  cards allows with some 120 KB left, the code of three more handlers. An exchange uses it
-  too: no command runs beside another on a core.
+- One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
+  (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
+  is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
+  the arena too: no command runs beside another on a core.
 - One set of tokens, declared once: a token has one CPU that gives and one that takes, for
   each keeps its own pointer into the buffer. A new handler takes those that fit, and adds one
   only for a new pair.

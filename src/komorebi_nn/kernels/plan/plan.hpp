@@ -164,6 +164,7 @@ namespace nn::plan {
         std::function<uint32_t(int64_t pages, uint32_t page_bytes)> scratch;
         uint32_t columns = 0;          // cores of a grid row
         std::vector<uint32_t> panels;  // the first column of each multicast rectangle
+        uint32_t arena = kArenaLeast;  // bytes of a core's L1 that a command lays out
     };
 
     inline uint32_t log2_floor(uint64_t value) {
