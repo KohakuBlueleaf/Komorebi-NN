@@ -292,10 +292,7 @@ namespace knn::face {
             if (share == 0) {
                 return {};
             }
-            return {
-                static_cast<uint64_t>(seed.item<int64_t>()),
-                static_cast<uint64_t>(offset.item<int64_t>())
-            };
+            return told(seed.data_ptr<int64_t>(), offset.data_ptr<int64_t>());
         }
 
         // A mask alike for all queries of a head, whose rows the kernels read.
@@ -353,6 +350,7 @@ namespace knn::face {
                 offset = (
                     at::scalar_tensor(static_cast<int64_t>(call.draw.offset), at::kLong)
                 );
+                tell(call.draw, seed.data_ptr<int64_t>(), offset.data_ptr<int64_t>());
             }
             const bool trains = (
                 sums_kept() || q.requires_grad() || k.requires_grad() ||

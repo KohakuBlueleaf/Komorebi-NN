@@ -222,10 +222,8 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(
-        const Tensor& base, Placement at, const Dims& order, int bits
-    ) {
-        if (order.empty() && base.placement == at) {
+    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order, int bits) {
+        if (order.empty() && base.placement == at && bits != kInRows) {
             return base;
         }
         Recorder* const recorder = Recorder::current();
@@ -237,9 +235,11 @@ namespace knn {
         } else {
             const Recorder::Pause pause(given);
             copy = (
-                order.empty()
-                    ? exchanged(base, at, base.dtype)
-                    : laid(permuted(located(Input(base), at), order), bits)
+                bits == kInRows
+                    ? in_line(Input(base), base.placement, Call::write, 0).base
+                    : order.empty()
+                        ? exchanged(base, at, base.dtype)
+                        : laid(permuted(located(Input(base), at), order), bits)
             );
             keep(base, copy, order, bits);
         }
@@ -323,7 +323,14 @@ namespace knn {
         });
     }
 
-    Operand Bridge::fresh_as(const Input& like, Placement at, Call call, int position) {
+    Operand Bridge::fresh_as(
+        const Input& like,
+        Placement at,
+        Call call,
+        int position,
+        std::optional<DType> to
+    ) {
+        const DType dtype = to.value_or(like.dtype());
         const Dims& base = like.base.shape;
         Placement there = at;
         bool same = in_order(like.view, base);
@@ -339,10 +346,10 @@ namespace knn {
             }
         }
         if (!same) {
-            return {fresh(like.dtype(), like.shape(), at, in_rows(like)), cards_};
+            return {fresh(dtype, like.shape(), at, in_rows(like)), cards_};
         }
         const bool rows = like.base.layout == Layout::row;
-        Input made{fresh(like.dtype(), base, there, rows)};
+        Input made{fresh(dtype, base, there, rows)};
         made.view = like.view;
         return operand(made, at, call, position);
     }
@@ -683,7 +690,11 @@ namespace knn {
     }  // namespace
 
     Input Bridge::joined_heads(const Input& q, const Dims& shape, Placement at) {
-        if (!(order_of(q.view) == Dims{0, 2, 1, 3}) || at == Placement::split(1)) {
+        // Heads that lie joined are read as heads where one's width is whole tiles, so
+        // those of such a q are joined too: the reshape that follows moves nothing.
+        const bool joined = order_of(q.view) == Dims{0, 2, 1, 3};
+        const bool tiles = shape.size() == 4 && shape[3] % 32 == 0;
+        if (!(joined || tiles) || at == Placement::split(1)) {
             return {};
         }
         const int64_t wide = shape[1] * shape[3];
@@ -836,6 +847,10 @@ namespace knn {
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
+        // the result is not turned after whole tiles: they are read in any order
+        if (lead && !placed && whole_tiles(*lead)) {
+            lead = nullptr;
+        }
         const bool image = lead && in_pixel_rows(*lead);
         const Dims order = (
             image
@@ -1236,7 +1251,9 @@ namespace knn {
         const Input& bias,
         double eps,
         bool center,
-        nn::Tail tail
+        nn::Tail tail,
+        std::optional<DType> to,
+        bool ones
     ) {
         const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
         Normalized out = (
@@ -1247,7 +1264,9 @@ namespace knn {
                 permuted(bias, order),
                 eps,
                 center,
-                tail
+                tail,
+                to.value_or(x.dtype()),
+                ones
             )
         );
         return {
@@ -1338,7 +1357,9 @@ namespace knn {
         const Input& bias,
         double eps,
         bool center,
-        nn::Tail tail
+        nn::Tail tail,
+        DType to,
+        bool ones
     ) {
         usable(x);
         const Dims& shape = x.shape();
@@ -1346,7 +1367,7 @@ namespace knn {
         const DType f = DType::fp32, like = x.dtype();
         if (shape.count() == 0) {
             const Tensor none = filled(f, stats, kNaN);
-            return {fresh(like, shape, kSame), center ? Input(none) : Input{}, none};
+            return {fresh(to, shape, kSame), center ? Input(none) : Input{}, none};
         }
         const auto ways = (
             normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count())
@@ -1374,15 +1395,16 @@ namespace knn {
             v = v * scale.input(f);
             read.push_back(out.rstd);
             if (weight) {
-                v = v * scale.input(weight.dtype());
+                const Value given = scale.input(weight.dtype());
+                v = v * (ones ? given + 1.0 : given);
                 read.push_back(weight);
             }
             if (bias) {
                 v = v + scale.input(bias.dtype());
                 read.push_back(bias);
             }
-            scale.output(tail_of(v, tail, like == DType::bf16));
-            out.y = map(scale, read, {&like, 1})[0];
+            scale.output(tail_of(v, tail, to == DType::bf16));
+            out.y = map(scale, read, {&to, 1})[0];
             return out;
         }
         const Call call = Call::normalize;
@@ -1392,6 +1414,19 @@ namespace knn {
                 return Operand{};
             }
             const Placement there = beside(in.shape(), at);
+            const int64_t count = in.shape().count();
+            if (
+                in.base.layout == Layout::tile && count != in.shape().back() &&
+                in.base.count() <= 16 * count && !grouped(shape, dims)
+            ) {  // rows of their own: a slice of what one
+                                          // product made for many norms
+                return operand(
+                    Input(kept(in.base, in.base.placement, {}, kInRows), in.view),
+                    there,
+                    call,
+                    position
+                );
+            }
             return (
                 grouped(shape, dims)
                     ? in_line(in, there, call, position)
@@ -1399,7 +1434,7 @@ namespace knn {
             );
         };
         const Operand by = affine(weight, 1), plus = affine(bias, 2);
-        const Operand y = fresh_as(x, at, call, 3);
+        const Operand y = fresh_as(x, at, call, 3, to);
         // over the last dim the rows' statistics are kept 32 rows to a line, those of a
         // matrix from a line's beginning, as a tile row's are made
         const int rank = shape.size(), rows = rank - 2;
@@ -1430,7 +1465,8 @@ namespace knn {
             y,
             center ? operand(mean, at, call, 4) : Operand{},
             operand(rstd, at, call, 5),
-            tail
+            tail,
+            ones
         );
         return {as_seen(y, x), mean, rstd};
     }
@@ -1575,10 +1611,11 @@ namespace knn {
     // What a product adds is of the result's shape, in numbers it adds in fp32.
     static void addable(const Input& plus, const Dims& shape) {
         require(
-            !plus || (
-                plus.shape() == shape &&
-                (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
-            ),
+            !plus ||
+                (
+                    plus.shape() == shape &&
+                    (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
+                ),
             "a product adds bf16 or fp32 numbers of its result's shape"
         );
     }
@@ -1589,7 +1626,10 @@ namespace knn {
         const Input& bias,
         DType dtype,
         bool open,
-        const Input& plus
+        const Input& plus,
+        nn::Tail tail,
+        const Input& gate,
+        const Input& gate_bias
     ) {
         require(
             a_in.shape().size() >= 2 && b_in.shape().size() >= 2,
@@ -1604,7 +1644,10 @@ namespace knn {
             if (order.back() == rank - 1 && !rows_apart(rows)) {
                 const Input more = plus ? permuted(plus, order) : plus;
                 return permuted(
-                    matmul(rows, b_in, bias, dtype, open, more), inverse(order)
+                    matmul(
+                        rows, b_in, bias, dtype, open, more, tail, gate, gate_bias
+                    ),
+                    inverse(order)
                 );
             }
         }
@@ -1627,10 +1670,24 @@ namespace knn {
         shape.push_back(as[row]);
         shape.push_back(bs[bc]);
         addable(plus, shape);
+        require(
+            !gate || (
+                bs.size() == 2 && gate.shape() == bs && gate.dtype() == b.dtype() &&
+                !gate_bias == !bias && !plus &&
+                (
+                    !bias || (
+                        gate_bias.shape() == bias.shape() &&
+                        gate_bias.dtype() == bias.dtype()
+                    )
+                )
+            ),
+            "a product's gate is a matrix as its second operand, its bias as the bias, "
+            "and nothing else is added"
+        );
         if (shape.count() == 0) {
             return fresh(dtype, shape, kSame);
         }
-        // A sum of what is there of a product, bias and plus, by a map.
+        // A sum of what is there of a product, bias and plus, and its tail, by a map.
         const auto sum = [&](const Input& product) {
             Expr e;
             Value v{};
@@ -1642,17 +1699,67 @@ namespace knn {
                     terms.push_back(in);
                 }
             }
-            e.output(v);
+            e.output(tail_of(v, tail, dtype == DType::bf16));
             return map(e, terms, {&dtype, 1})[0].base;
         };
+        if (as[col] == 0 && gate) {
+            const Input first = matmul(a, b, bias, dtype);
+            const Input second = matmul(a, gate, gate_bias, dtype, false, {}, tail);
+            Expr e;
+            e.output(e.input(dtype) * e.input(dtype));
+            const Input both[] = {first, second};
+            return map(e, both, {&dtype, 1})[0].base;
+        }
         if (as[col] == 0) {
             return (
-                plus
-                    ? sum({})
+                plus || tail != nn::Tail::None
+                    ? sum(plus ? Input{} : filled(DType::fp32, shape, 0))
                     : bias
                         ? move(cast(expanded(bias, shape), dtype))
                         : filled(dtype, shape, 0)
             );
+        }
+        // Whether a gate goes on where the first weight ends, and its bias too.
+        const auto goes_on = [&](const Input& first, const Input& second) {
+            View next = first.view;
+            next.offset += next.sizes.back() * next.strides.back();
+            return !second || (
+                second.base.storage == first.base.storage &&
+                second.base.offset == first.base.offset && second.view == next
+            );
+        };
+        const bool halves = gate && goes_on(b, gate) && goes_on(bias, gate_bias);
+        // The result by products that end nothing, of two halves by one, and a map.
+        const auto ended_by_map = [&] {
+            std::vector<Input> made;
+            if (halves) {
+                const auto both = [](Input half) {
+                    if (half) {
+                        half.view.sizes[half.view.sizes.size() - 1] *= 2;
+                    }
+                    return half;
+                };
+                const Input whole = matmul(a, both(b), both(bias), dtype);
+                for (int64_t i = 0; i < 2; ++i) {
+                    made.push_back(whole);
+                    made[i].view.sizes[col] = shape[col];
+                    made[i].view.offset += i * shape[col] * whole.view.strides.back();
+                }
+            } else {
+                made.push_back(matmul(a, b, bias, dtype, false, plus));
+                if (gate) {
+                    made.push_back(matmul(a, gate, gate_bias, dtype));
+                }
+            }
+            Expr e;
+            Value v = e.input(dtype);
+            const bool half = dtype == DType::bf16;
+            v = gate ? v * tail_of(e.input(dtype), tail, half) : tail_of(v, tail, half);
+            e.output(v);
+            return map(e, made, {&dtype, 1})[0].base;
+        };
+        if (dtype != DType::bf16 && tail != nn::Tail::None && tail != nn::Tail::Relu) {
+            return ended_by_map();  // the product's own are as exact as a bf16
         }
 
         std::vector<Way> ways;
@@ -1660,27 +1767,46 @@ namespace knn {
             if (shape[i] > 1) {
                 const Placement at = Placement::split(i);
                 ways.push_back({
-                    {beside(as, at), br == row ? beside(bs, at) : kSame, kSame, at},
+                    {
+                        beside(as, at),
+                        br == row ? beside(bs, at) : kSame,
+                        kSame,
+                        at,
+                        kSame,
+                        kSame
+                    },
                     at,
                     share(shape[i])
                 });
             }
         }
         const Placement on_row = Placement::split(row), on_col = Placement::split(col);
-        ways.push_back({{on_row, kSame, kSame, on_row}, on_row, share(shape[row])});
         ways.push_back({
-            {kSame, Placement::split(bc), Placement::split(0), on_col},
+            {on_row, kSame, kSame, on_row, kSame, kSame}, on_row, share(shape[row])
+        });
+        ways.push_back({
+            {
+                kSame,
+                Placement::split(bc),
+                Placement::split(0),
+                on_col,
+                Placement::split(bc),
+                Placement::split(0)
+            },
             on_col,
             share(shape[col])
         });
         ways.push_back({
-            {on_col, Placement::split(br), kSame, kSame},
+            {on_col, Placement::split(br), kSame, kSame, kSame, kSame},
             Placement::partial(),
             share(as[col]),
             static_cast<double>(bytes_of(DType::fp32, shape.count())),
-            open && !bias && !plus
+            open && !bias && !plus && tail == nn::Tail::None
         });
-        ways.push_back({{kSame, kSame, kSame, kSame}, kSame});
+        if (gate) {
+            ways.pop_back();  // both sums would have to be joined first
+        }
+        ways.push_back({{kSame, kSame, kSame, kSame, kSame, kSame}, kSame});
         if (
             lies(a, cards_).at == kSame && lies(b, cards_).at == kSame &&
             bytes_of(dtype, shape.count()) < split_from_
@@ -1688,21 +1814,33 @@ namespace knn {
             // A small result stays whole: every call that reads it would fetch it.
             ways.erase(ways.begin(), ways.end() - 1);
         }
-        const Input inputs[] = {a, b, bias, plus};
+        const Input inputs[] = {a, b, bias, plus, gate, gate_bias};
         const Way way = (
             choose(
                 ways,
                 inputs,
-                static_cast<double>(shape.count()) * as[col] / rates_.multiplies
+                static_cast<double>(shape.count()) * (gate ? 2 : 1) * as[col] /
+                    rates_.multiplies
             )
         );
         const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
+        const auto ends = [&] {
+            const int64_t n = way.out == on_col ? share(shape[col]) : shape[col];
+            const int products = !gate ? 0 : halves ? 1 : 2;
+            return device_->ends_sooner(
+                from_a, n, dtype, static_cast<bool>(bias), tail, products
+            );
+        };
+        const bool ended = tail != nn::Tail::None || gate;
+        if (ended && !plus && bs.size() == 2 && !ends()) {
+            return ended_by_map();
+        }
         const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
         if (way.out.kind == Placement::kPartial) {
             const Tensor part = fresh(DType::fp32, shape, way.out);
-            device_->matmul(from_a, from_b, {}, {}, part);
+            device_->matmul(from_a, from_b, {}, {}, {}, part);
             return (
-                bias || plus
+                bias || plus || tail != nn::Tail::None
                     ? sum(combined(part, DType::fp32))
                     : combined(part, dtype, open)
             );
@@ -1710,7 +1848,12 @@ namespace knn {
         const Operand row_of = operand(bias, way.inputs[2], Call::matmul, 2);
         const Operand more = operand(plus, way.inputs[3], Call::matmul, 3);
         const Tensor out = fresh(dtype, shape, way.out);
-        device_->matmul(from_a, from_b, row_of, more, out);
+        const Ending end{
+            tail,
+            gate ? operand(gate, way.inputs[4], Call::matmul, 4) : Operand{},
+            gate_bias ? operand(gate_bias, way.inputs[5], Call::matmul, 5) : Operand{}
+        };
+        device_->matmul(from_a, from_b, row_of, more, end, out);
         return out;
     }
 
@@ -1759,7 +1902,7 @@ namespace knn {
         const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
         const bool partial = way.out.kind == Placement::kPartial;
         const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
-        device_->matmul(from_a, from_b, {}, {}, out);
+        device_->matmul(from_a, from_b, {}, {}, {}, out);
         return partial ? combined(out, dtype, open) : out;
     }
 
@@ -1824,9 +1967,8 @@ namespace knn {
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand line = operand(bias, way.inputs[2], Call::conv, 2);
-        const Operand more = (
-            plus ? image(plus, way.inputs[3], Call::conv, 3) : Operand{}
-        );
+        const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
+                                  : Operand{};
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, line, more, window, out);
         return image_of(out);

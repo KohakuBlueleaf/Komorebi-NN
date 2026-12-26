@@ -89,6 +89,9 @@ there and details are not; the pictures of a longer training are under [Results]
 [mlp.py](examples/mlp.py) trains a small network on the card and on the CPU from the same start, their losses side by
 side. [classifier.py](examples/classifier.py) trains a vision transformer on the same images, and
 [language.py](examples/language.py) a transformer on the text of Python's manual, from which it then writes.
+[sdxl.py](examples/sdxl.py) draws with SDXL through diffusers, with `--compile` through `torch.compile`, and
+[qwen.py](examples/qwen.py) has a language model of transformers write, learn a sentence in ten steps, and write again;
+`pip install diffusers transformers accelerate` for these.
 [own_kernel.py](examples/own_kernel.py) writes an operation of its own as a formula, the gate of a SwiGLU layer with its
 gradient, and trains with it; [Kernels of your own](docs/own_kernels.md) says how.
 
@@ -100,6 +103,9 @@ with torch.autocast("tt", dtype=torch.bfloat16):  # products in bf16, the matrix
     loss = model(x).square().mean()
 torch.save(model.state_dict(), "model.pt")  # load it elsewhere with map_location="cpu"
 ```
+
+In diffusers, transformers and accelerate name the device as you would name `cuda`: `.to("tt")`, `device_map="tt"`,
+`torch.Generator("tt")`. `Trainer(bf16=True)` and `Accelerator()` find the card by themselves.
 
 **No card at hand?** `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but slow, for trying code. It
 warns where a card would raise.
@@ -524,7 +530,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | Repaired on 2026-12-25 | builds from before gave wrong gradients, without an error, in two cases. Layer, group and batch norm at some shapes: the weight's gradient of a layer norm at `[7, 1, 300]`, the input's of a batch norm on large images. And attention with dropout, once more than 16 million random numbers had been drawn: the gradient dropped other weights than the output. If a training of yours used one of these, update and train it again |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
-| Less exact | the gradients of attention for queries and keys when its scores are large: 1 % off at scores around 30, 4 % around 300 |
+| Known fault | the gradients of attention for queries and keys, where tokens are much alike. In the third step of a ViT-H/16 from random weights, the gradient of its queries was 0.6 % off in the first block, 20 % in block 5 and 240 % in the last one, so noise; those of the values and all outputs are right. The loss does not show it. Being repaired |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
 | Slow so far | attention in float32, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling |
 | Cards | one or two Blackhole P150A |

@@ -5,7 +5,9 @@
 #include <torch/csrc/utils/pybind.h>
 
 #include "bridge/card/memory.hpp"
+#include "bridge/card/plans.hpp"
 #include "bridge/recorder.hpp"
+#include "face/random.hpp"
 #include "face/recorded.hpp"
 #include "face/tensor.hpp"
 
@@ -115,11 +117,20 @@ namespace knn::face {
             Listed(
                 const Recorder& from,
                 std::vector<Note> inputs,
-                std::vector<Note> outputs
+                std::vector<Note> outputs,
+                const std::vector<at::Tensor>& told
             ) :
                 inputs_(std::move(inputs)),
                 outputs_(std::move(outputs)),
+                drawn_(from.drawn),
                 owner_(bridge_if_open()) {
+                for (const at::Tensor& numbers : told) {
+                    Numbers& one = told_.emplace_back(numbers.sizes().vec());
+                    const auto* const at = numbers.data_ptr<int64_t>();
+                    for (int64_t k = 0; k < numbers.numel(); ++k) {
+                        one.which.push_back(from.told.at(at + k));
+                    }
+                }
                 for (const auto* notes : {&inputs_, &outputs_}) {
                     for (const Note& note : *notes) {
                         if (note.id == 0) {
@@ -172,9 +183,13 @@ namespace knn::face {
             }
 
             // The outputs, once the calls are given; none, with nothing done, where a
-            // tensor lies in another way than the one recorded or there is no room.
-            std::optional<std::vector<at::Tensor>> run(
-                const std::vector<at::Tensor>& given
+            // tensor lies in another way than the one recorded or there is no room; and
+            // the numbers told. `numbers`: those of the host that the list is given.
+            using Made = std::pair<std::vector<at::Tensor>, std::vector<at::Tensor>>;
+
+            std::optional<Made> run(
+                const std::vector<at::Tensor>& given,
+                const std::vector<at::Tensor>& numbers
             ) const {
                 if (!fits(given)) {
                     return std::nullopt;
@@ -191,12 +206,33 @@ namespace knn::face {
                     }
                     storage = held;
                 }
+                auto* const generator = (
+                    static_cast<Generator*>(
+                        default_generator().unsafeGetGeneratorImpl()
+                    )
+                );
+                const uint64_t used = generator->used;
+                const std::vector<Draw> draws = drawn(*generator, numbers);
                 try {
-                    give(outside);
+                    give(outside, draws);
                 } catch (
                     const OutOfMemory&
                 ) {  // all is allocated before the first call
+                    generator->used = used;
                     return std::nullopt;
+                }
+                std::vector<at::Tensor> tells;
+                for (const Numbers& one : told_) {
+                    tells.push_back(at::empty(one.sizes, at::kLong));
+                    for (size_t k = 0; k < one.which.size(); ++k) {
+                        const Draw& draw = draws[one.which[k].draw];
+                        const uint64_t word = (
+                            one.which[k].offset ? draw.offset : draw.seed
+                        );
+                        tells.back().data_ptr<int64_t>()[k] = (static_cast<int64_t>(
+                            word
+                        ));
+                    }
                 }
                 std::vector<at::Tensor> made;
                 std::vector<const at::Tensor*> holds(ids_.size());
@@ -218,7 +254,7 @@ namespace knn::face {
                     }
                     holds[at] = &made.back();
                 }
-                return made;
+                return Made(std::move(made), std::move(tells));
             }
 
             size_t steps() const {
@@ -232,16 +268,43 @@ namespace knn::face {
         private:
             static constexpr size_t kNone = SIZE_MAX;  // of a tensor with no element
 
+            // The list's draws at this run.
+            std::vector<Draw> drawn(
+                Generator& generator, const std::vector<at::Tensor>& numbers
+            ) const {
+                std::vector<uint64_t> given;
+                for (const at::Tensor& some : numbers) {
+                    const auto* const at = some.data_ptr<int64_t>();
+                    given.insert(given.end(), at, at + some.numel());
+                }
+                std::vector<Draw> draws;
+                for (const Recorder::Drawn& one : drawn_) {
+                    draws.push_back(
+                        one.count != 0 ? generator.take(one.count)
+                                       : Draw{given.at(one.seed), given.at(one.offset)}
+                    );
+                }
+                return draws;
+            }
+
             // Gives the calls: the kept copies looked up, the outputs' memory
             // allocated.
-            void give(std::vector<Tensor>& outside) const {
+            void give(
+                std::vector<Tensor>& outside, const std::vector<Draw>& draws
+            ) const {
+                std::vector<uint32_t> words;
+                for (const Draw& draw : draws) {
+                    for (int which = 0; which < kDrawWords; ++which) {
+                        words.push_back(word_of(draw, which));
+                    }
+                }
                 for (size_t k = 0; k < copies_.size(); ++k) {
                     const Recorder::Copy& copy = copies_[k].copy;
                     Tensor base = copy.base;
                     base.storage = outside[copies_[k].of].storage;
-                    outside[ids_.size() - copies_.size() + k] = (
-                        bridge().kept(base, copy.at, copy.order, copy.bits)
-                    );
+                    outside[ids_.size() - copies_.size() + k] = (bridge().kept(
+                        base, copy.at, copy.order, copy.bits
+                    ));
                 }
                 Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
                 for (size_t k = 0; k < outputs_.size(); ++k) {
@@ -253,7 +316,7 @@ namespace knn::face {
                         storage = queue.allocate(outputs_[k].bytes);
                     }
                 }
-                queue.replay(list_, outside);
+                queue.replay(list_, outside, words);
             }
 
             struct Copy {
@@ -261,7 +324,15 @@ namespace knn::face {
                 Recorder::Copy copy;
             };
 
+            // A tensor of the host's that says which numbers were drawn.
+            struct Numbers {
+                std::vector<int64_t> sizes;
+                std::vector<Recorder::Told> which = {};
+            };
+
             std::vector<Note> inputs_, outputs_;
+            std::vector<Recorder::Drawn> drawn_;
+            std::vector<Numbers> told_;
             // The storages outside: the inputs', the outputs' own, the kept copies'.
             std::vector<uint64_t> ids_;
             std::vector<Copy> copies_;
@@ -333,6 +404,25 @@ namespace knn::face {
             ).def_property_readonly("steps", &Recorder::steps)
             .def("broken", &Recorder::broken)
             .def(
+                "know_numbers",
+                [](Recorder& r, const std::vector<at::Tensor>& given) {
+                    for (const at::Tensor& some : given) {
+                        for (int64_t k = 0; k < some.numel(); ++k) {
+                            const int number = static_cast<int>(r.known.size());
+                            r.known.emplace(some.data_ptr<int64_t>() + k, number);
+                        }
+                    }
+                }
+            ).def(
+                "tells",
+                [](const Recorder& r, const at::Tensor& t) {
+                    bool all = t.is_cpu() && t.dtype() == at::kLong;
+                    for (int64_t k = 0; all && k < t.numel(); ++k) {
+                        all = r.told.contains(t.data_ptr<int64_t>() + k);
+                    }
+                    return all;
+                }
+            ).def(
                 "holds",
                 [](const Recorder& r, const at::Tensor& t) {
                     const TtStorage& st = storage_of(t);
@@ -358,7 +448,12 @@ namespace knn::face {
         });
         py::class_<Listed>(m, "Listed")
             .def(
-                py::init<const Recorder&, std::vector<Note>, std::vector<Note>>(), free
+                py::init<
+                    const Recorder&,
+                    std::vector<Note>,
+                std::vector<Note>,
+                const std::vector<at::Tensor>&>(),
+                free
             ).def("fits", &Listed::fits, free).def("run", &Listed::run, free)
             .def("moved", &Listed::moved, free)
             .def_property_readonly("steps", &Listed::steps)

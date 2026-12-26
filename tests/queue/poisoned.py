@@ -137,6 +137,18 @@ def products(draw):
             return [a @ b + more]
 
         return f"matmul plus {list(a.shape)} {list(b.shape)}", [a, b, more], plus
+    if draw.random() < 0.3:  # one that ends its result, with a second weight or not
+        tail = draw.choice(("silu", "gelu", "relu"))
+        both = [a, b, *draw.choice(([], [values([deep, wide], dtype)]))]
+
+        def ended(a, b, *gate):
+            if a.device.type != "cpu":
+                return [komorebi_nn._C.product(a, b, None, None, tail, *gate)]
+            end = getattr(torch.nn.functional, tail)
+            return [(a @ b) * end(a @ gate[0]) if gate else end(a @ b)]
+
+        what = f"matmul {list(a.shape)} {list(b.shape)}, {tail} of {len(both) - 1}"
+        return what, both, ended
     return (
         f"matmul {list(a.shape)} {list(b.shape)}",
         [a, b],
