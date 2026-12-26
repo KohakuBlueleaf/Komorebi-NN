@@ -504,7 +504,7 @@ namespace nn::plan {
                     uint64_t(row_bytes(p.weights))
                 : last
         );
-        place(p.at_blank, kSumBytes);
+        place(p.at_blank, 2 * kSumBytes);  // and a tile of -1
         place(p.at_masks, mask_bytes(p));
         place(p.at_lse, p.slots_rows * rows * kSumBytes);
         place(p.at_rows, p.slots_rows * rows * tiles * kBf16Tile);
@@ -512,7 +512,7 @@ namespace nn::plan {
         place(p.at_state, rows * kSumBytes);
         place(p.at_p, pairs);
         place(p.at_d, pairs);
-        place(p.at_dq, rows * p.head * kSumBytes);
+        place(p.at_dq, rows * (p.head + 1) * kSumBytes);  // dq, then r a row
         place(p.at_sums, p.keys * keys * kSumBytes);
         place(p.at_keys, p.slots_keys * block);
         place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);

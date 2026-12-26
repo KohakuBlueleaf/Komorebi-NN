@@ -1,5 +1,6 @@
 // An attention's gradients: with P = softmax(scale q k^T), m = g . out of each row and
 // D = scale P (g v^T - m), dq = D k, dk = D^T q and dv = P^T g.
+// Where one block holds all the keys, D's rows are first made to sum to 0 (center).
 #pragma once
 
 #include <stdint.h>
