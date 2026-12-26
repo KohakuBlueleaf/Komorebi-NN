@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -185,7 +186,9 @@ namespace knn {
         }
 
         // The steps with registers given: each input is read at its first use, and a
-        // register is free after the last use of its value. Raises past the limits.
+        // register is free after the last use of its value. Where the registers do not
+        // suffice, an input is read again later instead of kept. Raises past the
+        // limits.
         Program lower() const;
 
     private:
@@ -198,6 +201,8 @@ namespace knn {
         };
 
         Value add(Node n);
+        // lower() on so many registers, inputs read `again` or not; none: too few.
+        std::optional<Program> lowered(int registers, bool again) const;
 
         std::vector<Node> nodes_;
         std::vector<int> outputs_;
