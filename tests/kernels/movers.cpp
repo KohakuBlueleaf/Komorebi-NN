@@ -606,8 +606,18 @@ const char* nn_run_blocks(
         Tile& tile = tiles[rank];
         begin(tile);
         const uint32_t at = tile.arena + kArenaLeast + kBuffers * kBufferBytes;
-        std::memcpy(l1(at), block, sizeof(Blocks));
-        const Blocks& p = *reinterpret_cast<const Blocks*>(uintptr_t(at));
+        std::memcpy(l1(at), block, size);
+        static Blocks p;
+        const uint8_t* next = block;
+        if (size == sizeof(Blocks)) {
+            std::memcpy(&p, block, size);
+        } else {
+            each_part(p, [&](uint32_t to, uint32_t count) {
+                std::memcpy(reinterpret_cast<uint8_t*>(&p) + to, next, count);
+                next += count;
+            });
+            check(next == block + size, "a block of %u bytes", size);
+        }
         check_places(p, tile);
         check(p.parts - 1u < kMostParts && p.count % p.parts == 0, "%u parts", p.parts);
         check(uint64_t(p.count) * cores <= UINT32_MAX, "%u blocks", p.count);

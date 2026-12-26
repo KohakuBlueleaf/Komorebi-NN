@@ -91,6 +91,26 @@ namespace nn {
         uint32_t work, ready, drained, freed;
     };
 
+    // Lays a command's packed block out as the Blocks at `arena`; false: it is not one.
+    __attribute__((noinline)) inline bool lay_out(
+        const km::Block& block, uint32_t arena
+    ) {
+        uint32_t taken = 0;
+        each_part(
+            *reinterpret_cast<const Blocks*>(arena), [&](uint32_t at, uint32_t bytes) {
+                if (bytes > block.bytes - taken || at + bytes > sizeof(Blocks)) {
+                    return;  // and the sum is another
+                }
+                for (uint32_t end = taken + bytes; taken != end; taken += 4, at += 4) {
+                    *l1_words(arena + at) = block.words[taken / 4];
+                }
+                invalidate_l1_cache();  // the next part's count is among these
+                asm volatile("" ::: "memory");
+            }
+        );
+        return block.bytes != 0 && taken == block.bytes;
+    }
+
     // Mover A's part. A block's number in this core + 1 goes to compute, whole pages'
     // to mover B (`ready`), once it is here and a place for what it makes is free.
     template <typename Core>
@@ -102,13 +122,14 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
-        if (block.bytes != sizeof(Blocks)) {
+        if (block.bytes == sizeof(Blocks)) {
+            for (uint32_t i = 0; i < sizeof(Blocks) / 4; ++i) {
+                l1_words(arena)[i] = block.words[i];
+            }
+            invalidate_l1_cache();
+        } else if (!lay_out(block, arena)) {
             return false;
         }
-        for (uint32_t i = 0; i < sizeof(Blocks) / 4; ++i) {
-            l1_words(arena)[i] = block.words[i];
-        }
-        invalidate_l1_cache();
         const Blocks& p = *reinterpret_cast<const Blocks*>(arena);
         const BlockSide& s = p.from;
         if (!give(core, tokens.work, arena)) {
@@ -147,8 +168,9 @@ namespace nn {
                         while (
                             many && noc_available_transactions(noc_index, tag) <= 1
                         ) {
-                            // the tag's counter holds no more reads, or one, which may be
-                            // the last, not counted yet (ReadRoom in contract/pages.hpp)
+                            // the tag's counter holds no more reads, or one, which may
+                            // be the last, not counted yet (ReadRoom in
+                            // contract/pages.hpp)
                         }
                         noc_async_read_one_packet(
                             page_noc(address, page, page_bytes, offset + i * face),
@@ -200,7 +222,8 @@ namespace nn {
         return give(core, next, kEnd);
     }
 
-    // Mover B's part.
+    // Mover B's part. Of a packed block it reads what mover A laid out, which is there
+    // when the first token is.
     template <typename Core>
     __attribute__((noinline)) bool write_blocks(
         Core& core,
@@ -212,11 +235,18 @@ namespace nn {
         uint32_t rank,
         uint32_t size
     ) {
-        if (block.bytes != sizeof(Blocks)) {
+        const bool all = block.bytes == sizeof(Blocks);
+        const auto begun = [&] {
+            return unread(ready) != 0 || unread(done) != 0;
+        };
+        if (!all && !core.wait(begun)) {
             return false;
         }
+        invalidate_l1_cache();
         const Blocks& p = (
-            *reinterpret_cast<const Blocks*>(reinterpret_cast<uint32_t>(block.words))
+            *reinterpret_cast<const Blocks*>(
+                all ? reinterpret_cast<uint32_t>(block.words) : arena
+            )
         );
         const BlockSide& s = p.to;
         const BlockShare share(p, rank, size);

@@ -141,9 +141,14 @@ The list is 2048 lines of 64 bytes in the X280's local memory, written by the ho
 write-combined window, 0.25 us a line. A line carries its number in each of its four 16-byte
 parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
 words of a kernel's descriptor (at most 256 words, which the cores read as the command's
-block). A place is used again once its call is done; a host that is 2048 lines ahead waits.
+block; every word costs, so a descriptor's arrays go with the entries in use alone). A place is used again once its call is done; a host that is 2048 lines ahead waits.
 Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
 then its done word is 0, which reads as "done" for numbers just below 2^32.
+
+The thread's state and its stack lie in the card's memory behind the blocks, where the core's cache holds them: the
+X280's local memory, where an image's own data and stack are, is not cached and takes 17 ns a load. The thread drops
+these lines when it begins and writes them back before it returns, which a run's stop, a killed process and the next
+open all wait for. Only one that traps or stands leaves lines behind, and then no open takes the card before a reset.
 
 Done calls are told in one 64-bit word a card on a page of host memory that every card maps: the
 last call before which all are done, and a bit for each of the 32 after it.
@@ -273,8 +278,9 @@ in microseconds (`--account`):
 | a whole call | 4.20 | 6.00 |
 
 When a call ends, the thread first starts what waited for it and only then takes the next entry,
-so the copy of that entry's block, 0.03 us a word, mostly runs beside a kernel (`--costs`, one core,
-one page, in a chain):
+so the copy of that entry's block mostly runs beside a kernel. One entry takes the thread 1.8 to 2.7 us on one card (16
+to 55 words); a small map in a row 4.8, for its cores. Before the state was cached (`--costs`, one core, one page, in a
+chain):
 
 | Words of the block | one card | two cards |
 |---|---|---|

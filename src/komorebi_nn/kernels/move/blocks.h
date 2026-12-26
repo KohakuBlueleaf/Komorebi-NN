@@ -2,6 +2,7 @@
 // and nothing else, brought once, rearranged in one core's L1 and written.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
@@ -103,6 +104,22 @@ namespace nn {
         BlockLoop loop[kMostLoops];  // last: of a bound known, its walks are unrolled
     };
 
+    // What a command's block holds of `p`: of each array the entries in use alone, its
+    // count in a part before it. Calls part(offset, bytes) in their order.
+    template <typename Part>
+    inline void each_part(const Blocks& p, const Part& part) {
+        constexpr uint32_t kSpans = offsetof(BlockSide, span);
+        constexpr uint32_t kRest = offsetof(Blocks, count);
+        part(0, kSpans);
+        part(kSpans, p.from.spans * sizeof(PageSpan));
+        part(sizeof(BlockSide), kSpans);
+        part(sizeof(BlockSide) + kSpans, p.to.spans * sizeof(PageSpan));
+        part(kRest, offsetof(Blocks, nest) - kRest);
+        part(offsetof(Blocks, nest), p.nests * sizeof(Nest));
+        part(offsetof(Blocks, part), p.parts * sizeof(BlockPart));
+        part(offsetof(Blocks, loop), p.loops * sizeof(BlockLoop));
+    }
+
     // The blocks of core `rank` of `size`, side by side. The plan and the kernel both
     // ask here: who makes what is never found out while the command runs.
     struct BlockShare {
@@ -142,5 +159,6 @@ namespace nn {
     );
 
     static_assert(sizeof(Blocks) <= kBlockBytes);
+    static_assert(offsetof(Blocks, count) == 2 * sizeof(BlockSide));
 
 }  // namespace nn
