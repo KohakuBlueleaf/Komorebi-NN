@@ -1,6 +1,7 @@
 // torch.compile's lists for Python (komorebi_nn/compiled.py): a graph's first run is
 // recorded, and stretches of it are kept as calls to be given again with other tensors.
 #include <pybind11/stl.h>
+#include <torch/csrc/autograd/python_variable.h>
 #include <torch/csrc/utils/pybind.h>
 
 #include "bridge/card/memory.hpp"
@@ -54,6 +55,15 @@ namespace knn::face {
                     is.dtype == was.dtype && is.layout == was.layout &&
                     is.placement == was.placement && is.shape == was.shape &&
                     is.offset == was.offset
+                );
+            }
+
+            // Whether `t` is seen the same way, wherever it lies in whatever storage.
+            bool seen(const at::Tensor& t) const {
+                return (
+                    t.is_privateuseone() && t.scalar_type() == dtype &&
+                    t.sizes() == at::IntArrayRef(sizes) &&
+                    t.strides() == at::IntArrayRef(strides)
                 );
             }
 
@@ -148,6 +158,17 @@ namespace knn::face {
                     }
                 }
                 return true;
+            }
+
+            // The inputs that are seen as they were but lie elsewhere.
+            std::vector<size_t> moved(const std::vector<at::Tensor>& given) const {
+                std::vector<size_t> found;
+                for (size_t k = 0; k < std::min(given.size(), inputs_.size()); ++k) {
+                    if (inputs_[k].seen(given[k]) && !inputs_[k].fits(given[k])) {
+                        found.push_back(k);
+                    }
+                }
+                return found;
             }
 
             // The outputs, once the calls are given; none, with nothing done, where a
@@ -248,6 +269,29 @@ namespace knn::face {
             std::weak_ptr<Bridge> owner_;
         };
 
+        // Whether `t` is a view of a part of a tensor on the device.
+        bool is_part(const at::Tensor& t) {
+            return (
+                t.is_privateuseone() && t.numel() != 0 &&
+                size_t(t.numel()) * t.element_size() < t.storage().nbytes()
+            );
+        }
+
+        // The places of the parts with up to `few` elements among `values`.
+        std::vector<size_t> small_parts(const py::list& values, int64_t few) {
+            std::vector<size_t> found;
+            for (size_t k = 0; k < values.size(); ++k) {
+                PyObject* const one = PyList_GET_ITEM(values.ptr(), k);
+                if (THPVariable_Check(one)) {
+                    const at::Tensor& t = THPVariable_Unpack(one);
+                    if (t.numel() <= few && is_part(t)) {
+                        found.push_back(k);
+                    }
+                }
+            }
+            return found;
+        }
+
         // Puts a recorder in the thread's place and takes it away again.
         void record(Recorder* recorder) {
             Recorder::current() = recorder;
@@ -260,6 +304,7 @@ namespace knn::face {
         py::class_<Note>(m, "Note")
             .def_readonly("id", &Note::id)
             .def("fits", &Note::fits)
+            .def("seen", &Note::seen)
             .def_property_readonly("bytes", [](const Note& n) {
                 return n.bytes;
             });
@@ -305,6 +350,8 @@ namespace knn::face {
         });
         m.def("record", &record, py::arg("recorder").none(true));
         m.def("note", &note_of);
+        m.def("is_part", &is_part);
+        m.def("small_parts", &small_parts);
         m.def("is_open", [](const at::Tensor& t) {
             return Bridge::is_open(storage_of(t).base);
         });
@@ -312,6 +359,7 @@ namespace knn::face {
             .def(
                 py::init<const Recorder&, std::vector<Note>, std::vector<Note>>(), free
             ).def("fits", &Listed::fits, free).def("run", &Listed::run, free)
+            .def("moved", &Listed::moved, free)
             .def_property_readonly("steps", &Listed::steps)
             .def_property_readonly("inside", &Listed::inside);
     }
