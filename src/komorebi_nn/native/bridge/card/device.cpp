@@ -686,13 +686,14 @@ namespace knn {
 
     // Its program's turn on every worker: loaded, run, and the device's loaded back.
     void CardDevice::own(
-        const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+        std::span<const OwnCall> each, std::span<const Tensor> inputs, const Tensor& out
     ) {
         count("own");
         std::vector<Tensor> tensors(inputs.begin(), inputs.end());
         tensors.push_back(out);
         std::vector<std::vector<std::optional<Command>>> calls(4);
         for (int c = 0; c < cards(); ++c) {
+            const OwnCall& call = each[c];
             const auto load_of = [&](const OwnCall::Loaded& program) {
                 Command load;
                 load.handler = KM_HANDLER_LOAD;

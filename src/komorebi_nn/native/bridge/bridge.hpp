@@ -156,7 +156,9 @@ namespace knn {
         // most Device::kMostNorms, none empty and all of one float dtype.
         Tensor norms(NormTerm term, std::span<const Input> inputs);
         // The result of a class of the user's own, of tensors whole on every card.
-        Tensor own(const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape);
+        Tensor own(
+            std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
+        );
         Tensor softmax(const Input& in, int dim, bool log, DType dtype);
 
         // x normalised over the dims in `dims`, then times weight plus bias (null:

@@ -89,6 +89,8 @@ there and details are not; the pictures of a longer training are under [Results]
 [mlp.py](examples/mlp.py) trains a small network on the card and on the CPU from the same start, their losses side by
 side. [classifier.py](examples/classifier.py) trains a vision transformer on the same images, and
 [language.py](examples/language.py) a transformer on the text of Python's manual, from which it then writes.
+[own_kernel.py](examples/own_kernel.py) writes a kernel of its own in Komorebi, the gate of a SwiGLU layer with its
+gradient, and trains with it.
 
 **In your own script** three things matter:
 

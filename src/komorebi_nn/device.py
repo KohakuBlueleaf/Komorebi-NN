@@ -16,6 +16,7 @@ HOST_MEMORY = 32 << 30
 
 _lock = threading.RLock()
 _open = None  # the session.Cards under the open device
+_pretended = None  # a prebuild's, opened for a kernel's build() before any tensor
 
 
 def _setting(name, none):
@@ -65,7 +66,7 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
 
     With KOMOREBI_NN_DEVICE=host the calls run on the CPU, as many pretended cards with
     `memory` each."""
-    global _open
+    global _open, _pretended
     chips = list(chips)
     if not chips:
         raise ValueError("komorebi_nn: no cards asked for")
@@ -88,7 +89,9 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
                     f"komorebi_nn: cards {hidden} are hidden: TT_VISIBLE_DEVICES shows "
                     f"{visible}; name those, or leave mesh() out to use the first"
                 )
-            opened = session.Cards(session.families, chips, memory)
+            opened, _pretended = _pretended, None
+            if opened is None:
+                opened = session.Cards(session.families, chips, memory)
             if opened.queue is None:  # a prebuild: all is built, the script stops
                 opened.close()
                 session.said("built; a prebuild does not run the script")
@@ -105,9 +108,9 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
     return torch.device("tt", 0)
 
 
-def open_default():
-    """What the first use of the device opens: KOMOREBI_NN_CARDS cards, from 0 on or of
-    those TT_VISIBLE_DEVICES names."""
+def default_chips():
+    """The cards the first use of the device opens: KOMOREBI_NN_CARDS of them, from 0 on
+    or of those TT_VISIBLE_DEVICES names."""
     count = _setting("KOMOREBI_NN_CARDS", 1)
     chips = list(range(count))
     visible = _visible()
@@ -118,7 +121,22 @@ def open_default():
                 f"KOMOREBI_NN_CARDS asks for {count} cards and TT_VISIBLE_DEVICES "
                 f"shows only {visible}"
             )
-    mesh(chips)
+    return chips
+
+
+def open_default():
+    """Opens default_chips()."""
+    mesh(default_chips())
+
+
+def pretended():
+    """A prebuild's cards, for what is built before the script's first tensor."""
+    global _pretended
+    from komorebi_nn import session  # noqa: PLC0415
+
+    if _pretended is None:
+        _pretended = session.Cards(session.families, default_chips())
+    return _pretended
 
 
 def device(chip=0):

@@ -287,6 +287,8 @@ class Cards:
 
     def _load(self, programs, memory, in_flight, deadline):
         session, count = self.session, len(self.session.cards)
+        from komorebi_nn import own as kernels  # noqa: PLC0415 (it needs the module)
+
         self._step(3, "the kernel program and the thread that runs the queue")
         self.programs = programs(session)
         self.programs[0].thread(
@@ -301,10 +303,15 @@ class Cards:
         self.arena = session.empty(shape, "uint32", copy=True)  # one on every card
         for i in range(count):  # the bytes a core moves at once, to or from the host
             session.island(i).transfer_chunk = TRANSFER_CHUNK
+        self.kept = kernels.Kept()  # the programs of a user's kernels
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
             self.run = session.load(  # buffers: an added class has the arena's
-                self._placed(), deadline=deadline, wait=deadline + 5.0, buffers=0
+                self._placed(),
+                deadline=deadline,
+                wait=deadline + 5.0,
+                buffers=0,
+                reserve=kernels.RESERVE,
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
@@ -359,12 +366,16 @@ class Cards:
         cores of every card (own.py)."""
         if len(self.programs) != 1:
             return self.programs
-        from komorebi_nn import own as own_kernels  # noqa: PLC0415
+        from komorebi_nn import own as kernels  # noqa: PLC0415
 
         own = self.programs[0]
-        if len(self.session.cards) == 1:  # Example's thread is planned on one card
-            own.ahead(own_kernels.example(self.session, own))
+        own.ahead(kernels.example(self.session.island(0), own))
         return {own: (0, self.session.graph.ranks)}
+
+    def workers(self, i):
+        """The cores of card `i` that operations run on: with several cards the last
+        serves the exchanges (CardMemory::workers)."""
+        return self.session.graph.count(i) - (len(self.session.cards) > 1)
 
     def described(self, shape, dtype):
         """A tensor of the queue's memory as a class is made for: its address comes

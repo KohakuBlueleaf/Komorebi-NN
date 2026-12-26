@@ -1017,10 +1017,13 @@ namespace knn {
     }
 
     Tensor Bridge::own(
-        const OwnCall& call, Inputs inputs, DType dtype, const Dims& shape
+        std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
     ) {
         ++counters_.calls;
-        std::vector<Tensor> from;
+        if (static_cast<int>(each.size()) != cards_) {
+            throw Error("a class of your own is made for every card");
+        }
+        std::vector<Tensor> from;  // whole on every card, as the result
         for (const Input& in : inputs) {
             const Operand at = operand(in, kSame, Call::reduce, 0);
             from.push_back(at.whole() ? at.base : contiguous(at));
@@ -1031,7 +1034,7 @@ namespace knn {
                 throw Error("a class of your own takes and gives tensors in tiles");
             }
         }
-        device_->own(call, from, out);
+        device_->own(each, from, out);
         return out;
     }
 
