@@ -435,8 +435,8 @@ namespace knn {
         Operand new_like(
             const Input& like, const Dims& shape, Placement at, Call call, int position
         );
-        // A new tensor [B, S, H D] seen as heads [B, H, S, D], where q's lie so too:
-        // joining them again is a view. Null where they do not, or `at` splits them.
+        // A new tensor [B, S, H D] seen as heads [B, H, S, D], where q's lie so or D
+        // is of whole tiles: joining them is a view. Null else, or where `at` splits.
         Input joined_heads(const Input& q, const Dims& shape, Placement at);
         // The copy kept beside `base` at a placement, its dims in `order` (empty: as
         // they are), rounded to `bits` (0: not); null when there is none.

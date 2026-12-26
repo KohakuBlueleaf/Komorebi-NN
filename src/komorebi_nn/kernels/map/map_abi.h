@@ -46,10 +46,16 @@ namespace nn {
         kRowFaces,
     };
 
-    // Page p of the outputs is the storage's page first + p % run + step (p / run %
-    // count) + far (p / run / count): rows of tiles and matrices that are not in a row.
+    constexpr uint32_t kJumpLevels = 3;
+
+    // Page p of the outputs is the storage's page first + p % run, and for each level
+    // step times the level's digit of p / run, the finest first.
     struct Jumps {
-        uint32_t run, step, count, far;
+        uint32_t run;
+
+        struct Level {
+            uint32_t count, step;
+        } levels[kJumpLevels];
     };
 
     // Whether an input's source is in the block, and its pages' places in the batch.

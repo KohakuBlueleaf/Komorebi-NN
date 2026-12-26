@@ -690,7 +690,11 @@ namespace knn {
     }  // namespace
 
     Input Bridge::joined_heads(const Input& q, const Dims& shape, Placement at) {
-        if (!(order_of(q.view) == Dims{0, 2, 1, 3}) || at == Placement::split(1)) {
+        // Heads that lie joined are read as heads where one's width is whole tiles, so
+        // those of such a q are joined too: the reshape that follows moves nothing.
+        const bool joined = order_of(q.view) == Dims{0, 2, 1, 3};
+        const bool tiles = shape.size() == 4 && shape[3] % 32 == 0;
+        if (!(joined || tiles) || at == Placement::split(1)) {
             return {};
         }
         const int64_t wide = shape[1] * shape[3];
@@ -843,6 +847,10 @@ namespace knn {
         // Everything below is in the order the result lies in.
         const bool placed = given(0);
         const Input* lead = leading(placed ? into : aligned, out_shape);
+        // the result is not turned after whole tiles: they are read in any order
+        if (lead && !placed && whole_tiles(*lead)) {
+            lead = nullptr;
+        }
         const bool image = lead && in_pixel_rows(*lead);
         const Dims order = (
             image
@@ -1603,10 +1611,11 @@ namespace knn {
     // What a product adds is of the result's shape, in numbers it adds in fp32.
     static void addable(const Input& plus, const Dims& shape) {
         require(
-            !plus || (
-                plus.shape() == shape &&
-                (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
-            ),
+            !plus ||
+                (
+                    plus.shape() == shape &&
+                    (plus.dtype() == DType::bf16 || plus.dtype() == DType::fp32)
+                ),
             "a product adds bf16 or fp32 numbers of its result's shape"
         );
     }
@@ -1958,9 +1967,8 @@ namespace knn {
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand line = operand(bias, way.inputs[2], Call::conv, 2);
-        const Operand more = (
-            plus ? image(plus, way.inputs[3], Call::conv, 3) : Operand{}
-        );
+        const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
+                                  : Operand{};
         const Operand out = new_image(dtype, shape, way.out);
         device_->conv(from, by, line, more, window, out);
         return image_of(out);
