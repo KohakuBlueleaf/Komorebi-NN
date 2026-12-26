@@ -1,7 +1,9 @@
 // Matrix products, normalisation, softmax and multi-head attention.
+#include <algorithm>
 #include <numeric>
 #include <c10/core/GradMode.h>
 
+#include "bridge/placing.hpp"
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -360,9 +362,13 @@ namespace knn::face {
             return rstd.square().reciprocal_();
         }
 
-        uint32_t last(const T& x, size_t n) {
-            const auto rank = static_cast<uint32_t>(x.dim());
+        // The last n of so many dims.
+        uint32_t last(size_t rank, size_t n) {
             return ((1u << rank) - 1) & ~((1u << (rank - n)) - 1);
+        }
+
+        uint32_t last(const T& x, size_t n) {
+            return last(static_cast<size_t>(x.dim()), n);
         }
 
         Three layer_norm(
@@ -450,29 +456,163 @@ namespace knn::face {
             return {dx, dw};
         }
 
+        // Images [N, C, ..] for a normalisation over their pixels, whose order is
+        // nothing to it: taken as x has them in memory. take() gives x, or its
+        // gradient, so, each row of a matrix a pixel, for which there is a quick
+        // kernel. To bring an image there is a read and a write, less than the
+        // reductions and maps that take any other.
+        class Images {
+        public:
+            explicit Images(const T& x) : sizes_(x.sizes()) {
+                for (int64_t d = 0; d < x.dim(); ++d) {
+                    order_.push_back(d);
+                }
+                if (x.dim() < 3 || !x.numel()) {
+                    return;
+                }
+                const View view = input(x).view;
+                std::stable_sort(order_.begin() + 2, order_.end(), [&](int a, int b) {
+                    return view.strides[a] > view.strides[b];
+                });
+            }
+
+            T take(const T& x) const {
+                const T seen = x.permute(order_);
+                const bool turns = (
+                    x.dim() > 2 && x.numel() > x.size(0) * x.size(1) &&
+                    (x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kFloat)
+                );
+                const Input in = turns ? input(seen) : Input{};
+                return (
+                    !turns || in_pixel_tiles(in)
+                        ? seen
+                        : make(bridge().pixels(in), x.scalar_type())
+                );
+            }
+
+            // take()'s with the groups a dim of their own. The pixels are one more, but
+            // of images in no quick kernel's order: apart, their matrices stay whole.
+            static std::vector<int64_t> split(const T& seen, int64_t groups) {
+                std::vector<int64_t> sizes{seen.size(0), groups, seen.size(1) / groups};
+                const auto pixels = seen.sizes().slice(2);
+                if (seen.dim() < 4 || in_pixel_tiles(input(seen))) {
+                    sizes.push_back(c10::multiply_integers(pixels));
+                } else {
+                    sizes.insert(sizes.end(), pixels.begin(), pixels.end());
+                }
+                return sizes;
+            }
+
+            // What was made of take()'s, in any shape of its order, as x is seen.
+            T back(const T& y) const {
+                if (!y.defined()) {
+                    return y;
+                }
+                std::vector<int64_t> sizes, places(order_.size());
+                for (size_t k = 0; k < order_.size(); ++k) {
+                    sizes.push_back(sizes_[order_[k]]);
+                    places[order_[k]] = k;
+                }
+                return y.reshape(sizes).permute(places);
+            }
+
+        private:
+            std::vector<int64_t> order_;
+            Ints sizes_;
+        };
+
+        // Few channels leave a tile almost empty: many such images are one of all their
+        // channels, side by side, with as many times the groups.
+        bool narrow(const T& x) {
+            const int64_t n = x.size(0), c = x.size(1);
+            return x.dim() > 2 && c < 16 && n > 1 && n * c >= 16 && x.numel() > n * c;
+        }
+
+        T side_by_side(const T& x) {
+            std::vector<int64_t> order;
+            for (int64_t d = 0; d < x.dim(); ++d) {
+                order.push_back((d + 2) % x.dim());
+            }
+            const int64_t all = x.size(0) * x.size(1);
+            return x.permute(order).reshape({1, -1, all}).transpose(1, 2);
+        }
+
+        // side_by_side() undone, of a tensor of its shape.
+        T one_by_one(const T& y, const T& like) {
+            if (!y.defined()) {
+                return y;
+            }
+            std::vector<int64_t> sizes, places;
+            for (int64_t d = 0; d < like.dim(); ++d) {
+                sizes.push_back(like.size((d + 2) % like.dim()));
+                places.push_back((d + like.dim() - 2) % like.dim());
+            }
+            return y.transpose(1, 2).reshape(sizes).permute(places);
+        }
+
+        OptTensor repeated(const OptTensor& t, int64_t n) {
+            return given(t) ? OptTensor(t->repeat({n})) : t;
+        }
+
+        Three over_groups(
+            const T& x,
+            const OptTensor& w,
+            const OptTensor& b,
+            int64_t groups,
+            double eps,
+            nn::Tail tail = nn::Tail::None
+        ) {
+            const int64_t n = x.size(0), c = x.size(1);
+            if (narrow(x)) {
+                const auto [y, mean, rstd] = (
+                    over_groups(
+                        side_by_side(x),
+                        repeated(w, n),
+                        repeated(b, n),
+                        n * groups,
+                        eps,
+                        tail
+                    )
+                );
+                return {
+                    one_by_one(y, x),
+                    mean.reshape({n, groups}),
+                    rstd.reshape({n, groups})
+                };
+            }
+            const Images images(x);
+            const T seen = images.take(x);
+            const auto sizes = Images::split(seen, groups);
+            std::vector<int64_t> affine(sizes.size() - 1, 1);
+            affine[0] = groups;
+            affine[1] = c / groups;
+            auto [y, mean, rstd] = (
+                normalized(
+                    seen.reshape(sizes),
+                    last(sizes.size(), sizes.size() - 2),
+                    reshaped(w, affine),
+                    reshaped(b, affine),
+                    eps,
+                    true,
+                    tail
+                )
+            );
+            return {
+                images.back(y), mean.reshape({n, groups}), rstd.reshape({n, groups})
+            };
+        }
+
         Three native_group_norm(
             const T& x,
             const OptTensor& w,
             const OptTensor& b,
-            int64_t n,
-            int64_t c,
-            int64_t rest,
+            int64_t,
+            int64_t,
+            int64_t,
             int64_t groups,
             double eps
         ) {
-            const std::vector<int64_t> affine{groups, c / groups, 1};
-            auto [y, mean, rstd] = normalized(
-                x.reshape({n, groups, c / groups, rest}),
-                0b1100,
-                reshaped(w, affine),
-                reshaped(b, affine),
-                eps
-            );
-            return {
-                y.reshape(x.sizes()),
-                mean.reshape({n, groups}),
-                rstd.reshape({n, groups})
-            };
+            return over_groups(x, w, b, groups, eps);
         }
 
         Three native_group_norm_backward(
@@ -483,23 +623,69 @@ namespace knn::face {
             const OptTensor& w,
             int64_t n,
             int64_t c,
-            int64_t rest,
+            int64_t,
             int64_t groups,
             Mask3 wanted
         ) {
-            const std::vector<int64_t> sizes{n, groups, c / groups, rest},
-                affine{groups, c / groups, 1};
-            auto [dx, dw, db] = normalized_backward(
-                grad.reshape(sizes),
-                x.reshape(sizes),
-                mean.reshape({n, groups, 1, 1}),
-                rstd.reshape({n, groups, 1, 1}),
-                0b1100,
-                reshaped(w, affine),
-                affine,
-                wanted
+            if (narrow(x)) {
+                const auto like = given(w) ? w->scalar_type() : x.scalar_type();
+                const auto [dx, dw, db] = face::native_group_norm_backward(
+                    side_by_side(grad),
+                    side_by_side(x),
+                    mean,
+                    rstd,
+                    given(w) ? repeated(w->to(at::kFloat), n) : w,  // so are the sums
+                    1,
+                    n * c,
+                    0,
+                    n * groups,
+                    wanted
+                );
+                const auto sum = [&](const T& each) {
+                    return each.defined() ? each.reshape({n, c}).sum(0).to(like) : each;
+                };
+                return {one_by_one(dx, x), sum(dw), sum(db)};
+            }
+            const Images images(x);
+            const T seen = images.take(x);
+            const auto sizes = Images::split(seen, groups);
+            std::vector<int64_t> affine(sizes.size() - 1, 1), kept(sizes.size(), 1);
+            affine[0] = kept[1] = groups;
+            affine[1] = c / groups;
+            kept[0] = n;
+            auto [dx, dw, db] = (
+                normalized_backward(
+                    images.take(grad).reshape(sizes),
+                    seen.reshape(sizes),
+                    mean.reshape(kept),
+                    rstd.reshape(kept),
+                    last(sizes.size(), sizes.size() - 2),
+                    reshaped(w, affine),
+                    affine,
+                    wanted
+                )
             );
-            return {reshaped(dx, x.sizes()), reshaped(dw, {c}), reshaped(db, {c})};
+            return {images.back(dx), reshaped(dw, {c}), reshaped(db, {c})};
+        }
+
+        // Images::take()'s as one of all their pixels, [1, C, pixels], and back: a
+        // batch normalisation is one of its groups of a channel. None where they lie
+        // otherwise, or on several cards, whose statistics are combined.
+        OptTensor joined(const T& x) {
+            if (x.dim() < 3 || !x.numel()) {
+                return {};
+            }
+            const Input in = input(x);
+            if (!in_pixel_tiles(in) || in.base.placement.kind == Placement::kSplit) {
+                return {};
+            }
+            return x.transpose(0, 1).reshape({1, x.size(1), -1});
+        }
+
+        T parted(const T& y, const T& like) {
+            auto sizes = like.sizes().vec();
+            std::swap(sizes[0], sizes[1]);
+            return y.defined() ? y.reshape(sizes).transpose(0, 1) : y;
         }
 
         // Every dim but the channels'.
@@ -550,11 +736,18 @@ namespace knn::face {
         ) {
             const auto shape = channels(x);
             if (training) {
+                const Images images(x);
+                const T seen = images.take(x);
+                const OptTensor one = joined(seen);
+                const int64_t c = x.size(1);
                 auto [y, mean, rstd] = (
-                    normalized(
-                        x, around(x), reshaped(w, shape), reshaped(b, shape), eps
-                    )
+                    one
+                        ? over_groups(*one, w, b, c, eps)
+                        : normalized(
+                            seen, around(x), reshaped(w, shape), reshaped(b, shape), eps
+                        )
                 );
+                y = images.back(one ? parted(y, seen) : y);
                 follow(
                     kept_mean,
                     kept_var,
@@ -598,10 +791,22 @@ namespace knn::face {
             std::vector<int64_t> wide(x.dim(), 1);
             wide[1] = x.size(1);
             if (training) {
+                const Images images(x);
+                const T seen = images.take(x), g = images.take(grad);
+                const OptTensor one = joined(seen), of_one = joined(g);
+                if (one && of_one) {
+                    const int64_t c = x.size(1), all = one->size(2);
+                    const auto [dx, dw, db] = (
+                        face::native_group_norm_backward(
+                            *of_one, *one, *mean, *rstd, w, 1, c, all, c, wanted
+                        )
+                    );
+                    return {images.back(parted(dx, seen)), dw, db};
+                }
                 auto [dx, dw, db] = (
                     normalized_backward(
-                        grad,
-                        x,
+                        g,
+                        seen,
                         mean->reshape(wide),
                         rstd->reshape(wide),
                         around(x),
@@ -610,7 +815,7 @@ namespace knn::face {
                         wanted
                     )
                 );
-                return {dx, reshaped(dw, flat), reshaped(db, flat)};
+                return {images.back(dx), reshaped(dw, flat), reshaped(db, flat)};
             }
             const auto like = given(w) ? w->scalar_type() : x.scalar_type();
             std::vector<int64_t> others{0};
@@ -714,6 +919,31 @@ namespace knn::face {
                 x, {}, {}, kept_mean, kept_var, true, momentum, 0
             );
             return {mean, var_of(rstd)};
+        }
+
+        // One of each image and channel is a group normalisation with a channel a
+        // group.
+        T instance_norm(
+            const T& x,
+            const OptTensor& w,
+            const OptTensor& b,
+            const OptTensor& kept_mean,
+            const OptTensor& kept_var,
+            bool of_input,
+            double momentum,
+            double eps,
+            bool cudnn
+        ) {
+            const bool kept = given(kept_mean) || given(kept_var);
+            if (kept || !of_input || x.dim() < 3 || !x.numel()) {
+                return (
+                    at::native::instance_norm(
+                        x, w, b, kept_mean, kept_var, of_input, momentum, eps, cudnn
+                    )
+                );
+            }
+            const int64_t n = x.size(0), c = x.size(1), rest = x.numel() / (n * c);
+            return std::get<0>(at::native_group_norm(x, w, b, n, c, rest, c, eps));
         }
 
         // ---- softmax ----
@@ -930,21 +1160,7 @@ namespace knn::face {
             groups,
             " groups"
         );
-        const int64_t n = x.size(0), c = x.size(1);
-        const std::vector<int64_t> affine{groups, c / groups, 1};
-        const T whole = x.reshape({n, groups, c / groups, -1});
-        const auto y = (
-            std::get<0>(normalized(
-                whole,
-                0b1100,
-                reshaped(weight, affine),
-                reshaped(bias, affine),
-                eps,
-                true,
-                tail
-            ))
-        );
-        return y.reshape(x.sizes());
+        return std::get<0>(over_groups(x, weight, bias, groups, eps, tail));
     }
 
     KNN_OPS(m) {
@@ -991,6 +1207,7 @@ namespace knn::face {
 
     KNN_COMPOSED(m) {
         op(m, "rms_norm", &rms_norm);
+        op(m, "instance_norm", &instance_norm);
     }
 
 }  // namespace knn::face
