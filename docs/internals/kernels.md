@@ -556,7 +556,7 @@ in one command. The matrix of scores never leaves the registers.
 - A mask becomes tiles first: bf16 of a bool one, fp32 of one that is added, less each row's
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
-  0; one whose keys all have the same finite value, however low, gives their softmax.
+  0 and no gradient, as torch's CPU does (2.15, with a bool and with a -inf mask); one whose keys all have the same finite value, however low, gives their softmax.
 - A mask alike for all queries ([B or 1, H or 1, 1, K]: padding) is read by the movers, a row a head of
   a batch, and no mask tiles are made of it. Padding is one value over one run of keys, the others False,
   -inf, or -5000 and less beside a 0. It is kept as the run: keys outside it are not computed, and the
@@ -599,6 +599,11 @@ next scores in the other half of Dst.
   asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
+- HiFi2 takes 7 significant bits of a matmul's left operand, cut toward 0. g is cut so where it
+  lies, so that m and g v^T are of one g: each row of D sums to 0 by mathematics, and what is left
+  goes into dq along what the keys share. On a ViT-H's saved blocks the cut takes a third to a
+  tenth off dq's and the weight's error; a part of it stays (`out`'s rounding), largest in the
+  deep blocks, whose tokens are nearly the same.
 - Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
   cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
   of them and cast to all. At a head's end each core of the strip is sent the others' parts of

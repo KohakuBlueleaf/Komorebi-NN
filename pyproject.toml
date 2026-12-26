@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = ["torch>=2.10", "komorebi-tt"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist", "expecttest", "hypothesis"]
+test = ["pytest", "pytest-xdist", "expecttest", "hypothesis", "diffusers", "transformers"]
 
 # `import torch` loads the device by itself.
 [project.entry-points."torch.backends"]

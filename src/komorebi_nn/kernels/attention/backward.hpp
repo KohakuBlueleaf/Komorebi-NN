@@ -226,6 +226,34 @@ namespace nn {
             }
         }
 
+        // The turn's g cut where it lies to what the matrix unit takes of it in g v^T
+        // and P^T g: then m = g . out is of the same g, and D's rows sum to 0 by as
+        // much more (where tokens are alike, D is a small difference of large terms).
+        __attribute__((noipa)) bool cut_g() {
+            const uint32_t count = rows_ * p_.value;
+            unpack_init(right_);
+            read_at(right_, g());
+            write_at(left_, g());
+            for (uint32_t at = 0; at < count; at += kDstTiles) {
+                const uint32_t n = count - at < kDstTiles ? count - at : kDstTiles;
+                tile_regs_acquire_math_clear();
+                for (uint32_t i = 0; i < n; ++i) {
+                    copy_tile(right_, at + i, i);
+                }
+                math_begin();
+                MATH((vec::cut_left(n)));
+                math_end();
+                MATH((TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::WAIT_SFPU)));
+                tile_regs_commit();
+                tile_regs_wait();
+                for (uint32_t i = 0; i < n; ++i) {
+                    pack_tile<true>(i, left_, at + i);
+                }
+                tile_regs_release_math_clear();
+            }
+            return settled();
+        }
+
         uint32_t turned_g() const {
             return arena_ + p_.at_turned + rows_ * p_.head * kBf16Tile;
         }
@@ -238,6 +266,10 @@ namespace nn {
         bool prepare() {
             pack_wide(false);
             pack_adds(false);
+            // HiFi3 and HiFi4 take all of g
+            if ((p_.fidelity == kHiFi2 || p_.fidelity == kLoFi) && !cut_g()) {
+                return false;
+            }
             copy_init(right_, 1, 1);
             turn_tiles(q_, arena_ + p_.at_turned, p_.head);
             turn_tiles(g(), turned_g(), p_.value);

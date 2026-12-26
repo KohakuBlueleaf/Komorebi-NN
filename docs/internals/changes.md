@@ -67,8 +67,6 @@ over: the tinygrad device, the command line tools.
 - Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
 - The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
 - Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
-- A query of `scaled_dot_product_attention` whose mask hides every key gives 0, and takes no part in the
-  gradients. torch gives NaN there for a bool or -inf mask.
 - NaN and inf in a bf16 matmul, convolution or attention: the matrix unit has neither and takes
   them for numbers near 2^128. Of the elements torch has as NaN or inf about half come out as inf
   and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half

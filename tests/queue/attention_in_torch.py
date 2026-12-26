@@ -132,6 +132,55 @@ def drops_alike(mask):
     return torch.equal((out.cpu() != 0) & seen, (v.grad.cpu().mT != 0) & seen)
 
 
+# (batch, heads, queries, keys), then what: tokens that share a part, as features do
+# as a training starts, a first key of its own, padding on the left, one key seen
+SHARED = [
+    ((4, 8, 256, 256), "causal"),
+    ((4, 8, 256, 256), "causal, a sink key"),
+    ((2, 4, 300, 231), "every key"),
+    ((2, 4, 300, 231), "left padding"),
+    ((2, 4, 77, 64), "one key"),
+]
+
+
+def shared_part(shape, kind, dice):
+    """The largest of the gradients' differences from float64, as in main(): where m
+    = g . out is of another g than g v^T, D's rows do not sum to 0 and what is left
+    goes into dq along the keys' common part."""
+    batch, heads, rows, keys = shape
+
+    def part(n):  # the tokens' own, and what all of a head's share
+        common = torch.randn(1, heads, 1, 64, generator=dice)
+        return torch.randn(batch, heads, n, 64, generator=dice) + common
+
+    q, k, v, grad = part(rows), part(keys), part(keys), part(rows) * 1e-3
+    if "sink" in kind:
+        k[:, :, 0] = 6 * torch.randn(batch, heads, 64, generator=dice)
+    q, k, v, grad = (x.bfloat16() for x in (q, k, v, grad))
+    seen = torch.ones(batch, 1, 1, keys, dtype=torch.bool)
+    if kind == "left padding":
+        seen[1:, :, :, : keys // 3] = False
+    if kind == "one key":
+        seen[0, :, :, 1:] = False
+    causal = "causal" in kind
+    alike = kind in ("left padding", "one key")
+    mask = seen if alike else None
+    held = seen if alike else torch.ones(rows, keys, dtype=torch.bool)
+    if causal:
+        held = held & torch.ones(rows, keys, dtype=torch.bool).tril()
+    host = [x.double().requires_grad_() for x in (q, k, v)]
+    scores = host[0] @ host[1].mT / 8
+    out = scores.masked_fill(~held, -torch.inf).softmax(-1) @ host[2]
+    want = torch.autograd.grad(out, host, grad.double())
+    q, k, v, grad = (x.contiguous().to("tt") for x in (q, k, v, grad))
+    on = None if mask is None else mask.to("tt")
+    made = run((q, k, v), grad, on, causal, 0.0, 0)[1:]
+    return [
+        float((a.cpu().double() - b).norm() / b.norm().clamp(min=1e-30))
+        for a, b in zip(made, want, strict=True)
+    ]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dropouts", nargs="+", type=float, default=[0.0, 0.1, 0.5])
@@ -185,6 +234,12 @@ def main():
         if off or not max(far) < most:
             wrong += 1
             print(f"{shape} {kind} {share}: away {far}, weights not alike {off}")
+    for shape, kind in SHARED:
+        far = shared_part(shape, kind, torch.Generator().manual_seed(count))
+        count += 1
+        if not max(far) < most:
+            wrong += 1
+            print(f"shared part {shape} {kind}: away {far}")
     fallbacks = komorebi_nn.fallback_counts() or "no fallback"
     print(f"{count + 2} cases, {wrong} wrong; {fallbacks}")
     raise SystemExit(bool(wrong))
