@@ -2,6 +2,7 @@
 // math runs (map/codes.h), and how each input reaches the outputs' places.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numeric>
@@ -1110,7 +1111,8 @@ namespace nn::plan {
         uint32_t batch_bytes,
         uint32_t page_bytes,
         uint32_t band = 0,
-        uint32_t made = 0
+        uint32_t made = 0,
+        uint32_t most = kMostBatch
     ) {
         const Side side = side_of(to);
         MapHead head{};
@@ -1131,7 +1133,7 @@ namespace nn::plan {
         head.high = side.matrix / side.wide;
         head.band = band;
         head.made = made;
-        head.batch = feed.batch(page_bytes, kBatches * batch_bytes);
+        head.batch = std::min(feed.batch(page_bytes, kBatches * batch_bytes), most);
         append(command.block, &head, 1);
         append(command.block, feed.reads.data(), feed.reads.size());
         append(command.block, writes.data(), writes.size());
@@ -1162,6 +1164,14 @@ namespace nn::plan {
             }
         }
         return input;
+    }
+
+    // A step that takes many instructions of the vector unit: a function or a quotient.
+    inline bool long_step(uint8_t code) {
+        return (
+            (code >= kDiv && code < kFloor) || (code >= kSiluShort && code <= kIdiv) ||
+            code == kGcd
+        );
     }
 
     // What a page of an input costs, in pages read as they lie: all `most` pages of a
@@ -1391,8 +1401,27 @@ namespace nn::plan {
             band = band_of(costs, side, card.cores);
         }
         Feed feed(sizes, inputs, place, fixed, card, commands, band);
+        // Few pages a batch where a core has few, so that it writes the first while
+        // it still reads; and where a step is long, so that compute starts sooner.
+        // Not with many pages a core: a core whose writes are served slowly falls
+        // behind with fewer of them under way.
+        const bool slow = std::any_of(
+            lowered.steps.begin(), lowered.steps.end(), [](const MapStep& step) {
+                return long_step(step.code);
+            }
+        );
+        const bool few = side.pages <= int64_t{slow ? 64 : 12} * card.cores;
         append_program(
-            command, to, feed, writes, lowered, kBatchBytes, page_bytes, band
+            command,
+            to,
+            feed,
+            writes,
+            lowered,
+            kBatchBytes,
+            page_bytes,
+            band,
+            0,
+            few ? kFewBatch : kMostBatch
         );
         command.kernel = Kernel::map;
         const uint32_t bands = band == 0 ? 1 : parts_of(side.wide, band);

@@ -13,6 +13,7 @@ namespace nn {
     constexpr uint32_t kMapOutputs = 4;
     constexpr uint32_t kMapRegisters = 8;
     constexpr uint32_t kMostBatch = 16;
+    constexpr uint32_t kFewBatch = 4;               // where no core has 16 pages
     constexpr uint32_t kBatches = 3;                // read, computed, written
     constexpr uint32_t kMostKept = 256;             // composed pages kept
     constexpr uint32_t kKeptBytes = kMostKept * 8;  // their numbers
