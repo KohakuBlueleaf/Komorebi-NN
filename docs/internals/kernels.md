@@ -306,8 +306,8 @@ a move first.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
-- A convolution's weight is multiplied as tiles of input by output channels, a tap after the
-  other. The bridge keeps that copy with the weight until the weight is written.
+- A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
+  with the weight until the weight is written.
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
 Microseconds of a call in a chain of the same, bf16, HiFi2, one P150A. "Products" is the time of the
@@ -354,6 +354,30 @@ The rest is a chunk's start, sums loaded and packed, the first chunk and the las
 of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the image, a core's block of
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
+
+### Which operand loses a bit at HiFi2
+
+At HiFi2 the matrix unit reads all eight bits of a bf16 number in SrcA, and seven of one in SrcB; the
+eighth is cut off, toward zero. That is no noise: each result comes out 0.25 to 0.3 % too small, while what is
+random in the cut averages out over a result's thousands of products. A plain product has its input there.
+
+A convolution's weight is a copy of our own, so at HiFi2 it is rounded to seven bits once, to the nearest, and
+the product is made as its transpose, b^T a^T (`Product::flipped`): the weight lies in SrcB, the input whole
+in SrcA. The unpacker turns the input's tiles, the copy holds the weight's turned, and math turns each
+tile of the result once, at the end. The bias goes in as two channels, its first seven bits and the last, so
+that it stays exact; whole numbers up to 127 stay so too. The lines of the copy are an odd number of tiles
+wide, or cores that read a channel for different outputs would all wait for one bank.
+
+Errors of whole models against fp32, rms over that of the result, one P150A, bf16; the linears' inputs lose their
+bit in the first two columns:
+
+| | HiFi2, input cut | HiFi2, convolutions flipped | HiFi4 |
+|---|---:|---:|---:|
+| SDXL U-Net, a step at 1,024 x 1,024 | 0.0063 | 0.0029 | 0.0026 |
+| SDXL VAE, a decode | 0.0323 | 0.0230 | 0.0199 |
+
+It costs 2 ms of the step's 179, and 1 of the decode's 174. A linear reads the user's own weight, which cannot be
+rounded; cutting that instead of the input is no better.
 
 ### Broadcasts that never meet
 
