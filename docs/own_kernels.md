@@ -129,8 +129,9 @@ vector unit, not the matrix unit's.
 
 A fraction given to a formula is a constant of the graph: each new value compiles another, and torch gives up after eight.
 One that changes from step to step is given as a tensor on the card, `gate(h, torch.tensor(k, device="tt"))`, for one graph.
-A gradient that is a function in Python is traced as what it calls. A gradient of the gradient works in a model that is not
-compiled.
+A gradient that is a function in Python is traced as what it calls: torch's operators, sums among them, and other kernels.
+One that torch cannot trace, because it changes something outside itself, breaks the graph and stays right. A gradient of
+the gradient works in a model that is not compiled.
 
 ## A class
 

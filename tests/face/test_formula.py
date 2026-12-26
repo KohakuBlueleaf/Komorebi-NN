@@ -142,8 +142,21 @@ GRAPHS = {
     "a number, by name": lambda h, g: gate(g=0.5, h=h) * g,
     "broadcast": lambda h, g: gate(h, g[:1]),
     "several": lambda h, g: knn_three(h, g, 0.7)[0] * 2,
+    "a sum in the gradient": lambda h, g: shift(h, g[:1]) * g,
     "gradient in Python": lambda h, g: in_python(h, g) * 2,
 }
+
+
+def shifted_grads(d, x, m):  # a sum of its own, where m was broadcast
+    return d * 2, -d.sum(0, keepdim=True)
+
+
+@km.tile_function
+def shifted(x, m):
+    return x * 2 - m
+
+
+shift = knn.kernel(shifted, grad=shifted_grads)
 knn_three = knn.kernel(
     three,
     grad=lambda x, y, z, a, b, k: (
