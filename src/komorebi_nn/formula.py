@@ -122,15 +122,15 @@ class Formula:
         _KERNELS[self._key] = self
         self.grad = Formula(grad) if isinstance(grad, TileFunction) else grad
         inner = self.grad._call if isinstance(self.grad, Formula) else None
-        self._takes = len(names)
+        self._takes, self._text = len(names), repr(self)
         self._call = _C.Formula(
             function.name,
-            repr(self),
+            self._text,
             names,
             dtype,
             inner,
             functools.partial(_steps, function),
-            functools.partial(_outside, repr(self), self.grad),
+            functools.partial(_outside, self._text, self.grad),
         )
 
     def __repr__(self):
@@ -156,7 +156,7 @@ class Formula:
         tensors = [v for v in values if isinstance(v, torch.Tensor)]
         learns = torch.is_grad_enabled() and any(t.requires_grad for t in tensors)
         if learns and self.grad is not None and not isinstance(self.grad, Formula):
-            text, call = repr(self), functools.partial(_given, self._key, kinds)
+            text, call = self._text, functools.partial(_given, self._key, kinds)
             return _Differentiable.apply(text, self.grad, call, *values)
         return _given(self._key, kinds, values)
 
