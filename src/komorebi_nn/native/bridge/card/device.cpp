@@ -1071,6 +1071,10 @@ namespace knn {
         return numerics::current().fidelity == Fidelity::lofi ? nn::kLoFi : phases();
     }
 
+    int CardDevice::weight_bits() const {
+        return phases() == nn::kHiFi2 ? 7 : 0;  // nn::Product, `flipped`
+    }
+
     nn::Fidelity CardDevice::phases() {
         // LoFi is built for attention alone: products run at the least there is.
         switch (numerics::current().fidelity) {

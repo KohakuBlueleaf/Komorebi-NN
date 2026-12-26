@@ -91,6 +91,10 @@ namespace nn {
         uint8_t in_place;  // 1: a result is packed over the sums it is made from
         uint8_t stays;     // 1: the whole result is at at_out after the command
         uint8_t joined;    // 1: the bias is one more channel, times ones
+        // 1: made as its transpose, b^T a^T, so that b lies in SrcB: at HiFi2 the matrix
+        // unit reads seven bits of a number there, of one in SrcA all eight. b holds
+        // transposes, and each tile of the result is turned at the end.
+        uint8_t flipped;
 
         // L1, in bytes from the arena's start.
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;

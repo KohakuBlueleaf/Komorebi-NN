@@ -39,10 +39,15 @@ namespace knn {
             Tensor base;
             Placement at;
             Dims order;
+            int bits;
         };
 
         void copied(
-            const Tensor& base, Placement at, const Dims& order, const Tensor& copy
+            const Tensor& base,
+            Placement at,
+            const Dims& order,
+            int bits,
+            const Tensor& copy
         );
         // Those that the steps use.
         std::vector<Copy> copies() const;

@@ -29,6 +29,7 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        int weight_bits() const override;
 
         void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 

@@ -215,11 +215,12 @@ namespace knn::face {
             // allocated.
             void give(std::vector<Tensor>& outside) const {
                 for (size_t k = 0; k < copies_.size(); ++k) {
-                    Tensor base = copies_[k].copy.base;
+                    const Recorder::Copy& copy = copies_[k].copy;
+                    Tensor base = copy.base;
                     base.storage = outside[copies_[k].of].storage;
-                    outside[ids_.size() - copies_.size() + k] = (bridge().kept(
-                        base, copies_[k].copy.at, copies_[k].copy.order
-                    ));
+                    outside[ids_.size() - copies_.size() + k] = (
+                        bridge().kept(base, copy.at, copy.order, copy.bits)
+                    );
                 }
                 Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
                 for (size_t k = 0; k < outputs_.size(); ++k) {
