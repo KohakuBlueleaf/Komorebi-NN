@@ -239,6 +239,32 @@ namespace knn {
         );
     }
 
+    bool in_tile_rows(const Input& in) {
+        const Dims& base = in.base.shape;
+        const int rank = in.view.sizes.size(), n = base.size();
+        if (
+            rank < 2 || n < 2 || in.base.layout != Layout::tile ||
+            in.view.sizes.count() == 0 || in.view.sizes.back() != base.back()
+        ) {
+            return false;
+        }
+        const Input seen = permuted(in, order_of(in.view));
+        const Dims &sizes = seen.view.sizes, &steps = seen.view.strides;
+        int64_t step = 1;
+        for (int d = rank - 1; d >= 0; --d) {
+            if (sizes[d] != 1 && steps[d] != step) {
+                return false;
+            }
+            step *= sizes[d];
+        }
+        const int64_t high = sizes[rank - 2], whole = base[n - 2];
+        const bool tall = high % 32 == 0 && whole % 32 == 0;
+        return (
+            (tall || high == whole) &&
+            in.view.offset % (base.back() * (tall ? 32 : whole)) == 0
+        );
+    }
+
     Dims inverse(const Dims& order) {
         Dims back = order;
         for (int k = 0; k < order.size(); ++k) {

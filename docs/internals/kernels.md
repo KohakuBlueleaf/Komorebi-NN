@@ -658,6 +658,46 @@ In a chain, with an earlier cut; before, the gradients were reductions and maps 
 Against float64 on random inputs in fp32, the error's rms over the result's is at most 7.4e-08 for dx and 1.3e-07 for
 dweight and dbias; in bf16 the results are within one rounding.
 
+Of rows of 4,096 columns the gradients fit in bf16 only where neither weight nor bias asks for one: 150 to 175 us for one image
+of 2,048 rows. The strips of the columns' sums do not fit beside x and g, and with them five commands take 1,271 us; in
+fp32 that begins at 3,072.
+
+### Rows that lie otherwise
+
+Rows that are not whole tile rows of matrices are brought into one matrix `[rows, W]` first (`Rows`,
+`face/contract.cpp`; `Bridge::rows`), and a gradient that lies otherwise than x is brought to lie as x does: a read and
+a write, where the reductions and maps took ten times as long and more. x with two dims exchanged is taken as it lies if
+its matrices are whole tiles. This is not rare: in `nn.TransformerEncoderLayer` with `norm_first=True` attention works
+with the sequence first, and the first norm's gradient comes with batch and sequence exchanged. Under autocast these
+norms are fp32, x and result, as torch has it for CUDA.
+
+One P150A, HiFi2, weight and bias, microseconds of the card, before and now:
+
+| Rows | dtype | x and g in order | g exchanged |
+|---|---|---:|---:|
+| 32 x 256 x 512 | fp32 | 148, 147 | 3,958, 270 |
+| 32 x 256 x 512 | bf16 | 92, 91 | 3,802, 158 |
+| 4 x 1,024 x 768 | fp32 | 113, 116 | 1,797, 201 |
+
+A training step of four such layers, 512 wide, on 32 x 256 tokens: 73.8 ms before, 55.4 now.
+
+### Over several dimensions
+
+A layer norm over [C, H, W], or over [H, W], has a weight for each element, so no kernel makes all of it. The groups'
+kernel (next section) makes the statistics and dx, a map the rest, reductions the weights' gradients (`Planes`,
+`face/contract.cpp`). Whichever dimension lies innermost is taken as the kernel's columns, one group over the others, so
+x stays where it is: from the host that is the width, from a convolution the channels. The weight is brought to lie as
+one image of x does. Where that dimension has fewer than 16 elements all is reductions and maps. In bf16 the weighted
+gradient goes to the kernel in fp32: rounded, it made dx's error 2.3e-3 instead of 1.7e-3.
+
+One P150A, bf16, HiFi2, weight and bias, microseconds of the card, before and now:
+
+| Image | Over | Forward, host | Forward, convolution | Gradients, host | Gradients, convolution |
+|---|---|---:|---:|---:|---:|
+| 8 x 96 x 56 x 56 | [C, H, W] | 266, 217 | 1,299, 268 | 800, 561 | 6,074, 862 |
+| | [H, W] | 358, 184 | 348, 243 | 908, 533 | 2,686, 640 |
+| 2 x 320 x 64 x 64 | [C, H, W] | 228, 181 | 1,282, 218 | 719, 656 | 4,447, 838 |
+
 ### Over groups of columns
 
 `normalize_groups` (`norm/group_norm.h`, planned by `plan/group_norm.hpp`) is `torch.nn.GroupNorm` on images

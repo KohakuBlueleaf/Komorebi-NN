@@ -71,10 +71,15 @@ command. A larger one is copied from the call on that finds it in another place;
   are kept whole. `a, b, c = x` is traced as three selects; their gradients are stacked in one call as in eager.
 - The tensors that a backward graph reads last are freed when its list has been given, not one after another: a
   training step's peak of memory is higher.
-- torch checks its guards before each call, one by one for the weights: for SDXL's 1,685 inputs
-  1.2 ms on a quiet host, 3 to 8 on a busy one, in which the card has nothing of the call yet. No setting
-  against it is safe for every script, so none is made here. A user whose script does not change its modules can pass
-  `options={"guard_filter_fn": torch.compiler.skip_guard_on_all_nn_modules_unsafe}`: 0.2 ms.
+- torch checks its guards before each call, one by one for the weights: for SDXL's 1,685 inputs 1.2 ms on a quiet
+  host, 3 to 8 on a busy one, and the card has nothing of the call yet. We set nothing against it; a user may:
+  - `torch._dynamo.config.use_recursive_dict_tags_for_guards = True`, with
+    `torch._dynamo.config.max_saved_pointers_for_recursive_dict_tags_check` above the number of the model's tensors
+    (its default is 256): 0.9 ms. In one run on a busy host a U-Net's step was 5.3 ms quicker than eager's with it, and
+    2.5 without. Torch takes tensors to be unchanging then, so a `p.data` replaced by one of another type or shape may
+    go unnoticed, and the setting holds for the whole process, for models on other devices too.
+  - `options={"guard_filter_fn": torch.compiler.skip_guard_on_all_nn_modules_unsafe}` for a script that never changes
+    its modules: 0.2 ms.
 - Where there is no room for a list's block, its calls are given one by one as in eager.
 - An error of a card names the operator and the script's line, also from a list.
 
