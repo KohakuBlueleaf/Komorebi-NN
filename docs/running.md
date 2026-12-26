@@ -50,6 +50,20 @@ What the build and tt-metal report, the kernel and L1 tables and tt-metal's log 
 path. Komorebi's own examples print their report; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set,
 tt-metal's lines go there instead.
 
+## An RMS norm written out
+
+Many models write their RMS norm in single steps, transformers' `LlamaRMSNorm` among them. In eager each step is a call
+of its own. `torch.nn.RMSNorm` and `F.rms_norm` are one, and so is their gradient; 2 x 1,024 x 2,048 in bf16, one
+P150A, microseconds of the card:
+
+| | Forward | Gradients |
+|---|---:|---:|
+| `F.rms_norm(x, (2048,), weight, eps)` | 54 | 105 |
+| written out, eager | 447 | 1,092 |
+
+`torch.compile` finds the form of `LlamaRMSNorm` and gives the one call for it ([graphs](internals/graphs.md)). In eager
+the device does not replace a module's code: write `F.rms_norm` where speed matters.
+
 ## Environment variables
 
 | Variable | What |

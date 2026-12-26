@@ -42,6 +42,12 @@ small value that is broadcast is made by itself, not once more for each element.
   between the product and the add are undone on the other term, and a factor of exactly 1 is taken out.
 - **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
   nobody reads its mean or deviation. In training the backward graph reads them, and the norm stays by itself.
+- **An RMS norm written out** is one call. transformers' Llama, and the models that copy it, have it as a cast to
+  float32, `pow(2).mean(-1, keepdim=True)`, `rsqrt` of that plus eps, a product, the cast back and the weight: eight calls
+  in eager. `src/komorebi_nn/rms_norms.py` finds this formula in the graph that torch gives before autograd and puts
+  torch's own RMS norm there, so its gradient is one call too. Only that formula: another dimension, `1 + weight`, or a
+  step that somebody else reads too stays as written. Its result is rounded to bf16 once, after the weight; written out
+  it is rounded before the weight and again after. With `"join": False` the graph stays as it is.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
 
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.

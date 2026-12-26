@@ -123,3 +123,26 @@ def test_indexed_writes_into_channels_last(dtype, close):
     y[:, at.to("tt")] = 7.0
     close(y, x)
     close(torch.cat([y, y], 1), torch.cat([x, x], 1))
+
+
+@pytest.mark.parametrize("norm", ["batch", "group", "layer"])
+def test_norms_keep_the_weights_gradients_whole(norm):
+    """With x in bf16 the gradients of fp32 weights are sums in fp32."""
+    x, g = (torch.randn(8, 32, 16, 32).bfloat16() for _ in range(2))
+    w, b = torch.rand(32) + 0.5, torch.randn(32)
+    call = {
+        "batch": lambda x, w, b: F.batch_norm(x, None, None, w, b, training=True),
+        "group": lambda x, w, b: F.group_norm(x, 4, w, b),
+        "layer": lambda x, w, b: F.layer_norm(x, (32,), w, b),
+    }[norm]
+
+    def grads(x, g, w, b):
+        weights = [v.requires_grad_() for v in (w, b)]
+        return torch.autograd.grad(call(x, *weights), weights, g)
+
+    ours = grads(*(v.to("tt") for v in (x, g, w, b)))
+    for got, right in zip(
+        ours, grads(*(v.double() for v in (x, g, w, b))), strict=True
+    ):
+        assert got.dtype == torch.float32
+        assert (got.cpu() - right).abs().max() < 1e-5 * right.abs().max()
