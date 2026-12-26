@@ -116,6 +116,36 @@ def norms():
     return nn.Sequential(*parts)
 
 
+class Sums(nn.Module):
+    """Products with an add behind: alone, through views and a factor of 1, two of one
+    add, on an image, and those that keep it: read twice, broadcast, by a factor."""
+
+    def __init__(self):
+        super().__init__()
+        self.line = nn.ModuleList(nn.Linear(64, 64, bias=k % 2 == 0) for k in range(8))
+        self.conv = nn.ModuleList(nn.Conv2d(64, 64, k, 1, k // 2) for k in (3, 1, 3, 1))
+        self.up = nn.ConvTranspose2d(64, 64, 1)
+
+    def forward(self, x):
+        a, b, c, d, e, f, g, h = self.line
+        x = a(x) + x
+        x = x + b(x) / 1.0
+        x = c(x) + d(x)
+        n, _, w = x.shape
+        image = x.transpose(1, 2).reshape(n, w, 4, 4)
+        first, short, second, last = self.conv
+        image = short(image) + first(image)
+        flat = image.permute(0, 2, 3, 1).reshape(n, 16, w)
+        back = e(flat).view(n, 4, 4, w).permute(0, 3, 1, 2).contiguous()
+        image = second(back + image).add(image, alpha=2) + last(image)
+        image = self.up(image) + image
+        flat = image.flatten(2).mT
+        twice = f(flat)
+        level = g(flat.mean(1, keepdim=True)) + flat
+        whole = flat @ flat.mT + x @ x.mT
+        return h(level + twice) + x, twice * 2, whole
+
+
 def empty(x):
     return x[:, :0].sum(1) + x.mean(1), x[:, 9:9]
 
@@ -135,9 +165,16 @@ CASES = {
     "sums": (lambda: summed, [(4, 16, 64)], False),
     "norms and their ends": (norms, [(2, 4, 32, 32)], False),
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
+    "sums in products": (Sums, [(4, 16, 64)], False),
+    "sums in products, trained": (Sums, [(4, 16, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
     "other shapes": (lambda: Attention(0.0), [(4, 16, 64), (2, 40, 64)], False),
 }
+
+
+#: A gradient there lies in memory otherwise than in eager, equal to the bit, and the
+#: sum over it for a bias is rounded in another order.
+SUMMED_OTHERWISE = {("sums in products, trained", torch.float32)}
 
 
 def _compiled(call):
@@ -164,8 +201,9 @@ def near(name, dtype, eager, ours):
                 for command in made.commands:
                     of[command].append(_name(made.node))
             together.update("+".join(some) for some in of.values() if len(some) > 1)
-            tails = [n.meta["tail"] for n in graph.nodes if "tail" in n.meta]
-            together.update(f"group norm+{_name(n)}" for n in tails)
+            made = [n for n in graph.nodes if "tail" in n.meta]
+            tails = [f"{_name(n)}+{_name(n.meta['tail'])}" for n in made]
+            together.update(tails)
     print(f"  joined: {far:.1e} from eager, {dict(together)}", flush=True)
     return far < (1e-5 if dtype == torch.float32 else 2e-2)
 
@@ -241,6 +279,50 @@ def moved():
     return good
 
 
+def written_parts():
+    """Whether a function that writes into a part of a tensor, which its graph is given
+    as a copy, writes into the caller's tensor, step after step in another place."""
+
+    def add(x, y):
+        x.add_(1)
+        return x * y
+
+    def put(x, y):
+        x.copy_(y * 2)
+        return y + 1
+
+    def twice(x, y):
+        x.mul_(0.9).add_(y, alpha=0.1)
+        return x + y
+
+    def at_index(x, y):
+        x[0] = y[0]
+        return x.sum() + y.sum()
+
+    good = True
+    for write in (add, put, twice, at_index):
+        for n in (8, 4096):  # below and above what is copied from the first call on
+            for trains in (False, True):
+                given = []
+                for through in (lambda f: f, _compiled):
+                    torch._dynamo.reset()
+                    torch.manual_seed(0)
+                    whole = torch.randn(6 * n, device="tt")
+                    y = torch.randn(n, device="tt")
+                    y.requires_grad_(trains and write is not at_index)
+                    call, made = through(write), []
+                    with torch.set_grad_enabled(trains):
+                        for i in range(4):
+                            part = whole[i * n :][:n]
+                            made.append(call(part, y).detach().cpu())
+                    given.append([whole.cpu(), *made])
+                same = all(map(torch.equal, *given))
+                if not same:
+                    print(f"  {write.__name__}, {n} elements, trains {trains}: WRONG")
+                good &= same
+    return good
+
+
 def without_room():
     """Whether a call is right where the memory left is in pieces too short for the
     list's one block, and is not recorded anew for it."""
@@ -293,6 +375,54 @@ def names_its_line():
     return False
 
 
+def other_sizes():
+    """Whether small functions compiled once are right for other sizes too, which torch
+    then has as symbols, and their gradients: a line for each that is not."""
+
+    def rows(x):
+        return x[:, torch.tensor([0, 2], device=x.device)] + x[:, :2].cumsum(1)
+
+    calls = {
+        "dropout, eval": lambda x: F.dropout(x * 2, 0.1, False) + x,
+        "instance norm": lambda x: F.instance_norm(x.mT).mT,
+        "products": lambda x: torch.baddbmm(x, x @ x.mT, x) + F.linear(x, x[0, :, :]),
+        "rows": rows,
+        "one_hot": lambda x: x[..., :2] * F.one_hot((x[..., 0] > 0).long(), 2),
+        "norms": lambda x: F.silu(F.group_norm(x.mT, 8)).mT + F.layer_norm(x, (64,)),
+    }
+    good = True
+    for name, call in calls.items():
+        torch._dynamo.reset()
+        compiled_call, right = torch.compile(call), True
+        for batch in (2, 3, 5, 2, 1):
+            x = torch.randn(batch, 64, 64, device="tt", requires_grad=True)
+            for a, b in zip(
+                *(
+                    (y, *torch.autograd.grad(y.square().sum(), x))
+                    for y in (call(x), compiled_call(x))
+                ),
+                strict=True,
+            ):
+                right &= torch.allclose(a, b, atol=1e-3, rtol=1e-3)
+        if not right:
+            print(f"  {name}: WRONG")
+        good &= right
+    return good
+
+
+def tells_a_wrong_class():
+    """Whether one_hot raises for a class that there is not, with torch's words and the
+    script's line, also from a list."""
+    call = torch.compile(lambda i: F.one_hot(i, 4) * 2)
+    for _ in range(2):
+        call(torch.tensor([1, 3], device="tt")).cpu()
+    try:
+        call(torch.tensor([1, 7], device="tt")).cpu()
+    except RuntimeError as error:
+        return "Class values" in str(error) and "compiled_on_cards.py" in str(error)
+    return False
+
+
 def names_all_its_lines():
     """Whether a joined call has the script's line of each of its parts, in the profile
     and so in an error, when the list is given again."""
@@ -334,6 +464,8 @@ def main():
                 a.dtype == b.dtype and torch.equal(a, b)
                 for a, b in zip(eager, ours, strict=False)
             )
+            if (name, dtype) in SUMMED_OTHERWISE and not same:
+                same = near(name, dtype, eager, ours)
             lists = [
                 [s.listed.steps if s.listed else 0 for s in run.stretches]
                 for graph in GRAPHS
@@ -356,14 +488,21 @@ def main():
             wrong += not near(name, dtype, eager, run(name, dtype, torch.compile))
     stays = moved()
     print(f"a part of a tensor in another place needs no new list: {stays}")
+    reaches = written_parts()
+    print(f"a write into such a part reaches the caller's tensor: {reaches}")
     fits = without_room()
     print(f"right where there is no room for the list: {fits}")
     told = names_its_line()
     print(f"an error names the script's line: {told}")
+    sizes = other_sizes()
+    print(f"other sizes than the first call's: {sizes}")
+    classes = tells_a_wrong_class()
+    print(f"a class that there is not is told: {classes}")
     parts = names_all_its_lines()
     print(f"a joined call names the lines of its parts: {parts}")
     knn.close()
-    return int(wrong != 0 or not told or not fits or not parts or not stays)
+    right = told, fits, parts, stays, reaches, sizes, classes
+    return int(wrong != 0 or not all(right))
 
 
 if __name__ == "__main__":

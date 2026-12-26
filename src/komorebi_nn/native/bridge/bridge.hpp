@@ -138,6 +138,9 @@ namespace knn {
         // Images [N, C, ..] as in_pixel_tiles(): `in` itself where it lies so, or where
         // the device would not have them in tiles (few channels); else a copy.
         Input pixels(const Input& in);
+        // Rows [.., W] as one matrix [rows, W] in tiles, a copy; null where the device
+        // would not have it in tiles.
+        Input rows(const Input& in);
         // `in` in another dtype, itself when it has it: floats to integers drop the
         // fraction.
         Input cast(const Input& in, DType dtype);
@@ -186,6 +189,10 @@ namespace knn {
             bool center = true,
             nn::Tail tail = nn::Tail::None
         );
+
+        // The mean and the variance (over the count) that normalize() has for x: fp32,
+        // the dims of `dims` of size 1.
+        std::pair<Input, Input> statistics(const Input& x, uint32_t dims);
 
         // `affine`: the shape weight and bias had. dweight and dbias in its shape, and
         // both `open`.

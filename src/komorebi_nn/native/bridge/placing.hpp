@@ -72,6 +72,9 @@ namespace knn {
     // Whether whole matrices of its base in tiles are the images of a view [N, C, ..],
     // one after the other, a row a pixel: a normalisation over columns takes these.
     bool in_pixel_tiles(const Input& in);
+    // Whether the rows of a view [.., W] are those of its base in tiles, one after the
+    // other in some order of its dims: a normalisation over the last dim takes these.
+    bool in_tile_rows(const Input& in);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);

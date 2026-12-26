@@ -995,6 +995,27 @@ namespace knn {
         return image_of(out);
     }
 
+    Input Bridge::rows(const Input& in) {
+        const Dims& shape = in.shape();
+        const int64_t wide = shape.back(), rows = shape.count() / wide;
+        const Lies now = lies(usable(in), cards_);
+        const Placement first = Placement::split(0);
+        const bool halves = now.kept && now.at == first && shape[0] % cards_ == 0;
+        const Placement at = halves ? first : kSame;
+        const Tensor made = fresh(in.dtype(), {rows, wide}, at);
+        if (made.layout != Layout::tile) {
+            return {};
+        }
+        ++counters_.calls;
+        const Operand from = located(in, at);
+        with_room([&] {
+            device_->write(
+                WriteOp::put, located(Input(made, View::whole(shape)), at), from
+            );
+        });
+        return made;
+    }
+
     Input Bridge::cast(const Input& in, DType dtype) {
         if (in.dtype() == dtype) {
             return in;
@@ -1231,6 +1252,26 @@ namespace knn {
         return {
             permuted(out.y, back), permuted(out.mean, back), permuted(out.rstd, back)
         };
+    }
+
+    std::pair<Input, Input> Bridge::statistics(const Input& x, uint32_t dims) {
+        const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
+        const Input in = permuted(usable(x), order);
+        const uint32_t over = permuted(dims, order);
+        const Lies now = lies(in, cards_);
+        const bool parts = now.at.kind == Placement::kSplit && (over >> now.at.at & 1);
+        const Placement at = now.kept && !parts ? now.at : kSame;
+        const Dims stats = reduced(in.shape(), over, true);
+        const Tensor mean = fresh(DType::fp32, stats, at);
+        const Tensor var = fresh(DType::fp32, stats, at);
+        ++counters_.calls;
+        device_->statistics(
+            operand(in, at, Call::normalize, 0),
+            over,
+            Operand(mean, cards_),
+            Operand(var, cards_)
+        );
+        return {permuted(Input(mean), back), permuted(Input(var), back)};
     }
 
     Bridge::NormalizeGrads Bridge::normalize_backward(
@@ -1490,12 +1531,7 @@ namespace knn {
                 ? in_line(weight, beside(weight.shape(), at), call, 4)
                 : read(weight, 4)
         };
-        // of images in pixels one command makes all three: 169 us of 2 x 320 x 128 x
-        // 128, where the sums alone take two of 1,108
-        const bool all = (
-            grouped(shape, dims) && dims != 0b1100 && x.base.layout == Layout::tile
-        );
-        const Operand dx = wanted[0] || all ? fresh_as(x, at, call, 5) : Operand{};
+        const Operand dx = wanted[0] ? fresh_as(x, at, call, 5) : Operand{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
             from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
@@ -1504,7 +1540,7 @@ namespace knn {
             dw = dw ? combined(dw, like, open) : Tensor{};
             db = db ? combined(db, like, open) : Tensor{};
         }
-        return {wanted[0] ? as_seen(dx, x) : Input{}, dw, db};
+        return {dx ? as_seen(dx, x) : Input{}, dw, db};
     }
 
     // ---- contract ----

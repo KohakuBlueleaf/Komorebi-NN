@@ -326,6 +326,11 @@ namespace knn {
             const Operand& rstd,
             nn::Tail tail
         ) = 0;
+        // The mean and the variance, the mean squared difference, of x over `dims`:
+        // fp32, those of size 1. What a normalisation split over cards combines.
+        virtual void statistics(
+            const Operand& x, uint32_t dims, const Operand& mean, const Operand& var
+        ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,
         // and are this card's term when placed partial.

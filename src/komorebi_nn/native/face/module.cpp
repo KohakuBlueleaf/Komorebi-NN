@@ -555,8 +555,13 @@ namespace knn::face {
                 const std::vector<int64_t>& stride,
                 const std::vector<int64_t>& padding,
                 const std::vector<int64_t>& dilation,
-                int64_t groups
-            ) { return conv_plus(x, w, bias, plus, stride, padding, dilation, groups); },
+                int64_t groups,
+                std::optional<at::ScalarType> type
+            ) {
+                return conv_plus(
+                    x, w, bias, plus, stride, padding, dilation, groups, type
+                );
+            },
             free
         );
         m.def(

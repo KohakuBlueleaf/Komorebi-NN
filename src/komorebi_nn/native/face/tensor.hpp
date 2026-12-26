@@ -205,12 +205,13 @@ namespace knn::face {
     Input cast(const at::Tensor& t, DType dtype);
 
     // a b + bias + plus by one call of the device, and the same of a convolution;
-    // plus is of the result's shape.
+    // plus is of the result's shape. `type`: the result's, else a's or x's.
     at::Tensor matmul_plus(
         const at::Tensor& a,
         const at::Tensor& b,
         const std::optional<at::Tensor>& bias,
-        const at::Tensor& plus
+        const at::Tensor& plus,
+        std::optional<at::ScalarType> type = {}
     );
     at::Tensor conv_plus(
         const at::Tensor& x,
@@ -220,7 +221,8 @@ namespace knn::face {
         at::IntArrayRef stride,
         at::IntArrayRef padding,
         at::IntArrayRef dilation,
-        int64_t groups
+        int64_t groups,
+        std::optional<at::ScalarType> type = {}
     );
 
     // torch's group_norm and, with a `tail`, that function of it in the same call: for

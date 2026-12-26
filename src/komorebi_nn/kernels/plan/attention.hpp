@@ -158,17 +158,54 @@ namespace nn::plan {
         return head_pages(pages);
     }
 
+    // A mask alike for all queries of a head, read by the movers: its rows, dense.
+    inline bool raw_rows(const View& mask, const std::vector<int64_t>& scores) {
+        const uint8_t type = mask.store.type;
+        return mask.sizes[2] == 1 && mask.sizes[3] == scores[3] && scores[3] > 1 &&
+            (type == kU8 || type == kBf16 || type == kFp32);
+    }
+
+    inline HeadPages row_pages(
+        const View& mask,
+        const std::vector<int64_t>& scores,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        View from = mask;
+        if (mask.store.tiles || (scores[3] > 1 && mask.strides[3] != 1)) {
+            Store dense{0, mask.store.type, false, mask.sizes};
+            dense.address = scratch_of(dense, card);
+            from = View::whole(dense);
+            plan_move(mask.sizes, mask, from, card, commands);
+        }
+        HeadPages rows{};
+        rows.address = from.store.address;
+        rows.first = static_cast<int32_t>(from.offset);
+        rows.column = 1;
+        rows.type = from.store.type;
+        rows.loops = 2;
+        for (int i = 0; i < 2; ++i) {
+            rows.sizes[i] = scores[i];
+            rows.steps[i] = mask.sizes[i] == 1 ? 0 : from.strides[i];
+        }
+        return rows;
+    }
+
     inline Weights weights_of(
         const Weighing& how,
         const std::vector<int64_t>& scores,
         double scale,
         const Card& card,
-        std::vector<Command>& commands
+        std::vector<Command>& commands,
+        bool raw = false  // the movers may read a mask's rows themselves
     ) {
         Weights w{};
         w.heads = scores[1];
         w.causal = how.causal;
-        if (how.mask != nullptr) {
+        if (how.mask != nullptr && raw && raw_rows(*how.mask, scores)) {
+            w.lengths = 1;
+            w.mask = row_pages(*how.mask, scores, card, commands);
+        } else if (how.mask != nullptr) {
             w.masked = 1;
             w.mask = mask_pages(*how.mask, scores, scale, card, commands);
         }
@@ -215,6 +252,17 @@ namespace nn::plan {
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
         place(p.at_norm, kSumBytes);
+        if (p.weights.lengths) {
+            for (uint32_t& row : p.at_row) {
+                // any type, four rows at once
+                place(row, 4 * (uint64_t(p.keys) * 32 * 4 + 128));
+            }
+            const uint64_t runs = up(uint64_t(p.runs) * p.rows, p.strips) / p.rows + 2;
+            for (uint32_t& table : p.at_table) {
+                place(table, runs * RowTable::kEach);
+            }
+            place(p.at_turns, p.slots_q * 8 * kBf16Tile);
+        }
         return at <= arena;
     }
 
@@ -345,7 +393,7 @@ namespace nn::plan {
         const int64_t head = up(q.sizes[rank - 1], 32);
         const int64_t value = up(v.sizes[rank - 1], 32);
         const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
-        p.weights = weights_of(how, scores, scale, card, commands);
+        p.weights = weights_of(how, scores, scale, card, commands, true);
         p.runs = q.sizes[0] * q.sizes[1];
         p.share = q.sizes[1] / k.sizes[1];
         p.rows = up(q.sizes[rank - 2], 32);
@@ -358,6 +406,8 @@ namespace nn::plan {
         p.fidelity = fidelity;
         const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
         std::memcpy(&p.scale, &factor, sizeof(factor));
+        const float per = static_cast<float>(1 / scale);
+        std::memcpy(&p.per_scale, &per, sizeof(per));
         // Short form while |factor| |q| |k| <= T, powers in [2^-T, 2^T]: P v of 2^14
         // keys sums in fp32 while |v| < 2^49; a row near -T loses |v| under 2^-62.
         constexpr double kShortT = 64;
@@ -409,7 +459,7 @@ namespace nn::plan {
         const uint32_t last = down > 1 ? card.columns : best.strips;
         command.cores = (down * best.strip - 1) * card.columns + last;
         command.reads = {p.q.address, p.k.address, p.v.address};
-        if (p.weights.masked) {
+        if (p.weights.masked || p.weights.lengths) {
             command.reads.push_back(p.weights.mask.address);
         }
         command.writes = {p.out.address};

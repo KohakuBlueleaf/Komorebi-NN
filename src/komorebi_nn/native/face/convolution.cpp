@@ -396,15 +396,19 @@ namespace knn::face {
         at::IntArrayRef stride,
         at::IntArrayRef padding,
         at::IntArrayRef dilation,
-        int64_t groups
+        int64_t groups,
+        std::optional<at::ScalarType> type
     ) {
         const Window win = window(w, stride, padding, dilation);
-        const DType held = held_as(x.scalar_type());
-        return make(
-            bridge().conv(
-                image(x), input(w), input(bias), win, groups, held, image(plus)
-            ),
-            x.scalar_type()
+        const auto made = type.value_or(x.scalar_type());
+        const DType held = held_as(made);
+        return (
+            make(
+                bridge().conv(
+                    image(x), input(w), input(bias), win, groups, held, image(plus)
+                ),
+                made
+            )
         );
     }
 

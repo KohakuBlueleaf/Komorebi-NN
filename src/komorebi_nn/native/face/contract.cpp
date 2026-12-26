@@ -367,11 +367,6 @@ namespace knn::face {
             };
         }
 
-        // A norm's 1 / sqrt(var), as torch keeps it, as var.
-        T var_of(const T& rstd) {
-            return rstd.square().reciprocal_();
-        }
-
         // The last n of so many dims.
         uint32_t last(size_t rank, size_t n) {
             return ((1u << rank) - 1) & ~((1u << (rank - n)) - 1);
@@ -381,43 +376,119 @@ namespace knn::face {
             return last(static_cast<size_t>(x.dim()), n);
         }
 
-        Three layer_norm(
-            const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
+        // Rows [.., W] for a normalisation over each. Where they are not the rows of
+        // matrices in tiles, which its kernels take, they are brought into one matrix
+        // [rows, W] first: a read and a write.
+        class Rows {
+        public:
+            explicit Rows(const T& x) : x_(x), seen_(x) {
+                const bool turns = (
+                    x.dim() > 1 && x.numel() && x.size(-1) >= 32 &&
+                    (x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kFloat)
+                );
+                if (turns && !in_tile_rows(input(x))) {
+                    const T one = matrix(x);
+                    seen_ = one.defined() ? one : x;
+                    alone_ = one.defined();
+                }
+                kept_ = turns && !alone_ && in_tile_rows(input(x));
+            }
+
+            const T& x() const {
+                return seen_;
+            }
+
+            // x's gradient as x() lies.
+            T beside(const T& grad) const {
+                if (alone_) {
+                    const T one = matrix(grad);
+                    return one.defined() ? one : grad.reshape(seen_.sizes());
+                }
+                if (!kept_ || grad.scalar_type() != x_.scalar_type()) {
+                    return grad;
+                }
+                const Input in = input(grad);
+                const Dims order = order_of(input(x_).view);
+                if (in_tile_rows(in) && order_of(in.view) == order) {
+                    return grad;
+                }
+                const Input made = bridge().move(permuted(in, order));
+                return make(permuted(made, inverse(order)), grad.scalar_type());
+            }
+
+            // A value a row, [.., 1], and back.
+            T of_rows(const T& t) const {
+                return alone_ && t.defined() ? t.reshape({seen_.size(0), 1}) : t;
+            }
+
+            T back(const T& t) const {
+                if (!alone_ || !t.defined()) {
+                    return t;
+                }
+                auto sizes = x_.sizes().vec();
+                sizes.back() = t.size(-1);
+                return t.reshape(sizes);
+            }
+
+        private:
+            // One matrix of all rows, in the order of the dims: as they lie, or a copy.
+            static T matrix(const T& t) {
+                const Input in = input(t);
+                const std::vector<int64_t> sizes{t.numel() / t.size(-1), t.size(-1)};
+                if (in_order(in.view, in.base.shape)) {
+                    const T one = t.reshape(sizes);
+                    if (in_tile_rows(input(one))) {
+                        return one;
+                    }
+                }
+                const Input made = bridge().rows(in);
+                return made ? make(made, t.scalar_type()) : T();
+            }
+
+            const T& x_;
+            T seen_;
+            bool alone_ = false;  // x() is a matrix of its own
+            bool kept_ = false;   // x() is x, in tile rows
+        };
+
+        Three over_rows(
+            const T& x,
+            const OptTensor& w,
+            const OptTensor& b,
+            double eps,
+            bool center = true
         ) {
-            TORCH_CHECK(
-                x.dim() >= static_cast<int64_t>(shape.size()) &&
-                    x.sizes().slice(x.dim() - shape.size()) == shape,
-                "Given normalized_shape=",
-                shape,
-                ", expected input with shape [*, ",
-                shape,
-                "], but got input of size ",
-                x.sizes()
+            const Rows rows(x);
+            const T& seen = rows.x();
+            const auto [y, mean, rstd] = (
+                normalized(seen, last(seen, 1), w, b, eps, center)
             );
-            return normalized(x, last(x, shape.size()), w, b, eps);
+            return {rows.back(y), rows.back(mean), rows.back(rstd)};
         }
 
-        Three native_layer_norm(
-            const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
-        ) {
-            return face::layer_norm(x, shape, w, b, eps);
-        }
-
-        Three native_layer_norm_backward(
+        Three over_rows_backward(
             const T& grad,
             const T& x,
-            Ints shape,
             const T& mean,
             const T& rstd,
             const OptTensor& w,
-            const OptTensor&,
             Mask3 wanted
         ) {
-            return (
+            const Rows rows(x);
+            const T& seen = rows.x();
+            const auto [dx, dw, db] = (
                 normalized_backward(
-                    grad, x, mean, rstd, last(x, shape.size()), w, shape, wanted
+                    rows.beside(grad),
+                    seen,
+                    rows.of_rows(mean),
+                    rows.of_rows(rstd),
+                    last(seen, 1),
+                    w,
+                    x.sizes().slice(x.dim() - 1),
+                    wanted
                 )
             );
+            return {rows.back(dx), dw, db};
         }
 
         // torch's own form is a chain of calls; this one's gradient is the pair's.
@@ -439,9 +510,11 @@ namespace knn::face {
                 shape
             );
             const double least = eps.value_or(std::numeric_limits<float>::epsilon());
-            const auto [y, none, rstd] = (
-                normalized(x, last(x, shape.size()), w, std::nullopt, least, false)
-            );
+            const auto [y, none, rstd] =
+
+                shape.size() == 1
+                ? over_rows(x, w, {}, least, false)
+                : normalized(x, last(x, shape.size()), w, {}, least, false);
             return {y, rstd};
         }
 
@@ -453,15 +526,13 @@ namespace knn::face {
             const OptTensor& w,
             std::array<bool, 2> wanted
         ) {
-            const auto [dx, dw, none] = normalized_backward(
-                grad,
-                x,
-                T(),
-                rstd,
-                last(x, shape.size()),
-                w,
-                shape,
-                {wanted[0], wanted[1] && given(w), false}
+            const Mask3 asked{wanted[0], wanted[1] && given(w), false};
+            const auto [dx, dw, none] = (
+                shape.size() == 1
+                    ? over_rows_backward(grad, x, T(), rstd, w, asked)
+                    : normalized_backward(
+                        grad, x, T(), rstd, last(x, shape.size()), w, shape, asked
+                    )
             );
             return {dx, dw};
         }
@@ -486,8 +557,13 @@ namespace knn::face {
                 });
             }
 
+            // The pixels in the order of x's in memory.
+            T turn(const T& x) const {
+                return x.permute(order_);
+            }
+
             T take(const T& x) const {
-                const T seen = x.permute(order_);
+                const T seen = turn(x);
                 const bool turns = (
                     x.dim() > 2 && x.numel() > x.size(0) * x.size(1) &&
                     (x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kFloat)
@@ -515,14 +591,18 @@ namespace knn::face {
 
             // What was made of take()'s, in any shape of its order, as x is seen.
             T back(const T& y) const {
-                if (!y.defined()) {
-                    return y;
-                }
+                return y.defined() ? back(y, sizes_[0], sizes_[1]) : y;
+            }
+
+            // The same of another number of images or channels.
+            T back(const T& y, int64_t n, int64_t c) const {
                 std::vector<int64_t> sizes, places(order_.size());
                 for (size_t k = 0; k < order_.size(); ++k) {
                     sizes.push_back(sizes_[order_[k]]);
                     places[order_[k]] = k;
                 }
+                sizes[0] = n;
+                sizes[1] = c;
                 return y.reshape(sizes).permute(places);
             }
 
@@ -678,6 +758,266 @@ namespace knn::face {
             return {images.back(dx), reshaped(dw, {c}), reshaped(db, {c})};
         }
 
+        // x normalised over several last dims, with a weight an element. The groups'
+        // kernel makes the statistics and dx; its columns are the dim that lies
+        // innermost in memory, so x stays where it is: seen as images [n, columns,
+        // pixels..] of one group, or, where that dim is not normalised over, of a group
+        // a column.
+        class Planes {
+        public:
+            Planes(const T& x, int64_t over) :
+                sizes_(x.sizes()), lead_(x.dim() - over) {
+                const View view = input(x).view;
+                int64_t c = x.dim() - 1;
+                for (int64_t d = c - 1; d >= 0; --d) {
+                    const bool nearer = view.strides[d] < view.strides[c];
+                    c = x.size(d) != 1 && (x.size(c) == 1 || nearer) ? d : c;
+                }
+                for (int64_t d = 0; d < lead_; ++d) {
+                    if (d != c) {
+                        order_.push_back(d);
+                    }
+                }
+                images_ = order_.size();
+                order_.push_back(c);
+                for (int64_t d = lead_; d < x.dim(); ++d) {
+                    if (d != c) {
+                        order_.push_back(d);
+                    }
+                }
+                whole_ = c >= lead_;
+            }
+
+            // Few columns leave tiles empty, and no kernel takes them.
+            bool narrow() const {
+                return sizes_[order_[images_]] < 16;
+            }
+
+            // Whether the columns are normalised over: one group.
+            bool whole() const {
+                return whole_;
+            }
+
+            // x, a tensor of its sizes, or of some of them and else 1.
+            T seen(const T& t) const {
+                const T turned = t.permute(order_);
+                std::vector<int64_t> sizes{1};
+                for (int64_t k = 0; k < turned.dim(); ++k) {
+                    if (k < images_) {
+                        sizes[0] *= turned.size(k);
+                    } else {
+                        sizes.push_back(turned.size(k));
+                    }
+                }
+                return turned.reshape(sizes);
+            }
+
+            // One such, with the leading dims or without them (1), as x is seen.
+            T back(const T& t, bool leading, bool others) const {
+                if (!t.defined()) {
+                    return t;
+                }
+                std::vector<int64_t> sizes, places(order_.size());
+                for (size_t k = 0; k < order_.size(); ++k) {
+                    const int64_t d = order_[k];
+                    sizes.push_back((d < lead_ ? leading : others) ? sizes_[d] : 1);
+                    places[d] = k;
+                }
+                return t.reshape(sizes).permute(places);
+            }
+
+            // A weight, of the last dims, as a tensor of x's rank.
+            T ranked(const T& w) const {
+                std::vector<int64_t> sizes(lead_, 1);
+                sizes.insert(sizes.end(), w.sizes().begin(), w.sizes().end());
+                return w.reshape(sizes);
+            }
+
+        private:
+            Ints sizes_;
+            int64_t lead_, images_ = 0;  // leading dims, and those that are images
+            std::vector<int64_t> order_;
+            bool whole_ = false;
+        };
+
+        // Whether several dims are normalised over as Planes.
+        bool in_planes(const T& x, size_t over) {
+            return (
+                over > 1 && x.numel() > 1 && !Planes(x, over).narrow() &&
+                (x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kFloat)
+            );
+        }
+
+        // [n, groups] as values of images of so many dims.
+        T of_images(const T& kept, int64_t rank) {
+            std::vector<int64_t> sizes(rank, 1);
+            sizes[0] = kept.size(0);
+            sizes[1] = kept.size(1);
+            return kept.reshape(sizes);
+        }
+
+        Three over_planes(
+            const T& x, size_t over, const OptTensor& w, const OptTensor& b, double eps
+        ) {
+            const Planes planes(x, over);
+            const T seen = planes.seen(x);
+            const Images images(seen);
+            const T taken = images.take(seen);
+            const int64_t groups = planes.whole() ? 1 : taken.size(1);
+            auto [y, mean, rstd] = over_groups(taken, {}, {}, groups, eps);
+            if (given(w) || given(b)) {
+                const auto affine = [&](const T& t) {
+                    const T one = planes.seen(planes.ranked(t));
+                    return planes.whole() ? images.take(one) : images.turn(one);
+                };
+                Map m(taken.sizes());
+                Value v = (
+                    (m.f(taken) - m.f(of_images(mean, taken.dim()))) *
+                    m.f(of_images(rstd, taken.dim()))
+                );
+                v = given(w) ? v * m.f(affine(*w)) : v;
+                v = given(b) ? v + m.f(affine(*b)) : v;
+                y = m.result(x.scalar_type(), v);
+            }
+            return {
+                planes.back(images.back(y), true, true),
+                planes.back(mean, true, false),
+                planes.back(rstd, true, false)
+            };
+        }
+
+        Three over_planes_backward(
+            const T& grad,
+            const T& x,
+            const T& mean,
+            const T& rstd,
+            size_t over,
+            const OptTensor& w,
+            Ints affine,
+            Mask3 wanted
+        ) {
+            const Planes planes(x, over);
+            const T seen = planes.seen(x);
+            const Images images(seen);
+            const T taken = images.take(seen), g = images.take(planes.seen(grad));
+            const int64_t n = taken.size(0), c = taken.size(1);
+            const int64_t groups = planes.whole() ? 1 : c;
+            const T means = planes.seen(mean).reshape({n, groups});
+            const T rstds = planes.seen(rstd).reshape({n, groups});
+            const auto like = given(w) ? w->scalar_type() : x.scalar_type();
+            T dx, dw, db;
+            if (wanted[0]) {
+                // weighted gradients rounded to bf16 would add to dx's error: 2.3e-3
+                // for 1.7e-3, so the kernel takes them, and x, in fp32
+                T weighted = g, wide = taken;
+                if (given(w)) {
+                    const T one = planes.seen(planes.ranked(*w));
+                    Map m(taken.sizes());
+                    const Value by = (
+                        m.f(planes.whole() ? images.take(one) : images.turn(one))
+                    );
+                    weighted = m.result(at::kFloat, m.f(g) * by);
+                    wide = taken.to(at::kFloat);
+                }
+                dx = std::get<0>(face::native_group_norm_backward(
+                    weighted,
+                    wide,
+                    means,
+                    rstds,
+                    {},
+                    n,
+                    c,
+                    0,
+                    groups,
+                    {true, false, false}
+                ));
+                dx = planes.back(images.back(dx), true, true).to(x.scalar_type());
+            }
+            // terms of a weight an element, summed over the images with the dims in
+            // memory's order, columns last; the sum then lies as w does
+            const auto summed = [&](const T& terms) {
+                std::vector<int64_t> dims{0};
+                if (!planes.whole()) {
+                    dims.push_back(terms.dim() - 1);
+                }
+                const T each = terms.movedim(1, -1).sum(dims, true, at::kFloat);
+                const T sum = (
+                    images.back(each.movedim(-1, 1), 1, planes.whole() ? c : 1)
+                );
+                const T made = planes.back(sum, false, true).reshape(affine).to(like);
+                const Input in = input(made);
+                return (
+                    in_order(in.view, in.base.shape)
+                        ? made
+                        : make(bridge().move(in), like)
+                );
+            };
+            if (wanted[1]) {
+                Map m(taken.sizes());
+                const Value v = (
+                    (m.f(taken) - m.f(of_images(means, taken.dim()))) *
+                    m.f(of_images(rstds, taken.dim())) * m.f(g)
+                );
+                dw = summed(m.result(at::kFloat, v));
+            }
+            if (wanted[2]) {
+                db = summed(g);
+            }
+            return {dx, dw, db};
+        }
+
+        Three layer_norm(
+            const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
+        ) {
+            TORCH_CHECK(
+                x.dim() >= static_cast<int64_t>(shape.size()) &&
+                    x.sizes().slice(x.dim() - shape.size()) == shape,
+                "Given normalized_shape=",
+                shape,
+                ", expected input with shape [*, ",
+                shape,
+                "], but got input of size ",
+                x.sizes()
+            );
+            if (shape.size() == 1) {
+                return over_rows(x, w, b, eps);
+            }
+            return (
+                in_planes(x, shape.size())
+                    ? over_planes(x, shape.size(), w, b, eps)
+                    : normalized(x, last(x, shape.size()), w, b, eps)
+            );
+        }
+
+        Three native_layer_norm(
+            const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
+        ) {
+            return face::layer_norm(x, shape, w, b, eps);
+        }
+
+        Three native_layer_norm_backward(
+            const T& grad,
+            const T& x,
+            Ints shape,
+            const T& mean,
+            const T& rstd,
+            const OptTensor& w,
+            const OptTensor&,
+            Mask3 wanted
+        ) {
+            const size_t over = shape.size();
+            if (over == 1) {
+                return over_rows_backward(grad, x, mean, rstd, w, wanted);
+            }
+            return (
+                in_planes(x, over)
+                    ? over_planes_backward(grad, x, mean, rstd, over, w, shape, wanted)
+                    : normalized_backward(
+                        grad, x, mean, rstd, last(x, over), w, shape, wanted
+                    )
+            );
+        }
+
         // Images::take()'s as one of all their pixels, [1, C, pixels], and back: a
         // batch normalisation is one of its groups of a channel. None where they lie
         // otherwise, or on several cards, whose statistics are combined.
@@ -709,28 +1049,26 @@ namespace knn::face {
             return s;
         }
 
-        // The running statistics' step: in place, both in one call.
+        // The running statistics' step: in place, both in one call. `var(m)`: the
+        // variance as the map has it.
+        template <typename Var>
         void follow(
             const OptTensor& kept_mean,
             const OptTensor& kept_var,
             const T& mean,
-            const T& rstd,
-            double eps,
             double momentum,
-            int64_t n
+            int64_t n,
+            Var var
         ) {
             if (!given(kept_mean) || !mean.numel()) {
                 return;
             }
             Map m(*kept_mean);
-            const Value r = m(rstd.reshape({-1}));
+            const Value v = var(m);
             const Value a = m(*kept_mean), b = m(*kept_var);
             const double unbiased = static_cast<double>(n) / static_cast<double>(n - 1);
             m.to(*kept_mean, a * (1 - momentum) + m(mean.reshape({-1})) * momentum);
-            m.to(
-                *kept_var,
-                b * (1 - momentum) + (1.0 / (r * r) - eps) * (momentum * unbiased)
-            );
+            m.to(*kept_var, b * (1 - momentum) + v * (momentum * unbiased));
             m.run();
         }
 
@@ -758,25 +1096,35 @@ namespace knn::face {
                         )
                 );
                 y = images.back(one ? parted(y, seen) : y);
-                follow(
-                    kept_mean,
-                    kept_var,
-                    mean,
-                    rstd,
-                    eps,
-                    momentum,
-                    x.size(1) ? x.numel() / x.size(1) : 0
-                );
+                const int64_t n = c ? x.numel() / c : 0;
+                follow(kept_mean, kept_var, mean, momentum, n, [&](Map& m) {
+                    const Value r = m(rstd.reshape({-1}));
+                    return 1.0 / (r * r) - eps;
+                });
                 return {y, mean.reshape({-1}), rstd.reshape({-1})};
             }
+            const auto times = [&](Map& m, const std::vector<int64_t>& sizes) {
+                const Value r = rsqrt(m.f(kept_var->reshape(sizes)) + eps);
+                return given(w) ? r * m.f(w->reshape(sizes)) : r;
+            };
             Map m(x.sizes());
             Value v = m.f(x);
-            v = (
-                (v - m.f(kept_mean->reshape(shape))) *
-                rsqrt(m.f(kept_var->reshape(shape)) + eps)
-            );
-            v = given(w) ? v * m.f(w->reshape(shape)) : v;
-            v = given(b) ? v + m.f(b->reshape(shape)) : v;
+            if (x.numel() > 1 << 20) {
+                // y = x by + plus, the two made once a channel: a command more, some 10
+                // us, that a small image does not save
+                const std::vector<int64_t> flat{x.size(1)};
+                Map few(flat);
+                const Value r = times(few, flat), less = few.f(*kept_mean) * r;
+                const T by = few.make(at::kFloat, r);
+                const T plus = (
+                    few.make(at::kFloat, given(b) ? few.f(*b) - less : -less)
+                );
+                few.run();
+                v = v * m.f(by.reshape(shape)) + m.f(plus.reshape(shape));
+            } else {
+                v = (v - m.f(kept_mean->reshape(shape))) * times(m, shape);
+                v = given(b) ? v + m.f(b->reshape(shape)) : v;
+            }
             return {
                 m.result(x.scalar_type(), v),
                 blank({0}, at::kFloat),
@@ -925,10 +1273,17 @@ namespace knn::face {
             const OptTensor& kept_var,
             double momentum
         ) {
-            const auto [y, mean, rstd] = face::native_batch_norm(
-                x, {}, {}, kept_mean, kept_var, true, momentum, 0
-            );
-            return {mean, var_of(rstd)};
+            const Images images(x);
+            const T seen = images.take(x);
+            const auto made = bridge().statistics(input(seen), around(seen));
+            const std::vector<int64_t> flat{x.size(1)};
+            const T mean = make(made.first, at::kFloat).reshape(flat);
+            const T var = make(made.second, at::kFloat).reshape(flat);
+            const int64_t n = x.numel() / x.size(1);
+            follow(kept_mean, kept_var, mean, momentum, n, [&](Map& m) {
+                return m(var);
+            });
+            return {mean, var};
         }
 
         // One of each image and channel is a group normalisation with a channel a
@@ -945,15 +1300,23 @@ namespace knn::face {
             bool cudnn
         ) {
             const bool kept = given(kept_mean) || given(kept_var);
-            if (kept || !of_input || x.dim() < 3 || !x.numel()) {
+            // a trace's sizes may be symbols
+            const auto n = x.dim() < 3 ? c10::SymInt(0) : x.sym_size(0);
+            const auto c = x.dim() < 3 ? c10::SymInt(0) : x.sym_size(1);
+            if (kept || !of_input || x.dim() < 3 || x.sym_numel() == 0) {
                 return (
                     at::native::instance_norm(
                         x, w, b, kept_mean, kept_var, of_input, momentum, eps, cudnn
                     )
                 );
             }
-            const int64_t n = x.size(0), c = x.size(1), rest = x.numel() / (n * c);
-            return std::get<0>(at::native_group_norm(x, w, b, n, c, rest, c, eps));
+            const auto rest = x.sym_numel() / (n * c);
+            const int64_t groups = c.guard_int(__FILE__, __LINE__);
+            return (
+                std::get<0>(
+                    at::native_group_norm_symint(x, w, b, n, c, rest, groups, eps)
+                )
+            );
         }
 
         // ---- softmax ----
@@ -1158,13 +1521,16 @@ namespace knn::face {
         const at::Tensor& a,
         const at::Tensor& b,
         const std::optional<at::Tensor>& bias,
-        const at::Tensor& plus
+        const at::Tensor& plus,
+        std::optional<at::ScalarType> type
     ) {
-        const auto type = a.scalar_type();
-        const DType held = held_as(type);
-        return make(
-            bridge().matmul(input(a), input(b), input(bias), held, false, input(plus)),
-            type
+        const auto made = type.value_or(a.scalar_type());
+        const DType held = held_as(made);
+        return (
+            make(
+                bridge().matmul(input(a), input(b), input(bias), held, false, input(plus)),
+                made
+            )
         );
     }
 
