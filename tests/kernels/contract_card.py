@@ -311,8 +311,17 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         steps = strides_of(last)
         view = ([batch, channels, *size], [steps[0], 1, *steps[1:-1]], 0)
         x = np.moveaxis(values.reshape(last), -1, 1)
-    tiles = outputs * each * kernel[0] < 2000 and rng.random() < 0.5
-    w_held, w = case.tensor(dtype, [outputs, each, *kernel], tiles)
+    # The weights lie as torch's, or as the bridge keeps them: outputs by channels.
+    w_shape, w_view = [outputs, each, *kernel], ()
+    if rng.random() < 0.5:
+        w_held, values = case.tensor(dtype, [*kernel, outputs, each])
+        w = np.moveaxis(values, (-2, -1), (0, 1))
+        steps = strides_of([*kernel, outputs, each])
+        w_view = (w_shape, [*steps[-2:], *steps[:-2]], 0)
+    else:
+        tiles = outputs * each * kernel[0] < 2000 and rng.random() < 0.5
+        w_held, w = case.tensor(dtype, w_shape, tiles)
+    said["kept"] = bool(w_view)
     out_type = "fp32" if dtype == "fp32" or rng.random() < 0.2 else "bf16"
     out_layout = str(rng.choice(["images", "images", "pixels", "lines"]))
     out_shape = stored([batch, *out_size, outputs], out_layout)
@@ -338,7 +347,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     case.out, case.view = out, [batch, *out_size, outputs]
     case.commands = memory.plan(
         "nn_plan_conv",
-        [*held.words(*view), *w_held.words(), *out.words(), *words],
+        [*held.words(*view), *w_held.words(*w_view), *out.words(), *words],
         memory.words(window),
         int(bool(words)),
         phases,

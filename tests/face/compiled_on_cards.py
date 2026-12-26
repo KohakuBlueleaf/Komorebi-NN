@@ -68,6 +68,54 @@ def joined(x):
     return y, y[:, 1:3], y.transpose(-1, -2)
 
 
+def scaled(x):
+    """Maps in a row: one between them read again later, one broadcast, one on
+    integers and truths."""
+    a, b = x.chunk(2, -1)
+    gate = F.gelu(a) * b
+    keep = (gate > 0) & (a < 1)
+    level = keep.to(torch.uint8) * 200 + 100  # wraps
+    mean = (gate.abs() + 1).mean(-1, keepdim=True).sqrt()
+    return gate, torch.where(keep, gate * mean + b, a) * level.float()
+
+
+def rewritten(x):
+    """A map's operands written after it, by calls that write in place."""
+    held = x * 2 + 1
+    first = held.sigmoid() * x
+    held[:, 2:5] = x[:, :3]
+    second = held.tanh() + first
+    held.index_fill_(1, torch.tensor([0, 7], device=x.device), 0.5)
+    return first + 1, second, held
+
+
+def summed(x):
+    """Sums of maps: of one that nobody else reads, of one that is read again, two of
+    one map, one of truths, one over all."""
+    a, b = x.chunk(2, -1)
+    gate = a * b + 1
+    more = gate * a
+    square = (gate - b).square()
+    return (
+        (gate * b.sigmoid()).sum(1),
+        gate.sum((0, 1), keepdim=True) + gate.mean(-1, keepdim=True),
+        more.sum(-1) * 2,
+        more.transpose(-1, -2) @ b,
+        square.sum(1) + square.mean(1),
+        (gate > a).sum(1),
+        (x.exp() + 3).mean(),
+    )
+
+
+def norms():
+    """Group norms that end with each function a norm can make, and with others."""
+    ends = nn.SiLU(), nn.GELU(), nn.ReLU(), nn.GELU("tanh"), nn.Sigmoid()
+    parts = [nn.Conv2d(4, 32, 3, 1, 1)]
+    for end in ends:
+        parts += [nn.GroupNorm(8, 32), end, nn.Conv2d(32, 32, 1)]
+    return nn.Sequential(*parts)
+
+
 def empty(x):
     return x[:, :0].sum(1) + x.mean(1), x[:, 9:9]
 
@@ -82,17 +130,54 @@ CASES = {
     "written in parts": (lambda: cache, [(4, 16, 64)], False),
     "random numbers": (lambda: drawn, [(4, 16, 64)], False),
     "joined": (lambda: joined, [(4, 16, 64)], False),
+    "scaled": (lambda: scaled, [(4, 16, 64)], False),
+    "written after a map": (lambda: rewritten, [(4, 16, 64)], False),
+    "sums": (lambda: summed, [(4, 16, 64)], False),
+    "norms and their ends": (norms, [(2, 4, 32, 32)], False),
+    "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
     "other shapes": (lambda: Attention(0.0), [(4, 16, 64), (2, 40, 64)], False),
 }
 
 
+def _compiled(call):
+    """With the calls of eager, each by itself."""
+    return torch.compile(call, backend=compiled.backend, options={"join": False})
+
+
+def _name(node):
+    return getattr(node.target, "__name__", str(node.target)).partition(".")[0]
+
+
+def near(name, dtype, eager, ours):
+    """Prints how far the results with joined maps lie from eager's, and what was
+    joined; whether that is within the rounding of `dtype`."""
+    far = 0.0
+    for a, b in zip(eager, ours, strict=True):
+        if a.is_floating_point() and a.numel():
+            far = max(far, float((a - b).norm() / a.norm().clamp(min=1e-6)))
+    together = collections.Counter()
+    for graph in GRAPHS:
+        for stretch in graph.runs[0].stretches if graph.runs else []:
+            of = collections.defaultdict(list)
+            for made in stretch.made:
+                for command in made.commands:
+                    of[command].append(_name(made.node))
+            together.update("+".join(some) for some in of.values() if len(some) > 1)
+            tails = [n.meta["tail"] for n in graph.nodes if "tail" in n.meta]
+            together.update(f"group norm+{_name(n)}" for n in tails)
+    print(f"  joined: {far:.1e} from eager, {dict(together)}", flush=True)
+    return far < (1e-5 if dtype == torch.float32 else 2e-2)
+
+
 def run(name, dtype, through):
     """The results of a case's four steps, and its weights and their gradients."""
     make, shapes, trains = CASES[name]
+    torch._dynamo.reset()  # it compiles one script's code eight times at most
     torch.manual_seed(0)
     call = make()
     model = call.to("tt").train(trains) if isinstance(call, nn.Module) else None
+    step_of = torch.optim.SGD(model.parameters(), 0.01, 0.9) if trains else None
     call, given = through(call), []
     for step in range(4):
         x = torch.randn(shapes[step % len(shapes)], device="tt", dtype=torch.float32)
@@ -106,7 +191,44 @@ def run(name, dtype, through):
         if model is not None:
             given += [t.cpu() for t in model.buffers()]
             given += [p.grad.cpu() for p in model.parameters() if p.grad is not None]
+            given += [p.detach().cpu() for p in model.parameters()]
+        if trains:  # it writes what the next run's lists read
+            step_of.step()
     return given
+
+
+def without_room():
+    """Whether a call is right where the memory left is in pieces too short for the
+    list's one block, and is not recorded anew for it."""
+
+    def many(x):
+        parts = [x.softmax(-1) * i for i in range(1, 13)]
+        total = parts[0]
+        for part in parts[1:]:
+            total = total + part
+        return total
+
+    call = _compiled(many)
+    x = torch.randn(512, 1024, device="tt")  # 2 MiB
+    want = many(x).cpu()
+    GRAPHS.clear()
+    first = call(x).cpu(), call(x).cpu()
+    used, _, total = knn._C.memory()
+    piece, left = 1 << 22, 1 << 27
+    rows = (total - used - left) // (1 << 22)
+    whole = torch.zeros(rows, 1 << 20, device="tt")
+    pieces = []
+    while True:
+        try:
+            pieces.append(torch.zeros(piece // 4, device="tt"))
+        except torch.OutOfMemoryError:
+            break
+    del pieces[::2]
+    crowded = call(x).cpu(), call(x).cpu()
+    runs = [len(g.runs) for g in GRAPHS]
+    del whole, pieces
+    after = call(x).cpu()
+    return all(torch.equal(want, y) for y in (*first, *crowded, after)) and runs == [1]
 
 
 def names_its_line():
@@ -127,12 +249,34 @@ def names_its_line():
     return False
 
 
+def names_all_its_lines():
+    """Whether a joined call has the script's line of each of its parts, in the profile
+    and so in an error, when the list is given again."""
+    folder = Path(tempfile.mkdtemp())
+    (folder / "parts.py").write_text(
+        "def parts(x, y):\n    a = x.sin()\n    b = a * y\n    return b.sum(0)\n"
+    )
+    sys.path.insert(0, str(folder))
+    from parts import parts  # noqa: PLC0415
+
+    call, x = torch.compile(parts), torch.randn(64, 64, device="tt")
+    for _ in range(3):
+        call(x, x).cpu()
+    knn.synchronize()
+    knn._C.time(True)
+    call(x, x)
+    knn.synchronize()
+    names = [name for name, *_ in knn._C.time(False)]
+    print(f"  {names}")
+    return len(set(names)) == 1 and all(f"parts.py:{i}" in names[0] for i in (2, 3, 4))
+
+
 def main():
     """A line for each case; 1 where one is not eager's to the bit."""
     build = compiled.Graph.__init__
 
-    def noted(graph, module):
-        build(graph, module)
+    def noted(graph, *given):
+        build(graph, *given)
         GRAPHS.append(graph)
 
     compiled.Graph.__init__ = noted
@@ -141,7 +285,7 @@ def main():
         for dtype in (torch.float32, torch.bfloat16):
             eager = run(name, dtype, lambda f: f)
             GRAPHS.clear()
-            ours = run(name, dtype, torch.compile)
+            ours = run(name, dtype, _compiled)
             same = len(eager) == len(ours) and all(
                 a.dtype == b.dtype and torch.equal(a, b)
                 for a, b in zip(eager, ours, strict=False)
@@ -164,10 +308,16 @@ def main():
                 f"commands of the lists {lists}, outside them {dict(loose)}",
                 flush=True,
             )
+            GRAPHS.clear()
+            wrong += not near(name, dtype, eager, run(name, dtype, torch.compile))
+    fits = without_room()
+    print(f"right where there is no room for the list: {fits}")
     told = names_its_line()
     print(f"an error names the script's line: {told}")
+    parts = names_all_its_lines()
+    print(f"a joined call names the lines of its parts: {parts}")
     knn.close()
-    return int(wrong != 0 or not told)
+    return int(wrong != 0 or not told or not fits or not parts)
 
 
 if __name__ == "__main__":

@@ -37,7 +37,9 @@ a card only when these are done:
 
 Everything else may run at the same time and end in any order. The
 unit is the storage: two calls that write different parts of one storage run one after
-the other, unless they are given `together`, as the parts of one exchange are.
+the other, unless they are given `together`, as the parts of an exchange within the cards are.
+Pages that cross to another card go `alone`: beside calls that load the DRAM they can stop the network on the
+chip for good (Komorebi's `docs/reference/hazards.md`), so nothing runs while they cross.
 
 A call that works on other cards must say so (`crosses`), and it may touch there only what
 its `reads` and `writes` name. Whoever writes a call names every

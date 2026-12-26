@@ -15,6 +15,7 @@
 
 #include "bridge/card/memory.hpp"
 #include "bridge/card/plans.hpp"
+#include "bridge/joined.hpp"
 #include "kernels/plan/contract.hpp"
 
 namespace knn {
@@ -29,6 +30,7 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        int weight_bits() const override;
 
         void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
@@ -60,7 +62,9 @@ namespace knn {
 
         void norms(NormTerm term, Operands inputs, const Tensor& out) override;
         void own(
-            const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+            std::span<const OwnCall> each,
+            std::span<const Tensor> inputs,
+            const Tensor& out
         ) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void softmax_backward(
@@ -166,6 +170,18 @@ namespace knn {
             std::vector<Tensor> operands,
             const KeptPlan& kept,
             const Planner& plan
+        );
+        void map_now(const Program& program, Operands inputs, Operands outputs);
+        void reduce_now(
+            const Fold& how, const Program& program, Operands inputs, const Operand& out
+        );
+        // Holds a map of a graph being recorded, or a reduction of what one makes;
+        // false: it is to be given now.
+        bool put_off(
+            const Program& program,
+            Operands inputs,
+            Operands outputs,
+            const std::optional<Fold>& fold = {}
         );
         // Adds a call given by `kept` to the thread's recorder. operands: with scratch.
         void record(

@@ -12,6 +12,7 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/numerics.hpp"
+#include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
@@ -340,6 +341,13 @@ namespace knn {
     ) const {
         Recorder& recorder = *Recorder::current();
         for (const KeptPlan::Step& from : kept.steps) {
+            for (const uint32_t k : from.writes) {
+                if (recorder.held != nullptr) {
+                    recorder.held->give_readers(operands[k]);
+                }
+            }
+        }
+        for (const KeptPlan::Step& from : kept.steps) {
             Recording::Step step;
             step.name = name;
             const auto name_all = [&](
@@ -413,6 +421,7 @@ namespace knn {
         const char* name, std::vector<Tensor> operands, CallKey key, const Planner& plan
     ) {
         count(name);
+        before_reading(operands);
         const int n = cards();
         const bool tabled = !key.keeps();  // a product: CallKey::none()
         bool keeps = !tabled && poison_ < 0;
@@ -608,6 +617,76 @@ namespace knn {
     }
 
     void CardDevice::map(const Program& program, Operands inputs, Operands outputs) {
+        if (!put_off(program, inputs, outputs)) {
+            map_now(program, inputs, outputs);
+        }
+    }
+
+    bool CardDevice::put_off(
+        const Program& program,
+        Operands inputs,
+        Operands outputs,
+        const std::optional<Fold>& fold
+    ) {
+        Recorder* const recorder = Recorder::current();
+        if (recorder == nullptr || !recorder->joins) {
+            return false;
+        }
+        if (fold && (!recorder->held || !recorder->held->has_maker(inputs[0].base))) {
+            return false;
+        }
+        if (recorder->held == nullptr) {
+            recorder->held = std::make_unique<HeldMaps>(
+                [this](
+                    const Joint& map,
+                    const std::string& op,
+                    const std::vector<int>& nodes
+                ) {
+                    Recorder& to = *Recorder::current();
+                    const size_t first = to.steps();
+                    const std::string where = std::exchange(to.where, {});
+                    const char* const before = std::exchange(current_op(), lasting(op));
+                    if (map.fold) {
+                        reduce_now(*map.fold, map.program, map.inputs, map.outputs[0]);
+                    } else {
+                        map_now(map.program, map.inputs, map.outputs);
+                    }
+                    current_op() = before;
+                    to.where = where;
+                    to.together.push_back({first, to.steps(), nodes});
+                }
+            );
+        }
+        const bool fresh = std::all_of(
+            outputs.begin(), outputs.end(), [&](const Operand& out) {
+                bool whole = true;  // all its memory, an image's pixels as rows too
+                for (int c = 0; c < cards(); ++c) {
+                    whole = whole && in_order(out.views[c], out.base.local(cards(), c));
+                }
+                return (
+                    whole && !recorder->knows(out.base) &&
+                    !recorder->held->has_maker(out.base)
+                );
+            }
+        );
+        if (!fresh || !program.draws.empty()) {
+            return false;
+        }
+        const char *const op = current_op(), *const call = fold ? "reduce" : "map";
+        recorder->held->hold({
+            program,
+            {inputs.begin(), inputs.end()},
+            {outputs.begin(), outputs.end()},
+            (op != nullptr ? op : call) + recorder->where,
+            recorder->node,
+            fold
+        });
+        return true;
+    }
+
+    void CardDevice::map_now(
+        const Program& program, Operands inputs, Operands outputs
+    ) {
         std::vector<Tensor> operands;
         for (const Operands list : {inputs, outputs}) {
             for (const Operand& operand : list) {
@@ -725,31 +804,60 @@ namespace knn {
         Expr values;
         const Value value = values.input(in.dtype());
         values.output(is_float(out.dtype) && !places ? to_f(value) : value);
-        const plan::Program steps = program_of(values.lower());
-        // of a card that holds no elements: what changes no other's term
-        const bool most = op == ReduceOp::max, least = op == ReduceOp::min;
-        const double big = is_float(out.dtype) ? INFINITY : INT32_MAX;
-        const double neutral = most ? -big : least ? big : 0;
-        const Operand whole(out, cards());
-        double count = 1;  // reduced to one, over all cards
+        Fold how{op, dims, correction, 1, {}};
         for (int i = 0; i < in.shape.size(); ++i) {
-            count *= dims >> i & 1 ? static_cast<double>(in.shape[i]) : 1;
+            how.count *= dims >> i & 1 ? static_cast<double>(in.shape[i]) : 1;
         }
-        const plan::Reduction how{
-            static_cast<plan::ReduceOp>(op), dims, correction, count
+        for (const View& view : in.views) {
+            how.sizes.push_back(view.sizes);
+        }
+        const Program program = values.lower();
+        const Operand whole(out, cards());
+        // which of two equal values comes first hangs on how they are rounded
+        const bool sums = op == ReduceOp::sum || op == ReduceOp::mean;
+        if (!sums || !put_off(program, {&in, 1}, {&whole, 1}, how)) {
+            reduce_now(how, program, {&in, 1}, whole);
+        }
+    }
+
+    void CardDevice::reduce_now(
+        const Fold& how, const Program& program, Operands inputs, const Operand& out
+    ) {
+        // of a card that holds no elements: what changes no other's term
+        const bool most = how.op == ReduceOp::max, least = how.op == ReduceOp::min;
+        const double big = is_float(out.dtype()) ? INFINITY : INT32_MAX;
+        const double neutral = most ? -big : least ? big : 0;
+        const plan::Reduction as{
+            static_cast<plan::ReduceOp>(how.op), how.dims, how.correction, how.count
         };
+        std::vector<Tensor> operands{out.base};
+        for (const Operand& in : inputs) {
+            operands.push_back(in.base);
+        }
+        CallKey key = (
+            CallKey::of(
+                how.op, how.dims, how.correction, how.count, program, inputs, out
+            )
+        );
+        for (const Dims& sizes : how.sizes) {
+            key.add(sizes);
+        }
         run("reduce",
-            {out, in.base},
-            CallKey::of(op, dims, correction, in, out),
+            std::move(operands),
+            std::move(key),
             [&](Views& see, const plan::Card& at, Commands& commands) {
-                const plan::View from = see(in), to = see(whole);
-                if (in.local(see.card).count() == 0) {
+                const Dims& sizes = how.sizes[see.card];
+                const plan::View to = see(out);
+                if (sizes.count() == 0) {
                     fill(to, neutral, at, commands);
-                } else {
-                    plan::plan_reduce(
-                        how, steps, {from}, from.sizes, {to}, at, commands
-                    );
+                    return;
                 }
+                std::vector<plan::View> from;
+                for (const Operand& in : inputs) {
+                    from.push_back(see(in));
+                }
+                const plan::Program steps = program_of(program);
+                plan::plan_reduce(as, steps, from, list(sizes), {to}, at, commands);
             });
     }
 
@@ -757,13 +865,14 @@ namespace knn {
 
     // Its program's turn on every worker: loaded, run, and the device's loaded back.
     void CardDevice::own(
-        const OwnCall& call, std::span<const Tensor> inputs, const Tensor& out
+        std::span<const OwnCall> each, std::span<const Tensor> inputs, const Tensor& out
     ) {
         count("own");
         std::vector<Tensor> tensors(inputs.begin(), inputs.end());
         tensors.push_back(out);
         std::vector<std::vector<std::optional<Command>>> calls(4);
         for (int c = 0; c < cards(); ++c) {
+            const OwnCall& call = each[c];
             const auto load_of = [&](const OwnCall::Loaded& program) {
                 Command load;
                 load.handler = KM_HANDLER_LOAD;
@@ -795,6 +904,7 @@ namespace knn {
             calls[3].push_back(clear);
         }
         Recorder::breaks("a class of one's own");
+        before_reading(inputs);
         queue_->alone("own", inputs, {&out, 1}, calls);
     }
 
@@ -1001,6 +1111,10 @@ namespace knn {
 
     nn::Fidelity CardDevice::attention_phases() {
         return numerics::current().fidelity == Fidelity::lofi ? nn::kLoFi : phases();
+    }
+
+    int CardDevice::weight_bits() const {
+        return phases() == nn::kHiFi2 ? 7 : 0;  // nn::Product, `flipped`
     }
 
     nn::Fidelity CardDevice::phases() {

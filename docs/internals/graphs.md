@@ -8,8 +8,8 @@ one for a graph with a tensor on tt, and its own for any other.
 
 torch's tracer gives a graph of aten operators, for inference one, for training one forward and one backward. Its first
 run goes operator by operator through the device as in eager, and a recorder keeps the commands of every call: each
-command's block with the places of its addresses, and which storage each address is of. There is no second planner,
-so a list holds what eager gives, and the results are the same to the bit.
+command's block with the places of its addresses, and which storage each address is of. There is no second planner:
+a list holds what eager gives, but for the maps that are joined.
 
 From the second run on the commands are given at once:
 
@@ -23,6 +23,26 @@ From the second run on the commands are given at once:
 
 For each node of the graph the list has the commands it became, its operands' types and shapes, and its readers
 (`Made`).
+
+## Maps joined
+
+A map that reads what another map has just made continues its program (`native/bridge/joined.hpp`): the result between
+them is not written when nobody else reads it, and is a second result of the one command when somebody does. While a
+graph is recorded a map is held back until another kind of call reads it. The formulas are the operators' own. Joined
+are maps whose results have the same places in the same pages, up to 8 inputs, 4 results and what a program holds; a
+small value that is broadcast is made by itself, not once more for each element.
+
+- **A sum or a mean ends a program** when it alone reads what the maps before it make: the elements are summed as they
+  are made. What somebody else reads too is written by the maps, and the sum reads it from memory.
+- **Order.** Before the first run a map is moved up to the map it reads, over at most 32 nodes and only where all else
+  it needs is there, and so is a sum that alone reads one. The distance is bounded since what is made earlier lies in
+  memory for longer.
+- **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
+  nobody reads its mean or deviation. In training the backward graph reads them, and the norm stays by itself.
+- **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
+
+Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.
+`torch.compile(model, backend="tt", options={"join": False})` keeps every call by itself, to compare.
 
 ## What a list does not hold
 
@@ -45,6 +65,10 @@ list, the graph is recorded again.
   are kept whole. `a, b, c = x` is traced as three selects; their gradients are stacked in one call as in eager.
 - The tensors that a backward graph reads last are freed when its list has been given, not one after another: a
   training step's peak of memory is higher.
+- torch checks its guards before each call, one by one for the weights: 1.2 ms for SDXL's 1,685 inputs. No setting
+  against it is safe for every script, so none is made here. A user whose script does not change its modules can pass
+  `options={"guard_filter_fn": torch.compiler.skip_guard_on_all_nn_modules_unsafe}`: 0.2 ms.
+- Where there is no room for a list's block, its calls are given one by one as in eager.
 - An error of a card names the operator and the script's line, also from a list.
 
 `python tests/face/compiled_on_cards.py` holds it against eager on the cards.

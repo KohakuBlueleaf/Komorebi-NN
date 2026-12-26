@@ -19,15 +19,24 @@
 
 namespace nn::plan {
 
-    // Clock cycles of a core, as attention's planner counts them.
+    // Clock cycles of a core, as attention's planner counts them: fitted to the strip
+    // heights of 36 shapes (tests/kernels/attention_times.py).
     struct Rates {
         double phases[4] = {36, 54, 72, 3600};  // a tile product, by Fidelity
-        double cast = 34;                       // a bf16 tile's way over a NoC
         double issue = 70;                      // a page read by a mover
-        double dram = 360;                      // bytes a cycle, all banks together
         double start = 9500;                    // a command, its first read and its end
-        double exchange = 5000;                 // a round of sums between cores
-        double share = 230;                     // a tile of sums, from core to core
+        // the forward
+        double tile = 200;     // a score tile, beside its products
+        double dram = 210;     // bytes of keys and values a cycle, all banks together
+        double feed = 200;     // a tile of keys and values along its strip
+        double alone = 14000;  // a turn of a core with no strip to share its reads
+        // the gradients
+        double pair = 500;          // a pair of tiles, beside its products
+        double pair_dram = 300;     // bytes a cycle, all banks together
+        double exchange = 2500;     // a round of sums between cores
+        double share = 900;         // a tile of sums, from core to core
+        double pair_alone = 40000;  // a head of a core with no strip
+        uint32_t strip = 0;  // for measurements: the only strip height weighed; 0: all
     };
 
     // What the parts of a product take, in a core's clock cycles.
@@ -40,6 +49,7 @@ namespace nn::plan {
         double turn = 90;        // a tile of a transposed in L1
         double finish = 77.1;    // a tile of sums to its result
         double begin = 64;       // a tile of sums that begins as a bias
+        double flip = 250;       // a tile of a flipped product's result, turned
         double exchange = 4036;  // sums between a band's cores, a block
         double share = 451;      // a tile of sums, from core to core
         double start = 11000;    // a command, its first read and its end
@@ -88,7 +98,7 @@ namespace nn::plan {
     inline bool straight(const Product& p) {
         return (
             p.groups * p.pieces == 1 && p.split_x * p.split_y == 1 &&
-            p.fidelity != kVector && (!p.biased || p.joined)
+            p.fidelity != kVector && !p.flipped && (!p.biased || p.joined)
         );
     }
 
@@ -203,7 +213,7 @@ namespace nn::plan {
             cycles += sums * costs.begin;
         }
         if (!straight(p)) {
-            cycles += sums / shares * costs.finish;
+            cycles += sums / shares * (costs.finish + (p.flipped ? costs.flip : 0));
         }
         if (shares > 1) {
             cycles += blocks_of(p) * costs.exchange + sums * costs.share;
@@ -1136,8 +1146,12 @@ namespace nn::plan {
         const auto within = [&](int64_t end) {
             return height % 32 == 0 || end <= height;
         };
-        // A dimension of size 1 has any stride: the other says how the tiles lie.
-        const bool plain = (rows == 1 || down == width) && (columns == 1 || along == 1);
+        // A dimension of size 1 has any stride: the other says how the tiles lie. In a
+        // storage of one column a step of 1 is a row.
+        const bool plain = (
+            (rows == 1 || down == width) &&
+            (columns == 1 || (along == 1 && columns <= width))
+        );
         const bool turned = (
             !plain && (rows == 1 || down == 1) && (columns == 1 || along == width)
         );
@@ -1412,6 +1426,10 @@ namespace nn::plan {
         p.joined = (
             p.biased && p.fidelity != kVector && p.a.type == kBf16 &&
             p.b.type == kBf16 && p.bias.type == kBf16
+        );
+        p.flipped = (
+            p.flipped && p.fidelity != kVector && p.a.type == kBf16 &&
+            p.b.type == kBf16 && !p.a.turned && (!p.biased || p.joined)
         );
         // Past the channels' end one operand's elements are made zero; compute does it
         // to both on the vector unit.
@@ -1727,10 +1745,18 @@ namespace nn::plan {
             p.b.steps[0] = group;
             return true;
         };
-        if (!weight_pages(weights)) {
-            weight_pages(View::whole(kept(weights, card, commands)));
+        if (!weight_pages(weights)) {  // a copy, outputs by channels
+            View& w = weights;
+            const size_t last = w.sizes.size() - 1;
+            std::swap(w.sizes[last - 1], w.sizes[last]);
+            std::swap(w.strides[last - 1], w.strides[last]);
+            View copy = View::whole(kept(w, card, commands));
+            std::swap(copy.sizes[last - 1], copy.sizes[last]);
+            std::swap(copy.strides[last - 1], copy.strides[last]);
+            weight_pages(copy);
         }
 
+        p.flipped = p.b.turned;
         p.taps = taps;
         p.rest = each % 32;
         p.channels = up(each, 32);
