@@ -42,7 +42,9 @@ small value that is broadcast is made by itself, not once more for each element.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
 
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.
-`torch.compile(model, backend="tt", options={"join": False})` keeps every call by itself, to compare.
+`torch.compile(model, backend="tt", options={"join": False})` keeps every call by itself, to compare. The same holds for
+a cast there and back that the script writes itself, `x.bfloat16().float()`, in a straight-through estimator or a
+quantiser made of casts: between joined maps it does not round, and with `"join": False` it does.
 
 ## What a list does not hold
 
@@ -56,6 +58,10 @@ A list is for tensors that lie as they did: shape, type, strides, layout, and th
 shape records a list of its own, and up to 16 are kept for a graph. When a tensor lies in another way than in every
 list, the graph is recorded again.
 
+An input that is a part of a larger tensor may be in another place of it at each call, such as a sampler's
+`timesteps[i]` or a loader's `data[i : i + n]`. One of up to 1,024 elements is copied before each run, which is one
+command. A larger one is copied from the call on that finds it in another place; that call records the graph once more.
+
 ## Against eager
 
 - A functional graph copies where eager writes in place. A write into a part of a tensor that nobody reads later is
@@ -65,7 +71,8 @@ list, the graph is recorded again.
   are kept whole. `a, b, c = x` is traced as three selects; their gradients are stacked in one call as in eager.
 - The tensors that a backward graph reads last are freed when its list has been given, not one after another: a
   training step's peak of memory is higher.
-- torch checks its guards before each call, one by one for the weights: 1.2 ms for SDXL's 1,685 inputs. No setting
+- torch checks its guards before each call, one by one for the weights: for SDXL's 1,685 inputs
+  1.2 ms on a quiet host, 3 to 8 on a busy one, in which the card has nothing of the call yet. No setting
   against it is safe for every script, so none is made here. A user whose script does not change its modules can pass
   `options={"guard_filter_fn": torch.compiler.skip_guard_on_all_nn_modules_unsafe}`: 0.2 ms.
 - Where there is no room for a list's block, its calls are given one by one as in eager.

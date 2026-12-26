@@ -18,7 +18,8 @@ namespace nn {
             uint32_t goes = 0;
             [[maybe_unused]] uint32_t number = 0;
             ((goes |= NN_STEP(parts, number++)), ...);
-            return goes != 0;
+            // A part may end in a step that says nothing went on, and be the last to.
+            return goes != 0 || (parts.done() && ...);
         };
         while (!(parts.done() && ...)) {
             if (step()) {
