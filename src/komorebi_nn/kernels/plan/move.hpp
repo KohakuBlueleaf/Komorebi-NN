@@ -511,13 +511,33 @@ namespace nn::plan {
         }
     }
 
+    // A command's block of `blocks`, and back.
+    inline std::vector<uint8_t> packed(const Blocks& blocks) {
+        std::vector<uint8_t> bytes;
+        const auto* const all = reinterpret_cast<const uint8_t*>(&blocks);
+        each_part(blocks, [&](uint32_t at, uint32_t count) {
+            bytes.insert(bytes.end(), all + at, all + at + count);
+        });
+        return bytes;
+    }
+
+    inline Blocks unpacked(const std::vector<uint8_t>& bytes) {
+        Blocks blocks{};
+        const uint8_t* next = bytes.data();
+        each_part(blocks, [&](uint32_t at, uint32_t count) {
+            std::memcpy(reinterpret_cast<uint8_t*>(&blocks) + at, next, count);
+            next += count;
+        });
+        return blocks;
+    }
+
     inline Command command_of(const Blocks& blocks, const Card& card) {
         Command command;
         command.kernel = Kernel::move_blocks;
         command.cores = std::min(card.cores, blocks.count);
         command.reads = {blocks.from.side.address};
         command.writes = {blocks.to.side.address};
-        command.block = bytes_of(blocks);
+        command.block = packed(blocks);
         return command;
     }
 
@@ -736,6 +756,7 @@ namespace nn::plan {
         }
         command.writes = {to.store.address};
         command.block = bytes_of(move);
+        command.block.resize(used_bytes(move));
         commands.push_back(std::move(command));
     }
 
@@ -744,14 +765,13 @@ namespace nn::plan {
         if (command.kernel != Kernel::move_blocks || next.kernel != command.kernel) {
             return false;
         }
-        Blocks all, more;
-        std::memcpy(&all, command.block.data(), sizeof(all));
-        std::memcpy(&more, next.block.data(), sizeof(more));
+        Blocks all = unpacked(command.block);
+        const Blocks more = unpacked(next.block);
         if (all.keep || more.keep || !add_part(all, more, card)) {
             return false;
         }
         command.cores = std::min(card.cores, all.count);
-        command.block = bytes_of(all);
+        command.block = packed(all);
         command.reads.push_back(next.reads[0]);
         return true;
     }

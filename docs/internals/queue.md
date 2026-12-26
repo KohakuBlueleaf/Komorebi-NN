@@ -140,7 +140,7 @@ The list is 2048 lines of 64 bytes in the X280's local memory, written by the ho
 write-combined window, 0.25 us a line. A line carries its number in each of its four 16-byte
 parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
 words of a kernel's descriptor (at most 256 words, which the cores read as the command's
-block). A place is used again once its call is done; a host that is 2048 lines ahead waits.
+block; every word costs, so a descriptor's arrays go with the entries in use alone). A place is used again once its call is done; a host that is 2048 lines ahead waits.
 Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
 then its done word is 0, which reads as "done" for numbers just below 2^32.
 

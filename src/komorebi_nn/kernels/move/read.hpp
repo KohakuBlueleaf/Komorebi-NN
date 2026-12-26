@@ -416,12 +416,17 @@ namespace nn {
         uint32_t size,
         uint64_t outside
     ) {
-        if (block.bytes != sizeof(Move)) {
+        Move move;  // with the loops in use alone
+        if (block.bytes < offsetof(Move, loops) || block.bytes > sizeof(Move)) {
             return false;
         }
-        const Move move = (
-            *reinterpret_cast<const Move*>(reinterpret_cast<uint32_t>(block.words))
-        );
+        for (uint32_t i = 0; i < block.bytes / 4; ++i) {
+            reinterpret_cast<uint32_t*>(&move)[i] = block.words[i];
+        }
+        asm volatile("" ::: "memory");
+        if (block.bytes != used_bytes(move)) {
+            return false;
+        }
         const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
         Lists<Core> lists(core, arena, kMoveRoom, tokens.work, tokens.drained);
         Mover<Core> mover(core, move, arena, tokens, lists, outside);

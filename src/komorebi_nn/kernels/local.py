@@ -158,10 +158,9 @@ class Local(
             if (!nn::enter(movement, command)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::write_blocks(
-                    movement, block, at, ready, done, freed, rank, size
+                    movement, at, ready, done, freed, rank, size
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[

@@ -10,7 +10,14 @@ import numpy as np
 from card import BLOCKS, CORES, Memory, Tensor, card_base
 from move_cases import case_of
 
-WAY = 281  # the byte `way` of nn::Blocks
+
+def way_of(block):
+    """The `way` of a command's nn::Blocks: it comes behind both sides, whose spans are
+    as many as each says."""
+    at = 0
+    for _ in range(2):
+        at += 60 + 12 * int.from_bytes(block[at + 56 : at + 58], "little")
+    return block[at + 17]
 
 
 def draw(args, memory):
@@ -81,7 +88,7 @@ def main():
         ran[kind] += 1
         for kernel, _, block in commands:
             if kernel == BLOCKS:
-                ways["blocks, way " + str(block[WAY])] += 1
+                ways["blocks, way " + str(way_of(block))] += 1
                 continue
             ways["copy"] += 1
             ways["divided"] += block[15]

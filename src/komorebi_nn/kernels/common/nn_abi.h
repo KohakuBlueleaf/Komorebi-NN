@@ -2,6 +2,7 @@
 // (plan/) and the cores read as the command's block. Plain data, no tt-metal.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace nn {
@@ -74,5 +75,11 @@ namespace nn {
     };
 
     static_assert(sizeof(Move) <= kBlockBytes);
+
+    // The bytes of a move without the loops it does not have: a command's block.
+    inline uint32_t used_bytes(const Move& move) {
+        const uint32_t loops = move.loops_m + move.loops_r + move.loops_c;
+        return offsetof(Move, loops) + loops * sizeof(Loop);
+    }
 
 }  // namespace nn
