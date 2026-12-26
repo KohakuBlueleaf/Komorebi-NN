@@ -217,6 +217,13 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
   and its derivative e (1 + e - 3 V + 2 w0 t) / (1 + e)^2, or 1 less that. The two gradients take
   e to 2^-18 so that the difference at their zero holds.
 
+`turn_pairs` turns each pair of columns (re, im) of the last dim to (-im, re), the second half
+of a rotary embedding over pairs: `x cos + turn_pairs(x) sin` is one command where diffusers'
+`apply_rotary_emb` makes some eight. The vector unit holds the even and the odd columns of four
+rows in vectors of their own, so a turn is two loads, a negation and two stores. The result lies
+as its values do, so the program turns none of its operands' orders into it. Flux's query of one
+image (1 x 4,608 x 24 x 128, bf16) takes 0.24 ms on one card, where the operators alone take 3.4.
+
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the

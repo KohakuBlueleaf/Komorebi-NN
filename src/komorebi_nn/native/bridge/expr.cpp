@@ -89,6 +89,7 @@ namespace knn {
             {"to_i", 1, Takes::f},
             {"bits_f", 1, Takes::i},
             {"bits_i", 1, Takes::f},
+            {"turn_pairs", 1, Takes::f},
         };
         static_assert(std::size(kOps) == static_cast<size_t>(Op::count_));
 

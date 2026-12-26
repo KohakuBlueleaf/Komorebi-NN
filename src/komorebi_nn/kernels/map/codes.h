@@ -115,6 +115,8 @@ namespace nn {
         kMulAdd,
         kMulSub,
         kSubMul,
+        // f: each pair of columns (re, im) of a tile, to (-im, re)
+        kTurnPairs,
         kCodes
     };
 
