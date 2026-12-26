@@ -48,7 +48,8 @@ run, set it for the prebuild too.
 What the build and tt-metal report, the kernel and L1 tables and tt-metal's log lines, goes to
 `komorebi-nn-card<N>.log` in Komorebi's cache, written anew by each process; a card that does not open prints the file's
 path. Komorebi's own examples print their report; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set,
-tt-metal's lines go there instead.
+tt-metal's lines go there instead. tt-metal's reports, which it would write into a folder `generated` where the script
+runs, go to `komorebi-nn-card<N>/` beside the log, or where `TT_METAL_LOGS_PATH` says.
 
 ## An RMS norm written out
 

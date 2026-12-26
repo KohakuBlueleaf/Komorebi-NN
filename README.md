@@ -89,6 +89,9 @@ there and details are not; the pictures of a longer training are under [Results]
 [mlp.py](examples/mlp.py) trains a small network on the card and on the CPU from the same start, their losses side by
 side. [classifier.py](examples/classifier.py) trains a vision transformer on the same images, and
 [language.py](examples/language.py) a transformer on the text of Python's manual, from which it then writes.
+[sdxl.py](examples/sdxl.py) draws with SDXL through diffusers, with `--compile` through `torch.compile`, and
+[qwen.py](examples/qwen.py) has a language model of transformers write, learn a sentence in ten steps, and write again;
+`pip install diffusers transformers accelerate` for these.
 [own_kernel.py](examples/own_kernel.py) writes an operation of its own as a formula, the gate of a SwiGLU layer with its
 gradient, and trains with it; [Kernels of your own](docs/own_kernels.md) says how.
 
@@ -100,6 +103,9 @@ with torch.autocast("tt", dtype=torch.bfloat16):  # products in bf16, the matrix
     loss = model(x).square().mean()
 torch.save(model.state_dict(), "model.pt")  # load it elsewhere with map_location="cpu"
 ```
+
+In diffusers, transformers and accelerate name the device as you would name `cuda`: `.to("tt")`, `device_map="tt"`,
+`torch.Generator("tt")`. `Trainer(bf16=True)` and `Accelerator()` find the card by themselves.
 
 **No card at hand?** `KOMOREBI_NN_DEVICE=host` runs the same calls on the CPU: right, but slow, for trying code. It
 warns where a card would raise.
