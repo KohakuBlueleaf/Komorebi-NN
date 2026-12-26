@@ -1,11 +1,15 @@
 """Builds komorebi_nn._C, the native half: it needs a C++20 compiler, torch and
 Komorebi. What needs tt-metal (native/cards) is built when cards are first opened."""
 
+import os
 from pathlib import Path
 
 import komorebi
 from setuptools import setup
-from torch.utils.cpp_extension import BuildExtension, CppExtension
+
+# torch would load this very package, whose native half is yet to be built
+os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
+from torch.utils.cpp_extension import BuildExtension, CppExtension  # noqa: E402
 
 PACKAGE = Path("src/komorebi_nn")
 NATIVE = PACKAGE / "native"

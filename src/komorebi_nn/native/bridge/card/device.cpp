@@ -751,15 +751,20 @@ namespace knn {
     }
 
     void CardDevice::matmul(
-        const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+        const Operand& a,
+        const Operand& b,
+        const Operand& bias,
+        const Operand& plus,
+        const Tensor& out
     ) {
         product(
             "matmul",
-            {&a, &b, &bias},
+            {&a, &b, &bias, &plus},
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
-                const plan::View* plus = bias.base ? &in[2] : nullptr;
-                return plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
+                const plan::View* row = bias.base ? &in[2] : nullptr;
+                const plan::View* sum = plus.base ? &in[3] : nullptr;
+                return plan::plan_matmul(in[0], in[1], row, sum, to, fidelity, at...);
             }
         );
     }
@@ -768,19 +773,21 @@ namespace knn {
         const Operand& x,
         const Operand& w,
         const Operand& bias,
+        const Operand& plus,
         const Window& window,
         const Operand& out
     ) {
         const plan::Window how = window_of(window);
         product(
             "conv",
-            {&x, &w, &bias},
+            {&x, &w, &bias, &plus},
             out.base,
             [&](int c, const auto& in, const auto& to, auto fidelity, auto&... at) {
-                const plan::View* plus = bias.base ? &in[2] : nullptr;
+                const plan::View* line = bias.base ? &in[2] : nullptr;
+                const plan::View* sum = plus.base ? &in[3] : nullptr;
                 const std::vector<int64_t> sizes = list(out.views[c].sizes);
-                return (
-                    plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...)
+                return plan::plan_conv(
+                    in[0], in[1], line, sum, how, sizes, to, fidelity, at...
                 );
             }
         );
@@ -1065,8 +1072,13 @@ namespace knn {
 
     namespace {
 
-        void plain_attention(const Attention& how, const Operand& q, const Operand& k) {
-            const bool plain = !(how.mask && how.causal) && how.offsets_q.empty();
+        // `rows`: a mask and causal together, where the forward reads its rows.
+        void plain_attention(
+            const Attention& how, const Operand& q, const Operand& k, bool rows = false
+        ) {
+            const bool plain = (
+                !(how.mask && how.causal && !rows) && how.offsets_q.empty()
+            );
             if (!plain || q.shape[1] % k.shape[1] != 0 || how.scale < kLeastScale) {
                 throw Error(
                     "attention: a mask with causal, packed sequences and a scale below "
@@ -1152,7 +1164,11 @@ namespace knn {
         const Operand& out,
         const Tensor& lse
     ) {
-        plain_attention(how, q, k);
+        const Dims kept = how.mask ? how.mask.shape : Dims{};
+        const bool rows = (
+            kept.size() == 4 && kept[2] == 1 && kept[3] == k.shape[2] && k.shape[2] > 1
+        );
+        plain_attention(how, q, k, rows);
         std::vector<Tensor> operands{q.base, k.base, v.base, out.base};
         if (lse) {
             operands.push_back(lse);

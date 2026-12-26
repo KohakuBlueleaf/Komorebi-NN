@@ -61,7 +61,7 @@ def main():
             out = card.Tensor(memory, args.dtype, out_shape, True)
             if len(shape) == 2:
                 words = [*a.words(), *b.words(), *out.words()]
-                plan = memory.plan("nn_plan_matmul", words, 0, phases - 2)
+                plan = memory.plan("nn_plan_matmul", words, 0, 0, phases - 2)
             else:
                 inner = [int(np.prod(size[i + 1 :])) for i in range(len(size))]
                 x_view = [batch, channels, *size], [
@@ -75,7 +75,7 @@ def main():
                 window += [v for v in (stride, pad, 1) for _ in size]
                 words = [*a.words(*x_view), *b.words(*w_view), *out.words()]
                 plan = memory.plan(
-                    "nn_plan_conv", words, memory.words(window), 0, phases - 2
+                    "nn_plan_conv", words, memory.words(window), 0, 0, phases - 2
                 )
             calls.append(plan)
             rows.append((name, shape, phases, left, right, out, memory.estimate()))

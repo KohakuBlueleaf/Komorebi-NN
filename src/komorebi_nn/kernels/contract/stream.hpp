@@ -124,6 +124,11 @@ namespace nn {
             return arrive() | release();
         }
 
+        // The parts that have come.
+        uint32_t came() const {
+            return next_;
+        }
+
         // After done(): no message to this core is under way.
         void clear() {
             for (uint32_t place = 0; place < route_.places(); ++place) {

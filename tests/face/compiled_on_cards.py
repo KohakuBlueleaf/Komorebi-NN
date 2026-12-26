@@ -142,6 +142,36 @@ class WrittenOut(nn.Module):
         return first + second + other, more, self.weight * again + variance
 
 
+class Sums(nn.Module):
+    """Products with an add behind: alone, through views and a factor of 1, two of one
+    add, on an image, and those that keep it: read twice, broadcast, by a factor."""
+
+    def __init__(self):
+        super().__init__()
+        self.line = nn.ModuleList(nn.Linear(64, 64, bias=k % 2 == 0) for k in range(8))
+        self.conv = nn.ModuleList(nn.Conv2d(64, 64, k, 1, k // 2) for k in (3, 1, 3, 1))
+        self.up = nn.ConvTranspose2d(64, 64, 1)
+
+    def forward(self, x):
+        a, b, c, d, e, f, g, h = self.line
+        x = a(x) + x
+        x = x + b(x) / 1.0
+        x = c(x) + d(x)
+        n, _, w = x.shape
+        image = x.transpose(1, 2).reshape(n, w, 4, 4)
+        first, short, second, last = self.conv
+        image = short(image) + first(image)
+        flat = image.permute(0, 2, 3, 1).reshape(n, 16, w)
+        back = e(flat).view(n, 4, 4, w).permute(0, 3, 1, 2).contiguous()
+        image = second(back + image).add(image, alpha=2) + last(image)
+        image = self.up(image) + image
+        flat = image.flatten(2).mT
+        twice = f(flat)
+        level = g(flat.mean(1, keepdim=True)) + flat
+        whole = flat @ flat.mT + x @ x.mT
+        return h(level + twice) + x, twice * 2, whole
+
+
 def empty(x):
     return x[:, :0].sum(1) + x.mean(1), x[:, 9:9]
 
@@ -163,9 +193,16 @@ CASES = {
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "RMS norms written out": (WrittenOut, [(4, 16, 64)], False),
     "RMS norms, trained": (WrittenOut, [(4, 16, 64)], True),
+    "sums in products": (Sums, [(4, 16, 64)], False),
+    "sums in products, trained": (Sums, [(4, 16, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
     "other shapes": (lambda: Attention(0.0), [(4, 16, 64), (2, 40, 64)], False),
 }
+
+
+#: A gradient there lies in memory otherwise than in eager, equal to the bit, and the
+#: sum over it for a bias is rounded in another order.
+SUMMED_OTHERWISE = {("sums in products, trained", torch.float32)}
 
 
 def _compiled(call):
@@ -192,8 +229,9 @@ def near(name, dtype, eager, ours):
                 for command in made.commands:
                     of[command].append(_name(made.node))
             together.update("+".join(some) for some in of.values() if len(some) > 1)
-            tails = [n.meta["tail"] for n in graph.nodes if "tail" in n.meta]
-            together.update(f"group norm+{_name(n)}" for n in tails)
+            made = [n for n in graph.nodes if "tail" in n.meta]
+            tails = [f"{_name(n)}+{_name(n.meta['tail'])}" for n in made]
+            together.update(tails)
     print(f"  joined: {far:.1e} from eager, {dict(together)}", flush=True)
     return far < (1e-5 if dtype == torch.float32 else 2e-2)
 
@@ -454,6 +492,8 @@ def main():
                 a.dtype == b.dtype and torch.equal(a, b)
                 for a, b in zip(eager, ours, strict=False)
             )
+            if (name, dtype) in SUMMED_OTHERWISE and not same:
+                same = near(name, dtype, eager, ours)
             lists = [
                 [s.listed.steps if s.listed else 0 for s in run.stretches]
                 for graph in GRAPHS

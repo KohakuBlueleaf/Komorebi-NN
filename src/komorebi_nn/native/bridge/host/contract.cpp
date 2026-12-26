@@ -3,7 +3,11 @@
 namespace knn::host {
 
     void HostDevice::matmul(
-        const Operand& a_in, const Operand& b_in, const Operand& bias, const Tensor& out
+        const Operand& a_in,
+        const Operand& b_in,
+        const Operand& bias,
+        const Operand& plus,
+        const Tensor& out
     ) {
         count("matmul");
         for (int c = 0; c < cards_; ++c) {
@@ -40,6 +44,10 @@ namespace knn::host {
             });
             for (size_t e = 0; bias && e < y.size(); ++e) {
                 y[e] += add[e % n];
+            }
+            const std::vector<double> more = read(plus, c);
+            for (size_t e = 0; plus && e < y.size(); ++e) {
+                y[e] += more[e];
             }
             store(out, cards_, c, y);
         }
@@ -123,6 +131,7 @@ namespace knn::host {
         const Operand& x_in,
         const Operand& w_in,
         const Operand& bias,
+        const Operand& plus,
         const Window& window,
         const Operand& out
     ) {
@@ -144,6 +153,10 @@ namespace knn::host {
                 each<1>(shape, {by}, [&](int64_t e, auto at) {
                     y[e] += b[at[0]];
                 });
+            }
+            const std::vector<double> more = read(plus, c);
+            for (size_t e = 0; plus && e < y.size(); ++e) {
+                y[e] += more[e];
             }
             store(out, c, y);
         }

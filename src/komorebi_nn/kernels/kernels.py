@@ -19,9 +19,9 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias; sums packed, whole, come; an attention's result (of
-    # its gradients, one of the two places for them); a product's results for mover A, for
-    # mover B.
+    # Tokens: parts of a, of b; a bias; sums packed, whole, come; what is added; an
+    # attention's result (of its gradients, one of the two places for them); a product's
+    # results for mover A, for mover B.
     ready_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 16, 4] = km.own(push="mover_b", raw=True)
     bias: km.L1[km.u32, 2, 4] = km.own(push="mover_b", raw=True)
@@ -29,6 +29,7 @@ class Kernels(
     stepped: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
     summed: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
     came: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
+    plus: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
     made: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
     results_a: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
     results_b: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
@@ -90,7 +91,7 @@ class Kernels(
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
                 {words, ready_a, ready_b, packed, summed, came, results_b, 0,
-                 bias, results_a}
+                 bias, results_a, plus}
             );
             """,
             takes=[
@@ -102,6 +103,7 @@ class Kernels(
                 self.packed,
                 self.summed,
                 self.came,
+                self.plus,
                 self.results_a,
                 self.results_b,
                 self.a_bf16,
@@ -134,7 +136,7 @@ class Kernels(
                     get_write_ptr(arena),
                     get_write_ptr(cells),
                     ready_b,
-                    {bias, summed, came, results_b}
+                    {bias, summed, came, results_b, plus}
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -144,6 +146,7 @@ class Kernels(
                 self.bias,
                 self.summed,
                 self.came,
+                self.plus,
                 self.results_b,
                 self.left_a,
                 self.left_b,
