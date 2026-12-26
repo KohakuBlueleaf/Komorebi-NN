@@ -197,6 +197,50 @@ def run(name, dtype, through):
     return given
 
 
+def moved():
+    """How often a graph is recorded for eight calls as a sampler and a loader make
+    them, and whether the results are eager's: one line a case, true where the third
+    call and the later ones are given from a list."""
+
+    def call(x, t):
+        level = t.expand(x.shape[0])[:, None].float() * 0.01
+        return (x * level.to(x.dtype) + 1).tanh() @ x.transpose(-1, -2)
+
+    def late(x, t):  # the part is read behind random numbers alone
+        y = (x @ x.transpose(-1, -2)) + torch.rand_like(x[:, :1]) * 0
+        return y * t.float()
+
+    times, data = torch.linspace(999, 1, 8), torch.randn(8 * 64, 128)
+    ways = {
+        "views of one element": (call, [(data[:64], times[i]) for i in range(8)]),
+        "of an integer": (call, [(data[:64], times.long()[i]) for i in range(8)]),
+        "of its own": (call, [(data[:64], times[i].clone()) for i in range(8)]),
+        "views of rows": (call, [(data[64 * i :][:64], times[0]) for i in range(8)]),
+        "read late": (late, [(data[:64], times[i]) for i in range(8)]),
+    }
+    good, first = True, compiled.Graph._first
+    for name, (what, given) in ways.items():
+        torch._dynamo.reset()
+        firsts = []
+        compiled.Graph._first = lambda g, *a, to=firsts: to.append(1) or first(g, *a)
+        ours, counts, same = _compiled(what), [], True
+        whole = {}
+        for x, t in given:
+            pair = []
+            for one in (x, t):  # as the host has it: a view of a tensor on the card
+                base = one if one._base is None else one._base
+                if id(base) not in whole:
+                    whole[id(base)] = base.to("tt")
+                at = (one.shape, one.stride(), one.storage_offset())
+                pair.append(whole[id(base)].as_strided(*at))
+            same &= torch.equal(what(*pair).cpu(), ours(*pair).cpu())
+            counts.append(len(firsts))
+        compiled.Graph._first = first
+        print(f"  {name}: same {same}, recorded after each call {counts}")
+        good &= same and counts[-1] == counts[2]
+    return good
+
+
 def without_room():
     """Whether a call is right where the memory left is in pieces too short for the
     list's one block, and is not recorded anew for it."""
@@ -310,6 +354,8 @@ def main():
             )
             GRAPHS.clear()
             wrong += not near(name, dtype, eager, run(name, dtype, torch.compile))
+    stays = moved()
+    print(f"a part of a tensor in another place needs no new list: {stays}")
     fits = without_room()
     print(f"right where there is no room for the list: {fits}")
     told = names_its_line()
@@ -317,7 +363,7 @@ def main():
     parts = names_all_its_lines()
     print(f"a joined call names the lines of its parts: {parts}")
     knn.close()
-    return int(wrong != 0 or not told or not fits or not parts)
+    return int(wrong != 0 or not told or not fits or not parts or not stays)
 
 
 if __name__ == "__main__":
