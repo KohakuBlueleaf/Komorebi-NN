@@ -78,6 +78,7 @@ namespace knn {
     };
 
     class CardStorage;
+    struct Recording;
 
     // What becomes of a storage's values, for the calls that read them: it outlives the
     // storage. Under the queue's lock.
@@ -138,6 +139,10 @@ namespace knn {
             std::span<const Tensor> writes,
             std::span<const std::vector<std::optional<Command>>> calls
         );
+
+        // The calls of a list kept, in their order, each as call() gives it. outside:
+        // the storages of its slots that have a number there. The last one's number.
+        uint64_t replay(const Recording& list, std::span<const Tensor> outside);
 
         // on: every call is done, and those of other threads wait until hold(false), so
         // that the session's own commands do not come between the queue's.
@@ -327,9 +332,11 @@ namespace knn {
 
         std::vector<Part> parts;
         const uint32_t banks;
+        const uint64_t id = next_id();  // of this storage alone, ever
 
     private:
         friend class Queue;
+        static uint64_t next_id();
         std::shared_ptr<Queue> queue_;
         std::shared_ptr<Fate> fate_;
         Uses reads_, writes_;

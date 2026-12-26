@@ -1,7 +1,7 @@
-// The way of a product's broadcasts over the NoC, by the chip's documentation: along
-// the caster's row, in the NoC's one sense and round the edge if need be, to the
-// rectangle's first column; along that column to its last row; along each of its rows.
-// Two broadcasts that pass one router can stop the NoC.
+// The way of the products' and attentions' broadcasts over the NoC, by the chip's
+// documentation: along the caster's row, in the NoC's one sense and round the edge if
+// need be, to the rectangle's first column; along that column to its last row; along
+// each of its rows. Two broadcasts that pass one router can stop the NoC.
 #pragma once
 
 #include <cstdint>
@@ -88,6 +88,21 @@ namespace routes {
     }
 
     // 0, or 1 + a core whose broadcast meets another core's.
+    inline uint32_t meet(const std::vector<Cast>& casts) {
+        std::map<std::pair<uint32_t, int>, uint32_t> passes;  // a router's caster
+        for (const Cast& cast : casts) {
+            for (const int router : cast.routers) {
+                const auto [at, added] = passes.try_emplace(
+                    {cast.noc, router}, cast.core
+                );
+                if (!added && at->second != cast.core) {
+                    return 1 + cast.core;
+                }
+            }
+        }
+        return 0;
+    }
+
     inline uint32_t meet(const nn::Product& p, uint32_t cores) {
         std::vector<Cast> casts;
         for (uint32_t core = 0; core < cores; ++core) {
@@ -103,18 +118,35 @@ namespace routes {
                 add(casts, here.b, p.panels, p.grid_x, 1 ^ p.swapped, p.lanes_b);
             }
         }
-        std::map<std::pair<uint32_t, int>, uint32_t> passes;  // a router's caster
-        for (const Cast& cast : casts) {
-            for (const int router : cast.routers) {
-                const auto [at, added] = passes.try_emplace(
-                    {cast.noc, router}, cast.core
-                );
-                if (!added && at->second != cast.core) {
-                    return 1 + cast.core;
-                }
+        return meet(casts);
+    }
+
+    // Of the keys of an attention or its gradients, cast down strips of a grid column,
+    // the first lane on NoC 1 (whole_chunks in contract/stream.hpp). `far`: by the
+    // first core of each strip instead, where NoC 1 leaves it, which no kernel does.
+    template <typename Seat, typename Plan>
+    inline uint32_t meet_down(const Plan& p, uint32_t cores, bool far) {
+        std::vector<Cast> casts;
+        for (uint32_t core = 0; core < cores; ++core) {
+            const Seat here(p, core);
+            if (!here.in || here.strip.rank != 0) {
+                continue;
+            }
+            const nn::Group group{here.x, here.strip.first, 0, 1, 1, here.strip.count};
+            if (far && p.strip > 1) {
+                casts.push_back(cast(
+                    1,
+                    core,
+                    group.core(0, p.grid_x),
+                    group.core(p.strip - 1, p.grid_x),
+                    p.grid_x
+                ));
+            } else {
+                const uint8_t none[nn::kPanels] = {0xFF, 0xFF, 0xFF, 0xFF};
+                add(casts, group, none, p.grid_x, 1, p.lanes);
             }
         }
-        return 0;
+        return meet(casts);
     }
 
 }  // namespace routes

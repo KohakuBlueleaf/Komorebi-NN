@@ -11,3 +11,4 @@
 #include "bridge/host/storage.cpp"
 #include "bridge/numerics.cpp"
 #include "bridge/placing.cpp"
+#include "bridge/recorder.cpp"

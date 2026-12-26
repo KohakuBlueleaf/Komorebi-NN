@@ -8,6 +8,7 @@
 
 #include "bridge/bridge.hpp"
 #include "komorebi/abi/km_abi.h"
+#include "queue/recording.hpp"
 
 namespace knn {
 
@@ -60,6 +61,11 @@ namespace knn {
         queue_(std::move(queue)),
         fate_(std::make_shared<Fate>()) {
         fate_->storage = this;
+    }
+
+    uint64_t CardStorage::next_id() {
+        static std::atomic<uint64_t> last = 0;
+        return ++last;
     }
 
     CardStorage::~CardStorage() {
@@ -297,6 +303,100 @@ namespace knn {
         freed_.wait(lock, [&] {
             return !holder_ || *holder_ == std::this_thread::get_id();
         });
+    }
+
+    uint64_t Queue::replay(const Recording& list, std::span<const Tensor> outside) {
+        Tensor inner;  // all that lies inside
+        if (std::any_of(list.inside.begin(), list.inside.end(), [](uint64_t bytes) {
+            return bytes != 0;
+        })) {
+            inner.storage = allocate(list.inside);
+        }
+        const auto held = [&](uint32_t slot) -> const std::shared_ptr<Storage>& {
+            const Recording::Slot& at = list.slots[slot];
+            return (
+                at.inside()
+                    ? inner.storage
+                    : at.fixed
+                        ? at.fixed
+                        : outside[at.outside].storage
+            );
+        };
+        const auto part_of = [&](uint32_t slot, size_t card) {
+            const auto& storage = static_cast<const CardStorage&>(*held(slot));
+            const Recording::Slot& at = list.slots[slot];
+            return storage.parts[card].address + (at.inside() ? at.offset[card] : 0);
+        };
+        const size_t cards = cards_.size();
+        std::vector<uint64_t> numbers(list.steps.size());
+        std::vector<std::vector<uint32_t>> blocks(cards);
+        std::vector<std::optional<Command>> commands(cards);
+        std::vector<Tensor> reads, writes;
+        const auto name_all = [&](
+            const std::vector<Recording::Named>& from, std::vector<Tensor>& named
+        ) {
+            named.clear();
+            for (const Recording::Named& one : from) {
+                Tensor& tensor = named.emplace_back();
+                tensor.dtype = one.dtype;
+                tensor.shape = one.shape;
+                tensor.storage = held(one.slot);
+            }
+        };
+        Lock lock(mutex_);
+        // what the memory inside was used for before: its first calls wait for that
+        const Uses before = inner.storage
+            ? static_cast<CardStorage&>(*inner.storage).reads_
+            : Uses{};
+        const char* const op = current_op();
+        for (size_t i = 0; i < list.steps.size(); ++i) {
+            const Recording::Step& step = list.steps[i];
+            for (size_t c = 0; c < cards; ++c) {
+                commands[c].reset();
+                if (!step.parts[c]) {
+                    continue;
+                }
+                const Recording::Part& part = *step.parts[c];
+                blocks[c] = part.block;
+                for (const Recording::Place& place : part.places) {
+                    blocks[c][place.word] += part_of(place.slot, c);
+                }
+                commands[c] = part.command;
+                commands[c]->block = blocks[c];
+            }
+            name_all(step.reads, reads);
+            name_all(step.writes, writes);
+            std::optional<Uses> after = barrier_;
+            after->merge(before);
+            for (const uint8_t back : step.after) {
+                Uses one;
+                one.add(numbers[i - back], false);
+                after->merge(one);
+            }
+            for (size_t k = 0; k < reads.size(); ++k) {
+                if (!list.slots[step.reads[k].slot].inside()) {
+                    after->merge(static_cast<CardStorage&>(*reads[k].storage).writes_);
+                }
+            }
+            for (size_t k = 0; k < writes.size(); ++k) {
+                if (!list.slots[step.writes[k].slot].inside()) {
+                    const auto& to = static_cast<CardStorage&>(*writes[k].storage);
+                    after->merge(to.writes_);
+                    after->merge(to.reads_);
+                }
+            }
+            current_op() = step.op;
+            try {
+                numbers[i] = (
+                    give(step.name, reads, writes, commands, false, after, lock)
+                );
+            } catch (...) {
+                current_op() = op;
+                throw;
+            }
+        }
+        current_op() = op;
+        return next_ - 1;
     }
 
     void Queue::make_room(size_t calls, Lock& lock) {

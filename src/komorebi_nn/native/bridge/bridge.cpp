@@ -4,6 +4,7 @@
 #include <limits>
 
 #include "bridge/placing.hpp"
+#include "bridge/recorder.hpp"
 
 namespace knn {
     namespace {
@@ -217,16 +218,28 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(const Tensor& base, Placement at) {
-        if (base.placement == at) {
+    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order) {
+        if (order.empty() && base.placement == at) {
             return base;
         }
-        if (Tensor copy = copy_of(base, at)) {
+        Recorder* const recorder = Recorder::current();
+        // of what a graph is given: looked up again at each run, not made by its list
+        const bool given = recorder != nullptr && recorder->is_given(base);
+        Tensor copy = copy_of(base, permuted(at, order), order);
+        if (copy) {
             ++counters_.copies_used;
-            return copy;
+        } else {
+            const Recorder::Pause pause(given);
+            copy = (
+                order.empty()
+                    ? exchanged(base, at, base.dtype)
+                    : contiguous(permuted(located(Input(base), at), order))
+            );
+            keep(base, copy, order);
         }
-        const Tensor copy = exchanged(base, at, base.dtype);
-        keep(base, copy, {});
+        if (given) {
+            recorder->copied(base, at, order, copy);
+        }
         return copy;
     }
 
@@ -565,14 +578,7 @@ namespace knn {
             const Tensor laid = contiguous(permuted(located(in, at), order));
             return permuted(Operand(laid, cards_), inverse(order));
         }
-        Tensor laid = copy_of(in.base, permuted(at, order), order);
-        if (laid) {
-            ++counters_.copies_used;
-        } else {
-            laid = contiguous(permuted(located(in, at), order));
-            keep(in.base, laid, order);
-        }
-        return permuted(Operand(laid, cards_), inverse(order));
+        return permuted(Operand(kept(in.base, at, order), cards_), inverse(order));
     }
 
     Input Bridge::fresh_image(DType dtype, const Dims& shape, Placement at) {

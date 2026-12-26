@@ -343,8 +343,9 @@ two cores that can be on their way together may pass one router of one NoC:
 The broadcasts of two calls cannot meet: only exclusive commands cast, and one begins when every
 core has left all commands before it, its writes acknowledged (`leave`).
 
-`tests/kernels/routes.hpp` follows the ways of a product's broadcasts through the routers, and
-`test_contract.py` refuses a plan in which two casters' ways meet.
+`tests/kernels/routes.hpp` follows the ways of broadcasts through the routers. `test_contract.py`
+refuses a product's plan in which two casters' ways meet; `test_routes.py` looks at every strip an
+attention or its gradients may have.
 
 ## An attention
 

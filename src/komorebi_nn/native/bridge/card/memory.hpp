@@ -28,6 +28,10 @@ namespace knn {
             return "blackhole";
         }
 
+        Queue& queue() {
+            return *queue_;
+        }
+
         Tensor empty(
             DType dtype, const Dims& shape, Placement placement, bool rows
         ) override;

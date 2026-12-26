@@ -70,8 +70,10 @@ namespace nn {
         PageSpan span[kMostSpans];
     };
 
-    // One of several moves alike but for their places: pages from the sides' first.
+    // One of several moves alike but for their places: its source's bank address, and
+    // the pages from there and from the target's first.
     struct BlockPart {
+        uint32_t address;
         uint32_t from, to;
     };
 

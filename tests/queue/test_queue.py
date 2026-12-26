@@ -260,6 +260,16 @@ def test_moves_equal_the_host_reference(made, cards, seed):
     assert queue.lost() == "" and queue.allocated() == 0
 
 
+@pytest.mark.parametrize("cards, first", [(1, 100), (2, 110)])
+def test_lists_given_again_equal_the_host_reference(made, cards, first):
+    """Random calls kept as a list, on other values each time (random_lists.hpp)."""
+    probe, library, folder = made
+    for seed in range(first, first + 5):
+        queue = builds.simulated(probe, library, folder, cards, seed, bank=8 << 20)
+        assert probe.lists(queue, seed, 120, 6) == ""
+        assert queue.lost() == "" and queue.allocated() == 0
+
+
 def test_every_mover_waits_for_the_calls_before():
     """A handler whose movers do not both begin with nn::enter and end with nn::leave
     reads before its operands are written, seldom."""

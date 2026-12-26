@@ -21,7 +21,9 @@
 #include "queue/arena.cpp"
 #include "queue/places.cpp"
 #include "queue/queue.cpp"
+#include "queue/recording.cpp"
 #include "random_calls.hpp"
+#include "random_lists.hpp"
 #include "through_host.hpp"
 #include "whole.cpp"
 #include "sim/card.hpp"
@@ -543,6 +545,11 @@ NB_MODULE(probe, m) {
         nb::gil_scoped_release release;
         CardDevice device(c.queue, c.exchange, c.kernels);
         return Moves(device, seed).run(count);
+    });
+    m.def("lists", [](Calls& c, uint64_t seed, int calls, int times) {
+        nb::gil_scoped_release release;
+        CardDevice device(c.queue, c.exchange, c.kernels);
+        return Lists(device, seed).run(calls, times);
     });
     m.def("combines", [](Calls& c, uint64_t seed, int count) {
         nb::gil_scoped_release release;
