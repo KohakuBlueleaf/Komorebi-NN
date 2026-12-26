@@ -157,7 +157,7 @@ view in its `Input`. `into` names a map writing in place.
 | softmax | `_softmax` `_log_softmax` |
 | normalize, normalize_backward | `_native_batch_norm_legit` `_native_batch_norm_legit.no_stats` `native_group_norm` `native_group_norm_backward` `native_layer_norm` `native_layer_norm_backward` |
 | map with given statistics | `_native_batch_norm_legit_no_training` |
-| matmul | `addmm` `bmm` `mm` |
+| matmul; with alpha = beta = 1 and a sum of the result's shape, the sum in the same call | `addmm` `bmm` `mm` |
 | matmul with weights made by map | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` `_fft_r2c` `_fft_c2r` |
 | map and reduce | `_cdist_forward` `_pdist_forward` |
 | conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |

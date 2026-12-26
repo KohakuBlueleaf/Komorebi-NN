@@ -776,7 +776,8 @@ namespace nn::plan {
         );
         const double out = out_bytes(p), plus = plus_bytes(p);
         return (
-            costs.start + std::max(compute_of(p, costs), (reads + plus + out) / costs.dram) +
+            costs.start +
+            std::max(compute_of(p, costs), (reads + plus + out) / costs.dram) +
             out / costs.dram / blocks_of(p)
         );
     }
@@ -1652,7 +1653,8 @@ namespace nn::plan {
     }
 
     // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n] + plus [.., m, n], out in
-    // tiles; one matrix of several of a and b: their sum. `fidelity`: the phases where none is fp32.
+    // tiles; one matrix of several of a and b: their sum. `fidelity`: the phases where
+    // none is fp32.
     inline Estimate plan_matmul(
         View a,
         View b,
@@ -1677,7 +1679,9 @@ namespace nn::plan {
             );
         }
         if (a.sizes.size() > rank) {
-            return plan_summed(a, b, bias, plus, out, fidelity, card, products, commands);
+            return (
+                plan_summed(a, b, bias, plus, out, fidelity, card, products, commands)
+            );
         }
         // The operand with the result's batch dimensions: one it lacks, or has once,
         // steps by 0.

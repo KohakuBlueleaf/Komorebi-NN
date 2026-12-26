@@ -1,5 +1,6 @@
 // Compute's part of a product: each chunk's tiles multiplied into fp32 sums in L1, the
-// group's sums added, and the block's result packed with the bias and what else is added.
+// group's sums added, and the block's result packed with the bias and what else is
+// added.
 #pragma once
 
 #include <stdint.h>

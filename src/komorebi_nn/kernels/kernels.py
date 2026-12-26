@@ -19,9 +19,9 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias; sums packed, whole, come; what is added; an attention's result (of
-    # its gradients, one of the two places for them); a product's results for mover A, for
-    # mover B.
+    # Tokens: parts of a, of b; a bias; sums packed, whole, come; what is added; an
+    # attention's result (of its gradients, one of the two places for them); a product's
+    # results for mover A, for mover B.
     ready_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 16, 4] = km.own(push="mover_b", raw=True)
     bias: km.L1[km.u32, 2, 4] = km.own(push="mover_b", raw=True)
