@@ -681,7 +681,11 @@ namespace knn {
     }  // namespace
 
     Input Bridge::joined_heads(const Input& q, const Dims& shape, Placement at) {
-        if (!(order_of(q.view) == Dims{0, 2, 1, 3}) || at == Placement::split(1)) {
+        // Heads that lie joined are read as heads where one's width is whole tiles, so
+        // those of such a q are joined too: the reshape that follows moves nothing.
+        const bool joined = order_of(q.view) == Dims{0, 2, 1, 3};
+        const bool tiles = shape.size() == 4 && shape[3] % 32 == 0;
+        if (!(joined || tiles) || at == Placement::split(1)) {
             return {};
         }
         const int64_t wide = shape[1] * shape[3];

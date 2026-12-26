@@ -238,11 +238,19 @@ layout of what is made of them).
 
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a
-`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, and a
-flat tensor's rows taken as matrices. In microseconds on one card, before and now: `gelu` of a
-half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; of the lower half of 1 x
-2048 x 5120, 241 and 64; a sum of a half, 119 and 65. A view that is written is still made
-elsewhere and moved.
+`narrow`, a `split` or a `select` that begins on a bound of 32 in the last two dimensions, a flat
+tensor's rows taken as matrices, and a head split, turned or not, whose width is whole tiles.
+Such a view does not turn the result after its own order, so the result lies in tiles. A matrix
+that all matrices take is read so too, again for each, unless a core's part reads its pages more
+than once: then they are composed once and kept. In microseconds on one card, before and now:
+`gelu` of a half of 1 x 1024 x 10240 took 125 and takes 61, the dense one's time; `neg` of half
+the heads of 2 x 8 x 1024 x 128 split from a projection, 160 and 20. A view that is written is
+still made elsewhere and moved.
+
+A map of one bf16 input runs at a copy's speed, the DRAM's, while its math takes some 55 cycles
+a vector of 32 elements or less, about 40 recorded instructions: 128 x 256 x 1,024 elements copy
+in 0.37 ms on one card, `gelu_short`'s 41 instructions take 0.36 and eight joined adds and
+products (4.8 cycles each, the raise and the rounding beside them) 0.39.
 
 A row that every line of a matrix takes (a bias, an image's shift for each of its tokens) is not
 composed. Mover A keeps the pages it lies in, in the L1 the batches leave free, and says where the
