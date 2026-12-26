@@ -427,9 +427,41 @@ namespace knn::face {
             };
         }
 
+        // torch's scaled_dot_product_attention turns a bool mask into floats before the
+        // fused op: here it takes the bool as it is, so that its rows can be read.
+        T scaled_dot_product(
+            const T& q,
+            const T& k,
+            const T& v,
+            const OptTensor& mask,
+            double share,
+            bool causal,
+            std::optional<double> scale,
+            bool gqa
+        ) {
+            const bool keeps = (
+                given(mask) && mask->scalar_type() == at::kBool && !causal &&
+                q.dim() == 4 && k.dim() == 4 && v.dim() == 4 &&
+                (gqa || q.size(1) == k.size(1))
+            );
+            if (
+                keeps &&
+                at::_fused_sdp_choice(q, k, v, mask, share, causal) ==
+                    static_cast<int64_t>(at::SDPBackend::overrideable)
+            ) {
+                return std::get<0>(at::_scaled_dot_product_fused_attention_overrideable(
+                    q, k, v, mask, share, causal, false, scale
+                ));
+            }
+            return at::native::scaled_dot_product_attention(
+                q, k, v, mask, share, causal, scale, gqa
+            );
+        }
+
     }  // namespace
 
     KNN_OPS(m) {
+        op(m, "scaled_dot_product_attention", &scaled_dot_product);
         op(m, "_fused_sdp_choice", &sdp_choice);
         op(m, "_scaled_dot_product_fused_attention_overrideable", &attention);
         op(
