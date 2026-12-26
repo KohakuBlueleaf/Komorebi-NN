@@ -41,7 +41,9 @@ namespace nn {
     // them. A row's tiles go to compute as they land.
     template <typename Core>
     class RowReader {
-        static constexpr uint32_t kTags = 8, kValuesTag = 9;  // transaction ids
+        // transaction ids: a batch is 8 reads at most; the pages of weight and bias are
+        // 22 of the widest row that fits, 11,040 columns
+        static constexpr uint32_t kTags = 8, kValuesTag = 9;
 
     public:
         RowReader(
