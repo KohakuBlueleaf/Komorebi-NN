@@ -156,6 +156,9 @@ namespace knn {
         // Images [N, C, ..] as in_pixel_tiles(): `in` itself where it lies so, or where
         // the device would not have them in tiles (few channels); else a copy.
         Input pixels(const Input& in);
+        // Rows [.., W] as one matrix [rows, W] in tiles, a copy; null where the device
+        // would not have it in tiles.
+        Input rows(const Input& in);
         // `in` in another dtype, itself when it has it: floats to integers drop the
         // fraction.
         Input cast(const Input& in, DType dtype);
