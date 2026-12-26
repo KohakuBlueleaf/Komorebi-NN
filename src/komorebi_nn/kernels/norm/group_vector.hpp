@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "../common/tail.h"
 #include "group_grad.h"
 #include "row_grad.h"
 #include "vector.hpp"
@@ -129,15 +130,16 @@ namespace nn::groups {
         add_columns<half, 3>(tiles);
     }
 
-    // y = x times + plus in x's place, a bf16 as the packer takes it, to nearest.
-    template <bool half, uint32_t i, uint32_t step>
+    // y = x times + plus in x's place: a bf16 as the packer takes it, to nearest, or
+    // `raw` as the fp32 it is.
+    template <bool half, bool raw, uint32_t i, uint32_t step>
     [[gnu::always_inline]] inline void make_vector() {
         TTI_SFPLOAD(0, (half ? kBits : kFp32), ADDR_MOD_7, rows::kColumns[i]);
         if constexpr (half) {
             TTI_SFPSHFT(16, 0, 0, 1);
         }
         TTI_SFPMAD(0, 1, 2, 0, 0);
-        if constexpr (half) {
+        if constexpr (half && !raw) {
             TTI_SFPNOP;  // the sum does not wait for the product by itself
             TTI_SFPIADD(0, 5, 0, sfpi::SFPIADD_MOD1_CC_NONE);
             TTI_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_HI16, step, rows::kColumns[i]);
@@ -146,17 +148,17 @@ namespace nn::groups {
         }
     }
 
-    template <bool half, uint32_t i>
+    template <bool half, bool raw, uint32_t i>
     [[gnu::always_inline]] inline void make_columns(uint32_t tiles) {
         constexpr uint32_t at = kMade * kTile + rows::kColumns[i];
         TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, at + band_row(kTimes));
         TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, at + band_row(kPlus));
-        constexpr uint32_t length = half ? 24 : 12;
+        constexpr uint32_t length = !half ? 12 : raw ? 16 : 24;
         TTI_REPLAY(0, length, 1, 1);
-        make_vector<half, i, kNextBand>();
-        make_vector<half, i, kNextBand>();
-        make_vector<half, i, kNextBand>();
-        make_vector<half, i, kNextFaces>();
+        make_vector<half, raw, i, kNextBand>();
+        make_vector<half, raw, i, kNextBand>();
+        make_vector<half, raw, i, kNextBand>();
+        make_vector<half, raw, i, kNextFaces>();
 #pragma GCC unroll 0
         for (uint32_t faces = 1; faces < 2 * tiles; ++faces) {
             TTI_REPLAY(0, length, 0, 0);
@@ -165,15 +167,28 @@ namespace nn::groups {
     }
 
     // Tiles 0 .. tiles - 1 made y.
-    template <bool half>
+    template <bool half, bool raw = false>
     __attribute__((noinline)) void make(uint32_t tiles) {
-        if constexpr (half) {
+        if constexpr (half && !raw) {
             TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);
         }
-        make_columns<half, 0>(tiles);
-        make_columns<half, 1>(tiles);
-        make_columns<half, 2>(tiles);
-        make_columns<half, 3>(tiles);
+        make_columns<half, raw, 0>(tiles);
+        make_columns<half, raw, 1>(tiles);
+        make_columns<half, raw, 2>(tiles);
+        make_columns<half, raw, 3>(tiles);
+    }
+
+    // Tiles 0 .. tiles - 1, y in fp32, made its tail, a bf16: by the map's functions.
+    inline void end_with(Tail tail, uint32_t tiles) {
+        constexpr uint32_t kSpare = 5 * kVectors;  // a register no batch reaches
+        for (uint8_t i = 0; i < tiles; ++i) {
+            const Operand y(i, nullptr);
+            if (tail == Tail::Silu) {
+                silu_short(y.at, y, true);
+            } else {
+                gelu_short(y.at, y, kSpare, true);
+            }
+        }
     }
 
     // Of the gradients, whose registers have x from 0 on and g from kG on. The bands:

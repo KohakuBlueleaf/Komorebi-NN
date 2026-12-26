@@ -291,7 +291,8 @@ namespace knn::face {
             const OptTensor& w,
             const OptTensor& b,
             double eps,
-            bool center = true
+            bool center = true,
+            nn::Tail tail = nn::Tail::None
         ) {
             const auto float_type = at::kFloat;
             if (x.numel() == 0) {
@@ -305,7 +306,7 @@ namespace knn::face {
             const int rank = static_cast<int>(x.dim());
             const auto r = (
                 bridge().normalize(
-                    input(x), over, ranked(w, rank), ranked(b, rank), eps, center
+                    input(x), over, ranked(w, rank), ranked(b, rank), eps, center, tail
                 )
             );
             return {
@@ -912,6 +913,39 @@ namespace knn::face {
         }
 
     }  // namespace
+
+    at::Tensor group_norm(
+        const at::Tensor& x,
+        int64_t groups,
+        const std::optional<at::Tensor>& weight,
+        const std::optional<at::Tensor>& bias,
+        double eps,
+        nn::Tail tail
+    ) {
+        TORCH_CHECK(
+            x.dim() >= 2 && groups > 0 && x.size(1) % groups == 0,
+            "group_norm: the channels of an input of size ",
+            x.sizes(),
+            " are not ",
+            groups,
+            " groups"
+        );
+        const int64_t n = x.size(0), c = x.size(1);
+        const std::vector<int64_t> affine{groups, c / groups, 1};
+        const T whole = x.reshape({n, groups, c / groups, -1});
+        const auto y = (
+            std::get<0>(normalized(
+                whole,
+                0b1100,
+                reshaped(weight, affine),
+                reshaped(bias, affine),
+                eps,
+                true,
+                tail
+            ))
+        );
+        return y.reshape(x.sizes());
+    }
 
     KNN_OPS(m) {
         op(m, "mm.out", &mm_out);

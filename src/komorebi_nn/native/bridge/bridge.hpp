@@ -166,7 +166,8 @@ namespace knn {
         // none; x's rank, broadcast). center false: by the mean square alone. Layer,
         // group (on a view with the groups a dim of their own), batch and RMS
         // normalisation. mean (null without center) and rstd, 1 / sqrt(var + eps):
-        // fp32, reduced dims of size 1.
+        // fp32, reduced dims of size 1. With a `tail` y is that function of it, made
+        // before it is written.
         struct Normalized {
             Input y, mean, rstd;
         };
@@ -177,7 +178,8 @@ namespace knn {
             const Input& weight,
             const Input& bias,
             double eps,
-            bool center = true
+            bool center = true,
+            nn::Tail tail = nn::Tail::None
         );
 
         // `affine`: the shape weight and bias had. dweight and dbias in its shape, and
@@ -431,7 +433,8 @@ namespace knn {
             const Input& weight,
             const Input& bias,
             double eps,
-            bool center
+            bool center,
+            nn::Tail tail
         );
         NormalizeGrads normalize_backward_in_order(
             const Input& grad,

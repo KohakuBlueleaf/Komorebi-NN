@@ -1,6 +1,6 @@
-"""Products, convolutions, attention, reductions on a card, each straight after others:
-every result must be, bit for bit, the one the call gives on an idle card, and that one
-near the CPU's. The plans' host checks run one mover at a time and miss such faults.
+"""Products, convolutions, attention, reductions, normalisations on a card, each straight
+after others: every result must be, bit for bit, the one the call gives on an idle card,
+and that one near the CPU's. The plans' host checks run one mover at a time and miss such faults.
 Through the machine's card queue; one case again: --seed SEED --cases 1."""
 
 import argparse
@@ -105,11 +105,37 @@ def reduction(draw):
     return f"{name} over {dims}", shape, [], call
 
 
+def normalisation(draw):
+    """The same of a softmax, a layer norm, or a group norm of an image, alone or with
+    the activation behind it in the same call."""
+    name = draw.of("softmax", "layer", "group", "silu", "gelu")
+    if name in ("softmax", "layer"):
+        shape = (draw.upto(4), draw.upto(200), draw.upto(200) + 1)
+        if name == "softmax":
+            return name, shape, [], lambda x: x.softmax(-1)
+        weights = [draw.normal(shape[-1]) for _ in "wb"]
+        return name, shape, weights, lambda x, *wb: F.layer_norm(x, shape[-1:], *wb)
+    channels = draw.of(32, 64, 128, 256, 320)
+    shape = (draw.upto(2), channels, draw.upto(48) + 1, draw.upto(48))
+    groups = draw.of(1, 8, 32)
+    tail = {"group": 0, "silu": 1, "gelu": 2}[name]
+
+    def call(x, w, b):
+        if x.device.type != "cpu":
+            return komorebi_nn._C.group_norm(x, groups, w, b, 1e-5, tail)
+        y = F.group_norm(x, groups, w, b)
+        return getattr(F, name)(y) if tail else y
+
+    said = f"group norm of {groups}, {name}"
+    return said, shape, [draw.normal(channels) for _ in "wb"], call
+
+
 KINDS = {
     "product": product,
     "conv": convolution,
     "attention": attention,
     "reduction": reduction,
+    "norm": normalisation,
 }
 
 
@@ -138,7 +164,7 @@ class Call:
         said, shape, weights, self.call = KINDS[kind](draw)
         self.said = f"{said} of {list(shape)} {self.dtype} after {self.before}"
         self.inputs = [draw.normal(*shape).to(self.dtype) for _ in "ab"]
-        if kind == "conv":
+        if len(shape) == 4 and kind in ("conv", "norm"):
             self.inputs = [x.to(memory_format=LAST) for x in self.inputs]
         self.weights = [w.to(self.dtype) for w in weights]
         self.there = [x.to("tt") for x in self.inputs]

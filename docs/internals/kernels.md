@@ -659,6 +659,27 @@ In a chain, with the earlier cut; before it, four commands or more:
 y is as near to float64 as the CPU's own, to one rounding in bf16; the statistics are fp32's whatever
 x is.
 
+**With a tail.** Between a group norm and a convolution often stands a silu that alone reads y. Where the caller says so
+(`Bridge::normalize`'s last argument, `Tail` in `common/tail.h`; `_C.group_norm` from Python; eager calls never do) the
+vector unit makes it of y before pack has it, by the map's own `silu_short` or `gelu_short`, and y itself is not
+written. y goes into it as the fp32 it is, so the error is less than that of two calls: 1.7e-03 against 2.6e-03. relu,
+an fp32 result, a layer norm, and a normalisation made of reductions and maps take the tail as a map or a map's step.
+
+One P150A, bf16, HiFi2, microseconds of the card, silu:
+
+| Image | Group norm alone | Group norm, then silu | One call |
+|---|---:|---:|---:|
+| 1 x 512 x 128 x 128 | 85 | 192 | 139 |
+| 1 x 512 x 256 x 256 | 309 | 656 | 504 |
+| 1 x 256 x 512 x 512 | 746 | 1,412 | 994 |
+| 1 x 256 x 1,024 x 1,024 | 3,621 | 6,196 | 3,923 |
+| 1 x 128 x 1,024 x 1,024 | 1,903 | 3,206 | 2,116 |
+| 2 x 320 x 128 x 128 | 111 | 239 | 175 |
+| 2 x 1,280 x 32 x 32 | 43 | 87 | 57 |
+
+What is added to the norm is the vector unit's time, about 0.8 us a tile of a core for silu; where the tiles are read
+twice much of it falls into the wait for DRAM.
+
 ## A scatter
 
 `plan_scatter` (`plan/scatter.hpp`) writes updates to the places an index names: put, add,
