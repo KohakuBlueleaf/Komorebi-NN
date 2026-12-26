@@ -20,7 +20,8 @@ namespace knn {
             dice_(seed) {
         }
 
-        // A list of `calls` calls, given `times` times.
+        // A list of `calls` calls, given `times` times, and once more where no room is
+        // left for it: then nothing is given.
         std::string run(int calls, int times) {
             draw(calls);
             std::vector<uint64_t> outside;
@@ -46,6 +47,9 @@ namespace knn {
                 if (!wrong.empty()) {
                     return "recorded: " + wrong;
                 }
+            }
+            if (const std::string wrong = crowded(list); !wrong.empty()) {
+                return wrong;
             }
             for (int time = 0; time < times; ++time) {
                 const auto [here, there] = inputs();
@@ -74,6 +78,32 @@ namespace knn {
             Kind kind;
             int from, other, to;
         };
+
+        std::string crowded(const Recording& list) {
+            Queue& queue = device_.queue();
+            const auto [here, there] = inputs();
+            std::vector<Tensor> all = here;
+            for (const int k : outputs_) {
+                all.push_back(empty(device_, shapes_[k]));
+            }
+            std::vector<std::shared_ptr<CardStorage>> rest;
+            for (uint64_t bytes = uint64_t{1} << 30; bytes >= 64;) {
+                try {
+                    rest.push_back(
+                        queue.allocate(std::vector<uint64_t>(device_.cards(), bytes))
+                    );
+                } catch (const OutOfMemory&) {
+                    bytes /= 2;
+                }
+            }
+            const uint64_t before = queue.last();
+            try {
+                queue.replay(list, all);
+            } catch (const OutOfMemory&) {
+                return queue.last() == before ? "" : "a part of a list was given";
+            }
+            return "a list was given where there is no room for it";
+        }
 
         static const CardStorage& held(const Tensor& t) {
             return static_cast<const CardStorage&>(*t.storage);

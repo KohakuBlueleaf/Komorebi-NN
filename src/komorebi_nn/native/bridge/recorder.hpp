@@ -4,6 +4,7 @@
 // time.
 #pragma once
 
+#include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -11,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "bridge/joined.hpp"
 #include "queue/recording.hpp"
 
 namespace knn {
@@ -82,6 +84,20 @@ namespace knn {
 
         // Appended to an operator's name in a message: where the script calls it.
         std::string where;
+
+        // The node of the graph whose calls are being made.
+        int node = -1;
+        // Maps are held back and joined; CardDevice::map makes `held`.
+        bool joins = false;
+        std::unique_ptr<HeldMaps> held;
+
+        // The steps [first, last) are the maps of `nodes` as one.
+        struct Together {
+            size_t first, last;
+            std::vector<int> nodes;
+        };
+
+        std::vector<Together> together;
 
     private:
         std::vector<Recording::Step> steps_;
