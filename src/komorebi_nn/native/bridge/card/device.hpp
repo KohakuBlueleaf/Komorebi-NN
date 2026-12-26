@@ -132,9 +132,10 @@ namespace knn {
             DType dtype, const Dims& q, const Dims& v, bool plain
         ) const override;
 
-        // Not while plans are checked or scratch is poisoned, both call by call.
+        // Not while plans are checked or scratch is poisoned, both call by call; nor on
+        // several cards, where a call also goes by its tensors' roles (Storage::Role).
         bool keeps_calls() const override {
-            return poison_ < 0 && !check_plans_;
+            return poison_ < 0 && !check_plans_ && cards() == 1;
         }
 
         void attention(

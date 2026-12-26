@@ -119,6 +119,7 @@ without it (`face/kept.hpp`):
 - `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked`
   makes each call both ways and raises where a bit differs: `tests/face/operators_on_cards.py` runs torch's samples of
   every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
+- On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
 them is planned anew too and must be the same, word for word: run a test so after a change to a
