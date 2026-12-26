@@ -918,11 +918,12 @@ namespace knn {
         double eps,
         const Operand& y,
         const Operand& mean,
-        const Operand& rstd
+        const Operand& rstd,
+        nn::Tail tail
     ) {
         run("normalize",
             given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
-            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd),
+            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
                     plan::plan_normalize(
@@ -934,6 +935,7 @@ namespace knn {
                         see(y),
                         see.maybe(mean),
                         see(rstd),
+                        tail,
                         at,
                         commands
                     );

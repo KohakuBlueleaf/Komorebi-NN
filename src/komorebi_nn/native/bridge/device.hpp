@@ -29,6 +29,7 @@
 
 #include "bridge/expr.hpp"
 #include "bridge/tensor.hpp"
+#include "kernels/common/tail.h"
 
 namespace knn {
 
@@ -304,7 +305,7 @@ namespace knn {
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
         // taken as 0. weight and bias (null: none) have x's rank and broadcast. mean,
         // rstd: fp32, the dims of `dims` of size 1. y and dx are new tensors, seen as
-        // x.
+        // x. With a tail y is that function of it, and nobody has what it was.
         virtual void normalize(
             const Operand& x,
             const Operand& weight,
@@ -313,7 +314,8 @@ namespace knn {
             double eps,
             const Operand& y,
             const Operand& mean,
-            const Operand& rstd
+            const Operand& rstd,
+            nn::Tail tail
         ) = 0;
         // Its gradients from the gradient of y (dx, dweight, dbias: null where not
         // asked). dweight and dbias are summed over the dims where they have size 1,

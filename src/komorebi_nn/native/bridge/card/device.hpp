@@ -74,7 +74,8 @@ namespace knn {
             double eps,
             const Operand& y,
             const Operand& mean,
-            const Operand& rstd
+            const Operand& rstd,
+            nn::Tail tail
         ) override;
         void normalize_backward(
             const Operand& grad,

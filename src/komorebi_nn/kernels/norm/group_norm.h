@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
+#include "../common/tail.h"
 #include "../common/team.h"
 #include "../contract/product.h"
 
@@ -173,6 +174,7 @@ namespace nn {
         uint32_t stats;            // an image's groups, up to a multiple of four
         uint32_t eps;              // fp32 bits
         uint32_t at_lines;
+        Tail tail;  // y is this of the normalised values: bf16 only
     };
 
     // What a core has of a group, and sends: elements, mean, squared distances from it.

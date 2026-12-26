@@ -543,6 +543,24 @@ namespace knn::face {
         m.def("place_", &place_, free);
         m.def("block_float_", &block_float_, free);
         m.def("format_of", &format_of, free);
+        m.def(
+            "group_norm",
+            [](
+                const at::Tensor& x,
+                int64_t groups,
+                const std::optional<at::Tensor>& weight,
+                const std::optional<at::Tensor>& bias,
+                double eps,
+                int tail
+            ) {
+                if (tail < 0 || tail > int(nn::Tail::Relu)) {
+                    throw std::invalid_argument("no such tail");
+                }
+                const naming::Scope scope("group_norm");
+                return group_norm(x, groups, weight, bias, eps, nn::Tail(tail));
+            },
+            free
+        );
         // a class of the user's own in Komorebi: komorebi_nn/own.py
         m.def(
             "own",

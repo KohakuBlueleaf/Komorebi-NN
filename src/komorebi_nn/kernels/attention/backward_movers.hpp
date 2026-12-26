@@ -172,7 +172,10 @@ namespace nn {
     // fill.
     class BackwardKeys {
     public:
-        static constexpr bool kPages = true;
+        // Whether a maker may have several parts under way.
+        static constexpr bool several() {
+            return true;
+        }
 
         BackwardKeys(const AttentionBackward& p, const BackwardSeat& here) :
             p_(p), heads_(here.heads), blocks_(key_blocks(p)) {
