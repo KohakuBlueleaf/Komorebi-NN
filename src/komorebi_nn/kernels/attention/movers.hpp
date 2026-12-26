@@ -12,6 +12,12 @@
 
 namespace nn {
 
+    // A transaction id counts 255 reads under way at most, and a step asks for 8: a
+    // turn of wide heads or a block of long keys has more, so each step waits for room.
+    inline bool has_room(uint32_t tag) {
+        return noc_available_transactions(noc_index, tag) >= 8;
+    }
+
     // A tile whose elements in columns from `rest` on are `word`'s halves, others 0.
     inline void fill_tile(uint32_t at, uint32_t word, uint32_t rest) {
         for (uint32_t i = 0; i < 512; ++i) {
@@ -121,6 +127,9 @@ namespace nn {
             }
             const uint32_t pages = rows_ * keys_.count;
             if (at_ < pages) {
+                if (!has_room(kTagGather)) {
+                    return true;
+                }
                 noc_async_read_set_trid(kTagGather);
                 for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
                     read_tile(at_);
@@ -285,6 +294,9 @@ namespace nn {
     private:
         // Asks for some more pages of the turn's q.
         void read_some() {
+            if (!has_room(kTagA)) {
+                return;
+            }
             const uint32_t pages = turns_.count * p_.head;
             const uint32_t slot = given_ % p_.slots_q * p_.block_rows * p_.head;
             noc_async_read_set_trid(kTagA);
@@ -371,6 +383,9 @@ namespace nn {
             const Band& keys = keys_[place_];
             const uint32_t of_k = keys.count * p_.head;
             const uint32_t tiles = block_tiles(p_, keys.count);
+            if (!has_room(kTagB + place_)) {
+                return true;
+            }
             noc_async_read_set_trid(kTagB + place_);
             for (uint32_t i = 0; i < 8 && at_ < tiles; ++i, ++at_) {
                 const bool value = at_ >= of_k;
