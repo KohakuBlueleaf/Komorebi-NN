@@ -66,7 +66,7 @@ quantiser made of casts: between joined maps it does not round, and with `"join"
 
 ## What a list does not hold
 
-Random numbers, a value read by the host or sent by it, a call across cards, a class of one's own
+Numbers of a generator that a script brings, a value read by the host or sent by it, a call across cards, a class of one's own
 (`komorebi_nn.own`) and a shape that the values decide. Such a node runs as in eager between two lists. The first run
 finds out which they are, and the second is recorded around them. A result whose terms still lie on several cards
 stays outside too, with what reads it: when they are summed decides how the sum is rounded. So the backward graph of
@@ -79,6 +79,11 @@ list, the graph is recorded again.
 An input that is a part of a larger tensor may be in another place of it at each call, such as a sampler's
 `timesteps[i]` or a loader's `data[i : i + n]`. One of up to 1,024 elements is copied before each run, which is one
 command. A larger one is copied from the call on that finds it in another place; that call records the graph once more.
+
+Random numbers do lie in a list. The words of a command that say which numbers it draws are written anew at each run, in
+the order in which the graph draws, so the numbers are eager's and the generator ends where eager leaves it. A dropout
+keeps which numbers it drew and no mask; its gradient draws them again, also in a list. A dropout and the maps before
+and behind it are one program.
 
 ## Against eager
 

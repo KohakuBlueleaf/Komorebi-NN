@@ -61,6 +61,20 @@ def drawn(x):
     return (y + torch.randn_like(y) * 0.5).tanh() @ y.transpose(-1, -2)
 
 
+class Dropouts(nn.Module):
+    """Dropouts of one value twice, between maps, and numbers of both kinds beside."""
+
+    def __init__(self):
+        super().__init__()
+        self.line = nn.Linear(64, 64)
+
+    def forward(self, x):
+        y = x + F.dropout(self.line(x) * 2, 0.3, self.training)
+        a, b = (F.dropout(y, 0.5, self.training) for _ in range(2))
+        noise = torch.randn_like(y) * 0.1 + torch.rand(64, device=y.device)
+        return a * 3 + b + noise, a.sum(1)
+
+
 def joined(x):
     """What lies side by side, and views that leave the graph beside their base."""
     a, b = x.chunk(2, -1)
@@ -185,6 +199,8 @@ CASES = {
     "images, trained": (images, [(2, 4, 32, 32)], True),
     "written in parts": (lambda: cache, [(4, 16, 64)], False),
     "random numbers": (lambda: drawn, [(4, 16, 64)], False),
+    "dropouts": (Dropouts, [(4, 16, 64)], False),
+    "dropouts, trained": (Dropouts, [(4, 16, 64)], True),
     "joined": (lambda: joined, [(4, 16, 64)], False),
     "scaled": (lambda: scaled, [(4, 16, 64)], False),
     "written after a map": (lambda: rewritten, [(4, 16, 64)], False),

@@ -90,7 +90,7 @@ namespace knn {
     }
 
     CallKey& CallKey::add(const Draw& draw) {
-        return add(draw.seed).add(draw.offset).add(draw.halves).add(draw.steps);
+        return add(draw.halves).add(draw.steps);
     }
 
     CallKey& CallKey::add(const Program& program) {
@@ -172,6 +172,37 @@ namespace knn {
         return out;
     }
 
+    uint32_t word_of(const Draw& draw, int which) {
+        const uint64_t counter = draw.offset >> 1;
+        const auto low = static_cast<uint32_t>(draw.seed);
+        const auto high = static_cast<uint32_t>(draw.seed >> 32);
+        switch (which) {
+            case 0:
+                return static_cast<uint32_t>(counter) + low;
+            case 1:
+                return static_cast<uint32_t>(counter >> 32) + high;
+            default:
+                return which == 2 ? low : high;
+        }
+    }
+
+    // Words 0 to 3 of draw j go on by kDrawn + 8 j + 3, 7, 1 and 5, as no other word
+    // does. Up, so that the counter's low word borrows nothing.
+    constexpr uint32_t kDrawn = 0x2B6D4E00;
+
+    Draw Views::draw(const Draw& given, size_t j) const {
+        Draw out = given;
+        if (apart_) {
+            const auto by = static_cast<uint32_t>(kDrawn + 8 * j);
+            const uint32_t low = word_of(given, 2) + by + 1;
+            const uint32_t high = word_of(given, 3) + by + 5;
+            out.seed = uint64_t{high} << 32 | low;
+            // both counters' words by 2 more than the key's
+            out.offset += (uint64_t{2} << 1) + (uint64_t{2} << 33);
+        }
+        return out;
+    }
+
     // ---- what is kept ----
 
     size_t KeptPlan::bytes() const {
@@ -180,7 +211,12 @@ namespace knn {
             all += sizeof(step) + step.parts.size() * sizeof(step.parts[0]);
             all += (step.reads.size() + step.writes.size()) * 4;
             for (const auto& part : step.parts) {
-                all += part ? part->block.size() * 4 + part->places.size() * 8 : 0;
+                all += (
+                    part
+                        ? part->block.size() * 4 + part->places.size() * 8 +
+                            part->numbers.size() * 8
+                        : 0
+                );
             }
         }
         return all;
@@ -191,7 +227,8 @@ namespace knn {
         const CardCommands& moved,
         std::span<const Tensor> operands,
         std::vector<Scratch> scratch,
-        const std::vector<std::map<uint32_t, Tensor>>& tables
+        const std::vector<std::map<uint32_t, Tensor>>& tables,
+        std::span<const Draw> draws
     ) {
         const size_t storages = operands.size() + scratch.size();
         const auto address_of = [&](size_t storage, int card) {
@@ -247,6 +284,14 @@ namespace knn {
                     uint32_t other = 0;
                     std::memcpy(&other, then.block.data() + 4 * w, 4);
                     if (other == part.block[w]) {
+                        continue;
+                    }
+                    const uint32_t by = other - part.block[w] - kDrawn;
+                    if (by % 2 == 1 && by / 8 < draws.size()) {
+                        constexpr int kWhich[] = {2, 0, 3, 1};
+                        const int which = kWhich[by % 8 / 2];
+                        part.block[w] -= word_of(draws[by / 8], which);
+                        part.numbers.push_back({w, by / 8 * kDrawWords + which});
                         continue;
                     }
                     const size_t k = storage_at(part.block[w], other);

@@ -16,7 +16,7 @@ import torch
 from torch import fx
 
 from komorebi_nn import _C
-from komorebi_nn.constants import ATTENTION, make_once
+from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
 from komorebi_nn.rms_norms import rms_norms
 
 #: The recorded runs a graph keeps: one for each way its inputs lie.
@@ -92,6 +92,13 @@ CALLS = {
     _linear_plus,
 }
 
+#: A dropout of a trace, and its gradient, which draws the numbers again.
+DROPOUT = torch.ops.komorebi_nn.dropout_drawn.default
+DROPOUT_AGAIN = torch.ops.komorebi_nn.dropout_again.default
+
+#: What reads the numbers that a forward's call drew.
+AGAIN = {DROPOUT_AGAIN, ITS_GRADIENT}
+
 #: Where torch keeps the Python forms that a trace uses in place of an operator.
 TAKEN_APART = {
     torch._C.DispatchKey.Autograd,
@@ -130,7 +137,9 @@ class Stretch:
     nodes: range
     listed: object = None
     inputs: list = field(default_factory=list)
+    numbers: list = field(default_factory=list)  # inputs that are _told
     outputs: list = field(default_factory=list)
+    told: list = field(default_factory=list)  # outputs that are
     made: list = field(default_factory=list)
 
 
@@ -173,16 +182,11 @@ def _line(node):
     return f" at {file[6:-1]}:{line.removeprefix('line ')}{ends}"
 
 
-def _is_random(node):
-    """Whether it draws numbers; attention does with a dropout alone."""
-    if torch.Tag.nondeterministic_seeded not in getattr(node.target, "tags", ()):
-        return False
-    names = [a.name for a in node.target._schema.arguments]
-    if "dropout_p" not in names:
-        return True
-    at = names.index("dropout_p")
-    given = node.args[at] if at < len(node.args) else node.kwargs.get("dropout_p", 0.0)
-    return given != 0.0
+def _told(value):
+    """Whether it is what the host keeps of a dropout for its gradient: which numbers
+    were drawn."""
+    host = isinstance(value, torch.Tensor) and value.device.type == "cpu"
+    return host and value.dtype == torch.int64
 
 
 class Graph:
@@ -203,9 +207,10 @@ class Graph:
         self.drops = [[] for _ in self.nodes]  # what no node after this one reads
         for read, i in self.last.items():
             self.drops[i].append(read)
-        #: Nodes that no list holds, and why.
-        self.loose = {
-            i: "random numbers" for i, node in enumerate(self.nodes) if _is_random(node)
+        self.loose = {}  # nodes that no list holds, and why
+        #: Inputs that say which numbers a forward drew, read to draw them again.
+        self.numbers = {
+            i for i in self.inputs if {n.target for n in self.nodes[i].users} & AGAIN
         }
         self.root, self.last_read = self._values()
         self.dies = self._dying()
@@ -343,10 +348,14 @@ class Graph:
     def _give(self, stretch, values):
         """Gives a stretch's list; False, with nothing done, where a value lies in
         another way than it did."""
-        made = stretch.listed.run([values[i] for i in stretch.inputs])
+        made = stretch.listed.run(
+            [values[i] for i in stretch.inputs], [values[i] for i in stretch.numbers]
+        )
         if made is None:
             return False
-        for i, value in zip(stretch.outputs, made, strict=True):
+        for i, value in zip(
+            stretch.outputs + stretch.told, itertools.chain(*made), strict=True
+        ):
             values[i] = value
         for i in stretch.nodes:
             self._free(i, values)
@@ -411,7 +420,9 @@ class Graph:
         host = {
             i
             for i in self.inputs
-            if isinstance(values[i], torch.Tensor) and not _on_tt(values[i])
+            if isinstance(values[i], torch.Tensor)
+            and not _on_tt(values[i])
+            and not (i in self.numbers and _told(values[i]))
         }
         for i, node in enumerate(self.nodes):
             reads = {self.place[n] for n in node.all_input_nodes}
@@ -462,9 +473,11 @@ class Graph:
         stretch.inputs = [
             i for i in before if _on_tt(values[i]) and not _C.is_open(values[i])
         ]
+        stretch.numbers = [i for i in before if _told(values[i])]
         inputs = [_C.note(values[i]) for i in stretch.inputs]
         recorder = _C.Recorder()
         recorder.joins = self.joins
+        recorder.know_numbers([values[i] for i in stretch.numbers])
         for value in _tensors(values):
             recorder.know(value)
         whole = True
@@ -513,10 +526,12 @@ class Graph:
             for place in places:
                 stretch.made[place - nodes.start].commands += range(first, last)
         later = [i for i in nodes if self.last.get(i, -1) >= nodes.stop]
+        told = [i for i in later if _told(values[i]) and recorder.tells(values[i])]
+        later = [i for i in later if i not in told]
         single = single and all(_on_tt(values[i]) for i in later)
         if recorder.steps == 0 or not single:
             return True  # views alone, or a node's several results: as in eager
-        stretch.outputs = later
+        stretch.outputs, stretch.told = later, told
         outputs = []
         for i in later:
             outputs.append(_C.note(values[i]))
@@ -525,7 +540,7 @@ class Graph:
                 whole = False
         if not whole:
             return False
-        stretch.listed = _C.Listed(recorder, inputs, outputs)
+        stretch.listed = _C.Listed(recorder, inputs, outputs, [values[i] for i in told])
         return True
 
 
@@ -777,7 +792,7 @@ def _wide_gradients(graph):
 def _is_map(node):
     random = torch.Tag.nondeterministic_seeded in getattr(node.target, "tags", ())
     marked = torch.Tag.pointwise in getattr(node.target, "tags", ())
-    return node.target in CASTS or (marked and not random)
+    return node.target in CASTS | {DROPOUT_AGAIN} or (marked and not random)
 
 
 def _maps_together(graph):
@@ -815,6 +830,12 @@ def _maps_together(graph):
             continue
         done.add(node)
         last, reads = node, deque([node] if _is_map(node) else [])
+        if node.target is DROPOUT:  # it stays, so that numbers are drawn in order
+            for y in [n for n in node.users if n.args[1] == 0 and n not in done]:
+                last.append(y)
+                last = y
+                done.add(y)
+                reads.append(y)
         while reads:
             made = reads.popleft()
             for user in sorted(made.users, key=place.__getitem__):
