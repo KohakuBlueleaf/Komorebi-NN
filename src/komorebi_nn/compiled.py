@@ -1,0 +1,507 @@
+"""torch.compile on tt: a graph's calls are given as lists of commands kept from its
+first run, which goes operator by operator as in eager.
+
+A list holds what eager would give, with every address left open. A call that cannot be
+in one (random numbers, a value read by the host, a call across cards, a class of one's
+own) runs as in eager between two lists."""
+
+import contextlib
+import functools
+import itertools
+import operator
+from collections import deque
+from dataclasses import dataclass, field
+
+import torch
+from torch import fx
+
+from komorebi_nn import _C
+
+#: The recorded runs a graph keeps: one for each way its inputs lie.
+MOST_RUNS = 16
+
+#: Operators that write a part of what they are given: the form that writes in place,
+#: for one whose input nobody reads later.
+IN_PLACE = {
+    "index_put.default": "index_put_",
+    "index_copy.default": "index_copy_",
+    "index_add.default": "index_add_",
+    "index_fill.int_Scalar": "index_fill_",
+    "scatter.src": "scatter_",
+    "scatter.value": "scatter_",
+    "scatter_add.default": "scatter_add_",
+    "scatter_reduce.two": "scatter_reduce_",
+}
+
+
+def _copied(over, value, non_blocking=False):
+    """`value` as `over` is, which torch copies first to write over it."""
+    return value.to(over.dtype).expand(over.shape).clone()
+
+
+#: What is called in an operator's place. The trace takes every result to lie in
+#: row-major order, where the device may leave it as it is made: a view of it may have
+#: to be a copy, which does as well, since nothing here writes through a view.
+CALLED = {
+    torch.ops.aten.view.default: torch.reshape,
+    torch.ops.aten.copy.default: _copied,
+}
+
+ATTENTION = torch.ops.aten._scaled_dot_product_fused_attention_overrideable.default
+
+#: Where torch keeps the Python forms that a trace uses in place of an operator.
+TAKEN_APART = {
+    torch._C.DispatchKey.Autograd,
+    torch._C.DispatchKey.CompositeImplicitAutograd,
+}
+
+#: The view that these write their second argument through.
+WRITTEN_VIEW = {
+    "slice_scatter.default": torch.ops.aten.slice.Tensor,
+    "select_scatter.default": torch.ops.aten.select.int,
+    "diagonal_scatter.default": torch.ops.aten.diagonal.default,
+    "as_strided_scatter.default": torch.ops.aten.as_strided.default,
+}
+
+
+@dataclass
+class Made:
+    """What a node of a graph became: the commands [first, last) of its list, and its
+    tensors (dtype, shape). Its readers are places in the graph."""
+
+    node: fx.Node
+    place: int
+    first: int
+    last: int
+    operands: list
+    results: list
+    readers: list
+
+
+@dataclass
+class Stretch:
+    """Nodes that run together: as `listed`, or each as in eager where it is None."""
+
+    nodes: range
+    listed: object = None
+    inputs: list = field(default_factory=list)
+    outputs: list = field(default_factory=list)
+    made: list = field(default_factory=list)
+
+
+@dataclass(eq=False)
+class Run:
+    """A recorded run: `key` is all it depends on that no tensor says."""
+
+    key: tuple
+    stretches: list
+
+
+def _tensors(values):
+    """Those among the values of nodes, some of which have several."""
+    for value in values:
+        for one in value if isinstance(value, (list, tuple)) else [value]:
+            if _on_tt(one):
+                yield one
+
+
+def _on_tt(value):
+    return isinstance(value, torch.Tensor) and value.device.type == "tt"
+
+
+def _described(values):
+    return [(v.dtype, tuple(v.shape)) for v in values if isinstance(v, torch.Tensor)]
+
+
+def _line(node):
+    """Where the script calls what `node` came from: " at FILE:LINE"."""
+    calls = [
+        line.strip()
+        for line in (node.meta.get("stack_trace") or "").splitlines()
+        if line.strip().startswith('File "')
+    ]
+    if not calls:
+        return ""
+    file, line = calls[-1].split(", ")[:2]
+    return f" at {file[6:-1]}:{line.removeprefix('line ')}"
+
+
+def _is_random(node):
+    """Whether it draws numbers; attention does with a dropout alone."""
+    if torch.Tag.nondeterministic_seeded not in getattr(node.target, "tags", ()):
+        return False
+    names = [a.name for a in node.target._schema.arguments]
+    if "dropout_p" not in names:
+        return True
+    at = names.index("dropout_p")
+    given = node.args[at] if at < len(node.args) else node.kwargs.get("dropout_p", 0.0)
+    return given != 0.0
+
+
+class Graph:
+    """A graph of aten operators as a function of its inputs."""
+
+    def __init__(self, module):
+        self.module = module
+        self.nodes = list(module.graph.nodes)
+        self.place = {node: i for i, node in enumerate(self.nodes)}
+        self.inputs = [i for i, n in enumerate(self.nodes) if n.op == "placeholder"]
+        self.where = [_line(node) for node in self.nodes]
+        self.last = {}  # by place: the last node that reads it
+        for i, node in enumerate(self.nodes):
+            for read in node.all_input_nodes:
+                self.last[self.place[read]] = i
+        self.drops = [[] for _ in self.nodes]  # what no node after this one reads
+        for read, i in self.last.items():
+            self.drops[i].append(read)
+        #: Nodes that no list holds, and why.
+        self.loose = {
+            i: "random numbers" for i, node in enumerate(self.nodes) if _is_random(node)
+        }
+        self.dies = self._dying()
+        #: Attention whose gradient follows: its second result is read.
+        self.trains = {
+            i
+            for i, node in enumerate(self.nodes)
+            if node.target is ATTENTION and any(n.args[1] == 1 for n in node.users)
+        }
+        self.runs = deque(maxlen=MOST_RUNS)
+        self._boxed_call = True  # what torch looks for: the arguments come as one list
+
+    def _dying(self):
+        """The nodes that may write into their first argument: made in this graph, with
+        no reader of it, or of a view of it, after them."""
+        root, last = {}, {}
+        for i, node in enumerate(self.nodes):
+            root[i] = i
+            schema = getattr(node.target, "_schema", None)
+            views = schema is None or any(
+                a.alias_info is not None and not a.alias_info.is_write
+                for a in schema.arguments
+            )
+            if node.op == "call_function" and views and node.all_input_nodes:
+                root[i] = root[self.place[node.all_input_nodes[0]]]
+            for read in node.all_input_nodes:
+                last[root[self.place[read]]] = i
+        found = set()
+        for i, node in enumerate(self.nodes):
+            name = str(node.target).removeprefix("aten.")
+            if node.op != "call_function" or name not in {*IN_PLACE, *WRITTEN_VIEW}:
+                continue
+            first = node.args[0]
+            of = root[self.place[first]]
+            made = self.nodes[of].op == "call_function"
+            alone = self.place[first] == of and last[of] == i
+            if made and alone and node.all_input_nodes.count(first) == 1:
+                found.add(i)
+        return found
+
+    # ---- one node ----
+
+    def _call(self, i, values):
+        node = self.nodes[i]
+        if node.op == "get_attr":
+            value = self.module
+            for name in node.target.split("."):
+                value = getattr(value, name)
+            return value
+        args = fx.node.map_arg(node.args, lambda n: values[self.place[n]])
+        kwargs = fx.node.map_arg(node.kwargs, lambda n: values[self.place[n]])
+        if node.op == "output":
+            return args[0]
+        if node.op != "call_function":
+            raise NotImplementedError(f"tt: a graph with a {node.op} node")
+        try:
+            if i in self.dies:
+                return self._written(node, args, kwargs)
+            if i in self.trains:
+                outer = _C.keep_sums(True)
+                try:
+                    return node.target(*args, **kwargs)
+                finally:
+                    _C.keep_sums(outer)
+            return CALLED.get(node.target, node.target)(*args, **kwargs)
+        except Exception as error:
+            if self.where[i] and hasattr(error, "add_note"):
+                error.add_note(f"{node.target}{self.where[i]}")
+            raise
+
+    @staticmethod
+    def _written(node, args, kwargs):
+        name = str(node.target).removeprefix("aten.")
+        if name in IN_PLACE:
+            return getattr(args[0], IN_PLACE[name])(*args[1:], **kwargs)
+        into, value, *rest = args
+        WRITTEN_VIEW[name](into, *rest, **kwargs).copy_(value)
+        return into
+
+    def _free(self, i, values):
+        for read in self.drops[i]:
+            values[read] = None
+
+    # ---- the runs ----
+
+    def __call__(self, args):
+        """The outputs. It takes the arguments as one list and empties it, so that what
+        only the graph reads is freed on the way."""
+        values = [None] * len(self.nodes)
+        for i, value in zip(self.inputs, args, strict=True):
+            values[i] = value
+        args.clear()
+        plain = tuple(
+            values[i] for i in self.inputs if not isinstance(values[i], torch.Tensor)
+        )
+        key = (plain, _C.numerics())
+        for run in self.runs:
+            if run.key == key and self._again(run, values):
+                return values[-1]
+        return self._first(key, values)
+
+    def _give(self, stretch, values):
+        """Gives a stretch's list; False, with nothing done, where a value lies in
+        another way than it did."""
+        made = stretch.listed.run([values[i] for i in stretch.inputs])
+        if made is None:
+            return False
+        for i, value in zip(stretch.outputs, made, strict=True):
+            values[i] = value
+        for i in stretch.nodes:
+            self._free(i, values)
+        return True
+
+    def _again(self, run, values):
+        """Gives a run again; False, with nothing done, where the inputs of its first
+        list lie in another way than they did."""
+        began = False
+        for stretch in run.stretches:
+            listed = stretch.listed is not None
+            if listed and self._give(stretch, values):
+                began = True
+                continue
+            if listed and not began:
+                return False
+            if listed and run in self.runs:
+                self.runs.remove(run)  # what it was made with is laid anew since
+            for i in stretch.nodes:
+                values[i] = self._call(i, values)
+                self._free(i, values)
+            began = True
+        return True
+
+    # ---- the first run ----
+
+    def _first(self, key, values):
+        """Runs node by node and keeps the commands. A node that turns out not to fit in
+        a list is remembered: the next run is recorded around it."""
+        loose = self._read_by_host(values)
+        stretches, whole = [], True
+        body = [i for i, n in enumerate(self.nodes) if n.op != "placeholder"]
+        for alone, group in itertools.groupby(body, loose.__contains__):
+            nodes = list(group)
+            stretch = Stretch(range(nodes[0], nodes[-1] + 1))
+            if alone:
+                for i in nodes:
+                    values[i] = self._call(i, values)
+                    self._free(i, values)
+            else:
+                whole &= self._record(stretch, values)
+            stretches.append(stretch)
+        if whole:
+            self.runs.appendleft(Run(key, stretches))
+        return values[-1]
+
+    def _read_by_host(self, values):
+        """The nodes that no list holds: those known not to, those that read a tensor
+        of the host's, and those that read what these make for it."""
+        if _C.kind() == "host":
+            return set(range(len(self.nodes)))
+        loose = set(self.loose)
+        host = {
+            i
+            for i in self.inputs
+            if isinstance(values[i], torch.Tensor) and not _on_tt(values[i])
+        }
+        for i, node in enumerate(self.nodes):
+            reads = {self.place[n] for n in node.all_input_nodes}
+            if node.op in ("get_attr", "output"):
+                loose.add(i)
+            elif node.op == "call_function" and reads & host:
+                loose.add(i)
+            elif node.target is operator.getitem and reads & loose:
+                loose.add(i)  # a list is given tensors, not a node's several results
+            if i in loose or reads & host:
+                value = node.meta.get("val")
+                some = value if isinstance(value, (list, tuple)) else [value]
+                if not all(_on_tt(v) for v in some):
+                    host.add(i)
+        return loose
+
+    def _leave_out(self, i, stretch, why):
+        """No list holds what made the value of node `i`: the node, or the one with
+        commands that it is a view of."""
+        while True:
+            self.loose[i] = why
+            made, reads = stretch.made[i - stretch.nodes.start], None
+            for node in self.nodes[i].all_input_nodes[:1]:
+                reads = self.place[node]
+            if made.first != made.last or reads is None or reads < stretch.nodes.start:
+                return
+            i = reads
+
+    def _record(self, stretch, values):
+        """Runs a stretch with its calls recorded and makes its list; False where one of
+        its nodes broke it."""
+        nodes = stretch.nodes
+        read = {self.place[n] for i in nodes for n in self.nodes[i].all_input_nodes}
+        before = sorted(i for i in read if i < nodes.start)
+        single = all(
+            _on_tt(v) or not isinstance(v, (list, tuple))
+            for v in map(values.__getitem__, before)
+        )
+        stretch.inputs = [
+            i for i in before if _on_tt(values[i]) and not _C.is_open(values[i])
+        ]
+        inputs = [_C.note(values[i]) for i in stretch.inputs]
+        recorder = _C.Recorder()
+        for value in _tensors(values):
+            recorder.know(value)
+        whole = True
+        for i in nodes:
+            node = self.nodes[i]
+            reads = [values[self.place[n]] for n in node.all_input_nodes]
+            operands = _described(reads)
+            # what the cards hold terms of is neither given to a list nor made by one:
+            # when it is summed decides how it is rounded
+            is_open = any(map(_C.is_open, _tensors(reads)))
+            first = recorder.steps
+            recorder.where = self.where[i]
+            _C.record(recorder)
+            try:
+                values[i] = self._call(i, values)
+            finally:
+                _C.record(None)
+            is_open = is_open or any(map(_C.is_open, _tensors([values[i]])))
+            if why := recorder.broken() or (is_open and "terms on several cards"):
+                self.loose[i] = why
+                whole = False
+                for value in _tensors(values):  # those after it start from here
+                    recorder.know(value)
+            made = values[i] if isinstance(values[i], (list, tuple)) else [values[i]]
+            readers = sorted(self.place[n] for n in node.users)
+            stretch.made.append(
+                Made(
+                    node, i, first, recorder.steps, operands, _described(made), readers
+                )
+            )
+            self._free(i, values)
+        if not whole:
+            return False
+        later = [i for i in nodes if self.last.get(i, -1) >= nodes.stop]
+        single = single and all(_on_tt(values[i]) for i in later)
+        if recorder.steps == 0 or not single:
+            return True  # views alone, or a node's several results: as in eager
+        stretch.outputs = later
+        outputs = []
+        for i in later:
+            outputs.append(_C.note(values[i]))
+            if not recorder.holds(values[i]):
+                self._leave_out(i, stretch, "a value that no call makes")
+                whole = False
+        if not whole:
+            return False
+        stretch.listed = _C.Listed(recorder, inputs, outputs)
+        return True
+
+
+def _stack_selected(graph):
+    """A script that takes a tensor apart by `a, b, c = x` is traced as a select for
+    each, whose gradients are each put into zeros and added up: one stack of them."""
+    add, back = torch.ops.aten.add.Tensor, torch.ops.aten.select_backward.default
+
+    def parts(node, top):
+        if not isinstance(node, fx.Node):
+            return None
+        if node.target is add and not node.kwargs and (top or len(node.users) == 1):
+            found = [parts(n, False) for n in node.args]
+            return None if None in found else sum(found, [])
+        alone = node.target is back and len(node.users) == 1
+        return [node] if alone else None
+
+    for node in reversed(list(graph.nodes)):
+        if node.target in (add, back) and not node.users:
+            graph.erase_node(node)
+            continue
+        found = parts(node, True) if node.target is add else None
+        if not found:
+            continue
+        _, sizes, dim, _ = found[0].args
+        order = {n.args[3]: n for n in found}
+        alike = all(n.args[1:3] == (sizes, dim) for n in found)
+        if (
+            not alike
+            or len(order) != len(found)
+            or set(order) != set(range(sizes[dim]))
+        ):
+            continue
+        with graph.inserting_before(node):
+            pieces = [order[i].args[0] for i in range(sizes[dim])]
+            whole = graph.call_function(torch.ops.aten.stack.default, (pieces, dim))
+        whole.meta = dict(node.meta)
+        node.replace_all_uses_with(whole)
+        graph.erase_node(node)
+
+
+def compile_graph(module, example_inputs):
+    """A graph of aten operators as a function; on the host device each operator runs
+    as it does in eager."""
+    graph = module.graph
+    _stack_selected(graph)
+    first = next(node for node in graph.nodes if node.op != "placeholder")
+    for node in [n for n in graph.nodes if n.op == "get_attr"]:
+        if node is not first:
+            first.prepend(node)  # a constant among the calls would part a list
+    return Graph(module)
+
+
+@functools.cache
+def _own_kernels():
+    """The operators that torch has a trace take apart in Python, though tt runs them
+    whole: those with a kernel here, and the forms of theirs that lead to one."""
+    listed = torch._C._dispatch_get_registrations_for_dispatch_key
+    names = {*listed("PrivateUse1"), *listed("AutogradPrivateUse1")}
+    found = []
+    names = {n.partition("::")[2].partition(".")[0] for n in names}
+    for name in names - {"native_batch_norm"}:  # it writes its running means unsaid
+        packet = getattr(torch.ops.aten, name, None)
+        forms = [getattr(packet, form) for form in packet.overloads()] if packet else ()
+        found += [f for f in forms if TAKEN_APART & f.py_kernels.keys()]
+    return found
+
+
+@contextlib.contextmanager
+def _whole_operators():
+    """While it is on a trace keeps the operators that tt runs whole."""
+    kept = []
+    for form in _own_kernels():
+        kept.append((form, dict(form.py_kernels)))
+        for key in TAKEN_APART:
+            form.py_kernels.pop(key, None)
+        form._dispatch_cache.clear()
+    try:
+        yield
+    finally:
+        for form, kernels in kept:
+            form.py_kernels.update(kernels)
+            form._dispatch_cache.clear()
+
+
+def backend(module, example_inputs, **options):
+    """The torch.compile backend "tt", and its default for a module on tt."""
+    from torch._dynamo.backends.common import aot_autograd  # noqa: PLC0415
+
+    with _whole_operators():
+        return aot_autograd(
+            fw_compiler=compile_graph,
+            bw_compiler=compile_graph,
+            inference_compiler=compile_graph,
+        )(module, example_inputs)

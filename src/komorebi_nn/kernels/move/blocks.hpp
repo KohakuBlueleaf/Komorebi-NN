@@ -9,6 +9,11 @@
 
 namespace nn {
 
+    // The part of a move that block `number` is of.
+    inline const BlockPart& part_of(const Blocks& p, uint32_t number) {
+        return p.part[number / (p.count / p.parts)];
+    }
+
     // Calls visit(page, slot, offset) for each slot of block `number` on a side: what
     // it holds begins at byte `offset` of the page.
     template <typename Visit>
@@ -16,9 +21,8 @@ namespace nn {
         const Blocks& p, const BlockSide& s, uint32_t number, Visit visit
     ) {
         const bool from = &s == &p.from;
-        const uint32_t each = p.count / p.parts;
-        const BlockPart& first = p.part[number / each];
-        number %= each;
+        const BlockPart& first = part_of(p, number);
+        number %= p.count / p.parts;
         uint32_t at[3] = {
             uint32_t(s.side.at.m), uint32_t(s.side.at.r), uint32_t(s.side.at.c)
         };
@@ -133,11 +137,12 @@ namespace nn {
             const uint32_t bytes = side.bytes / packets, face = 256 << side.side.item;
             const uint32_t to = block_at(side, arena, asked);
             const uint32_t page_bytes = kPageItems << side.side.item;
+            const uint32_t number = share.number(asked);
+            const uint32_t address = (
+                &side == &p.from ? part_of(p, number).address : side.side.address
+            );
             block_pages(
-                p,
-                side,
-                share.number(asked),
-                [&](uint32_t page, uint32_t slot, uint32_t offset) {
+                p, side, number, [&](uint32_t page, uint32_t slot, uint32_t offset) {
                     for (uint32_t i = 0; i < packets; ++i) {
                         while (
                             many && noc_available_transactions(noc_index, tag) == 0
@@ -145,9 +150,7 @@ namespace nn {
                             // the tag's counter holds no more reads
                         }
                         noc_async_read_one_packet(
-                            page_noc(
-                                side.side.address, page, page_bytes, offset + i * face
-                            ),
+                            page_noc(address, page, page_bytes, offset + i * face),
                             to + slot * side.bytes + i * bytes,
                             bytes
                         );

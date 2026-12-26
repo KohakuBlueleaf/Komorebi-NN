@@ -16,6 +16,7 @@
 #include "face/op.hpp"
 #include "face/packed.hpp"
 #include "face/random.hpp"
+#include "face/recorded.hpp"
 #include "queue/places.hpp"
 
 namespace knn::face {
@@ -448,6 +449,7 @@ namespace knn::face {
             },
             free
         );
+        bind_recorded(m);
         m.def("memory", [] {
             const Memory x = bridge().device().memory();
             return std::make_tuple(x.allocated, x.peak, x.total);
