@@ -122,6 +122,8 @@ namespace nn::plan {
         p.sums.each = p.wide;
         p.sums.stride = (p.wide + 31) / 32 * 32;  // pack writes pages of 32 units
 
+        // strips are the sums'; without them a longer row fits
+        const uint32_t strips = p.summed() ? p.pairs() : 0;
         uint32_t at = kGradHeadBytes;
         const auto room = [&](uint32_t& place, uint64_t bytes) {
             place = at;
@@ -131,7 +133,7 @@ namespace nn::plan {
         room(p.at_lines, kMostPieces * 2 * kGradLineBytes);
         room(p.at_weight, weight != nullptr ? 4096 * uint64_t(p.weight_pages()) : 0);
         room(p.at_state, kMostPieces * kStateBytes);
-        room(p.at_strips, uint64_t(p.pairs()) * kStripBytes);
+        room(p.at_strips, uint64_t(strips) * kStripBytes);
         if (p.summed() && at < kArenaBytes) {
             lay_sums(p.sums, card.cores, card.columns, true, at);
         }
