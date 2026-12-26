@@ -10,6 +10,22 @@ namespace nn {
 
     // Where a piece of a result goes to DRAM.
     inline void write_slot(const Slot& slot) {
+        if (slot.half != 0) {
+            for (uint32_t i = 0; i < 2 * slot.count; ++i) {
+                const uint32_t at = slot.page + 16 * i;
+                noc_async_write(
+                    slot.data + i / 2 * slot.bytes + i % 2 * slot.bytes / 4,
+                    page_noc(
+                        slot.address,
+                        at / kPageItems,
+                        slot.bytes,
+                        at % kPageItems / 16 * slot.half
+                    ),
+                    slot.half
+                );
+            }
+            return;
+        }
         const uint32_t part = slot.part == 0 ? slot.bytes : slot.part;
         for (uint32_t i = 0; i < slot.count; ++i) {
             noc_async_write(

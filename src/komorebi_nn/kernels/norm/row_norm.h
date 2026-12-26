@@ -46,7 +46,11 @@ namespace nn {
         // mover A's: which of the row's cores this is, and its tiles of the row
         uint32_t member, begin, end;
         uint8_t type, weight_type, bias_type, flags;  // `type`: of x
-        uint8_t y_type, pad[3];                       // x's, or bf16 of an fp32 x
+        uint8_t y_type;                               // x's, or bf16 of an fp32 x
+        // x and y are one row, dense: x_page and y_page are its first element. In L1 it
+        // is the first row of tiles whose others mean nothing.
+        uint8_t dense;
+        uint8_t pad[2];
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);

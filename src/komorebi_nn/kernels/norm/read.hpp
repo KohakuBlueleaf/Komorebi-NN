@@ -140,6 +140,47 @@ namespace nn {
             ++rows_;
         }
 
+        // Tile `t` of a row of x whose first is page `page`; of a dense row the 32
+        // elements: DRAM gives 64 bytes at least, in bf16 those of both upper faces.
+        void read_tile(const NormRow& row, uint32_t page, uint32_t t) {
+            const uint32_t bytes = p_.page_bytes(), to = row.data + t * bytes;
+            if (!p_.dense) {
+                read_page(p_.x, page + t, bytes, to, bytes);
+                return;
+            }
+            const uint32_t at = page + t * 32, first = at / kPageItems;
+            const uint32_t in = at % kPageItems << item_shift(p_.type);
+            read_page(p_.x, first, bytes, to, 64, in);
+            if (p_.type != kBf16) {
+                read_page(p_.x, first, bytes, to + bytes / 4, 64, in + 64);
+            }
+        }
+
+        // The elements that `read_tile` left behind those of the first face, to the
+        // second one.
+        void part_tile(const NormRow& row, uint32_t t) {
+            volatile uint32_t* const from = l1_words(row.data + t * 2048 + 32);
+            volatile uint32_t* const to = from + (512 - 32) / 4;
+            for (uint32_t i = 0; i < 8; ++i) {
+                to[i] = from[i];
+            }
+            (void)to[7];  // they are there before the token
+        }
+
+        void part_batch(const NormRow& row, uint32_t i) {
+            if (!p_.dense || p_.type != kBf16) {
+                return;
+            }
+            invalidate_l1_cache();
+            const Band tiles = p_.batch(row.row, i);
+            for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
+                part_tile(row, t);
+            }
+            if (i == 0 && p_.shares_pivot()) {
+                part_tile(row, p_.pivot_tile(row.row));
+            }
+        }
+
         // Where a core is about to read a piece of x.
         void begin_batch() {
             const NormRow& row = *row_at((rows_ - 1) % p_.held);
@@ -150,7 +191,7 @@ namespace nn {
             noc_async_read_set_trid(tag(begun_));
             const uint32_t page = p_.x_page + row.row * p_.wide;
             for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
-                read_page(p_.x, page + t, bytes, row.data + t * bytes, bytes);
+                read_tile(row, page, t);
                 if (p_.flags & kPaired) {
                     const uint32_t to = row.data + (p_.wide + t) * bytes;
                     const uint32_t from = p_.with_page + row.row * p_.wide + t;
@@ -158,8 +199,7 @@ namespace nn {
                 }
             }
             if (i == 0 && p_.shares_pivot()) {
-                const uint32_t t = p_.pivot_tile(row.row);
-                read_page(p_.x, page + t, bytes, row.data + t * bytes, bytes);
+                read_tile(row, page, p_.pivot_tile(row.row));
             }
             noc_async_read_set_trid(0);  // only then is the id's count whole (ReadRoom)
             ++begun_;
@@ -226,6 +266,7 @@ namespace nn {
                 return;  // y comes next
             }
             NormRow* const row = row_at(of % p_.held);
+            part_batch(*row, given_ - of * batches_);
             if (ends) {
                 row->helped = of + 1 == own_.count;
                 invalidate_l1_cache();
