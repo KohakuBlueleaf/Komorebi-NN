@@ -12,6 +12,12 @@
 
 namespace nn {
 
+    // A transaction id counts 255 reads under way at most, and a step asks for 8: a
+    // turn of wide heads or a block of long keys has more, so each step waits for room.
+    inline bool has_room(uint32_t tag) {
+        return noc_available_transactions(noc_index, tag) >= 8;
+    }
+
     // A tile whose elements in columns from `rest` on are `word`'s halves, others 0.
     inline void fill_tile(uint32_t at, uint32_t word, uint32_t rest) {
         for (uint32_t i = 0; i < 512; ++i) {
@@ -121,6 +127,9 @@ namespace nn {
             }
             const uint32_t pages = rows_ * keys_.count;
             if (at_ < pages) {
+                if (!has_room(kTagGather)) {
+                    return true;
+                }
                 noc_async_read_set_trid(kTagGather);
                 for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
                     read_tile(at_);
@@ -285,6 +294,9 @@ namespace nn {
     private:
         // Asks for some more pages of the turn's q.
         void read_some() {
+            if (!has_room(kTagA)) {
+                return;
+            }
             const uint32_t pages = turns_.count * p_.head;
             const uint32_t slot = given_ % p_.slots_q * p_.block_rows * p_.head;
             noc_async_read_set_trid(kTagA);
@@ -313,7 +325,7 @@ namespace nn {
             if (!range.general && made != filled_[slot]) {
                 filled_[slot] = made;
                 fill_turn_tiles(
-                    arena_ + p_.at_turns + slot * 8 * kBf16Tile,
+                    arena_ + turns_at(p_) + slot * kTurnBytes,
                     hides & 0xFF,
                     hides >> 8 & 0xFF,
                     p_.weights.causal
@@ -371,6 +383,9 @@ namespace nn {
             const Band& keys = keys_[place_];
             const uint32_t of_k = keys.count * p_.head;
             const uint32_t tiles = block_tiles(p_, keys.count);
+            if (!has_room(kTagB + place_)) {
+                return true;
+            }
             noc_async_read_set_trid(kTagB + place_);
             for (uint32_t i = 0; i < 8 && at_ < tiles; ++i, ++at_) {
                 const bool value = at_ >= of_k;
@@ -585,7 +600,9 @@ namespace nn {
         const AttentionSeat here(p, core.args().me);
         if (here.in) {
             fill_tile(arena + p.at_ones, 0x3F803F80, 0);
-            fill_last_keys(arena + p.at_mask, p.rest, p.weights.causal);
+            if (!p.weights.lengths) {
+                fill_last_keys(arena + p.at_mask, p.rest, p.weights.causal);
+            }
         }
         if (!give(core, words, at) || !core.wait([&] {
             return unread(words) == 0;
@@ -597,7 +614,16 @@ namespace nn {
         }
         const Route route = route_k(p, here, arena, cells);
         const uint32_t total = turns_of(p, here) * p.blocks;
-        Table table(p, here, arena, 0);
+        const uint32_t first_run = here.rows.first / p.rows;
+        Table table(
+            rows_of(p.weights),
+            first_run,
+            here.rows.count == 0
+                ? first_run
+                : (here.rows.first + here.rows.count - 1) / p.rows + 1,
+            arena + table_at(p, 2),
+            arena + table_at(p, 0)
+        );
         Queries<Core> queries(core, p, here, arena, ready, table);
         if (p.weights.lengths) {
             table.ask();
@@ -608,7 +634,9 @@ namespace nn {
             core, p, Turns(p, here), p.strip, p.rest, 0, arena, words
         );
         RowSeen row;
-        RowMasks<Core> rows(core, p, here, arena, words, row);
+        RowMasks<Core, Attention, Turns> rows(
+            core, p, Turns(p, here), arena, words, row
+        );
         KeyBlocks blocks(p, here, table);
         Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total);
         return (
@@ -634,7 +662,16 @@ namespace nn {
         }
         const Route route = route_k(p, here, arena, cells);
         const uint32_t total = turns_of(p, here) * p.blocks;
-        Table table(p, here, arena, 1);
+        const uint32_t first_run = here.rows.first / p.rows;
+        Table table(
+            rows_of(p.weights),
+            first_run,
+            here.rows.count == 0
+                ? first_run
+                : (here.rows.first + here.rows.count - 1) / p.rows + 1,
+            arena + table_at(p, 2) + row_bytes(p.weights),
+            arena + table_at(p, 1)
+        );
         if (p.weights.lengths) {
             table.ask();
             table.make();

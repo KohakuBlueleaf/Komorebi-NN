@@ -727,6 +727,9 @@ namespace knn::face {
         // The k-th kept element takes the k-th of the source.
         T& masked_scatter_(T& self, const T& mask, const T& source) {
             const T m = mask.expand(self.sizes());
+            if (!source.numel() && !m.any().item<bool>()) {
+                return self;  // what the gradient of a selection of nothing asks
+            }
             const T at = at::cumsum(m.reshape({-1}), 0).view(self.sizes()) - 1;
             const T picked = (
                 at::take(source, at.clamp(0, std::max<int64_t>(0, source.numel() - 1)))
@@ -1190,18 +1193,22 @@ namespace knn::face {
             );
         }
 
-        // A check of values in a trace, which cannot read them (one_hot's classes): the
-        // card says that an index is outside its dim where `right` is false.
         void assert_async(const T& right, std::string_view message) {
-            const std::string text = "_assert_async(\"" + std::string(message) + "\")";
-            const naming::Scope scope(lasting(text));
-            const T one = at::zeros({1}, right.options().dtype(at::kFloat));
-            Map m({1});
-            const T wrong = m.result(at::kInt, m(right.reshape({1})) == 0);
-            bridge().gather(input(one), 0, input(wrong));
+            asserted(right, message, at::kFloat);
         }
 
     }  // namespace
+
+    at::Tensor asserted(
+        const at::Tensor& right, std::string_view message, at::ScalarType type
+    ) {
+        const std::string text = "_assert_async(\"" + std::string(message) + "\")";
+        const naming::Scope scope(lasting(text));
+        const T zero = at::zeros({1}, right.options().dtype(type));
+        Map m({1});
+        const T wrong = m.result(at::kInt, m(right.reshape({1})) == 0);
+        return make(bridge().gather(input(zero), 0, input(wrong)), type).reshape({});
+    }
 
     KNN_OPS(m) {
         op(m, "gather.out", &gather_out);

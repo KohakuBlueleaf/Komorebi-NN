@@ -267,6 +267,27 @@ namespace knn {
         );
     }
 
+    bool rows_apart(const Input& in) {
+        constexpr int64_t kSide = 32;
+        constexpr int64_t kNear = 8;  // tiles; measured: a copy is no quicker up to here
+        const Dims &sizes = in.view.sizes, &base = in.base.shape;
+        const int rank = sizes.size(), n = base.size();
+        if (rank < 2 || n < 2 || in.base.layout != Layout::tile || !sizes.count()) {
+            return false;
+        }
+        const int64_t rows = std::min(sizes[rank - 2], kSide), width = base.back();
+        const int64_t stride = in.view.strides[rank - 2];
+        if (
+            stride <= 0 || stride % width != 0 ||
+            (sizes.back() != 1 && in.view.strides.back() != 1)
+        ) {
+            return false;  // its columns are no base's: the device copies it itself
+        }
+        const bool matrices = stride % (width * base[n - 2]) == 0;
+        const int64_t reach = (rows - 1) * (stride / width);
+        return (matrices ? rows : reach / kSide + 1) > kNear;
+    }
+
     Dims inverse(const Dims& order) {
         Dims back = order;
         for (int k = 0; k < order.size(); ++k) {

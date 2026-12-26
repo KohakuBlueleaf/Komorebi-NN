@@ -26,6 +26,10 @@ FINE = 4.0
 MOVES = 2  # runs with moved inputs
 
 
+class NotJudged(RuntimeError):
+    """The CPU could not make the call."""
+
+
 def is_real(x):
     """Whether it is a tensor of numbers that are rounded."""
     return isinstance(x, torch.Tensor) and (x.is_floating_point() or x.is_complex())
@@ -84,6 +88,16 @@ def _linear_backward(x, d, w, mask):
     )
 
 
+def _rms_norm_backward(d, x, shape, rstd, w, mask):
+    """By the written derivative, from the 1 / rms that the forward kept."""
+    over = list(range(-len(shape), 0))
+    z = x * rstd
+    g = d if w is None else d * w
+    dx = rstd * (g - z * (g * z).mean(over, keepdim=True)) if mask[0] else None
+    asked = mask[1] and w is not None
+    return dx, (d * z).reshape(-1, *shape).sum(0) if asked else None
+
+
 FORMULAS = {
     "neg": torch.neg,
     "recip": torch.reciprocal,
@@ -128,6 +142,7 @@ FORMS = {
         _attention_backward
     ),
     "aten::linear_backward": _linear_backward,
+    "aten::_fused_rms_norm_backward": _rms_norm_backward,
     "komorebi_nn::formula": lambda *given: _formula(*given)[0],
     "komorebi_nn::formula.several": _formula,
     "komorebi_nn::formula_gradients": _formula_gradients,
@@ -194,6 +209,179 @@ def _run(func, args, kwargs, dtype, dice=None):
         ]
 
 
+# ---- a part of a call ----
+# A sample of a result's rows is computed exactly from a part of the inputs, at a
+# fraction of the work. A step is odd and below 32, so that every tile is looked at.
+
+#: Multiplications of a part: a few milliseconds of a CPU.
+WORK = 1 << 28
+WIDE = 1 << 20  # numbers of a factor, each moved twice
+
+
+def _step(count, times):
+    """The step through `count` of something that does 1 / times of the work."""
+    step = max(1, min(math.ceil(times), 31, count // 32))
+    while math.gcd(step, 2 * count) > 1 and step > 1:
+        step = step + 1 if step < 31 else 1
+    return step
+
+
+def _rows(x):
+    return x.reshape(-1, x.size(-1))
+
+
+def _linear_part(args, got):
+    x, w = args[0], args[1]
+    if w.dim() != 2:
+        return None
+    x, y = _rows(x), _rows(got[0])
+    o = _step(len(w), w.numel() / WIDE)
+    k = _step(len(x), x.numel() * w.size(0) / o / WORK)
+    b = args[2][::o] if len(args) > 2 and args[2] is not None else None
+    return [((x[::k], w[::o], b), [y[::k, ::o]])]
+
+
+def _product_part(args, got):
+    a, b = args[:2]
+    if a.dim() < 2 or b.dim() < 2 or a.shape[:-2] != b.shape[:-2]:
+        return None
+    o = _step(b.size(-1), b.numel() / WIDE)
+    k = _step(a.size(-2), a.numel() * b.size(-1) / o / WORK)
+    return [((a[..., ::k, :], b[..., ::o]), [got[0][..., ::k, ::o]])]
+
+
+def _linear_backward_part(args, got):
+    x, d, w, mask = args
+    x, d = _rows(x), _rows(d)
+    k, o = (_step(n, d.numel() * x.size(1) / WORK) for n in d.shape)
+    parts = []
+    if mask[0]:
+        given = (x[:0], d[::k], w, [True, False, False])
+        parts.append((given, [_rows(got[0])[::k], None, None]))
+    if mask[1]:
+        parts.append(
+            ((x, d[:, ::o], w, [False, True, False]), [None, got[1][::o], None])
+        )
+    if mask[2]:
+        parts.append(((x[:0], d, w, [False, False, True]), [None, None, got[2]]))
+    return parts
+
+
+def _plain(transposed, groups):
+    return not transposed and groups == 1
+
+
+def _convolution_part(args, got):
+    x, w, b, stride, padding, dilation, transposed, more, groups = args[:9]
+    if not _plain(transposed, groups):
+        return None
+    y = got[0]
+    k = _step(len(w), y.numel() * w[0].numel() / WORK)
+    b = b if b is None else b[::k]
+    channels = y[:, ::k] if y.dim() == w.dim() else y[::k]
+    return [((x, w[::k], b, *args[3:]), [channels])]
+
+
+def _convolution_backward_part(args, got):
+    d, x, w, sizes, stride, padding, dilation, transposed, more, groups, mask = args
+    if not _plain(transposed, groups) or x.dim() != w.dim():
+        return None
+    work = d.numel() * w[0].numel() / WORK
+    i, o = _step(w.size(1), work), _step(w.size(0), work)
+    how = (stride, padding, dilation, transposed, more, groups)
+    parts = []
+    if mask[0]:
+        given = (d, x[:, ::i], w[:, ::i], sizes, *how, [True, False, False])
+        parts.append((given, [got[0][:, ::i], None, None]))
+    if mask[1]:
+        given = (d[:, ::o], x, w[::o], None, *how, [False, True, False])
+        parts.append((given, [None, got[1][::o], None]))
+    if mask[2]:
+        total = d.transpose(0, 1).flatten(1)
+        parts.append(((total, [1]), [got[2]], torch.ops.aten.sum.dim_IntList))
+    return parts
+
+
+def _attention_part(args, got):
+    q, k, v, bias, dropout, causal = (*args, None, 0.0, False)[:6]
+    if len(args) == 4:
+        dropout, causal = 0.0, False
+    if len(args) == 5:
+        causal = False
+    n = q.size(-2)
+    s = _step(n, q.numel() * k.size(-2) / WORK)
+    if causal:
+        bias = torch.ones(n, k.size(-2), dtype=torch.bool).tril()
+    if bias is not None and bias.size(-2) == n:
+        bias = bias[..., ::s, :]
+    given = (q[..., ::s, :], k, v, bias, dropout, False)
+    return [(given, [got[0][..., ::s, :]])]
+
+
+def _attention_backward_part(args, got):
+    d, q, k, v, bias, mask = args[:6]
+    if q.dim() != 4 or q.shape[:2] != k.shape[:2] or bias is not None or mask[3]:
+        return None
+    work = 3 * q.numel() * k.size(-2) / WORK
+    heads = q.size(0) * q.size(1)
+    s = max(1, min(math.ceil(work), 31, heads // 4))
+    while math.gcd(s, heads) > 1:
+        s += 1
+
+    def some(x):
+        return x.flatten(0, 1)[::s].unsqueeze(0)
+
+    given = (some(d), some(q), some(k), some(v), None, mask, *args[6:])
+    return [(given, [g if g is None else some(g) for g in got[:3]])]
+
+
+PARTS = {
+    "aten::linear": _linear_part,
+    "aten::linear_backward": _linear_backward_part,
+    "aten::mm": _product_part,
+    "aten::bmm": _product_part,
+    "aten::matmul": _product_part,
+    "aten::convolution": _convolution_part,
+    "aten::convolution_backward": _convolution_backward_part,
+    "aten::_scaled_dot_product_fused_attention_overrideable": _attention_part,
+    "aten::_scaled_dot_product_fused_attention_overrideable_backward": (
+        _attention_backward_part
+    ),
+}
+
+
+def _pointwise_part(args, got, elements):
+    """A function of each element by itself, of tensors of one shape and of numbers."""
+    y = got[0]
+    if len(got) != 1 or y is None or y.numel() <= elements:
+        return None
+    given = [a for a in args if isinstance(a, torch.Tensor) and a.dim()]
+    if not given or any(a.shape != y.shape for a in given):
+        return None
+    k = _coprime(math.ceil(y.numel() / elements), y.numel())
+    few = [a.reshape(-1)[::k] if any(a is g for g in given) else a for a in args]
+    return [(few, [y.reshape(-1)[::k]])]
+
+
+def _coprime(step, count):
+    while math.gcd(step, count) > 1:  # else a sample would miss whole columns
+        step += 1
+    return step
+
+
+def _parts(func, args, kwargs, got, elements):
+    """[(args, results, operator)], what a sample of the call is made of."""
+    whole = [(args, got, func)]
+    if elements is None:
+        return whole
+    parts = None
+    if func.name() in PARTS:
+        parts = PARTS[func.name()](args, got)
+    elif torch.Tag.pointwise in func.tags and not tree_flatten(kwargs)[0]:
+        parts = _pointwise_part(args, got, elements)
+    return [(*p, func)[:3] for p in parts] if parts else whole
+
+
 # ---- the verdict ----
 
 
@@ -229,17 +417,22 @@ def _rms(x):
     return float(x.square().mean().sqrt()) if x.numel() else 0.0
 
 
+def _equal(got, exact):
+    """Whether it is the exact result rounded, to the bit: a copy, a view."""
+    if got is None or exact is None:
+        return True
+    return got.shape == exact.shape and torch.equal(got, exact.to(got.dtype))
+
+
 def _flat(x, every):
     x = torch.view_as_real(x.resolve_conj()) if x.is_complex() else x
     return x.detach().reshape(-1)[::every].cpu()
 
 
-def compared(got, exact, moved, elements=1 << 22):
+def compared(got, exact, moved, elements=None):
     """The verdict on one result of the card, `exact` and `moved` those of the CPU."""
     of = got.numel() * (2 if got.is_complex() else 1)
-    every = max(1, math.ceil(of / elements))
-    while math.gcd(every, of) > 1:  # else a sample would miss whole columns
-        every += 1
+    every = 1 if elements is None else _coprime(math.ceil(of / elements), of)
     if got.shape != exact.shape:
         return Verdict(why=f"shape {list(got.shape)}, not {list(exact.shape)}")
     got, exact = _flat(got, every), _flat(exact, every)
@@ -271,6 +464,8 @@ def compared(got, exact, moved, elements=1 << 22):
     if not got.numel():
         return Verdict(elements=count, of=of)
     error = (got - exact).abs()
+    if not moved:
+        return Verdict(elements=count, of=of)
     spread = torch.stack([m[some].double() - exact for m in moved])
     spread = spread.square().mean(0).sqrt()
     size = _rms(exact)
@@ -292,22 +487,34 @@ def _judged(func, args, kwargs, got, elements, seed):
     short = real & {torch.bfloat16, torch.float16}
     # a bf16's step is 2^15 times what float32 leaves out
     kind = torch.float32 if real and real == short else torch.float64
-    exact = _run(func, args, kwargs, kind)
-    dice = torch.Generator().manual_seed(seed)
     nudged = torch.float32 if short else torch.float64
-    moved = [_run(func, args, kwargs, nudged, dice) for _ in range(MOVES)]
-    verdicts = []
-    for i, one in enumerate(got):
-        if one is None or i >= len(exact) or exact[i] is None or not one.numel():
-            verdicts.append(None)
-            continue
-        verdict = compared(one, exact[i], [m[i] for m in moved], elements)
-        verdict.slack = 1.0 if short else FINE
-        verdicts.append(verdict)
+    dice = torch.Generator().manual_seed(seed)
+    got = [t if t is None else t.detach().cpu() for t in got]
+    of = [t if t is None else t.numel() for t in got]
+    verdicts = [None] * len(got)
+    for given, results, one in _parts(func, args, kwargs, got, elements):
+        named = kwargs if one is func else {}
+        exact = _run(one, given, named, kind)
+        moved = []
+        if not all(map(_equal, results, exact)):
+            moved = [_run(one, given, named, nudged, dice) for _ in range(MOVES)]
+        for i, y in enumerate(results):
+            if y is None or i >= len(exact) or exact[i] is None or not y.numel():
+                continue
+            at = i if one is func else next(j for j, g in enumerate(got) if g is y)
+            verdict = compared(y, exact[i], [m[i] for m in moved], elements)
+            verdict.slack, verdict.of = 1.0 if short else FINE, of[at]
+            verdicts[at] = verdict
     return verdicts, exact
 
 
-def judged(func, args, kwargs, got, elements=1 << 22, seed=0):
+def judged(func, args, kwargs, got, elements=1 << 18, seed=0):
     """The verdicts on a call's results `got` (None: not one), and the exact results:
-    `args` and `kwargs` as they were before the call, on the CPU."""
-    return _POOL.submit(_judged, func, args, kwargs, got, elements, seed).result()
+    `args` and `kwargs` as they were before the call, on the CPU. `elements`: of a
+    larger result a sample of so many, and rows of a costly one; None: all of it, only
+    then the exact results are whole."""
+    made = _POOL.submit(_judged, func, args, kwargs, got, elements, seed)
+    failed = made.exception()  # an interruption of this thread is not one, and passes
+    if failed is not None:
+        raise NotJudged(f"{type(failed).__name__} on the CPU: {failed}") from failed
+    return made.result()

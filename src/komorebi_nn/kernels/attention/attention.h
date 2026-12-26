@@ -150,16 +150,50 @@ namespace nn {
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_norm;            // a tile the largest norm of rows is read from
-        // Of a raw mask: for each mover a row buffer and the table of what the core's
-        // heads see (RowTable), and each q slot's 8 tiles.
-        uint32_t at_row[2], at_table[2], at_turns;  // a row buffer and table a mover
-        uint32_t per_scale;  // fp32: 1 over the scale, of a raw row that is added
         // The short form takes a block of keys while the bits of the largest |q row|^2
         // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
         int32_t short_limit;
     };
 
     static_assert(sizeof(Attention) <= kBlockBytes);
+
+    constexpr uint32_t kTurnBytes = 8 * kBf16Tile;  // a slot's turn tiles
+
+    // A place of the arena: a multiple of 64, as the DRAM's reads need their targets.
+    template <typename T>
+    constexpr T aligned(T bytes) {
+        return (bytes + 63) / 64 * 64;
+    }
+
+    // The most heads a core's table holds.
+    inline uint32_t table_entries(const Attention& p) {
+        return (p.runs * p.rows + p.strips - 1) / p.strips / p.rows + 2;
+    }
+
+    // With a raw mask at_mask holds, in place of its tiles: each q slot's 8 turn
+    // tiles, then each mover's table (RowTable), then each mover's row buffer.
+    inline uint32_t turns_at(const Attention& p) {
+        return p.at_mask;
+    }
+
+    template <typename Shape>
+    inline uint32_t table_bytes(const Shape& p) {
+        return aligned(table_entries(p) * RowTable::kEach);
+    }
+
+    inline uint32_t table_at(const Attention& p, uint32_t mover) {
+        return p.at_mask + p.slots_q * kTurnBytes + mover * table_bytes(p);
+    }
+
+    // The raw rows' elements: kept in the mask's row, and 1 over the scale (fp32) in
+    // its column.
+    inline uint32_t row_elements(const Weights& w) {
+        return static_cast<uint32_t>(w.mask.row);
+    }
+
+    inline uint32_t row_bytes(const Weights& w) {
+        return aligned(4 * (row_elements(w) * 4 + 128));  // four rows at once
+    }
 
     // The tiles of a block of `keys` key tiles: k's [head][keys], then v's
     // [keys][value].
