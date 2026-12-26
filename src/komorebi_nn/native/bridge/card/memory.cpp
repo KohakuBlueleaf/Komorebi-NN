@@ -7,6 +7,7 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/expr.hpp"
+#include "bridge/recorder.hpp"
 #include "kernels/exchange/exchange.h"
 
 namespace knn {
@@ -129,6 +130,7 @@ namespace knn {
     }
 
     void CardMemory::upload(const void* data, const Tensor& out) {
+        Recorder::breaks("values from the host");
         const auto* whole = static_cast<const uint8_t*>(data);
         for (int c = 0; c < cards(); ++c) {
             const Pages pages(out, cards(), c);
@@ -144,6 +146,7 @@ namespace knn {
     }
 
     void CardMemory::download(const Tensor& in, void* data) {
+        Recorder::breaks("values read by the host");
         auto* whole = static_cast<uint8_t*>(data);
         for (int c = 0; c < cards(); ++c) {
             const Pages pages(in, cards(), c);
@@ -216,6 +219,7 @@ namespace knn {
     void CardMemory::send(
         const Tensor& in, const Tensor& out, std::span<const Sends> turns
     ) {
+        Recorder::breaks("a call across cards");
         const auto bytes = static_cast<uint32_t>(bytes_of(in.dtype, kPageElements));
         std::vector<std::vector<std::optional<Command>>> calls;
         bool crosses = false;
@@ -412,6 +416,7 @@ namespace knn {
     void CardMemory::listed(
         std::span<const Tensor> parts, const Tensor& whole, bool packs
     ) {
+        Recorder::breaks("a call across cards");
         const auto bytes = static_cast<uint32_t>(bytes_of(whole.dtype, kPageElements));
         std::vector<int64_t> pages;
         for (const Tensor& part : parts) {

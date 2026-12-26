@@ -223,7 +223,7 @@ namespace nn::plan {
                 }
             }
             held_.resize(most_ + 1);
-            find_period();
+            find_periods();
         }
 
         // The copies of a tile's side, on average.
@@ -332,24 +332,39 @@ namespace nn::plan {
             std::vector<uint32_t> times;
         };
 
-        // Sets period_, after which an image's lines and their source rows lie the same
-        // in a tile, and repeats_[i]: tile row i is as i - period_ (no edge is near).
-        void find_period() {
+        // Sets the tile rows after which an image's lines, and after which whole images,
+        // lie the same in their tiles and source rows, and which rows repeat those.
+        void find_periods() {
             const RowAxis& inner = source_.axes.back();
-            repeats_.assign(tiles_, false);
             int64_t lines = 32 / std::gcd<int64_t>(inner.room, 32);
             int64_t moved = 0;               // source rows a period
             if (source_.axes.size() == 1) {  // rows alone: one tile row is a period
-                period_ = 1;
+                periods_[0] = 1;
                 moved = 32 * inner.stride * inner.step;
             } else {
                 const RowAxis& outer = source_.axes[source_.axes.size() - 2];
                 lines *= 32 / std::gcd<int64_t>(lines * outer.stride * outer.step, 32);
-                period_ = lines * inner.room / 32;
+                periods_[0] = lines * inner.room / 32;
                 moved = lines * outer.stride * outer.step;
             }
-            for (int64_t i = period_; i < tiles_; ++i) {
-                repeats_[i] = same(i, i - period_, moved / 32);
+            mark(0, moved);
+            if (source_.axes.size() > 2) {
+                const int64_t rows = (
+                    source_.axes[source_.axes.size() - 2].room * inner.room
+                );
+                const RowAxis& batch = source_.axes[source_.axes.size() - 3];
+                int64_t images = 32 / std::gcd<int64_t>(rows, 32);
+                images *= 32 / std::gcd<int64_t>(images * batch.stride * batch.step, 32);
+                periods_[1] = images * rows / 32;
+                mark(1, images * batch.stride * batch.step);
+            }
+        }
+
+        // repeats_[n][i]: tile row i is as i - periods_[n], `moved` source rows on.
+        void mark(int n, int64_t moved) {
+            repeats_[n].assign(tiles_, false);
+            for (int64_t i = periods_[n]; i < tiles_; ++i) {
+                repeats_[n][i] = same(i, i - periods_[n], moved / 32);
             }
         }
 
@@ -382,16 +397,23 @@ namespace nn::plan {
             }
             const int64_t all = std::max<int64_t>(tiles_ - count, 0) + 1;
             std::vector<uint32_t> times(all, 1);
-            int64_t end = std::min<int64_t>(all - 1 + count, tiles_), alike = 0;
-            for (int64_t i = end; i-- > all - 1;) {  // tile rows from the place on
-                alike = repeats_[i] ? alike + 1 : 0;
-            }
-            for (int64_t place = all - 1; place > 0; --place) {
-                if (alike >= std::min<int64_t>(count, tiles_ - place)) {
-                    times[place - period_] += times[place];
-                    times[place] = 0;
+            const int64_t end = std::min<int64_t>(all - 1 + count, tiles_);
+            for (int n = 0; n < 2 && periods_[n] != 0; ++n) {
+                const std::vector<uint8_t>& repeats = repeats_[n];
+                int64_t alike = 0;
+                for (int64_t i = end; i-- > all - 1;) {  // tile rows from the place on
+                    alike = repeats[i] ? alike + 1 : 0;
                 }
-                alike = repeats_[place - 1] ? alike + 1 : 0;
+                for (int64_t place = all - 1; place > 0; --place) {
+                    if (
+                        times[place] != 0 &&
+                        alike >= std::min<int64_t>(count, tiles_ - place)
+                    ) {
+                        times[place - periods_[n]] += times[place];
+                        times[place] = 0;
+                    }
+                    alike = repeats[place - 1] ? alike + 1 : 0;
+                }
             }
             Places& places = places_[count];
             for (int64_t place = 0; place < all; ++place) {
@@ -483,10 +505,10 @@ namespace nn::plan {
         std::vector<uint32_t> starts_, runs_;  // by tile row and tap; of reads_, copies
         std::vector<uint32_t> reads_;          // source tile rows
         std::vector<uint32_t> held_;           // times each is in the block; all 0
-        std::vector<bool> repeats_;
+        std::vector<uint8_t> repeats_[2];
         std::map<uint32_t, Places> places_;
         std::map<std::pair<uint32_t, uint32_t>, Need> needs_;
-        int64_t most_ = 0, period_ = 1;
+        int64_t most_ = 0, periods_[2] = {1, 0};
         uint64_t total_ = 0;
     };
 

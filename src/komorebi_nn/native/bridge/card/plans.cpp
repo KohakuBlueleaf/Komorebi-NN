@@ -190,13 +190,15 @@ namespace knn {
         const CardCommands& made,
         const CardCommands& moved,
         std::span<const Tensor> operands,
-        std::vector<Scratch> scratch
+        std::vector<Scratch> scratch,
+        const std::vector<std::map<uint32_t, Tensor>>& tables
     ) {
         const size_t storages = operands.size() + scratch.size();
         const auto address_of = [&](size_t storage, int card) {
             return (
-                storage < operands.size() ? address(operands[storage], card)
-                                          : scratch[storage - operands.size()].address
+                storage < operands.size()
+                    ? address(operands[storage], card)
+                    : scratch[storage - operands.size()].address
             );
         };
         // the storage whose address `now` is, planned again as `then`; none: `storages`
@@ -261,13 +263,22 @@ namespace knn {
                 ) {
                     for (size_t r = 0; r < at.size(); ++r) {
                         const size_t k = storage_at(at[r], then_at[r]);
+                        const auto table = tables[c].find(at[r]);
+                        if (at[r] == then_at[r] && table != tables[c].end()) {
+                            found.push_back(storages + plan->tables.size());
+                            plan->tables.push_back(table->second);
+                            continue;
+                        }
                         if (k == storages || at[r] != address_of(k, int(c))) {
                             return false;
                         }
                         const auto same = [&](uint32_t other) {
-                            return other == k || (
-                                k < operands.size() && other < operands.size() &&
-                                operands[other].storage == operands[k].storage
+                            return (
+                                other == k ||
+                                (
+                                    k < operands.size() && other < operands.size() &&
+                                    operands[other].storage == operands[k].storage
+                                )
                             );
                         };
                         if (std::none_of(found.begin(), found.end(), same)) {
@@ -293,8 +304,9 @@ namespace knn {
         const std::lock_guard hold(lock_);
         const auto found = plans_.find(hash);
         return (
-            found != plans_.end() && found->second->key == key.words() ? found->second
-                                                                       : nullptr
+            found != plans_.end() && found->second->key == key.words()
+                ? found->second
+                : nullptr
         );
     }
 

@@ -1,0 +1,98 @@
+// What a thread's calls become, kept while a stretch of a graph runs for the first
+// time: the commands of each, and of every storage which it is. A call whose commands
+// are not the same at every run breaks the list: it says so, and is given as it is each
+// time.
+#pragma once
+
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "queue/recording.hpp"
+
+namespace knn {
+
+    class Recorder {
+    public:
+        // The calling thread's, or null.
+        static Recorder*& current();
+        // The calls being made cannot be kept, and why.
+        static void breaks(const char* why);
+
+        // `storage` holds a value that later calls may read.
+        void know(const CardStorage& storage);
+        // Adds a call: its storages named by `slot_of`'s numbers.
+        void add(Recording::Step step);
+        uint32_t slot_of(const Tensor& tensor);
+        // A table of a plan, there for as long as the list is.
+        uint32_t slot_of_table(const Tensor& table);
+
+        // A copy kept beside what the calls are given (Bridge::kept): `base` without
+        // its storage, which has the id `of`.
+        struct Copy {
+            uint64_t id = 0, of = 0;
+            Tensor base;
+            Placement at;
+            Dims order;
+        };
+
+        void copied(
+            const Tensor& base, Placement at, const Dims& order, const Tensor& copy
+        );
+        // Those that the steps use.
+        std::vector<Copy> copies() const;
+
+        // While it lives the thread's calls are not recorded.
+        struct Pause {
+            explicit Pause(bool on = true) :
+                before(on ? std::exchange(current(), nullptr) : current()) {
+            }
+
+            ~Pause() {
+                current() = before;
+            }
+
+            Pause(const Pause&) = delete;
+            Pause& operator=(const Pause&) = delete;
+
+            Recorder* const before;
+        };
+
+        bool knows(const Tensor& tensor) const;
+        // It was here before the calls, or one of them writes it.
+        bool holds(const Tensor& tensor) const;
+        // It was here before the calls: none may write it.
+        bool is_given(const Tensor& tensor) const;
+
+        size_t steps() const {
+            return steps_.size();
+        }
+
+        // Why a call since the last one could not be kept; empty: none.
+        std::string broken() {
+            return std::exchange(broken_, {});
+        }
+
+        // The steps as a list. outside: the storages it is given and those it makes for
+        // others, by their ids.
+        Recording list(std::span<const uint64_t> outside) const;
+
+        // Appended to an operator's name in a message: where the script calls it.
+        std::string where;
+
+    private:
+        std::vector<Recording::Step> steps_;
+        std::vector<Recording::Slot> slots_;
+        std::unordered_map<uint64_t, uint32_t> slot_;  // by the storage's id
+        std::unordered_set<uint32_t> given_;
+        std::vector<Copy> copies_;
+        std::string broken_;
+    };
+
+    // `text` for as long as the process runs: a call may fail after its list is gone.
+    const char* lasting(const std::string& text);
+
+}  // namespace knn

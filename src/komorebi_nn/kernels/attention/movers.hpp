@@ -289,7 +289,10 @@ namespace nn {
     // Reads blocks of keys and values, a Maker's fill.
     class KeyBlocks {
     public:
-        static constexpr bool kPages = true;
+        // Whether a maker may have several parts under way.
+        static constexpr bool several() {
+            return true;
+        }
 
         KeyBlocks(const Attention& p, const AttentionSeat& here) :
             p_(p), turns_(p, here) {
