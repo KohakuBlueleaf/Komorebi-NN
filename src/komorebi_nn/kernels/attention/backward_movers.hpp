@@ -20,9 +20,10 @@ namespace nn {
             const AttentionBackward& p,
             const BackwardSeat& here,
             uint32_t arena,
-            uint32_t ready
+            uint32_t ready,
+            const Table& table
         ) :
-            p_(p), arena_(arena), ready_(ready), turns_(p, here) {
+            p_(p), arena_(arena), ready_(ready), turns_(p, here), table_(table) {
             core.produce(ready);
             more_ = turns_.next();
         }
@@ -48,6 +49,9 @@ namespace nn {
             }
             const uint32_t pages = turns_.count * row_tiles(p_);
             if (at_ < pages) {
+                if (!has_room(kTagA)) {
+                    return true;
+                }
                 noc_async_read_set_trid(kTagA);
                 for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
                     read_tile(at_);
@@ -59,6 +63,9 @@ namespace nn {
                 return false;
             }
             finish();
+            if (p_.weights.lengths) {
+                fill_tiles(given_ % p_.slots_rows);
+            }
             cb_push_back(ready_, 1);
             ++given_;
             reading_ = false;
@@ -73,6 +80,23 @@ namespace nn {
 #endif
 
     private:
+        // The tiles the turn's pairs may add, unless the slot holds them.
+        void fill_tiles(uint32_t slot) {
+            const uint32_t at = table_.entry(turns_.run);
+            const Range range = Range::of(*l1_words(at));
+            const uint32_t hides = *l1_words(at + 4);
+            const uint32_t made = hides | uint32_t(range.general) << 16;
+            if (!range.general && made != filled_[slot]) {
+                filled_[slot] = made;
+                fill_turn_tiles(
+                    arena_ + turns_at(p_) + slot * kTurnBytes,
+                    hides & 0xFF,
+                    hides >> 8 & 0xFF,
+                    p_.weights.causal
+                );
+            }
+        }
+
         uint32_t slot() const {
             return given_ % p_.slots_rows * p_.block_rows;
         }
@@ -86,6 +110,7 @@ namespace nn {
             return arena_ + p_.at_lines + (slot() + row) * kLineBytes;
         }
 
+        // At most a turn's 8 rows: they have room.
         void read_lines() {
             noc_async_read_set_trid(kTagA);
             for (uint32_t i = 0; i < turns_.count; ++i) {
@@ -164,7 +189,9 @@ namespace nn {
         const AttentionBackward& p_;
         const uint32_t arena_, ready_;
         BackwardTurns turns_;
+        const Table& table_;
         uint32_t given_ = 0, at_ = 0;
+        uint32_t filled_[2] = {~0u, ~0u};  // of each slot's tiles: what they hide
         bool more_ = false, reading_ = false;
     };
 
@@ -207,6 +234,9 @@ namespace nn {
             const Band& keys = keys_[place_];
             const uint32_t of_k = keys.count * p_.head;
             const uint32_t tiles = keys.count * key_tiles(p_);
+            if (!has_room(kTagB + place_)) {
+                return true;
+            }
             noc_async_read_set_trid(kTagB + place_);
             for (uint32_t i = 0; i < 8 && at_ < tiles; ++i, ++at_) {
                 const HeadPages& from = at_ < of_k ? p_.k : p_.v;
@@ -560,7 +590,9 @@ namespace nn {
     ) {
         NN_PART();
         const BackwardSeat here(p, core.args().me);
-        fill_last_keys(arena + p.at_mask, p.rest_keys, p.weights.causal);
+        if (!p.weights.lengths) {
+            fill_last_keys(arena + p.at_mask, p.rest_keys, p.weights.causal);
+        }
         // -1e30 where a tile of logarithms holds none: their largest is the row's
         for (uint32_t i = 0; i < kSumBytes / 4; ++i) {
             l1_words(arena + p.at_blank)[i] = 0xF149F2CA;
@@ -583,11 +615,27 @@ namespace nn {
         if (!here.in) {
             return true;
         }
-        BackwardRows<Core> rows(core, p, here, arena, ready);
+        const uint32_t first_run = here.heads.first * p.share;
+        Table table(
+            rows_of(p.weights),
+            first_run,
+            first_run + here.heads.count * p.share,
+            arena + table_at(p, 0) + table_bytes(p),
+            arena + table_at(p, 0)
+        );
+        if (p.weights.lengths) {
+            table.ask();
+            table.make();
+        }
+        BackwardRows<Core> rows(core, p, here, arena, ready, table);
         MaskBlocks<Core, AttentionBackward, BackwardTurns> masks(
             core, p, BackwardTurns(p, here), 1, p.rest_keys, p.rest_rows, arena, words
         );
-        return run_all(core, rows, masks);
+        RowSeen row;
+        RowMasks<Core, AttentionBackward, BackwardTurns> lengths(
+            core, p, BackwardTurns(p, here), arena, words, row
+        );
+        return run_all(core, rows, masks, lengths);
     }
 
     // Mover B's part.

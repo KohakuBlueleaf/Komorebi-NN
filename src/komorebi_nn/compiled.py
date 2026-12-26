@@ -16,6 +16,7 @@ import torch
 from torch import fx
 
 from komorebi_nn import _C
+from komorebi_nn.constants import ATTENTION, make_once
 from komorebi_nn.norm_ends import end_layer_norms
 from komorebi_nn.rms_norms import rms_norms
 
@@ -82,9 +83,16 @@ def _linear_plus(x, weight, bias, plus, dtype):
 
 
 #: What calls the device by itself, and gives new tensors.
-CALLS = {_C.group_norm, _C.norm_of_rows, _C.matmul_plus, _C.conv_plus, _linear_plus}
-
-ATTENTION = torch.ops.aten._scaled_dot_product_fused_attention_overrideable.default
+CALLS = {
+    _C.asserted,
+    _C.group_norm,
+    _C.norm_of_rows,
+    _C.matmul_plus,
+    _C.conv_plus,
+    _C.linear_gradients,
+    _C.convolution_gradients,
+    _linear_plus,
+}
 
 #: Where torch keeps the Python forms that a trace uses in place of an operator.
 TAKEN_APART = {
@@ -276,7 +284,8 @@ class Graph:
             return CALLED.get(node.target, node.target)(*args, **kwargs)
         except Exception as error:
             if self.where[i] and hasattr(error, "add_note"):
-                error.add_note(f"{node.target}{self.where[i]}")
+                name = getattr(node.target, "__name__", None) or node.target
+                error.add_note(f"{name}{self.where[i]}")
             raise
 
     @staticmethod
@@ -560,6 +569,33 @@ def _stack_selected(graph):
         graph.erase_node(node)
 
 
+def _checks_are_read(graph):
+    """What reads a value after a check of it reads it by way of the check: a call's
+    failure is its results', and nobody reads a check's."""
+    aten = torch.ops.aten
+    place = {node: i for i, node in enumerate(graph.nodes)}
+    for node in [n for n in graph.nodes if n.target is aten._assert_async.msg]:
+        right, message = node.args
+        checked = right
+        while checked.meta["val"].dtype == torch.bool and checked.op != "placeholder":
+            if len(checked.all_input_nodes) != 1:
+                break
+            (checked,) = checked.all_input_nodes
+        value = checked.meta["val"]
+        later = [n for n in checked.users if place.get(n, -1) > place[node]]
+        if not later or value.dtype == torch.bool:
+            continue
+        with graph.inserting_before(node):
+            zero = graph.call_function(_C.asserted, (right, message, value.dtype))
+            zero.meta = {**node.meta, "val": value.new_zeros(())}
+            read = graph.call_function(aten.add.Tensor, (checked, zero))
+            read.meta = {**node.meta, "val": value}
+        place[zero] = place[read] = place[node]
+        for user in later:
+            user.replace_input_with(checked, read)
+        graph.erase_node(node)
+
+
 def _end_norms(graph):
     """A group norm whose y one function alone reads makes that function's result."""
     norm = torch.ops.aten.native_group_norm.default
@@ -703,6 +739,43 @@ def _sums_in_products(graph):
             break
 
 
+def _wide_gradients(graph):
+    """The gradients of a weight and a bias that casts to float32 alone read, as under
+    autocast, are made in float32: the product has summed them so."""
+    aten = torch.ops.aten
+    calls = {aten.linear_backward.default, aten.convolution_backward.default}
+    for node in [n for n in graph.nodes if n.target in calls]:
+        parts = [n for n in node.users if n.args[1] in (1, 2)]
+        casts = [user for part in parts for user in part.users]
+        if not casts or any(
+            n.target is not aten._to_copy.default
+            or n.meta["val"].dtype != torch.float32
+            or n.args[0].meta["val"].dtype != torch.bfloat16
+            for n in casts
+        ):
+            continue
+        if node.target is aten.linear_backward.default:
+            call = (_C.linear_gradients, (*node.args, torch.float32))
+        elif node.args[0].meta["val"].dim() == 4:
+            grad, x, w, _, *how, _, groups, wanted = node.args
+            given = (grad, x, w, *how, groups, wanted, torch.float32)
+            call = (_C.convolution_gradients, given)
+        else:
+            continue
+        with graph.inserting_before(node):
+            whole = graph.call_function(*call)
+        dx, *wide = node.meta["val"]
+        wide = [v if v is None else v.to(torch.float32) for v in wide]
+        whole.meta = {**node.meta, "val": (dx, *wide)}
+        for cast in casts:
+            cast.replace_all_uses_with(cast.args[0])
+            graph.erase_node(cast)
+        for part in parts:
+            part.meta = {**part.meta, "val": wide[part.args[1] - 1]}
+        node.replace_all_uses_with(whole)
+        graph.erase_node(node)
+
+
 def _is_map(node):
     random = torch.Tag.nondeterministic_seeded in getattr(node.target, "tags", ())
     marked = torch.Tag.pointwise in getattr(node.target, "tags", ())
@@ -773,11 +846,13 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
     for node in [n for n in graph.nodes if n.op == "get_attr"]:
         if node is not first:
             first.prepend(node)  # a constant among the calls would part a list
+    _checks_are_read(graph)
     if joins:
         _end_norms(graph)
         end_layer_norms(graph)
         _drop_ones(graph)
         _sums_in_products(graph)
+        _wide_gradients(graph)
         _maps_together(graph)
     return Graph(module, joins, backward)
 
@@ -818,13 +893,29 @@ def backend(module, example_inputs, options=None):
     """The torch.compile backend "tt", and its default for a module on tt. With the
     option "join" False its results are eager's to the bit, to compare the two."""
     from torch._dynamo.backends.common import aot_autograd  # noqa: PLC0415
+    from torch._functorch.partitioners import (  # noqa: PLC0415
+        default_partition,
+        has_recomputable_ops,
+    )
 
     joins = (options or {}).get("join", True)
     build = functools.partial(compile_graph, joins=joins)
     module = rms_norms(module) if joins else module
+
+    def infer(module, inputs):
+        if joins:
+            make_once(module)
+        return build(module, inputs)
+
+    def part(module, inputs, **known):
+        if joins and not has_recomputable_ops(module):
+            make_once(module)
+        return default_partition(module, inputs, **known)
+
     with _whole_operators():
         return aot_autograd(
             fw_compiler=build,
             bw_compiler=functools.partial(build, backward=True),
-            inference_compiler=build,
+            inference_compiler=infer,
+            partition_fn=part,
         )(module, example_inputs)

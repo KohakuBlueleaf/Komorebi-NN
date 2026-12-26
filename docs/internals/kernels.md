@@ -197,20 +197,24 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
-- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short` and
-  `gelu_grad_short` (a gradient times the derivative at a value) are right to 2^-11, for values
-  that come from bf16 and go to bf16; the face takes them there and the full functions elsewhere.
-  2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for gelu, 0.11 for silu, 0.17 for
-  gelu's backward and 0.15 for silu's (by the full functions 0.75 for gelu by way of `erfc`, 0.72
-  and 1.2 for the two backwards). They are recorded in the replay buffer, an instruction a cycle,
-  and round to bf16 themselves where their result is only an output, so no rounding step follows.
+- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short`,
+  `gelu_grad_short` and `gelu_tanh_grad_short` (a gradient times the derivative at a value) are
+  right to 2^-11, for values that come from bf16 and go to bf16; the face takes them there and
+  the full functions elsewhere. 2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for
+  gelu, 0.11 for silu, 0.17 for gelu's backward and 0.15 for silu's (by the full functions 0.75
+  for gelu by way of `erfc`, 0.72 and 1.2 for the two backwards). 128 x 256 x 1,024 elements of
+  the tanh form take 0.37 ms, the time of a copy of them, and 0.55 for its backward (by the full
+  functions 0.54 and 1.3). They are recorded in the replay buffer, an instruction a cycle, and
+  round to bf16 themselves where their result is only an output, so no rounding step follows.
 - `gelu_short` is x/2 + |x|/2 - |x| 2^-p, p the polynomial of degree 8 in |x| that is -log2 of the
   normal distribution below -|x|: no reciprocal, no branch, two passes (the polynomial into a
   spare register, then the rest). `gelu_grad_short` is built the same way, with 1 - |x| / t0 as a
   factor of the derivative, t0 = 0.75179 where it is 0, so that it stays relatively right there.
-  `silu_short`, `gelu_tanh_short` and `silu_grad_short` take one exponential and one reciprocal;
-  `silu_grad_short` is e (1 - t + e) / (1 + e)^2 with t = |x| and e = exp(-t), or 1 less that, and
-  takes e to 2^-18 so that the difference at its zero holds.
+  `silu_short`, `silu_grad_short` and the two of the tanh form take one exponential and one
+  reciprocal. With t = |x| and e = exp(-t), `silu_grad_short` is e (1 - t + e) / (1 + e)^2, or 1
+  less that; the tanh form is x/2 + |x|/2 - t e / (1 + e) with e = exp(-V), V = t (w0 + k3 t^2),
+  and its derivative e (1 + e - 3 V + 2 w0 t) / (1 + e)^2, or 1 less that. The two gradients take
+  e to 2^-18 so that the difference at their zero holds.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
@@ -496,6 +500,13 @@ in one command. The matrix of scores never leaves the registers.
   largest value and over the scale; -1e30 where a key is hidden (1e28 below the largest too). Its
   tiles lie in the registers before the products are added to them. A query that sees no key gives
   0; one whose keys all have the same finite value, however low, gives their softmax.
+- A mask alike for all queries ([B or 1, H or 1, 1, K]: padding) is read by the movers, a row a head of
+  a batch, and no mask tiles are made of it. Padding is one value over one run of keys, the others False,
+  -inf, or -5000 and less beside a 0. It is kept as the run: keys outside it are not computed, and the
+  tiles at its ends take one of
+  eight tiles of 0 and -1e30. A row of any other values becomes one tile a tile of keys, made by the
+  movers. A bool mask reaches the kernel as bool. The gradients read it the same way, and both allow
+  `is_causal` beside it.
 - Dropout: the row's tile of weights is drawn again for each tile (`Weights` in attention.h,
   `vec::drop`), 16 bits of a Threefry word a weight (`common/threefry.hpp`), and set to 0 where
   they say so before it meets v. The sum of P is taken before. The backward draws the same tile
@@ -503,7 +514,7 @@ in one command. The matrix of scores never leaves the registers.
   keep numbers of their own, at the same rate. `python docs/measure/dropout.py` reads the mask of
   many calls and tells its rate and whether neighbours go together.
 - Fewer heads of k and v than of q (`enable_gqa`): each head of q reads the keys of its own.
-- fp32, a mask beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
+- fp32, a mask of a row a query beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
 At HiFi2, a call in a row on one P150A: 2 x 10 heads x 4096 x 4096 x 64 takes 1.22 ms, 2 x 20

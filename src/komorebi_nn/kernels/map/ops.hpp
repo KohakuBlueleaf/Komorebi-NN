@@ -956,43 +956,6 @@ namespace nn {
         });
     }
 
-    // 2^z for z from -126 on, to 2^-13: z's nearest integer goes to the exponent.
-    // Prgm1 = 1.5 2^23.
-    sfpi_inline vFloat short_exp2(vFloat z) {
-        const vFloat shifted = z + sfpi::vConstFloatPrgm1;
-        const vFloat f = z - (shifted - sfpi::vConstFloatPrgm1);
-        vFloat r = 0.0551716685f;
-        r = horner(f, r, 0.242611125f, 0.693260968f, 0.999928057f);
-        return sfpi::as<vFloat>(sfpi::as<vInt>(r) + (sfpi::as<vInt>(shifted) << 23));
-    }
-
-    // 1 / x for x from 1 to 2^126, to 2^-14. Prgm0 = 2.
-    sfpi_inline vFloat short_recip(vFloat x) {
-        const vFloat y = sfpi::approx_recip(x);
-        return y * (sfpi::vConstFloatPrgm0 - x * y);
-    }
-
-    // x times a function that rises from 0 to 1, f(x) = 1 - f(-x): max(x, 0) - t f(-t)
-    // for t = |x|, taken no larger than where that (`tail`) leaves the normal numbers.
-    template <typename Tail>
-    [[gnu::always_inline]] inline void gated(
-        uint32_t dst, const Operand& a, float most, Tail tail
-    ) {
-        sfpi::vConstFloatPrgm0 = 2.0f;
-        sfpi::vConstFloatPrgm1 = 12582912.0f;
-        each([&]() __attribute__((always_inline)) {
-            const vFloat x = get<vFloat>(a);
-            const vFloat t = sfpi::min(sfpi::setsgn(x, 0), most);
-            const vFloat lost = tail(t);
-            vFloat y = sfpi::max(get<vFloat>(a), 0.0f) - lost;
-            v_if(sfpi::is_nan(x)) {
-                y = x;
-            }
-            v_endif;
-            store(dst, y);
-        });
-    }
-
     // How a short function writes its result: as the fp32 it is, or as a bf16 where
     // the packer takes one, half a unit of it added and the rest cut off.
     struct Written {
@@ -1057,14 +1020,6 @@ namespace nn {
             TT_SFPLOADI(1, sfpi::SFPLOADI_MOD0_USHORT, end.half);
             TTI_SFPIADD(0, 0, 1, sfpi::SFPIADD_MOD1_CC_NONE);
             TT_SFPSTORE(1, end.format, ADDR_MOD_7, dst * kRows);
-        });
-    }
-
-    // The same with exp(-(8 / pi)^(1/2) (t + 0.044715 t^3)).
-    __attribute__((noinline)) void gelu_tanh_short(uint32_t dst, const Operand& a) {
-        gated(dst, a, 10.0f, [](vFloat t) __attribute__((always_inline)) {
-            const vFloat e = short_exp2((t * t * -0.10294324f - 2.30220821f) * t);
-            return t * short_recip(e + 1.0f) * e;
         });
     }
 
@@ -1189,6 +1144,61 @@ namespace nn {
         gelu_from(x_at, spare * kRows, dst * kRows, halves);
     }
 
+    // The tanh form, x sigmoid(2 z(x)), is x/2 + |x|/2 - t e / (1 + e): t = |x|, e =
+    // exp(-V), V = t (w0 + k3 t^2). t no larger than 10.125, where that is subnormal.
+    __attribute__((noinline)) void gelu_tanh_short(
+        uint32_t dst, const Operand& a, bool halves
+    ) {
+        if (a.held) {
+            copied(dst, a, sfpi::SFPSTORE_MOD0_FMT_INT32);
+        }
+        const uint32_t at = (a.held ? dst : a.at) * kRows;
+        sfpi::vConstFloatPrgm0 = 1.59576917f;    // w0 = 2 (2 / pi)^(1/2)
+        sfpi::vConstFloatPrgm1 = 0.0713548139f;  // k3 = 0.044715 w0
+        sfpi::vConstFloatPrgm2 = -1.44269502f;   // -1 / log 2
+        load_exp2();
+        load_value(7, __builtin_bit_cast(uint32_t, 12582912.0f));  // 1.5 2^23
+        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
+        constexpr uint32_t kW0 = 12, kK3 = 13, kLog = 14;
+        const Written end(halves);
+        recorded(31, [&]() __attribute__((always_inline)) {
+            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
+            TTI_SFPSETSGN(0, 0, 1, 1);                            // 1 = |x|
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0x4122);  // 10.125
+            TTI_SFPSWAP(0, 2, 1, 1);                              // 1 = t
+            TTI_SFPMAD(1, 1, kZero, 2, 0);
+            TTI_SFPMAD(2, kK3, kW0, 2, 0);
+            TTI_SFPMAD(2, 1, kZero, 2, 0);  // 2 = V
+            // e = p 2^k: -V / log 2 is k, from 3's low bits, and a rest in 0
+            TTI_SFPMAD(2, kLog, 7, 3, 0);
+            TTI_SFPMAD(3, kOne, 7, 0, 2);
+            TTI_SFPMAD(2, kLog, 0, 0, 2);
+            TTI_SFPSHFT(23, 0, 3, 1);
+            TTI_SFPMAD(6, 0, 5, 2, 0);
+            TTI_SFPMAD(2, 0, 4, 2, 0);
+            TTI_SFPMAD(2, 0, kOne, 2, 0);  // 2 = p
+            TTI_SFPMAD(1, 2, kZero, 0, 0);
+            // k into the exponents of e and of t e, 0 where that leaves none
+            TTI_SFPIADD(0, 3, 2, sfpi::SFPIADD_MOD1_CC_NONE);
+            TTI_SFPIADD(0, 3, 0, sfpi::SFPIADD_MOD1_CC_NONE);
+            TTI_SFPSWAP(0, 0, kZero, 1);  // 0 = t e
+            TTI_SFPSWAP(0, 2, kZero, 1);  // 2 = e
+            // 1 = 1 / (1 + e), one step of Newton's
+            TTI_SFPMAD(2, kOne, kOne, 2, 0);
+            TTI_SFPARECIP(0, 2, 1, 0);
+            TTI_SFPMAD(2, 1, kOne, 3, 1);
+            TTI_SFPMAD(1, 3, 1, 1, 0);
+            TT_SFPLOAD(2, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
+            TTI_SFPMULI(0x3F00, 2, 0);
+            TTI_SFPSETSGN(0, 2, 3, 1);
+            TTI_SFPMAD(kOne, 2, 3, 2, 0);  // 2 = x/2 + |x|/2
+            TTI_SFPMAD(0, 1, 2, 0, 1);     // less t e / (1 + e), rounded once
+            TT_SFPLOADI(1, sfpi::SFPLOADI_MOD0_USHORT, end.half);
+            TTI_SFPIADD(0, 0, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+            TT_SFPSTORE(1, end.format, ADDR_MOD_7, dst * kRows);
+        });
+    }
+
     // g gelu'(x). With t = |x| and h = Phi(-t) - t phi(t), gelu' is h below 0 and
     // 1 - h from 0 on; h = (1 - t/t0) 2^-p. x 0 is added in for a NaN.
     __attribute__((noinline)) void gelu_grad_short(
@@ -1235,6 +1245,83 @@ namespace nn {
             TTI_SFPIADD(0, 1, 2, sfpi::SFPIADD_MOD1_CC_NONE);
             TT_SFPSTORE(2, end.format, ADDR_MOD_7, dst_at);
         });
+    }
+
+    // g times the tanh form's slope: h = e r^2 (1 + e - 3 V + 2 w0 t) below 0 and 1 - h
+    // from 0 on (e, V, t as above, r = 1 / (1 + e)); t no larger than 10.25.
+    __attribute__((noinline)) void gelu_tanh_grad_short(
+        uint32_t dst, const Operand& g, const Operand& x, bool halves
+    ) {
+        const uint32_t x_at = x.at * kRows, g_at = g.at * kRows;
+        const uint32_t dst_at = dst * kRows;
+        sfpi::vConstFloatPrgm0 = 1.59576917f;                       // w0
+        sfpi::vConstFloatPrgm1 = 0.0713548139f;                     // k3
+        sfpi::vConstFloatPrgm2 = -1.44269502f;                      // -1 / log 2
+        load_value(4, __builtin_bit_cast(uint32_t, 0.693124175f));  // 2^f to 2^-18
+        load_value(5, __builtin_bit_cast(uint32_t, 0.240240991f));
+        load_value(6, __builtin_bit_cast(uint32_t, 0.0559063852f));
+        load_value(7, __builtin_bit_cast(uint32_t, 0.00958282407f));
+        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
+        constexpr uint32_t kW0 = 12, kK3 = 13, kLog = 14;
+        constexpr uint32_t kShifted = 0x4B40;  // 1.5 2^23 as a bf16
+        const Written end(halves);
+        recorded(
+            31,
+            [&]() __attribute__((always_inline)) {
+                TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x_at);
+                TTI_SFPSETSGN(0, 0, 1, 1);
+                TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0x4124);  // 10.25
+                TTI_SFPSWAP(0, 2, 1, 1);                              // 1 = t
+                TTI_SFPMAD(1, 1, kZero, 2, 0);
+                TTI_SFPMAD(2, kK3, kW0, 2, 0);
+                TTI_SFPMAD(2, 1, kZero, 2, 0);  // 2 = V
+                TTI_SFPLOADI(3, sfpi::SFPLOADI_MOD0_FLOATB, kShifted);
+                TTI_SFPMAD(2, kLog, 3, 3, 0);
+                TTI_SFPLOADI(0, sfpi::SFPLOADI_MOD0_FLOATB, kShifted);
+                TTI_SFPMAD(3, kOne, 0, 0, 2);
+                TTI_SFPMAD(2, kLog, 0, 0, 2);  // 0 = the rest of -V / log 2
+                // 2 = 2 w0 t - 3 V
+                TTI_SFPMULI(0xC040, 2, 0);
+                TTI_SFPMAD(kW0, 1, 2, 2, 0);
+                TTI_SFPMAD(kW0, 1, 2, 2, 0);
+                TTI_SFPMAD(7, 0, 6, 1, 0);
+                TTI_SFPMAD(1, 0, 5, 1, 0);
+                TTI_SFPMAD(1, 0, 4, 1, 0);
+                TTI_SFPMAD(1, 0, kOne, 1, 0);  // 1 = p
+                // 1 = e 2^16, so that h stays normal where it is
+                TTI_SFPIADD(16, 3, 3, 5);
+                TTI_SFPSHFT(23, 0, 3, 1);
+                TTI_SFPIADD(0, 3, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+                TTI_SFPMOV(0, 1, 0, 0);
+                TTI_SFPMULI(0x3780, 0, 0);  // 2^-16
+                TTI_SFPADDI(0x3F80, 0, 0);  // 0 = 1 + e
+                TTI_SFPMAD(kOne, 0, 2, 2, 0);
+                // 3 = 1 / (1 + e)
+                TTI_SFPARECIP(0, 0, 3, 0);
+                TTI_SFPMAD(0, 3, kOne, 0, 1);
+                TTI_SFPMAD(3, 0, 3, 3, 0);
+                TTI_SFPMAD(1, 2, kZero, 1, 0);
+                TTI_SFPMAD(1, 3, kZero, 1, 0);
+            },
+            [&]() __attribute__((always_inline)) {
+                TTI_SFPMAD(1, 3, kZero, 1, 0);
+                TTI_SFPMULI(0x3780, 1, 0);  // 1 = h
+                TT_SFPLOAD(2, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x_at);
+                TTI_SFPSETSGN(0, kOne, 2, 0);  // 2 = sign of x, as 1
+                TTI_SFPMAD(2, 1, kZero, 1, 1);
+                TTI_SFPMULI(0x3F00, 2, 0);
+                TTI_SFPADDI(0x3F00, 2, 0);  // 2 = [x >= 0]
+                TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x_at);
+                TTI_SFPMAD(0, kZero, 2, 2, 0);  // NaN from a NaN
+                TTI_SFPMAD(kOne, 2, 1, 1, 0);
+                TT_SFPLOAD(2, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, g_at);
+                TTI_SFPMAD(1, 2, kZero, 1, 0);
+                TT_SFPLOADI(2, sfpi::SFPLOADI_MOD0_USHORT, end.half);
+                TTI_SFPIADD(0, 1, 2, sfpi::SFPIADD_MOD1_CC_NONE);
+                TT_SFPSTORE(2, end.format, ADDR_MOD_7, dst_at);
+                TTI_INCRWC(0, kRows, 0, 0);
+            }
+        );
     }
 
     // g silu'(x). With t = |x|, e = exp(-t) and h = silu'(-t) = e (1 - t + e) /
@@ -2054,6 +2141,9 @@ namespace nn {
             case kGeluGradShort:
                 gelu_grad_short(dst, a, b, spare, step.halves);
                 break;
+            case kGeluTanhGradShort:
+                gelu_tanh_grad_short(dst, a, b, step.halves);
+                break;
             case kAtan2:
                 sfpi::vConstFloatPrgm0 = 2.0f;
                 each([&]() __attribute__((always_inline)) {
@@ -2156,7 +2246,7 @@ namespace nn {
                 gelu_short(dst, a, spare, step.halves);
                 break;
             case kGeluTanhShort:
-                gelu_tanh_short(dst, a);
+                gelu_tanh_short(dst, a, step.halves);
                 break;
             case kAnd:
                 NN_TWO(vInt, x & y);

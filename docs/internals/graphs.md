@@ -40,6 +40,8 @@ small value that is broadcast is made by itself, not once more for each element.
 - **A product or a convolution makes a sum** where one add alone reads its result: `x + linear(y)` is one call that adds
   x to its own sums in float32. The other term has the result's shape, not a broadcast one. Views and permutations
   between the product and the add are undone on the other term, and a factor of exactly 1 is taken out.
+- **A weight's gradient** that only a cast to float32 reads, as under autocast, is made in float32: a product and a
+  convolution over images have summed it so. Written as bf16 first it would be rounded once more, for one command more.
 - **A group norm ends with silu, gelu or relu** in one call where that function is the only reader of its result and
   nobody reads its mean or deviation. In training the backward graph reads them, and the norm stays by itself.
 - **An RMS norm written out** is one call. transformers' Llama, and the models that copy it, have it as a cast to
@@ -55,6 +57,12 @@ small value that is broadcast is made by itself, not once more for each element.
   Where somebody else reads the norm's own result, as DiT's backward does, all stays as it is. The result is rounded to
   bf16 once. One card, wall ms, without and with it: DiT of `examples/diffusion.py`, 128 images, forward 17.9 and 15.2;
   a Llama of 4 layers, 1,024 wide, on 2 x 1,024 tokens under autocast 13.5 and 12.7, its training step 35.2 and 34.4.
+- **What needs no input** is made once, when the graph is compiled, and kept by it (`src/komorebi_nn/constants.py`): up
+  to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. It ends with the device, as weights
+  do: a function compiled before `mesh()` opens other cards is compiled again. A call that stands twice in the graph is
+  made once a run. A mask made so that proves to be causal becomes `is_causal`. transformers builds one under
+  torch.compile from the positions, since it cannot read there that they are 0, 1, 2, ..: for a Llama of 4 layers,
+  1,024 wide, with 2 x 1,024 tokens, 7.1 ms instead of 11.0, and eager's 10.5.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
 
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.
@@ -99,5 +107,7 @@ command. A larger one is copied from the call on that finds it in another place;
     its modules: 0.2 ms.
 - Where there is no room for a list's block, its calls are given one by one as in eager.
 - An error of a card names the operator and the script's line, also from a list.
+- A failure is that of a call's results, so a check that torch puts into a trace (`one_hot`'s classes) is read by what
+  reads the checked value after it: the result of `one_hot` raises, as in eager.
 
 `python tests/face/compiled_on_cards.py` holds it against eager on the cards.

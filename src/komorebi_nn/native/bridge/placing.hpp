@@ -75,6 +75,9 @@ namespace knn {
     // Whether the rows of a view [.., W] are those of its base in tiles, one after the
     // other in some order of its dims: a normalisation over the last dim takes these.
     bool in_tile_rows(const Input& in);
+    // Whether the rows that fill one tile of a view [.., L, C] come from so many tiles
+    // of its base that a call reading them takes longer than a copy in order and it.
+    bool rows_apart(const Input& in);
 
     // What the dims order[0], order[1], .. are of these.
     Dims permuted(const Dims& d, const Dims& order);
