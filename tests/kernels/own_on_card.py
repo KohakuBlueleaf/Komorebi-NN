@@ -20,7 +20,7 @@ import torch.nn.functional as F
 import komorebi_nn
 from komorebi_nn import own
 
-ROOM = 384 << 10  # of every bank: 12 of these programs on one card, 6 on two
+ROOM = 256 << 10  # of every bank; a load takes what holds some 14 of these programs
 SHAPES = [
     (64, 64, 64),
     (320, 256, 192),
@@ -28,6 +28,8 @@ SHAPES = [
     (1024, 512, 640),
     (32, 32, 288),
     (96, 160, 64),
+    (64, 512, 96),
+    (256, 128, 512),
 ]  # rows, inner, columns; each needs its two gradients' too
 
 

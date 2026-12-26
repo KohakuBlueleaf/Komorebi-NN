@@ -38,6 +38,7 @@ size. An int it takes is given by name, as K is above, and may differ at every c
 
 import contextlib
 import copy
+import functools
 import importlib
 import inspect
 import threading
@@ -227,13 +228,13 @@ class Kept:
         """`planned` is the last to go."""
         self.programs.move_to_end(id(planned))
 
-    def add(self, run, planned):
-        """The program of `planned` into the run, whose commands have all ended."""
+    def fitted(self, run, step):
+        """What `step` gives: a make, whose tables lie in the cores' memory, or an add,
+        whose parts lie in the card's. The run's commands have all ended."""
         while True:
             try:
-                run.addon([made.program for made in planned.made])
-                break
-            except RoomError as error:
+                return step()
+            except (RoomError, km.L1RoomError) as error:
                 if not self.programs:
                     raise RuntimeError(
                         "this kernel's program does not fit the memory kept for the "
@@ -241,8 +242,7 @@ class Kept:
                         "simpler steps in its class, or close the device and open it "
                         f"again ({error})"
                     ) from error
-                self._take_out(run, next(iter(self.programs.values())))
-        self.programs[id(planned)] = planned
+            self._take_out(run, next(iter(self.programs.values())))
 
     def _take_out(self, run, planned):
         run.remove([made.program for made in planned.made])
@@ -260,12 +260,19 @@ class _Planned:
         self.cards, self.kernel, self.key = cards, kernel, None
         run, own, graph = cards.run, cards.programs[0], cards.session.graph
         described = self.described(tensors)
-        # one a card: its own cores and tables, and all of the result
-        self.made = [
-            form.make(one, cards.workers(i), own, fidelity, described, constants)
-            for i, one in enumerate(cards.session.sessions)
-        ]
-        cards.kept.add(run, self)
+        given = (own, fidelity, described, constants)
+        self.made = []  # one a card: its own cores and tables, and all of the result
+        try:
+            for i, one in enumerate(cards.session.sessions):
+                make = functools.partial(form.make, one, cards.workers(i), *given)
+                self.made.append(cards.kept.fitted(run, make))
+            programs = [made.program for made in self.made]
+            cards.kept.fitted(run, functools.partial(run.addon, programs))
+        except BaseException:
+            for made in self.made:
+                made.free()
+            raise
+        cards.kept.programs[id(self)] = self
         # what the queue sends a card, as numbers: the class's load, its command, the
         # device's load back and its first command
         self.commands = []
