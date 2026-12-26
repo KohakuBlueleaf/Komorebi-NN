@@ -19,7 +19,9 @@ namespace nn {
     // compute, x's tiles and g's together, as they land.
     template <typename Core>
     class GradReader {
-        static constexpr uint32_t kTags = 8, kValuesTag = 9;  // transaction ids
+        // transaction ids: a pair of tile columns is 4 reads; the weight's pages, 6 at
+        // most, and two a statistic of each row held are 18
+        static constexpr uint32_t kTags = 8, kValuesTag = 9;
 
     public:
         GradReader(
