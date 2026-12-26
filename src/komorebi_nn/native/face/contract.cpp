@@ -230,9 +230,15 @@ namespace knn::face {
             return t > 1 && t <= 4096 ? x.view({t, s, c}) : T();
         }
 
-        std::tuple<T, T, T> linear_backward(
-            const T& x, const T& grad, const T& w, Mask3 wanted
+        // `type`: of the weight's gradient and the bias', else x's and `grad`'s.
+        std::tuple<T, T, T> linear_backward_as(
+            const T& x,
+            const T& grad,
+            const T& w,
+            Mask3 wanted,
+            std::optional<at::ScalarType> type
         ) {
+            const auto made = type.value_or(x.scalar_type());
             const T one = w.dim() == 1 ? w.unsqueeze(0) : w;
             const T g = w.dim() == 1 ? grad.unsqueeze(-1) : grad;
             const int64_t n = one.size(0) ? g.numel() / one.size(0) : 0;
@@ -245,22 +251,37 @@ namespace knn::face {
                 dw = (
                     make(
                         bridge().summed_matmul(
-                            input(gs.mT()), input(xs), held_as(x.scalar_type()), true
+                            input(gs.mT()), input(xs), held_as(made), true
                         ),
-                        x.scalar_type()
+                        made
                     )
                 );
             } else if (wanted[1]) {
-                dw = at::mm(
-                    g.reshape({n, one.size(0)}).t(), x.reshape({n, one.size(1)})
-                );
+                const T gt = g.reshape({n, one.size(0)}).t();
+                const T rows = x.reshape({n, one.size(1)});
+                dw = blank({one.size(0), one.size(1)}, made);
+                product(gt, rows, {}, dw);
             }
             if (wanted[2]) {
                 std::vector<int64_t> all(g.dim() - 1);
                 std::iota(all.begin(), all.end(), 0);
-                db = w.dim() == 1 ? g.sum() : all.empty() ? g.clone() : g.sum(all);
+                db = (
+                    w.dim() == 1
+                        ? g.sum(type)
+                        : !all.empty()
+                            ? g.sum(all, false, type)
+                            : type
+                                ? g.to(*type, false, true)
+                                : g.clone()
+                );
             }
             return {dx, wanted[1] ? dw.reshape(w.sizes()) : dw, db};
+        }
+
+        std::tuple<T, T, T> linear_backward(
+            const T& x, const T& grad, const T& w, Mask3 wanted
+        ) {
+            return linear_backward_as(x, grad, w, wanted, {});
         }
 
         // ---- normalisation ----
@@ -1538,6 +1559,16 @@ namespace knn::face {
                 made
             )
         );
+    }
+
+    std::tuple<at::Tensor, at::Tensor, at::Tensor> linear_gradients(
+        const at::Tensor& x,
+        const at::Tensor& grad,
+        const at::Tensor& w,
+        std::array<bool, 3> wanted,
+        at::ScalarType type
+    ) {
+        return linear_backward_as(x, grad, w, wanted, type);
     }
 
     at::Tensor group_norm(
