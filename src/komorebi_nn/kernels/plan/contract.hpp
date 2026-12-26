@@ -277,23 +277,68 @@ namespace nn::plan {
         double a = 1, b = 1;
     };
 
-    // Cores that share chunks read the same channels at a time; the groups of them that
-    // share none begin at channels of their own (Seat::first_group).
-    inline Hot hot_of(const Product& p, uint32_t banks) {
-        const auto channels = [&](uint32_t many) {
-            std::vector<uint32_t> pages;
-            for (uint32_t i = 0; i < many; ++i) {
-                const uint32_t first = i * p.groups / many * p.block_c;
-                for (uint32_t c = 0; c < p.block_c; ++c) {
-                    pages.push_back(first + c);
+    // How a product's reads fall on the banks, remembered for its plans.
+    class Banks {
+    public:
+        explicit Banks(uint32_t banks) : banks_(banks) {
+        }
+
+        // Cores that share chunks read the same channels at a time; the groups of them
+        // that share none begin at channels of their own (Seat::first_group).
+        const Hot& of(const Product& p) {
+            const uint32_t many = p.cells * copies_of_b(p);
+            const auto [at, added] = known_.try_emplace({many, p.groups, p.block_c});
+            if (added) {
+                std::vector<uint32_t> pages;
+                for (uint32_t i = 0; i < many; ++i) {
+                    const uint32_t first = i * p.groups / many * p.block_c;
+                    for (uint32_t c = 0; c < p.block_c; ++c) {
+                        pages.push_back(first + c);
+                    }
                 }
+                at->second = {
+                    hot_of(p.rows, p.a.row, pages, p.a.column, banks_),
+                    hot_of(p.columns, p.b.column, pages, p.b.row, banks_)
+                };
             }
-            return pages;
-        };
-        const uint32_t many = p.cells * copies_of_b(p);
+            return at->second;
+        }
+
+    private:
+        const uint32_t banks_;
+        std::map<std::array<uint32_t, 3>, Hot> known_;
+    };
+
+    // Bytes of the operands that all cores read, a bank's waits counted in.
+    struct Reads {
+        double a, b;
+        double tiles_a;  // of a, each bank as quick as the others
+    };
+
+    // `held`: the taps whose rows a gather's maker holds.
+    inline Reads reads_of(
+        const Product& p,
+        const Costs& costs,
+        const Hot& hot,
+        Copies* copies,
+        uint32_t held
+    ) {
+        const double k = double(p.channels) * p.taps * p.runs;
+        double a = p.rows * k * (p.held_a ? 1 : p.across);
+        if (p.gather) {
+            const double groups = (
+                double(p.cells) * row_bands(p) * p.split_x * p.split_y
+            );
+            a = (
+                copies->need(p.block_m, held).read * p.block_c / p.pieces *
+                (p.held_a ? p.turns : chunks_of(p)) * groups * costs.gathered
+            );
+        }
+        const double b = p.columns * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
         return {
-            hot_of(p.rows, p.a.row, channels(many), p.a.column, banks),
-            hot_of(p.columns, p.b.column, channels(many), p.b.row, banks)
+            a * tile_bytes(p.a.type) * (1 + (hot.a - 1) * costs.hot),
+            b * tile_bytes(p.b.type) * (1 + (hot.b - 1) * costs.hot),
+            a
         };
     }
 
@@ -322,22 +367,8 @@ namespace nn::plan {
         const double b = (
             up(p.columns, column_bands(p)) * k * p.turns * (p.held_b ? 1 : p.down)
         );
-        double whole_a = (
-            double(p.rows) * p.channels * p.taps * p.runs * (p.held_a ? 1 : p.across)
-        );
-        const double whole_b = (
-            double(p.columns) * p.channels * p.taps * p.runs * copies_of_b(p) *
-            (p.held_b ? 1 : p.down)
-        );
-        const double chunks_a = parts_a / p.parts_a;
-        if (p.gather) {
-            const double rows = copies->need(p.block_m, held_taps(p)).read;
-            whole_a = (
-                rows * p.block_c / p.pieces * chunks_a * groups_a * costs.gathered
-            );
-        }
-        const double bytes_a = whole_a * size_a * (1 + (hot.a - 1) * costs.hot);
-        const double bytes_b = whole_b * size_b * (1 + (hot.b - 1) * costs.hot);
+        const Reads reads = reads_of(p, costs, hot, copies, held_taps(p));
+        const double bytes_a = reads.a, bytes_b = reads.b;
         const double out = double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
         e.dram = (bytes_a + bytes_b + out) / costs.dram;
 
@@ -361,7 +392,8 @@ namespace nn::plan {
         double make_a = a * costs.issue;
         if (p.gather) {
             make_a = (
-                whole_a / groups_a * costs.read + a * 2 * copies->runs() * costs.copy
+                reads.tiles_a / groups_a * costs.read +
+                a * 2 * copies->runs() * costs.copy
             );
             // A maker makes no tiles while it waits for its rows.
             make_a += bytes_a / costs.dram * costs.serial;
@@ -569,10 +601,22 @@ namespace nn::plan {
         return shares;
     }
 
+    // Whether one chunk of an operand serves all blocks of a run.
+    inline void hold(Product& p) {
+        const bool one = p.groups * p.pieces == 1;
+        p.held_a = one && p.down == 1 && p.across > 1 && !p.a.turned;
+        p.held_b = one && p.across == 1 && p.down > 1;
+    }
+
     // The shortest way to bring the operands of `p` and take its results that fits and
     // takes less than `most` (else 1e30).
     inline Estimate bring(
-        Product& p, const Card& card, const Costs& costs, Copies* copies, double most
+        Product& p,
+        const Card& card,
+        const Costs& costs,
+        Banks& banks,
+        Copies* copies,
+        double most
     ) {
         const uint32_t blocks = blocks_of(p), chunks = chunks_of(p);
         const double bytes_a = double(p.rows) * tile_bytes(p.a.type);
@@ -595,10 +639,7 @@ namespace nn::plan {
         Product best = p;
         Estimate time;
         time.cycles = most;
-        p.held_a = (
-            p.groups * p.pieces == 1 && p.down == 1 && p.across > 1 && !p.a.turned
-        );
-        p.held_b = p.groups * p.pieces == 1 && p.across == 1 && p.down > 1;
+        hold(p);
         const auto consider = [&] {
             if (!lay_out(p, kArenaBytes, copies)) {
                 return false;
@@ -611,7 +652,7 @@ namespace nn::plan {
                 }
                 if (!share.told) {
                     share.sends = sends_of(p, card, costs);
-                    share.hot = hot_of(p, card.banks);
+                    share.hot = banks.of(p);
                     share.told = true;
                 }
                 const Estimate now = (
@@ -673,7 +714,8 @@ namespace nn::plan {
         return time;
     }
 
-    // What no way to bring the chunks of `p` is shorter than.
+    // What no way to bring the chunks of `p` is shorter than, by its products and what
+    // it surely reads.
     inline double least_of(const Product& p, const Costs& costs) {
         const double k = double(p.channels) * p.taps * p.runs;
         const bool held = p.groups * p.pieces == 1;
@@ -684,11 +726,32 @@ namespace nn::plan {
             p.columns * k * again_b * tile_bytes(p.b.type)
         );
         const double out = double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
-        const double dram = (reads + out) / costs.dram;
         return (
-            costs.start + std::max(compute_of(p, costs), dram) +
+            costs.start + std::max(compute_of(p, costs), (reads + out) / costs.dram) +
             out / costs.dram / blocks_of(p)
         );
+    }
+
+    // The same by the estimate's own count of what the banks give: closer, dearer.
+    inline double least_of(
+        Product p, const Costs& costs, Banks& banks, Copies* copies
+    ) {
+        hold(p);
+        double reads = 1e30;
+        for (const auto& [across, down] : shares_of(p)) {
+            p.share_x = across;
+            p.share_y = down;
+            const Hot& hot = banks.of(p);
+            for (const uint32_t held : {uint32_t(p.block_t), p.taps}) {
+                const Reads now = reads_of(p, costs, hot, copies, held);
+                reads = std::min(reads, now.a + now.b);
+                if (!p.gather) {
+                    break;
+                }
+            }
+        }
+        const double out = double(p.runs) * p.rows * p.columns * tile_bytes(p.out.type);
+        return costs.start + (reads + out + out / blocks_of(p)) / costs.dram;
     }
 
     // Keeps the whole result in L1 after the command where there is room.
@@ -708,7 +771,12 @@ namespace nn::plan {
     // The best blocks for the cores of `p`; its cycles are 1e30 where none take less
     // than `most`.
     inline Estimate best_blocks(
-        Product& p, const Card& card, const Costs& costs, Copies* copies, double most
+        Product& p,
+        const Card& card,
+        const Costs& costs,
+        Banks& banks,
+        Copies* copies,
+        double most
     ) {
         const uint32_t m = up(p.rows, row_bands(p));
         const uint32_t n = up(p.columns, column_bands(p));
@@ -734,9 +802,12 @@ namespace nn::plan {
             q.pieces = up(p.taps, taps);
             q.groups = up(c, channels);
             if (least_of(q, costs) >= time.cycles) {
-                return true;  // not weighed: too slow
+                return true;  // too slow, and smaller blocks are slower
             }
-            const Estimate now = bring(q, card, costs, copies, time.cycles);
+            if (least_of(q, costs, banks, copies) >= time.cycles) {
+                return false;  // as bring() says of what takes longer
+            }
+            const Estimate now = bring(q, card, costs, banks, copies, time.cycles);
             if (now.cycles < time.cycles) {
                 time = now;
                 best = q;
@@ -866,6 +937,7 @@ namespace nn::plan {
     inline Estimate choose(
         Product& p, const Card& card, const Costs& costs, Copies* copies
     ) {
+        Banks banks(card.banks);
         Product best = p;
         Estimate time;
         // The least each cut can take, by the products of its fullest core alone.
@@ -904,7 +976,9 @@ namespace nn::plan {
             if (least >= time.cycles) {
                 break;
             }
-            const Estimate now = best_blocks(q, card, costs, copies, time.cycles);
+            const Estimate now = (
+                best_blocks(q, card, costs, banks, copies, time.cycles)
+            );
             if (now.cycles < time.cycles) {
                 time = now;
                 best = q;
