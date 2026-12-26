@@ -232,6 +232,12 @@ of a move, copied by the pack CPU. Then unpack, math and pack take the pages one
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
 
+A batch is 4 pages where a core has at most 12 pages, and where a step is a function or a
+quotient and it has at most 64: the first write then starts while the rest is read, and the
+steps start sooner (1,024 x 1,280 gelu 26 to 20 us on one card, 4,096 x 1,280 77 to 61). With
+many pages a core the batch stays 16: a column of cores whose writes are served slowly falls
+behind with fewer under way (16,384 x 1,280 gelu 241 us with 16, 400 with 4).
+
 A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256 x 256: where both heights are
 multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`; `in_rows` for the
 layout of what is made of them).
