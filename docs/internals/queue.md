@@ -113,11 +113,12 @@ without it (`face/kept.hpp`):
   operators read, every number, and of each tensor its sizes, strides and type, how its storage lies and which others
   share that. Only a call with the same words is given from what is kept.
 - Not kept are a call that writes a tensor which holds something, one that reads or writes the host's memory (a number
-  on the host is a word), one across cards, one whose result is a view, and one below which autograd has a graph to make.
+  on the host is a word), one across cards, one whose result is a view, and one below which autograd has a graph to
+  make.
 - Random numbers are drawn anew at each call, in the generator's order.
-- `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked` makes each call both ways and raises where a
-  bit differs: `tests/face/operators_on_cards.py` runs torch's samples of every operator so, and
-  `tests/face/kept_on_cards.py` what changes between two calls.
+- `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked`
+  makes each call both ways and raises where a bit differs: `tests/face/operators_on_cards.py` runs torch's samples of
+  every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
 them is planned anew too and must be the same, word for word: run a test so after a change to a
