@@ -222,6 +222,10 @@ thread's own code, the test's calls, the exchange, and the moves by their own re
 
 On cards, through whatever shares them on the machine, with `PYTHONPATH=src:tests/queue`:
 
+`on_cards.py` loads kernels of its own, which `python -m komorebi_nn.prebuild` does not build. Build them before
+a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 tests/queue/on_cards.py
+--cards 0,1 --build DIR ..`, after one `python -c "import builds; builds.module('DIR')"` for the native module.
+
 | Command | What |
 |---|---|
 | `python tests/queue/on_cards.py --cards 0,1 --build DIR --calls 100000` | random calls against numpy, bad ones among them |

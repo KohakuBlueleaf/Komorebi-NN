@@ -138,6 +138,11 @@ namespace {
                 commands.push_back(command);
             }
             nb::gil_scoped_release release;
+            if (crosses && !sim) {
+                // as the library's: on cards nothing may run beside what crosses
+                const std::vector<std::vector<std::optional<Command>>> one{commands};
+                return queue->alone(name, reads, {&out, 1}, one);
+            }
             return queue->call(name, reads, {&out, 1}, commands, crosses);
         }
 
