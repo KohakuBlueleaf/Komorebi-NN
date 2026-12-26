@@ -1,5 +1,5 @@
 // Compute's part of a product: each chunk's tiles multiplied into fp32 sums in L1, the
-// group's sums added, and the block's result packed with the bias.
+// group's sums added, and the block's result packed with the bias and what else is added.
 #pragma once
 
 #include <stdint.h>
@@ -28,6 +28,7 @@ namespace nn {
         uint32_t words, a, b, packed, summed, came, made;
         uint32_t stepped = 0;  // of an attention: pack's powers of one step are in L1
         uint32_t bias = 0, made_a = 0;  // a product's: then `made` is mover B's
+        uint32_t plus = 0;
     };
 
     constexpr uint32_t kDstTiles = 4;  // fp32, half of Dst
@@ -115,7 +116,7 @@ namespace nn {
             // One chunk that needs nothing after it is packed as the result.
             straight_ = (
                 p.groups * p.pieces == 1 && here.shares == 1 && p.fidelity != kVector &&
-                !p.flipped && (!p.biased || p.joined)
+                !p.flipped && !p.adds && (!p.biased || p.joined)
             );
         }
 
@@ -533,7 +534,7 @@ namespace nn {
         }
 
         // Adds the sums the group's other cores sent for this core's share.
-        bool add(const Band& own) {
+        void add(const Band& own) {
             const uint32_t place = place_tiles(p_);
             pack_reconfig_data_format(formats_.sums);
             pack_reconfig_l1_acc(1);
@@ -548,27 +549,60 @@ namespace nn {
                     );
                 }
             }
-            return packed();
         }
 
-        // The block's sums are whole: with the others' for this core's share of tiles.
+        // Adds `plus` to this core's share; a flipped product's sums are transposes.
+        void add_plus(const Band& own) {
+            const bool wide = p_.plus_type == kFp32, turned = p_.flipped;
+            const uint32_t in = wide ? formats_.sums : formats_.a[0];
+            reconfig_data_format_srca(in);
+            copy_init(in, turned && !wide, turned && !wide);
+            pack_reconfig_data_format(formats_.sums);
+            pack_reconfig_l1_acc(1);
+            copy(
+                in,
+                arena_ + plus_place(p_, here_),
+                formats_.sums,
+                arena_ + p_.at_sum + own.first * kSumBytes,
+                own.count,
+                turned && wide
+            );
+        }
+
+        // The block's sums are whole: with the others' for this core's share of tiles,
+        // and with `plus`.
         bool add_up(const ProductBlock& block) {
             const bool shared = here_.shares > 1;
             if (!(shared ? pushed(ready_.summed) : packed())) {
                 return false;
             }
-            if (!shared) {
+            if (!shared && !p_.adds) {
                 return true;
             }
-            if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
+            const Band own = band(block.tiles(), here_.shares, here_.share);
+            if (shared) {
+                if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
+                    return false;
+                }
+                reconfig_data_format_srca(formats_.sums);
+                copy_init(formats_.sums);
+                add(own);
+            }
+            if (p_.adds) {
+                if (!NN_TIMED(kToken, compute_.wait_front(ready_.plus, 1))) {
+                    return false;
+                }
+                add_plus(own);
+            }
+            if (!packed()) {
                 return false;
             }
-            reconfig_data_format_srca(formats_.sums);
-            copy_init(formats_.sums);
-            if (!add(band(block.tiles(), here_.shares, here_.share))) {
-                return false;
+            if (shared) {
+                cb_pop_front(ready_.came, 1);
             }
-            cb_pop_front(ready_.came, 1);
+            if (p_.adds) {
+                cb_pop_front(ready_.plus, 1);
+            }
             return true;
         }
 

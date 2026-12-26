@@ -751,15 +751,20 @@ namespace knn {
     }
 
     void CardDevice::matmul(
-        const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+        const Operand& a,
+        const Operand& b,
+        const Operand& bias,
+        const Operand& plus,
+        const Tensor& out
     ) {
         product(
             "matmul",
-            {&a, &b, &bias},
+            {&a, &b, &bias, &plus},
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
-                const plan::View* plus = bias.base ? &in[2] : nullptr;
-                return plan::plan_matmul(in[0], in[1], plus, to, fidelity, at...);
+                const plan::View* row = bias.base ? &in[2] : nullptr;
+                const plan::View* sum = plus.base ? &in[3] : nullptr;
+                return plan::plan_matmul(in[0], in[1], row, sum, to, fidelity, at...);
             }
         );
     }
@@ -768,19 +773,21 @@ namespace knn {
         const Operand& x,
         const Operand& w,
         const Operand& bias,
+        const Operand& plus,
         const Window& window,
         const Operand& out
     ) {
         const plan::Window how = window_of(window);
         product(
             "conv",
-            {&x, &w, &bias},
+            {&x, &w, &bias, &plus},
             out.base,
             [&](int c, const auto& in, const auto& to, auto fidelity, auto&... at) {
-                const plan::View* plus = bias.base ? &in[2] : nullptr;
+                const plan::View* line = bias.base ? &in[2] : nullptr;
+                const plan::View* sum = plus.base ? &in[3] : nullptr;
                 const std::vector<int64_t> sizes = list(out.views[c].sizes);
-                return (
-                    plan::plan_conv(in[0], in[1], plus, how, sizes, to, fidelity, at...)
+                return plan::plan_conv(
+                    in[0], in[1], line, sum, how, sizes, to, fidelity, at...
                 );
             }
         );

@@ -209,27 +209,31 @@ namespace knn {
 
         // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
         // transposed operand is a view. bias (null: none): [n]. b may be a block float.
+        // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
+        // before the result is rounded.
         Tensor matmul(
             const Input& a,
             const Input& b,
             const Input& bias,
             DType dtype,
-            bool open = false
+            bool open = false,
+            const Input& plus = {}
         );
         // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
         // copied to lie dense after the one before it.
         Tensor summed_matmul(
             const Input& a, const Input& b, DType dtype, bool open = false
         );
-        // 1 to 3 spatial dims; shapes as in Device::conv(). conv_input_grad is also the
-        // transposed convolution.
+        // 1 to 3 spatial dims; shapes as in Device::conv(); plus as matmul's.
+        // conv_input_grad is also the transposed convolution.
         Input conv(
             const Input& x,
             const Input& w,
             const Input& bias,
             const Window& window,
             int64_t groups,
-            DType dtype
+            DType dtype,
+            const Input& plus = {}
         );
         Input conv_input_grad(
             const Input& grad,

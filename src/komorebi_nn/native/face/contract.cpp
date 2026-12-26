@@ -118,6 +118,16 @@ namespace knn::face {
                 product(a, b, self, out);
                 return out;
             }
+            if (beta.equal(1) && alpha.equal(1) && self.sizes() == out.sizes()) {
+                const Input more = input(self);
+                if (more.dtype() == DType::bf16 || more.dtype() == DType::fp32) {
+                    const DType held = held_as(type);
+                    settle(
+                        out, bridge().matmul(input(a), input(b), {}, held, false, more)
+                    );
+                    return out;
+                }
+            }
             const Tensor p = bridge().matmul(input(a), input(b), {}, DType::fp32);
             Map m(out);
             Value v = m(p);
@@ -1143,6 +1153,20 @@ namespace knn::face {
         }
 
     }  // namespace
+
+    at::Tensor matmul_plus(
+        const at::Tensor& a,
+        const at::Tensor& b,
+        const std::optional<at::Tensor>& bias,
+        const at::Tensor& plus
+    ) {
+        const auto type = a.scalar_type();
+        const DType held = held_as(type);
+        return make(
+            bridge().matmul(input(a), input(b), input(bias), held, false, input(plus)),
+            type
+        );
+    }
 
     at::Tensor group_norm(
         const at::Tensor& x,

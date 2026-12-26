@@ -42,12 +42,17 @@ namespace knn {
         ) override;
         void map(const Program& program, Operands inputs, Operands outputs) override;
         void matmul(
-            const Operand& a, const Operand& b, const Operand& bias, const Tensor& out
+            const Operand& a,
+            const Operand& b,
+            const Operand& bias,
+            const Operand& plus,
+            const Tensor& out
         ) override;
         void conv(
             const Operand& x,
             const Operand& w,
             const Operand& bias,
+            const Operand& plus,
             const Window& window,
             const Operand& out
         ) override;

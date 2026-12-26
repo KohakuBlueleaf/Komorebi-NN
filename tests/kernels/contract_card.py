@@ -174,6 +174,19 @@ class Case:
         return made, as_floats(words, dtype)
 
 
+def added(case, sizes, stored_as):
+    """(the words, the values) of what a product adds: of its result's `sizes`, in a
+    storage of the shape `stored_as` or another, bf16 or fp32."""
+    rng = case.rng
+    shape = list(stored_as or sizes)
+    if rng.random() < 0.2:  # not as the result lies: a copy
+        shape = list(sizes)
+    dtype = "fp32" if rng.random() < 0.3 else "bf16"
+    base, values = case.tensor(dtype, shape, tiles=rng.random() < 0.8)
+    case.said["plus"] = [dtype, shape, base.tiles]
+    return base, values.reshape(sizes)
+
+
 def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     """A matmul of random rank, sizes, views and dtypes."""
     size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))
@@ -221,18 +234,24 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         held, bias = case.tensor(dtype, [n])
         words = held.words()
     said["out"] = out_type
+    more_words, more = [], 0
+    if rng.random() < 0.4:
+        base, more = added(case, [*out_batch, m, n], None)
+        more_words = base.words()
     case.out, case.view = out, None
     case.want, case.scale = a @ b, np.abs(a) @ np.abs(b)
     if summed:
         said["summed"] = True
         case.want, case.scale = case.want.sum(0), case.scale.sum(0)
-    case.want, case.scale = case.want + bias, case.scale + np.abs(bias)
+    case.want = case.want + bias + more
+    case.scale = case.scale + np.abs(bias) + np.abs(more)
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
     case.commands = memory.plan(
         "nn_plan_matmul",
-        [*a_words, *b_words, *out.words(), *words],
+        [*a_words, *b_words, *out.words(), *words, *more_words],
         int(bool(words)),
+        int(bool(more_words)),
         phases,
     )
     case.estimate = memory.estimate()
@@ -311,6 +330,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         steps = strides_of(last)
         view = ([batch, channels, *size], [steps[0], 1, *steps[1:-1]], 0)
         x = np.moveaxis(values.reshape(last), -1, 1)
+    x_words = held.words(*view)
     # The weights lie as torch's, or as the bridge keeps them: outputs by channels.
     w_shape, w_view = [outputs, each, *kernel], ()
     if rng.random() < 0.5:
@@ -331,6 +351,13 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         b_held, bias = case.tensor(dtype, [outputs])
         words = b_held.words()
     said["out"] = [out_type, out_layout, bias is not None]
+    more_words, more = [], None
+    if rng.random() < 0.4:
+        last = [batch, *out_size, outputs]
+        base, more = added(case, last, out_shape)
+        steps = strides_of(last)
+        view = [batch, outputs, *out_size], [steps[0], 1, *steps[1:-1]], 0
+        more_words = base.words(*view)
     window = [batch, outputs, *out_size, *stride, *before, *dilation]
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
@@ -344,12 +371,17 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     case.scale = np.moveaxis(np.concatenate(scale, 1), 1, -1)
     if bias is not None:
         case.want, case.scale = case.want + bias, case.scale + np.abs(bias)
+    if more is not None:
+        case.want, case.scale = case.want + more, case.scale + np.abs(more)
     case.out, case.view = out, [batch, *out_size, outputs]
     case.commands = memory.plan(
         "nn_plan_conv",
-        [*held.words(*view), *w_held.words(*w_view), *out.words(), *words],
+        [
+            *x_words, *w_held.words(*w_view), *out.words(), *words, *more_words,
+        ],
         memory.words(window),
         int(bool(words)),
+        int(bool(more_words)),
         phases,
     )
     case.estimate = memory.estimate()
