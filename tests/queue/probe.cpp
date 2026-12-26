@@ -92,6 +92,7 @@ namespace {
         std::vector<uint32_t> cores;    // a call's cores, one of these in turn
         std::vector<uint32_t> kernels;  // the moves', as CardDevice takes them
         size_t turn = 0;
+        bool chains = false;  // two calls of three are chained: simulated cards wait
 
         uint32_t share() {
             return cores[turn++ % cores.size()];
@@ -129,6 +130,7 @@ namespace {
                 command.program = other.value_or(program);
                 command.cores = count;
                 command.flags = flags;
+                command.chained = chains && !crosses && turn % 3 != 0;
                 command.args = args(c);
                 command.block = block;
                 commands.push_back(command);
@@ -153,12 +155,19 @@ namespace {
             return std::equal(before.begin(), before.end(), status);
         }
 
-        // What the session's own transfers leave in what they have of the channels.
+        // What the session's own transfers leave: what they have of the channels is
+        // written, and the dispatcher has counted their commands.
         void session_writes() {
             for (SimCard& card : sim->cards) {
                 auto* words = reinterpret_cast<uint32_t*>(card.channel);
                 std::fill(words, words + (1 << 20) / 4, 0x11F00u);
+                card.others += 3;
             }
+        }
+
+        void hold(bool on) {
+            nb::gil_scoped_release release;
+            queue->hold(on);
         }
 
         // `out` filled by a program of its own, and the cores given back: four calls
@@ -200,6 +209,36 @@ namespace {
                     address(out, c), pages(out), address(a, c), address(b, c)
                 };
             });
+        }
+
+        // out = a on card `card`; the others have no part in it
+        uint64_t copy_on(int card, const Tensor& out, const Tensor& a) {
+            std::vector<std::optional<Command>> commands(queue->cards());
+            Command& command = commands.at(card).emplace();
+            command.handler = CALL_ADD;
+            command.program = program;
+            command.cores = share();
+            command.chained = chains;
+            command.args = {
+                address(out, card), pages(out), address(a, card), address(a, card)
+            };
+            nb::gil_scoped_release release;
+            return queue->call("copy_on", {&a, 1}, {&out, 1}, commands);
+        }
+
+        // a call whose cores write into one another's memory: an error where another
+        // command is under way
+        uint64_t exclusive(const Tensor& out, const Tensor& in) {
+            return call(
+                "exclusive",
+                CALL_ALONE,
+                {in},
+                out,
+                [&](int c) {
+                    return std::array<uint32_t, 10>{address(out, c), pages(out)};
+                },
+                KM_FLAG_RESULT | KM_FLAG_EXCLUSIVE
+            );
         }
 
         // card c's part of `out` is card c + 1's of `in`
@@ -389,7 +428,9 @@ namespace {
             0,
             1 | 1 << 8,  // a send: handler 1 of program 1
             {1},
-            {1 | 2 << 8, 2 | 2 << 8}
+            {1 | 2 << 8, 2 | 2 << 8},
+            0,
+            true
         };
     }
 
@@ -418,8 +459,11 @@ NB_MODULE(probe, m) {
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
         .def("alone", &Calls::alone)
         .def("session_writes", &Calls::session_writes)
+        .def("hold", &Calls::hold)
         .def("gone", &Calls::gone)
         .def("send", &Calls::send)
+        .def("copy_on", &Calls::copy_on)
+        .def("exclusive", &Calls::exclusive)
         .def("fail", &Calls::fail)
         .def("hang", &Calls::hang)
         .def("sum", &Calls::sum)

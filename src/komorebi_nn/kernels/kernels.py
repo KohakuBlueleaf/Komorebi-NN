@@ -46,6 +46,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../contract/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
             if (block.bytes != sizeof(nn::Product)) {
@@ -106,6 +109,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../contract/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             if (block.bytes != sizeof(nn::Product)) {
                 return false;
@@ -143,6 +149,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
             if (block.bytes != sizeof(nn::Attention)) {
@@ -204,6 +213,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             if (block.bytes != sizeof(nn::Attention)) {
                 return false;
@@ -239,6 +251,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/backward_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
             if (block.bytes != sizeof(nn::AttentionBackward)) {
@@ -299,6 +314,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/backward_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             if (block.bytes != sizeof(nn::AttentionBackward)) {
                 return false;
@@ -341,6 +359,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/grad_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_gradients(movement, block, at, work, freed, rank, size) &&
@@ -368,6 +389,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/grad_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::write_gradients(
@@ -394,6 +418,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/group_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_groups<nn::GroupNorm>(
@@ -423,6 +450,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/group_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             return nn::write_groups<nn::GroupNorm>(
                 movement,
@@ -454,6 +484,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/group_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_groups<nn::GroupGrad>(
@@ -483,6 +516,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/group_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
             const km::Block block = movement.block(command);
             return nn::write_groups<nn::GroupGrad>(
                 movement,

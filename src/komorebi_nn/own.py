@@ -139,10 +139,13 @@ class Kernel:
                 self._planned, self._cards = {}, device._open
             if key not in self._planned:
                 self._check(sides)
-                _C.synchronize()
-                self._planned[key] = _Planned(
-                    self._cards, self.cls, sides, constants, fidelity
-                )
+                _C.hold(True)  # adding it takes commands of the session's own
+                try:
+                    self._planned[key] = _Planned(
+                        self._cards, self.cls, sides, constants, fidelity
+                    )
+                finally:
+                    _C.hold(False)
             return self._planned[key], shape, dtype
 
     def _check(self, sides):

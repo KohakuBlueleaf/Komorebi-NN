@@ -43,6 +43,7 @@ namespace knn {
 
         void close() override;
         void wait() override;
+        void hold(bool on) override;
         uint64_t event() override;
         bool done(uint64_t event) override;
         void wait(uint64_t event) override;

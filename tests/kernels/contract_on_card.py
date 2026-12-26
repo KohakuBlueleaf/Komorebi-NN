@@ -62,7 +62,7 @@ def main():
         arena.write(image)
         us = [None] * len(calls)
         marks.append(("load", time.time()))
-        run = session.load(families(session))  # as the device loads them
+        run = session.load(families(session), recover=False)  # as the device does
         marks.append(("run", time.time()))
         try:
             run.wait(run.submit(Kernels.clear))

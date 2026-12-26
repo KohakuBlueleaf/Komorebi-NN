@@ -2,6 +2,7 @@
 // its tile rows are whole pages, fit L1, and are enough to busy the cores.
 #pragma once
 
+#include "../common/place.h"
 #include "../norm/row_norm.h"
 #include "move.hpp"
 
@@ -226,6 +227,10 @@ namespace nn::plan {
             command.writes.push_back(p.mean);
         }
         append(command.block, &p, 1);
+        command.cuts = {[p, size = command.cores](uint32_t rank, Patches& made) {
+            const Band rows = dealt(p.rows, rank, size);
+            made.add(p.y_page + rows.first * p.wide, rows.count * p.wide);
+        }};
         commands.push_back(std::move(command));
         for (const auto& [made, view] : after) {
             plan_move(view.sizes, made, view, card, commands);

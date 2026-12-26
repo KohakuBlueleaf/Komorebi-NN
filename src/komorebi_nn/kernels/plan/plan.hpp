@@ -37,6 +37,61 @@ namespace nn::plan {
         softmax_backward
     };
 
+    // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`
+    // pages after the one before.
+    struct Patch {
+        uint32_t first, wide, rows, step;
+    };
+
+    // The pages one core makes, told in the order in which it writes them.
+    class Patches {
+    public:
+        void add(uint32_t first, uint32_t wide) {
+            if (run_.wide != 0 && first == run_.first + run_.wide) {
+                run_.wide += wide;
+            } else if (wide != 0) {
+                close();
+                run_ = {first, wide, 1, 0};
+            }
+        }
+
+        std::vector<Patch> take() {
+            close();
+            run_ = {};
+            return std::move(all_);
+        }
+
+    private:
+        // The run so far is one more row of the last patch, or a patch of its own.
+        void close() {
+            if (run_.wide == 0) {
+                return;
+            }
+            if (!all_.empty()) {
+                Patch& last = all_.back();
+                const uint32_t step = (
+                    (run_.first - last.first) - (last.rows - 1) * last.step
+                );
+                if (
+                    run_.wide == last.wide && run_.first > last.first &&
+                    (last.rows == 1 || step == last.step)
+                ) {
+                    last.step = step;
+                    ++last.rows;
+                    return;
+                }
+            }
+            all_.push_back(run_);
+        }
+
+        std::vector<Patch> all_;
+        Patch run_{};
+    };
+
+    // Who makes what of a storage a command writes: tells what core `rank` makes, from
+    // the function its kernel goes by. Empty: not known, its cores deal the pages.
+    using Cut = std::function<void(uint32_t rank, Patches& made)>;
+
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
     // after the earlier commands that write one of them, or read one it writes.
     struct Command {
@@ -44,6 +99,7 @@ namespace nn::plan {
         uint32_t cores = 1;
         std::vector<uint32_t> reads, writes;
         std::vector<uint8_t> block;
+        std::vector<Cut> cuts;   // of writes[i], where there are so many
         bool exclusive = false;  // its cores wait for one another: none other on them
         bool indexed = false;    // it can meet an index outside its dim and tells it
     };

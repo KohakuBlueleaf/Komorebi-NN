@@ -1,8 +1,11 @@
 """The ordering rule, the errors and the reuse of memory and of the list, on simulated
 cards whose commands end in any order (sim/). They need a tt-metal tree, no card."""
 
+import ast
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import builds
 import numpy as np
@@ -90,9 +93,63 @@ def test_a_program_of_its_own_runs_alone(made, cards, idle):
         assert (got.view(np.float32) == 2 * turn).all()
 
 
+def test_a_held_queue_takes_no_call_of_another_thread(made):
+    """While one thread adds a program, with commands of the session's own, another goes
+    on giving calls: they wait, and none comes between those commands."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 71)
+    one, total = queue.empty(4, True), queue.empty(4, True)
+    queue.fill(one, int.from_bytes(np.float32(1).tobytes(), "little"))
+    queue.fill(total, 0)
+    stop, given = threading.Event(), [0]
+
+    def goes_on():
+        while not stop.is_set():
+            queue.add(total, total, one)
+            given[0] += 1
+
+    other = threading.Thread(target=goes_on)
+    other.start()
+    for turn in range(40):
+        while given[0] < 20 * turn:
+            time.sleep(0.0005)
+        queue.hold(True)
+        last = queue.last()
+        time.sleep(0.002)
+        queue.session_writes()
+        assert queue.last() == last
+        queue.hold(False)
+    stop.set()
+    other.join()
+    got = np.empty(4 * 4096, np.uint8)
+    queue.download(total, 0, got)
+    assert (got.view(np.float32) == given[0]).all() and given[0] >= 780
+
+
+@pytest.mark.parametrize("through", [False, True])
+def test_an_exclusive_command_waits_for_all_before_it(made, through):
+    """Also where it waits for another card, itself or through a call that has no part
+    on this one: the commands before it have nothing to do with it and are long."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 2, 80 + through)
+    given, came, passed = (queue.empty(2, True) for _ in range(3))
+    queue.fill(given, 0)
+    others = [queue.empty(1, True) for _ in range(4)]
+    for turn in range(300):
+        for other in others:
+            queue.fill(other, turn)
+        queue.send(came, given)
+        if through:
+            queue.copy_on(turn % 2, passed, came)
+        out = queue.empty(1, True)
+        queue.exclusive(out, passed if through else came)
+        queue.wait(queue.last())
+        assert out.failure() is None, turn
+
+
 def test_timed_calls_tell_when_they_ran(made):
-    """Every call of a chain over twice the list, on each card: it starts after the one
-    before it ended. Calls given before and after are not told."""
+    """Every call of a chain over twice the list, on each card: it is given in its turn
+    and ends after the one before it. Calls given before and after are not told."""
     probe, library, folder = made
     queue = builds.simulated(probe, library, folder, 2, 23)
     one, other = queue.empty(1, True), queue.empty(1, True)
@@ -110,10 +167,11 @@ def test_timed_calls_tell_when_they_ran(made):
     for card in (0, 1):
         mine = [row for row in rows if row[2] == card]
         assert [row[1] for row in mine] == list(range(first, first + 5000))
-        ended = 0.0
+        given = ended = 0.0
         for name, *_, came, started, end in mine:
-            assert name == "add" and came <= started <= end and started >= ended
-            ended = end
+            assert name == "add" and came <= started <= end and end >= ended
+            assert started >= given
+            given, ended = started, end
 
 
 def test_a_call_past_its_deadline_is_named(made):
@@ -200,3 +258,27 @@ def test_moves_equal_the_host_reference(made, cards, seed):
     queue = builds.simulated(probe, library, folder, cards, 40 + seed, bank=8 << 20)
     assert probe.moves(queue, seed, 400) == ""
     assert queue.lost() == "" and queue.allocated() == 0
+
+
+def test_every_mover_waits_for_the_calls_before():
+    """A handler whose movers do not both begin with nn::enter and end with nn::leave
+    reads before its operands are written, seldom."""
+    folder = Path(__file__).resolve().parents[2] / "src/komorebi_nn/kernels"
+    apart = {"clear", "poison", "send"}  # they read no storage, or wait otherwise
+    seen = set()
+    for name in ("local.py", "kernels.py"):
+        for made in ast.walk(ast.parse((folder / name).read_text())):
+            if not isinstance(made, ast.FunctionDef):
+                continue
+            for call in ast.walk(made):
+                on = {
+                    word.arg: getattr(word.value, "value", None)
+                    for word in getattr(call, "keywords", [])
+                }.get("on", "")
+                if not str(on).startswith("mover") or made.name in apart:
+                    continue
+                source = call.args[0].value
+                assert "nn::enter(" in source, (made.name, on)
+                assert "nn::leave(" in source, (made.name, on)
+                seen.add((made.name, on))
+    assert len(seen) > 20

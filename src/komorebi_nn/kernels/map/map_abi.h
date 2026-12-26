@@ -57,6 +57,30 @@ namespace nn {
         return reading >= kComposed;
     }
 
+    // What core `rank` of `size` makes of each output: `runs` runs of `count` pages.
+    struct MapShare {
+        uint32_t first, count, runs, step;
+    };
+
+    inline MapShare share_of(const MapHead& head, uint32_t rank, uint32_t size) {
+        if (head.band == 0) {
+            const uint32_t first = head.pages * rank / size;
+            return {first, head.pages * (rank + 1) / size - first, 1, 0};
+        }
+        // the cores of one band share its tile rows
+        const uint32_t bands = (head.wide + head.band - 1) / head.band;
+        const uint32_t part = rank / bands, parts = size / bands;
+        const uint32_t from = (rank - part * bands) * head.band;
+        const uint32_t left = head.wide - from, rows = head.pages / head.wide;
+        const uint32_t row = rows * part / parts;
+        return {
+            row * head.wide + from,
+            left < head.band ? left : head.band,
+            rows * (part + 1) / parts - row,
+            head.wide
+        };
+    }
+
     struct MapInput {
         uint32_t address, first;
         uint16_t item;

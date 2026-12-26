@@ -344,6 +344,10 @@ namespace knn {
             device_->wait();
         }
 
+        void hold(bool on) {
+            device_->hold(on);
+        }
+
         // Counts since the bridge was made.
         struct Counters {
             std::atomic<int64_t> calls = 0, uploads = 0, downloads = 0;

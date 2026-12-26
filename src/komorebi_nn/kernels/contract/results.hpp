@@ -214,16 +214,11 @@ namespace nn {
         }
 
         void write_tiles() {
-            const uint32_t bytes = tile_bytes(p_.out.type), wide = block_.columns.count;
+            const uint32_t bytes = tile_bytes(p_.out.type);
             const uint32_t end = own_.first + own_.count;
             uint32_t at = arena_ + p_.at_out;
             for (uint32_t tile = own_.first; tile < end; ++tile, at += bytes) {
-                const uint32_t i = tile / wide, j = tile - i * wide;
-                const uint32_t page = (
-                    batch_page(p_.out, block_.run) +
-                    static_cast<int32_t>(block_.rows.first + i) * p_.out.row +
-                    static_cast<int32_t>(block_.columns.first + j) * p_.out.column
-                );
+                const uint32_t page = out_page(p_, block_, tile);
                 noc_async_write(at, page_noc(p_.out.address, page, bytes, 0), bytes);
             }
             for (uint32_t s = 0; number_ + 1 < total_ && s < here_.shares; ++s) {

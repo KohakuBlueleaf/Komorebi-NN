@@ -84,7 +84,8 @@ def families(opened, kernels=Kernels):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
-    made = kernels(session=opened, form="runtime", log=opened.log)
+    # ordered: a core takes the queue's commands one after another by itself
+    made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
 
@@ -220,7 +221,7 @@ class Cards:
         programs,
         cards=(0,),
         memory=0,
-        in_flight=8,
+        in_flight=32,
         deadline=20.0,
         log=None,
         **session,
@@ -306,7 +307,12 @@ class Cards:
         with warnings.catch_warnings(record=True) as warned:  # of these kernels
             warnings.simplefilter("always")
             self.run = session.load(  # buffers: an added class has the arena's
-                self._placed(), deadline=deadline, wait=deadline + 5.0, buffers=0
+                self._placed(),
+                depth=WORDS["KNQ_WINDOW"],
+                deadline=deadline,
+                wait=deadline + 5.0,
+                recover=False,
+                buffers=0,
             )
         for warning in warned:
             self.log(f"warning: {warning.message}")
