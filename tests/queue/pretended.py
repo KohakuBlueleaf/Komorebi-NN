@@ -1,6 +1,6 @@
 """A card that says at once that every call is done and computes nothing: the planner,
-the memory and the queue run as over a real one, at any size, in milliseconds. What is
-read back is zeros. open_pretended() before the first use of "tt"."""
+the memory and the queue run as over a real one, at any size, in milliseconds. Nothing
+can be read back. open_pretended() before the first use of "tt"."""
 
 import ctypes
 import mmap
