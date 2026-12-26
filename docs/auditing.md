@@ -46,8 +46,9 @@ checked like any operator.
 
 **The verdicts.** A bf16 has 8 bits, so every result is off by something. To tell that from a fault the call is made
 twice more on the CPU with every input moved by one step of its type. As far as the exact result moves then, rounding
-explains an error; there is no list of tolerances. A call whose inputs are all fp32 may be off by four times as much: it
-rounds at each of its own steps as they were.
+explains an error; there is no list of tolerances. A call whose inputs are all fp32 rounds at each of its own steps as
+they were: it is made once more with all inputs moved the same way, which is what a long sum may lose, and may be off by
+four times as much.
 
 | | |
 |---|---|

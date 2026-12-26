@@ -107,6 +107,18 @@ def test_a_fault_is_told_from_rounding(plant):
     assert verdict.right == (plant is None), verdict
 
 
+def test_a_long_sum_in_fp32_is_rounding():
+    """Added one after another, where the terms cancel."""
+    x = torch.randn(4, 1 << 16)
+    x -= x.mean(1, keepdim=True)
+    add = torch.ops.aten.sum.dim_IntList
+    steps = x.cumsum(1)[:, -1]
+    (verdict,), _ = judging.judged(add, (x, [1]), {}, [steps])
+    assert verdict.right, verdict
+    (verdict,), _ = judging.judged(add, (x, [1]), {}, [steps + 1])
+    assert not verdict.right
+
+
 def test_a_sample_misses_no_column():
     x = torch.randn(64, 64).to(BF16)
     y = (x.float() * 2).to(BF16)
