@@ -73,6 +73,7 @@ namespace knn {
         map_output,
         reduce,
         softmax,
+        softmax_backward,
         normalize,
         normalize_backward,
         matmul,
@@ -287,6 +288,11 @@ namespace knn {
         ) = 0;
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out
+        ) = 0;
+        // dx from the gradient g of softmax's result y: y (g - sum(g y)), of a
+        // logarithm g - exp(y) sum(g).
+        virtual void softmax_backward(
+            const Operand& g, const Operand& y, int dim, bool log, const Tensor& dx
         ) = 0;
         // y = (x - mean) rstd weight + bias over the dims in `dims`, rstd being 1 /
         // sqrt(var + eps) and var the mean squared difference. `mean` null: mean is
