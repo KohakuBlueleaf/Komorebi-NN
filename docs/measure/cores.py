@@ -105,6 +105,12 @@ def norm(rows, channels):
     return lambda: F.layer_norm(x, (channels,), w, b)
 
 
+def softmax(rows, columns, dtype=torch.bfloat16):
+    """A softmax of 8 matrices over their columns."""
+    x = torch.randn(8, rows, columns, device="tt", dtype=dtype)
+    return lambda: x.softmax(-1)
+
+
 def norm_backward(rows, channels):
     """The gradients of `norm`: x's, the weight's and the bias'."""
     x, w, b = tensor(2, rows, channels), tensor(channels), tensor(channels)
@@ -145,6 +151,7 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "add": lambda: elementwise(torch.add, 1024, 1280),
     "norm": lambda: norm(1024, 1280),
     "norm-640": lambda: norm(4096, 640),
+    "softmax": lambda: softmax(1024, 1024),
     "norm-backward": lambda: norm_backward(1024, 1280),
     "norm-backward-640": lambda: norm_backward(4096, 640),
     "groups-320": lambda: groups(320, 128),

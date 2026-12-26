@@ -231,6 +231,7 @@ On cards, through whatever shares them on the machine, with `PYTHONPATH=src:test
 | `python tests/queue/scans_in_torch.py --cards 2` | cumsum, cumprod, cummax, cummin and sampling against the CPU, and what one costs |
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
+| `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians

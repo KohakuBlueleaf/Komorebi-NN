@@ -13,9 +13,9 @@ class Local(
 ):
     """A handler for each family: `copy` any strided view, `blocks` pages made of a few
     others, `map` steps on elements, `reduce` their values gathered, `normalize` rows of
-    tiles, `scatter` updates by an index, `sort` runs or merges, `scan` running sums,
-    `nonzero` places, `pool` the largest of windows. `poison` fills the arena, to find
-    what reads it unwritten.
+    tiles, `softmax` over them, `scatter` updates by an index, `sort` runs or merges,
+    `scan` running sums, `nonzero` places, `pool` the largest of windows. `poison` fills
+    the arena, to find what reads it unwritten.
     """
 
     arena: km.L1[km.u32, 1, ARENA_WORDS] = km.own(push=None, raw=True)  # */arena.hpp
@@ -332,7 +332,60 @@ class Local(
         km.cxx(
             """
             #include "../../norm/compute.hpp"
-            nn::make_rows(compute, work, done, drained);
+            nn::make_rows<nn::RowCompute>(compute, work, done, drained);
+            """,
+            takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/write.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def softmax(self):
+        """One nn::RowNorm, the command's block: `normalize` with other values."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../norm/read.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_rows(
+                    movement, block, at, work, drained, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../norm/softmax.hpp"
+            nn::make_rows<nn::SoftmaxRows>(compute, work, done, drained);
             """,
             takes=[self.work, self.done, self.drained],
         )

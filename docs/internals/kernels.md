@@ -78,7 +78,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
   `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
-  `normalize_backward` and `normalize_groups` by their own names);
+  `normalize_backward`, `normalize_groups` and `softmax` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -716,13 +716,47 @@ small network on both and prints what a pooling costs.
 `plan/norm.hpp` plans them as reductions and maps of one call. A normalisation is one reduction
 that gives the mean and the variance (of the squares alone where the mean is taken as 0), a map
 of these alone that makes the factors of `y = x times + plus`, and the map to the result;
-softmax is the largest value, the sum of the exponentials from it, its reciprocal and the map; the
-gradient of a normalisation is two means over the normalised dimensions, a map, and a sum for
+a softmax over the last dimension of tiles is a command of its own (below), any other the largest
+value, the sum of the exponentials from it, its reciprocal and the map; the gradient of a normalisation is two means over the normalised dimensions, a map, and a sum for
 each of the weight and the bias. A result lies as `x` does, in tiles or in rows. Statistics are fp32. `tests/queue/norms_in_torch.py`
 runs them from torch at a model's shapes: largest error over largest value at most 4.1e-07 in fp32,
 gradients included. In bf16 a normalisation, its gradients and a softmax are within 3.6e-03, one
 rounding; the gradient of softmax over channels is within 5.4e-03 and of log_softmax 8.3e-03, for
 it starts from a rounded result.
+
+### A softmax over rows
+
+`softmax` (`norm/softmax.hpp`, planned by `plan_softmax_rows`) takes `log_softmax` too. Its movers and its
+block are the row normalisation's: a core holds a whole tile row in L1, reads it once and writes y over it.
+Compute brings the row into the registers three times:
+
+1. each row's largest value m, by lanes as the tiles land, then of the lanes;
+2. exp(x - m), kept in L1 as fp32, and their sum;
+3. each of them times 1 / sum, rounded once. A logarithm keeps no exponentials: it brings x again and takes
+   off m, then the sum's logarithm.
+
+The exponential for a bf16 softmax is attention's, within 1e-4; a logarithm and fp32 take one within 2e-7 near m, for
+a logarithm near 0 shows the sum's error. Elements behind the last column count as -infinity. A row whose
+largest value is not finite is NaN, as in torch.
+
+One P150A, microseconds of the card for one call (error: the difference's norm over the result's, against float64,
+the same in both forms):
+
+| | Reductions and maps | `softmax` | error |
+|---|---:|---:|---:|
+| softmax, 8 x 1,024 x 1,024, bf16 | 537 | 97 | 1.7e-03 |
+| its logarithm | 449 | 114 | 1.6e-03 |
+| softmax, 8 x 1,024 x 1,024, fp32 | 568 | 169 | 1e-07 |
+| softmax, 2 x 8 x 1,024 x 1,024, bf16 | 961 | 185 | 1.7e-03 |
+| softmax, 1 x 1,024 x 1,024, bf16 | 201 | 37 | 1.7e-03 |
+| logarithm, 16,384 x 65, fp32 | 245 | 52 | 4e-08 |
+
+Of the first line's time (`docs/measure/cores.py softmax`) the last core to end, with two tile rows, spends 52 us with
+the units and about 36 waiting for its tiles from DRAM; entering and leaving take 3.
+
+Reductions and maps are taken where a tile row does not fit the arena (with its exponentials in fp32: from about 130
+tiles in bf16, 4,200 columns; a logarithm from about 400 tiles), and for few rows so long that all cores on
+pieces of them are quicker.
 
 ## Tests
 
