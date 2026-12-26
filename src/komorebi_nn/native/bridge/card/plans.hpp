@@ -27,6 +27,7 @@ namespace knn {
     // All a plan depends on but the addresses, as words. Two calls of one key have the
     // same plan, so whatever a planner reads must be here:
     // - the call's name, operands and numbers: each method of CardDevice adds its own;
+    // - of a draw all but its numbers, which run() is given: another at every call;
     // - which operands are the same memory: alike(). Two that share a storage at
     //   different places may overlap, which no word says: such a call is not kept;
     // - the products' precision, which a user sets at any time: CardDevice::run;
@@ -96,8 +97,14 @@ namespace knn {
         bool keeps_ = true;
     };
 
+    // The words that a command holds of a draw: its first counter's, with the key's
+    // added, and the key's (map/codes.h, DrawScalar; attention/abi.h).
+    constexpr int kDrawWords = 4;
+    uint32_t word_of(const Draw& draw, int which);
+
     // A call's operands as the planners take them, on one card. `apart`: at addresses
-    // that lie shift(k) after those of storage k, by which learn() tells them.
+    // that lie shift(k) after those of storage k, by which learn() tells them, and with
+    // each word of draw j further by an odd number of its own.
     class Views {
     public:
         Views(int cards, int card, std::span<const Tensor> operands, bool apart) :
@@ -119,6 +126,9 @@ namespace knn {
         const nn::plan::View* maybe(const Tensor& tensor) {
             return tensor ? &held_.emplace_back((*this)(tensor)) : nullptr;
         }
+
+        // Draw `j` of the call's.
+        Draw draw(const Draw& given, size_t j) const;
 
         // Whole pages of any type.
         static uint32_t shift(size_t storage);
@@ -151,6 +161,9 @@ namespace knn {
             nn::plan::Command command;    // without its reads, writes and block
             std::vector<uint32_t> block;  // the addresses in it taken off
             std::vector<Place> places;    // where they are added
+            // The words of draws, taken off too: `storage` is kDrawWords times the
+            // draw's number and which.
+            std::vector<Place> numbers;
         };
 
         struct Step {
@@ -171,19 +184,19 @@ namespace knn {
 
     // The plan `made` with its addresses told apart by `moved`, the same call planned
     // at addresses shift(k) further. Null where a word is neither the same in both nor
-    // one storage's address: such a plan is not kept. It works on what it is given
-    // alone, so two threads may learn one call at once: the later plan replaces its
-    // equal. tables: of each card, by bank address.
+    // one storage's address or one of `draws`: such a plan is not kept. It works on
+    // what it is given alone, so two threads may learn one call at once: the later plan
+    // replaces its equal. tables: of each card, by bank address.
     std::shared_ptr<KeptPlan> learn(
         const CardCommands& made,
         const CardCommands& moved,
         std::span<const Tensor> operands,
         std::vector<Scratch> scratch,
-        const std::vector<std::map<uint32_t, Tensor>>& tables
+        const std::vector<std::map<uint32_t, Tensor>>& tables,
+        std::span<const Draw> draws = {}
     );
 
-    // By their keys. A call is kept at its second time: many have a number that is
-    // another at every step, and come once.
+    // By their keys. A call is kept at its second time: many come once.
     class KeptPlans {
     public:
         std::shared_ptr<const KeptPlan> find(const CallKey& key);

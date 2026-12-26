@@ -15,8 +15,10 @@ from torch.utils._pytree import tree_flatten, tree_map
 from komorebi_nn import _C
 
 #: What rounding to a type moves a number by, over the number: the root mean square,
-#: which is about half of the most, 2^-8 for a bf16.
-STEP = {torch.bfloat16: 2.0**-9, torch.float16: 2.0**-12, torch.float32: 2.0**-25}
+#: which is about half of the most, 2^-8 for a bf16. The device holds a float16 as a
+#: bfloat16 and a float64 as a float32.
+STEP = dict.fromkeys((torch.bfloat16, torch.float16), 2.0**-9)
+STEP |= dict.fromkeys((torch.float32, torch.float64), 2.0**-25)
 #: How many times what rounding explains an error may be: over all elements (root mean
 #: square), and at the worst one. Right calls of a real model's step stay
 #: below 1.3 and 12.
@@ -367,6 +369,32 @@ def _pointwise_part(args, got, elements):
     return [(few, [y.reshape(-1)[::k]])]
 
 
+#: Operators on lists of tensors that make every element by itself: a tensor's own, its
+#: gradient's and its state's of one place.
+LISTS = {
+    "aten::_fused_adamw_",
+    "aten::_fused_adam_",
+    "aten::_fused_sgd_",
+    *(
+        f"aten::_foreach_{n}_"
+        for n in ("add", "mul", "div", "lerp", "addcmul", "addcdiv")
+    ),
+}
+
+
+def _list_part(args, got, elements):
+    """Of each large tensor the same places in every list."""
+    many = sum(isinstance(t, torch.Tensor) for t in tree_flatten(args)[0])
+    most = max(1 << 12, 8 * elements // max(many, 1))
+
+    def some(x):
+        if not isinstance(x, torch.Tensor) or x.numel() <= most:
+            return x
+        return x.reshape(-1)[:: _coprime(math.ceil(x.numel() / most), x.numel())]
+
+    return [(tree_map(some, args), [some(y) for y in got])]
+
+
 def _coprime(step, count):
     while math.gcd(step, count) > 1:  # else a sample would miss whole columns
         step += 1
@@ -381,6 +409,8 @@ def _parts(func, args, kwargs, got, elements):
     parts = None
     if func.name() in PARTS:
         parts = PARTS[func.name()](args, got)
+    elif func.name().partition(".")[0] in LISTS:
+        parts = _list_part(args, got, elements)
     elif torch.Tag.pointwise in func.tags and not tree_flatten(kwargs)[0]:
         parts = _pointwise_part(args, got, elements)
     return [(*p, func)[:3] for p in parts] if parts else whole

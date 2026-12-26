@@ -85,6 +85,38 @@ def test_where():
     assert "replaced by the CPU's" in str(b)
 
 
+def test_an_optimizer_is_judged_by_a_sample():
+    old = [torch.randn(300, 400), torch.randn(7)]
+    grads, first, second = ([torch.rand_like(p) for p in old] for _ in range(3))
+    new = [[x.clone() for x in xs] for xs in (old, grads, first, second)]
+    steps = [torch.tensor(3.0) for _ in old]
+    how = {"lr": 1e-3, "beta1": 0.9, "beta2": 0.99, "weight_decay": 0.1, "eps": 1e-8}
+    how |= {"amsgrad": False, "maximize": False}
+    func = torch.ops.aten._fused_adamw_.default
+    func(*new, [], steps, **how)
+    given = (old, grads, first, second, [], [torch.tensor(3.0) for _ in old])
+    out = judging.results_of(func, None, (*new, [], steps), how)
+    verdicts, _ = judging.judged(func, given, how, out, elements=1 << 10)
+    told = [v for v in verdicts if v is not None]
+    assert told[0].elements < told[0].of
+    assert all(v.right for v in told), told
+    new[0][0][5] *= 1.01
+    verdicts, _ = judging.judged(func, given, how, out, elements=1 << 10)
+    assert any(not v.right for v in verdicts if v is not None)
+
+
+@pytest.mark.parametrize(
+    "held", [(torch.float16, BF16), (torch.float64, torch.float32)]
+)
+def test_a_type_is_judged_as_it_is_held(held):
+    named, real = held
+    x = torch.rand(64, 64).to(real).to(named)
+    y = x.double().exp().to(real).to(named)
+    exp = torch.ops.aten.exp.default
+    (verdict,), _ = judging.judged(exp, (x,), {}, [y])
+    assert verdict.right, verdict
+
+
 def turned(y):
     y[:, :32, :32] = y[:, :32, :32].flip(1)
 

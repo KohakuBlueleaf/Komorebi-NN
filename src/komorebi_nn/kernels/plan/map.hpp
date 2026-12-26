@@ -323,15 +323,18 @@ namespace nn::plan {
         bool placed = false;
 
     private:
+        std::vector<uint8_t> constants_;  // the places of plain numbers in `scalars`
+
         uint8_t scalar(uint32_t bits) {
-            size_t i = 0;
-            while (i < scalars.size() && scalars[i] != bits) {
-                ++i;
+            // not a draw's, which are others at the next call by the same plan
+            for (const uint8_t i : constants_) {
+                if (scalars[i] == bits) {
+                    return kScalarBit | i;
+                }
             }
-            if (i == scalars.size()) {
-                scalars.push_back(bits);
-            }
-            return kScalarBit | static_cast<uint8_t>(i);
+            constants_.push_back(static_cast<uint8_t>(scalars.size()));
+            scalars.push_back(bits);
+            return kScalarBit | constants_.back();
         }
 
         uint8_t operand(uint8_t given, bool integer) {

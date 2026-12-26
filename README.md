@@ -530,7 +530,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | Repaired on 2026-12-25 | builds from before gave wrong gradients, without an error, in two cases. Layer, group and batch norm at some shapes: the weight's gradient of a layer norm at `[7, 1, 300]`, the input's of a batch norm on large images. And attention with dropout, once more than 16 million random numbers had been drawn: the gradient dropped other weights than the output. If a training of yours used one of these, update and train it again |
 | On no device | matrix decompositions, most special polynomials, many operators on complex numbers |
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
-| Less exact | the gradients of attention for queries and keys when its scores are large: 1 % off at scores around 30, 4 % around 300 |
+| Known fault | the gradients of attention for queries and keys, where tokens are much alike. In the third step of a ViT-H/16 from random weights, the gradient of its queries was 0.6 % off in the first block, 20 % in block 5 and 240 % in the last one, so noise; those of the values and all outputs are right. The loss does not show it. Being repaired |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
 | Slow so far | attention in float32, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling |
 | Cards | one or two Blackhole P150A |

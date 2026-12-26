@@ -21,11 +21,18 @@ namespace knn::face {
         void set_state(const c10::TensorImpl& state) override;
         c10::intrusive_ptr<c10::TensorImpl> get_state() const override;
         Generator* clone_impl() const override;
+        // The next `count` numbers.
+        Draw take(uint64_t count);
     };
 
     const at::Generator& default_generator();
 
     // The next numbers of `gen` (none: the default one), for elements of `shape`.
     Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen);
+
+    // Which numbers a draw had, kept on the host for its gradient, which draws them
+    // again: in a list of calls they are others at every run.
+    void tell(const Draw& draw, const int64_t* seed, const int64_t* offset);
+    Draw told(const int64_t* seed, const int64_t* offset);
 
 }  // namespace knn::face

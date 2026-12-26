@@ -169,3 +169,21 @@ def test_a_library_is_changed_when_it_is_imported(tmp_path, monkeypatch):
     assert importlib.import_module("knn_late").ask()
     assert not hasattr(importlib.import_module("knn_other"), "ask")
     assert not finder.changes
+
+
+def test_a_script_for_cuda_with_its_name_replaced():
+    model = nn.Linear(8, 8).to("tt")
+    optimizer = torch.optim.AdamW(model.parameters())
+    scaler = torch.tt.amp.GradScaler(init_scale=16.0)
+    with torch.tt.amp.autocast():
+        y = model(torch.ones(2, 8, device="tt"))
+    assert y.dtype == torch.bfloat16
+    scaler.scale(y.sum()).backward()
+    before = model.weight.detach().cpu()
+    scaler.step(optimizer)
+    scaler.update()
+    assert not torch.equal(before, model.weight.detach().cpu())
+    states = torch.tt.get_rng_state_all()
+    a = torch.rand(4, device="tt")
+    torch.tt.set_rng_state_all(states)
+    assert torch.equal(a, torch.rand(4, device="tt"))

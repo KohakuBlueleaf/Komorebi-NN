@@ -4,6 +4,7 @@
 // time.
 #pragma once
 
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -51,6 +52,29 @@ namespace knn {
         );
         // Those that the steps use.
         std::vector<Copy> copies() const;
+
+        // Numbers that the calls draw, which are others at every run: the next `count`
+        // of the default generator, or those that the host has in the numbers so many
+        // of what the list is given.
+        struct Drawn {
+            Draw numbers;
+            uint64_t count = 0;
+            int seed = -1, offset = -1;
+        };
+
+        void draws(const Drawn& drawn);
+        // Which of `drawn` they are; -1: none.
+        int number_of(const Draw& draw) const;
+
+        // A number the host has of a draw, by its place in memory: its seed or offset.
+        struct Told {
+            int draw;
+            bool offset;
+        };
+
+        std::vector<Drawn> drawn;
+        std::map<const int64_t*, Told> told;  // made by the calls
+        std::map<const int64_t*, int> known;  // given to the list, by their number
 
         // While it lives the thread's calls are not recorded.
         struct Pause {
