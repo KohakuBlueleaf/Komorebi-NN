@@ -268,7 +268,8 @@ class Graph:
     def _written(node, args, kwargs):
         name = str(node.target).removeprefix("aten.")
         if name in IN_PLACE:
-            return getattr(args[0], IN_PLACE[name])(*args[1:], **kwargs)
+            form = getattr(torch.ops.aten, IN_PLACE[name])
+            return getattr(form, name.partition(".")[2])(*args, **kwargs)
         into, value, *rest = args
         WRITTEN_VIEW[name](into, *rest, **kwargs).copy_(value)
         return into
