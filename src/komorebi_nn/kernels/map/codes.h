@@ -64,6 +64,7 @@ namespace nn {
         // a bf16's accuracy
         kSiluGradShort,
         kGeluGradShort,
+        kGeluTanhGradShort,
         kSqrt,
         kRsqrt,
         kRecip,

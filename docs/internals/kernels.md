@@ -197,20 +197,24 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `pow`, `asinh`, `acosh`, `atanh`, `erf`, `erfc`, `erfinv`, `lgamma`, `digamma`, integer
   division and `gcd` need a register of their own: with eight values held the planner refuses.
 
-- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short` and
-  `gelu_grad_short` (a gradient times the derivative at a value) are right to 2^-11, for values
-  that come from bf16 and go to bf16; the face takes them there and the full functions elsewhere.
-  2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for gelu, 0.11 for silu, 0.17 for
-  gelu's backward and 0.15 for silu's (by the full functions 0.75 for gelu by way of `erfc`, 0.72
-  and 1.2 for the two backwards). They are recorded in the replay buffer, an instruction a cycle,
-  and round to bf16 themselves where their result is only an output, so no rounding step follows.
+- `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short`,
+  `gelu_grad_short` and `gelu_tanh_grad_short` (a gradient times the derivative at a value) are
+  right to 2^-11, for values that come from bf16 and go to bf16; the face takes them there and
+  the full functions elsewhere. 2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for
+  gelu, 0.11 for silu, 0.17 for gelu's backward and 0.15 for silu's (by the full functions 0.75
+  for gelu by way of `erfc`, 0.72 and 1.2 for the two backwards). 128 x 256 x 1,024 elements of
+  the tanh form take 0.37 ms, the time of a copy of them, and 0.55 for its backward (by the full
+  functions 0.54 and 1.3). They are recorded in the replay buffer, an instruction a cycle, and
+  round to bf16 themselves where their result is only an output, so no rounding step follows.
 - `gelu_short` is x/2 + |x|/2 - |x| 2^-p, p the polynomial of degree 8 in |x| that is -log2 of the
   normal distribution below -|x|: no reciprocal, no branch, two passes (the polynomial into a
   spare register, then the rest). `gelu_grad_short` is built the same way, with 1 - |x| / t0 as a
   factor of the derivative, t0 = 0.75179 where it is 0, so that it stays relatively right there.
-  `silu_short`, `gelu_tanh_short` and `silu_grad_short` take one exponential and one reciprocal;
-  `silu_grad_short` is e (1 - t + e) / (1 + e)^2 with t = |x| and e = exp(-t), or 1 less that, and
-  takes e to 2^-18 so that the difference at its zero holds.
+  `silu_short`, `silu_grad_short` and the two of the tanh form take one exponential and one
+  reciprocal. With t = |x| and e = exp(-t), `silu_grad_short` is e (1 - t + e) / (1 + e)^2, or 1
+  less that; the tanh form is x/2 + |x|/2 - t e / (1 + e) with e = exp(-V), V = t (w0 + k3 t^2),
+  and its derivative e (1 + e - 3 V + 2 w0 t) / (1 + e)^2, or 1 less that. The two gradients take
+  e to 2^-18 so that the difference at their zero holds.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
