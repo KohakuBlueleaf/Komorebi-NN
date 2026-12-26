@@ -1,8 +1,9 @@
 """Kernels of a user's own (komorebi_nn.kernel) on a card or on two: a thread's class in
 more shapes than their room is given here, so that they take each other's place, a
-handler's class, and their gradients, while a second Python thread computes with the
-device's own operators and a third calls the same kernels. Every result must be, bit for
-bit, the one the call gave with nothing beside it, and that one near the CPU's.
+handler's class, a formula, and their gradients, while a second Python thread computes
+with the device's own operators and a third calls the same kernels. Every result must
+be, bit for bit, the one the call gave with nothing beside it, and that one near the
+CPU's.
 
     KOMOREBI_NN_CARDS=2 kmr prebuild --cards 0,1 tests/kernels/own_on_card.py
     KOMOREBI_NN_CARDS=2 python tests/kernels/own_on_card.py   # one card: 1, --cards 0
@@ -71,6 +72,22 @@ matmul = komorebi_nn.kernel(
 gate = komorebi_nn.kernel(Gate, y=lambda h, g: h.shape)
 
 
+@km.tile_function
+def formula(h, g):
+    """The same gate as a formula."""
+    return km.silu(h) * g
+
+
+@km.tile_function
+def formula_slope(d, h, g):
+    """Its two gradients."""
+    s = km.sigmoid(h)
+    return d * g * s * (1 + h * (1 - s)), d * km.silu(h)
+
+
+formula = komorebi_nn.kernel(formula, grad=formula_slope)
+
+
 def product(x, w, call=matmul):
     """y and the two gradients of a loss that weighs y's elements by themselves."""
     x, w = (t.detach().clone().requires_grad_() for t in (x, w))
@@ -82,6 +99,14 @@ def product(x, w, call=matmul):
 def gated(h, g):
     """The gate's result."""
     return (gate(h, g),)
+
+
+def learned(h, g, call=formula):
+    """A formula's result and its two gradients, of h's odd columns turned over."""
+    h, g = (t.detach().clone().requires_grad_() for t in (h, g))
+    y = call(h[:, 1::2].flip(0), g)
+    y.backward(y.detach())
+    return y.detach(), h.grad, g.grad
 
 
 def theirs(x, w):
@@ -159,6 +184,16 @@ def main():
         wrong += error > 5e-3
         print(f"gate of {list(shape)}: largest error {error:.1e}")
         cases.append((gated, there, first))
+    for high, wide in ((7, 45), (64, 512), (300, 1000), (2048, 1024)):
+        h = torch.randn(high, 2 * wide, generator=dice).to(kind)
+        g = torch.randn(high if wide % 2 else 1, wide, generator=dice).to(kind)
+        there = h.to("tt"), g.to("tt")
+        first = [t.cpu() for t in learned(*there)]
+        right = learned(h.double(), g.double(), lambda h, g: F.silu(h) * g)
+        error = off(first, right)
+        wrong += error > 1.5e-2
+        print(f"formula of {high} x {wide} and {list(g.shape)}: error {error:.1e}")
+        cases.append((learned, there, first))
 
     others = [torch.randn(256, 256, generator=dice).to(kind).to("tt") for _ in range(2)]
     beside = [Beside(theirs, others), Beside(gated, others)]
