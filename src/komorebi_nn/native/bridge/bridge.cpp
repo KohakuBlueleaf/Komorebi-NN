@@ -551,6 +551,18 @@ namespace knn {
         );
     }
 
+    Operand Bridge::in_line(const Input& in, Placement at, Call call, int position) {
+        const Operand here = operand(in, at, call, position);
+        if (!in || here.base.layout != Layout::tile || !here.shape.count()) {
+            return here;
+        }
+        const Tensor out = fresh(in.dtype(), here.shape, here.placement, true);
+        with_room([&] {
+            device_->move(here, out);
+        });
+        return {out, cards_};
+    }
+
     Operand Bridge::image(const Input& in, Placement at, Call call, int position) {
         const Operand here = located(in, at);
         const Dims last = image_order(here.shape.size()), back = inverse(last);
@@ -930,6 +942,25 @@ namespace knn {
         return out;
     }
 
+    Input Bridge::pixels(const Input& in) {
+        if (in_pixel_tiles(in)) {
+            return in;
+        }
+        const Lies now = lies(usable(in), cards_);
+        const bool pixels = now.at.kind == Placement::kSplit && now.at.at > 1;
+        const Placement at = now.kept && !pixels ? now.at : kSame;
+        const Operand out = new_image(in.dtype(), in.shape(), at);
+        if (out.base.layout != Layout::tile) {
+            return in;
+        }
+        ++counters_.calls;
+        const Operand from = located(in, at);
+        with_room([&] {
+            device_->write(WriteOp::put, out, from);
+        });
+        return image_of(out);
+    }
+
     Input Bridge::cast(const Input& in, DType dtype) {
         if (in.dtype() == dtype) {
             return in;
@@ -1275,10 +1306,18 @@ namespace knn {
         }
         const Call call = Call::normalize;
         const Operand from = operand(x, at, call, 0);
-        const Operand by = weight ? operand(weight, beside(weight.shape(), at), call, 1)
-                                  : Operand{};
-        const Operand plus = bias ? operand(bias, beside(bias.shape(), at), call, 2)
-                                  : Operand{};
+        const auto affine = [&](const Input& in, int position) {
+            if (!in) {
+                return Operand{};
+            }
+            const Placement there = beside(in.shape(), at);
+            return (
+                grouped(shape, dims)
+                    ? in_line(in, there, call, position)
+                    : operand(in, there, call, position)
+            );
+        };
+        const Operand by = affine(weight, 1), plus = affine(bias, 2);
         const Operand y = fresh_as(x, at, call, 3);
         // over the last dim the rows' statistics are kept 32 rows to a line, those of a
         // matrix from a line's beginning, as a tile row's are made
@@ -1406,9 +1445,20 @@ namespace knn {
             return in ? operand(in, beside(in.shape(), at), call, position) : Operand{};
         };
         const Operand from[] = {
-            read(grad, 0), read(x, 1), read(mean, 2), read(rstd, 3), read(weight, 4)
+            read(grad, 0),
+            read(x, 1),
+            read(mean, 2),
+            read(rstd, 3),
+            weight && grouped(shape, dims)
+                ? in_line(weight, beside(weight.shape(), at), call, 4)
+                : read(weight, 4)
         };
-        const Operand dx = wanted[0] ? fresh_as(x, at, call, 5) : Operand{};
+        // of images in pixels one command makes all three: 169 us of 2 x 320 x 128 x
+        // 128, where the sums alone take two of 1,108
+        const bool all = (
+            grouped(shape, dims) && dims != 0b1100 && x.base.layout == Layout::tile
+        );
+        const Operand dx = wanted[0] || all ? fresh_as(x, at, call, 5) : Operand{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
             from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
@@ -1417,7 +1467,7 @@ namespace knn {
             dw = dw ? combined(dw, like, open) : Tensor{};
             db = db ? combined(db, like, open) : Tensor{};
         }
-        return {dx ? as_seen(dx, x) : Input{}, dw, db};
+        return {wanted[0] ? as_seen(dx, x) : Input{}, dw, db};
     }
 
     // ---- contract ----

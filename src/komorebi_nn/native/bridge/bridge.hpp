@@ -135,6 +135,9 @@ namespace knn {
             const Dims* shape = nullptr,
             Inputs into = {}
         );
+        // Images [N, C, ..] as in_pixel_tiles(): `in` itself where it lies so, or where
+        // the device would not have them in tiles (few channels); else a copy.
+        Input pixels(const Input& in);
         // `in` in another dtype, itself when it has it: floats to integers drop the
         // fraction.
         Input cast(const Input& in, DType dtype);
@@ -384,6 +387,8 @@ namespace knn {
         // operand() before the device is asked whether it takes the view.
         Operand located(const Input& in, Placement at);
         Operand relabeled(const Operand& in);
+        // operand(), its elements in a row where it lay in tiles.
+        Operand in_line(const Input& in, Placement at, Call call, int position);
         // An image operand: as it lies where the device takes it, else channels last.
         Operand image(const Input& in, Placement at, Call call, int position);
         // A new image [N, .., C] and one [N, C, ..], both seen of the matrix [N,
