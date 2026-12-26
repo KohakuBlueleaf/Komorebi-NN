@@ -1047,6 +1047,12 @@ That check runs a core's movers one after the other, so it cannot see one write 
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
 
+**At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
+then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some
+of its calls were made of what the core's memory held before, without an error. What asks for more than that takes its
+reads from a `ReadRoom` (`contract/pages.hpp`), which waits where there is no room; the tests' host card counts the
+reads of each id and stops at the 256th.
+
 `tests/kernels/test_map.py` does the same for maps: without an option the inputs' way to the
 outputs, on the host; with `--card` the same on a card; with `--steps` random programs of
 integer steps, bit for bit; with `--ops` each operation against float64. `bench_move.py` and

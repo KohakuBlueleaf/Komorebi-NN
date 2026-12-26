@@ -4,7 +4,10 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <stdexcept>
+#include <string>
 #include <sys/mman.h>
+#include <utility>
 #include <vector>
 
 #define tt_l1_ptr
@@ -109,7 +112,16 @@ inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
 
 constexpr uint64_t kInL1 = 1ull << 62;  // a host NoC address in the core's own L1
 
-inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
+// The reads under way of each transaction id, and the id of those asked for now. The
+// data is there at once; an id's count, as the hardware's, holds no more than 255.
+static uint32_t under_way[16] = {}, tag_now = 0;
+
+static void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
+    if (tag_now != 0 && ++under_way[tag_now] > 255) {
+        throw std::runtime_error(
+            "more than 255 reads under way of transaction id " + std::to_string(tag_now)
+        );
+    }
     if (from & kInL1) {
         const auto* const source = (
             reinterpret_cast<const void*>(uintptr_t(from & ~kInL1))
