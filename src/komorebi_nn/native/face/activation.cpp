@@ -88,6 +88,9 @@ namespace knn::face {
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
                 if (approximate == "tanh") {
+                    if (half) {
+                        return gelu_tanh_grad_short(g, v);
+                    }
                     const Value t = (
                         tanh((v + v * v * v * 0.044715) * 0.79788456080286536)
                     );

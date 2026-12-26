@@ -29,15 +29,16 @@
 //   even. map, each step in fp32: add sub mul 2 u; div sqrt rsqrt recip 4 u; exp exp2
 //   expm1 log log2 log10 log1p 16 u; pow, trigonometric, hyperbolic, erf, erfc, erfinv
 //   32 u; silu_short gelu_short gelu_tanh_short silu_grad_short gelu_grad_short
-//   2^-11 (the first two and the gradients take a tie of their bf16 away from zero);
-//   lgamma digamma 64 u (near a zero: that times 1, absolute). sum, mean, prod,
-//   scan, scatter add: accumulated in fp32, error of a sum at most (log2(n) + 8) u
-//   times the sum of the magnitudes (scan: n u). softmax, normalize, their gradients:
-//   statistics in fp32, 2^-18 relative. matmul, conv, attention and their gradients:
-//   accumulated in fp32. fp32 operands: the error at most 2^-18 times the sum of the
-//   products' magnitudes. bf16 operands: the matrix unit cuts factors, 2^-13.6 of the
-//   result's root mean square at 1024 terms at HiFi3 and HiFi4, 2^-12.2 at HiFi2, the
-//   default (numerics.hpp). block floats: the nearest value the shared exponent allows.
+//   gelu_tanh_grad_short 2^-11 (the first two and the gradients take a tie of their
+//   bf16 away from zero); lgamma digamma 64 u (near a zero: that times 1, absolute).
+//   sum, mean, prod, scan, scatter add: accumulated in fp32, error of a sum at most
+//   (log2(n) + 8) u times the sum of the magnitudes (scan: n u). softmax, normalize,
+//   their gradients: statistics in fp32, 2^-18 relative. matmul, conv, attention and
+//   their gradients: accumulated in fp32. fp32 operands: the error at most 2^-18 times
+//   the sum of the products' magnitudes. bf16 operands: the matrix unit cuts factors,
+//   2^-13.6 of the result's root mean square at 1024 terms at HiFi3 and HiFi4, 2^-12.2
+//   at HiFi2, the default (numerics.hpp). block floats: the nearest value the shared
+//   exponent allows.
 #pragma once
 
 #include <array>
@@ -212,8 +213,8 @@ namespace knn {
         // the dims of `dims` of size 1.
         std::pair<Input, Input> statistics(const Input& x, uint32_t dims);
 
-        // `affine`: the shape weight and bias had. dweight and dbias in its shape, and
-        // both `open`.
+        // `affine`: the shape weight and bias had. dweight and dbias in its shape and of
+        // type `sums`, and both `open`.
         struct NormalizeGrads {
             Input x, weight, bias;
         };
@@ -226,6 +227,7 @@ namespace knn {
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
+            DType sums,
             std::array<bool, 3> wanted,
             bool open = false
         );
@@ -515,6 +517,7 @@ namespace knn {
             uint32_t dims,
             const Input& weight,
             const Dims& affine,
+            DType sums,
             std::array<bool, 3> wanted,
             bool open
         );

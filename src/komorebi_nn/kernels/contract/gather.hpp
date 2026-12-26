@@ -47,7 +47,7 @@ namespace nn {
     // Copies inside this core's L1, by its own NoC interface.
     class L1Copies {
     public:
-        L1Copies(uint64_t self, uint32_t tag) : self_(self) {
+        L1Copies(uint64_t self, uint32_t tag, ReadRoom& room) : self_(self), room_(room) {
             noc_async_read_set_trid(tag);
             local_reads_begin(self);
         }
@@ -57,12 +57,14 @@ namespace nn {
         }
 
         void copy(uint32_t from, uint32_t to, uint32_t bytes) {
+            room_.take(1);
             local_read(self_, from, to, bytes, bytes == told_);
             told_ = bytes;
         }
 
     private:
         const uint64_t self_;
+        ReadRoom& room_;
         uint32_t told_ = 0;  // the length the read's register holds
     };
 
@@ -112,6 +114,7 @@ namespace nn {
                 );
                 noc_async_read_set_trid(kTagGather);
                 for (uint32_t i = 0; i < p_.table_pages; ++i) {
+                    room_.take(1);
                     noc_async_read_one_packet(
                         page_noc(p_.table, first + i, kTablePage, 0),
                         table_ + i * kTablePage,
@@ -184,6 +187,7 @@ namespace nn {
                 const uint32_t near = plane(c, 0) + place * 2 * face;
                 const uint32_t far = plane(c, 1) + place * 2 * face;
                 // The other faces are of the same bank and length.
+                room_.take(4);
                 noc_async_read_one_packet(from, near, face);
                 const uint32_t at = static_cast<uint32_t>(from);
                 const uint64_t bank = from - at;
@@ -206,7 +210,7 @@ namespace nn {
             const uint32_t* run_at = (
                 reinterpret_cast<const uint32_t*>(uintptr_t(runs_))
             );
-            L1Copies copies(self_, kTagGather);
+            L1Copies copies(self_, kTagGather, room_);
             for (uint32_t i = 0; i < kTilesAStep && left_ != 0; ++i, --left_) {
                 for (bool last = false; !last;) {  // a tile of each channel, the same
                                                    // runs
@@ -243,6 +247,7 @@ namespace nn {
         int32_t batch_ = 0;
         Band channels_{};
         State state_ = kMake;
+        ReadRoom room_{kTagGather};
 #if defined(NN_WATCH)
         uint32_t asked_ = 0;  // the clock when the rows were
 #endif

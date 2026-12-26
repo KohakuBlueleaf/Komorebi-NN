@@ -62,6 +62,10 @@ namespace nn {
             const uint32_t e = first + k, page = e / kPageItems, in = e % kPageItems;
             const uint32_t here = kPageItems - in, left = keys - k;
             const uint32_t n = here < left ? here : left;
+            // four rows of very long keys pass the 255 an id counts
+            while (noc_available_transactions(noc_index, kTagRow) == 0) {
+                ;
+            }
             noc_async_read(
                 page_noc(mask.address, page, kPageItems << item, in << item),
                 at + (k << item),

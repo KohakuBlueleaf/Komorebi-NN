@@ -21,7 +21,7 @@ from komorebi.dsl.front.front import TileFunction
 from komorebi.dsl.tile import trace
 from komorebi.dsl.tile.ir import Block, Node
 
-from komorebi_nn import _C
+from komorebi_nn import _C, auditing
 
 #: The steps a map has; every other line of a tile function is about whole tiles.
 STEPS = {
@@ -137,7 +137,8 @@ class Formula:
         return f"kernel({self.function.name}{self.signature})"
 
     def __call__(self, *given, **named):
-        if torch.compiler.is_dynamo_compiling():
+        """The formula on whole tensors; numbers may stand in for tensors."""
+        if torch.compiler.is_dynamo_compiling() or auditing.ACTIVE:
             return self._in_graph(given, named)
         if named or len(given) != self._takes:
             bound = self.signature.bind(*given, **named)

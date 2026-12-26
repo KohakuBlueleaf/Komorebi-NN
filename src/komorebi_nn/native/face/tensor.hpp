@@ -102,6 +102,9 @@ namespace knn::face {
     bool hold_constant(const at::Tensor& t, double value);
     // The number that every element of `t` is, when none is stored.
     std::optional<double> constant_of(const at::Tensor& t);
+    // Each is all of its storage, and these hold the same elements at the same places
+    // of memory alike: one can take the other's.
+    bool lies_as(const at::Tensor& a, const at::Tensor& b);
     // Nothing has been written to the storage of `t`.
     bool is_blank(const at::Tensor& t);
 

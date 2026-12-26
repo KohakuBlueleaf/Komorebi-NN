@@ -113,6 +113,33 @@ def test_copies_of_conjugates(close):
         close(copied(z.to("tt").clone()), copied(z.clone()))
 
 
+@pytest.mark.parametrize("shape", [(), (7,), (64, 64), (2, 3, 8, 8)])
+def test_a_copy_over_a_whole_tensor(shape):
+    """The two hold one memory until either is written, by itself or by a view."""
+
+    def written(x, y):
+        part, other = x.view(-1), y.view(-1)
+        x.copy_(y)
+        seen = [part.clone()]
+        y.add_(1)
+        other[0] = 5
+        seen += [x.clone(), y.clone()]
+        x.mul_(2)
+        part[-1] = 9
+        seen += [x.clone(), y.clone()]
+        x.copy_(y)
+        z = y.clone()
+        y.copy_(z)
+        del z
+        y.sub_(1)
+        return [*seen, x, y]
+
+    a, b = torch.randn(shape), torch.randn(shape)
+    ours = written(a.to("tt"), b.to("tt"))
+    for one, right in zip(ours, written(a, b), strict=True):
+        assert torch.equal(one.cpu(), right)
+
+
 def test_copies_are_apart(close):
     x = torch.randn(4, 8)
     y = x.to("tt")

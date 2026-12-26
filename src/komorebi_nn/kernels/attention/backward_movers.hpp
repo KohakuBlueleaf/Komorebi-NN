@@ -48,6 +48,9 @@ namespace nn {
             }
             const uint32_t pages = turns_.count * row_tiles(p_);
             if (at_ < pages) {
+                if (!has_room(kTagA)) {
+                    return true;
+                }
                 noc_async_read_set_trid(kTagA);
                 for (uint32_t i = 0; i < 8 && at_ < pages; ++i, ++at_) {
                     read_tile(at_);
@@ -86,6 +89,7 @@ namespace nn {
             return arena_ + p_.at_lines + (slot() + row) * kLineBytes;
         }
 
+        // At most a turn's 8 rows: they have room.
         void read_lines() {
             noc_async_read_set_trid(kTagA);
             for (uint32_t i = 0; i < turns_.count; ++i) {
@@ -207,6 +211,9 @@ namespace nn {
             const Band& keys = keys_[place_];
             const uint32_t of_k = keys.count * p_.head;
             const uint32_t tiles = keys.count * key_tiles(p_);
+            if (!has_room(kTagB + place_)) {
+                return true;
+            }
             noc_async_read_set_trid(kTagB + place_);
             for (uint32_t i = 0; i < 8 && at_ < tiles; ++i, ++at_) {
                 const HeadPages& from = at_ < of_k ? p_.k : p_.v;

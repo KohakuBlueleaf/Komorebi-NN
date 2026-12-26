@@ -1512,6 +1512,7 @@ namespace knn {
         uint32_t dims,
         const Input& weight,
         const Dims& affine,
+        DType sums,
         std::array<bool, 3> wanted,
         bool open
     ) {
@@ -1529,6 +1530,7 @@ namespace knn {
                 permuted(dims, order),
                 permuted(weight, order),
                 permuted(of, order),
+                sums,
                 wanted,
                 open
             )
@@ -1820,6 +1822,7 @@ namespace knn {
         uint32_t dims,
         const Input& weight,
         const Dims& affine,
+        DType sums,
         std::array<bool, 3> wanted,
         bool open
     ) {
@@ -1829,8 +1832,8 @@ namespace knn {
         NormalizeGrads out;
         if (shape.count() == 0) {
             out.x = wanted[0] ? fresh(like, shape, kSame) : Tensor{};
-            out.weight = wanted[1] ? filled(like, affine, 0) : Tensor{};
-            out.bias = wanted[2] ? filled(like, affine, 0) : Tensor{};
+            out.weight = wanted[1] ? filled(sums, affine, 0) : Tensor{};
+            out.bias = wanted[2] ? filled(sums, affine, 0) : Tensor{};
             return out;
         }
         uint32_t summed = 0;  // the dims dweight and dbias sum over
@@ -1871,10 +1874,10 @@ namespace knn {
             const DType types[] = {f, f, f, f};
             const auto p = map(products, read, types);
             if (wanted[1]) {
-                out.weight = reduce(ReduceOp::sum, p[3], summed, true, like, 1, open);
+                out.weight = reduce(ReduceOp::sum, p[3], summed, true, sums, 1, open);
             }
             if (wanted[2]) {
-                out.bias = reduce(ReduceOp::sum, grad, summed, true, like, 1, open);
+                out.bias = reduce(ReduceOp::sum, grad, summed, true, sums, 1, open);
             }
             if (wanted[0]) {
                 Expr e;
@@ -1902,7 +1905,7 @@ namespace knn {
         auto grad_out = [&](bool asked) {
             return !asked ? Tensor{}
                 : terms   ? fresh(f, affine, Placement::partial())
-                          : fresh(like, affine, beside(affine, at), line);
+                          : fresh(sums, affine, beside(affine, at), line);
         };
         auto read = [&](const Input& in, int position) {
             return in ? operand(in, beside(in.shape(), at), call, position) : Operand{};
@@ -1922,8 +1925,8 @@ namespace knn {
             from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
         );
         if (terms) {
-            dw = dw ? combined(dw, like, open) : Tensor{};
-            db = db ? combined(db, like, open) : Tensor{};
+            dw = dw ? combined(dw, sums, open) : Tensor{};
+            db = db ? combined(db, sums, open) : Tensor{};
         }
         return {dx ? as_seen(dx, x) : Input{}, dw, db};
     }
