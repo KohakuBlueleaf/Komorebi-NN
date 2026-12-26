@@ -62,6 +62,8 @@ namespace knn {
         };
 
         bool knows(const Tensor& tensor) const;
+        // It was here before the calls, or one of them writes it.
+        bool holds(const Tensor& tensor) const;
         // It was here before the calls: none may write it.
         bool is_given(const Tensor& tensor) const;
 

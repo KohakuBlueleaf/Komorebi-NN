@@ -336,6 +336,18 @@ class Graph:
                     host.add(i)
         return loose
 
+    def _leave_out(self, i, stretch, why):
+        """No list holds what made the value of node `i`: the node, or the one with
+        commands that it is a view of."""
+        while True:
+            self.loose[i] = why
+            made, reads = stretch.made[i - stretch.nodes.start], None
+            for node in self.nodes[i].all_input_nodes[:1]:
+                reads = self.place[node]
+            if made.first != made.last or reads is None or reads < stretch.nodes.start:
+                return
+            i = reads
+
     def _record(self, stretch, values):
         """Runs a stretch with its calls recorded and makes its list; False where one of
         its nodes broke it."""
@@ -346,7 +358,9 @@ class Graph:
             _on_tt(v) or not isinstance(v, (list, tuple))
             for v in map(values.__getitem__, before)
         )
-        stretch.inputs = [i for i in before if _on_tt(values[i])]
+        stretch.inputs = [
+            i for i in before if _on_tt(values[i]) and not _C.is_open(values[i])
+        ]
         inputs = [_C.note(values[i]) for i in stretch.inputs]
         recorder = _C.Recorder()
         for value in _tensors(values):
@@ -354,7 +368,11 @@ class Graph:
         whole = True
         for i in nodes:
             node = self.nodes[i]
-            operands = _described(values[self.place[n]] for n in node.all_input_nodes)
+            reads = [values[self.place[n]] for n in node.all_input_nodes]
+            operands = _described(reads)
+            # what the cards hold terms of is neither given to a list nor made by one:
+            # when it is summed decides how it is rounded
+            is_open = any(map(_C.is_open, _tensors(reads)))
             first = recorder.steps
             recorder.where = self.where[i]
             _C.record(recorder)
@@ -362,7 +380,8 @@ class Graph:
                 values[i] = self._call(i, values)
             finally:
                 _C.record(None)
-            if why := recorder.broken():
+            is_open = is_open or any(map(_C.is_open, _tensors([values[i]])))
+            if why := recorder.broken() or (is_open and "terms on several cards"):
                 self.loose[i] = why
                 whole = False
                 for value in _tensors(values):  # those after it start from here
@@ -382,7 +401,14 @@ class Graph:
         if recorder.steps == 0 or not single:
             return True  # views alone, or a node's several results: as in eager
         stretch.outputs = later
-        outputs = [_C.note(values[i]) for i in later]
+        outputs = []
+        for i in later:
+            outputs.append(_C.note(values[i]))
+            if not recorder.holds(values[i]):
+                self._leave_out(i, stretch, "a value that no call makes")
+                whole = False
+        if not whole:
+            return False
         stretch.listed = _C.Listed(recorder, inputs, outputs)
         return True
 

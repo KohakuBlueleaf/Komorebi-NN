@@ -1,5 +1,6 @@
 #include "bridge/recorder.hpp"
 
+#include <algorithm>
 #include <mutex>
 #include <set>
 
@@ -80,6 +81,20 @@ namespace knn {
 
     bool Recorder::knows(const Tensor& tensor) const {
         return slot_.contains(static_cast<const CardStorage&>(*tensor.storage).id);
+    }
+
+    bool Recorder::holds(const Tensor& tensor) const {
+        const auto at = slot_.find(static_cast<const CardStorage&>(*tensor.storage).id);
+        if (at == slot_.end() || given_.contains(at->second)) {
+            return at != slot_.end();
+        }
+        return std::any_of(steps_.begin(), steps_.end(), [&](const auto& step) {
+            return std::any_of(
+                step.writes.begin(), step.writes.end(), [&](const auto& one) {
+                    return one.slot == at->second;
+                }
+            );
+        });
     }
 
     bool Recorder::is_given(const Tensor& tensor) const {

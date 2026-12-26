@@ -268,7 +268,16 @@ namespace knn::face {
             .def_readwrite("where", &Recorder::where)
             .def_property_readonly("steps", &Recorder::steps)
             .def("broken", &Recorder::broken)
-            .def("know", [](Recorder& r, const at::Tensor& t) {
+            .def(
+                "holds",
+                [](const Recorder& r, const at::Tensor& t) {
+                    const TtStorage& st = storage_of(t);
+                    return !st.base || r.holds(st.base.base);
+                }
+            ).def("know", [](Recorder& r, const at::Tensor& t) {
+                if (Bridge::is_open(storage_of(t).base)) {
+                    return;  // a call that reads it is one across cards
+                }
                 if (const TtStorage& st = based(t); st.base) {
                     r.know(static_cast<const CardStorage&>(*st.base.base.storage));
                 }
@@ -278,6 +287,9 @@ namespace knn::face {
         });
         m.def("record", &record, py::arg("recorder").none(true));
         m.def("note", &note_of);
+        m.def("is_open", [](const at::Tensor& t) {
+            return Bridge::is_open(storage_of(t).base);
+        });
         py::class_<Listed>(m, "Listed")
             .def(
                 py::init<const Recorder&, std::vector<Note>, std::vector<Note>>(), free

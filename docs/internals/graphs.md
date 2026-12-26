@@ -21,13 +21,16 @@ From the second run on the commands are given at once:
 - **Copies kept beside a tensor**, such as a convolution's weight in the kernel's order, are not made by the list but
   looked up at each run: they are made again when the weight was written.
 
-For each node of the graph the list has the commands it became, its operands' types and shapes, and its readers (`Made`).
+For each node of the graph the list has the commands it became, its operands' types and shapes, and its readers
+(`Made`).
 
 ## What a list does not hold
 
 Random numbers, a value read by the host or sent by it, a call across cards, a class of one's own
 (`komorebi_nn.own`) and a shape that the values decide. Such a node runs as in eager between two lists. The first run
-finds out which they are, and the second is recorded around them.
+finds out which they are, and the second is recorded around them. A result whose terms still lie on several cards
+stays outside too, with what reads it: when they are summed decides how the sum is rounded. So the backward graph of
+two cards is mostly outside its lists.
 
 A list is for tensors that lie as they did: shape, type, strides, layout, and the numerics around the call. Another
 shape records a list of its own, and up to 16 are kept for a graph. When a tensor lies in another way than in every
@@ -36,8 +39,8 @@ list, the graph is recorded again.
 ## Against eager
 
 - A functional graph copies where eager writes in place. A write into a part of a tensor that nobody reads later is
-  made in place here too. Left over are the running means of a batch norm, two commands more a layer and training step, and an
-  input that the script writes into, which torch copies back after the graph.
+  made in place here too. Left over are the running means of a batch norm, three small commands more a layer and
+  training step, and an input that the script writes into, which torch copies back after the graph.
 - Operators that torch's tracer takes apart in Python although the device has them whole (`interpolate`, `dropout`)
   are kept whole. `a, b, c = x` is traced as three selects; their gradients are stacked in one call as in eager.
 - The tensors that a backward graph reads last are freed when its list has been given, not one after another: a
