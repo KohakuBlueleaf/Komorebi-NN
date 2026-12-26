@@ -47,6 +47,24 @@ CALLED = {
     torch.ops.aten.copy.default: _copied,
 }
 
+#: Functions that a group norm makes of its y as it writes it, by the number of
+#: `_C.group_norm`'s tail.
+TAILS = {
+    torch.ops.aten.silu.default: 1,
+    torch.ops.aten.gelu.default: 2,
+    torch.ops.aten.relu.default: 3,
+}
+
+#: Casts, which are maps that torch does not mark as pointwise.
+CASTS = {torch.ops.aten._to_copy.default, torch.ops.aten.copy.default}
+
+#: Sums that may end a map's program.
+SUMS = {torch.ops.aten.sum.dim_IntList, torch.ops.aten.mean.dim}
+
+#: Over so many nodes a map is moved to the one it reads: what it makes is alive for
+#: as many more.
+NEAR = 32
+
 ATTENTION = torch.ops.aten._scaled_dot_product_fused_attention_overrideable.default
 
 #: Where torch keeps the Python forms that a trace uses in place of an operator.
@@ -125,7 +143,9 @@ def _line(node):
     if not calls:
         return ""
     file, line = calls[-1].split(", ")[:2]
-    return f" at {file[6:-1]}:{line.removeprefix('line ')}"
+    tail = node.meta.get("tail")  # the node whose function it makes too
+    ends = f"+{tail.target.__name__.partition('.')[0]}{_line(tail)}" if tail else ""
+    return f" at {file[6:-1]}:{line.removeprefix('line ')}{ends}"
 
 
 def _is_random(node):
@@ -179,9 +199,12 @@ class Graph:
         for i, node in enumerate(self.nodes):
             root[i] = i
             schema = getattr(node.target, "_schema", None)
-            views = schema is None or any(
-                a.alias_info is not None and not a.alias_info.is_write
-                for a in schema.arguments
+            views = node.target is not _C.group_norm and (
+                schema is None
+                or any(
+                    a.alias_info is not None and not a.alias_info.is_write
+                    for a in schema.arguments
+                )
             )
             if node.op == "call_function" and views and node.all_input_nodes:
                 root[i] = root[self.place[node.all_input_nodes[0]]]
@@ -488,6 +511,92 @@ def _stack_selected(graph):
         graph.erase_node(node)
 
 
+def _end_norms(graph):
+    """A group norm whose y one function alone reads makes that function's result."""
+    norm = torch.ops.aten.native_group_norm.default
+    for node in [n for n in graph.nodes if n.target is norm]:
+        read = [n for n in node.users if n.users]
+        if len(read) != 1 or read[0].target is not operator.getitem or read[0].args[1]:
+            continue  # its mean and deviation are read: by a backward graph
+        (y,) = read
+        end = next(iter(y.users))
+        if len(y.users) != 1 or end.target not in TAILS or end.args != (y,):
+            continue
+        a, b = y.meta["val"], end.meta["val"]
+        exact = end.kwargs.get("approximate", "none") == "none"
+        if not exact or a.dtype != b.dtype or a.shape != b.shape:
+            continue
+        x, weight, bias, *_, groups, eps = node.args
+        with graph.inserting_before(end):
+            given = (x, groups, weight, bias, eps, TAILS[end.target])
+            whole = graph.call_function(_C.group_norm, given)
+        whole.meta = {**node.meta, "val": b, "tail": end}
+        end.replace_all_uses_with(whole)
+        for gone in (end, *node.users, node):
+            graph.erase_node(gone)
+
+
+def _is_map(node):
+    random = torch.Tag.nondeterministic_seeded in getattr(node.target, "tags", ())
+    marked = torch.Tag.pointwise in getattr(node.target, "tags", ())
+    return node.target in CASTS or (marked and not random)
+
+
+def _maps_together(graph):
+    """Moves maps, and sums that alone read one, up to the map that they read, so that
+    they are given as one: any order of the graph gives the same values."""
+    nodes = list(graph.nodes)
+    schemas = [getattr(n.target, "_schema", None) for n in nodes]
+    if any(schema is not None and schema.is_mutable for schema in schemas):
+        return
+    place = {node: i for i, node in enumerate(nodes)}
+    done = set()
+
+    def alike(a, b):
+        a, b = a.meta.get("val"), b.meta.get("val")
+        both = isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor)
+        return both and a.shape == b.shape
+
+    def missing(node):
+        """The views that `node` waits for alone; None: it waits for something else."""
+        found = []
+        for read in node.all_input_nodes:
+            if read in done or read in found:
+                continue
+            view = read.target is operator.getitem or getattr(
+                read.target, "is_view", False
+            )
+            before = missing(read) if view else None
+            if before is None:
+                return None
+            found += [n for n in before if n not in found] + [read]
+        return found
+
+    for node in nodes:
+        if node in done:
+            continue
+        done.add(node)
+        last, reads = node, deque([node] if _is_map(node) else [])
+        while reads:
+            made = reads.popleft()
+            for user in sorted(made.users, key=place.__getitem__):
+                joins = (_is_map(user) and alike(made, user)) or (
+                    user.target in SUMS and len(made.users) == 1
+                )
+                near = place[user] - place[node] <= NEAR
+                if user in done or not joins or not near:
+                    continue
+                views = missing(user)
+                if views is None:
+                    continue
+                for moved in (*views, user):
+                    last.append(moved)
+                    last = moved
+                    done.add(moved)
+                if _is_map(user):
+                    reads.append(user)
+
+
 def compile_graph(module, example_inputs, joins=True):
     """A graph of aten operators as a function; on the host device each operator runs
     as it does in eager."""
@@ -497,6 +606,9 @@ def compile_graph(module, example_inputs, joins=True):
     for node in [n for n in graph.nodes if n.op == "get_attr"]:
         if node is not first:
             first.prepend(node)  # a constant among the calls would part a list
+    if joins:
+        _end_norms(graph)
+        _maps_together(graph)
     return Graph(module, joins)
 
 
