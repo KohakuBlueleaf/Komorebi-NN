@@ -408,6 +408,25 @@ without and with `plus`; "tokens" has the wait for `plus`, for sums and for the 
 Small products wait for `plus` itself: they have few chunks to read it beside. The last shape ends late
 in the grid's top rows, with `plus` or without: with it the median core is done after 0.73 of the time.
 
+### A product that ends its result
+
+`out = f(a b + bias + plus)`, f one of silu, gelu and relu (`Tail` in `common/tail.h`), is one call:
+neither the sums are written nor read again. `_C.product` from Python; eager calls never do it.
+
+- **Pack applies f, to the tiles math has handed over**, while the matrix unit multiplies into the other
+  half of Dst. Where all of k is one chunk (`straight` in `plan/contract.hpp`) the sums never go to L1; else
+  f follows the last sum. A gelu takes pack about 2,150 cycles a tile, a silu 2,000, a relu 300
+  (`Costs::tails`): the planner spreads this work too, so a product with a gelu may be cut otherwise.
+- The functions are those of a map for a bf16 result (`map/short.hpp`). An fp32 result with a silu or gelu
+  is made by a product and an exact map.
+- Where the estimate says that a product and a map are sooner done, the bridge calls those
+  (`plan::ends_sooner`).
+
+**With a second weight**, `out = (a b + bias) f(a gate + gate_bias)`: GEGLU's two halves of one weight, or the two
+tensors of a SwiGLU. A gate is a matrix as b, of its dtype. Its columns lie between b's (`Product::pairs`):
+column 2 j of the sums is of b, 2 j + 1 of the gate, whose pages have an address of their own (`Twin`), so
+that both sums of a result are in Dst together and one result is written.
+
 ### Which operand loses a bit at HiFi2
 
 At HiFi2 the matrix unit reads all eight bits of a bf16 number in SrcA, and seven of one in SrcB; the

@@ -1534,6 +1534,31 @@ namespace knn::face {
         );
     }
 
+    at::Tensor product(
+        const at::Tensor& a,
+        const at::Tensor& b,
+        const std::optional<at::Tensor>& bias,
+        const std::optional<at::Tensor>& plus,
+        nn::Tail tail,
+        const std::optional<at::Tensor>& gate,
+        const std::optional<at::Tensor>& gate_bias,
+        std::optional<at::ScalarType> type
+    ) {
+        const auto made = type.value_or(a.scalar_type());
+        const Tensor out = bridge().matmul(
+            input(a),
+            input(b),
+            input(bias),
+            held_as(made),
+            false,
+            input(plus),
+            tail,
+            input(gate),
+            input(gate_bias)
+        );
+        return make(out, made);
+    }
+
     at::Tensor group_norm(
         const at::Tensor& x,
         int64_t groups,

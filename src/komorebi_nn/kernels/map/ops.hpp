@@ -6,6 +6,7 @@
 
 #include "../common/threefry.hpp"
 #include "codes.h"
+#include "short.hpp"
 
 #if defined(TRISC_MATH)
 
@@ -37,22 +38,6 @@ namespace nn {
 
     constexpr float kInfinity = std::numeric_limits<float>::infinity();
     constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
-    constexpr uint32_t kVectors = 32;  // of a tile
-
-    // An operand of a step: a register, or one value for every element.
-    struct Operand {
-        uint32_t at;    // the register's first vector
-        uint32_t bits;  // the value
-        bool held;
-
-        Operand(uint8_t operand, const uint32_t* scalars) :
-            at(operand * kVectors), bits(0), held(operand & kScalarBit) {
-            if (held) {
-                bits = scalars[operand & ~kScalarBit];
-            }
-        }
-    };
-
     sfpi_inline vFloat load_f(uint32_t at) {
         return sfpi::dst_reg[at].mode<sfpi::DataLayout::F32>();
     }
@@ -117,64 +102,6 @@ namespace nn {
         });
     }
 
-    // Recorded steps: the vector unit keeps one vector's instructions as they run and
-    // repeats them without the CPU, which would make each of them anew.
-
-    constexpr uint32_t kRows = 2;  // of a register to a vector, in raw addresses
-
-    // `body`, `length` raw instructions, for each vector of the registers.
-    template <typename Body>
-    inline __attribute__((always_inline)) void recorded(uint32_t length, Body body) {
-        TT_REPLAY(0, length + 1, 1, 1);
-        body();
-        TTI_INCRWC(0, kRows, 0, 0);
-#pragma GCC unroll 0
-        for (uint32_t i = 1; i < kVectors; ++i) {
-            TT_REPLAY(0, length + 1, 0, 0);
-        }
-        ckernel::math::clear_dst_reg_addr();
-    }
-
-    // `body`, `length` raw instructions recorded, then `tail`'s, the CPU's own, for
-    // each vector: what does not fit the buffer. `tail` moves on to the next one.
-    template <typename Body, typename Tail>
-    inline __attribute__((always_inline)) void recorded(
-        uint32_t length, Body body, Tail tail
-    ) {
-        TT_REPLAY(0, length, 1, 1);
-        body();
-        tail();
-#pragma GCC unroll 0
-        for (uint32_t i = 1; i < kVectors; ++i) {
-            TT_REPLAY(0, length, 0, 0);
-            tail();
-        }
-        ckernel::math::clear_dst_reg_addr();
-    }
-
-    inline void load_value(uint32_t vector, uint32_t bits) {
-        TT_SFPLOADI(vector, sfpi::SFPLOADI_MOD0_UPPER, bits >> 16);
-        TT_SFPLOADI(vector, sfpi::SFPLOADI_MOD0_LOWER, bits & 0xFFFF);
-    }
-
-    // An operand's vector: of a register `vector`, loaded for each; a scalar's is
-    // `vector` + 2, loaded here once.
-    inline uint32_t vector_of(const Operand& x, uint32_t vector) {
-        if (x.held) {
-            load_value(vector + 2, x.bits);
-            return vector + 2;
-        }
-        return vector;
-    }
-
-    inline __attribute__((always_inline)) void load_raw(
-        const Operand& x, uint32_t vector
-    ) {
-        if (!x.held) {
-            TT_SFPLOAD(vector, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x.at * kRows);
-        }
-    }
-
     // x + y, x - y or x y.
     __attribute__((noinline)) void arithmetic(
         uint32_t code, uint32_t dst, const Operand& a, const Operand& b
@@ -208,18 +135,6 @@ namespace nn {
             load_raw(c, 4);
             TT_SFPMAD(x, y, z, 0, mode);
             TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, dst * kRows);
-        });
-    }
-
-    // The bits of a (`format` INT32), or its upper half where the packer takes a bf16
-    // (HI16: the register's own fp32 has its fields in another order).
-    __attribute__((noinline)) void copied(
-        uint32_t dst, const Operand& a, uint32_t format
-    ) {
-        const uint32_t x = vector_of(a, 0);
-        recorded(1 + !a.held, [&]() __attribute__((always_inline)) {
-            load_raw(a, 0);
-            TT_SFPSTORE(x, format, ADDR_MOD_7, dst * kRows);
         });
     }
 
@@ -993,73 +908,6 @@ namespace nn {
         });
     }
 
-    // How a short function writes its result: as the fp32 it is, or as a bf16 where
-    // the packer takes one, half a unit of it added and the rest cut off.
-    struct Written {
-        uint32_t half, format;
-
-        explicit Written(bool halves) :
-            half(halves ? 0x8000 : 0),
-            format(
-                halves ? sfpi::SFPSTORE_MOD0_FMT_HI16 : sfpi::SFPSTORE_MOD0_FMT_FP32
-            ) {
-        }
-    };
-
-    // f(-t) = e / (1 + e), e = exp(-t): `gated` as recorded steps, the constants held.
-    __attribute__((noinline)) void silu_short(
-        uint32_t dst, const Operand& a, bool halves
-    ) {
-        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
-        constexpr uint32_t kTwo = 12, kShift = 13, kCubic = 14;
-        if (a.held) {
-            copied(dst, a, sfpi::SFPSTORE_MOD0_FMT_INT32);
-        }
-        const uint32_t at = (a.held ? dst : a.at) * kRows;
-        sfpi::vConstFloatPrgm0 = 2.0f;
-        sfpi::vConstFloatPrgm1 = 12582912.0f;  // 1.5 2^23
-        sfpi::vConstFloatPrgm2 = 0.0550090596f;
-        load_value(4, __builtin_bit_cast(uint32_t, -1.44269504f));  // -1 / log 2
-        load_value(5, __builtin_bit_cast(uint32_t, 0.693282902f));
-        load_value(6, __builtin_bit_cast(uint32_t, 0.242210969f));
-        load_value(7, 0x7F800000);
-        const Written end(halves);
-        recorded(29, [&]() __attribute__((always_inline)) {
-            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
-            TTI_SFPSETSGN(0, 1, 1, 1);
-            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0x42AE);  // 87
-            TTI_SFPSWAP(0, 2, 1, 1);                              // 1 = t
-            // 2^z, z = -t / log 2: its nearest integer in 3, the rest in 2
-            TTI_SFPMAD(1, 4, kShift, 3, 0);
-            TTI_SFPMAD(3, kOne, kShift, 2, 2);
-            TTI_SFPMAD(1, 4, 2, 2, 2);
-            TTI_SFPMAD(kCubic, 2, 6, 0, 0);
-            TTI_SFPMAD(0, 2, 5, 0, 0);
-            TTI_SFPMAD(0, 2, kOne, 0, 0);
-            TTI_SFPSHFT(23, 0, 3, 1);
-            TTI_SFPIADD(0, 3, 0, sfpi::SFPIADD_MOD1_CC_NONE);  // 0 = e
-            // 3 = 1 / (1 + e)
-            TTI_SFPMAD(0, kOne, kOne, 2, 0);
-            TTI_SFPARECIP(0, 2, 3, 0);
-            TTI_SFPMAD(2, 3, kTwo, 2, 1);
-            TTI_SFPMAD(3, 2, kZero, 3, 0);
-            TTI_SFPMAD(1, 3, kZero, 1, 0);
-            TTI_SFPMAD(1, 0, kZero, 0, 0);
-            // max(x, 0) less that; x where it is NaN
-            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
-            TTI_SFPMOV(0, 1, 2, 0);
-            TTI_SFPSWAP(0, 2, kZero, 1);
-            TTI_SFPMAD(2, kOne, 0, 0, 2);
-            TTI_SFPSETSGN(0, 1, 2, 1);
-            TTI_SFPIADD(0, 7, 2, sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST);
-            TTI_SFPMOV(0, 1, 0, 0);
-            TTI_SFPENCC(3, 0, 0, 10);
-            TT_SFPLOADI(1, sfpi::SFPLOADI_MOD0_USHORT, end.half);
-            TTI_SFPIADD(0, 0, 1, sfpi::SFPIADD_MOD1_CC_NONE);
-            TT_SFPSTORE(1, end.format, ADDR_MOD_7, dst * kRows);
-        });
-    }
-
     // The same with exp(-(8 / pi)^(1/2) (t + 0.044715 t^3)).
     __attribute__((noinline)) void gelu_tanh_short(uint32_t dst, const Operand& a) {
         gated(dst, a, 10.0f, [](vFloat t) __attribute__((always_inline)) {
@@ -1067,29 +915,6 @@ namespace nn {
             return t * short_recip(e + 1.0f) * e;
         });
     }
-
-    // A polynomial 1 + t (c[0] + ... ) of degree 8, t = |x| taken no larger than
-    // `top`: its last coefficient and `top` are loaded as bf16.
-    struct Power {
-        float c[7];
-        uint16_t last, top;
-    };
-
-    // gelu(x) = x/2 + |x|/2 - |x| 2^-p, p = -log2 Phi(-t); t no larger than 13.1875
-    // (below the normal numbers).
-    constexpr Power kGelu = {
-        {
-            1.14972758f,
-            0.462040007f,
-            0.0511590317f,
-            -0.00750985276f,
-            0.000757104834f,
-            -4.8677226e-05f,
-            1.78072548e-06f
-        },
-        0xB2F1,
-        0x4153
-    };
 
     // gelu'(x) = [x >= 0] -+ (1 - t/t0) 2^-p, t0 where Phi(-t) - t phi(t) is 0.
     constexpr Power kGeluSlope = {
@@ -1105,89 +930,6 @@ namespace nn {
         0xB32C,
         0x4156  // 13.375
     };
-
-    // Writes p of the values at `x_at` into register `p_at`: even and odd terms side
-    // by side.
-    inline void power_of(uint32_t x_at, uint32_t p_at, const Power& p) {
-        sfpi::vConstFloatPrgm0 = p.c[0];  // t
-        sfpi::vConstFloatPrgm1 = p.c[1];  // t^2
-        sfpi::vConstFloatPrgm2 = p.c[2];  // t^3
-        load_value(4, __builtin_bit_cast(uint32_t, p.c[3]));
-        load_value(5, __builtin_bit_cast(uint32_t, p.c[4]));
-        load_value(6, __builtin_bit_cast(uint32_t, p.c[5]));
-        load_value(7, __builtin_bit_cast(uint32_t, p.c[6]));
-        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
-        recorded(15, [&]() __attribute__((always_inline)) {
-            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x_at);
-            TTI_SFPSETSGN(0, 0, 0, 1);
-            TT_SFPLOADI(3, sfpi::SFPLOADI_MOD0_FLOATB, p.top);
-            TTI_SFPSWAP(0, 3, 0, 1);        // 0 = t
-            TTI_SFPMAD(0, 0, kZero, 1, 0);  // 1 = t^2
-            TT_SFPLOADI(3, sfpi::SFPLOADI_MOD0_FLOATB, p.last);
-            TTI_SFPMAD(3, 1, 6, 2, 0);
-            TTI_SFPMAD(7, 1, 5, 3, 0);
-            TTI_SFPMAD(2, 1, 4, 2, 0);
-            TTI_SFPMAD(3, 1, 14, 3, 0);
-            TTI_SFPMAD(2, 1, 13, 2, 0);
-            TTI_SFPMAD(3, 1, 12, 3, 0);
-            TTI_SFPMAD(2, 1, kOne, 2, 0);
-            TTI_SFPMAD(3, 0, 2, 2, 0);
-            TT_SFPSTORE(2, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, p_at);
-        });
-    }
-
-    // 2^f of |f| <= 1/2, 1 + f (a + f (b + f c)) to 2^-13: constants of registers 4
-    // to 6.
-    inline void load_exp2() {
-        load_value(4, __builtin_bit_cast(uint32_t, 0.693282902f));
-        load_value(5, __builtin_bit_cast(uint32_t, 0.242210507f));
-        load_value(6, __builtin_bit_cast(uint32_t, 0.0550086349f));
-    }
-
-    // The rest of gelu, h = |x|/2: x/2 + h - h 2^(1-p); 2^-p is a polynomial times
-    // 2^k, k + 1 added to the exponent, the result 0 where that leaves no exponent.
-    inline void gelu_from(uint32_t x_at, uint32_t p_at, uint32_t dst_at, bool halves) {
-        sfpi::vConstFloatPrgm0 = 12582913.0f;  // 1.5 2^23 and 1
-        sfpi::vConstFloatPrgm1 = 6.59375f;     // half of the largest t
-        load_exp2();
-        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
-        constexpr uint32_t kShift = 12, kMost = 13;
-        const Written end(halves);
-        recorded(20, [&]() __attribute__((always_inline)) {
-            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x_at);
-            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, p_at);
-            TTI_SFPMAD(1, kOne, kShift, 3, 1);  // 3 = shift - p
-            TTI_SFPMULI(0x3F00, 0, 0);          // 0 = x / 2
-            TTI_SFPMAD(3, kOne, kShift, 7, 2);  // 7 = k
-            TTI_SFPSETSGN(0, 0, 2, 1);          // 2 = h
-            TTI_SFPMAD(kOne, 0, 2, 0, 0);       // 0 = x / 2 + h
-            TTI_SFPSHFT(23, 3, 3, 1);           // 3 = k + 1 in the exponent's place
-            TTI_SFPMAD(1, kOne, 7, 1, 3);       // 1 = -p - k
-            TTI_SFPSWAP(0, kMost, 2, 1);
-            TTI_SFPMAD(6, 1, 5, 7, 0);
-            TTI_SFPMAD(7, 1, 4, 7, 0);
-            TTI_SFPMAD(7, 1, kOne, 7, 0);
-            TTI_SFPMAD(7, 2, kZero, 7, 0);
-            TT_SFPLOADI(2, sfpi::SFPLOADI_MOD0_USHORT, end.half);
-            TTI_SFPIADD(0, 7, 3, sfpi::SFPIADD_MOD1_CC_NONE);
-            TTI_SFPSWAP(0, 3, kZero, 1);  // 3 = max(3, 0)
-            TTI_SFPMAD(3, kOne, 0, 0, 1);
-            TTI_SFPIADD(0, 0, 2, sfpi::SFPIADD_MOD1_CC_NONE);
-            TT_SFPSTORE(2, end.format, ADDR_MOD_7, dst_at);
-        });
-    }
-
-    // Two passes, the steps of each recorded; `spare` holds p between them.
-    __attribute__((noinline)) void gelu_short(
-        uint32_t dst, const Operand& a, uint32_t spare, bool halves
-    ) {
-        if (a.held) {
-            copied(dst, a, sfpi::SFPSTORE_MOD0_FMT_INT32);
-        }
-        const uint32_t x_at = (a.held ? dst : a.at) * kRows;
-        power_of(x_at, spare * kRows, kGelu);
-        gelu_from(x_at, spare * kRows, dst * kRows, halves);
-    }
 
     // g gelu'(x). With t = |x| and h = Phi(-t) - t phi(t), gelu' is h below 0 and
     // 1 - h from 0 on; h = (1 - t/t0) 2^-p. x 0 is added in for a NaN.

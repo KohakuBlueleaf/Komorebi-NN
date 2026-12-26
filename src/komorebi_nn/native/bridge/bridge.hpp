@@ -217,14 +217,18 @@ namespace knn {
         // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
         // transposed operand is a view. bias (null: none): [n]. b may be a block float.
         // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
-        // before the result is rounded.
+        // before the result is rounded. With a `tail`, that function of it all;
+        // with a gate, as b a matrix [k, n], (a b + bias) tail(a gate + gate_bias).
         Tensor matmul(
             const Input& a,
             const Input& b,
             const Input& bias,
             DType dtype,
             bool open = false,
-            const Input& plus = {}
+            const Input& plus = {},
+            nn::Tail tail = nn::Tail::None,
+            const Input& gate = {},
+            const Input& gate_bias = {}
         );
         // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
         // copied to lie dense after the one before it.

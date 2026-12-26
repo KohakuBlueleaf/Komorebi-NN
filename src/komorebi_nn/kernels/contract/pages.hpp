@@ -89,7 +89,7 @@ namespace nn {
                     static_cast<int32_t>(at_.channels.first + at_.channel) * along()
                 );
                 noc_async_read_one_packet(
-                    page_noc(pages_.address, page, bytes_, 0), at_.to, bytes_
+                    page_noc(address_, page, bytes_, 0), at_.to, bytes_
                 );
                 const uint32_t line = at_.line;
                 more = advance(at_);
@@ -136,6 +136,7 @@ namespace nn {
 
         void start_line() {
             const uint32_t line = at_.line;
+            address_ = pages_.address;
             if (left_) {  // rows go on through the batches where b has none
                 const uint32_t matrix = line / p_.matrix;
                 base_ = (
@@ -143,10 +144,9 @@ namespace nn {
                     static_cast<int32_t>(line - matrix * p_.matrix) * pages_.row
                 );
             } else {
-                base_ = (
-                    batch_page(pages_, at_.run) +
-                    static_cast<int32_t>(line) * pages_.column
-                );
+                const Column column = column_of(p_, pages_, p_.gate, at_.run, line);
+                address_ = column.address;
+                base_ = column.page;
             }
         }
 
@@ -172,6 +172,7 @@ namespace nn {
         const uint32_t bytes_, tag_;
         Part parts_[kMostSlots] = {}, at_ = {};
         uint32_t place_ = 0;
+        uint32_t address_ = 0;
         int32_t base_ = 0;
     };
 

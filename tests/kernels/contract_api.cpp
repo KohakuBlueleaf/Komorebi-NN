@@ -113,6 +113,8 @@ int nn_plan_matmul(
     const int64_t* words,
     int with_bias,
     int with_plus,
+    int tail,
+    int with_gate,
     int fidelity,
     uint32_t cores,
     uint32_t scratch
@@ -120,12 +122,22 @@ int nn_plan_matmul(
     const View a = view_of(words), b = view_of(words), out = view_of(words);
     const View bias = with_bias ? view_of(words) : View{};
     const View plus = with_plus ? view_of(words) : View{};
+    const View second = with_gate ? view_of(words) : View{};
+    const View line = with_gate && with_bias ? view_of(words) : View{};
+    const Gate gate{
+        with_gate ? &second : nullptr, with_gate && with_bias ? &line : nullptr
+    };
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return into_tiles(out.store, card, commands, [&](const Store& to) {
             const View *row = with_bias ? &bias : nullptr;
             const View *sum = with_plus ? &plus : nullptr;
             const auto how = static_cast<nn::Fidelity>(fidelity);
-            return plan_matmul(a, b, row, sum, to, how, card, products, commands);
+            const auto end = static_cast<nn::Tail>(tail);
+            return (
+                plan_matmul(
+                    a, b, row, sum, end, gate, to, how, card, products, commands
+                )
+            );
         });
     });
 }
@@ -305,50 +317,60 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             }
         }
     }
+    // Element [r, c] of a tile of the sums, its bias added.
+    const auto sum_at = [&](size_t tile, uint32_t r, uint32_t c) {
+        double value = sums[tile * 1024 + r * 32 + c];
+        if (p.biased) {
+            const uint32_t j = tile % p.columns, run = tile / p.columns / p.rows;
+            const nn::Column at = nn::column_of(p, p.bias, p.gate_bias, run, j);
+            const uint32_t bytes = nn::tile_bytes(p.bias.type);
+            const bool line = p.biased == nn::kBiasLine;
+            const uint32_t from = nn::page_noc(
+                at.address,
+                line ? at.page / 32 : at.page,
+                bytes,
+                line ? at.page % 32 * (bytes / 32) : 0
+            );
+            value += value_at(
+                image + from +
+                    ((line ? c : item_of(0, c)) << nn::item_shift(p.bias.type)),
+                p.bias.type
+            );
+        }
+        return value;
+    };
+    const auto ended = [&](double value) {
+        switch (p.tail) {
+            case nn::Tail::Silu:
+                return value / (1 + std::exp(-value));
+            case nn::Tail::Gelu:
+                return value * std::erfc(value * -std::sqrt(0.5)) / 2;
+            case nn::Tail::Relu:
+                return value < 0 ? 0 : value;
+            default:
+                return value;
+        }
+    };
     for (size_t tile = 0; tile < inner.size(); ++tile) {
         if (inner[tile] != p.channels * p.taps) {
             return -1;
         }
-        const uint32_t j = tile % p.columns, i = tile / p.columns % p.rows;
+    }
+    for (size_t tile = 0; tile < inner.size(); tile += 1 + p.pairs) {
+        const uint32_t j = tile % p.columns >> p.pairs, i = tile / p.columns % p.rows;
         const uint32_t run = tile / p.columns / p.rows;
         const uint32_t size = 1u << nn::item_shift(p.out.type);
-        uint8_t* const to = (
-            image +
-            nn::page_noc(
-                p.out.address,
-                nn::batch_page(p.out, run) + int32_t(i) * p.out.row +
-                    int32_t(j) * p.out.column,
-                nn::tile_bytes(p.out.type),
-                0
-            )
+        const uint32_t page = (
+            nn::batch_page(p.out, run) + int32_t(i) * p.out.row +
+            int32_t(j) * p.out.column
         );
-        const uint32_t bias_bytes = nn::tile_bytes(p.bias.type);
-        const bool line = p.biased == nn::kBiasLine;
-        const uint32_t some = nn::batch_page(p.bias, run) + int32_t(j) * p.bias.column;
-        const uint8_t* const bias = (
-            image +
-            nn::page_noc(
-                p.bias.address,
-                line ? some / 32 : some,
-                bias_bytes,
-                line ? some % 32 * (bias_bytes / 32) : 0
-            )
+        uint8_t* const to = (
+            image + nn::page_noc(p.out.address, page, nn::tile_bytes(p.out.type), 0)
         );
         for (uint32_t r = 0; r < 32; ++r) {
             for (uint32_t c = 0; c < 32; ++c) {
-                double value = sums[tile * 1024 + r * 32 + c];
-                if (p.biased) {
-                    value += (
-                        value_at(
-                            bias +
-                                ((line ? c : item_of(0, c)) << nn::item_shift(p.bias.type)),
-                            p.bias.type
-                        )
-                    );
-                }
+                double value = sum_at(tile, r, c);
                 if (p.adds) {
-                    const uint32_t page = nn::batch_page(p.out, run) +
-                        int32_t(i) * p.out.row + int32_t(j) * p.out.column;
                     value += value_at(
                         image + nn::page_noc(
                                     p.plus, page, nn::tile_bytes(p.plus_type), 0
@@ -357,7 +379,9 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                         p.plus_type
                     );
                 }
-                const float result = value;
+                const float result = (
+                    p.pairs ? value * ended(sum_at(tile + 1, r, c)) : ended(value)
+                );
                 uint32_t word;
                 std::memcpy(&word, &result, 4);
                 if (p.out.type == nn::kBf16) {
