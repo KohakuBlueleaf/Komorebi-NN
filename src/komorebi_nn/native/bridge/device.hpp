@@ -100,7 +100,6 @@ namespace knn {
     constexpr bool on_cards(Call call) {
         switch (call) {
             case Call::conv_input_grad:
-            case Call::conv_weight_grad:
                 return false;
             default:
                 return true;
@@ -442,7 +441,7 @@ namespace knn {
             const Operand& grad,
             const Operand& x,
             const Window& window,
-            const Tensor& dw
+            const Operand& dw
         ) = 0;
         // out [B, H, Sq, Dv] = softmax(q k^T scale + mask) v of q [B, H, Sq, D], k [B,
         // Hk, Sk, D], v [B, Hk, Sk, Dv]; Hk divides H, each k head serving H / Hk query

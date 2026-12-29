@@ -11,7 +11,7 @@
 
 namespace nn {
 
-    // The chunks of an operand, a Maker's fill: whole pages, or a's tiles made of the
+    // The chunks of an operand, a Maker's fill: whole pages, or its tiles made of the
     // `rows` of its storage where those are not null. One class for both: the makers'
     // code is in a core once.
     class Chunks {
@@ -46,8 +46,9 @@ namespace nn {
                 return 0;
             }
             return (
-                rows_ ? rows_->begin(chunk_, to)
-                      : pages_.begin(chunk_, tiles, to, place)
+                rows_
+                    ? rows_->begin(chunk_, to)
+                    : pages_.begin(chunk_, tiles, to, place)
             );
         }
 

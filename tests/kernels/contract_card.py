@@ -80,7 +80,9 @@ class Memory(card.Memory):
             if kernel == card.BLOCKS:
                 self.run_blocks(cores, block)
                 continue
-            if kernel == PRODUCT and (core := self.lib.nn_broadcasts_meet(cores, block)):
+            if kernel == PRODUCT and (
+                core := self.lib.nn_broadcasts_meet(cores, block)
+            ):
                 raise RuntimeError(f"core {core - 1}'s broadcast meets another's")
             failed = (
                 self.lib.nn_host_product(cores, block)
@@ -417,7 +419,11 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     case.commands = memory.plan(
         "nn_plan_conv",
         [
-            *x_words, *w_held.words(*w_view), *out.words(), *words, *more_words,
+            *x_words,
+            *w_held.words(*w_view),
+            *out.words(),
+            *words,
+            *more_words,
         ],
         memory.words(window),
         int(bool(words)),
@@ -426,6 +432,101 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
     )
     case.estimate = memory.estimate()
     return case
+
+
+def draw_conv_weight_grad(memory, rng, dims=None, dtype=None, most=None, phases=None):
+    """The weight's gradient of a convolution with a random window, layout and groups."""
+    dims = dims or int(rng.integers(1, 4))
+    most = most or {1: 200, 2: 40, 3: 14}[dims]
+    dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
+    draw = lambda low, high: [int(v) for v in rng.integers(low, high, dims)]
+    kernel, stride, dilation = draw(1, 4), draw(1, 4), draw(1, 3)
+    before = draw(0, 3)
+    size = [
+        max(int(s), (t - 1) * d + 1 - 2 * p)
+        for s, t, d, p in zip(draw(1, most), kernel, dilation, before, strict=True)
+    ]
+    out_size = [
+        (n + 2 * p - (t - 1) * d - 1) // s + 1
+        for n, t, s, d, p in zip(size, kernel, stride, dilation, before, strict=True)
+    ]
+    groups = int(rng.choice([1, 1, 1, 2, 3, 32, 70]))
+    widest = 70 if groups < 32 else 3
+    each, wide = (
+        int(rng.choice([1, min(32, widest), widest, *rng.integers(1, widest + 1, 3)]))
+        for _ in "co"
+    )
+    batch = int(rng.integers(1, 4))
+    channels, outputs = each * groups, wide * groups
+    said = {
+        "weight_grad": [batch, channels, outputs, groups], "size": size,
+        "kernel": kernel, "stride": stride, "dilation": dilation, "before": before,
+        "dtype": dtype,
+    }  # fmt: skip
+    case = Case(memory, rng, said)
+
+    def image(wide, sizes, name):
+        layout = str(rng.choice(["images", "pixels", "lines", "first"]))
+        said[name] = layout
+        last = [batch, *sizes, wide]
+        if layout == "first":
+            shape = [batch, wide, *sizes]
+            held, values = case.tensor(dtype, shape, tiles=rng.random() < 0.5)
+            return held.words(shape, strides_of(shape), 0), values
+        held, values = case.tensor(dtype, stored(last, layout))
+        steps = strides_of(last)
+        view = [batch, wide, *sizes], [steps[0], 1, *steps[1:-1]], 0
+        return held.words(*view), np.moveaxis(values.reshape(last), -1, 1)
+
+    x_words, x = image(channels, size, "x")
+    g_words, grad = image(outputs, out_size, "grad")
+    out_type = "fp32" if dtype == "fp32" or rng.random() < 0.3 else "bf16"
+    # The gradient lies by its taps, as the product makes it, or as torch's.
+    shape, by_taps = [outputs, each, *kernel], bool(rng.random() < 0.6)
+    said["out"] = [out_type, by_taps]
+    out = card.Tensor(
+        memory, out_type, [*kernel, outputs, each] if by_taps else shape, True
+    )
+    out_words = out.words()
+    if by_taps:
+        steps = strides_of([*kernel, outputs, each])
+        out_words = out.words(shape, [*steps[-2:], *steps[:-2]], 0)
+    phases = int(rng.choice(3)) if phases is None else phases
+    said["phases"] = phases + 2
+    want, scale = np.zeros(shape), np.zeros(shape)
+    how = stride, before, dilation, out_size
+    for g in range(groups):
+        mine = slice(g * wide, (g + 1) * wide)
+        some = x[:, g * each : (g + 1) * each], grad[:, mine]
+        want[mine] = weight_gradient(*some, kernel, *how)
+        scale[mine] = weight_gradient(*map(np.abs, some), kernel, *how)
+    if by_taps:
+        want, scale = (np.moveaxis(v, (0, 1), (-2, -1)) for v in (want, scale))
+    case.want, case.scale, case.out = want, scale, out
+    case.commands = memory.plan(
+        "nn_plan_conv_weight_grad",
+        [*g_words, *x_words, *out_words],
+        memory.words([*stride, *before, *dilation]),
+        phases,
+    )
+    case.estimate = memory.estimate()
+    return case
+
+
+def weight_gradient(x, grad, kernel, stride, before, dilation, sizes):
+    """[O, C, *kernel] in float64: the sums over the pixels of grad times x at each tap."""
+    dims = len(kernel)
+    out = np.zeros([grad.shape[1], x.shape[1], *kernel])
+    for tap in np.ndindex(*kernel):
+        some, kept = x, grad
+        for d in range(dims):
+            at = np.arange(sizes[d]) * stride[d] + tap[d] * dilation[d] - before[d]
+            inside = np.flatnonzero((at >= 0) & (at < x.shape[d + 2]))
+            some = np.take(some, at[inside], axis=d + 2)
+            kept = np.take(kept, inside, axis=d + 2)
+        flat = [np.moveaxis(v, 1, -1).reshape(-1, v.shape[1]) for v in (kept, some)]
+        out[(..., *tap)] = flat[0].T @ flat[1]
+    return out
 
 
 def errors(case):

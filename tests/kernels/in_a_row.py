@@ -92,6 +92,32 @@ def convolution(draw):
     return said + (", plus" if plus else ""), shape, weights, call
 
 
+def convolution_gradients(draw):
+    """The same of a 2-D convolution's gradients."""
+    groups = draw.of(1, 1, 1, 2, 40)
+    each = (4, 32, 40, 64, draw.upto(70)) if groups < 8 else (1, 2, 4)
+    c, o = (draw.of(*each) * groups for _ in "co")
+    kernel, stride, pad = draw.upto(3), draw.upto(2), draw.of(0, 1)
+    size = [max(draw.of(draw.upto(40), draw.upto(8)), kernel) for _ in "hw"]
+    shape = (draw.upto(3), c, *size)
+    w = draw.normal(o, c // groups, kernel, kernel) / (c * kernel**2) ** 0.5
+
+    def convolve(x, w):
+        return F.conv2d(x, w, None, stride, pad, 1, groups)
+
+    def call(x, w):
+        x, w = (t.detach().requires_grad_() for t in (x, w))
+        out = convolve(x, w)
+        given = out.detach() / out.numel() ** 0.5
+        dx, dw = torch.autograd.grad(out, (x, w), given)
+        # each by its largest; both are zeros where all windows lie in the padding
+        some = [t.flatten() / t.abs().max().clamp(min=1e-3) for t in (dx, dw)]
+        return torch.cat(some)
+
+    said = f"gradients of conv {kernel}x{kernel}/{stride} pad {pad} groups {groups}"
+    return f"{said} to {o}", shape, [w], call
+
+
 def attention(draw):
     """The same of attention, with or without its gradients; the input its queries."""
     batch, heads, deep = draw.upto(2), draw.upto(5), draw.of(32, 40, 64, 80)
@@ -196,6 +222,7 @@ def pooling(draw):
 KINDS = {
     "product": product,
     "conv": convolution,
+    "conv gradients": convolution_gradients,
     "attention": attention,
     "reduction": reduction,
     "norm": normalisation,
@@ -228,7 +255,7 @@ class Call:
         said, shape, weights, self.call = KINDS[kind](draw)
         self.said = f"{said} of {list(shape)} {self.dtype} after {self.before}"
         self.inputs = [draw.normal(*shape).to(self.dtype) for _ in "ab"]
-        if len(shape) == 4 and kind in ("conv", "norm"):
+        if len(shape) == 4 and kind in ("conv", "conv gradients", "norm"):
             self.inputs = [x.to(memory_format=LAST) for x in self.inputs]
         self.weights = [w.to(self.dtype) for w in weights]
         self.there = [x.to("tt") for x in self.inputs]

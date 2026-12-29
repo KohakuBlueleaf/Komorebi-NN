@@ -1,5 +1,6 @@
-// Makes a's tiles of rows of its storage: the source tile rows a chunk needs are read
-// once however many of its taps meet them, and the table's runs copied from them in L1.
+// Makes an operand's tiles of rows of its storage: the source tile rows a chunk needs
+// are read once however many of its taps meet them, and the table's runs copied from
+// them in L1.
 #pragma once
 
 #include <stdint.h>
@@ -47,7 +48,8 @@ namespace nn {
     // Copies inside this core's L1, by its own NoC interface.
     class L1Copies {
     public:
-        L1Copies(uint64_t self, uint32_t tag, ReadRoom& room) : self_(self), room_(room) {
+        L1Copies(uint64_t self, uint32_t tag, ReadRoom& room) :
+            self_(self), room_(room) {
             noc_async_read_set_trid(tag);
             local_reads_begin(self);
         }
@@ -83,13 +85,15 @@ namespace nn {
         ) :
             p_(p),
             here_(here),
+            pages_(p.gather == kOfB ? p.b : p.a),
             table_(arena + p.at_table + lane * p.table_pages * kTablePage),
             raw_(
-                arena + p.at_raw + lane * p.raw_rows * p.block_c * tile_bytes(p.a.type)
+                arena + p.at_raw +
+                lane * p.raw_rows * p.raw_wide * tile_bytes(pages_.type)
             ),
             zero_(arena + p.at_zero + lane * kZeroBytes),
             self_(self),
-            line_(16u << item_shift(p.a.type)) {
+            line_(16u << item_shift(pages_.type)) {
             if (!p.gather || lane >= p.hands) {
                 return;  // no hand of the plan: past the zeros the source rows begin
             }
@@ -101,17 +105,34 @@ namespace nn {
         // Begins to make a whole chunk at `to`.
         uint32_t begin(const Chunk& chunk, uint32_t to) {
             to_ = to;
-            channels_ = chunk.channels;
-            left_ = chunk.block.rows.count * chunk.taps.count;
             run_ = chunk.block.run;
-            piece_ = chunk.piece;
-            if (chunk.block.row_block == held_) {
+            const bool of_b = p_.gather == kOfB;
+            const Band& lines = of_b ? chunk.block.columns : chunk.block.rows;
+            uint32_t part = 0;  // of the table
+            if (of_b) {
+                const uint32_t fan = p_.fan, first = lines.first / fan;
+                channels_ = {first, (lines.first + lines.count - 1) / fan - first + 1};
+                columns_ = lines;
+                inner_ = chunk.channels.count;
+                left_ = inner_ * fan;
+                line_at_ = tap_ = 0;
+                const uint32_t number = (
+                    here_.share * p_.groups +
+                    (chunk.channels.first - here_.channels.first) / p_.block_c
+                );
+                part = number / p_.table_each;
+                piece_ = number - part * p_.table_each;
+            } else {
+                channels_ = chunk.channels;
+                left_ = lines.count * chunk.taps.count;
+                part = here_.row_band * p_.down + chunk.block.row_block;
+                piece_ = chunk.piece;
+            }
+            if (part == held_) {
                 start_rows();
             } else {
-                held_ = chunk.block.row_block;
-                const uint32_t first = (
-                    (here_.row_band * p_.down + held_) * p_.table_pages
-                );
+                held_ = part;
+                const uint32_t first = part * p_.table_pages;
                 noc_async_read_set_trid(kTagGather);
                 for (uint32_t i = 0; i < p_.table_pages; ++i) {
                     room_.take(1);
@@ -124,7 +145,7 @@ namespace nn {
                 noc_async_read_set_trid(0);
                 state_ = kTable;
             }
-            return chunk.block.rows.count * chunk.inner() * line_ * 64;
+            return lines.count * chunk.inner() * line_ * 64;
         }
 
         bool issue() {
@@ -147,7 +168,7 @@ namespace nn {
                     }
                     return true;
                 default:
-                    return make_tiles();
+                    return p_.gather == kOfB ? make_tiles<true>() : make_tiles<false>();
             }
         }
 
@@ -163,7 +184,7 @@ namespace nn {
             rows_at_ += 4;
             runs_ = rows_at_ + sources_ * 4;
             source_ = 0;
-            batch_ = batch_page(p_.a, run_);
+            batch_ = batch_page(pages_, run_);
             state_ = sources_ != 0 ? kRows : kMake;
         }
 
@@ -180,10 +201,10 @@ namespace nn {
             noc_async_read_set_trid(kTagGather);
             for (uint32_t c = 0; c < channels_.count; ++c) {
                 const uint32_t page = (
-                    batch_ + static_cast<int32_t>(row) * p_.a.row +
-                    static_cast<int32_t>(channels_.first + c) * p_.a.column
+                    batch_ + static_cast<int32_t>(row) * pages_.row +
+                    static_cast<int32_t>(channels_.first + c) * pages_.column
                 );
-                const uint64_t from = page_noc(p_.a.address, page, 4 * face, 0);
+                const uint64_t from = page_noc(pages_.address, page, 4 * face, 0);
                 const uint32_t near = plane(c, 0) + place * 2 * face;
                 const uint32_t far = plane(c, 1) + place * 2 * face;
                 // The other faces are of the same bank and length.
@@ -202,32 +223,70 @@ namespace nn {
             }
         }
 
-        // Some of the chunk's tiles; false: the last is made.
+        // Tiles of the same runs: where the first one goes, the bytes to the next and
+        // of all, and how many of the held channels come before them.
+        struct Alike {
+            uint32_t to, step, bytes, skipped;
+        };
+
+        // Those of a gathered b.
+        Alike next_tiles() {
+            const uint32_t tile = 64 * line_;
+            // Column (c, t) of the block's: its lines (`inner_`) side by side.
+            const uint32_t fan = p_.fan, first = channels_.first * fan + tap_;
+            const uint32_t end = columns_.first + columns_.count;
+            const uint32_t skipped = first < columns_.first;
+            const uint32_t last = first + (channels_.count - 1) * fan;
+            const uint32_t past = skipped + (last >= end);
+            const uint32_t column = first + skipped * fan - columns_.first;
+            const uint32_t step = fan * inner_ * tile;
+            const Alike made{
+                to_ + (column * inner_ + line_at_) * tile,
+                step,
+                past < channels_.count ? (channels_.count - past) * step : 0,
+                skipped
+            };
+            if (++tap_ == fan) {
+                tap_ = 0;
+                ++line_at_;
+            }
+            return made;
+        }
+
+        // Some of the chunk's tiles; false: the last is made. The two are apart because
+        // the inner loop is what a convolution of stride 2 waits for.
+        template <bool of_b>
         bool make_tiles() {
             NN_SPAN(kMakes);
-            const uint32_t face = 16 * line_, tiles = channels_.count * 4 * face;
+            const uint32_t face = 16 * line_, wide = channels_.count * 4 * face;
             const uint32_t plane_bytes = p_.raw_rows * 32 * line_;
             const uint32_t* run_at = (
                 reinterpret_cast<const uint32_t*>(uintptr_t(runs_))
             );
             L1Copies copies(self_, kTagGather, room_);
             for (uint32_t i = 0; i < kTilesAStep && left_ != 0; ++i, --left_) {
-                for (bool last = false; !last;) {  // a tile of each channel, the same
-                                                   // runs
+                const Alike tiles = of_b ? next_tiles() : Alike{to_, 4 * face, wide, 0};
+                for (bool last = false; !last;) {
                     const Span run{*run_at++};
                     last = run.word & Span::kLast;
                     const uint32_t bytes = run.rows() * line_, row = run.to();
-                    const uint32_t in = to_ + ((row & 16) * 2 + (row & 15)) * line_;
+                    const uint32_t in = (
+                        tiles.to + ((row & 16) * 2 + (row & 15)) * line_
+                    );
                     const bool zero = run.word & Span::kZero;
                     const uint32_t step = zero ? 0 : plane_bytes;
                     uint32_t from = zero ? zero_ : raw_ + run.from() * line_;
-                    for (uint32_t to = in; to < in + tiles; to += 4 * face) {
+                    from += tiles.skipped * 2 * step;
+                    const uint32_t end = in + tiles.bytes;
+                    for (uint32_t to = in; to < end; to += tiles.step) {
                         copies.copy(from, to, bytes);
                         copies.copy(from + step, to + face, bytes);
                         from += 2 * step;
                     }
                 }
-                to_ += tiles;
+                if constexpr (!of_b) {
+                    to_ += wide;
+                }
             }
             runs_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(run_at));
             return left_ != 0;
@@ -237,15 +296,18 @@ namespace nn {
 
         const Product& p_;
         const Seat& here_;
+        const Pages& pages_;
         const uint32_t table_, raw_, zero_;
         const uint64_t self_;
         const uint32_t line_;  // bytes of a row of a face
-        uint32_t held_ = ~0u;  // the block row whose table is in L1
+        uint32_t held_ = ~0u;  // the part of the table that is in L1
         uint32_t to_ = 0, left_ = 0,
                  run_ = 0;  // where the next tile goes, tiles to make
         uint32_t piece_ = 0, rows_at_ = 0, sources_ = 0, source_ = 0, runs_ = 0;
         int32_t batch_ = 0;
-        Band channels_{};
+        Band channels_{}, columns_{};  // held; of a gathered b, the block's
+        uint32_t inner_ = 0, line_at_ = 0,
+                 tap_ = 0;  // lines of its chunk, the next tile's
         State state_ = kMake;
         ReadRoom room_{kTagGather};
 #if defined(NN_WATCH)

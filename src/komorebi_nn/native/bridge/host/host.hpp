@@ -138,7 +138,7 @@ namespace knn::host {
             const Operand&, const Operand&, const Window&, const Operand&
         ) override;
         void conv_weight_grad(
-            const Operand&, const Operand&, const Window&, const Tensor&
+            const Operand&, const Operand&, const Window&, const Operand&
         ) override;
         void attention(
             const Operand&,

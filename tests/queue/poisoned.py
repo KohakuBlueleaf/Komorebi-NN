@@ -186,6 +186,42 @@ def convolutions(draw):
     )
 
 
+def convolution_gradients(draw):
+    """Of 1 to 3 dimensions, the images channels last or first, some under autocast."""
+    n, dtype = draw.choice((1, 2, 2, 3)), floats(draw)
+    size = [
+        draw.choice({1: SIZES, 2: (7, 8, 16, 32, 33), 3: (4, 8, 9)}[n])
+        for _ in range(n)
+    ]
+    kernel = [draw.randint(1, min(3, s)) for s in size]
+    stride = [draw.choice((1, 1, 2, 3)) for _ in size]
+    pad = [draw.randint(0, k // 2) for k in kernel]
+    dilation = [
+        2 if k * 2 - 1 <= s and draw.random() < 0.3 else 1
+        for k, s in zip(kernel, size, strict=True)
+    ]
+    groups = draw.choice((1, 1, 2, 32, 40))
+    each = (1, 2, 4) if groups > 2 else (3, 32, 40, 64)
+    channels, out = draw.choice(each), draw.choice(each) * groups
+    x = values([draw.choice((1, 2, 5)), channels * groups, *size], dtype)
+    w = values([out, channels, *kernel], dtype)
+    if n > 1 and draw.random() < 0.7:
+        x = x.to(memory_format={2: torch.channels_last, 3: torch.channels_last_3d}[n])
+    conv = (F.conv1d, F.conv2d, F.conv3d)[n - 1]
+    low = dtype == F32 and draw.random() < 0.5
+
+    def call(x, w):
+        with torch.autocast("tt", BF16, enabled=low):
+            return conv(x, w, None, stride, pad, dilation, groups)
+
+    said = f"{list(x.shape)} {list(w.shape)} stride {stride} dilation {dilation}"
+    return (
+        f"conv{n}d {said} groups {groups}{', autocast to bfloat16' * low}",
+        [x, w],
+        lambda x, w: with_gradients(call, x, w),
+    )
+
+
 def attentions(draw):
     kind = draw.choice(
         ("", "causal", "added mask", "bool mask", "dropout", "causal dropout")
@@ -389,6 +425,7 @@ FAMILIES = {
     "reduce": reductions,
     "product": products,
     "convolution": convolutions,
+    "conv gradients": convolution_gradients,
     "attention": attentions,
     "norm": norms,
     "scatter": scatters,

@@ -8,7 +8,19 @@ import time
 
 import numpy as np
 from card import BASE, CORES
-from contract_card import Memory, draw_conv, draw_matmul, errors
+from contract_card import (
+    Memory,
+    draw_conv,
+    draw_conv_weight_grad,
+    draw_matmul,
+    errors,
+)
+
+DRAWS = {
+    "matmul": draw_matmul,
+    "conv": draw_conv,
+    "conv_weight_grad": draw_conv_weight_grad,
+}
 
 
 def main():
@@ -18,6 +30,7 @@ def main():
     parser.add_argument("--megabytes", type=int, default=256)
     parser.add_argument("--dtype", choices=["bf16", "fp32"])
     parser.add_argument("--base", type=lambda text: int(text, 0), default=BASE)
+    parser.add_argument("--only", choices=DRAWS)
     parser.add_argument("--card", action="store_true")
     parser.add_argument("--limit", type=float, help="the error allowed, a power of 2")
     args = parser.parse_args()
@@ -26,7 +39,7 @@ def main():
     start, cases, found, failed = time.time(), [], [], {}
     for _ in range(args.cases):
         memory.cores = int(rng.choice([CORES, CORES - 3]))  # of two linked cards: 117
-        draw = draw_matmul if rng.random() < 0.4 else draw_conv
+        draw = DRAWS[args.only or str(rng.choice(list(DRAWS), p=[0.4, 0.4, 0.2]))]
         cases.append(draw(memory, rng, dtype=args.dtype))
         if not args.card:  # one after the other, in the same memory
             memory.run_on_host(cases[-1].commands)

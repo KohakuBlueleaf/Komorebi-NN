@@ -9,6 +9,7 @@
 
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
+#include "kernels/common/groups.h"
 
 namespace knn {
     namespace {
@@ -337,15 +338,28 @@ namespace knn {
             ++counters_.copies_used;
         } else {
             const Recorder::Pause pause(given);
-            copy = (
-                bits == kLookedUp
-                    ? rows_of(kept(base, at))
-                    : bits == kInRows
-                        ? in_line(Input(base), base.placement, Call::write, 0).base
-                        : order.empty()
-                            ? exchanged(base, at, base.dtype)
-                            : laid(permuted(located(Input(base), at), order), bits)
-            );
+            if (bits == kLookedUp) {
+                copy = rows_of(kept(base, at));
+            } else if (bits == kInRows) {
+                copy = in_line(Input(base), base.placement, Call::write, 0).base;
+            } else if (order.empty()) {
+                copy = exchanged(base, at, base.dtype);
+            } else {
+                Dims across = order;
+                const int last = across.size() - 1;
+                std::swap(across[last - 1], across[last]);
+                const bool one = Joined::in(bits).count == 1;
+                const Tensor other = (
+                    one ? copy_of(base, permuted(at, across), across, bits) : Tensor{}
+                );
+                copy = (
+                    other
+                        ? turned(
+                            other, base.shape[static_cast<int>(across[last])], bits
+                        )
+                        : laid(permuted(located(Input(base), at), order), bits)
+                );
+            }
             keep(base, copy, order, bits);
         }
         if (given) {
@@ -771,22 +785,8 @@ namespace knn {
     }
 
     Bridge::Joined Bridge::Joined::of(int64_t groups, int64_t inputs, int64_t outputs) {
-        const auto up = [](int64_t n) {
-            return (n + 31) / 32;
-        };
-        const int64_t count = (
-            std::min(
-                groups, std::max(32 / std::gcd(inputs, 32), 32 / std::gcd(outputs, 32))
-            )
-        );
-        // a last one of fewer groups: only where each is one tile of x and the result
-        const bool even = groups % count == 0;
-        const bool one = count * inputs == 32 && count * outputs == 32;
-        const int64_t tiles = up(count * inputs) * up(count * outputs);
-        const bool dear = tiles > 3 * count * up(inputs) * up(outputs);
-        return count == 1 || dear || !(even || one) || outputs >= 1 << 16
-            ? Joined{}
-            : Joined{count, outputs};
+        const int64_t count = nn::groups_as_one(groups, inputs, outputs);
+        return count == 1 || outputs >= 1 << 16 ? Joined{} : Joined{count, outputs};
     }
 
     Dims Bridge::Joined::sizes(Dims weight) const {
@@ -798,6 +798,36 @@ namespace knn {
         return weight;
     }
 
+    namespace {
+
+        // Columns of a kept weight. Cores that read one channel of different outputs at
+        // a time would all read one bank where a line is as many tiles as there are
+        // banks, or a part of them: lines of an odd number of tiles go over all.
+        int64_t odd_tiles(int64_t columns) {
+            return ((columns + 31) / 32 | 1) * 32;
+        }
+
+    }  // namespace
+
+    Tensor Bridge::turned(const Tensor& across, int64_t rows, int bits) {
+        const int last = across.shape.size() - 1;
+        View given{across.shape, across.shape.strides(), 0};
+        given.sizes[last] = rows;  // without what its lines are wider
+        Dims swap = plain_order(last + 1);
+        std::swap(swap[last - 1], swap[last]);
+        const Operand from = (
+            permuted(located(Input(across, given), across.placement), swap)
+        );
+        Dims shape = from.shape;
+        shape[last] = bits ? odd_tiles(shape[last]) : shape[last];
+        const Tensor out = fresh(across.dtype, shape, from.placement);
+        const Input onto(out, View{from.shape, shape.strides(), 0});
+        with_room([&] {
+            device_->write(WriteOp::put, located(onto, from.placement), from);
+        });
+        return out;
+    }
+
     Tensor Bridge::laid(const Operand& in, int bits) {
         const Tensor whole = contiguous(in);
         if (bits == 0) {
@@ -805,9 +835,6 @@ namespace knn {
         }
         const Joined joined = Joined::in(bits);
         bits &= 0xFF;
-        // Cores that read one channel of different outputs at a time would all read one
-        // bank where a line is as many tiles as there are banks, or a part of them:
-        // lines of an odd number of tiles go over all.
         const DType dtype = whole.dtype;
         const int columns = in.shape.size() - 1, rows = columns - 1;
         const int outputs = bits ? rows : columns, inputs = bits ? columns : rows;
@@ -817,7 +844,7 @@ namespace knn {
             shape[outputs] = sizes[0];
             shape[inputs] = sizes[1];
         }
-        shape[columns] = ((shape[columns] + 31) / 32 | 1) * 32;
+        shape[columns] = odd_tiles(shape[columns]);
         const Tensor out = (
             joined.count > 1
                 ? filled(dtype, shape, 0, in.placement)
@@ -884,15 +911,24 @@ namespace knn {
         order.push_back(!rounded);
         order.push_back(rounded);
         const Placement there = permuted(at, order);
-        const auto seen = [&](const Tensor& copy) {  // whatever the width of its lines
+        // Whatever the width of its lines; `round`: where the weight's taps are.
+        const auto seen = [&](const Tensor& copy, bool round) {
             const Dims sizes = Joined::in(bits).sizes(in.shape());
-            const View view{permuted(sizes, order), copy.shape.strides(), 0};
+            View view{permuted(sizes, order), copy.shape.strides(), 0};
+            for (int k = 0; k < order.size(); ++k) {
+                if (round && in.view.strides[static_cast<int>(order[k])] < 0) {
+                    view.offset += (view.sizes[k] - 1) * view.strides[k];
+                    view.strides[k] *= -1;
+                }
+            }
             return permuted(located(Input(copy, view), there), inverse(order));
         };
-        if (!is_whole(in)) {  // for this call alone
-            return seen(laid(permuted(located(in, at), order), bits));
+        const std::optional<Dims> axes = whole_axes(in);
+        if (!axes) {  // for this call alone
+            return seen(laid(permuted(located(in, at), order), bits), false);
         }
-        return seen(kept(in.base, at, order, bits));
+        const Placement whole = permuted(at, inverse(*axes));
+        return seen(kept(in.base, whole, permuted(*axes, order), bits), true);
     }
 
     Input Bridge::fresh_image(DType dtype, const Dims& shape, Placement at) {
@@ -2749,7 +2785,7 @@ namespace knn {
         return image_of(out);
     }
 
-    Tensor Bridge::conv_weight_grad(
+    Input Bridge::conv_weight_grad(
         const Input& grad,
         const Input& x,
         const Dims& w_shape,
@@ -2783,10 +2819,22 @@ namespace knn {
         );
         const Operand from = image(grad, way.inputs[0], Call::conv_weight_grad, 0);
         const Operand by = image(x, way.inputs[1], Call::conv_weight_grad, 1);
+        // made as [.., O, C], a matrix for each of the kernel's taps
+        Dims last;
+        for (int d = 2; d < w_shape.size(); ++d) {
+            last.push_back(d);
+        }
+        last.push_back(0);
+        last.push_back(1);
+        const Dims back = inverse(last), shape = permuted(w_shape, last);
         const bool partial = way.out.kind == Placement::kPartial;
-        const Tensor out = fresh(partial ? DType::fp32 : dtype, w_shape, way.out);
-        device_->conv_weight_grad(from, by, window, out);
-        return partial ? combined(out, dtype, open) : out;
+        const Tensor out = (
+            fresh(partial ? DType::fp32 : dtype, shape, permuted(way.out, last))
+        );
+        const Operand taps = permuted(Operand(out, cards_), back);
+        device_->conv_weight_grad(from, by, window, taps);
+        const Tensor whole = partial ? combined(out, dtype, open) : out;
+        return permuted(Input(whole, View::whole(shape)), back);
     }
 
     namespace {

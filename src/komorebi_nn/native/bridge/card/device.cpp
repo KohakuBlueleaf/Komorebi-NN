@@ -592,6 +592,7 @@ namespace knn {
             case Call::map_output:
             case Call::matmul:
             case Call::conv:
+            case Call::conv_weight_grad:
             case Call::attention:
             case Call::attention_backward:
             case Call::reduce:
@@ -928,6 +929,26 @@ namespace knn {
         );
     }
 
+    void CardDevice::conv_weight_grad(
+        const Operand& grad, const Operand& x, const Window& window, const Operand& dw
+    ) {
+        const plan::Window how = window_of(window);
+        product(
+            "conv_weight_grad",
+            {&grad, &x},
+            dw.base,
+            [&](int c, const auto& in, const auto& to, auto fidelity, auto&... at) {
+                const View& seen = dw.views[c];
+                const plan::View out{
+                    to, list(seen.sizes), list(seen.strides), seen.offset
+                };
+                return (
+                    plan::plan_conv_weight_grad(in[0], in[1], how, out, fidelity, at...)
+                );
+            }
+        );
+    }
+
     // ---- reductions ----
 
     static_assert(
@@ -1199,12 +1220,6 @@ namespace knn {
         const Operand&, const Operand&, const Window&, const Operand&
     ) {
         missing("conv_input_grad");
-    }
-
-    void CardDevice::conv_weight_grad(
-        const Operand&, const Operand&, const Window&, const Tensor&
-    ) {
-        missing("conv_weight_grad");
     }
 
     namespace {

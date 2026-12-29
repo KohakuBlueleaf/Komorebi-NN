@@ -182,6 +182,28 @@ int nn_plan_conv(
     });
 }
 
+// `window`: stride, padding and dilation of the convolution whose weight's gradient is
+// asked, seen as the weight is.
+int nn_plan_conv_weight_grad(
+    const int64_t* words,
+    const int64_t* window,
+    int fidelity,
+    uint32_t cores,
+    uint32_t scratch
+) {
+    const View grad = view_of(words), x = view_of(words), out = view_of(words);
+    const size_t d = x.sizes.size() - 2;
+    const Window how{
+        {window, window + d},
+        {window + d, window + 2 * d},
+        {window + 2 * d, window + 3 * d}
+    };
+    return planned_product(cores, scratch, [&](const Card& card, Products& products) {
+        const auto of = static_cast<nn::Fidelity>(fidelity);
+        return plan_conv_weight_grad(grad, x, how, out, of, card, products, commands);
+    });
+}
+
 // The last plan's cycles: the whole, then compute, DRAM and movers.
 void nn_estimate(double* out) {
     const Estimate& e = estimates.at(0);
@@ -236,7 +258,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
     static uint8_t* const l1 = (
         static_cast<uint8_t*>(mmap(
             nullptr,
-            1 << 21,
+            256 << 20,
             PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
             -1,
@@ -255,7 +277,20 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             continue;
         }
         std::memset(l1, 0x7F, nn::kArenaLeast);  // NaN where nothing is written
-        nn::Gather rows(p, here, arena, kInL1, 0);
+        const uint32_t raw_bytes = (
+            p.raw_rows * p.raw_wide *
+            nn::tile_bytes(p.gather == nn::kOfB ? p.b.type : p.a.type)
+        );
+        // Each walk of a gathered b by a gatherer of its own, with its own L1.
+        const uint32_t walks = p.gather == nn::kOfB ? nn::walkers(p) : 1;
+        std::vector<nn::Gather> rows;
+        std::vector<uint32_t> open(walks);
+        for (uint32_t walk = 0; walk < walks; ++walk) {
+            std::memset(
+                l1 + walk * size_t(nn::kArenaLeast) + p.at_raw, 0x7F, raw_bytes
+            );
+            rows.emplace_back(p, here, arena + walk * nn::kArenaLeast, kInL1, 0);
+        }
         std::vector<bool> summed(nn::blocks_of(p));
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {
             const nn::Chunk chunk(p, here, at);
@@ -267,12 +302,17 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             if (!same_group(here.a, of_a.a, p) || !same_group(here.b, of_b.b, p)) {
                 return 1 + core;  // two cores of a group disagree on who casts
             }
-            nn::Chunks left(p, of_a, p.gather ? &rows : nullptr, true);
-            nn::Chunks right(p, of_b, nullptr, false);
+            const uint32_t made_b = at / nn::served(p, p.held_b);
+            nn::Gather* const gather = &rows[made_b % walks];
+            nn::Chunks left(p, of_a, p.gather == nn::kOfA ? gather : nullptr, true);
+            nn::Chunks right(p, of_b, p.gather == nn::kOfB ? gather : nullptr, false);
             std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
             // One chunk may serve many blocks.
             fill_all(left, at / nn::served(p, p.held_a), p.parts_a, to_a);
-            fill_all(right, at / nn::served(p, p.held_b), p.parts_b, to_b);
+            // On a chip each walk is a mover's, which counts its own reads.
+            std::swap(under_way[nn::kTagGather], open[made_b % walks]);
+            fill_all(right, made_b, p.parts_b, to_b);
+            std::swap(under_way[nn::kTagGather], open[made_b % walks]);
             if (chunk.empty()) {
                 continue;
             }
@@ -367,10 +407,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         const uint32_t j = tile % p.columns >> p.pairs, i = tile / p.columns % p.rows;
         const uint32_t run = tile / p.columns / p.rows;
         const uint32_t size = 1u << nn::item_shift(p.out.type);
-        const uint32_t page = (
-            nn::batch_page(p.out, run) + int32_t(i) * p.out.row +
-            int32_t(j) * p.out.column
-        );
+        const uint32_t page = nn::result_page(p, run, i, j);
         uint8_t* const to = (
             image + nn::page_noc(p.out.address, page, nn::tile_bytes(p.out.type), 0)
         );
