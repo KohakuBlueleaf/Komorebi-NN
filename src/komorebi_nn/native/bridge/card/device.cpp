@@ -16,6 +16,7 @@
 #include "bridge/recorder.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
+#include "kernels/plan/lookup.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
 #include "kernels/plan/nonzero.hpp"
@@ -654,7 +655,12 @@ namespace knn {
             {out, in.base, index.base},
             CallKey::of(dim, in, index, out),
             [&](Views& see, const plan::Card& at, Commands& commands) {
-                plan::plan_gather(see(in), dim, see(index), see(whole), at, commands);
+                // a card that has the moves' kernels alone walks the index
+                const bool all = (
+                    kernels_.size() > static_cast<size_t>(plan::Kernel::lookup)
+                );
+                const auto plan = all ? plan::plan_lookup : plan::plan_gather;
+                plan(see(in), dim, see(index), see(whole), at, commands);
             });
     }
 

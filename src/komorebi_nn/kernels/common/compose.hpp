@@ -271,9 +271,12 @@ namespace nn {
             if (!c_.seek(low, low + (count << kPageShift))) {
                 return true;
             }
-            if (!self().open(page, count)) {
-                return false;
-            }
+            return self().open(page, count) && runs(low);
+        }
+
+        // The runs from the cursor on, into pages, or a part of one, from element
+        // `low`.
+        bool runs(int32_t low) {
             for (;;) {
                 Run across{};
                 const int32_t turns = c_.turns(across);
@@ -461,10 +464,7 @@ namespace nn {
 
         // The list at hand ends; last: so do the pages of its slot.
         void close(bool last) {
-            const uint8_t item = (
-                move_.to.item != move_.from.item ? kWiden : move_.to.item
-            );
-            lists_.close(slot_, last, item);
+            lists_.close(slot_, last, move_.to.item);
         }
 
         // The generation given to pack, the next one begun.

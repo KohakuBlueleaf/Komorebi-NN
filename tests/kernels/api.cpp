@@ -158,7 +158,7 @@ namespace nn {
             }
             const MapInput& input = block.inputs[step->a];
             const uint32_t bytes = kPageItems << item_shift(output.type);
-            const uint32_t in_bytes = kPageItems << l1_shift(input.type);
+            const uint32_t in_bytes = kPageItems << item_shift(input.type);
             const uint32_t held = map_block - kBlockAt + kHeldAt + step->a * 4096;
             for (uint32_t i = 0; i < batch.count; ++i) {
                 const uint8_t* from = (
@@ -182,9 +182,10 @@ namespace nn {
                         const uint32_t far = input.reading == kRowFaces ? 256 : 16;
                         at = right * far + (n & 15);
                     }
-                    std::memcpy(
-                        to + n * size, from + (at << l1_shift(input.type)), size
-                    );
+                    const uint32_t shift = item_shift(input.type);
+                    uint32_t word = 0;  // a u8 is a 32-bit integer in a register
+                    std::memcpy(&word, from + (at << shift), 1u << shift);
+                    std::memcpy(to + n * size, &word, size);
                 }
             }
             tokens[kFreed].push_back(1);
@@ -204,9 +205,7 @@ namespace nn {
         if (buffer == kWork) {
             const List& list = *reinterpret_cast<const List*>(uintptr_t(word));
             const Piece* piece = reinterpret_cast<const Piece*>(&list + 1);
-            const bool widen = list.item == kWiden;
-            const uint32_t size = widen ? 1 : 1u << list.item;
-            const uint32_t size_to = widen ? 4 : size;
+            const uint32_t size = 1u << list.item;
             for (uint32_t i = 0; i < list.count; ++i, ++piece) {
                 for (int32_t t = 0; t < piece->t; ++t) {
                     for (int32_t n = 0; n < piece->n; ++n) {
@@ -216,15 +215,8 @@ namespace nn {
                         );
                         const uint32_t to = (
                             piece->to +
-                            (t * piece->to_across + n * piece->to_along) * size_to
+                            (t * piece->to_across + n * piece->to_along) * size
                         );
-                        if (widen) {
-                            const uint8_t byte = (
-                                *reinterpret_cast<uint8_t*>(uintptr_t(from))
-                            );
-                            *reinterpret_cast<uint32_t*>(uintptr_t(to)) = byte;
-                            continue;
-                        }
                         std::memcpy(
                             reinterpret_cast<void*>(uintptr_t(to)),
                             reinterpret_cast<const void*>(uintptr_t(from)),
@@ -240,17 +232,18 @@ namespace nn {
         }
         if (written != 0) {
             const Slot& slot = *reinterpret_cast<const Slot*>(uintptr_t(written));
+            const uint32_t part = slot.part == 0 ? slot.bytes : slot.part;
             for (uint32_t i = 0; i < slot.count; ++i) {
                 const uint64_t at = (
-                    page_noc(slot.address, slot.page + i, slot.bytes, 0)
+                    page_noc(slot.address, slot.page + i, slot.bytes, slot.offset)
                 );
-                look(at, slot.data + i * slot.bytes, slot.bytes, true);
+                look(at, slot.data + i * slot.bytes, part, true);
                 std::memcpy(
                     image + at,
                     reinterpret_cast<const void*>(
                         uintptr_t(slot.data + i * slot.bytes)
                     ),
-                    slot.bytes
+                    part
                 );
             }
             tokens[kFreed].push_back(1);
@@ -594,7 +587,9 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         } else {
             nn::Move move;
             std::memcpy(&move, block, sizeof(move));
-            const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
+            const uint32_t pages = (
+                move.count_m * move.count_tr * move.count_tc << move.cut
+            );
             const uint32_t first = part(pages, 0), end = part(pages, 1);
             nn::Lists<Core> lists(core, arena, nn::kMoveRoom, kWork, kDrained);
             nn::Mover<Core> mover(

@@ -197,7 +197,7 @@ namespace nn {
                 move.from = from;
                 move.to = {};
                 move.to.tiles = head.tiles;
-                move.to.item = l1_shift(input.type);
+                move.to.item = item_shift(input.type);
                 move.to.wide = head.wide;
                 move.to.matrix = head.wide * head.high;
                 move.loops_m = loops.m;
@@ -242,7 +242,7 @@ namespace nn {
             );
             lists_.open();
             lists_.add() = {line + (inside & 63), to, kPageItems, 1, 0, 1, 0, 0};
-            lists_.close(0, false, input.type == kU8 ? kWiden : shift);
+            lists_.close(0, false, shift);
         }
 
         // Pages [first, first + count) of every input, from page `at` of the batch on.
@@ -252,12 +252,10 @@ namespace nn {
                 const MapInput& input = block_.inputs[i];
                 const uint32_t data = (
                     batch.data + areas_.inputs[i] +
-                    at * (kPageItems << l1_shift(input.type))
+                    at * (kPageItems << item_shift(input.type))
                 );
                 if (input.reading <= kPaged) {
-                    if (!pages(input, first, count, data)) {
-                        return false;
-                    }
+                    pages(input, first, count, data);
                 } else if (input.reading == kComposed) {
                     if (!composed(batch, i, at, first, count, data)) {
                         return false;
@@ -389,9 +387,10 @@ namespace nn {
 
         // Whole pages for the outputs' [first, first + count), a run of neighbours in
         // the storage at a time.
-        bool pages(
+        void pages(
             const MapInput& input, uint32_t first, uint32_t count, uint32_t data
         ) {
+            const uint32_t bytes = kPageItems << item_shift(input.type);
             while (count != 0) {
                 uint32_t page = first, n = count;
                 if (input.reading == kPaged) {
@@ -407,44 +406,14 @@ namespace nn {
                         turn = next;
                     }
                 }
-                if (!neighbours(input, input.first + page, n, data)) {
-                    return false;
-                }
                 first += n;
                 count -= n;
-                data += n * (kPageItems << l1_shift(input.type));
-            }
-            return true;
-        }
-
-        // Pages [first, first + count) of the storage; those of a u8 go to the end of
-        // their place, from where pack widens them.
-        bool neighbours(
-            const MapInput& input, uint32_t first, uint32_t count, uint32_t data
-        ) {
-            const bool widen = input.type == kU8;
-            const uint32_t bytes = kPageItems << item_shift(input.type);
-            if (widen) {
-                if (lists_.left() < count + 1 || !lists_.fits_list()) {
-                    if (!lists_.flush()) {
-                        return false;
-                    }
+                for (page += input.first; n != 0; --n, ++page, data += bytes) {
+                    noc_async_read(
+                        page_noc(input.address, page, bytes, 0), data, bytes
+                    );
                 }
-                lists_.open();
             }
-            for (uint32_t i = 0; i < count; ++i) {
-                uint32_t to = data + i * bytes;
-                if (widen) {
-                    const uint32_t place = data + i * 4096;
-                    to = place + 3072;
-                    lists_.add() = {to, place, kPageItems, 1, 1, 1, 0, 0};
-                }
-                noc_async_read(page_noc(input.address, first + i, bytes, 0), to, bytes);
-            }
-            if (widen) {
-                lists_.close(0, false, kWiden);
-            }
-            return true;
         }
 
         // Waits until the oldest batch's outputs are written.

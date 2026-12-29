@@ -71,9 +71,10 @@ namespace knn {
 
     Layout CardMemory::layout_of(DType dtype, const Dims& shape) const {
         const int rank = shape.size();
-        const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 1;
+        // one row too: products and attention read tiles, and a decode is such calls
+        const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 0;
         const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
-        if (block || !matrix || !is_float(dtype)) {
+        if (block || !matrix || dtype == DType::i32) {  // an index is read by row
             return block ? Layout::tile : Layout::row;
         }
         // many small matrices that would leave most of their tiles empty lie in rows

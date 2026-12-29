@@ -35,6 +35,7 @@ namespace nn::plan {
         scatter_images,
         softmax,
         softmax_backward,
+        lookup,
         window
     };
 

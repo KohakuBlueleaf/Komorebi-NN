@@ -60,9 +60,12 @@ namespace knn {
     // The view reads its whole base in order: as the base itself, or in another shape.
     bool is_whole(const Input& in);
     bool in_order(const View& view, const Dims& base);
-    // It reads the whole of a tensor of floats in order, and not as matrices in tiles:
-    // what is made of it lies in rows too.
+    // It reads the whole of a tensor in order, and not as matrices in tiles: what is
+    // made of it lies in rows too.
     bool in_rows(const Input& in);
+    // Whether values that no operand gives a layout lie in rows: bytes of less than a
+    // tile's rows, for a mask of keys is read so.
+    bool read_by_row(DType dtype, const Dims& shape);
     // Whether the view's tiles are whole tiles of its storage in the view's own order:
     // a map's reader takes them as they lie (kernels/plan/map.hpp).
     bool whole_tiles(const Input& in);
