@@ -1743,7 +1743,7 @@ namespace knn {
             }  // else a card would have other groups' than of x
         }
         const auto statistic = [&] {
-            return Input(fresh(f, lines, at), View{stats, lines.strides(), 0});
+            return Input(fresh(f, lines, at, true), View{stats, lines.strides(), 0});
         };
         const Input mean = center ? statistic() : Input{}, rstd = statistic();
         device_->normalize(
@@ -2002,11 +2002,15 @@ namespace knn {
         }
         const Call call = Call::normalize_backward;
         const bool terms = split && (summed >> at.at & 1);
-        // of groups of columns they are a line to the caller, a value a channel
-        const bool line = grouped(shape, dims) && (summed & dims) != 0;
+        // of groups of columns they are a line to the caller, a value a channel; one row
+        // is what the kernels make side by side
+        const bool line = (
+            (grouped(shape, dims) && (summed & dims) != 0) ||
+            affine.count() == affine.back()
+        );
         auto grad_out = [&](bool asked) {
             return !asked ? Tensor{}
-                : terms   ? fresh(f, affine, Placement::partial())
+                : terms   ? fresh(f, affine, Placement::partial(), line)
                           : fresh(sums, affine, beside(affine, at), line);
         };
         auto read = [&](const Input& in, int position) {

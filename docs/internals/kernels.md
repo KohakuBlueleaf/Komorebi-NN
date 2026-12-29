@@ -58,6 +58,13 @@ bank address `address + p / banks * page_bytes`.
   last tiles has no defined value.
 - **row**: dense. Element l of the row-major order is element l % 1024 of page l / 1024.
 
+A new float tensor of two dimensions and more lies in tiles (`CardMemory::layout_of`), one of a single row too, for
+products, attention and the norms read tiles; not where its last dimension is 1, nor where tiles would take more than
+twice the pages and 64: 128 x 1 x 1,152 and a vocabulary's logits of one place are dense. Integers and vectors are dense.
+A linear of one row of 1,024 takes 19 us in a row, 33 when it was copied into tiles and back; attention of one query
+44 for 59. What makes dense pages of one row in tiles reads each tile's two half rows: a sum over the row 27 for 9.
+The norms' statistics and gradients of one row stay dense, as their kernels write them.
+
 A view is sizes, strides and an offset in elements of the storage's row-major order, whatever
 its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and i32 (4) or u8 (1).
 
@@ -745,7 +752,7 @@ One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one 
 
 Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
 
-**One dense row.** A tensor [.., 1, W], a token of a decode, lies side by side, and so does its y. `RowNorm::dense` lets
+**One dense row.** A tensor [.., 1, W] that lies side by side, as a view of a vector, has a y that does. `RowNorm::dense` lets
 the kernel take and give it so: mover A reads 64 bytes a tile, in bf16 those of both upper faces, and moves the second
 half to the second face; the other 31 rows of the tile mean nothing. The writers put each tile's two half rows back side
 by side (`Slot::half`). One command on the row's cores instead of four or five on one, microseconds in bf16: 1 x 1 x
