@@ -84,6 +84,19 @@ def attention_backward(batch, heads, tokens, causal=False, dropout=0.0):
     return call
 
 
+def embedding(count, columns, rows=32000):
+    """`count` rows looked up in a table."""
+    table, at = tensor(rows, columns), torch.randint(0, rows, (count,)).to("tt")
+    return lambda: F.embedding(at, table)
+
+
+def gather(rows, columns, dim):
+    """An element of its own for every place, along a dim of a matrix."""
+    x = tensor(rows, columns)
+    at = torch.randint(0, x.shape[dim], (rows, columns)).to("tt")
+    return lambda: x.gather(dim, at)
+
+
 def convolution(channels, outputs, size):
     """A 3 x 3 convolution of 2 images, channels last."""
     image = tensor(2, 4, size, size).to(memory_format=torch.channels_last)
@@ -156,6 +169,9 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "norm-backward-640": lambda: norm_backward(4096, 640),
     "groups-320": lambda: groups(320, 128),
     "groups-1280": lambda: groups(1280, 32),
+    "embedding": lambda: embedding(4096, 1024),
+    "gather-rows": lambda: gather(2048, 1280, 1),
+    "gather-columns": lambda: gather(2048, 1280, 0),
     "conv-1280": lambda: convolution(1280, 1280, 32),
     "conv-640": lambda: convolution(640, 640, 64),
     "conv-320": lambda: convolution(320, 320, 128),
@@ -171,15 +187,30 @@ class Notes:
         self.read = lambda *args: np.asarray(
             card.module.read_l1(card.device, *args), np.uint32
         )
+        self.write = lambda *args: card.module.write_l1(card.device, *args)
         self.columns, self.rows = opened.session.island(0).nocs().grid
         self.at = None
 
-    def __call__(self):
-        """The words [core][CPU][word]."""
-        if self.at is None:  # the last word of a CPU's notes is its mark
+    def find(self):
+        """Where the notes begin: the last word of a CPU's is its mark."""
+        if self.at is None:
             words = self.read(0, 0, MAILBOX, MAILBOX_WORDS)
             last = int(np.flatnonzero(words == MARK)[0])
             self.at = MAILBOX + 4 * (last + 1 - WORDS)
+
+    def clear(self):
+        """Forgets when every CPU began and ended, once a command has run: the notes
+        hold the clock's low word, which goes round every 3 s, so an old command's can
+        look later than the last one's."""
+        self.find()
+        for y in range(self.rows):
+            for x in range(self.columns):
+                for cpu in range(5):
+                    self.write(x, y, self.at + 4 * WORDS * cpu, [0, 0])
+
+    def __call__(self):
+        """The words [core][CPU][word]."""
+        self.find()
         cores = [
             self.read(x, y, self.at, 5 * WORDS).reshape(5, WORDS)
             for y in range(self.rows)
@@ -230,8 +261,7 @@ def tell(name, notes):
 
 def main():
     """Runs the cases named."""
-    families = session.families
-    session.families = lambda opened: families(opened, Watched)
+    session.kernels_for = lambda cards: Watched  # what session.families(opened) makes
     torch.manual_seed(0)
     torch.set_grad_enabled(False)
     torch.zeros(1, device="tt")  # opens the card
@@ -239,8 +269,10 @@ def main():
     names = [a for a in sys.argv[1:] if a != "--fast"]
     for name in names or CASES:
         call = CASES[name]()
-        for _ in range(3):
+        for turn in range(3):
             komorebi_nn.synchronize()
+            if turn == 2:
+                notes.clear()
             out = call()
             komorebi_nn.synchronize()
             del out

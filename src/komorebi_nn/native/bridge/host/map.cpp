@@ -418,6 +418,18 @@ namespace knn::host {
                         }
                         return v;
                     };
+                    if (s.op == Op::turn_pairs) {
+                        Register was;
+                        for (int l = 0; l < lanes; ++l) {
+                            was[l] = operand(s.a, s.kind, l);
+                        }
+                        // the last dim is even: a pair lies in two lanes side by side
+                        for (int l = 0; l < lanes; l += 2) {
+                            r[s.dst][l].f = -was[l + 1].f;
+                            r[s.dst][l + 1].f = was[l].f;
+                        }
+                        continue;
+                    }
                     const Kind condition = s.op == Op::where ? Kind::i : s.kind;
                     for (int l = 0; l < lanes; ++l) {
                         const Lane a = operand(s.a, condition, l);

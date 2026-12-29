@@ -107,6 +107,10 @@ namespace knn {
         to_i,
         bits_f,
         bits_i,
+        // Each pair of columns (re, im) of the output's last dim turned a quarter,
+        // to (-im, re): column 2k takes -a's column 2k+1, column 2k+1 takes a's 2k. The
+        // last dim is even.
+        turn_pairs,
         count_
     };
 
@@ -306,6 +310,7 @@ namespace knn {
     KNN_UNARY(gelu_tanh_short, gelu_tanh_short)
     KNN_UNARY(bits_f, bits_f)
     KNN_UNARY(bits_i, bits_i)
+    KNN_UNARY(turn_pairs, turn_pairs)
 #undef KNN_UNARY
 
     // The value as an f or an i; itself when it is one.

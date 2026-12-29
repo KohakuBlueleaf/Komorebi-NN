@@ -988,6 +988,19 @@ namespace knn {
         if (lead && !placed && whole_tiles(*lead)) {
             lead = nullptr;
         }
+        // Pairs are turned along the storage's columns: it lies as the values do.
+        const bool pairs = std::any_of(
+            program.steps.begin(), program.steps.end(), [](const Step& s) {
+                return s.op == Op::turn_pairs;
+            }
+        );
+        if (pairs) {
+            require(
+                !out_shape.empty() && out_shape.back() % 2 == 0,
+                "map: turn_pairs takes an even last dim"
+            );
+            lead = nullptr;
+        }
         const bool image = lead && in_pixel_rows(*lead);
         Dims order = (
             image
@@ -1123,7 +1136,10 @@ namespace knn {
             }
             const bool direct = (
                 outputs[k] && outputs[k].placement == at &&
-                (outputs[k].whole() || device_->takes(Call::map_output, k, outputs[k]))
+                (
+                    outputs[k].whole() ||
+                    (!pairs && device_->takes(Call::map_output, k, outputs[k]))
+                )
             );
             if (direct) {
                 made[k] = outputs[k].base;

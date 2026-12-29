@@ -242,6 +242,7 @@ namespace nn {
     inline void copy_lists(
         km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
     ) {
+        NN_PART();
         for (;;) {
             uint32_t at = 0;
             if (!take(compute, work, at)) {

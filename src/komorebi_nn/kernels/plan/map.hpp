@@ -86,6 +86,7 @@ namespace nn::plan {
         to_i,
         bits_f,
         bits_i,
+        turn_pairs,
         count_
     };
 
@@ -120,6 +121,9 @@ namespace nn::plan {
         }
         if (op == Op::where) {
             return kWhere;
+        }
+        if (op == Op::turn_pairs) {
+            return kTurnPairs;
         }
         if (op >= Op::div && op <= Op::gelu_tanh_short) {
             return kDiv + n - static_cast<uint8_t>(Op::div);
@@ -276,7 +280,7 @@ namespace nn::plan {
                 uint8_t made[3] = {0, 0, 0};
                 const bool keeps = (
                     code == kMinF || code == kMaxF || code == kNegF || code == kAbsF ||
-                    (code == kWhere && !step.integer)
+                    code == kTurnPairs || (code == kWhere && !step.integer)
                 );
                 bool stays = keeps;
                 for (int i = 0; i < count; ++i) {
