@@ -35,7 +35,8 @@ namespace nn::plan {
         scatter_images,
         softmax,
         softmax_backward,
-        lookup
+        lookup,
+        window
     };
 
     // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`

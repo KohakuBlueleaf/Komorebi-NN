@@ -2612,12 +2612,11 @@ namespace knn {
             x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
             (!bias || bias.dtype() == DType::bf16)
         );
-        // fp32 has inf and NaN: times the zeros they would reach other groups
-        const Joined joined =
-
-            halves && device_->joins_groups()
-            ? Joined::of(groups, ws[1], ws[0] / groups)
-            : Joined{};
+        // What lies beside the last channels in their tile may be a NaN, and fp32's
+        // times 0 is one: only the matrix unit makes 0 of it.
+        const bool joins = device_->joins_groups() && (halves || xs[1] % 32 == 0);
+        const Joined joined = joins ? Joined::of(groups, ws[1], ws[0] / groups)
+                                    : Joined{};
         std::vector<Way> ways{{{s0, kSame, kSame, s0}, s0, share(xs[0])}};
         if (groups == 1) {
             ways.push_back({{kSame, s0, s0, s1}, s1, share(ws[0])});
@@ -2915,7 +2914,11 @@ namespace knn {
     }
 
     std::pair<Input, Input> Bridge::max_pool(
-        const Input& x, const Dims& kernel, const Window& window, const Dims& spatial
+        const Input& x,
+        const Dims& kernel,
+        const Window& window,
+        const Dims& spatial,
+        bool places
     ) {
         Dims shape{x.shape()[0], x.shape()[1]};
         for (int64_t n : spatial) {
@@ -2938,9 +2941,41 @@ namespace knn {
         ).out;
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
-        const Operand indices = new_image(DType::i32, shape, at);
+        const Operand indices = places ? new_image(DType::i32, shape, at) : Operand{};
         device_->max_pool(from, kernel, window, out, indices);
-        return {image_of(out), image_of(indices)};
+        return {image_of(out), places ? image_of(indices) : Input{}};
+    }
+
+    Input Bridge::weigh(const Input& x, const Weighing& how) {
+        if (!device_->weighs(x.dtype(), how)) {
+            return {};
+        }
+        Dims shape{x.shape()[0], x.shape()[1]};
+        double taps = 1;
+        for (const Weighing::Axis& axis : how.axes) {
+            shape.push_back(axis.out);
+            taps *= axis.taps;
+        }
+        if (shape.count() == 0) {
+            return fresh(x.dtype(), shape, kSame);
+        }
+        const Placement n = Placement::split(0), c = Placement::split(1);
+        const Placement at = choose(
+            {
+                {{n}, n, share(shape[0])},
+                {{c}, c, share(shape[1])},
+                {{kSame}, kSame}
+            },
+            {&x, 1},
+            seconds(
+                bytes_of(x.dtype(), x.shape().count() + shape.count()), taps
+            ),
+            bytes_of(x.dtype(), shape.count())
+        ).out;
+        const Operand from = image(x, at, Call::weigh, 0);
+        const Operand out = new_image(x.dtype(), shape, at);
+        device_->weigh(from, how, out);
+        return image_of(out);
     }
 
     // ---- move ----

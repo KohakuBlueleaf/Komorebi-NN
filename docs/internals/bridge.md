@@ -139,7 +139,7 @@ before the others.
 | conv_input_grad | the batch; the input channels (w split along C); whole groups |
 | conv_weight_grad | the batch (a term a card); the output or the input channels; whole groups |
 | attention and its gradients | batch or heads |
-| max_pool | batch or channels |
+| max_pool, weigh | batch or channels |
 | concat, gather, scatter | split along another dim; gather also with the index split along `dim` |
 | move, write, a view as an operand | where the base is, when the view keeps each card's elements on it |
 
@@ -210,8 +210,9 @@ view in its `Input`. `into` names a map writing in place.
 | matmul with weights made by map | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` `_fft_r2c` `_fft_c2r` |
 | map and reduce | `_cdist_forward` `_pdist_forward` |
 | conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |
-| conv, conv_input_grad with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool2d_backward` `avg_pool3d` |
-| max_pool; scatter add | `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
+| weigh in bf16, else conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
+| conv_input_grad with a weight of ones | `avg_pool2d_backward` |
+| max_pool; scatter add | `max_pool1d` `max_pool2d` `max_pool3d` without places where no gradient needs them, `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
 | view | `alias` `as_strided` `diagonal` `expand` `permute` `select.int` `slice.Tensor` `split_with_sizes` `squeeze.dim` `squeeze.dims` `unsqueeze` `view` |
 | sizes only, no tensor | `sym_is_contiguous` `sym_numel` `sym_size.int` `sym_storage_offset` `sym_stride.int` |
 | move | `clone` `flip` (negative strides) `repeat` (strides of 0) |

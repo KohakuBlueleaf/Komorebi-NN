@@ -106,6 +106,14 @@ def convolution(channels, outputs, size):
     return lambda: F.conv2d(x, w, b, padding=1)
 
 
+def pooling(size, side, step, average=False):
+    """A pooling of 320 x size x size, side x side at each step."""
+    x = torch.randn(1, 320, size, size, dtype=torch.bfloat16)
+    x = x.to("tt", memory_format=torch.channels_last)
+    pool = F.avg_pool2d if average else F.max_pool2d
+    return lambda: pool(x, side, step, side // 3)
+
+
 def elementwise(function, rows, channels):
     """A function of two tensors of 2 x rows x channels."""
     x, y = tensor(2, rows, channels), tensor(2, rows, channels)
@@ -175,6 +183,9 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "conv-1280": lambda: convolution(1280, 1280, 32),
     "conv-640": lambda: convolution(640, 640, 64),
     "conv-320": lambda: convolution(320, 320, 128),
+    "largest-2": lambda: pooling(256, 2, 2),
+    "largest-3": lambda: pooling(256, 3, 2),
+    "average-2": lambda: pooling(256, 2, 2, average=True),
 }
 
 
