@@ -343,6 +343,19 @@ movers cannot read this way is copied by a move first.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
   with the weight until the weight is written.
+- A grouped convolution of bf16 with few channels a group takes several groups as one of whole tiles of channels
+  (`Bridge::Joined`): 32 groups of a depthwise one. The kept copy of the weight has zeros between them, so the image is
+  read where it lies; a group for itself needs its channels copied to a tile of their own. Where the tiles of zeros are
+  many, the groups stay apart. So does fp32: its inf and NaN times those zeros would be NaN in the other groups, while
+  the matrix unit makes 0 of them.
+
+  | Depthwise 3 x 3, bf16, one P150A, us a call | Each group for itself | 32 groups as one |
+  |---|---|---|
+  | 1 x 320 x 16 x 16 | 232 | 19 |
+  | 1 x 320 x 64 x 64 | 1,422 | 53 |
+  | 1 x 320 x 256 x 256 | 24,015 | 484 |
+  | 1 x 1280 x 32 x 32 | 1,837 | 57 |
+  | 16 x 64 x 64 x 64 | 4,239 | 97 |
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
 Microseconds of a call in a chain of the same, bf16, HiFi2, with a bias, one P150A. "Products" is the time of the

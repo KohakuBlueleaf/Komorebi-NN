@@ -66,8 +66,9 @@ def product(draw):
 
 def convolution(draw):
     """The same of a 2-D convolution."""
-    groups = draw.of(1, 1, 1, 2)
-    c, o = (draw.of(4, 32, 40, 64, draw.upto(70)) * groups for _ in "co")
+    groups = draw.of(1, 1, 1, 2, 8, 40)
+    each = (4, 32, 40, 64, draw.upto(70)) if groups < 8 else (1, 2, 4, 8)
+    c, o = (draw.of(*each) * groups for _ in "co")
     kernel, stride, pad = draw.upto(3), draw.upto(2), draw.of(0, 1)
     size = [max(draw.of(draw.upto(40), draw.upto(8), 1), kernel) for _ in "hw"]
     weights = [draw.normal(o, c // groups, kernel, kernel) / (c * kernel**2) ** 0.5]
