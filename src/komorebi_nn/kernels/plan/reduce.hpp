@@ -98,8 +98,8 @@ namespace nn::plan {
         return std::all_of(
             program.steps.begin(), program.steps.end(), [](const Step& step) {
                 const uint8_t code = code_of(step.op, step.integer);
-                const bool leaf = step.op <= Op::draw_normal;
-                return step.dst < kMapRegisters - 2 && (leaf || basic_step(code));
+                const bool holds = step.op == Op::input || basic_step(code);
+                return step.dst < kMapRegisters - 2 && holds;
             }
         );
     }
@@ -248,6 +248,13 @@ namespace nn::plan {
             }
             return;
         }
+        for (const Step& step : program.steps) {
+            if (step.op != Op::input && step.op <= Op::draw_normal) {
+                throw std::invalid_argument(
+                    "a reduced program has no index and no draw: give them as an input"
+                );
+            }
+        }
         for (View& output : outputs) {
             output = without(output, axes);
         }
@@ -326,11 +333,6 @@ namespace nn::plan {
         }
         const uint8_t wide_type = integer ? kI32 : kFp32;
         Lowering lowered(program, space.place.store, {}, {}, in_types, {wide_type});
-        if (lowered.placed) {
-            throw std::invalid_argument(
-                "a reduced program has no index leaves: give the places as an input"
-            );
-        }
         if (lowered.registers > kMapRegisters - 2) {
             throw std::invalid_argument(
                 "a reduced program has six registers, two gather its values: split it"

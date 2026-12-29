@@ -708,7 +708,7 @@ between one core and all are weighed too: a row of 128 tiles is quickest on 16 o
   the error hardly grows with the count.
 - A variance is one pass: mean and squared distance are updated value by value.
 - Largest and smallest order NaN above all numbers.
-- A reduced program has no `index` leaves.
+- A reduced program has no `index` leaves and draws nothing: it is refused.
 
 ### Tiles as they lie
 
