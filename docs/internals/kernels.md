@@ -14,7 +14,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `common/` | a storage and a loop (`nn_abi.h`), the walk over a view, the lists of copies it makes, the tokens the CPUs of a core pass |
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
-| `lookup/` | rows and elements that an index picks out of tiles |
+| `lookup/` | rows and elements that an index picks, into tiles |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
 | `contract/` | matrix products and convolutions |
 | `attention/` | softmax(q k^T) v of many heads |
@@ -196,9 +196,10 @@ told to the queue's thread, and element 0 is taken in its place.
 An index that picks rows or elements asks the walk for a read an element, or a read for every 32
 elements of a row. A bank serves some 60 requests of 64 B in a microsecond and 55 of 576 B, so
 the number of requests is what such a move costs. The lookup (`lookup/`, `plan/lookup.hpp`) reads
-whole tiles, or pieces of them that lie side by side, once, and picks out of L1.
+whole tiles, or pieces of them that lie side by side, once, and picks out of L1; of a source that
+lies in rows it reads a row at once.
 
-A unit is a piece of a line of the target's pages, and a core makes whole units. Three ways:
+A unit is a piece of a line of the target's pages, and a core makes whole units. Four ways:
 
 - `kRowsByTile`, whole rows (an embedding, `index_select` of rows). Mover A puts every row of the
   unit into the list of the source tile it is asked of, 16 bits a row, and reads each tile
@@ -209,10 +210,15 @@ A unit is a piece of a line of the target's pages, and a core makes whole units.
   picks 16 elements at a time with an indexed vector load.
 - `kPickDown`, elements along the dim before it. The strip is a tile column or half of one; one
   that does not fit L1 comes in parts, and the unit's index is gone through once a part.
+- `kRowsOfRows`, whole rows of a source that lies in rows. A unit is up to a whole tile row of the
+  target. Mover A reads its 32 rows, each in one request or one a page, for up to four units
+  ahead; the index it reads up to 1,024 at once. Pack makes tiles of them, 128 bytes a load:
+  0.5 us a page of bf16, 0.9 of float32, where lists of copies took 0.8 and 1.1.
 
 A strip that the core's next unit needs too stays. An index outside the dim is told as the walk
-tells it. The tables are tiles, bf16 or float32; an integer table, a source that begins inside a
-tile and an index of uneven strides go by the walk.
+tells it. The tables are bf16 or float32; an integer table, a source in tiles that begins inside
+one and an index of uneven strides go by the walk. Where the lookup can read rows out of rows, it
+always does.
 
 The planner compares times (`LookupPlanner`). With R rows asked of a table of T tiles in a
 column, a unit reads T (1 - (1 - 1/T)^R) of them, by chance, and the walk R pieces, so rows go by
@@ -233,6 +239,15 @@ Microseconds a call in a row on a P150A, bf16, random indices, by the walk befor
 | 512 | 53, 23 | 56, 56 | 1,970, 58 | 2,163, 61 |
 | 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
 | 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
+
+Out of 32,000 rows that lie in rows, bf16, before and now:
+
+| Rows | 64 wide | 1,024 | 4,096 |
+|---|---|---|---|
+| 32 | 16, 7 | 16, 8 | 22, 10 |
+| 512 | 16, 8 | 34, 12 | 50, 27 |
+| 4,096 | 30, 16 | 88, 51 | 332, 189 |
+| 16,384 | 69, 42 | 282, 167 | 1,201, 748 |
 
 ## A map
 

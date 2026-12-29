@@ -1,5 +1,5 @@
-// The descriptor of a lookup along one of the last two dims, tiles to tiles. A unit is
-// a line of the output, or a part of one, that a core makes.
+// The descriptor of a lookup along one of the last two dims into tiles, out of tiles or
+// rows. A unit is a line of the output, or a part of one, that a core makes.
 #pragma once
 
 #include <stdint.h>
@@ -11,12 +11,14 @@ namespace nn {
     enum LookupWay : uint8_t {
         kRowsByTile,  // whole rows: a source tile, read once, gives all asked of it
         kPickAcross,  // elements along the last dim, out of a tile row of the source
-        kPickDown     // elements along the dim before it, out of a tile column
+        kPickDown,    // elements along the dim before it, out of a tile column
+        kRowsOfRows   // whole rows of a source that lies in rows, read one by one
     };
 
     struct Lookup {
         uint32_t from, to, index;  // bank addresses
-        // the source's first page, its pages a tile row and a matrix of the output
+        // the source's first page, its pages a tile row and a matrix of the output; of
+        // one in rows its first element, its elements a row and a matrix
         uint32_t from_first, from_wide, from_matrix;
         uint32_t to_wide, to_matrix;                    // the output's pages
         uint32_t index_first, index_row, index_matrix;  // the index's elements
@@ -57,7 +59,7 @@ namespace nn {
 
     static_assert(sizeof(LookupUnit) == 64);
 
-    constexpr uint32_t kLookupSlots = 2, kLookupStrips = 4, kLookupBatch = 32;
+    constexpr uint32_t kLookupSlots = 4, kLookupStrips = 4, kLookupBatch = 32;
     constexpr uint32_t kNoRow = 0xFFFF;  // the end of a tile's list of rows
 
     // A batch's tiles: the first row asked of each. A linked row's index is its entry:

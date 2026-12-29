@@ -56,9 +56,14 @@ namespace nn {
                 };
                 LookupUnit& chunk = unit_at(arena_, slot);
                 lay(chunk, slot, at);
-                if (
-                    !(p_.way == kRowsByTile ? tiles(chunk, slot, at) : parts(slot, at))
-                ) {
+                const bool asked = (
+                    p_.way == kRowsOfRows
+                        ? rows(chunk, slot, at, (count - n - 1) / p_.chunks + 1)
+                        : p_.way == kRowsByTile
+                            ? tiles(chunk, slot, at)
+                            : parts(slot, at)
+                );
+                if (!asked) {
                     return false;
                 }
             }
@@ -102,7 +107,7 @@ namespace nn {
         __attribute__((noinline)) void lay(
             LookupUnit& chunk, uint32_t slot, const Place& at
         ) {
-            const bool across = p_.way == kPickAcross;
+            const bool across = p_.way == kPickAcross || p_.way == kRowsOfRows;
             const uint32_t begin = at.c * p_.chunk, line = at.r / p_.halves;
             const uint32_t all = ((across ? p_.wide : p_.high) + 31) / 32;
             chunk.pages = all - begin < p_.chunk ? all - begin : p_.chunk;
@@ -121,6 +126,9 @@ namespace nn {
             chunk.index = arena_ + p_.at_index + slot * p_.index_bytes;
             chunk.data = (arena_ + p_.at_out + slot * p_.chunk * page_);
             chunk.is_outside = 0;
+            if (p_.way == kRowsOfRows) {
+                return;
+            }
             uint32_t item = p_.index_first + at.m * p_.index_matrix;
             if (p_.way == kRowsByTile) {
                 chunk.start = (item + row) % 16;
@@ -155,6 +163,89 @@ namespace nn {
                 to += bytes;
                 at += bytes;
             }
+        }
+
+        // The value of an index; one outside the dim is told, element 0 taken in its
+        // place.
+        __attribute__((noinline)) uint32_t known(uint32_t value) {
+            if (value < p_.length) {
+                return value;
+            }
+            if (outside_ != 0) {
+                tell_outside(outside_, arena_, value, p_.length);
+                outside_ = 0;
+            }
+            return 0;
+        }
+
+        // The unit's rows out of a source in rows, and for pack where each lies in L1.
+        // lines: at most so many of the index are for this core.
+        __attribute__((noinline)) bool rows(
+            LookupUnit& unit, uint32_t slot, const Place& at, uint32_t lines
+        ) {
+            const uint32_t row = 32 * at.r, first = at.m * p_.index_matrix + row;
+            if (first < index_from_ || first >= index_end_) {  // up to 1,024 at once
+                const uint32_t left = p_.high - row;
+                uint32_t count = 32 * lines < left ? 32 * lines : left;
+                count = count < kPageItems ? count : kPageItems;
+                read_run(p_.index_first + first, count, arena_ + p_.at_heads);
+                if (!landed()) {
+                    return false;
+                }
+                invalidate_l1_cache();
+                index_from_ = first;
+                index_end_ = first + count;
+            }
+            const auto* const index = (
+                reinterpret_cast<const uint32_t*>(arena_ + p_.at_heads) +
+                (p_.index_first + index_from_) % 16 + first - index_from_
+            );
+            auto* const places = reinterpret_cast<uint32_t*>(unit.index);
+            const uint32_t base = (
+                p_.from_first + at.m * p_.from_matrix + 32 * p_.chunk * at.c
+            );
+            const uint32_t bytes = unit.columns << p_.item;
+            const uint32_t each = p_.strip_bytes / 32, strip = asked_ % p_.strips;
+            uint32_t to = arena_ + p_.at_strips + strip * p_.strip_bytes;
+            noc_async_read_set_trid(1 + strip);
+            uint32_t values[32];
+            for (uint32_t r = 0; r < 32; r += 4) {  // a load takes 8 cycles
+                const uint32_t a = index[r], b = index[r + 1];
+                const uint32_t c = index[r + 2], d = index[r + 3];
+                values[r] = a;
+                values[r + 1] = b;
+                values[r + 2] = c;
+                values[r + 3] = d;
+            }
+            const uint32_t item = p_.item, wide = p_.from_wide, length = p_.length;
+            const uint32_t from = p_.from, page = page_, count = unit.rows;
+            for (uint32_t r = 0; r < count; ++r, to += each) {
+                uint32_t value = values[r];
+                if (__builtin_expect(value >= length, 0)) {
+                    value = known(value);
+                }
+                const uint32_t at = base + value * wide;
+                uint32_t number = at / kPageItems, in = at % kPageItems << item;
+                uint32_t low = in & ~63u, left = in + bytes - low, put = to;
+                places[r] = to + in - low;
+                for (;;) {  // once, but for a row that goes on in the next page
+                    const uint32_t part = left < page - low ? left : page - low;
+                    noc_async_read_one_packet(
+                        page_noc(from, number, page, low), put, part
+                    );
+                    left -= part;
+                    if (left == 0) {
+                        break;
+                    }
+                    put += part;
+                    low = 0;
+                    ++number;
+                }
+            }
+            noc_async_read_set_trid(0);  // the last read is counted from here on
+            words_[strip] = LookupWork{slot, strip, 0, 1}.word();
+            ++asked_;
+            return true;
         }
 
         // The source's page `tile` along the dim, of the unit's line.
@@ -301,16 +392,6 @@ namespace nn {
             };
             auto* const index = reinterpret_cast<uint32_t*>(chunk.index) + chunk.start;
             const uint32_t length = p_.length;
-            const auto known = [&](uint32_t value) {
-                if (value < length) {
-                    return value;
-                }
-                if (outside_ != 0) {  // one is told, element 0 taken in its place
-                    tell_outside(outside_, arena_, value, length);
-                    outside_ = 0;
-                }
-                return uint32_t(0);
-            };
             uint32_t row = chunk.rows;
             for (; row % 4 != 0;) {
                 const uint32_t a = known(index[--row]);
@@ -359,6 +440,7 @@ namespace nn {
         uint32_t written_ = 0;                       // units
         uint32_t next_ = 0, held_[kLookupStrips] = {}, used_[kLookupStrips] = {};
         uint32_t words_[kLookupStrips] = {};
+        uint32_t index_from_ = 0, index_end_ = 0;  // rows whose index is in L1
     };
 
     template <typename Core>

@@ -90,6 +90,106 @@ namespace nn {
         return to + face + bytes - 4;
     }
 
+    // The unit's rows into its tiles, 128 bytes a load: two pages' row of bf16, one's
+    // of fp32. Where the last one was stored.
+    __attribute__((noinline)) uint32_t
+    tile_rows(const Lookup& p, const LookupUnit& unit) {
+        const uint32_t item = p.item, line = 16u << item, face = 16 * line;
+        const uint32_t page = 4 * face, pages = unit.pages, rows = unit.rows;
+        const uint32_t pairs = item == 2 ? 0 : pages / 2, data = unit.data;
+        const auto* const index = reinterpret_cast<const uint32_t*>(unit.index);
+        uint32_t places[32];  // rows past the last one lie where it does
+        for (uint32_t r = 0; r < 32; r += 4) {
+            const uint32_t a = index[r], b = index[r + 1];
+            const uint32_t c = index[r + 2], d = index[r + 3];
+            places[r] = a;
+            places[r + 1] = b;
+            places[r + 2] = c;
+            places[r + 3] = d;
+        }
+        for (uint32_t r = rows; r < 32; ++r) {
+            places[r] = places[rows - 1];
+        }
+        const auto line_of = [&](uint32_t r) __attribute__((always_inline)) {
+            return data + ((r & 16) * 2 + (r & 15)) * line;
+        };
+        uint32_t to = 0;
+        for (uint32_t r = 0; r < rows && (item == 2 || pairs != 0); ++r) {
+            uint32_t from = places[r];
+            to = line_of(r);
+            for (uint32_t i = 0; item == 2 && i < pages; ++i, from += 128, to += page) {
+                asm volatile(
+                    "vl8re8.v v8, (%0)\n vs4r.v v8, (%1)\n vs4r.v v12, (%2)\n"
+                    :
+                    : "r"(from), "r"(to), "r"(to + face)
+                    : "memory", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"
+                );
+            }
+            for (uint32_t i = 0; i < pairs; ++i, from += 128, to += 2 * page) {
+                asm volatile(
+                    "vl8re8.v v8, (%0)\n vs2r.v v8, (%1)\n vs2r.v v10, (%2)\n"
+                    "vs2r.v v12, (%3)\n vs2r.v v14, (%4)\n"
+                    :
+                    : "r"(from),
+                    "r"(to),
+                    "r"(to + face),
+                    "r"(to + page),
+                    "r"(to + page + face)
+                  : "memory", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15"
+                );
+            }
+        }
+        if (item == 2 || pages % 2 == 0) {
+            return to - page + face + line - 4;
+        }
+        const uint32_t in = pairs * 128;  // the last page, four rows together
+        for (uint32_t r = 0; r < rows; r += 4) {
+            to = line_of(r) + 2 * pairs * page;
+            asm volatile(
+                "vl4re8.v v8, (%0)\n vl4re8.v v12, (%1)\n"
+                "vl4re8.v v16, (%2)\n vl4re8.v v20, (%3)\n"
+                :
+                : "r"(places[r] + in),
+                "r"(places[r + 1] + in),
+                "r"(places[r + 2] + in),
+                "r"(places[r + 3] + in)
+              : "memory",
+                "v8",
+                "v9",
+                "v10",
+                "v11",
+                "v12",
+                "v13",
+                "v14",
+                "v15",
+                "v16",
+                "v17",
+                "v18",
+                "v19",
+                "v20",
+                "v21",
+                "v22",
+                "v23"
+            );
+            asm volatile(
+                "vs2r.v v8, (%0)\n vs2r.v v10, (%1)\n vs2r.v v12, (%2)\n"
+                "vs2r.v v14, (%3)\n vs2r.v v16, (%4)\n vs2r.v v18, (%5)\n"
+                "vs2r.v v20, (%6)\n vs2r.v v22, (%7)\n"
+                :
+                : "r"(to),
+                "r"(to + face),
+                "r"(to + line),
+                "r"(to + line + face),
+                "r"(to + 2 * line),
+                "r"(to + 2 * line + face),
+                "r"(to + 3 * line),
+                "r"(to + 3 * line + face)
+              : "memory"
+            );
+        }
+        return to + 3 * line + face + line - 4;
+    }
+
     // The elements of a unit that lie in `part`, 16 at a time; where the last ones were
     // stored. down: along the source's columns; windowed: the source comes in parts.
     template <typename Item, bool down, bool shared, bool windowed>
@@ -254,11 +354,13 @@ namespace nn {
             LookupUnit& unit = unit_at(arena, now.slot);
             const uint32_t strip = arena + p.at_strips + now.strip * p.strip_bytes;
             settle_stores(
-                p.way == kRowsByTile
-                    ? copy_asked(p, unit, batch_of(arena, now.strip), strip)
-                    : p.item == 1
-                        ? pick<uint16_t>(p, unit, strip, now.part)
-                        : pick<uint32_t>(p, unit, strip, now.part)
+                p.way == kRowsOfRows
+                    ? tile_rows(p, unit)
+                    : p.way == kRowsByTile
+                        ? copy_asked(p, unit, batch_of(arena, now.strip), strip)
+                        : p.item == 1
+                            ? pick<uint16_t>(p, unit, strip, now.part)
+                            : pick<uint32_t>(p, unit, strip, now.part)
             );
             if (
                 !give(compute, drained, 1) ||

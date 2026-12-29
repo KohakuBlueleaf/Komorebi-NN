@@ -36,6 +36,11 @@ namespace nn::plan {
             return std::max(request(bytes), bytes * 3.1e-11 - 1e-8);
         }
 
+        // The same of a row's piece out of a source in rows.
+        static double of_row(double bytes) {
+            return std::max({2e-8, 1.1e-8 + bytes * 2e-11, bytes * 2.5e-11});
+        }
+
         // The seconds of the move that walks the index instead: a request for every row
         // asked of a tile, or for every element.
         double walk() const {
@@ -77,11 +82,13 @@ namespace nn::plan {
                 }
             };
             const Lookup& all = p_.look;
-            const uint32_t pages = all.way == kPickAcross ? columns_ : rows_;
+            const uint32_t pages = across(all) ? columns_ : rows_;
             for (uint32_t chunks = 1; chunks <= pages; chunks = chunks * 5 / 4 + 1) {
                 Lookup p = all;
                 p.chunk = (pages + chunks - 1) / chunks;
-                if (all.way == kRowsByTile) {
+                if (all.way == kRowsOfRows) {
+                    hold(p);
+                } else if (all.way == kRowsByTile) {
                     p.part_tiles = std::min(kLookupBatch, 32u >> p.item);
                     p.strips = kLookupStrips;
                     p.parts = 1;
@@ -125,6 +132,12 @@ namespace nn::plan {
         static constexpr double kLink = 1.3e-8, kHead = 1e-9;
         static constexpr double kCoreBytes = 4e10;  // a second, that one core reads
         static constexpr double kAsk = 3.5e-8;      // a request of a core's mover
+        static constexpr double kTile = 5e-7, kLoop = 2e-8;  // of rows: a page, a row
+
+        // Whether a line of units is a tile row of the output.
+        static bool across(const Lookup& p) {
+            return p.way == kPickAcross || p.way == kRowsOfRows;
+        }
 
         double item_bytes() const {
             return 1 << p_.look.item;
@@ -153,21 +166,28 @@ namespace nn::plan {
             const size_t rank = to.sizes.size();
             const Store &source = from.store, &out = to.store;
             if (
-                rank < 2 || dim + 2 < rank || !source.tiles || !out.tiles ||
-                source.type != out.type || (out.type != kBf16 && out.type != kFp32) ||
-                index.store.tiles || !in_order(to) ||
-                to.sizes[rank - 1] != out.width() || to.sizes[rank - 2] != out.height()
+                rank < 2 || dim + 2 < rank || !out.tiles || source.type != out.type ||
+                (out.type != kBf16 && out.type != kFp32) || index.store.tiles ||
+                !in_order(to) || to.sizes[rank - 1] != out.width() ||
+                to.sizes[rank - 2] != out.height()
             ) {
                 return false;
             }
-            const int64_t width = source.width(), height = source.height();
-            const Place at = place_of(source, from.offset);
             const int64_t length = from.sizes[dim];
             const int64_t high = from.sizes[rank - 2], wide = from.sizes[rank - 1];
+            const int64_t row = high > 1 ? from.strides[rank - 2] : 0;
+            if (wide > 1 && from.strides[rank - 1] != 1) {
+                return false;
+            }
+            // tiles: whole ones from the first on
+            const int64_t width = source.tiles ? source.width() : 1;
+            const int64_t height = source.tiles ? source.height() : 1;
+            const Place at = source.tiles ? place_of(source, from.offset) : Place{};
             if (
-                (wide > 1 && from.strides[rank - 1] != 1) ||
-                (high > 1 && from.strides[rank - 2] != width) || at.r % 32 != 0 ||
-                at.c % 32 != 0 || at.r + high > height || at.c + wide > width
+                source.tiles
+                    ? (high > 1 && row != width) || at.r % 32 != 0 || at.c % 32 != 0 ||
+                        at.r + high > height || at.c + wide > width
+                    : dim + 2 != rank || row < 0 || row > INT32_MAX
             ) {
                 return false;
             }
@@ -199,19 +219,25 @@ namespace nn::plan {
                 }
                 p.way = kPickAcross;
                 p.shared = !one_high && down == 0;
-            } else if (along == 1 || one_wide) {
+            } else if (source.tiles && (along == 1 || one_wide)) {
                 p.way = kPickDown;
-            } else if (one_high || down == 1) {
-                p.way = kRowsByTile;
+            } else if ((along == 0 || one_wide) && (one_high || down == 1)) {
+                p.way = source.tiles ? kRowsByTile : kRowsOfRows;
             } else {
                 return false;
             }
             p.from = source.address;
             p.to = out.address;
             p.index = index.store.address;
-            p.from_first = at.m * in.matrix + at.r / 32 * in.wide + at.c / 32;
-            p.from_wide = in.wide;
-            p.from_matrix = matrix / (width * height) * in.matrix;
+            if (source.tiles) {
+                p.from_first = at.m * in.matrix + at.r / 32 * in.wide + at.c / 32;
+                p.from_wide = in.wide;
+                p.from_matrix = matrix / (width * height) * in.matrix;
+            } else {
+                p.from_first = from.offset;
+                p.from_wide = row;
+                p.from_matrix = matrix;
+            }
             p.to_wide = made.wide;
             p.to_matrix = made.matrix;
             p.index_first = index.offset;
@@ -226,25 +252,24 @@ namespace nn::plan {
             p.band = 32;
             rows_ = (p.high + 31) / 32;
             columns_ = made.wide;
-            p.lines = p.way == kPickAcross ? rows_ : columns_;
+            p.lines = across(p) ? rows_ : columns_;
             p_.matrices = made.pages / made.matrix;
             // the numbers the kernel counts in 32 bits, the lists' rows in 16
             return (
                 length <= INT32_MAX / 32 && index.store.count() < int64_t(1) << 30 &&
-                index.offset >= 0 && made.pages < int64_t(1) << 24
+                source.count() <= UINT32_MAX && from.offset >= 0 && index.offset >= 0 &&
+                made.pages < int64_t(1) << 24
             );
         }
 
         // Lays out L1 for a cut and gives its seconds; infinite: it does not fit.
         double lay(Lookup& p) const {
             const uint32_t page = kPageItems << p.item, room = kOutsideMade;
-            const uint32_t line = p.way == kPickAcross ? columns_ : rows_;
+            const uint32_t line = across(p) ? columns_ : rows_;
             p.chunks = (line + p.chunk - 1) / p.chunk;
             const uint64_t units = uint64_t(p_.matrices) * p.lines * p.chunks;
-            const uint32_t rows = p.way == kPickAcross ? 32 : 32 * p.chunk;
-            const uint32_t columns = (
-                p.way == kPickAcross ? 32 * p.chunk : 32 / p.halves
-            );
+            const uint32_t rows = across(p) ? 32 : 32 * p.chunk;
+            const uint32_t columns = across(p) ? 32 * p.chunk : 32 / p.halves;
             if (
                 units * card_.cores > UINT32_MAX || rows >= kNoRow ||
                 (p.way == kRowsByTile && p.tiles > 0xFFFF) ||
@@ -253,23 +278,31 @@ namespace nn::plan {
                 return INFINITY;
             }
             p.units = units;
-            uint64_t index = 0;
-            if (p.way == kRowsByTile) {
+            uint64_t index = 0, strip = 0;
+            uint32_t heads = 0;
+            if (p.way == kRowsOfRows) {  // where a unit's rows lie; the index itself
+                index = 4 * 32;
+                heads = 4 * kPageItems + 64;
+                strip = 32 * ((uint64_t(columns) << p.item) + 64);
+            } else if (p.way == kRowsByTile) {
                 index = 4 * rows + 64;
+                heads = (
+                    (lookup_heads(p.tiles) + std::min(rows, p.tiles) + 31) / 32 * 64
+                );
+                strip = uint64_t(p.part_tiles) * page;
             } else {
                 index = uint64_t(4 * columns + 64 + 64) * (p.shared ? 1 : rows) + 64;
+                strip = (
+                    p.way == kPickAcross
+                        ? uint64_t(p.tiles) * p.band * 32 << p.item
+                        : uint64_t(p.part_tiles) * page / p.halves
+                );
+            }
+            if (strip > room || (p.way == kRowsOfRows && 32 * pieces(p) > 255)) {
+                return INFINITY;  // 255: the reads a transaction id counts
             }
             p.index_bytes = (index + 63) / 64 * 64;
-            p.strip_bytes = (
-                p.way == kPickAcross
-                    ? p.tiles * p.band * 32 << p.item
-                    : p.part_tiles * page / p.halves
-            );
-            const uint32_t heads = (
-                p.way == kRowsByTile
-                    ? (lookup_heads(p.tiles) + std::min(rows, p.tiles) + 31) / 32 * 64
-                    : 0
-            );
+            p.strip_bytes = strip;
             const uint64_t unit = uint64_t(p.index_bytes) + uint64_t(p.chunk) * page;
             const auto fits = [&](uint32_t slots, uint32_t strips) {
                 return (
@@ -280,9 +313,18 @@ namespace nn::plan {
             };
             const uint32_t cores = std::min<uint64_t>(card_.cores, units);
             const uint32_t each = (units + cores - 1) / cores;  // of the fullest core
-            p.slots = std::min(each, kLookupSlots);
-            if (p.way != kRowsByTile) {
+            p.slots = std::min(each, p.way == kRowsOfRows ? kLookupSlots : 2);
+            if (across(p) || p.way == kPickDown) {
                 p.strips = 2;
+            }
+            if (p.way == kRowsOfRows) {  // a strip a unit
+                while (p.slots > 0 && !fits(p.slots, p.slots)) {
+                    --p.slots;
+                }
+                p.strips = p.slots;
+                if (p.slots == 0) {
+                    return INFINITY;
+                }
             }
             while (!fits(p.slots, p.strips)) {
                 if (p.way == kRowsByTile ? p.strips > 2 : p.strips > 1) {
@@ -303,6 +345,9 @@ namespace nn::plan {
         // The slower of the banks, which serve all units' requests, and the fullest
         // core.
         double seconds(const Lookup& p, uint32_t each, uint32_t rows) const {
+            if (p.way == kRowsOfRows) {
+                return seconds_of_rows(p, each);
+            }
             const double page = kPageItems << p.item, pages = p.chunk;
             const double columns = p.way == kPickAcross ? 32 * p.chunk : 32 / p.halves;
             double loads = 0, bytes = page, busy = 0, runs = 1, run = 4 * rows;
@@ -363,6 +408,39 @@ namespace nn::plan {
             );
         }
 
+        // Whether a unit's rows, out of a source in rows, all begin where a page of it
+        // or an even part of one does: none goes past a page's end but at the next.
+        static bool even(const Lookup& p) {
+            const uint32_t items = 32 * p.chunk, wide = p.from_wide;
+            return (
+                p.from_first % kPageItems == 0 && p.from_matrix % kPageItems == 0 &&
+                (wide % kPageItems == 0 || kPageItems % wide == 0) &&
+                (items % kPageItems == 0 || kPageItems % items == 0)
+            );
+        }
+
+        // The most reads of a row of a unit.
+        static uint32_t pieces(const Lookup& p) {
+            return (32 * p.chunk + kPageItems - 1) / kPageItems + (even(p) ? 0 : 1);
+        }
+
+        double seconds_of_rows(const Lookup& p, uint32_t each) const {
+            const double page = kPageItems << p.item, pages = p.chunk;
+            const double full = pages * 32 / kPageItems;  // pages that a row is long
+            const double reads = 32 * (even(p) ? std::ceil(full) : 1 + full);
+            const double bytes = pages * page / reads;
+            const double busy = (
+                std::max(
+                    pages * (p.item == 2 ? 2 : 1) * kTile + 32 * kLoop, reads * kAsk
+                )
+            );
+            const double banks = (
+                p.units * (reads * of_row(bytes) + pages * request(page)) / card_.banks
+            );
+            const double core = each * std::max(busy, reads * bytes / kCoreBytes);
+            return kStart + std::max(banks, core) + std::min(banks, core) / 4;
+        }
+
         struct All {
             Lookup look;
             uint32_t matrices;
@@ -385,7 +463,7 @@ namespace nn::plan {
     ) {
         LookupPlanner planner(from, dim, index, to, card);
         const auto found = planner.plan();
-        if (!found || found->second >= planner.walk()) {
+        if (!found || (from.store.tiles && found->second >= planner.walk())) {
             plan_gather(from, dim, index, to, card, commands);
             return;
         }
