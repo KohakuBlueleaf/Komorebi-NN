@@ -415,7 +415,10 @@ namespace nn::plan {
             View result = lines;
             result.store.type = output.store.type;
             const uint8_t kind = place || k == 1 ? kSecond : kValue;
-            const int64_t page = home_of(output, space, lines, head.homes[k]);
+            int64_t page = home_of(output, space, lines, head.homes[k]);
+            if (head.homes[k].to == kTileColumns && space.values > 32) {
+                page = -1;  // a page for each line: more than a batch has room for
+            }
             if (page < 0) {
                 head.homes[k] = {kLines, 1, 1};
                 result.store.address = scratch_of(result.store, card);
