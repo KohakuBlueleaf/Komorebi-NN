@@ -97,8 +97,8 @@ def spread(x, w, b, dims):
 
 def square(w, b):
     """A matrix with w on its diagonal, whose gradient is then no sum of many terms
-    that cancel."""
-    apart = w.detach().outer(b.detach())
+    that cancel; what is beside it is small, for a row's sum of it cancels too."""
+    apart = w.detach().outer(b.detach()) / len(w) ** 0.5
     return apart + 4 * torch.diag(torch.ones_like(w)) + torch.diag(w)
 
 
