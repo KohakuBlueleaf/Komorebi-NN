@@ -200,6 +200,12 @@ namespace knn {
             return 0;
         }
 
+        // Whether the Bridge gives several groups of a bf16 convolution as one, zeros
+        // in the weight between them; the last may be of more channels than x has.
+        virtual bool joins_groups() const {
+            return false;
+        }
+
         // Whether there is a kernel for `call`; asked of the convolutions' gradients,
         // which the face else makes of conv and matmul.
         virtual bool runs(Call) const {

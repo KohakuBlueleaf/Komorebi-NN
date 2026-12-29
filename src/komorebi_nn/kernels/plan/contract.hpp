@@ -1563,18 +1563,20 @@ namespace nn::plan {
         return made.time;
     }
 
-    // Sets the bias of the p.runs products, or of all where they are one run.
+    // Sets the bias of `runs` products, `each` elements of it to one; the last may have
+    // fewer, the others of their tile anything.
     inline void set_bias(
         Product& p,
         const View& bias,
         int64_t runs,
+        int64_t each,
         const Card& card,
         std::vector<Command>& commands
     ) {
-        const int64_t each = bias.sizes[0] / runs, step = bias.strides[0];
+        const int64_t count = bias.sizes[0], step = bias.strides[0];
         p.bias = {};
         if (
-            !bias.store.tiles && (step == 1 || bias.sizes[0] == 1) &&
+            !bias.store.tiles && (step == 1 || count == 1) &&
             bias.offset % 32 == 0 && (runs == 1 || each % 32 == 0)
         ) {
             p.biased = kBiasLine;
@@ -1584,6 +1586,13 @@ namespace nn::plan {
             p.bias.column = p.bias.loops = 1;
             p.bias.sizes[0] = runs;
             p.bias.steps[0] = each / 32;
+            return;
+        }
+        if (runs * each != count) {
+            View line = View::whole({0, bias.store.type, false, {runs * each}});
+            line.store.address = scratch_of(line.store, card);
+            plan_move({count}, bias, {line.store, {count}, {1}, 0}, card, commands);
+            set_bias(p, line, runs, each, card, commands);
             return;
         }
         p.biased = kBiasTiles;
@@ -1640,12 +1649,12 @@ namespace nn::plan {
         p.gate = {second.address, second.first};
         if (bias) {
             Product other{};
-            set_bias(other, *gate.bias, 1, card, commands);
+            set_bias(other, *gate.bias, 1, gate.bias->sizes[0], card, commands);
             if (other.biased != p.biased || !twins(p.bias, other.bias)) {
                 const View first = View::whole(kept(*bias, card, commands));
                 const View next = View::whole(kept(*gate.bias, card, commands));
-                set_bias(p, first, 1, card, commands);
-                set_bias(other, next, 1, card, commands);
+                set_bias(p, first, 1, first.sizes[0], card, commands);
+                set_bias(other, next, 1, next.sizes[0], card, commands);
             }
             p.gate_bias = {other.bias.address, other.bias.first};
         }
@@ -1752,7 +1761,7 @@ namespace nn::plan {
         p.out.sizes[0] = 1;
         p.out.steps[0] = p.rows * p.columns;
         if (bias) {
-            set_bias(p, *bias, 1, card, commands);
+            set_bias(p, *bias, 1, bias->sizes[0], card, commands);
         }
         if (plus) {
             set_plus(p, *plus, View::whole(out).strides, out, card, commands);
@@ -1868,7 +1877,7 @@ namespace nn::plan {
         p.out.sizes[0] = p.runs;
         p.out.steps[0] = p.rows * p.columns;
         if (bias) {
-            set_bias(p, *bias, 1, card, commands);
+            set_bias(p, *bias, 1, bias->sizes[0], card, commands);
         }
         if (plus) {
             set_plus(p, *plus, View::whole(out).strides, out, card, commands);
@@ -1935,8 +1944,8 @@ namespace nn::plan {
         std::vector<int64_t> stride, before, dilation;
     };
 
-    // out [N, O, ..] of x [N, C, ..], w [O, C / groups, ..], bias [O] and plus as out;
-    // out, in tiles, holds [N, .., O], or its pixels and O.
+    // out [N, O, ..], in tiles as [N, .., O], of x [N, C, ..], w [O, C / groups, ..],
+    // bias [O] and plus as out. w's last group may go on past C and O, with zeros.
     inline Estimate plan_conv(
         const View& x,
         const View& w,
@@ -1951,8 +1960,8 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         const size_t rank = x.sizes.size(), spatial = rank - 2;
-        const int64_t outputs = w.sizes[0], each = w.sizes[1];
-        const int64_t groups = x.sizes[1] / each, wide = outputs / groups;
+        const int64_t outputs = sizes[1], each = w.sizes[1];
+        const int64_t groups = up(x.sizes[1], each), wide = w.sizes[0] / groups;
         if (out.count() == 0) {
             return {};
         }
@@ -2093,7 +2102,7 @@ namespace nn::plan {
         p.out.sizes[0] = groups;
         p.out.steps[0] = aside ? int64_t(p.rows) * p.columns : wide / 32;
         if (bias) {
-            set_bias(p, *bias, groups, card, commands);
+            set_bias(p, *bias, groups, wide, card, commands);
         }
         const int64_t inside = out.height(), line = int64_t(up(inside, 32)) * 32;
         const int64_t matrices = out.count() / (inside * outputs);

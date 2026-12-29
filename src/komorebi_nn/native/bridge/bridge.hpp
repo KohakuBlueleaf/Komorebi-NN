@@ -423,7 +423,8 @@ namespace knn {
         // The copy of `base` at `at`, its dims in `order` (empty: as they are), its
         // numbers rounded to `bits` bits (0: not; laid()): kept beside it until it is
         // written, made now when there is none. `base` itself where that is one. `bits`
-        // kInRows: its elements in rows, where it lies.
+        // kInRows: its elements in rows, where it lies; or with groups joined, a
+        // convolution's weight (Joined::with).
         static constexpr int kInRows = -1;
         Tensor kept(
             const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
@@ -467,11 +468,38 @@ namespace knn {
         // pixels, C]: whole tiles whatever the width, and flattening it is a view.
         Input fresh_image(DType dtype, const Dims& shape, Placement at);
         Operand new_image(DType dtype, const Dims& shape, Placement at);
+
+        // Groups of a convolution taken as one, `count` of them of `outputs` outputs
+        // each, so that it has whole tiles of channels; 1: each by itself.
+        struct Joined {
+            int64_t count = 1, outputs = 0;
+
+            // Of `groups` groups with `inputs` channels each. Their tiles that hold
+            // zeros alone cost products: not where these are many.
+            static Joined of(int64_t groups, int64_t inputs, int64_t outputs);
+
+            // Both in one word with a weight's bits, and back.
+            int with(int bits) const {
+                return (
+                    count == 1
+                        ? bits
+                        : bits | static_cast<int>(count << 8 | outputs << 14)
+                );
+            }
+
+            static Joined in(int bits) {
+                return {std::max(bits >> 8 & 63, 1), bits >> 14};
+            }
+
+            // The sizes [O, I, ..] of a weight, with its groups joined.
+            Dims sizes(Dims weight) const;
+        };
+
         // A convolution's weight [O, I, ..] from its kept copy [.., I, O]: tiles that a
-        // product reads in place; or [.., O, I], its numbers rounded to `bits` bits.
+        // product reads in place; or [.., O, I], rounded; `bits`: Joined::with().
         Operand weight(const Input& in, Placement at, int bits);
-        // `in` contiguous; or, where `bits` is not 0, each number rounded to so many,
-        // the first one counted, in tiles whose lines may be wider than in's.
+        // `in` contiguous; or, where `bits` is not 0, rounded to so many and its groups
+        // joined (Joined::with()), in tiles whose lines may be wider than in's.
         Tensor laid(const Operand& in, int bits);
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.

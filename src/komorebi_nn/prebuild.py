@@ -10,14 +10,28 @@ from komorebi.session import process
 
 from komorebi_nn import session
 
+LEAST_LEFT = 8 << 10  # bytes of a core's L1: with less the next kernel does not fit
+
 
 def build(cards):
     """The script's process of a prebuild: opening `cards` builds what they load."""
     session.Cards(session.families, cards).close()
 
 
+def has_room(cards, named):
+    """Says what the kernels leave of a core's L1; whether that is LEAST_LEFT."""
+    left = session.Log(cards).l1_left()
+    if left is None:  # built already, and the report is gone
+        return True
+    session.said(f"{named}: the kernels leave {left:,} B of a core's L1")
+    if left < LEAST_LEFT:
+        session.said(f"too little: {LEAST_LEFT:,} B are to be left for what comes next")
+    return left >= LEAST_LEFT
+
+
 def main():
-    """Builds what is not built yet: the exit code of the build that failed, or 0."""
+    """Builds what is not built yet: the exit code of the build that failed, 1 where
+    the kernels leave too little of a core's L1, or 0."""
     parser = argparse.ArgumentParser(
         prog="python -m komorebi_nn.prebuild", description=__doc__
     )
@@ -30,17 +44,20 @@ def main():
         sets = [[int(card) for card in asked.split(",")]]
     else:
         sets = [[0], [0, 1]] if len(process.card_entries()) > 1 else [[0]]
+    roomy = True
     for cards in sets:
         named = f"{len(cards)} card{'s' if len(cards) > 1 else ''}"
         if session.built(len(cards)):
             session.said(f"{named}: built already")
+            roomy &= has_room(cards, named)
             continue
         session.said(f"{named}: building")
         listed = ",".join(map(str, cards))
         if code := prebuild.run(__file__, [listed], cards):
             session.built_mark(len(cards)).unlink(missing_ok=True)  # a later pass
             return code
-    return 0
+        roomy &= has_room(cards, named)
+    return 0 if roomy else 1
 
 
 if __name__ == "__main__":
