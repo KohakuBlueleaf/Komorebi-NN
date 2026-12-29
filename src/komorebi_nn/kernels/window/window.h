@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
+#include "../contract/product.h"
 
 namespace nn {
 
@@ -44,13 +45,15 @@ namespace nn {
         uint32_t held, pattern_pages;          // patterns in L1, table pages of one
         uint32_t made;                         // result rows that have places
         uint32_t at_rows, at_fill, at_patterns, at_made, at_ring;
+        uint32_t at_sent;   // mover A's word: groups it has written
         uint8_t way, wide;  // wide: channel tiles of a group
         uint8_t taps, inlined, located;
         uint8_t from_step, to_step;  // rows between a run's moves
-        uint8_t pad;
-        uint32_t header;  // bytes of a pattern before its tiles
+        uint8_t share;               // of kTurns groups those that mover A writes
+        uint32_t header;             // bytes of a pattern before its tiles
     };
 
+    constexpr uint32_t kTurns = 8;
     constexpr uint32_t kNoFill = 0xFFFFFFFF;
     constexpr uint32_t kWindowPage = 2048;  // of the table, and a bf16 tile
     constexpr uint32_t kInlineRows = (kBlockBytes - sizeof(Window)) / sizeof(WindowRow);
@@ -104,6 +107,34 @@ namespace nn {
         uint32_t kept_rows(const Window& p) const {
             return end - first < p.rows ? end - first : p.rows;
         }
+    };
+
+    // Whose the groups are, asked for each in turn: pack and both movers count alike.
+    class WindowTurns {
+    public:
+        explicit WindowTurns(const Window& p) : share_(p.share) {
+        }
+
+        bool reader() {
+            turn_ += share_;
+            const bool is = turn_ >= kTurns;
+            turn_ -= is ? kTurns : 0;
+            return is;
+        }
+
+        // Mover A's of the first `groups`.
+        static uint32_t reads_of(const Window& p, uint32_t groups) {
+            return groups * p.share / kTurns;
+        }
+
+        // Tokens for mover A that pack adds for their number to be whole rings.
+        static uint32_t left_of(const Window& p, const WindowSeat& here) {
+            return -reads_of(p, (here.end - here.first) * here.groups) % kMadeTokens;
+        }
+
+    private:
+        const uint32_t share_;
+        uint32_t turn_ = 0;
     };
 
     // The WindowRows at hand of a core: from its first on, then from the image's first.

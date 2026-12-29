@@ -114,6 +114,13 @@ def pooling(size, side, step, average=False):
     return lambda: pool(x, side, step, side // 3)
 
 
+def resizing(size, mode):
+    """320 x size x size made twice as high and wide."""
+    x = torch.randn(1, 320, size, size, dtype=torch.bfloat16)
+    x = x.to("tt", memory_format=torch.channels_last)
+    return lambda: F.interpolate(x, scale_factor=2, mode=mode)
+
+
 def elementwise(function, rows, channels):
     """A function of two tensors of 2 x rows x channels."""
     x, y = tensor(2, rows, channels), tensor(2, rows, channels)
@@ -186,6 +193,8 @@ CASES = {  # an SDXL U-Net's commonest commands at 1024 x 1024
     "largest-2": lambda: pooling(256, 2, 2),
     "largest-3": lambda: pooling(256, 3, 2),
     "average-2": lambda: pooling(256, 2, 2, average=True),
+    "nearest-2": lambda: resizing(256, "nearest"),
+    "bilinear-2": lambda: resizing(256, "bilinear"),
 }
 
 

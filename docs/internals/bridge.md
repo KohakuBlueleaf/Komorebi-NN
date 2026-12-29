@@ -224,7 +224,9 @@ view in its `Input`. `into` names a map writing in place.
 | normalize, normalize_backward | `_native_batch_norm_legit` `_native_batch_norm_legit.no_stats` `native_group_norm` `native_group_norm_backward` `native_layer_norm` `native_layer_norm_backward` |
 | map with given statistics | `_native_batch_norm_legit_no_training` |
 | matmul; with alpha = beta = 1 and a sum of the result's shape, the sum in the same call | `addmm` `bmm` `mm` |
-| matmul with weights made by map | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` `_fft_r2c` `_fft_c2r` |
+| weigh in bf16, else matmul with weights made on the host | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` |
+| weigh without weights in bf16, else gather | `upsample_nearest2d.vec` |
+| matmul with weights made by map | `_fft_r2c` `_fft_c2r` |
 | map and reduce | `_cdist_forward` `_pdist_forward` |
 | conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |
 | weigh in bf16, else conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
@@ -236,7 +238,7 @@ view in its `Input`. `into` names a map writing in place.
 | write put | `constant_pad_nd` (over a fill) `select_scatter` `slice_scatter` |
 | write add | `col2im` |
 | concat | `cat` |
-| gather | `embedding` `gather` `index.Tensor` `index_select` `reflection_pad1d` `reflection_pad2d` `reflection_pad3d` `replication_pad2d` `replication_pad3d` `upsample_nearest2d.vec` |
+| gather | `embedding` `gather` `index.Tensor` `index_select` `reflection_pad1d` `reflection_pad2d` `reflection_pad3d` `replication_pad2d` `replication_pad3d` |
 | gather and map | `grid_sampler_2d` |
 | scatter | `scatter.src` `scatter.value` `scatter_add` `scatter_reduce.two` `index_put` `embedding_dense_backward` |
 | gather and reduce | `_embedding_bag` |

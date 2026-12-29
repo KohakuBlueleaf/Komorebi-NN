@@ -1,5 +1,7 @@
 // Pooling, resizing, padding and patches: small matrices, indices and views along the
 // spatial dims, handed to the bridge's families.
+#include <algorithm>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -33,6 +35,58 @@ namespace knn::face {
             const T host = at::empty({n}, at::kInt);
             std::copy(v.begin(), v.end(), host.data_ptr<int32_t>());
             return host.to(like.device());
+        }
+
+        // ---- what each place takes ----
+
+        // Kinds of lists, the first of a key.
+        enum Taken : int64_t { kAverages, kAdaptive, kResized, kNearest };
+
+        // What `make` lists, once a key: the calls of a model ask for the same again.
+        std::shared_ptr<const Weighing> kept(
+            const Sizes& key, const std::function<std::vector<Weighing::Axis>()>& make
+        ) {
+            constexpr size_t kMost = 1024;
+            static std::mutex lock;
+            static std::map<Sizes, std::shared_ptr<const Weighing>> made;
+            static int64_t last = 0;
+            const std::lock_guard hold(lock);
+            const auto found = made.find(key);
+            if (found != made.end()) {
+                return found->second;
+            }
+            if (made.size() >= kMost) {
+                made.clear();
+            }
+            const auto how = std::make_shared<Weighing>(Weighing{++last, make()});
+            made.emplace(key, how);
+            return how;
+        }
+
+        T batched(const T& x, int64_t n);
+
+        // Writes `out`, whose sizes fit, from the last `n` dims of x where the device
+        // does it by such a list; else false.
+        bool by_taps(
+            const T& x,
+            int64_t n,
+            const Sizes& key,
+            const T& out,
+            const std::function<std::vector<Weighing::Axis>()>& make
+        ) {
+            constexpr auto kHeld = at::kBFloat16;
+            if (
+                x.scalar_type() != kHeld || out.scalar_type() != kHeld || !out.numel()
+            ) {
+                return false;
+            }
+            const Input made = (bridge().weigh(input(batched(x, n)), *kept(key, make)));
+            if (!made) {
+                return false;
+            }
+            const T a = face::make(made, kHeld);
+            settle(out, input(x.dim() == n + 1 ? a.squeeze(0) : a));
+            return true;
         }
 
         // ---- fixed windows ----
@@ -161,36 +215,14 @@ namespace knn::face {
             return all;
         }
 
-        // An average as weights a dim, made once for a window: the calls of a model
-        // ask for the same again and again. 1 over the count is a product of the dims'.
-        std::shared_ptr<const Weighing> averaging(
+        // What each place of an average takes. 1 over the count is a product of the
+        // dims'.
+        std::vector<Weighing::Axis> averaging(
             const T& x, const Pool& p, bool count_pad, std::optional<int64_t> divisor
         ) {
-            static std::mutex lock;
-            static std::map<Sizes, std::shared_ptr<const Weighing>> made;
-            const auto n = static_cast<int64_t>(p.out.size());
-            Sizes key{n, count_pad, divisor.value_or(0)};
-            for (int k = 0; k < static_cast<int>(n); ++k) {
-                for (
-                    const int64_t v :
-                    {
-                        x.size(x.dim() - n + k),
-                        p.out[k],
-                        p.kernel[k],
-                        p.window.stride[k],
-                        p.window.pad_low[k]
-                    }
-                ) {
-                    key.push_back(v);
-                }
-            }
-            const std::lock_guard hold(lock);
-            const auto found = made.find(key);
-            if (found != made.end()) {
-                return found->second;
-            }
-            const auto how = std::make_shared<Weighing>();
-            for (int k = 0; k < static_cast<int>(n); ++k) {
+            const auto n = static_cast<int>(p.out.size());
+            std::vector<Weighing::Axis> axes;
+            for (int k = 0; k < n; ++k) {
                 const int64_t in = x.size(x.dim() - n + k), taps = p.kernel[k];
                 Weighing::Axis axis{in, p.out[k], taps, {}, {}};
                 for (int64_t i = 0; i < p.out[k]; ++i) {
@@ -202,15 +234,9 @@ namespace knn::face {
                         axis.weight.push_back(there ? w : 0);
                     }
                 }
-                how->axes.push_back(std::move(axis));
+                axes.push_back(std::move(axis));
             }
-            static int64_t last = 0;
-            how->id = ++last;
-            if (made.size() >= 1024) {
-                made.clear();
-            }
-            made.emplace(key, how);
-            return how;
+            return axes;
         }
 
         // By weights, or the sum under each window as a convolution with ones.
@@ -232,15 +258,23 @@ namespace knn::face {
                 return out;
             }
             const T in = batched(x, n);
-            if (
-                x.scalar_type() == at::kBFloat16 && out.scalar_type() == at::kBFloat16
-            ) {
-                const auto how = averaging(x, p, count_pad, divisor);
-                if (const Input made = bridge().weigh(input(in), *how); made) {
-                    const T a = make(made, at::kBFloat16);
-                    settle(out, input(x.dim() == n + 1 ? a.squeeze(0) : a));
-                    return out;
-                }
+            Sizes key{kAverages, n, count_pad, divisor.value_or(0)};
+            for (int k = 0; k < n; ++k) {
+                key.insert(
+                    key.end(),
+                    {
+                        x.size(x.dim() - n + k),
+                        p.out[k],
+                        p.kernel[k],
+                        p.window.stride[k],
+                        p.window.pad_low[k]
+                    }
+                );
+            }
+            if (by_taps(x, n, key, out, [&] {
+                return averaging(x, p, count_pad, divisor);
+            })) {
+                return out;
             }
             const T w = ones_for(in, p.kernel);
             const T sum = make(
@@ -507,18 +541,67 @@ namespace knn::face {
             return at::zeros({in, out}, at::kFloat);
         }
 
-        // x's last dims each times a matrix [in, out], one product a dim.
-        void resample(const T& x, const std::vector<T>& matrices, const T& out) {
-            fit(out, with_spatial(x, [&] {
-                Sizes s;
-                for (const T& w : matrices) {
-                    s.push_back(w.size(1));
+        // A resizing: a matrix [in, out] a dim, made when needed. `back`: its gradient,
+        // the matrices turned. key: all that they follow from.
+        struct Resizing {
+            Sizes key, to;
+            std::function<std::vector<T>()> make;
+            bool back = false;
+
+            std::vector<T> matrices() const {
+                std::vector<T> all = make();
+                for (T& w : all) {
+                    w = back ? w.t() : w;
                 }
-                return s;
-            }()));
+                return all;
+            }
+        };
+
+        // The places of each column that are not 0.
+        Weighing::Axis taps_of(const T& matrix) {
+            const T w = matrix.t().contiguous();
+            const int64_t out = w.size(0), in = w.size(1);
+            const float* p = w.data_ptr<float>();
+            Weighing::Axis axis{in, out, 1, {}, {}};
+            for (int64_t i = 0; i < out; ++i) {
+                axis.taps = (
+                    std::max<int64_t>(
+                        axis.taps, in - std::count(p + i * in, p + (i + 1) * in, 0.f)
+                    )
+                );
+            }
+            axis.from.assign(out * axis.taps, -1);
+            axis.weight.assign(out * axis.taps, 0);
+            for (int64_t i = 0; i < out; ++i) {
+                int64_t at = i * axis.taps;
+                for (int64_t j = 0; j < in; ++j) {
+                    if (p[i * in + j] != 0) {
+                        axis.from[at] = static_cast<int32_t>(j);
+                        axis.weight[at++] = p[i * in + j];
+                    }
+                }
+            }
+            return axis;
+        }
+
+        // x's last dims weighed at once, or one product with a matrix a dim.
+        void resample(const T& x, const Resizing& by, const T& out) {
+            fit(out, with_spatial(x, by.to));
+            Sizes key = by.key;
+            key.push_back(by.back);
+            if (by_taps(x, static_cast<int64_t>(by.to.size()), key, out, [&] {
+                std::vector<Weighing::Axis> axes;
+                for (const T& w : by.matrices()) {
+                    axes.push_back(taps_of(w));
+                }
+                return axes;
+            })) {
+                return;
+            }
             if (out.numel() == 0) {
                 return;
             }
+            const std::vector<T> matrices = by.matrices();
             const auto n = static_cast<int>(matrices.size());
             const bool whole = !out.is_floating_point();
             const DType last_type = whole ? DType::fp32 : held_as(out.scalar_type());
@@ -546,18 +629,10 @@ namespace knn::face {
             }
         }
 
-        std::vector<T> transposed(std::vector<T> matrices) {
-            for (T& w : matrices) {
-                w = w.t();
-            }
-            return matrices;
-        }
-
-        std::vector<T> adaptive_weights(const T& x, Ints size) {
+        std::vector<T> adaptive_weights(const Sizes& from, const Sizes& to) {
             std::vector<T> all;
-            const auto n = static_cast<int64_t>(size.size());
-            for (int64_t k = 0; k < n; ++k) {
-                const int64_t in = x.size(x.dim() - n + k), out = size[k];
+            for (size_t k = 0; k < to.size(); ++k) {
+                const int64_t in = from[k], out = to[k];
                 const T w = weights(in, out);
                 for (int64_t i = 0; i < out; ++i) {
                     const int64_t a = window_start(i, in, out);
@@ -569,6 +644,22 @@ namespace knn::face {
                 all.push_back(w);
             }
             return all;
+        }
+
+        // Of the averages from `in` to `out`, spatial sizes; `back`: their gradient's.
+        Resizing adaptive(Ints in, Ints out, bool back) {
+            const Sizes from = in.vec(), to = out.vec();
+            Sizes key{kAdaptive};
+            key.insert(key.end(), from.begin(), from.end());
+            key.insert(key.end(), to.begin(), to.end());
+            return {
+                key,
+                back ? from : to,
+                [=] {
+                    return adaptive_weights(from, to);
+                },
+                back
+            };
         }
 
         T& adaptive_avg_out(const T& x, Ints size, T& out) {
@@ -585,14 +676,14 @@ namespace knn::face {
                 std::iota(over.begin(), over.end(), x.dim() - n);
                 return at::mean_out(out, x, over, true);
             }
-            resample(x, adaptive_weights(x, size), out);
+            resample(x, adaptive(x.sizes().slice(x.dim() - n), size, false), out);
             return out;
         }
 
         template <int n>
         T& adaptive_avg_backward_out(const T& grad, const T& x, T& out) {
             const auto size = grad.sizes().slice(grad.dim() - n);
-            resample(grad, transposed(adaptive_weights(x, size)), out);
+            resample(grad, adaptive(x.sizes().slice(x.dim() - n), size, true), out);
             return out;
         }
 
@@ -626,9 +717,14 @@ namespace knn::face {
             );
         }
 
+        // Linear, a dim that keeps its size stays as it is, whatever the factor; cubic,
+        // it goes by the factor. Both as torch does.
         T interpolation(
             Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor
         ) {
+            if (kind == Kind2::linear && in == out) {
+                return at::eye(in, at::kFloat);
+            }
             const T w = weights(in, out);
             float* p = w.data_ptr<float>();
             const double scale = scale_of(in, out, corners, factor);
@@ -655,8 +751,12 @@ namespace knn::face {
             return w;
         }
 
-        // The antialiased form: the filter as wide as the step between outputs.
+        // The antialiased form: the filter as wide as the step between outputs. A dim
+        // that keeps its size stays as it is, whatever the factor.
         T smoothed(Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor) {
+            if (in == out) {
+                return at::eye(in, at::kFloat);
+            }
             const T w = weights(in, out);
             float* p = w.data_ptr<float>();
             const double scale = scale_of(in, out, corners, factor);
@@ -692,28 +792,43 @@ namespace knn::face {
 
         using Maker = T (*)(Kind2, int64_t, int64_t, bool, Factor);
 
-        std::vector<T> matrices(
+        // `in`: with the batch and the channels. `back`: the gradient's.
+        Resizing resizing(
             Maker make,
             Kind2 kind,
             Ints in,
             Ints out,
             bool corners,
-            const std::vector<Factor>& by
+            const std::vector<Factor>& by,
+            bool back = false
         ) {
-            std::vector<T> all;
-            for (size_t k = 0; k < out.size(); ++k) {
-                all.push_back(
-                    make(kind, in[in.size() - out.size() + k], out[k], corners, by[k])
-                );
+            const Sizes from = in.slice(in.size() - out.size()).vec(), to = out.vec();
+            Sizes key{
+                kResized, make == Maker(smoothed), static_cast<int64_t>(kind), corners
+            };
+            for (size_t k = 0; k < to.size(); ++k) {
+                const double factor = by[k].value_or(0);
+                key.insert(key.end(), {from[k], to[k], c10::bit_cast<int64_t>(factor)});
             }
-            return all;
+            return {
+                key,
+                back ? from : to,
+                [=] {
+                    std::vector<T> all;
+                    for (size_t k = 0; k < to.size(); ++k) {
+                        all.push_back(make(kind, from[k], to[k], corners, by[k]));
+                    }
+                    return all;
+                },
+                back
+            };
         }
 
         template <Kind2 kind, Maker make>
         T& upsample2d_out(
             const T& x, Ints size, bool corners, Factor h, Factor w, T& out
         ) {
-            resample(x, matrices(make, kind, x.sizes(), size, corners, {h, w}), out);
+            resample(x, resizing(make, kind, x.sizes(), size, corners, {h, w}), out);
             return out;
         }
 
@@ -721,38 +836,33 @@ namespace knn::face {
         T& upsample2d_backward_out(
             const T& grad, Ints size, Ints in, bool corners, Factor h, Factor w, T& out
         ) {
-            resample(
-                grad, transposed(matrices(make, kind, in, size, corners, {h, w})), out
-            );
+            resample(grad, resizing(make, kind, in, size, corners, {h, w}, true), out);
             return out;
         }
 
+        // Of 1 and 3 dims, linear.
+        Resizing linear(
+            Ints in, Ints out, bool corners, const std::vector<Factor>& by, bool back
+        ) {
+            return resizing(interpolation, Kind2::linear, in, out, corners, by, back);
+        }
+
         T& linear1d_out(const T& x, Ints size, bool corners, Factor w, T& out) {
-            resample(
-                x,
-                matrices(interpolation, Kind2::linear, x.sizes(), size, corners, {w}),
-                out
-            );
+            resample(x, linear(x.sizes(), size, corners, {w}, false), out);
             return out;
         }
 
         T& linear1d_backward_out(
             const T& grad, Ints size, Ints in, bool corners, Factor w, T& out
         ) {
-            const auto by = matrices(
-                interpolation, Kind2::linear, in, size, corners, {w}
-            );
-            resample(grad, transposed(by), out);
+            resample(grad, linear(in, size, corners, {w}, true), out);
             return out;
         }
 
         T& trilinear_out(
             const T& x, Ints size, bool corners, Factor d, Factor h, Factor w, T& out
         ) {
-            const auto by = matrices(
-                interpolation, Kind2::linear, x.sizes(), size, corners, {d, h, w}
-            );
-            resample(x, by, out);
+            resample(x, linear(x.sizes(), size, corners, {d, h, w}, false), out);
             return out;
         }
 
@@ -766,10 +876,7 @@ namespace knn::face {
             Factor w,
             T& out
         ) {
-            const auto by = matrices(
-                interpolation, Kind2::linear, in, size, corners, {d, h, w}
-            );
-            resample(grad, transposed(by), out);
+            resample(grad, linear(in, size, corners, {d, h, w}, true), out);
             return out;
         }
 
@@ -814,7 +921,8 @@ namespace knn::face {
             t.is_alias_of(grad) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
-        // For each of the last dims, the element each place of the output shows.
+        // For each of the last dims, the element each place of the output shows. As in
+        // torch one of two dims that keeps or doubles its size goes by it, not `exact`.
         template <bool exact>
         std::vector<std::vector<int32_t>> nearest(
             Ints in, Ints out, const std::vector<Factor>& by
@@ -822,8 +930,11 @@ namespace knn::face {
             std::vector<std::vector<int32_t>> all(out.size());
             for (size_t k = 0; k < out.size(); ++k) {
                 const int64_t n = in[in.size() - out.size() + k];
-                const auto scale = (
-                    static_cast<float>(scale_of(n, out[k], false, by[k]))
+                const bool sized = (
+                    !exact && out.size() == 2 && (out[k] == n || out[k] == 2 * n)
+                );
+                const auto scale = static_cast<float>(
+                    scale_of(n, out[k], false, sized ? Factor{} : by[k])
                 );
                 for (int64_t i = 0; i < out[k]; ++i) {
                     const float x = (
@@ -839,9 +950,13 @@ namespace knn::face {
             return all;
         }
 
-        // How often each place shows in turn; empty when they do not all show equally.
+        // How often each place shows in turn; empty when they do not all show equally
+        // or a copy with two dims for each of the image's has too many.
         Sizes repeats(const std::vector<std::vector<int32_t>>& at, Ints in) {
             Sizes times;
+            if (2 * in.size() > kMaxRank) {
+                return {};
+            }
             for (size_t k = 0; k < at.size(); ++k) {
                 const int64_t n = in[in.size() - at.size() + k];
                 const auto size = static_cast<int64_t>(at[k].size());
@@ -878,8 +993,63 @@ namespace knn::face {
             return all;
         }
 
+        // by_taps for the nearest elements of x or, `back`, the sums of a gradient over
+        // the places that show one. in, size: of the image and the enlarged one.
+        template <bool exact>
+        bool shown_by_taps(
+            const T& x,
+            Ints in,
+            Ints size,
+            const std::vector<Factor>& by,
+            bool back,
+            const T& out
+        ) {
+            const size_t n = size.size();
+            Sizes key{kNearest, exact, back};
+            for (size_t k = 0; k < n; ++k) {
+                const double factor = by[k].value_or(0);
+                key.insert(
+                    key.end(),
+                    {in[in.size() - n + k], size[k], c10::bit_cast<int64_t>(factor)}
+                );
+            }
+            return by_taps(x, static_cast<int64_t>(n), key, out, [&] {
+                const auto at = nearest<exact>(in, size, by);
+                std::vector<Weighing::Axis> axes;
+                for (size_t k = 0; k < n; ++k) {
+                    const int64_t from = in[in.size() - n + k];
+                    if (!back) {
+                        axes.push_back({from, size[k], 1, at[k], {}});
+                        continue;
+                    }
+                    std::vector<std::vector<int32_t>> places(from);
+                    size_t taps = 1;
+                    for (int64_t i = 0; i < size[k]; ++i) {
+                        places[at[k][i]].push_back(static_cast<int32_t>(i));
+                        taps = std::max(taps, places[at[k][i]].size());
+                    }
+                    Weighing::Axis axis{
+                        size[k], from, static_cast<int64_t>(taps), {}, {}
+                    };
+                    for (auto& each : places) {
+                        for (size_t t = 0; t < taps; ++t) {
+                            const bool there = t < each.size();
+                            axis.from.push_back(there ? each[t] : -1);
+                            axis.weight.push_back(there);
+                        }
+                    }
+                    axes.push_back(std::move(axis));
+                }
+                return axes;
+            });
+        }
+
         template <bool exact>
         T& enlarge(const T& x, Ints size, const std::vector<Factor>& by, T& out) {
+            fit(out, with_spatial(x, size));
+            if (shown_by_taps<exact>(x, x.sizes(), size, by, false, out)) {
+                return out;
+            }
             const auto at = nearest<exact>(x.sizes(), size, by);
             const Sizes times = repeats(at, x.sizes());
             if (times.empty() || !x.numel()) {
@@ -915,6 +1085,10 @@ namespace knn::face {
         T& enlarge_backward(
             const T& grad, Ints size, Ints in, const std::vector<Factor>& by, T& out
         ) {
+            fit(out, in);
+            if (shown_by_taps<exact>(grad, in, size, by, true, out)) {
+                return out;
+            }
             const auto at = nearest<exact>(in, size, by);
             const Sizes times = repeats(at, in);
             if (times.empty() || !grad.numel()) {

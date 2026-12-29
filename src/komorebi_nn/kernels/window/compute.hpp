@@ -18,6 +18,7 @@ namespace nn {
 
     struct WindowBuffers {
         uint32_t work, orders, done, drained;
+        uint32_t done_a;       // results for mover A to write
         uint32_t left, right;  // bf16's format: what SrcB takes, and SrcA
     };
 
@@ -35,6 +36,7 @@ namespace nn {
             p_(p),
             here_(p, rank),
             rows_(p, block, arena, here_),
+            turns_(p),
             arena_(arena),
             line_(here_.columns * kWindowPage),
             with_(with) {
@@ -68,6 +70,14 @@ namespace nn {
                 }
                 PACK((give(compute_, with_.drained, 1)));
             }
+#if defined(TRISC_PACK)
+            // a product counts on the first of these places: on to it, round the ring
+            for (uint32_t i = WindowTurns::left_of(p_, here_); i != 0; --i) {
+                if (!give(compute_, with_.done_a, 0)) {
+                    return false;
+                }
+            }
+#endif
             // what a product after this one counts on
             MATH((ckernel::math::_configure_default_zero_flag_state_()));
             return true;
@@ -137,7 +147,7 @@ namespace nn {
             // the token follows the tiles into L1
             TTI_STALLWAIT(p_stall::STALL_THCON, p_stall::PACK);
             ckernel::tensix_sync();
-            return give(compute_, with_.done, to);
+            return give(compute_, turns_.reader() ? with_.done_a : with_.done, to);
 #else
             return true;
 #endif
@@ -348,6 +358,7 @@ namespace nn {
         const Window& p_;
         const WindowSeat here_;
         WindowRows rows_;
+        WindowTurns turns_;  // pack's
         const uint32_t arena_, line_;
         const WindowBuffers with_;
         uint32_t shape_ = 0, base_ = 0;  // the ring's place of the row's first source

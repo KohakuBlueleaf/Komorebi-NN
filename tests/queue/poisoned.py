@@ -384,6 +384,23 @@ def pools(draw):
     return what + " and its gradient", [x], lambda x: with_gradients(call, x)
 
 
+def resizings(draw):
+    sizes = [2, draw.choice((1, 3, 32, 40)), *shape(draw, 2, sizes=(8, 15, 16, 33, 64))]
+    how = {"mode": draw.choice(("nearest", "nearest-exact", "bilinear", "bicubic"))}
+    if how["mode"][:2] == "bi":
+        how["align_corners"] = draw.random() < 0.5
+    if draw.random() < 0.5:
+        how["scale_factor"] = draw.choice((2, 3, 1.5, 0.7))
+    else:
+        how["size"] = shape(draw, 2, sizes=(1, 7, 32, 50))
+    x = values(sizes, floats(draw))
+
+    def call(x):
+        return F.interpolate(x, **how)
+
+    return f"interpolate {sizes} {how}", [x], lambda x: with_gradients(call, x)
+
+
 def updates(draw):
     """An optimizer's step: maps written in place, many at once."""
     model = nn.Linear(*shape(draw, 2, sizes=SIZES[3:]))
@@ -416,6 +433,7 @@ FAMILIES = {
     "scan": scans,
     "nonzero": places,
     "pool": pools,
+    "resize": resizings,
     "optimizer": updates,
 }
 

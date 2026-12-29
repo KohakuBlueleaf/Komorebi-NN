@@ -569,7 +569,8 @@ class Kernels(
             }
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_window(movement, block, at, work, ready, drained, rank) &&
+            return nn::read_window(movement, block, at, work, ready, drained,
+                                   results_a, rank) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -577,6 +578,7 @@ class Kernels(
                 self.work,
                 self.ready,
                 self.drained,
+                self.results_a,
                 rank,
                 self.left_a,
                 self.left_b,
@@ -587,7 +589,7 @@ class Kernels(
             """
             #include "../../window/compute.hpp"
             nn::make_window(
-                compute, rank, {work, orders, done, drained, a_bf16, b_bf16}
+                compute, rank, {work, orders, done, drained, results_a, a_bf16, b_bf16}
             );
             """,
             takes=[
@@ -595,6 +597,7 @@ class Kernels(
                 self.orders,
                 self.done,
                 self.drained,
+                self.results_a,
                 self.a_bf16,
                 self.b_bf16,
                 rank,
