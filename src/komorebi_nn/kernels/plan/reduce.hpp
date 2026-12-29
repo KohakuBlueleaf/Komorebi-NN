@@ -644,7 +644,7 @@ namespace nn::plan {
         Command command;
         uint32_t bytes = 0;
         for (const MapOutput& write : results) {
-            bytes += kPageItems << l1_shift(write.type);
+            bytes += kPageItems << item_shift(write.type);
         }
         // of a page less than a line of results comes, but where a line takes a page
         const bool few = (

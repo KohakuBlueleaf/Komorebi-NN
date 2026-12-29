@@ -247,16 +247,18 @@ namespace nn::plan {
         ) :
             program_(program), to_(to), sizes_(sizes), first_(first) {
             std::array<bool, kMapRegisters> short_f{};  // the register holds a bf16
+            std::array<bool, kMapRegisters> bytes{};    // or an integer of 0 to 255
             for (const Step& step : program.steps) {
                 const uint8_t code = code_of(step.op, step.integer);
                 if (step.op == Op::input) {
                     steps.push_back({kInput, step.dst, step.a, 0, 0});
                     short_f[step.dst] = inputs[step.a] == kBf16;
+                    bytes[step.dst] = inputs[step.a] == kU8;
                     continue;
                 }
                 if (step.op == Op::index) {
                     index(step.dst, step.a);
-                    short_f[step.dst] = false;
+                    short_f[step.dst] = bytes[step.dst] = false;
                     continue;
                 }
                 if (step.op >= Op::draw_bits && step.op <= Op::draw_normal) {
@@ -273,6 +275,7 @@ namespace nn::plan {
                         0
                     });
                     short_f[step.dst] = draw.halves;
+                    bytes[step.dst] = false;
                     continue;
                 }
                 const int count = operands_of(code);
@@ -311,10 +314,30 @@ namespace nn::plan {
                         );
                     }
                 }
+                const auto byte = [&](uint8_t from) {
+                    return (
+                        from & kScalarBit
+                            ? scalars[from & ~kScalarBit] < 256
+                            : bytes[from]
+                    );
+                };
+                const bool truth = (
+                    (code >= kEqF && code <= kLeF) || (code >= kEqI && code <= kLeI)
+                );
+                const bool some = (
+                    code == kAnd || code == kOr || code == kXor || code == kMinI ||
+                    code == kMaxI
+                );
+                const bool made_byte = (
+                    truth || (code == kAnd && (byte(made[0]) || byte(made[1]))) ||
+                    (some && byte(made[0]) && byte(made[1])) ||
+                    (code == kWhere && step.integer && byte(made[1]) && byte(made[2]))
+                );
                 steps.push_back({code, step.dst, made[0], made[1], made[2]});
                 short_f[step.dst] = stays;
+                bytes[step.dst] = made_byte;
             }
-            finish(outputs, short_f);
+            finish(outputs, short_f, bytes);
             fuse();
             flips();
             spares();
@@ -423,11 +446,12 @@ namespace nn::plan {
             }
         }
 
-        // Each output in a register, a bf16 as the packer takes it; one that another
-        // output still needs goes to a free register.
+        // Each output in a register, a bf16 as the packer takes it, of a u8 the low 8
+        // bits; one that another output still needs goes to a free register.
         void finish(
             const std::vector<uint8_t>& types,
-            const std::array<bool, kMapRegisters>& short_f
+            const std::array<bool, kMapRegisters>& short_f,
+            const std::array<bool, kMapRegisters>& bytes
         ) {
             std::array<int, kMapRegisters> used{};
             for (const uint8_t output : program_.outputs) {
@@ -447,22 +471,29 @@ namespace nn::plan {
             // come after every step that reads one
             for (size_t i = 0; i < program_.outputs.size(); ++i) {
                 uint8_t r = program_.outputs[i];
-                const bool half = types[i] == kBf16;
+                const bool half = types[i] == kBf16, byte = types[i] == kU8;
                 if (r & kScalarBit) {
-                    const uint8_t value = operand(r, program_.integer[i]);
+                    const double given = program_.scalars.at(r & ~kScalarBit);
+                    const uint32_t bits = bits_of(given, program_.integer[i]);
+                    const uint8_t value = scalar(byte ? bits & 255 : bits);
                     r = free();
                     steps.push_back({half ? kRound16 : kCopy, r, value, 0, 0});
-                } else if (half && !(used[r] == 1 && rounds(r))) {
+                } else if (
+                    (half && !(used[r] == 1 && rounds(r))) || (byte && !bytes[r])
+                ) {
                     const uint8_t whole = r;
                     if (used[whole] > 1) {
                         --used[whole];
                         r = free();
                     }
+                    const uint8_t code = (
+                        byte ? kAnd : short_f[whole] ? kHalf16 : kRound16
+                    );
                     steps.push_back({
-                        short_f[whole] ? kHalf16 : kRound16,
+                        code,
                         r,
                         whole,
-                        0,
+                        byte ? scalar(255) : uint8_t{0},
                         0
                     });
                 }
@@ -771,7 +802,7 @@ namespace nn::plan {
     // 32 elements lie together: math spreads it. The input's sizes are `place`'s.
     inline bool is_row(const View& input, const View& place) {
         const Store &from = input.store, &to = place.store;
-        if (!to.tiles || item_shift(from.type) == 0 || to.height() < 2) {
+        if (!to.tiles || to.height() < 2) {
             return false;
         }
         const int64_t width = to.width(), matrix = width * to.height();
@@ -1021,7 +1052,7 @@ namespace nn::plan {
                 });
                 return;
             }
-            page_bytes += kPageItems << l1_shift(input.store.type);
+            page_bytes += kPageItems << item_shift(input.store.type);
             const int64_t page = pages_from(input, place, false);
             if (page >= 0) {
                 reads.push_back(direct(input, page));
@@ -1078,7 +1109,7 @@ namespace nn::plan {
                 again_.push_back({
                     k,
                     slots,
-                    uint32_t(kPageItems) << l1_shift(input.store.type)
+                    uint32_t(kPageItems) << item_shift(input.store.type)
                 });
             }
             reads.push_back({input.store.address, 0, 0, kComposed, input.store.type});
@@ -1328,6 +1359,36 @@ namespace nn::plan {
         return band;
     }
 
+    // An input whose elements are those of `to` in their order, but in tiles where `to`
+    // has rows or the other way round, laid as `to` by blocks: quicker than composed.
+    inline View laid_as(
+        const Store& to,
+        const View& input,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const Store& from = input.store;
+        if (
+            from.tiles == to.tiles || from.count() != to.count() || !in_order(input) ||
+            pages_of(to) < 2
+        ) {
+            return input;
+        }
+        // a block is a line of tiles on one core; composing gives each page its own
+        const bool wide = to.width() > 512 || to.height() < 32;
+        if (to.tiles && wide && pages_of(to) <= card.cores) {
+            return input;
+        }
+        // dense rows are the same elements in any shape
+        const std::vector<int64_t>& shape = (from.tiles ? from : to).shape;
+        View source = View::whole({from.address, from.type, from.tiles, shape});
+        View made = View::whole({0, from.type, to.tiles, shape});
+        made.store.address = scratch_of(made.store, card);
+        plan_move(shape, source, made, card, commands);
+        made.store.shape = to.shape;
+        return {made.store, input.sizes, input.strides, 0};
+    }
+
     // outputs[k] = program(inputs), an input's size of 1 broadcast. `first`: where this
     // card's part begins in the whole output, for index leaves (empty: 0).
     inline void plan_map(
@@ -1358,6 +1419,10 @@ namespace nn::plan {
         const Store to = place.store;
         if (to.count() == 0) {
             return;
+        }
+        std::vector<View> laid;
+        for (const View& input : inputs) {
+            laid.push_back(laid_as(to, input, card, commands));
         }
         Command command;
         std::vector<MapOutput> writes;
@@ -1392,7 +1457,7 @@ namespace nn::plan {
                 after.push_back({made, outputs[k]});
             }
             writes.push_back(write);
-            page_bytes += kPageItems << l1_shift(type);
+            page_bytes += kPageItems << item_shift(type);
         }
         const size_t fixed = (
             sizeof(MapHead) + writes.size() * sizeof(MapOutput) +
@@ -1402,12 +1467,12 @@ namespace nn::plan {
         uint32_t band = 0;
         if (to.tiles && side.pages > card.cores) {
             std::vector<PageCost> costs;
-            for (const View& input : inputs) {
+            for (const View& input : laid) {
                 costs.push_back(cost_of(spread(input, sizes), place));
             }
             band = band_of(costs, side, card.cores);
         }
-        Feed feed(sizes, inputs, place, fixed, card, commands, band);
+        Feed feed(sizes, laid, place, fixed, card, commands, band);
         // Few pages a batch where a core has few, so that it writes the first while
         // it still reads; and where a step is long, so that compute starts sooner.
         // Not with many pages a core: a core whose writes are served slowly falls

@@ -1,5 +1,5 @@
-// A kernel's own use of the registers: pages brought from L1 as raw bits, 32 or 16 an
-// element, and packed back; the formats are set only where they change.
+// A kernel's own use of the registers: pages brought from L1 as raw bits, 32, 16 or 8
+// an element, and packed back; the formats are set only where they change.
 #pragma once
 
 #include <stdint.h>
@@ -20,30 +20,42 @@
 
 namespace nn {
 
-    // How the unpacker and packer name an element: 32 or 16 bits as they are. As a
-    // Float16_b a NaN would become an infinity and -0 a 0.
-    constexpr uint32_t format_of(bool wide) {
-        return static_cast<uint32_t>(wide ? DataFormat::Int32 : DataFormat::UInt16);
+    // The bits of an element: `wide` as a bool is one of the first two.
+    enum Width : uint8_t { kHalfWidth = 0, kFullWidth = 1, kByteWidth = 2 };
+
+    // How the unpacker and packer name an element: its bits as they are. As a Float16_b
+    // a NaN would become an infinity and -0 a 0. A byte is a 32-bit integer in a
+    // register; pack makes 255 of what is over 255 or negative.
+    constexpr uint32_t format_of(uint8_t width) {
+        return (
+            static_cast<uint32_t>(
+                width == kFullWidth
+                    ? DataFormat::Int32
+                    : width == kByteWidth
+                        ? DataFormat::UInt8
+                        : DataFormat::UInt16
+            )
+        );
     }
 
-    constexpr uint32_t page_words(bool wide) {
-        return (wide ? 4096 : 2048) / 16;
+    constexpr uint32_t page_words(uint8_t width) {
+        return (width == kFullWidth ? 4096 : width == kByteWidth ? 1024 : 2048) / 16;
     }
 
-    // The registers as two banks, or as one (kSync).
-    template <DstSync kSync>
+    // The registers as two banks, or as one (kSync); kBytes: pages of bytes come too.
+    template <DstSync kSync, bool kBytes = false>
     class Registers {
     public:
         Registers() {
 #if defined(TRISC_MATH)
             _llk_math_pack_sync_init_<kSync, true>();
             _llk_math_eltwise_unary_datacopy_init_<DataCopyType::A2D, true>(
-                4, format_of(false)
+                4, format_of(kHalfWidth)
             );
             _llk_math_eltwise_unary_sfpu_init_once_();
 #elif defined(TRISC_PACK)
             _llk_pack_dest_init_<kSync, true>();
-            _llk_pack_init_<>(format_of(true), 16, 32, 4, 1, false);
+            _llk_pack_init_<>(format_of(kFullWidth), 16, 32, 4, 1, false);
 #endif
         }
 
@@ -59,28 +71,32 @@ namespace nn {
         }
 
     protected:
-        // Whether the formats at hand are not those of `wide` elements.
-        bool changes(bool wide) {
-            const uint8_t now = wide ? 2 : 1;
-            const bool changed = now != format_;
-            format_ = now;
+        // Whether the formats at hand are not those of such elements.
+        bool changes(uint8_t width) {
+            const bool changed = width != format_;
+            format_ = width;
             return changed;
         }
 
 #if defined(TRISC_UNPACK)
-        void bring(uint32_t at, bool wide) {
-            const uint32_t format = format_of(wide);
-            if (changes(wide)) {
+        void bring(uint32_t at, uint8_t width) {
+            const uint32_t format = format_of(width);
+            if (changes(width)) {
                 _llk_unpack_reconfig_data_format_srca_impl_<
                     true,
                     p_dim_stride_target::FACE_ROW_MAJOR>(
-                        format, format, page_words(wide)
+                        format, format, page_words(width)
                     );
-                _llk_unpack_A_init_<
-                    BroadcastType::NONE,
-                    false,
-                    EltwiseBinaryReuseDestType::NONE,
-                    true>(0, 0, ckernel::DEFAULT_TENSOR_SHAPE, format, format);
+                // 32 bits go into Dst, others by way of SrcA: a program for each
+                const uint8_t way = width == kFullWidth;
+                if (way != way_) {
+                    way_ = way;
+                    _llk_unpack_A_init_<
+                        BroadcastType::NONE,
+                        false,
+                        EltwiseBinaryReuseDestType::NONE,
+                        true>(0, 0, ckernel::DEFAULT_TENSOR_SHAPE, format, format);
+                }
             }
             _llk_unpack_A_<
                 BroadcastType::NONE,
@@ -90,10 +106,14 @@ namespace nn {
         }
 #elif defined(TRISC_MATH)
         // The page unpack brings next, in register `to`; a bf16 in the low half.
-        void brought(uint32_t to, bool wide) {
-            const uint32_t format = format_of(wide);
-            if (changes(wide)) {
+        void brought(uint32_t to, uint8_t width) {
+            const uint32_t format = format_of(width);
+            if (changes(width)) {
                 _llk_math_reconfig_data_format_srca_<true>(format);
+            }
+            if (kBytes && width == kByteWidth) {
+                copy_bytes(to);
+                return;
             }
             _llk_math_eltwise_unary_datacopy_<
                 DataCopyType::A2D,
@@ -102,18 +122,35 @@ namespace nn {
                 BroadcastType::NONE,
                 true>(to, format, format);
         }
+
+        // The matrix unit's program copies 16 bits; bytes are added to 0, as integers.
+        static void copy_bytes(uint32_t to) {
+            math::set_dst_write_addr<
+                DstTileShape::Tile32x32,
+                UnpackDestination::SrcRegs>(to);
+#pragma GCC unroll 4
+            for (uint32_t face = 0; face < 4; ++face) {
+                TTI_ELWADD(0, 0, p_elwise::SRCB_NO_BCAST, ADDR_MOD_2, 0);
+                TTI_ELWADD(0, 0, p_elwise::SRCB_NO_BCAST, ADDR_MOD_2, 0);
+                TTI_SETRWC(p_setrwc::CLR_AB, 0, 0, 0, 0, p_setrwc::SET_AB);
+            }
+            math::clear_dst_reg_addr();
+        }
 #elif defined(TRISC_PACK)
-        void pack_page(uint32_t from, uint32_t at, bool wide) {
-            if (changes(wide)) {
-                const uint32_t format = format_of(wide);
-                _llk_pack_reconfig_data_format_<true>(format, format, page_words(wide));
+        void pack_page(uint32_t from, uint32_t at, uint8_t width) {
+            if (changes(width)) {
+                const uint32_t format = format_of(width);
+                _llk_pack_reconfig_data_format_<true>(
+                    format, format, page_words(width)
+                );
             }
             _llk_pack_<kSync, true>(from, (at >> 4) - 1);
         }
 #endif
 
     private:
-        uint8_t format_ = 0;  // of the last element: 1 bf16, 2 32 bits
+        uint8_t format_ = 0xFF;  // the last page's Width; none yet
+        uint8_t way_ = 0xFF;     // how unpack's program brings a page
     };
 
 }  // namespace nn

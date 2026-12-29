@@ -64,6 +64,23 @@ namespace knn {
             }
         }
 
+        // A face's row of 1, 2 or 4 bytes an element is one or a few vectors, no call.
+        inline void copy_run(uint8_t* to, const uint8_t* from, int64_t bytes) {
+            switch (bytes) {
+                case 16:
+                    std::memcpy(to, from, 16);
+                    return;
+                case 32:
+                    std::memcpy(to, from, 32);
+                    return;
+                case 64:
+                    std::memcpy(to, from, 64);
+                    return;
+                default:
+                    std::memcpy(to, from, bytes);
+            }
+        }
+
     }  // namespace
 
     Pages::Pages(const Tensor& tensor, int cards, int card) :
@@ -105,8 +122,9 @@ namespace knn {
 
     template <class Run>
     void Pages::each_run(int64_t page, Run run) const {
+        const bool split = step_ != inner_;
         const auto from = [&](int64_t e) {
-            return first_ + e / inner_ * step_ + e % inner_;
+            return split ? first_ + e / inner_ * step_ + e % inner_ : first_ + e;
         };
         if (layout_ == Layout::row) {
             const int64_t begin = page * kPageElements;
@@ -150,7 +168,7 @@ namespace knn {
                 std::memset(page, 0, kPageElements * width);
             }
             each_run(first + p, [&](int64_t at, int64_t element, int64_t n) {
-                std::memcpy(page + at * width, whole + element * width, n * width);
+                copy_run(page + at * width, whole + element * width, n * width);
             });
             if (page != to) {
                 encode(values.data(), to, dtype_ == DType::bfp8 ? 7 : 3);
@@ -171,7 +189,7 @@ namespace knn {
                 page = reinterpret_cast<const uint8_t*>(values.data());
             }
             each_run(first + p, [&](int64_t at, int64_t element, int64_t n) {
-                std::memcpy(whole + element * width, page + at * width, n * width);
+                copy_run(whole + element * width, page + at * width, n * width);
             });
         }
     }

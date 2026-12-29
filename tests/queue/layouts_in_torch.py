@@ -28,6 +28,8 @@ ROWS = (
     (32, 64, 512),
     (3, 100, 96),
     (40, 4, 768),
+    (1, 1, 1024),
+    (2, 1, 96),
     (2, 17, 100),
     (1, 1, 256),
     (2, 2, 4096),
@@ -95,8 +97,8 @@ def spread(x, w, b, dims):
 
 def square(w, b):
     """A matrix with w on its diagonal, whose gradient is then no sum of many terms
-    that cancel."""
-    apart = w.detach().outer(b.detach())
+    that cancel; what is beside it is small, for a row's sum of it cancels too."""
+    apart = w.detach().outer(b.detach()) / len(w) ** 0.5
     return apart + 4 * torch.diag(torch.ones_like(w)) + torch.diag(w)
 
 

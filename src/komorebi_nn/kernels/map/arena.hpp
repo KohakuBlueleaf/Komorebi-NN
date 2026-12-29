@@ -137,13 +137,13 @@ namespace nn {
             for (uint32_t i = 0; i < block.head->inputs; ++i) {
                 inputs[i] = at;
                 if (block.inputs[i].reading != kHeld) {
-                    at += batch * (kPageItems << l1_shift(block.inputs[i].type));
+                    at += batch * (kPageItems << item_shift(block.inputs[i].type));
                 }
             }
 #pragma GCC unroll 1
             for (uint32_t i = 0; i < block.head->outputs; ++i) {
                 outputs[i] = at;
-                const uint32_t page = kPageItems << l1_shift(block.outputs[i].type);
+                const uint32_t page = kPageItems << item_shift(block.outputs[i].type);
                 at += batch * (made ? made : page);
             }
             end = at;

@@ -59,6 +59,15 @@ bank address `address + p / banks * page_bytes`.
   last tiles has no defined value.
 - **row**: dense. Element l of the row-major order is element l % 1024 of page l / 1024.
 
+A new float or bool tensor of two dimensions and more lies in tiles (`CardMemory::layout_of`), one of a single row too, for
+products, attention and the norms read tiles; not where its last dimension is 1, nor where tiles would take more than
+twice the pages and 64: 128 x 1 x 1,152 and a vocabulary's logits of one place are dense. 32-bit integers (an index is read by row) and vectors are dense.
+A map's bytes are dense where all its operands of their shape are, and bytes that no operand gives a layout (from the
+host, a fill) are dense below 32 rows, for attention reads a mask of keys by row: `read_by_row`.
+A linear of one row of 1,024 takes 19 us in a row, 33 when it was copied into tiles and back; attention of one query
+44 for 59. What makes dense pages of one row in tiles reads each tile's two half rows: a sum over the row 27 for 9.
+The norms' statistics and gradients of one row stay dense, as their kernels write them.
+
 A view is sizes, strides and an offset in elements of the storage's row-major order, whatever
 its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and i32 (4) or u8 (1).
 
@@ -236,6 +245,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 
 - An input's dimension of size 1 is broadcast. A bf16 is an fp32 in a register and is rounded
   once, to nearest even, when it is written; a u8 is a 32-bit integer.
+- Bytes pass unpack and pack as bytes. Pack makes 255 of what does not fit, so a u8 output that
+  may be over 255 or negative gets a step `& 255`; a comparison's and a mask's needs none.
 - Outputs have one shape. One that is not whole pages of its storage goes through a `scratch`
   storage and a write; the neighbours in its pages stay. An output may be the view of an input;
   a write that adds is such a map.
@@ -285,6 +296,10 @@ pages is read as it lies, one element is read once, and any other view is compos
 of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
+
+An input of the output's elements in the same order but in the other layout, as a mask in tiles made
+into 32-bit integers, is first laid as the output by the blocks of a move (`laid_as`), unless it is
+at most a page a core of wide tiles: there composing is quicker.
 
 A batch is 4 pages where a core has at most 12 pages, and where a step is a function or a
 quotient and it has at most 64: the first write then starts while the rest is read, and the
@@ -821,7 +836,7 @@ One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one 
 
 Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
 
-**One dense row.** A tensor [.., 1, W], a token of a decode, lies side by side, and so does its y. `RowNorm::dense` lets
+**One dense row.** A tensor [.., 1, W] that lies side by side, as a view of a vector, has a y that does. `RowNorm::dense` lets
 the kernel take and give it so: mover A reads 64 bytes a tile, in bf16 those of both upper faces, and moves the second
 half to the second face; the other 31 rows of the tile mean nothing. The writers put each tile's two half rows back side
 by side (`Slot::half`). One command on the row's cores instead of four or five on one, microseconds in bf16: 1 x 1 x

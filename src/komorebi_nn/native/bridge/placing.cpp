@@ -599,7 +599,12 @@ namespace knn {
                 (sizes[n - 2] % 32 == 0 && base[m - 2] % 32 == 0)
             )
         );
-        return is_float(in.dtype()) && in_order(in.view, base) && !matrices;
+        return in_order(in.view, base) && !matrices;
+    }
+
+    bool read_by_row(DType dtype, const Dims& shape) {
+        const int rank = shape.size();
+        return dtype == DType::u8 && rank > 1 && shape[rank - 2] < 32;
     }
 
 }  // namespace knn
