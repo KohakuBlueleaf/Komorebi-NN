@@ -42,6 +42,7 @@ namespace nn {
         const uint32_t lines = left ? p.block_m : p.block_n;
         const uint32_t parts = left ? p.parts_a : p.parts_b;
         const uint32_t line = p.block_t * p.block_c * tile_bytes(pages.type);
+        const uint32_t lanes = left ? p.lanes_a : p.lanes_b;
         return {
             left ? here.a : here.b,
             p.grid_x,
@@ -53,8 +54,8 @@ namespace nn {
             part_tiles(lines * p.block_t * p.block_c, parts) * tile_bytes(pages.type),
             arena + (left ? p.stage_a : p.stage_b),
             left ? p.stages_a : p.stages_b,
-            left ? p.lanes_a : p.lanes_b,
-            left ? p.hands : p.lanes_b,
+            lanes,
+            p.gather == (left ? kOfA : kOfB) ? p.hands : lanes,
             uint32_t(left ? p.swapped : 1 ^ p.swapped),
             left ? cells : cell_at(cells, kSide)
         };
@@ -74,12 +75,11 @@ namespace nn {
         Rest&... rest
     ) {
         const uint32_t lane_a = mover ^ p.swapped;
-        Gather rows(p, here, arena, core.core_noc(core.args().me, 0), lane_a);
-        Chunks chunks_a(p, here, p.gather ? &rows : nullptr, true);
-        Chunks chunks_b(p, here, nullptr, false);
-        Maker<Core, Chunks> maker_b(
-            core, b, chunks_b, 1 - lane_a, parts_of(p, false)
-        );
+        const uint32_t hand = p.gather == kOfB ? 1 - lane_a : lane_a;
+        Gather rows(p, here, arena, core.core_noc(core.args().me, 0), hand);
+        Chunks chunks_a(p, here, p.gather == kOfA ? &rows : nullptr, true);
+        Chunks chunks_b(p, here, p.gather == kOfB ? &rows : nullptr, false);
+        Maker<Core, Chunks> maker_b(core, b, chunks_b, 1 - lane_a, parts_of(p, false));
         Maker<Core, Chunks> maker_a(core, a, chunks_a, lane_a, parts_of(p, true));
         return run_all(core, rest..., maker_b, maker_a);
     }

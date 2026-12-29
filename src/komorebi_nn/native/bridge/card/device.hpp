@@ -69,6 +69,9 @@ namespace knn {
             const Window& window,
             const Operand& out
         ) override;
+        void conv_weight_grad(
+            const Operand&, const Operand&, const Window&, const Operand&
+        ) override;
 
         void reduce(
             ReduceOp op,
@@ -119,9 +122,6 @@ namespace knn {
 
         void conv_input_grad(
             const Operand&, const Operand&, const Window&, const Operand&
-        ) override;
-        void conv_weight_grad(
-            const Operand&, const Operand&, const Window&, const Tensor&
         ) override;
 
         bool runs(Call call) const override {

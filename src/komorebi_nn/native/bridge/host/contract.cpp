@@ -200,12 +200,15 @@ namespace knn::host {
     }
 
     void HostDevice::conv_weight_grad(
-        const Operand& grad, const Operand& x_in, const Window& window, const Tensor& dw
+        const Operand& grad,
+        const Operand& x_in,
+        const Window& window,
+        const Operand& dw
     ) {
         count("conv_weight_grad");
         tell(Call::conv_weight_grad);
         for (int c = 0; c < cards_; ++c) {
-            const Dims shape = dw.local(cards_, c);
+            const Dims& shape = dw.local(c);
             const Sizes s(x_in.local(c), shape, grad.local(c), window);
             const std::vector<double> g = read(grad, c), x = read(x_in, c);
             std::vector<double> w(shape.count(), 0);
@@ -213,7 +216,7 @@ namespace knn::host {
             s.products([&](int64_t yp, int64_t xp, int64_t wp) {
                 w[wp] += g[yp] * x[xp];
             });
-            store(dw, cards_, c, w);
+            store(dw, c, w);
         }
     }
 

@@ -566,6 +566,40 @@ namespace knn {
         return in.view.sizes == in.base.shape && in_order(in.view, in.base.shape);
     }
 
+    std::optional<Dims> whole_axes(const Input& in) {
+        const Dims &sizes = in.view.sizes, &whole = in.base.shape;
+        const Dims steps = whole.strides();
+        const int rank = sizes.size();
+        if (rank != whole.size()) {
+            return {};
+        }
+        Dims axes = Dims::filled(rank, -1);
+        uint32_t taken = 0;
+        int64_t first = 0;
+        for (const bool moves : {true, false}) {  // a dim of size 1 has any step
+            for (int d = 0; d < rank; ++d) {
+                if ((sizes[d] != 1) != moves) {
+                    continue;
+                }
+                const int64_t step = in.view.strides[d];
+                for (int a = 0; a < rank && axes[d] < 0; ++a) {
+                    if (
+                        !(taken >> a & 1) && sizes[d] == whole[a] &&
+                        (!moves || std::abs(step) == steps[a])
+                    ) {
+                        axes[d] = a;
+                        taken |= 1u << a;
+                    }
+                }
+                if (axes[d] < 0) {
+                    return {};
+                }
+                first += moves && step < 0 ? -step * (sizes[d] - 1) : 0;
+            }
+        }
+        return in.view.offset == first ? std::optional(axes) : std::nullopt;
+    }
+
     bool whole_tiles(const Input& in) {
         const Dims &sizes = in.view.sizes, &steps = in.view.strides;
         if (in.base.layout != Layout::tile || sizes.size() < 2 || sizes.count() == 0) {

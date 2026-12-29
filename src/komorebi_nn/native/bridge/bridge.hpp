@@ -14,7 +14,8 @@
 // A result keeps the memory order of its operands, as torch's strides do: map, cast,
 // normalize and concat run in the order of their first operand that is not broadcast
 // (concat: the largest) and return the result in it; images made by conv,
-// conv_input_grad and max_pool are channels last; attention's output lies as q does.
+// conv_input_grad and max_pool are channels last; conv_weight_grad's lies [.., O, C];
+// attention's output lies as q does.
 // These return an Input: a new dense tensor and the view of it that has the asked
 // shape. Everything else returns a Tensor, in row-major order.
 //
@@ -283,7 +284,7 @@ namespace knn {
             int64_t groups,
             DType dtype
         );
-        Tensor conv_weight_grad(
+        Input conv_weight_grad(
             const Input& grad,
             const Input& x,
             const Dims& w_shape,
@@ -496,11 +497,15 @@ namespace knn {
         };
 
         // A convolution's weight [O, I, ..] from its kept copy [.., I, O]: tiles that a
-        // product reads in place; or [.., O, I], rounded; `bits`: Joined::with().
+        // product reads in place; or [.., O, I], rounded; `bits`: Joined::with(). The
+        // weight may have its channels exchanged and its taps turned round.
         Operand weight(const Input& in, Placement at, int bits);
         // `in` contiguous; or, where `bits` is not 0, rounded to so many and its groups
         // joined (Joined::with()), in tiles whose lines may be wider than in's.
         Tensor laid(const Operand& in, int bits);
+        // The same from the kept copy `across`, whose matrices are those turned: its
+        // numbers are rounded already.
+        Tensor turned(const Tensor& across, int64_t rows, int bits);
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.
         Operand new_like(

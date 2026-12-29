@@ -83,7 +83,8 @@ namespace knn::face {
             at::ScalarType dtype
         ) {
             const int64_t n = w.dim() - 2, out = w.size(0), in = w.size(1) * groups;
-            if (tiles(win, w.sizes(), groups)) {
+            const bool one = c10::multiply_integers(w.sizes().slice(2)) == 1;
+            if (!one && tiles(win, w.sizes(), groups)) {
                 std::vector<int64_t> apart{grad.size(0)}, back(2 * n + 2),
                     whole{grad.size(0), in};
                 for (int64_t i = 0; i < n; ++i) {
@@ -293,7 +294,10 @@ namespace knn::face {
             at::ScalarType dtype
         ) {
             Bridge& b = bridge();
-            if (!b.device().runs(Call::conv_weight_grad)) {
+            // of patches: a product of two whole matrices
+            if (
+                !b.device().runs(Call::conv_weight_grad) || tiles(win, w_sizes, groups)
+            ) {
                 return composed_weight_grad(grad, x, w_sizes, win, groups, dtype);
             }
             const DType held = held_as(dtype);

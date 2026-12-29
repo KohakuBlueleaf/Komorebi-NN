@@ -1,4 +1,4 @@
-// The rows a product's left operand is read from: output row i and tap t read row
+// The rows a product's gathered operand is read from: output row i and tap t read row
 // i * stride + t * dilation - padding of a storage, in each dimension, or zeros.
 #pragma once
 
@@ -232,9 +232,10 @@ namespace nn::plan {
         }
 
         // Of chunks of `count` tile rows and `taps` taps: the most source tile rows and
-        // table pages, and the rows the chunks of a block row read on average.
+        // table pages of one, its words where rows lie in any places, and the rows the
+        // chunks of a block row read on average.
         struct Need {
-            uint32_t rows, pages;
+            uint32_t rows, pages, words;
             double read;
         };
 
@@ -244,16 +245,18 @@ namespace nn::plan {
                 return found->second;
             }
             const Places& places = places_of(count);
-            Need need{1, 0, 0};
+            Need need{1, 0, 0, 0};
             std::vector<uint32_t> words(places.at.size());  // of the block row at each
+            uint32_t most_cuts = 0;
             uint64_t read = 0;
             for (int64_t first = 0; first < taps_; first += taps) {
                 const int64_t end = std::min<int64_t>(first + taps, taps_);
-                uint32_t rows = 0, runs = 0;
+                uint32_t rows = 0, runs = 0, cuts = 0;
                 const auto count_in = [&](int64_t i, int by) {
                     for (int64_t t = first; t < end; ++t) {
                         const size_t at = i * taps_ + t;
                         runs += by * int(runs_[at]);
+                        cuts += by * int(starts_[at + 1] - starts_[at]);
                         for (uint32_t r = starts_[at]; r < starts_[at + 1]; ++r) {
                             uint32_t& times = held_[reads_[r]];
                             rows += by > 0 ? times == 0 : -(times == 1);
@@ -273,6 +276,7 @@ namespace nn::plan {
                         count_in(to, 1);
                     }
                     need.rows = std::max(need.rows, rows);
+                    most_cuts = std::max(most_cuts, cuts);
                     words[n] += 2 + rows + runs;
                     read += uint64_t(rows) * places.times[n];
                 }
@@ -282,8 +286,38 @@ namespace nn::plan {
             }
             const uint32_t most = *std::max_element(words.begin(), words.end());
             need.pages = (most * 4 + kTablePage - 1) / kTablePage;
+            need.words = most + most_cuts;
             need.read = double(read) / (std::max<int64_t>(tiles_ - count, 0) + 1);
             return needs_[{count, taps}] = need;
+        }
+
+        // Of a gathered b: the channel tiles that a block of the columns meets, the
+        // most and on average.
+        struct Touched {
+            uint32_t most;
+            double mean;
+        };
+
+        const Touched& touched(const Product& p) {
+            const uint32_t bands = column_bands(p);
+            const auto [at, added] = touched_.try_emplace({bands, p.block_n});
+            if (added) {
+                uint64_t sum = 0, blocks = 0;
+                uint32_t most = 0;
+                for (uint32_t b = 0; b < bands; ++b) {
+                    const Band all = band(p.columns, bands, b);
+                    for (uint32_t in = 0; in < all.count; in += p.block_n) {
+                        const Band some = ProductBlock::cut(all, false, in, p.block_n);
+                        const uint32_t last = (some.first + some.count - 1) / p.fan;
+                        const uint32_t wide = last - some.first / p.fan + 1;
+                        most = std::max(most, wide);
+                        sum += wide;
+                        ++blocks;
+                    }
+                }
+                at->second = {most, double(sum) / blocks};
+            }
+            return at->second;
         }
 
         // The words of `p`'s table: for each block row where each piece's part begins;
@@ -293,6 +327,9 @@ namespace nn::plan {
                 throw std::invalid_argument(
                     "conv: x has over 2^21 tile rows of positions; convolve it in parts"
                 );
+            }
+            if (p.gather == kOfB) {
+                return table_of_walks(p);
             }
             const uint32_t bands = row_bands(p);
             const size_t each = size_t(p.table_pages) * kTablePage / 4;
@@ -317,7 +354,20 @@ namespace nn::plan {
                             held = sources(block, p.keeps_rows ? all : taps);
                             read.assign(held.size(), false);
                         }
-                        end = fill(block, taps, held, read, end);
+                        const auto place = [&](uint32_t row) -> uint32_t {
+                            return (
+                                std::lower_bound(held.begin(), held.end(), row) -
+                                held.begin()
+                            );
+                        };
+                        std::vector<uint32_t> reads;
+                        for (const uint32_t row : sources(block, taps)) {
+                            if (!read[place(row)]) {
+                                read[place(row)] = true;
+                                reads.push_back(row);
+                            }
+                        }
+                        end = fill(block, taps, reads, place, end);
                     }
                 }
             }
@@ -325,6 +375,60 @@ namespace nn::plan {
         }
 
     private:
+        // Of a gathered b: a part for each chunk of each share, in the channels' order.
+        // A walk's next chunk finds in their places the rows that this one held.
+        std::vector<uint32_t> table_of_walks(const Product& p) const {
+            const uint32_t shares = uint32_t(p.split_x) * p.split_y;
+            const uint32_t many = shares * p.groups, walks = walkers(p);
+            const size_t each = size_t(p.table_pages) * kTablePage / 4;
+            std::vector<uint32_t> words(
+                (many + p.table_each - 1) / p.table_each * each
+            );
+            const Band taps{0, p.fan};
+            constexpr uint32_t kFree = ~0u;
+            uint32_t* end = nullptr;
+            for (uint32_t share = 0; share < shares; ++share) {
+                const Band channels = band(p.channels, shares, share);
+                std::vector<uint32_t> held;  // the row at each place
+                uint32_t next = 0;           // the walk that begins next
+                for (uint32_t group = 0; group < p.groups; ++group) {
+                    if (next < walks && group == walked(p, next)) {
+                        held.assign(p.raw_rows, kFree);
+                        ++next;
+                    }
+                    const uint32_t number = share * p.groups + group;
+                    const uint32_t in = number % p.table_each;
+                    uint32_t* const begin = &words[number / p.table_each * each];
+                    end = in == 0 ? begin + p.table_each : end;
+                    begin[in] = end - begin;
+                    const Band block = (
+                        ProductBlock::cut(channels, false, group * p.block_c, p.block_c)
+                    );
+                    const std::vector<uint32_t> rows = sources(block, taps);
+                    const auto place = [&](uint32_t row) -> uint32_t {
+                        return std::find(held.begin(), held.end(), row) - held.begin();
+                    };
+                    for (uint32_t& row : held) {
+                        if (!std::binary_search(rows.begin(), rows.end(), row)) {
+                            row = kFree;
+                        }
+                    }
+                    std::vector<uint32_t> reads;
+                    for (const uint32_t row : rows) {
+                        if (place(row) == held.size()) {
+                            // behind the row before it, for runs that go on into it
+                            const size_t next = row == 0 ? 0 : place(row - 1) + 1;
+                            const bool open = next < held.size() && held[next] == kFree;
+                            held[open ? next : place(kFree)] = row;
+                            reads.push_back(row);
+                        }
+                    }
+                    end = fill(block, taps, reads, place, end);
+                }
+            }
+            return words;
+        }
+
         // The places where a block row is counted, each for `times` places: itself and
         // those some periods on.
         struct Places {
@@ -332,8 +436,9 @@ namespace nn::plan {
             std::vector<uint32_t> times;
         };
 
-        // Sets the tile rows after which an image's lines, and after which whole images,
-        // lie the same in their tiles and source rows, and which rows repeat those.
+        // Sets the tile rows after which an image's lines, and after which whole
+        // images, lie the same in their tiles and source rows, and which rows repeat
+        // those.
         void find_periods() {
             const RowAxis& inner = source_.axes.back();
             int64_t lines = 32 / std::gcd<int64_t>(inner.room, 32);
@@ -354,7 +459,9 @@ namespace nn::plan {
                 );
                 const RowAxis& batch = source_.axes[source_.axes.size() - 3];
                 int64_t images = 32 / std::gcd<int64_t>(rows, 32);
-                images *= 32 / std::gcd<int64_t>(images * batch.stride * batch.step, 32);
+                images *= (
+                    32 / std::gcd<int64_t>(images * batch.stride * batch.step, 32)
+                );
                 periods_[1] = images * rows / 32;
                 mark(1, images * batch.stride * batch.step);
             }
@@ -457,39 +564,39 @@ namespace nn::plan {
             return rows;
         }
 
-        // One piece's part of the table, `held` the rows it finds in L1 and `read`
-        // those that earlier pieces have read; returns its end.
+        // One piece's part of the table: the rows it `reads`, then the runs of its
+        // tiles; `place` tells where a row is in L1. Returns its end.
+        template <typename Place>
         uint32_t* fill(
             const Band& block,
             const Band& taps,
-            const std::vector<uint32_t>& held,
-            std::vector<bool>& read,
+            const std::vector<uint32_t>& reads,
+            const Place& place,
             uint32_t* words
         ) const {
-            const auto place = [&](uint32_t row) -> uint32_t {
-                return std::lower_bound(held.begin(), held.end(), row) - held.begin();
-            };
-            uint32_t& count = *words++;
-            count = 0;
-            for (const uint32_t row : sources(block, taps)) {
-                const uint32_t at = place(row);
-                if (!read[at]) {
-                    read[at] = true;
-                    *words++ = row | at << kRowBits;
-                    ++count;
-                }
+            *words++ = reads.size();
+            for (const uint32_t row : reads) {
+                *words++ = row | place(row) << kRowBits;
             }
             for (uint32_t i = block.first; i < block.first + block.count; ++i) {
                 for (uint32_t t = taps.first; t < taps.first + taps.count; ++t) {
                     uint32_t* const begin = words;
                     each(i, t, [&](uint32_t to, int64_t from, uint32_t n) {
-                        uint32_t word = to << 16 | (n - 1) << 21;
                         if (from < 0) {
-                            word |= Span::kZero;
-                        } else {
-                            word |= place(from / 32) * 32 + from % 32;
+                            *words++ = to << 16 | (n - 1) << 21 | Span::kZero;
+                            return;
                         }
-                        *words++ = word;
+                        const uint32_t row = from / 32, line = from % 32;
+                        const uint32_t here = place(row), left = 32 - line;
+                        if (n > left && place(row + 1) != here + 1) {
+                            *words++ = to << 16 | (left - 1) << 21 | (here * 32 + line);
+                            *words++ = (
+                                (to + left) << 16 | (n - left - 1) << 21 |
+                                place(row + 1) * 32
+                            );
+                            return;
+                        }
+                        *words++ = to << 16 | (n - 1) << 21 | (here * 32 + line);
                     });
                     if (words == begin) {  // a tile of padding
                         *words++ = Span::kZero;
@@ -508,6 +615,7 @@ namespace nn::plan {
         std::vector<uint8_t> repeats_[2];
         std::map<uint32_t, Places> places_;
         std::map<std::pair<uint32_t, uint32_t>, Need> needs_;
+        std::map<std::pair<uint32_t, uint32_t>, Touched> touched_;
         int64_t most_ = 0, periods_[2] = {1, 0};
         uint64_t total_ = 0;
     };

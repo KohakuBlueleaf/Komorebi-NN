@@ -62,8 +62,10 @@ view of it that has the asked shape.
   of an output. Heads split from a projection are then joined again by a view. The face asks `attends` and
   `attends_backward` about each call, and makes what the device does not take of `matmul` and `softmax`
   (`face/attention.cpp`).
-- The face asks `Device::runs` about `conv_input_grad` and `conv_weight_grad`, and makes them of `conv` and `matmul`
-  where there is no kernel (`face/convolution.cpp`).
+- The face asks `Device::runs` about `conv_input_grad`, and makes it of `conv` where there is no kernel
+  (`face/convolution.cpp`): the gradient, spread by the stride, under the weight with its channels exchanged and its
+  taps turned round. The gradients of a convolution over patches, whose windows do not overlap, are products.
+- `conv_weight_grad`'s result lies [.., O, C], a matrix for each of the kernel's taps, and is seen as the weight is.
 - Everything else returns row-major order.
 
 ## Several cards

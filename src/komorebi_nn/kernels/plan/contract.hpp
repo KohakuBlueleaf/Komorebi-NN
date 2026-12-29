@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include "../common/groups.h"
 #include "../contract/product.h"
 #include "move.hpp"
 #include "source.hpp"
@@ -65,6 +66,9 @@ namespace nn::plan {
         double held = 0.565;     // of a chunk that serves all blocks, before compute begins
         double read = 667;       // a tile read by its faces
         double copy = 37.4;      // a run of rows copied in L1
+        // Of a gathered b, where a run serves few channels: the run beside its copies,
+        // and a tap of a row of tiles, of which only some columns may be the block's.
+        double run = 25, tap = 90;
         double clear = 678;      // a tile's padding made zero
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 64, along = 70, over = 108, sent = 40;
@@ -107,6 +111,24 @@ namespace nn::plan {
     // Bytes of a tile of what is added to the result.
     inline uint32_t added_bytes(const Product& p) {
         return p.adds ? tile_bytes(p.plus_type) : 0;
+    }
+
+    inline bool gathers_b(const Product& p) {
+        return p.gather == kOfB;
+    }
+
+    // Tiles of sums that a core adds up for the others of its band, a block.
+    inline double added_of(const Product& p) {
+        const double shares = p.split_x * p.split_y;
+        const double sums = (
+            double(up(p.rows, row_bands(p))) * columns_most(p) * p.turns
+        );
+        // few tiles for many cores: one of them adds up a tile of every other
+        return (
+            gathers_b(p)
+                ? std::max(sums, blocks_of(p) * (shares - 1) * place_sums(p))
+                : sums
+        );
     }
 
     // What all cores write, and read to add to it.
@@ -182,16 +204,34 @@ namespace nn::plan {
             return uint64_t(part_tiles(lines * inner, parts)) * (line / inner);
         };
         place(p.stage_a, stage(p.block_m, p.parts_a, line_a) * p.hands * p.stages_a);
-        place(p.stage_b, stage(p.block_n, p.parts_b, line_b) * p.lanes_b * p.stages_b);
+        place(
+            p.stage_b,
+            stage(p.block_n, p.parts_b, line_b) * (gathers_b(p) ? p.hands : p.lanes_b) *
+                p.stages_b
+        );
         if (p.gather) {
-            const Copies::Need need = copies->need(p.block_m, p.block_t);
-            p.raw_rows = copies->need(p.block_m, held_taps(p)).rows;
-            p.table_pages = need.pages;
-            place(p.at_table, uint64_t(need.pages) * kTablePage * p.hands);
+            const uint32_t lines = gathers_b(p) ? p.block_c : p.block_m;
+            const uint32_t taps = gathers_b(p) ? p.fan : p.block_t;
+            const Copies::Need need = copies->need(lines, taps);
+            p.raw_rows = (
+                gathers_b(p) ? need.rows : copies->need(lines, held_taps(p)).rows
+            );
+            const uint32_t wide = gathers_b(p) ? copies->touched(p).most : p.block_c;
+            const uint32_t pages = (
+                gathers_b(p) ? up(need.words * 4, kTablePage) : need.pages
+            );
+            if (wide > 255 || pages > 0xFFFF) {
+                return false;
+            }
+            p.raw_wide = wide;
+            p.table_pages = pages;
+            p.table_each = std::max(kTablePage / 4 / need.words, 1u);
+            place(p.at_table, uint64_t(p.table_pages) * kTablePage * p.hands);
             place(p.at_zero, kZeroBytes * p.hands);
             place(
                 p.at_raw,
-                uint64_t(p.raw_rows) * p.block_c * tile_bytes(p.a.type) * p.hands
+                uint64_t(p.raw_rows) * p.raw_wide *
+                    tile_bytes(gathers_b(p) ? p.b.type : p.a.type) * p.hands
             );
         }
         place(p.at_a, uint64_t(a) * p.slots_a);
@@ -243,7 +283,7 @@ namespace nn::plan {
             cycles += sums / shares * (costs.finish + (p.flipped ? costs.flip : 0));
         }
         if (shares > 1) {
-            cycles += blocks_of(p) * costs.exchange + sums * costs.share;
+            cycles += blocks_of(p) * costs.exchange + added_of(p) * costs.share;
         }
         if (p.adds) {
             cycles += blocks_of(p) * costs.chunk + sums / shares * costs.begin;
@@ -360,9 +400,10 @@ namespace nn::plan {
                         pages.push_back(first + c);
                     }
                 }
+                const uint32_t columns = gathers_b(p) ? p.columns / p.fan : p.columns;
                 at->second = {
                     hot_of(p.rows, p.a.row, pages, p.a.column, banks_),
-                    hot_of(p.columns, p.b.column, pages, p.b.row, banks_)
+                    hot_of(columns, p.b.column, pages, p.b.row, banks_)
                 };
             }
             return at->second;
@@ -376,7 +417,7 @@ namespace nn::plan {
     // Bytes of the operands that all cores read, a bank's waits counted in.
     struct Reads {
         double a, b;
-        double tiles_a;  // of a, each bank as quick as the others
+        double gathered;  // tiles by their faces, each bank as quick as the others
     };
 
     // `held`: the taps whose rows a gather's maker holds.
@@ -388,8 +429,23 @@ namespace nn::plan {
         uint32_t held
     ) {
         const double k = double(p.channels) * p.taps * p.runs;
-        double a = p.rows * k * (p.held_a ? 1 : p.across);
-        if (p.gather) {
+        double a = p.rows * k * (p.held_a ? 1 : p.across), gathered = 0;
+        double b = p.columns * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
+        if (gathers_b(p)) {  // each walk's rows once
+            const uint32_t walks = walkers(p), shares = p.split_x * p.split_y;
+            const uint32_t each = (
+                std::max<uint32_t>(up(up(p.channels, shares), walks), p.block_c)
+            );
+            const double groups = (
+                double(p.cells) * column_bands(p) * shares * copies_of_b(p)
+            );
+            b = (
+                copies->need(std::min(each, p.channels), p.fan).read * walks *
+                copies->touched(p).mean * p.across * (p.held_b ? 1 : p.down) *
+                p.turns * groups * costs.gathered
+            );
+            gathered = b;
+        } else if (p.gather) {
             const double groups = (
                 double(p.cells) * row_bands(p) * p.split_x * p.split_y
             );
@@ -397,12 +453,12 @@ namespace nn::plan {
                 copies->need(p.block_m, held).read * p.block_c / p.pieces *
                 (p.held_a ? p.turns : chunks_of(p)) * groups * costs.gathered
             );
+            gathered = a;
         }
-        const double b = p.columns * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
         return {
             a * tile_bytes(p.a.type) * (1 + (hot.a - 1) * costs.hot),
             b * tile_bytes(p.b.type) * (1 + (hot.b - 1) * costs.hot),
-            a
+            gathered
         };
     }
 
@@ -449,20 +505,42 @@ namespace nn::plan {
         );
 
         // A mover's own work: the caster's, or its share of the parts it makes.
+        const double cores_b = double(row_bands(p)) / copies_of_b(p);
         const double makers_a = (
-            std::min((p.stages_a ? double(column_bands(p)) : 1.0) * p.hands, parts_a)
+            gathers_b(p)
+                ? std::min(double(p.lanes_a), parts_a)
+                : std::min(
+                    (p.stages_a ? double(column_bands(p)) : 1.0) * p.hands, parts_a
+                )
         );
-        const double makers_b = std::min(double(p.lanes_b), parts_b);
-        double make_a = a * costs.issue;
-        if (p.gather) {
-            make_a = (
-                reads.tiles_a / groups_a * costs.read +
-                a * 2 * copies->runs() * costs.copy
+        // Parts of a gathered b come in rounds, one of each maker; the last round may
+        // be fewer or smaller ones.
+        const double rounds = std::ceil(parts_b / (cores_b * p.hands));
+        const double makers_b = (
+            gathers_b(p)
+                ? k * parts_b / p.groups / (rounds * p.block_c)
+                : std::min(double(p.lanes_b), parts_b)
+        );
+        // Rows are read by their faces and copied; a maker makes no tiles while it
+        // waits for them.
+        const auto gather = [&](double tiles, double bytes, double groups) {
+            return (
+                reads.gathered / groups * costs.read +
+                tiles * 2 * copies->runs() * costs.copy +
+                bytes / costs.dram * costs.serial
             );
-            // A maker makes no tiles while it waits for its rows.
-            make_a += bytes_a / costs.dram * costs.serial;
-        }
+        };
+        const double make_a = (
+            p.gather == kOfA ? gather(a, bytes_a, groups_a) : a * costs.issue
+        );
         double make_b = b * costs.issue;
+        if (gathers_b(p)) {
+            const double wide = double(p.columns) / column_bands(p) / p.across;
+            make_b = (
+                gather(b, bytes_b, groups_b) +
+                b * p.fan / wide * (costs.tap + copies->runs() * costs.run)
+            );
+        }
         if (p.rest != 0 && p.fidelity != kVector) {
             make_b += (
                 p.block_n * p.block_t * std::ceil(double(p.block_c) / p.each) *
@@ -497,8 +575,12 @@ namespace nn::plan {
         const auto places = [&](bool held, uint32_t slots, double fill) {
             return held || slots >= streams ? 0.0 : streams * (used + fill) / slots;
         };
-        const double places_a = p.gather ? 0 : places(p.held_a, p.slots_a, refill_a);
-        const double places_b = places(p.held_b, p.slots_b, refill_b);
+        const double places_a = (
+            p.gather == kOfA ? 0 : places(p.held_a, p.slots_a, refill_a)
+        );
+        const double places_b = (
+            gathers_b(p) ? 0 : places(p.held_b, p.slots_b, refill_b)
+        );
 
         // Compute waits for the first chunks, and the last block's writes for it.
         const double first = (
@@ -510,7 +592,8 @@ namespace nn::plan {
         const double begins = std::max({
             std::min(first, bytes_a + bytes_b) / costs.dram,
             p.held_a ? costs.held * refill_a : 0,
-            p.held_b ? costs.held * refill_b : 0
+            p.held_b ? costs.held * refill_b : 0,
+            gathers_b(p) ? make_b / makers_b / rounds : 0
         });
         const double blocks = blocks_of(p), writes = out / costs.dram / blocks;
         const double stalls = p.in_place ? (blocks - 1) * writes : 0;
@@ -606,13 +689,13 @@ namespace nn::plan {
             return part_tiles(tiles, parts) <= kMostTiles;
         };
         const uint32_t cores_a = column_bands(p), cores_b = row_bands(p);
-        p.keeps_rows = p.gather && cores_a == 1 && p.hands == 1 && p.pieces > 1;
+        p.keeps_rows = p.gather == kOfA && cores_a == 1 && p.hands == 1 && p.pieces > 1;
         return (
             one(
                 p.block_m,
                 cores_a,
                 p.held_a,
-                p.gather,
+                p.gather == kOfA,
                 p.lanes_a,
                 p.slots_a,
                 p.parts_a,
@@ -622,7 +705,7 @@ namespace nn::plan {
                 p.block_n,
                 cores_b,
                 p.held_b,
-                false,
+                gathers_b(p),
                 p.lanes_b,
                 p.slots_b,
                 p.parts_b,
@@ -723,12 +806,16 @@ namespace nn::plan {
             if (!lay_out(p, card.arena, copies)) {
                 return false;
             }
+            const uint8_t stages = p.stages_b;
             for (Share& share : shares) {
                 p.share_x = share.across;
                 p.share_y = share.down;
-                if (!apart(p)) {
+                // Rows gathered for this core alone are made in their place.
+                const bool alone = gathers_b(p) && copies_of_b(p) == row_bands(p);
+                if (!apart(p) || (alone && p.hands > p.lanes_b)) {
                     continue;
                 }
+                p.stages_b = alone ? 0 : stages;
                 if (!share.told) {
                     share.sends = sends_of(p, card, costs);
                     share.hot = banks.of(p);
@@ -742,21 +829,30 @@ namespace nn::plan {
                     best = p;
                 }
             }
+            p.stages_b = stages;
             return true;
         };
         const auto weigh = [&](uint32_t lanes) {
             p.lanes_a = lanes == 2 ? 2 : 1;
             p.lanes_b = lanes == 3 ? 2 : 1;
             // Both movers make what one casts: a gathered chunk is passed to it.
-            p.hands = lanes == 2 || lanes == 4 ? 2 : 1;
-            if (lanes == 4 && (!p.gather || column_bands(p) == 1)) {
+            p.hands = lanes == (gathers_b(p) ? 3 : 2) || lanes == 4 ? 2 : 1;
+            const uint32_t cores = gathers_b(p) ? row_bands(p) : column_bands(p);
+            if (
+                (lanes == 4 && (!p.gather || cores == 1)) ||
+                (lanes == 2 && gathers_b(p))
+            ) {
                 return;
             }
             // NoC 0 brings the DRAM's pages down the columns, NoC 1 along the rows: a
             // caster of a column reads by the first, one of a row by the other.
+            // Rows are gathered by mover A, results written by the other.
             p.swapped = (
-                !p.gather &&
-                (p.rect_x > 1 && p.rect_y > 1 ? bytes_b > bytes_a : p.rect_x > 1)
+                p.gather
+                    ? gathers_b(p)
+                    : p.rect_x > 1 && p.rect_y > 1
+                        ? bytes_b > bytes_a
+                        : p.rect_x > 1
             );
             bool in_sums = false;  // the result in the sums' place was weighed
             for (const uint32_t slots : {8u, 6u, 4u, 3u, 2u}) {
@@ -801,8 +897,8 @@ namespace nn::plan {
         const double again_a = held && p.down == 1 ? 1 : p.across;
         const double again_b = held && p.across == 1 ? 1 : p.down;
         const double reads = (
-            (p.gather ? 0 : p.rows * k * again_a * tile_bytes(p.a.type)) +
-            p.columns * k * again_b * tile_bytes(p.b.type)
+            (p.gather == kOfA ? 0 : p.rows * k * again_a * tile_bytes(p.a.type)) +
+            (gathers_b(p) ? 0 : p.columns * k * again_b * tile_bytes(p.b.type))
         );
         const double writes = out_bytes(p) / costs.dram;
         const double last = writes / blocks_of(p);
@@ -821,9 +917,10 @@ namespace nn::plan {
             p.share_y = down;
             const Hot& hot = banks.of(p);
             for (const uint32_t held : {uint32_t(p.block_t), p.taps}) {
+                p.hands = 1;  // the fewest walks through a gathered b
                 const Reads now = reads_of(p, costs, hot, copies, held);
                 reads = std::min(reads, now.a + now.b);
-                if (!p.gather) {
+                if (p.gather != kOfA) {
                     break;
                 }
             }
@@ -902,7 +999,10 @@ namespace nn::plan {
         const double a = floor.m * k * p.turns * across;
         const double b = floor.n * k * p.turns * down;
         double read = p.rows * whole * across, make = a * costs.issue;
-        if (p.gather) {
+        double read_b = p.columns * whole * floor.copies_b * down, make_b = b;
+        if (gathers_b(p)) {
+            read_b = make_b = 0;
+        } else if (p.gather) {
             const double groups = double(p.cells) * row_bands(p) * shares;
             read = (
                 copies->need(block_m, p.taps).read * k / p.taps * p.turns * down *
@@ -915,13 +1015,12 @@ namespace nn::plan {
             );
         }
         const double bytes = (
-            read * size_a + p.columns * whole * floor.copies_b * down * size_b +
-            out_bytes(p) + plus_bytes(p)
+            read * size_a + read_b * size_b + out_bytes(p) + plus_bytes(p)
         );
         return costs.start + beside({
             floor.compute,
             bytes / costs.dram,
-            std::max(make, b * costs.issue) / 2,
+            std::max(make, make_b * costs.issue) / 2,
             a * size_a / 2048 * floor.sends_a / 2,
             b * size_b / 2048 * floor.sends_b / 2
         });
@@ -1469,8 +1568,9 @@ namespace nn::plan {
         std::map<std::vector<uint8_t>, Made> made_;
     };
 
-    // Finishes the plan of `p`, whose operands, sizes and result are set: a's rows are
-    // those of `source`, or whole pages already where it is null.
+    // Finishes the plan of `p`, whose operands, sizes and result are set: a's rows, or
+    // b's where it has a fan of taps, are those of `source`; where that is null, both
+    // are whole pages already.
     inline Estimate plan_product(
         Product& p,
         RowSource* source,
@@ -1479,10 +1579,15 @@ namespace nn::plan {
         Products& products,
         std::vector<Command>& commands
     ) {
-        p.gather = 0;
+        p.gather = kNone;
+        const bool of_b = p.fan != 0;
         if (source) {
             source->join();
-            p.gather = p.runs != 1 || !whole_rows(*source, p.a, p.matrix);
+            if (of_b) {
+                p.gather = kOfB;
+            } else if (p.runs != 1 || !whole_rows(*source, p.a, p.matrix)) {
+                p.gather = kOfA;
+            }
         }
         const bool wide = p.a.type == kFp32 || p.b.type == kFp32;
         p.fidelity = wide ? kVector : fidelity;
@@ -1498,7 +1603,8 @@ namespace nn::plan {
         // Past the channels' end one operand's elements are made zero; compute does it
         // to both on the vector unit.
         const bool packed = p.b.type == kBfp8 || p.b.type == kBfp4;
-        (packed && !p.gather ? p.a : p.b).clear = p.rest != 0 && !wide;
+        const bool clears_a = of_b || (packed && !p.gather);
+        (clears_a ? p.a : p.b).clear = p.rest != 0 && !wide;
         std::fill(std::begin(p.panels), std::end(p.panels), 0xFF);
         for (size_t i = 0; i < card.panels.size() && i < kPanels; ++i) {
             p.panels[i] = card.panels[i];
@@ -1944,6 +2050,92 @@ namespace nn::plan {
         std::vector<int64_t> stride, before, dilation;
     };
 
+    // The rows of an image x [N, C, ..] that the taps of a `kernel` meet, by the pixels
+    // of the other image, of `sizes` [N, _, ..] and `inside` pixels a matrix of its
+    // storage; `pages`: x's, a step for each of `groups` of `each` channels. An x that
+    // cannot be read so is copied.
+    inline RowSource image_rows(
+        const View& x,
+        int64_t each,
+        int64_t groups,
+        const std::vector<int64_t>& kernel,
+        const Window& window,
+        const std::vector<int64_t>& sizes,
+        int64_t inside,
+        Pages& pages,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const size_t rank = x.sizes.size();
+        RowSource source;
+        // Each batch and spatial dimension is an axis of the rows.
+        const auto rows_of = [&](const View& view, int64_t held) {
+            source.axes.clear();
+            std::vector<int64_t> strides;
+            for (size_t d = 0; d < rank; ++d) {
+                if (d == 1) {
+                    continue;
+                }
+                RowAxis axis;
+                axis.size = axis.room = sizes[d];
+                axis.extent = view.sizes[d];
+                if (d > 1) {
+                    axis.taps = kernel[d - 2];
+                    axis.stride = window.stride[d - 2];
+                    axis.dilation = window.dilation[d - 2];
+                    axis.before = window.before[d - 2];
+                }
+                source.axes.push_back(axis);
+                strides.push_back(view.strides[d]);
+            }
+            source.matrix = inside;
+            return source_rows(view, strides, held, source, pages);
+        };
+        const bool even = groups == 1 || each % 32 == 0;
+        if (even && (x.sizes[1] == 1 || x.strides[1] == 1) && rows_of(x, x.sizes[1])) {
+            pages.steps[0] = each / 32;
+        } else {
+            // A copy of x channels last, each group's channels a matrix of their own.
+            int64_t pixels = x.sizes[0];
+            for (size_t d = 2; d < rank; ++d) {
+                pixels *= x.sizes[d];
+            }
+            Store store{0, x.store.type, true, {groups, pixels, each}};
+            store.address = (
+                card.scratch(pages_of(store), kPageItems << item_shift(store.type))
+            );
+            View from{x.store, {groups}, {x.strides[1] * each}, x.offset};
+            View to{store, {groups}, {pixels * each}, 0};
+            View last = x;  // the copy's first group, seen as x is
+            last.store = store;
+            last.offset = 0;
+            last.strides[1] = 1;
+            int64_t step = pixels * each;
+            for (size_t d = 0; d < rank; ++d) {
+                if (d == 1) {
+                    continue;
+                }
+                step /= x.sizes[d];
+                from.sizes.push_back(x.sizes[d]);
+                from.strides.push_back(x.strides[d]);
+                to.strides.push_back(step);
+                last.strides[d] = step;
+            }
+            from.sizes.push_back(each);
+            from.strides.push_back(x.strides[1]);
+            to.sizes = from.sizes;
+            to.strides.push_back(1);
+            plan_move(from.sizes, from, to, card, commands);
+            if (!rows_of(last, each)) {
+                throw std::logic_error("conv: the copy of x is not in rows");
+            }
+            pages.steps[0] = up(pixels, 32) * up(each, 32);
+        }
+        pages.sizes[0] = groups;
+        pages.loops = groups > 1;
+        return source;
+    }
+
     // out [N, O, ..], in tiles as [N, .., O], of x [N, C, ..], w [O, C / groups, ..],
     // bias [O] and plus as out. w's last group may go on past C and O, with zeros.
     inline Estimate plan_conv(
@@ -2012,75 +2204,21 @@ namespace nn::plan {
         p.columns = up(wide, 32);
         p.runs = groups;
 
-        // Each batch and spatial dimension is an axis of the rows.
-        const auto rows_of = [&](const View& view, int64_t held, RowSource& source) {
-            source.axes.clear();
-            std::vector<int64_t> strides;
-            for (size_t d = 0; d < rank; ++d) {
-                if (d == 1) {
-                    continue;
-                }
-                RowAxis axis;
-                axis.size = axis.room = sizes[d];
-                axis.extent = view.sizes[d];
-                if (d > 1) {
-                    axis.taps = w.sizes[d];
-                    axis.stride = window.stride[d - 2];
-                    axis.dilation = window.dilation[d - 2];
-                    axis.before = window.before[d - 2];
-                }
-                source.axes.push_back(axis);
-                strides.push_back(view.strides[d]);
-            }
-            source.matrix = out.height();
-            return source_rows(view, strides, held, source, p.a);
-        };
-        RowSource source;
-        const bool even = groups == 1 || each % 32 == 0;
-        if (
-            !even || (x.sizes[1] > 1 && x.strides[1] != 1) ||
-            !rows_of(x, x.sizes[1], source)
-        ) {
-            // A copy of x channels last, each group's channels a matrix of their own.
-            int64_t pixels = x.sizes[0];
-            for (size_t d = 2; d < rank; ++d) {
-                pixels *= x.sizes[d];
-            }
-            Store store{0, x.store.type, true, {groups, pixels, each}};
-            store.address = (
-                card.scratch(pages_of(store), kPageItems << item_shift(store.type))
-            );
-            View from{x.store, {groups}, {x.strides[1] * each}, x.offset};
-            View to{store, {groups}, {pixels * each}, 0};
-            View last = x;  // the copy's first group, seen as x is
-            last.store = store;
-            last.offset = 0;
-            last.strides[1] = 1;
-            int64_t step = pixels * each;
-            for (size_t d = 0; d < rank; ++d) {
-                if (d == 1) {
-                    continue;
-                }
-                step /= x.sizes[d];
-                from.sizes.push_back(x.sizes[d]);
-                from.strides.push_back(x.strides[d]);
-                to.strides.push_back(step);
-                last.strides[d] = step;
-            }
-            from.sizes.push_back(each);
-            from.strides.push_back(x.strides[1]);
-            to.sizes = from.sizes;
-            to.strides.push_back(1);
-            plan_move(from.sizes, from, to, card, commands);
-            if (!rows_of(last, each, source)) {
-                throw std::logic_error("conv: the copy of x is not in rows");
-            }
-            p.a.steps[0] = up(pixels, 32) * up(each, 32);
-        } else {
-            p.a.steps[0] = each / 32;
-        }
-        p.a.sizes[0] = groups;
-        p.a.loops = groups > 1;
+        const std::vector<int64_t> window_sizes(w.sizes.begin() + 2, w.sizes.end());
+        RowSource source = (
+            image_rows(
+                x,
+                each,
+                groups,
+                window_sizes,
+                window,
+                sizes,
+                out.height(),
+                p.a,
+                card,
+                commands
+            )
+        );
         const int64_t rows = source.rows();
         p.rows = p.matrix = up(rows, 32);
 
@@ -2139,6 +2277,167 @@ namespace nn::plan {
         );
         if (aside) {
             plan_move(apart.sizes, apart, lies, card, commands);
+        }
+        return time;
+    }
+
+    // An image's channels as matrices [groups, .., wide] in tiles, as they lie or by a
+    // copy: `pages` of their transposes, so that a line is `wide`'s and the pixels go
+    // along it. Returns the pixels of one matrix; the matrices of a group lie one after
+    // the other.
+    inline int64_t pixel_pages(
+        const View& image,
+        int64_t groups,
+        int64_t wide,
+        Pages& pages,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const size_t rank = image.sizes.size();
+        std::vector<int64_t> last;  // the sizes, channels last
+        std::vector<int64_t> steps;
+        for (size_t d = 0; d < rank; ++d) {
+            if (d != 1) {
+                last.push_back(image.sizes[d]);
+                steps.push_back(image.strides[d]);
+            }
+        }
+        int64_t pixels = 1;
+        for (const int64_t size : last) {
+            pixels *= size;
+        }
+        const Store& in = image.store;
+        View flat{in, last, steps, image.offset};
+        flat.sizes.push_back(image.sizes[1]);
+        flat.strides.push_back(image.strides[1]);
+        const bool lies = (
+            in.tiles && in.width() == image.sizes[1] && in_order(flat) &&
+            (groups == 1 || wide % 32 == 0)
+        );
+        Store held = in;
+        if (!lies) {
+            held = {0, in.type, true, {groups, pixels, wide}};
+            held.address = (
+                card.scratch(pages_of(held), kPageItems << item_shift(held.type))
+            );
+            View from{in, {groups}, {image.strides[1] * wide}, image.offset};
+            from.sizes.insert(from.sizes.end(), last.begin(), last.end());
+            from.strides.insert(from.strides.end(), steps.begin(), steps.end());
+            from.sizes.push_back(wide);
+            from.strides.push_back(image.strides[1]);
+            View to = View::whole({held.address, held.type, true, from.sizes});
+            to.store = held;
+            plan_move(from.sizes, from, to, card, commands);
+        }
+        pages = {};
+        pages.address = held.address;
+        pages.type = held.type;
+        pages.turned = 1;
+        pages.row = 1;
+        pages.column = up(held.width(), 32);
+        pages.loops = groups > 1;
+        pages.sizes[0] = groups;
+        pages.steps[0] = lies ? wide / 32 : int64_t(up(pixels, 32)) * up(wide, 32);
+        return held.height();
+    }
+
+    // out, a view of the sizes of a weight [O, C / groups, ..]: the gradient of the
+    // weight of a convolution of x [N, C, ..], from its result's, grad [N, O, ..]. For
+    // each tap the products grad^T x, summed over the pixels, which are the product's
+    // channels.
+    inline Estimate plan_conv_weight_grad(
+        const View& grad,
+        const View& x,
+        const Window& window,
+        const View& out,
+        Fidelity fidelity,
+        const Card& card,
+        Products& products,
+        std::vector<Command>& commands
+    ) {
+        const int64_t inputs = out.sizes[1], groups = x.sizes[1] / inputs;
+        const int64_t outputs = out.sizes[0] / groups;
+        const std::vector<int64_t> kernel(out.sizes.begin() + 2, out.sizes.end());
+        int64_t taps = 1;
+        for (const int64_t size : kernel) {
+            taps *= size;
+        }
+        // Groups of few channels are computed as one; what its groups make of each
+        // other is left where it lies.
+        const int64_t joined = groups_as_one(groups, inputs, outputs);
+        const int64_t each = inputs * joined, wide = outputs * joined;
+        Product p{};
+        p.runs = up(groups, joined);
+        const int64_t inside = pixel_pages(grad, p.runs, wide, p.a, card, commands);
+        RowSource source = (
+            image_rows(
+                x, each, p.runs, kernel, window, grad.sizes, inside, p.b, card, commands
+            )
+        );
+        p.taps = 1;
+        p.fan = taps;
+        p.rest = inside % 32;
+        p.each = up(inside, 32);
+        p.channels = up(source.rows(), 32);
+        p.rows = p.matrix = up(wide, 32);
+        p.columns = up(each, 32) * taps;
+
+        // The result: matrices [taps, wide, each] a run, as `out` lies or for a move.
+        const Store matrices{0, out.store.type, true, {p.runs, taps, wide, each}};
+        View made{matrices, {wide, each}, {each, 1}, 0};
+        made.sizes.insert(made.sizes.end(), kernel.begin(), kernel.end());
+        int64_t step = matrices.count() / p.runs;
+        for (const int64_t size : kernel) {
+            step /= size;
+            made.strides.push_back(step);
+        }
+        const bool straight = (
+            groups == 1 && out.store.tiles && out.offset == 0 &&
+            out.strides == made.strides && out.store.width() == each &&
+            out.store.height() == wide
+        );
+        made.store.address = (
+            straight
+                ? out.store.address
+                : card.scratch(
+                    pages_of(matrices), kPageItems << item_shift(matrices.type)
+                )
+        );
+        p.out.address = made.store.address;
+        p.out.type = matrices.type;
+        p.out.row = up(each, 32);
+        p.out.column = 1;
+        p.out.tap = p.out.row * p.rows;
+        p.out.loops = 1;
+        p.out.sizes[0] = p.runs;
+        p.out.steps[0] = p.out.tap * taps;
+        const Estimate time = (
+            plan_product(p, &source, fidelity, card, products, commands)
+        );
+        // Group u of run q: outputs and inputs both u groups on.
+        const auto take = [&](int64_t first, int64_t runs, int64_t count) {
+            View from = made, to = out;
+            const int64_t whole = matrices.count() / p.runs;
+            from.offset = first * whole;
+            to.offset += first * joined * outputs * out.strides[0];
+            from.sizes[0] = to.sizes[0] = outputs;
+            from.sizes[1] = to.sizes[1] = inputs;
+            const auto outer = [](View& view, int64_t size, int64_t stride) {
+                view.sizes.insert(view.sizes.begin(), size);
+                view.strides.insert(view.strides.begin(), stride);
+            };
+            outer(from, count, outputs * each + inputs);
+            outer(to, count, outputs * out.strides[0]);
+            outer(from, runs, whole);
+            outer(to, runs, joined * outputs * out.strides[0]);
+            plan_move(from.sizes, from, to, card, commands);
+        };
+        const int64_t many = groups / joined, rest = groups % joined;
+        if (!straight && many) {
+            take(0, many, joined);
+        }
+        if (!straight && rest) {
+            take(many, 1, rest);
         }
         return time;
     }

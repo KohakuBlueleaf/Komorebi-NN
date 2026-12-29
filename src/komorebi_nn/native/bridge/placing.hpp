@@ -59,6 +59,9 @@ namespace knn {
 
     // The view reads its whole base in order: as the base itself, or in another shape.
     bool is_whole(const Input& in);
+    // The view reads its whole base with the dims in another order, some of them turned
+    // round (steps below 0): which dim of the base each of its own is; else empty.
+    std::optional<Dims> whole_axes(const Input& in);
     bool in_order(const View& view, const Dims& base);
     // It reads the whole of a tensor in order, and not as matrices in tiles: what is
     // made of it lies in rows too.

@@ -403,7 +403,9 @@ movers cannot read this way is copied by a move first.
   the error: with four fp32 tiles in Dst, unpack brings a new tile for every product.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
-  with the weight until the weight is written.
+  with the weight until the weight is written. The input's gradient takes the same tiles, each turned, for
+  its channels are exchanged: a second kept copy, made of the first by one move of whole tiles. The taps are
+  turned round by the view of it, whose steps go backwards.
 - A grouped convolution of bf16 with few channels a group takes several groups as one of whole tiles of channels
   (`Bridge::Joined`): 32 groups of a depthwise one. The kept copy of the weight has zeros between them, so the image is
   read where it lies; a group for itself needs its channels copied to a tile of their own. Where the tiles of zeros are
@@ -464,6 +466,25 @@ The rest is a chunk's start, sums loaded and packed, the first chunk and the las
 of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the image, a core's block of
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
+
+### The gradient of a convolution's weight
+
+`nn::plan::plan_conv_weight_grad`: for each tap t the matrix `G^T X_t`, of the result's gradient G and the image X
+shifted by the tap, summed over all pixels. It is one product: its rows are the outputs, its columns the taps of
+each input channel side by side (`Product::fan`), and k runs over the pixels, 32 a tile. G lies in tiles as it
+is and compute turns them. The tiles of X are b, and here b is the operand the movers gather.
+
+- A core has some tiles of the outputs, some columns and a share of the pixels, and adds its sums up with the
+  cores that have the other shares. The rows of X that two taps meet are mostly the same ones, and so
+  are those of two chunks one below the other. So each mover that makes chunks walks down pixels of its own, side
+  by side, and keeps the rows that its next chunk needs too (`walked`, `Copies::table_of_walks`): the
+  image is read about once for each band of columns.
+- A run of rows may go on from one source tile row into the next. In a walk the next one need not lie behind it, for it
+  takes the place of a row that is done with; the table then cuts the run.
+- With a stride of 1 a side of a tile takes two or three copies in L1, with a stride of 2 one for each of its 32
+  rows, and the makers are what the command waits for.
+- The result is a matrix [O, C] for each tap, in tiles. Groups of few channels are computed as one, as in the forward
+  (`groups_as_one`); of the result only each group's own part is taken, so this holds for fp32 too.
 
 ### A product that adds a tensor
 

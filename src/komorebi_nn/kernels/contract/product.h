@@ -1,5 +1,6 @@
 // A product, out[i, j] = sum over k = (tap t, channel c) of a[i, k] b[k, j] + bias[j];
-// a[i, (t, c)] is row source(i, t), column c of a's storage, or 0.
+// a[i, (t, c)] is row source(i, t), column c of a's storage, or 0. Or it is b that is
+// gathered: b[k, (c, t)] is row source(k, t), column c.
 #pragma once
 
 #include <stdint.h>
@@ -40,6 +41,9 @@ namespace nn {
     // as a page.
     enum Bias : uint8_t { kNoBias, kBiasTiles, kBiasLine };
 
+    // Whose tiles the movers make of rows of its storage, by the table.
+    enum Gathered : uint8_t { kNone, kOfA, kOfB };
+
     // A second weight or its bias: its pages lie as those of the first.
     struct Twin {
         uint32_t address;
@@ -51,7 +55,7 @@ namespace nn {
         Twin gate, gate_bias;  // with `pairs`
         uint8_t fidelity;
         uint8_t biased;  // a Bias
-        uint8_t gather;  // 1: a's tiles are made of rows of its storage, by the table
+        uint8_t gather;  // a Gathered
         uint8_t adds;    // 1: the result is a sum with `plus`, whose pages lie as out's
         uint8_t plus_type;
         Tail tail;      // the result is this function of the sums
@@ -68,6 +72,9 @@ namespace nn {
         uint32_t matrix;  // tile rows of one matrix of a and out
         uint32_t rest;    // elements of the last channel tile; 0: all 32
         uint32_t each;    // of every so many channels, where they are several matrices'
+        // Of a gathered b: column j of the sums is channel j / fan of the storage at
+        // tap j % fan, and in the result column j / fan of the tap's matrix. Else 0.
+        uint32_t fan;
 
         // A cell has some runs; each of its split_x x split_y areas a share of the
         // channels; an area's rect_x x rect_y cores the same rows, each other columns.
@@ -81,10 +88,13 @@ namespace nn {
         uint16_t block_t, pieces, groups;  // chunks a group of channels, groups a block
         uint16_t down, across, turns;      // turns: the most runs of a cell
 
-        // The table of copies: table_pages pages for each block row of each band.
+        // The table of copies: table_pages pages for each block row of each band; of a
+        // gathered b for every table_each chunks of each share, in their channels'
+        // order.
         uint32_t table;
-        uint16_t table_pages;
+        uint16_t table_pages, table_each;
         uint16_t raw_rows;   // the most source tile rows held
+        uint8_t raw_wide;    // and their most channel tiles
         uint8_t keeps_rows;  // for a group's next taps
 
         // How chunks come: in parts of some tiles, line by line.
@@ -93,7 +103,7 @@ namespace nn {
         uint8_t held_a, held_b;    // 1: one chunk serves all blocks of a run
         uint8_t swapped;           // 1: lane 0 of a is mover B, of b mover A
         uint8_t lanes_a, lanes_b;  // casters of a group, one on each mover's NoC
-        uint8_t hands;             // movers of a core that make parts of a
+        uint8_t hands;  // movers of a core that make parts of what is gathered
         // An area's rectangles in groups of share_x x share_y: b's chunks are read once
         // for the cores of a group that have the same columns.
         uint8_t share_x, share_y;
@@ -107,9 +117,9 @@ namespace nn {
         uint8_t in_place;  // 1: a result is packed over the sums it is made from
         uint8_t stays;     // 1: the whole result is at at_out after the command
         uint8_t joined;    // 1: the bias is one more channel, times ones
-        // 1: made as its transpose, b^T a^T, so that b lies in SrcB: at HiFi2 the matrix
-        // unit reads seven bits of a number there, of one in SrcA all eight. b holds
-        // transposes, and each tile of the result is turned at the end.
+        // 1: made as its transpose, b^T a^T, so that b lies in SrcB: at HiFi2 the
+        // matrix unit reads seven bits of a number there, of one in SrcA all eight. b
+        // holds transposes, and each tile of the result is turned at the end.
         uint8_t flipped;
 
         // L1, in bytes from the arena's start.
@@ -250,12 +260,14 @@ namespace nn {
             // channel's tiles may all lie in one bank of the DRAM.
             const uint32_t apart = ay / p.share_y * (wide / p.share_x) + ax / p.share_x;
             const uint32_t many = p.cells * copies_of_b(p);
-            first_group = (cell * copies_of_b(p) + apart) * p.groups / many;
+            first_group = (
+                p.gather == kOfB ? 0 : (cell * copies_of_b(p) + apart) * p.groups / many
+            );
             row_band = ay * wide + ax;
             runs = band(p.runs, p.cells, cell);
             rows = band(p.rows, wide * high, row_band);
-            // A block of few columns is read from few banks and written to few: the same
-            // ones for all bands, did each begin with its first.
+            // A block of few columns is read from few banks and written to few: the
+            // same ones for all bands, did each begin with its first.
             const uint32_t column_band = py * p.rect_x + px;
             first_block = column_band % p.across;
             columns = band(p.columns >> p.pairs, column_bands(p), column_band);
@@ -312,6 +324,21 @@ namespace nn {
         }
     };
 
+    // Of a gathered b the makers of a group take turns, and each walks down channels
+    // (source rows) of its own, side by side, to keep the rows that its next chunk
+    // needs too: how many walk, and the group of channels of a block's chunk `at`.
+    inline uint32_t walkers(const Product& p) {
+        const uint32_t makers = uint32_t(p.share_x) * p.share_y * p.hands;
+        return makers < p.groups ? makers : p.groups;
+    }
+
+    inline uint32_t walked(const Product& p, uint32_t at) {
+        const uint32_t makers = walkers(p), turn = at / makers;
+        const uint32_t maker = at - turn * makers;
+        const uint32_t each = p.groups / makers, more = p.groups - each * makers;
+        return maker * each + (maker < more ? maker : more) + turn;
+    }
+
     // Chunk number `at` of a core: its block, and which taps of which channels.
     struct Chunk {
         ProductBlock block;
@@ -348,6 +375,9 @@ namespace nn {
             piece = p.keeps_rows ? in : outer;
             uint32_t group = (p.keeps_rows ? outer : in) + here.first_group;
             group -= group >= p.groups ? p.groups : 0;
+            if (p.gather == kOfB) {
+                group = walked(p, in);
+            }
             channels = (
                 ProductBlock::cut(here.channels, false, group * p.block_c, p.block_c)
             );
@@ -472,6 +502,19 @@ namespace nn {
         return {second ? twin.address : pages.address, static_cast<uint32_t>(page)};
     }
 
+    // The page of the result's tile [i, j] of batch `run`.
+    inline uint32_t result_page(
+        const Product& p, uint32_t run, uint32_t i, uint32_t j
+    ) {
+        int32_t page = batch_page(p.out, run) + static_cast<int32_t>(i) * p.out.row;
+        if (p.fan > 1) {
+            const uint32_t channel = j / p.fan;
+            page += static_cast<int32_t>(j - channel * p.fan) * p.out.tap;
+            j = channel;
+        }
+        return page + static_cast<int32_t>(j) * p.out.column;
+    }
+
     // The page of tile `tile` of a block of the result, its tiles row-major.
     inline uint32_t out_page(
         const Product& p, const ProductBlock& block, uint32_t tile
@@ -479,9 +522,9 @@ namespace nn {
         const uint32_t wide = block.columns.count >> p.pairs;
         const uint32_t i = tile / wide, j = tile - i * wide;
         return (
-            batch_page(p.out, block.run) +
-            static_cast<int32_t>(block.rows.first + i) * p.out.row +
-            static_cast<int32_t>((block.columns.first >> p.pairs) + j) * p.out.column
+            result_page(
+                p, block.run, block.rows.first + i, (block.columns.first >> p.pairs) + j
+            )
         );
     }
 
