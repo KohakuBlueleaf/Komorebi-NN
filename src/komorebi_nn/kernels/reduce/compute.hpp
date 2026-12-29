@@ -136,7 +136,7 @@ namespace nn {
             gather_spread(from, k);
         } else {
             constexpr uint8_t kCodes[] = {kAddF, kMulF, kAddI, kMulI, kMaxI};
-            run_step({kCodes[fold.op], kGathered, kGathered, from, 0}, nullptr, {});
+            run_basic({kCodes[fold.op], kGathered, kGathered, from, 0}, nullptr);
         }
     }
 #endif
@@ -145,8 +145,8 @@ namespace nn {
     static_assert(kFoldAt + kFoldPages * 4096 + Periods::kRoom <= kPartsAt);
 #endif
 
-    class FoldCompute : public MapCompute<DstSync::SyncFull> {
-        using Base = MapCompute<DstSync::SyncFull>;
+    class FoldCompute : public MapCompute<DstSync::SyncFull, true> {
+        using Base = MapCompute<DstSync::SyncFull, true>;
 
     public:
         static constexpr bool kJoins = true;

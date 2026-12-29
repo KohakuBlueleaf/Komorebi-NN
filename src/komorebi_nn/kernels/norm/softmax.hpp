@@ -35,13 +35,16 @@ namespace nn {
                 }
                 add(row, p_.batch(row.row, i), i == 0, i == p_.whole_batches());
             }
-            MATH((rows::end_greatest()));
+            MATH((rows::end_greatest(p_.parts > 1)));
             MATH((log || wide_ ? rows::exact_constants() : rows::short_constants()));
             each_pair([&](uint32_t first, uint32_t tiles) {
                 raise(row, first, tiles, log);
             });
             wait_registers();  // the exponentials are in L1
-            MATH((rows::end_powers(log)));
+            if (p_.parts > 1 && !share(compute, next, drained)) {
+                return false;
+            }
+            MATH((rows::end_powers(log, p_.parts > 1)));
             bool going = true;
             each_pair([&](uint32_t first, uint32_t tiles) {
                 divide(row, first, tiles, log);
@@ -54,6 +57,25 @@ namespace nn {
         }
 
     private:
+        // Each core of a row has scaled by the greatest of its own tiles: the row's
+        // greatest, the sum as this one scales it, and what the core's own
+        // exponentials lack.
+        template <typename Next>
+        __attribute__((noinline)) bool share(
+            km::Compute& compute, Next next, uint32_t drained
+        ) {
+            if (!tell(compute, next, drained)) {
+                return false;
+            }
+            each_told(false, [&](uint32_t, uint32_t count) {
+                MATH((rows::join_greatest(count)));
+            });
+            each_told(true, [&](uint32_t first, uint32_t count) {
+                MATH((rows::join_powers(count, p_.member - first, first == 0)));
+            });
+            return true;
+        }
+
         // The tile that ends early, if it is one of `tiles` from `first` on, without
         // what is behind its columns.
         void shut(uint32_t first, uint32_t tiles, uint32_t to) {
@@ -128,7 +150,7 @@ namespace nn {
         }
 
         uint32_t power_at(uint32_t tile) const {
-            return arena_ + p_.at_page + tile * 4096;
+            return arena_ + p_.at_page + (tile - p_.begin) * 4096;
         }
 
         // -infinity as x's type has it

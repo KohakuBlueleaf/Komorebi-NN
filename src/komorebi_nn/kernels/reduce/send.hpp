@@ -9,6 +9,65 @@
 
 namespace nn {
 
+    // n elements from `from` to element `inside` of an output's page.
+    __attribute__((noinline)) inline void put_items(
+        uint32_t from,
+        const MapOutput& output,
+        uint32_t page,
+        uint32_t inside,
+        uint32_t n
+    ) {
+        const uint32_t shift = item_shift(output.type);
+        noc_async_write(
+            from,
+            page_noc(
+                output.address,
+                output.first + page,
+                kPageItems << shift,
+                inside << shift
+            ),
+            n << shift
+        );
+    }
+
+    // `count` lines of 32 results from line `first` on, side by side at `from`, or a
+    // page each, to where the output takes them.
+    __attribute__((noinline)) inline void write_lines(
+        const MapOutput& output,
+        const FoldHome& home,
+        uint32_t first,
+        uint32_t count,
+        uint32_t from
+    ) {
+        const uint32_t shift = item_shift(output.type);
+        if (home.to != kTileRows) {
+            const uint32_t each = home.to == kTileColumns ? kPageItems : 32;
+            uint32_t at = first * each;
+            const uint32_t end = at + count * each;
+            while (at < end) {
+                const uint32_t inside = at & (kPageItems - 1);
+                const uint32_t n = least(kPageItems - inside, end - at);
+                put_items(from, output, at >> kPageShift, inside, n);
+                from += n << shift;
+                at += n;
+            }
+            return;
+        }
+        // each line one row of a tile: 16 elements in each of two faces
+        const uint32_t tall = (home.rows + 31) / 32;
+        for (uint32_t line = first; line < first + count; ++line) {
+            const uint32_t down = line / home.wide, matrix = down / home.rows;
+            const uint32_t row = down - matrix * home.rows;
+            const uint32_t page = (
+                (matrix * tall + (row >> 5)) * home.wide + line - down * home.wide
+            );
+            const uint32_t inside = ((row & 16) << 5) + ((row & 15) << 4);
+            for (uint32_t half = 0; half < 2; ++half, from += 16 << shift) {
+                put_items(from, output, page, inside + half * 256, 16);
+            }
+        }
+    }
+
     template <typename Core>
     class FoldSender {
     public:
@@ -32,81 +91,17 @@ namespace nn {
             note.count = least(note.first + note.count, fold_.lines);
             note.count -= least(note.first, note.count);
             for (uint32_t i = 0; i < block_.head->outputs && note.count != 0; ++i) {
-                const FoldHome& home = fold_.homes[i];
-                if (home.to == kTileRows) {
-                    rows(block_.outputs[i], home, note, note.data[i]);
-                } else {
-                    lines(block_.outputs[i], home, note, note.data[i]);
-                }
+                write_lines(
+                    block_.outputs[i],
+                    fold_.homes[i],
+                    note.first,
+                    note.count,
+                    note.data[i]
+                );
             }
         }
 
     private:
-        // n elements from `from` to element `inside` of an output's page.
-        __attribute__((noinline)) void put(
-            uint32_t from,
-            const MapOutput& output,
-            uint32_t page,
-            uint32_t inside,
-            uint32_t n
-        ) {
-            const uint32_t shift = item_shift(output.type);
-            noc_async_write(
-                from,
-                page_noc(
-                    output.address,
-                    output.first + page,
-                    kPageItems << shift,
-                    inside << shift
-                ),
-                n << shift
-            );
-        }
-
-        // Lines side by side, or a page each.
-        void lines(
-            const MapOutput& output,
-            const FoldHome& home,
-            const FoldNote& note,
-            uint32_t from
-        ) {
-            const uint32_t shift = item_shift(output.type);
-            const uint32_t each = home.to == kTileColumns ? kPageItems : 32;
-            uint32_t at = note.first * each;
-            const uint32_t end = at + note.count * each;
-            while (at < end) {
-                const uint32_t inside = at & (kPageItems - 1);
-                const uint32_t n = least(kPageItems - inside, end - at);
-                put(from, output, at >> kPageShift, inside, n);
-                from += n << shift;
-                at += n;
-            }
-        }
-
-        // Each line one row of a tile: 16 elements in each of two faces.
-        void rows(
-            const MapOutput& output,
-            const FoldHome& home,
-            const FoldNote& note,
-            uint32_t from
-        ) {
-            const uint32_t shift = item_shift(output.type);
-            const uint32_t tall = (home.rows + 31) / 32;
-            for (uint32_t i = 0; i < note.count; ++i) {
-                const uint32_t line = note.first + i, down = line / home.wide;
-                const uint32_t matrix = down / home.rows;
-                const uint32_t row = down - matrix * home.rows;
-                const uint32_t page = (
-                    output.first + (matrix * tall + (row >> 5)) * home.wide + line -
-                    down * home.wide
-                );
-                const uint32_t inside = ((row & 16) << 5) + ((row & 15) << 4);
-                for (uint32_t half = 0; half < 2; ++half, from += 16 << shift) {
-                    put(from, output, page - output.first, inside + half * 256, 16);
-                }
-            }
-        }
-
         // To each core with a part of the bundle the lines it joins, in the place it
         // keeps for this core.
         void part(const FoldNote& note) {

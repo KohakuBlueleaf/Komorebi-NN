@@ -39,7 +39,9 @@ namespace nn::rows {
 #pragma GCC unroll 0
         for (uint32_t band = 0; band < 8; ++band) {
             body();
-            TTI_INCRWC(0, 4, 0, 0);
+            // one step that the compiler knows, or it takes the next band's load for
+            // this one's and leaves it out
+            sfpi::dst_reg += 2;
             if (band == 3) {
                 TTI_INCRWC(0, 8, 0, 0);
                 TTI_INCRWC(0, 8, 0, 0);
