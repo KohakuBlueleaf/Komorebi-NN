@@ -160,25 +160,28 @@ def convolutions(draw):
     dtype, channels, out = floats(draw), *shape(draw, 2, sizes=(1, 3, 16, 32, 40, 64))
     high, wide = shape(draw, 2, sizes=(7, 8, 15, 16, 32, 33))
     k, stride = draw.choice((1, 3)), draw.choice((1, 2))
-    x, w = values([2, channels, high, wide], dtype), values(
-        [out, channels, k, k], dtype
-    )
+    groups = draw.choice((1, 1, 7, 40, 64))
+    if groups > 1:  # of few channels, so that tiles hold several
+        channels, out = draw.choice((1, 2, 4)), draw.choice((1, 2, 4)) * groups
+    x = values([2, channels * groups, high, wide], dtype)
+    w = values([out, channels, k, k], dtype)
     if draw.random() < 0.3:
         size = [(n + k // 2 * 2 - k) // stride + 1 for n in (high, wide)]
         more = values([2, out, *size], draw.choice((F32, BF16)))
 
         def plus(x, w, more):
             if x.device.type != "cpu":
-                how = [stride] * 2, [k // 2] * 2, [1, 1], 1
+                how = [stride] * 2, [k // 2] * 2, [1, 1], groups
                 return [komorebi_nn._C.conv_plus(x, w, None, more, *how, None)]
-            return [F.conv2d(x, w, stride=stride, padding=k // 2) + more]
+            return [F.conv2d(x, w, None, stride, k // 2, 1, groups) + more]
 
-        return f"conv2d plus {list(x.shape)} {list(w.shape)}", [x, w, more], plus
+        said = f"conv2d plus {list(x.shape)} {list(w.shape)} groups {groups}"
+        return said, [x, w, more], plus
     return (
-        f"conv2d {list(x.shape)} {list(w.shape)} stride {stride}",
+        f"conv2d {list(x.shape)} {list(w.shape)} stride {stride} groups {groups}",
         [x, w],
         lambda x, w: with_gradients(
-            lambda x, w: F.conv2d(x, w, stride=stride, padding=k // 2), x, w
+            lambda x, w: F.conv2d(x, w, None, stride, k // 2, 1, groups), x, w
         ),
     )
 

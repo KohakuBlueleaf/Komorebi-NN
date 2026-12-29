@@ -23,6 +23,24 @@ TRAINING = """
     y[:, ::16].sum().backward()
     optimizer.step()
 """
+ONE_ROW = """
+    import torch.nn.functional as F
+    def of(*shape):
+        return torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    x, w, q, keys = of(1, 1, 1024), of(512, 1024), of(1, 8, 1, 128), of(1, 8, 512, 128)
+    for call in (
+        lambda: F.linear(x, w),
+        lambda: F.scaled_dot_product_attention(q, keys, keys),
+        lambda: F.softmax(x, -1),
+        lambda: F.layer_norm(x, (1024,)),
+        lambda: x * x,
+    ):
+        torch.tt.synchronize()
+        before = len(calls)
+        call()
+        torch.tt.synchronize()
+        assert len(calls) == before + 1, len(calls) - before
+"""
 
 # ---- the models of the README and of examples/, at their sizes, without weights
 
@@ -135,7 +153,7 @@ def planned(script):
     assert ran.returncode == 0, f"{ran.returncode}: {ran.stderr[-2000:]}"
 
 
-@pytest.mark.parametrize("script", [GRADIENT_OF_ROWS_APART, TRAINING])
+@pytest.mark.parametrize("script", [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW])
 def test_a_script_is_planned(script):
     planned(script)
 

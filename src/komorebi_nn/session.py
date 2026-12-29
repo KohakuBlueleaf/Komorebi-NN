@@ -57,6 +57,7 @@ KERNELS = [
     "scatter_images",
     "softmax",
     "softmax_backward",
+    "lookup",
     "reduce_tiles",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards

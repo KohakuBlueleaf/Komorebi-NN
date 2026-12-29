@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
@@ -702,26 +703,107 @@ namespace knn {
         );
     }
 
+    Bridge::Joined Bridge::Joined::of(int64_t groups, int64_t inputs, int64_t outputs) {
+        const auto up = [](int64_t n) {
+            return (n + 31) / 32;
+        };
+        const int64_t count = (
+            std::min(
+                groups, std::max(32 / std::gcd(inputs, 32), 32 / std::gcd(outputs, 32))
+            )
+        );
+        // a last one of fewer groups: only where each is one tile of x and the result
+        const bool even = groups % count == 0;
+        const bool one = count * inputs == 32 && count * outputs == 32;
+        const int64_t tiles = up(count * inputs) * up(count * outputs);
+        const bool dear = tiles > 3 * count * up(inputs) * up(outputs);
+        return count == 1 || dear || !(even || one) || outputs >= 1 << 16
+            ? Joined{}
+            : Joined{count, outputs};
+    }
+
+    Dims Bridge::Joined::sizes(Dims weight) const {
+        if (count > 1) {
+            const int64_t groups = weight[0] / outputs;
+            weight[0] = (groups + count - 1) / count * count * outputs;
+            weight[1] *= count;
+        }
+        return weight;
+    }
+
     Tensor Bridge::laid(const Operand& in, int bits) {
         const Tensor whole = contiguous(in);
         if (bits == 0) {
             return whole;
         }
+        const Joined joined = Joined::in(bits);
+        bits &= 0xFF;
         // Cores that read one channel of different outputs at a time would all read one
         // bank where a line is as many tiles as there are banks, or a part of them:
         // lines of an odd number of tiles go over all.
         const DType dtype = whole.dtype;
+        const int columns = in.shape.size() - 1, rows = columns - 1;
+        const int outputs = bits ? rows : columns, inputs = bits ? columns : rows;
         Dims shape = in.shape;
-        const int columns = shape.size() - 1;
+        if (joined.count > 1) {
+            const Dims sizes = joined.sizes({shape[outputs], shape[inputs]});
+            shape[outputs] = sizes[0];
+            shape[inputs] = sizes[1];
+        }
         shape[columns] = ((shape[columns] + 31) / 32 | 1) * 32;
-        const Tensor out = fresh(dtype, shape, in.placement);
-        const Input to(out, {in.shape, shape.strides(), 0}), from(whole);
+        const Tensor out = (
+            joined.count > 1
+                ? filled(dtype, shape, 0, in.placement)
+                : fresh(dtype, shape, in.placement)
+        );
         Expr e;
         const Value v = e.input(dtype);
-        // fp32 holds 24 bits: v (2^k + 1) keeps the first 24 - k of v's
-        const Value far = v * (std::ldexp(1.0, 24 - bits) + 1);
-        e.output(where(abs(v) < 1e30, far - (far - v), v));
-        return map(e, {&from, 1}, {&dtype, 1}, nullptr, {&to, 1})[0].base;
+        if (bits) {
+            // fp32 holds 24 bits: v (2^k + 1) keeps the first 24 - k of v's
+            const Value far = v * (std::ldexp(1.0, 24 - bits) + 1);
+            e.output(where(abs(v) < 1e30, far - (far - v), v));
+        } else {
+            e.output(v);
+        }
+        const auto write = [&](const View& to, const View& from) {
+            const Input onto(out, to), of(whole, from);
+            map(e, {&of, 1}, {&dtype, 1}, nullptr, {&onto, 1});
+        };
+        const Dims steps = shape.strides(), given = in.shape.strides();
+        if (joined.count == 1) {
+            write({in.shape, steps, 0}, View::whole(in.shape));
+            return out;
+        }
+        // Group u of joined group q: outputs and inputs both u groups on.
+        const int64_t wide = joined.outputs, each = in.shape[inputs];
+        const int64_t groups = in.shape[outputs] / wide;
+        const auto some = [&](int64_t first, int64_t many, int64_t count) {
+            Dims sizes, to, from;
+            const auto add = [&](int64_t size, int64_t step, int64_t source) {
+                sizes.push_back(size);
+                to.push_back(step);
+                from.push_back(source);
+            };
+            const int64_t o = steps[outputs], i = steps[inputs];
+            const int64_t line = given[outputs];
+            const int64_t next = joined.count * wide;
+            add(many, next * o, next * line);
+            for (int d = 0; d < rows; ++d) {
+                add(in.shape[d], steps[d], given[d]);
+            }
+            add(count, wide * o + each * i, wide * line);
+            add(wide, o, line);
+            add(each, i, given[inputs]);
+            write({sizes, to, first * next * o}, {sizes, from, first * next * line});
+        };
+        const int64_t many = groups / joined.count, rest = groups % joined.count;
+        if (many) {
+            some(0, many, joined.count);
+        }
+        if (rest) {
+            some(many, 1, rest);
+        }
+        return out;
     }
 
     Operand Bridge::weight(const Input& in, Placement at, int bits) {
@@ -731,11 +813,13 @@ namespace knn {
         for (int d = 2; d < in.shape().size(); ++d) {
             order.push_back(d);
         }
-        order.push_back(bits == 0);  // rounded: for a flipped product, nn::Product
-        order.push_back(bits != 0);
+        const bool rounded = bits & 0xFF;  // for a flipped product, nn::Product
+        order.push_back(!rounded);
+        order.push_back(rounded);
         const Placement there = permuted(at, order);
         const auto seen = [&](const Tensor& copy) {  // whatever the width of its lines
-            const View view{permuted(in.shape(), order), copy.shape.strides(), 0};
+            const Dims sizes = Joined::in(bits).sizes(in.shape());
+            const View view{permuted(sizes, order), copy.shape.strides(), 0};
             return permuted(located(Input(copy, view), there), inverse(order));
         };
         if (!is_whole(in)) {  // for this call alone
@@ -844,7 +928,7 @@ namespace knn {
             placement.kind != Placement::kOne || placement.at < cards_,
             "a tensor is placed on a card that is not open"
         );
-        return fresh(dtype, shape, placement);
+        return fresh(dtype, shape, placement, read_by_row(dtype, shape));
     }
 
     Tensor Bridge::upload(
@@ -1122,13 +1206,21 @@ namespace knn {
         // written after.
         std::vector<bool> after(results, false);
         const auto role = made_of(aligned);
-        const auto wide = [&](const Input& in) {
-            return is_float(in.dtype()) && in.shape() == out_shape;
+        // A result lies in rows where the floats of its shape do; bytes, where all do.
+        const auto rows = [&](DType dtype) {
+            if (aligned.empty()) {
+                return read_by_row(dtype, out_shape);
+            }
+            bool any = false, all = true;
+            for (const Input& in : aligned) {
+                const bool counts = is_float(in.dtype()) || dtype == DType::u8;
+                if (counts && in.shape() == out_shape) {
+                    any = true;
+                    all = all && in_rows(in);
+                }
+            }
+            return any && all;
         };
-        const bool rows = std::any_of(aligned.begin(), aligned.end(), wide) &&
-            std::all_of(aligned.begin(), aligned.end(), [&](const Input& in) {
-                return !wide(in) || in_rows(in);
-            });
         for (size_t k = 0; k < results; ++k) {
             if (!outputs[k] && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
@@ -1148,7 +1240,7 @@ namespace knn {
                 made[k] = (
                     image && !given(k)
                         ? fresh_image(dtypes[k], out_shape, at)
-                        : Input(fresh(dtypes[k], out_shape, at, rows))
+                        : Input(fresh(dtypes[k], out_shape, at, rows(dtypes[k])))
                 );
                 outputs[k] = located(made[k], at);
                 made[k].base.storage->role = role;
@@ -1759,7 +1851,7 @@ namespace knn {
             }  // else a card would have other groups' than of x
         }
         const auto statistic = [&] {
-            return Input(fresh(f, lines, at), View{stats, lines.strides(), 0});
+            return Input(fresh(f, lines, at, true), View{stats, lines.strides(), 0});
         };
         const Input mean = center ? statistic() : Input{}, rstd = statistic();
         device_->normalize(
@@ -2018,11 +2110,15 @@ namespace knn {
         }
         const Call call = Call::normalize_backward;
         const bool terms = split && (summed >> at.at & 1);
-        // of groups of columns they are a line to the caller, a value a channel
-        const bool line = grouped(shape, dims) && (summed & dims) != 0;
+        // of groups of columns they are a line to the caller, a value a channel; one
+        // row is what the kernels make side by side
+        const bool line = (
+            (grouped(shape, dims) && (summed & dims) != 0) ||
+            affine.count() == affine.back()
+        );
         auto grad_out = [&](bool asked) {
             return !asked ? Tensor{}
-                : terms   ? fresh(f, affine, Placement::partial())
+                : terms   ? fresh(f, affine, Placement::partial(), line)
                           : fresh(sums, affine, beside(affine, at), line);
         };
         auto read = [&](const Input& in, int position) {
@@ -2512,10 +2608,20 @@ namespace knn {
             return fresh(dtype, shape, kSame);
         }
         const Placement s0 = Placement::split(0), s1 = Placement::split(1);
+        const bool halves = (
+            x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
+            (!bias || bias.dtype() == DType::bf16)
+        );
+        // fp32 has inf and NaN: times the zeros they would reach other groups
+        const Joined joined =
+
+            halves && device_->joins_groups()
+            ? Joined::of(groups, ws[1], ws[0] / groups)
+            : Joined{};
         std::vector<Way> ways{{{s0, kSame, kSame, s0}, s0, share(xs[0])}};
         if (groups == 1) {
             ways.push_back({{kSame, s0, s0, s1}, s1, share(ws[0])});
-        } else if (groups % cards_ == 0) {
+        } else if (groups % (cards_ * joined.count) == 0) {
             ways.push_back({{s1, s0, s0, s1}, s1, share(groups)});
         }
         ways.push_back({{kSame, kSame, kSame, kSame}, kSame});
@@ -2526,14 +2632,13 @@ namespace knn {
         );
         const Operand from = image(x, way.inputs[0], Call::conv, 0);
         // else the planner's copy has every group's outputs in columns of their own
-        const bool columns = groups == 1 || ws[0] / groups % 32 == 0;
-        const bool halves = (
-            x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
-            (!bias || bias.dtype() == DType::bf16)
+        const bool columns = (
+            groups == 1 || joined.count > 1 || ws[0] / groups % 32 == 0
         );
+        const int bits = halves ? device_->weight_bits() : 0;
         const Operand by = (
             columns
-                ? weight(w, way.inputs[1], halves ? device_->weight_bits() : 0)
+                ? weight(w, way.inputs[1], joined.with(bits))
                 : operand(w, way.inputs[1], Call::conv, 1)
         );
         const Operand line = operand(bias, way.inputs[2], Call::conv, 2);

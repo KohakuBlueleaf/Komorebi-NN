@@ -118,6 +118,69 @@ class Local(
             on="mover_b",
         )
 
+    @km.handler(overlay=True)
+    def lookup(self):
+        """One nn::Lookup: rows or elements of tiles where an index says."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../lookup/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::read_lookup(
+                       movement,
+                       movement.block(command),
+                       get_write_ptr(arena),
+                       work,
+                       drained,
+                       freed,
+                       rank,
+                       size,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../lookup/pick.hpp"
+            nn::look_up(compute, work, done, drained);
+            """,
+            takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../lookup/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_lookup(
+                       movement,
+                       movement.block(command),
+                       get_write_ptr(arena),
+                       done,
+                       freed,
+                       nn::outside_noc(command)
+                   ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
     @km.handler
     def blocks(self):
         """One nn::Blocks, the command's block."""

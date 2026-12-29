@@ -14,6 +14,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `common/` | a storage and a loop (`nn_abi.h`), the walk over a view, the lists of copies it makes, the tokens the CPUs of a core pass |
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
+| `lookup/` | rows and elements that an index picks out of tiles |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
 | `contract/` | matrix products and convolutions |
 | `attention/` | softmax(q k^T) v of many heads |
@@ -58,19 +59,29 @@ bank address `address + p / banks * page_bytes`.
   last tiles has no defined value.
 - **row**: dense. Element l of the row-major order is element l % 1024 of page l / 1024.
 
+A new float or bool tensor of two dimensions and more lies in tiles (`CardMemory::layout_of`), one of a single row too, for
+products, attention and the norms read tiles; not where its last dimension is 1, nor where tiles would take more than
+twice the pages and 64: 128 x 1 x 1,152 and a vocabulary's logits of one place are dense. 32-bit integers (an index is read by row) and vectors are dense.
+A map's bytes are dense where all its operands of their shape are, and bytes that no operand gives a layout (from the
+host, a fill) are dense below 32 rows, for attention reads a mask of keys by row: `read_by_row`.
+A linear of one row of 1,024 takes 19 us in a row, 33 when it was copied into tiles and back; attention of one query
+44 for 59. What makes dense pages of one row in tiles reads each tile's two half rows: a sum over the row 27 for 9.
+The norms' statistics and gradients of one row stay dense, as their kernels write them.
+
 A view is sizes, strides and an offset in elements of the storage's row-major order, whatever
 its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and i32 (4) or u8 (1).
 
 ## Planning a call
 
 ```cpp
+#include "plan/lookup.hpp"  // and with it move.hpp
 #include "plan/reduce.hpp"  // and with it map.hpp and move.hpp
 
 nn::plan::Card card{cores, banks, scratch};
 std::vector<nn::plan::Command> commands;
 nn::plan::plan_move(from.sizes, from, to, card, commands);   // out = view, or a write
 nn::plan::plan_concat(inputs, dim, to, card, commands);
-nn::plan::plan_gather(from, dim, index, to, card, commands);
+nn::plan::plan_lookup(from, dim, index, to, card, commands);  // or plan_gather: by the walk
 nn::plan::plan_map(program, inputs, outputs, first, card, commands);
 nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, card, commands);
 ```
@@ -89,7 +100,8 @@ An empty list: the call has nothing to do. `card.scratch(pages, page_bytes)` is 
 storage when a call needs one between two of its commands. Every view is read as it lies.
 
 Within a command a page is written by one core. A core that writes part of a page reads it
-first and keeps the rest.
+first and keeps the rest. One exception: a few pages of rows that an index fills are cut into
+parts of 64 elements or more (`Move::cut`), and each core writes its parts and nothing else.
 
 ## The descriptor of a move
 
@@ -173,11 +185,54 @@ would share is given to one.
 random order, and holds every read, write and add against the call's storages, the plan's places
 in L1 and the shared word.
 
-A lookup whose index picks whole rows (`kPickRows`: an embedding, rows of a matrix) or whole pages
-(`kPickPages`: images, latents) reads them by the index alone, without the walk.
+Where an index picks and the lookup below does not serve, the walk does. Whole rows (`kPickRows`)
+and whole pages (`kPickPages`: images, latents) are read by the index alone, without the walk.
 
 A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension is
 told to the queue's thread, and element 0 is taken in its place.
+
+## A lookup
+
+An index that picks rows or elements asks the walk for a read an element, or a read for every 32
+elements of a row. A bank serves some 60 requests of 64 B in a microsecond and 55 of 576 B, so
+the number of requests is what such a move costs. The lookup (`lookup/`, `plan/lookup.hpp`) reads
+whole tiles, or pieces of them that lie side by side, once, and picks out of L1.
+
+A unit is a piece of a line of the target's pages, and a core makes whole units. Three ways:
+
+- `kRowsByTile`, whole rows (an embedding, `index_select` of rows). Mover A puts every row of the
+  unit into the list of the source tile it is asked of, 16 bits a row, and reads each tile
+  that has a list once, in the order they were first asked of. Pack copies the tile's rows to all
+  places that ask for them.
+- `kPickAcross`, elements along the last dim (`gather`, `index_select` of columns). The strip is a
+  tile row of the source, or a band of 16, 8 or 4 of its rows where the row does not fit L1. Pack
+  picks 16 elements at a time with an indexed vector load.
+- `kPickDown`, elements along the dim before it. The strip is a tile column or half of one; one
+  that does not fit L1 comes in parts, and the unit's index is gone through once a part.
+
+A strip that the core's next unit needs too stays. An index outside the dim is told as the walk
+tells it. The tables are tiles, bf16 or float32; an integer table, a source that begins inside a
+tile and an index of uneven strides go by the walk.
+
+The planner compares times (`LookupPlanner`). With R rows asked of a table of T tiles in a
+column, a unit reads T (1 - (1 - 1/T)^R) of them, by chance, and the walk R pieces, so rows go by
+tiles where
+
+    T (1 - (1 - 1/T)^R) x t(tile)  <  R x t(32 elements)
+
+t(b) being the time a bank takes for a request of b bytes, fitted to measured times: 18 ns for 32
+elements of bf16, 54 ns for a tile of it that is read alone. In words: tiles read against rows
+asked for. More rows in a unit make fewer tiles; more units make more cores work: each cut that
+fits L1 is estimated, with the cores' own work, and the least time is taken.
+
+Microseconds a call in a row on a P150A, bf16, random indices, by the walk before and now:
+
+| Rows | Embedding, 1,000 x 1,024 | 32,000 x 1,024 | Gather, dim 1 of 1,280 | Gather, dim 0, as many rows |
+|---|---|---|---|---|
+| 32 | 15, 9 | 15, 12 | 405, 19 | 368, 12 |
+| 512 | 53, 23 | 56, 56 | 1,970, 58 | 2,163, 61 |
+| 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
+| 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
 
 ## A map
 
@@ -190,6 +245,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 
 - An input's dimension of size 1 is broadcast. A bf16 is an fp32 in a register and is rounded
   once, to nearest even, when it is written; a u8 is a 32-bit integer.
+- Bytes pass unpack and pack as bytes. Pack makes 255 of what does not fit, so a u8 output that
+  may be over 255 or negative gets a step `& 255`; a comparison's and a mask's needs none.
 - Outputs have one shape. One that is not whole pages of its storage goes through a `scratch`
   storage and a write; the neighbours in its pages stay. An output may be the view of an input;
   a write that adds is such a map.
@@ -239,6 +296,10 @@ pages is read as it lies, one element is read once, and any other view is compos
 of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
 mover A reads the next batch, and mover B writes the last one. Programs with more than four
 registers use the registers as one bank, others as two.
+
+An input of the output's elements in the same order but in the other layout, as a mask in tiles made
+into 32-bit integers, is first laid as the output by the blocks of a move (`laid_as`), unless it is
+at most a page a core of wide tiles: there composing is quicker.
 
 A batch is 4 pages where a core has at most 12 pages, and where a step is a function or a
 quotient and it has at most 64: the first write then starts while the rest is read, and the
@@ -343,6 +404,19 @@ movers cannot read this way is copied by a move first.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
   with the weight until the weight is written.
+- A grouped convolution of bf16 with few channels a group takes several groups as one of whole tiles of channels
+  (`Bridge::Joined`): 32 groups of a depthwise one. The kept copy of the weight has zeros between them, so the image is
+  read where it lies; a group for itself needs its channels copied to a tile of their own. Where the tiles of zeros are
+  many, the groups stay apart. So does fp32: its inf and NaN times those zeros would be NaN in the other groups, while
+  the matrix unit makes 0 of them.
+
+  | Depthwise 3 x 3, bf16, one P150A, us a call | Each group for itself | 32 groups as one |
+  |---|---|---|
+  | 1 x 320 x 16 x 16 | 232 | 19 |
+  | 1 x 320 x 64 x 64 | 1,422 | 53 |
+  | 1 x 320 x 256 x 256 | 24,015 | 484 |
+  | 1 x 1280 x 32 x 32 | 1,837 | 57 |
+  | 16 x 64 x 64 x 64 | 4,239 | 97 |
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
 Microseconds of a call in a chain of the same, bf16, HiFi2, with a bias, one P150A. "Products" is the time of the
@@ -818,7 +892,7 @@ such as 8 x 32,000, and one of 128,256 stay reductions and maps.
 the compiler does not know: it left out a load that looked the same as the one before, and a band got the factor of the
 band above it. `each_band` therefore steps by `sfpi::dst_reg +=`. Raw loads and stores are never left out.
 
-**One dense row.** A tensor [.., 1, W], a token of a decode, lies side by side, and so does its y. `RowNorm::dense` lets
+**One dense row.** A tensor [.., 1, W] that lies side by side, as a view of a vector, has a y that does. `RowNorm::dense` lets
 the kernel take and give it so: mover A reads 64 bytes a tile, in bf16 those of both upper faces, and moves the second
 half to the second face; the other 31 rows of the tile mean nothing. The writers put each tile's two half rows back side
 by side (`Slot::half`). One command on the row's cores instead of four or five on one, microseconds in bf16: 1 x 1 x
