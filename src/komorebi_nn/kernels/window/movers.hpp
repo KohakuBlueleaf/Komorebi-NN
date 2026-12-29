@@ -13,6 +13,68 @@ namespace nn {
         return a < b ? a : b;
     }
 
+    // One mover's groups of the results, in order.
+    class WindowResults {
+    public:
+        WindowResults(
+            const Window& p, const WindowSeat& here, const WindowRows& rows, bool reader
+        ) :
+            p_(p), here_(here), rows_(rows), reader_(reader), turns_(p) {
+            row_ = reader && p.share == 0 ? here.end : here.first;
+            seek();
+        }
+
+        // The tile row of the next one; past the core's last: there is none.
+        uint32_t row() const {
+            return row_;
+        }
+
+        // Sends the next one, which lies at `from`.
+        void put(uint32_t from) {
+            rows_.at(row_);
+            put(p_.values, from, kWindowPage);
+            if (p_.located) {
+                put(p_.places, from + p_.wide * kWindowPage, 2 * kWindowPage);
+            }
+            step();
+            seek();
+        }
+
+    private:
+        void seek() {
+            while (row_ < here_.end && turns_.reader() != reader_) {
+                step();
+            }
+        }
+
+        void step() {
+            if (++group_ == here_.groups) {
+                group_ = 0;
+                ++row_;
+            }
+        }
+
+        void put(const ImagePages& to, uint32_t from, uint32_t bytes) {
+            const uint32_t first = group_ * p_.wide, row = rows_.local(row_);
+            const uint32_t count = least_of(here_.columns - first, p_.wide);
+            for (uint32_t c = 0; c < count; ++c) {
+                const uint32_t column = here_.column + first + c;
+                noc_async_write(
+                    from + c * bytes,
+                    page_noc(to.address, to.page(rows_.image(), row, column), bytes, 0),
+                    bytes
+                );
+            }
+        }
+
+        const Window& p_;
+        const WindowSeat& here_;
+        WindowRows rows_;
+        const bool reader_;
+        WindowTurns turns_;
+        uint32_t row_ = 0, group_ = 0;
+    };
+
     template <typename Core>
     class WindowReader {
         static constexpr uint32_t kTags = 8;
@@ -26,7 +88,8 @@ namespace nn {
             uint32_t arena,
             uint32_t rank,
             uint32_t work,
-            uint32_t drained
+            uint32_t drained,
+            uint32_t done
         ) :
             core_(core),
             p_(p),
@@ -34,10 +97,13 @@ namespace nn {
             asks_(p, block, arena, here_),
             gives_(p, block, arena, here_),
             ends_(p, block, arena, here_),
+            results_(p, here_, asks_, true),
+            told_at_(arena + p.at_sent),
             ring_(arena + p.at_ring),
             line_(here_.columns * kWindowPage),
             work_(work),
-            drained_(drained) {
+            drained_(drained),
+            done_(done) {
         }
 
         // The rows of the table that are not in the block.
@@ -64,7 +130,8 @@ namespace nn {
         }
 
         bool run() {
-            uint32_t ask = here_.first, word = 0;
+            uint32_t ask = here_.first;
+            core_.consume(done_);
             given_ = ended_ = here_.first;
             seek(ask);
             while (given_ < here_.end) {
@@ -88,19 +155,20 @@ namespace nn {
                 if (!give_rows()) {
                     return false;
                 }
-                if (given_ < here_.end) {
-                    if (!take(core_, drained_, word)) {
-                        return false;
-                    }
-                    ++ended_;
-                }
-            }
-            for (; ended_ < here_.end; ++ended_) {
-                if (!take(core_, drained_, word)) {
+                if (given_ < here_.end && !end_row()) {
                     return false;
                 }
             }
-            return true;
+            while (ended_ < here_.end) {
+                if (!end_row()) {
+                    return false;
+                }
+            }
+            NN_SPAN(kWrites);
+            return core_.wait([&] {
+                write();
+                return results_.row() == here_.end && told_ == sent_;
+            });
         }
 
     private:
@@ -111,6 +179,36 @@ namespace nn {
             next_ = next_ < low ? low : next_;
             const uint32_t until = asks_.tall() + ask.base + ask.ahead;
             until_ = until < next_ ? next_ : until;
+        }
+
+        // Writes a group that is made, if one is, and tells of all once they are sent:
+        // done while this mover waits for something else, it waits for nothing.
+        void write() {
+            if (unread(done_) != 0) {
+                uint32_t from = 0;
+                take(core_, done_, from);
+                results_.put(from);
+                ++sent_;
+            }
+            if (told_ != sent_ && ncrisc_noc_nonposted_writes_sent(noc_index)) {
+                *l1_words(told_at_) = told_ = sent_;
+            }
+        }
+
+        // Pack is through with another row.
+        bool end_row() {
+            uint32_t word = 0;
+            {
+                NN_SPAN(kToken);
+                if (!core_.wait([&] {
+                    write();
+                    return unread(drained_) != 0;
+                })) {
+                    return false;
+                }
+            }
+            ++ended_;
+            return take(core_, drained_, word);
         }
 
         // Whether no row still at work holds the place of tile row `next_`.
@@ -157,6 +255,7 @@ namespace nn {
             {
                 NN_SPAN(kReads);
                 if (!core_.wait([&] {
+                    write();
                     return ncrisc_noc_read_with_transaction_id_flushed(noc_index, tag);
                 })) {
                     return false;
@@ -177,12 +276,8 @@ namespace nn {
                     return true;
                 }
                 // never one that waits for room: pack may wait for `drained` to be read
-                uint32_t word = 0;
-                if (given_ - ended_ == kMostGiven) {
-                    if (!take(core_, drained_, word)) {
-                        return false;
-                    }
-                    ++ended_;
+                if (given_ - ended_ == kMostGiven && !end_row()) {
+                    return false;
                 }
                 if (!give(core_, work_, 1)) {
                     return false;
@@ -195,7 +290,9 @@ namespace nn {
         const Window& p_;
         const WindowSeat here_;
         WindowRows asks_, gives_, ends_;
-        const uint32_t ring_, line_, work_, drained_;
+        WindowResults results_;
+        const uint32_t told_at_, ring_, line_, work_, drained_, done_;
+        uint32_t sent_ = 0, told_ = 0;    // groups written, and told of
         uint32_t next_ = 0, until_ = 0;   // tile rows of images, to ask for
         uint32_t here_until_ = 0;         // those before are here
         uint32_t given_ = 0, ended_ = 0;  // result rows told of, and drained
@@ -211,6 +308,7 @@ namespace nn {
         uint32_t work,
         uint32_t ready,
         uint32_t drained,
+        uint32_t done,
         uint32_t rank
     ) {
         NN_PART();
@@ -220,9 +318,12 @@ namespace nn {
         if (!give(core, work, at) || !give(core, work, arena)) {
             return false;
         }
-        WindowReader<Core> reader(core, p, at, arena, rank, work, drained);
-        if (!p.inlined) {
-            reader.bring_rows(arena);
+        WindowReader<Core> reader(core, p, at, arena, rank, work, drained, done);
+        if (!p.inlined || p.share != 0) {
+            *l1_words(arena + p.at_sent) = 0;
+            if (!p.inlined) {
+                reader.bring_rows(arena);
+            }
             if (
                 !core.flushed(km::kFlushReads, km::kStReader) || !give(core, ready, 1)
             ) {
@@ -251,7 +352,7 @@ namespace nn {
             p_(p),
             here_(p, rank),
             asks_(p, block, arena, here_),
-            writes_(p, block, arena, here_),
+            results_(p, here_, asks_, false),
             arena_(arena),
             orders_(orders),
             done_(done) {
@@ -289,7 +390,7 @@ namespace nn {
                     used_[place] = to + 1;
                 }
                 if (to == row) {
-                    if (!write_group()) {
+                    if (!write_groups(row)) {
                         return false;
                     }
                     continue;
@@ -299,7 +400,7 @@ namespace nn {
                 }
                 for (; row < to; ++row) {
                     while (row - wrote_ >= p_.made) {
-                        if (!write_group()) {
+                        if (!write_groups(row)) {
                             return false;
                         }
                     }
@@ -310,7 +411,7 @@ namespace nn {
                 }
             }
             while (wrote_ < here_.end) {
-                if (!write_group()) {
+                if (!write_groups(here_.end)) {
                     return false;
                 }
             }
@@ -336,69 +437,53 @@ namespace nn {
             holds_[place] = id;
         }
 
-        // The next group of results to its pages.
-        bool write_group() {
-            uint32_t from = 0;
-            if (!await(core_, done_, 1)) {
-                return false;
-            }
-            invalidate_l1_cache();
-            from = *l1_words(get_read_ptr(done_));
-            writes_.at(wrote_);
-            const uint32_t row = writes_.local(wrote_), first = group_ * p_.wide;
-            const uint32_t count = least_of(here_.columns - first, p_.wide);
-            put(p_.values, row, first, count, from, kWindowPage);
-            if (p_.located) {
-                put(
-                    p_.places,
-                    row,
-                    first,
-                    count,
-                    from + p_.wide * kWindowPage,
-                    2 * kWindowPage
-                );
-            }
-            {
+        // Sends the groups that are made, one at least, then waits; if none of the rows
+        // before `ordered` is this mover's, waits for mover A's.
+        bool write_groups(uint32_t ordered) {
+            if (results_.row() >= ordered) {
                 NN_SPAN(kWrites);
-                if (!core_.flushed(km::kFlushSent, km::kStWriter)) {
+                return core_.wait([&] {
+                    return free_rows();
+                });
+            }
+            uint32_t from = 0;
+            do {
+                if (!take(core_, done_, from)) {
                     return false;
                 }
+                results_.put(from);
+            } while (unread(done_) != 0);
+            NN_SPAN(kWrites);
+            if (!core_.flushed(km::kFlushSent, km::kStWriter)) {
+                return false;
             }
-            cb_pop_front(done_, 1);
-            if (++group_ == here_.groups) {
-                group_ = 0;
-                ++wrote_;
-            }
+            free_rows();
             return true;
         }
 
-        void put(
-            const ImagePages& to,
-            uint32_t row,
-            uint32_t first,
-            uint32_t count,
-            uint32_t from,
-            uint32_t bytes
-        ) {
-            for (uint32_t c = 0; c < count; ++c) {
-                const uint32_t column = here_.column + first + c;
-                noc_async_write(
-                    from + c * bytes,
-                    page_noc(
-                        to.address, to.page(writes_.image(), row, column), bytes, 0
-                    ),
-                    bytes
-                );
+        // Frees the places of the rows that both movers have written; whether of any.
+        bool free_rows() {
+            invalidate_l1_cache();
+            const uint32_t sent = p_.share == 0 ? 0 : *l1_words(arena_ + p_.at_sent);
+            const uint32_t before = wrote_;
+            while (wrote_ < results_.row()) {
+                const uint32_t groups = (wrote_ + 1 - here_.first) * here_.groups;
+                if (WindowTurns::reads_of(p_, groups) > sent) {
+                    break;
+                }
+                ++wrote_;
             }
+            return wrote_ != before;
         }
 
         Core& core_;
         const Window& p_;
         const WindowSeat here_;
-        WindowRows asks_, writes_, tokens_ = asks_;
+        WindowRows asks_, tokens_ = asks_;
+        WindowResults results_;
         const uint32_t arena_, orders_, done_;
         uint32_t holds_[kMostHeld], used_[kMostHeld];  // and the row after its last
-        uint32_t wrote_ = 0, group_ = 0;  // result rows written, and groups
+        uint32_t wrote_ = 0;  // the result rows before are written
     };
 
     template <typename Core>
@@ -416,7 +501,7 @@ namespace nn {
         invalidate_l1_cache();
         const uint32_t at = reinterpret_cast<uint32_t>(block.words);
         const Window p = *reinterpret_cast<const Window*>(at);
-        if (!p.inlined && !take(core, ready, word)) {
+        if ((!p.inlined || p.share != 0) && !take(core, ready, word)) {
             return false;
         }
         return WindowWriter<Core>(core, p, at, arena, rank, orders, done).run();

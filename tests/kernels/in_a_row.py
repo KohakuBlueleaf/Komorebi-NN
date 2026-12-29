@@ -167,8 +167,9 @@ def normalisation(draw):
 
 
 def pooling(draw):
-    """The same of an image's averages or largest, with their places or without."""
-    name = draw.of("average", "largest", "places")
+    """The same of an image's averages or largest, with their places or without, and of
+    the image made larger or smaller."""
+    name = draw.of("average", "largest", "places", "nearest", "bilinear")
     shape = (
         draw.upto(3),
         draw.of(32, 40, 64, 320),
@@ -179,6 +180,8 @@ def pooling(draw):
 
     def call(x):
         x = x.contiguous(memory_format=LAST)
+        if name in ("nearest", "bilinear"):
+            return F.interpolate(x, scale_factor=(side / 2, step), mode=name)
         if name == "average":
             return F.avg_pool2d(x, side, step, side // 2)
         both = F.max_pool2d(x, side, step, side // 2, return_indices=name == "places")

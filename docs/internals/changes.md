@@ -65,8 +65,8 @@ over: the tinygrad device, the command line tools.
 - The gradient of `ctc_loss` with respect to its input is the plain one. The CPU gives it as it is behind a
   `log_softmax`; behind one, both agree.
 - Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
-- An antialiased resizing leaves a dimension whose size does not change as it is, as the CPU does; its gradient does
-  so too, where the CPU's (torch 2.15) weighs that dimension by the `scale_factor`.
+- An antialiased resizing leaves a dimension whose size does not change as it is, as the CPU does. The
+  gradient here is that of this forward; the CPU's own (torch 2.15) then differs from its forward's.
 - The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
 - Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
 - NaN and inf in a bf16 matmul, convolution or attention: the matrix unit has neither and takes
@@ -74,10 +74,10 @@ over: the tinygrad device, the command line tools.
   and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half
   of them look like any other result. In fp32, and in every other family (sums, norms, softmax,
   element-wise), they are where torch has them.
-- A bf16 average pool is such a product too.
+- A bf16 average pool is such a product too, and so are the bf16 resizings but the nearest, and the gradients of all.
 - In a grouped convolution of fp32, a NaN or an inf in one channel may make NaN in the others of its 32. Finite values
   are as exact as ever.
-- bf16 subnormals come out of a max pool as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
+- bf16 subnormals come out of a max pool and of a nearest resizing as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
 
 ## Not there
 

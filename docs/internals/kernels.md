@@ -1198,9 +1198,11 @@ tile row of the result is made of whole tile rows of the image, and one core mak
 - **Weighed** (an average): the sum of M x over the image's tile rows x, a product of the matrix unit. M, 32 by 32,
   holds the taps' weights, and its zeros are what no tap takes. A weight in SrcB has seven bits at HiFi2, so one that
   does not fit is split in two tiles.
-- **Moved** (the largest): a tap's pixels are moved to their places a row at a time, and the vector unit keeps the
-  larger, a tap after the other. The moves are recorded once a call, eight pixels with the stride as their step;
-  a run of pixels is then an address and a replay. The rows go from SrcB (`MOVB2D`): `MOVA2D` loses half of them.
+- **Moved** (the largest, a nearest resizing): a tap's pixels are moved to their places a row at a time, and the vector
+  unit keeps the larger, a tap after the other. The moves are recorded once a call, eight pixels with one step in the
+  image and one in the result; a run of pixels is then an address and a replay. The maker tries steps and takes those
+  with the fewest runs: an image made twice as wide shows each pixel in two places side by side, so with steps of 1
+  and 2 a tile takes 4 to 7 runs, and by 1.5, 1.25 or 2.3 it takes 9 to 11. The rows go from SrcB (`MOVB2D`): `MOVA2D` loses half of them.
   With the places asked for, the low half of a register holds which tap it was, so that the first of equal values
   wins, and of NaN the last, as in torch; without them there is half the work.
 
@@ -1209,9 +1211,16 @@ first of the image's tile rows it takes. Rows often have the same pattern, so fe
 card's DRAM for the next call of that shape. Mover A keeps a ring of the image's tile rows in L1, mover B brings the
 patterns and writes the results, and it orders a row only when its results have room.
 
-A resizing or an average is a list of taps and weights a dimension (`Weighing` of the bridge). What `holds()` finds too
-large for a core's L1, images of fewer than 16 channels in dense rows, and fp32 go the older ways: a convolution with
-ones, and the kernel below.
+An image made twice as high and wide is four pages written for one read. All of them by mover B's NoC, the median
+core of 1 x 320 x 256 x 256 ended after 454 us and the last after 750, still writing. So where more goes out than
+in, mover A writes a part of the results, as much as makes both NoCs carry the same: 3 groups in 8 here. Pack and both
+movers count the groups alike (`WindowTurns`), A writes only while it waits for something else, and tells B by a word in
+L1 how many it has sent, for a row's place is free when both have written. In a row of calls: 630 us to 580.
+
+A resizing, its gradient or an average is a list of taps and weights a dimension (`Weighing` of the bridge), made once
+for its sizes; without weights the pixels are moved as they are. What `holds()` finds too large for a core's L1 and fp32
+go the older ways: a product with a matrix a dimension, a gather, a convolution with ones, and the kernel below, which
+also takes the largest of images of fewer than 16 channels in dense rows.
 
 ## Max pooling of rows
 

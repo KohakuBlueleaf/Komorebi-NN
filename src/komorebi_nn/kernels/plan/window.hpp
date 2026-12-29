@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
 
 #include "../window/window.h"
 #include "contract.hpp"
@@ -71,7 +72,9 @@ namespace nn::plan {
 
     class WindowMaker {
         static constexpr uint32_t kTile = kWindowPage;
-        static constexpr size_t kMostTaps = 128;
+        static constexpr int64_t kMostMoved = 128;        // taps
+        static constexpr int64_t kMostWeighed = 1 << 24;  // of all pixels
+        static constexpr uint32_t kMostTiles = 128;  // of a pattern, in a core's L1
 
     public:
         // `strides`, `before`, `dilation`: of a pooling, for the places; else empty.
@@ -93,13 +96,18 @@ namespace nn::plan {
             const int64_t taps = axes_[0].taps * axes_[1].taps * axes_[2].taps;
             all.p.taps = std::min<int64_t>(taps, 255);
             if (
-                taps > int64_t(kMostTaps) || pixels == 0 || source > INT32_MAX ||
-                !reaches() || (pool_ && farthest() > 0xFFFF)
+                pixels == 0 || source > INT32_MAX ||
+                (
+                    way_ == kMoves
+                        ? taps > kMostMoved || !reaches()
+                        : taps > kMostWeighed / pixels
+                ) ||
+                (pool_ && farthest() > 0xFFFF)
             ) {
                 return all;
             }
             if (way_ == kMoves) {
-                all.p.from_step = step();
+                std::tie(all.p.to_step, all.p.from_step) = steps(pixels);
             }
             std::map<std::vector<uint32_t>, uint32_t> known;
             for (int64_t row = 0; row < all.p.rows; ++row) {
@@ -156,17 +164,91 @@ namespace nn::plan {
             return true;
         }
 
-        // From one place of the width to the next, within a run; 0: none are longer
-        // than one.
-        uint8_t step() const {
-            const WindowAxis& x = axes_[2];
-            for (int64_t i = 0; i + 1 < x.out; ++i) {
-                const int32_t a = x.at(i, 0), b = x.at(i + 1, 0);
-                if (a >= 0 && b > a) {
-                    return b - a < 16 ? b - a : 0;
+        // The pixels from `pixel` on, a step apart, that one run brings: of one half of
+        // a tile to one half of the result's. `source(i)`: what pixel i of 32 takes.
+        template <typename Source>
+        static int64_t run_from(int64_t i, int64_t to, int64_t from, Source source) {
+            const int64_t first = source(i), in = first < 0 ? 0 : first % 32;
+            int64_t n = 1;
+            while (
+                i % 16 + n * to < 16 && in % 16 + n * from < 16 &&
+                source(i + n * to) == (first < 0 ? -1 : first + n * from)
+            ) {
+                ++n;
+            }
+            return n;
+        }
+
+        // Each run of a tile row of `count` pixels: each(first pixel, source, length).
+        template <typename Source, typename Each>
+        static void runs(
+            int64_t count, int64_t to, int64_t from, Source source, Each each
+        ) {
+            uint32_t done = 0;
+            const auto left = [&](int64_t i) {
+                return i < count && !(done >> i & 1) ? source(i) : -2;
+            };
+            for (int64_t i = 0; i < count; ++i) {
+                if (done >> i & 1) {
+                    continue;
+                }
+                const int64_t n = run_from(i, to, from, left);
+                each(i, source(i), n);
+                for (int64_t k = 0; k < n; ++k) {
+                    done |= 1u << (i + k * to);
                 }
             }
-            return 0;
+        }
+
+        // The rows between a run's pixels in the result and in the image with which
+        // the first tap takes the fewest runs, by some of the result's tile rows.
+        std::pair<uint8_t, uint8_t> steps(int64_t pixels) const {
+            constexpr int64_t kLooked = 16;
+            const int64_t rows = up(pixels, 32), looked = std::min(rows, kLooked);
+            std::vector<std::vector<int64_t>> takes(looked);
+            for (int64_t k = 0; k < looked; ++k) {
+                const int64_t first = k * rows / looked * 32;
+                for (int64_t i = first; i < std::min(pixels, first + 32); ++i) {
+                    takes[k].push_back(taken(place_of(i), 0, 0, 0));
+                }
+            }
+            std::pair<uint8_t, uint8_t> best{1, 1};
+            int64_t fewest = INT64_MAX;
+            for (int64_t to = 1; to < 16; ++to) {
+                std::array<int64_t, 16> times{};
+                for (const auto& row : takes) {
+                    for (size_t i = 0; i + to < row.size(); ++i) {
+                        const int64_t apart = row[i + to] - row[i];
+                        if (row[i] >= 0 && apart >= 0 && apart < 16) {
+                            ++times[apart];
+                        }
+                    }
+                }
+                const int64_t most = (
+                    std::max_element(times.begin(), times.end()) - times.begin()
+                );
+                for (const int64_t from : {most, int64_t(0)}) {
+                    int64_t count = 0;
+                    for (const auto& row : takes) {
+                        runs(
+                            row.size(),
+                            to,
+                            from,
+                            [&](int64_t i) {
+                                return row[i];
+                            },
+                            [&](int64_t, int64_t, int64_t) {
+                                ++count;
+                            }
+                        );
+                    }
+                    if (count < fewest) {
+                        fewest = count;
+                        best = {uint8_t(to), uint8_t(from)};
+                    }
+                }
+            }
+            return best;
         }
 
         int64_t offset_of(int64_t a, int64_t b, int64_t c) const {
@@ -224,11 +306,50 @@ namespace nn::plan {
             }
         }
 
-        // A row's weights: three words each, source tile, place in M, bits.
+        struct Tap {
+            uint32_t tile, place;  // of the image, in M
+            float weight;
+        };
+
+        // Sorts taps by tile and place. They come pixel after pixel, so a tile's are
+        // mostly in order: picked out a tile at a time.
+        static void by_tile(std::vector<Tap>& taps) {
+            constexpr uint32_t kNone = 0xFFFFFFFF;
+            const auto before = [](const Tap& a, const Tap& b) {
+                return a.place < b.place;
+            };
+            std::vector<Tap> sorted;
+            sorted.reserve(taps.size());
+            uint32_t tile = kNone;
+            for (const Tap& tap : taps) {
+                tile = std::min(tile, tap.tile);
+            }
+            while (tile != kNone) {
+                const auto first = sorted.size();
+                uint32_t next = kNone;
+                for (const Tap& tap : taps) {
+                    if (tap.tile == tile) {
+                        sorted.push_back(tap);
+                    } else if (tap.tile > tile) {
+                        next = std::min(next, tap.tile);
+                    }
+                }
+                const auto begin = sorted.begin() + first;
+                if (!std::is_sorted(begin, sorted.end(), before)) {
+                    std::sort(begin, sorted.end(), before);
+                }
+                tile = next;
+            }
+            taps = std::move(sorted);
+        }
+
+        // A row's weights: three words each, source tile, place in M, bits; none: they
+        // are of more tiles than a core holds.
         void weighs(
             int64_t from, int64_t to, WindowRow& line, std::vector<uint32_t>& words
         ) {
-            std::map<std::pair<uint32_t, uint32_t>, float> all;
+            std::vector<Tap> all;
+            all.reserve((to - from) * axes_[0].taps * axes_[1].taps * axes_[2].taps);
             for (int64_t pixel = from; pixel < to; ++pixel) {
                 const auto at = place_of(pixel);
                 taps([&](int64_t a, int64_t b, int64_t c) {
@@ -239,19 +360,36 @@ namespace nn::plan {
                         axes_[2].weight[at[2] * axes_[2].taps + c]
                     );
                     if (p >= 0 && w != 0) {
-                        all[{p / 32, (pixel - from) * 32 + p % 32}] += w;
+                        const uint32_t place = (pixel - from) * 32 + p % 32;
+                        all.push_back({uint32_t(p / 32), place, w});
                     }
                 });
             }
             if (all.empty()) {
-                all[{0, 0}] = 0;
+                all.push_back({0, 0, 0});
             }
-            line.base = all.begin()->first.first;
-            line.ahead = all.rbegin()->first.first - line.base + 1;
-            for (const auto& [where, w] : all) {
-                words.push_back(where.first - line.base);
-                words.push_back(where.second);
+            by_tile(all);
+            line.base = all.front().tile;
+            line.ahead = all.back().tile - line.base + 1;
+            uint32_t tiles = 0;
+            words.reserve(3 * all.size());
+            for (size_t i = 0; i < all.size();) {
+                const Tap& tap = all[i];
+                tiles += i == 0 || tap.tile != all[i - 1].tile;
+                float w = 0;
+                for (
+                    ; i < all.size() && all[i].tile == tap.tile &&
+                    all[i].place == tap.place;
+                    ++i
+                ) {
+                    w += all[i].weight;
+                }
+                words.push_back(tap.tile - line.base);
+                words.push_back(tap.place);
                 words.push_back(std::bit_cast<uint32_t>(w));
+            }
+            if (tiles > kMostTiles) {
+                words.clear();
             }
         }
 
@@ -268,45 +406,42 @@ namespace nn::plan {
                 std::vector<uint16_t> runs;
             };
 
-            const int64_t step = table.p.from_step;
             std::vector<std::vector<Piece>> all;
             int64_t low = INT64_MAX, high = 0;
             bool edges = false;
             taps([&](int64_t a, int64_t b, int64_t c) {
                 std::vector<Piece>& pieces = all.emplace_back();
-                for (int64_t pixel = from; pixel < to;) {
-                    const auto source = [&](int64_t at) {
-                        return at < to ? taken(place_of(at), a, b, c) : -2;
-                    };
-                    const int64_t first = source(pixel), i = pixel - from;
-                    const int64_t tile = first < 0 ? -1 : first / 32;
-                    const int64_t in = first < 0 ? 0 : first % 32;
-                    int64_t n = 1;
-                    while (
-                        step != 0 && (i + n) % 16 != 0 && in % 16 + n * step < 16 &&
-                        source(pixel + n) == (first < 0 ? -1 : first + n * step)
-                    ) {
-                        ++n;
-                    }
-                    auto piece = std::find_if(
-                        pieces.begin(), pieces.end(), [&](const Piece& p) {
-                            return p.source == tile;
+                const auto source = [&](int64_t i) {
+                    return taken(place_of(from + i), a, b, c);
+                };
+                runs(
+                    to - from,
+                    table.p.to_step,
+                    table.p.from_step,
+                    source,
+                    [&](int64_t i, int64_t first, int64_t n) {
+                        const int64_t tile = first < 0 ? -1 : first / 32;
+                        auto piece = std::find_if(
+                            pieces.begin(), pieces.end(), [&](const Piece& p) {
+                                return p.source == tile;
+                            }
+                        );
+                        if (piece == pieces.end()) {
+                            pieces.push_back({tile, {}});
+                            piece = pieces.end() - 1;
                         }
-                    );
-                    if (piece == pieces.end()) {
-                        pieces.push_back({tile, {}});
-                        piece = pieces.end() - 1;
+                        piece->runs.push_back(
+                            window_run(i, first < 0 ? 0 : first % 32, n)
+                        );
+                        ++table.run_sizes[n];
+                        ++runs_;
+                        if (tile >= 0) {
+                            low = std::min(low, tile);
+                            high = std::max(high, tile + 1);
+                        }
+                        edges = edges || tile < 0;
                     }
-                    piece->runs.push_back(window_run(i, in, n));
-                    ++table.run_sizes[n];
-                    ++runs_;
-                    if (tile >= 0) {
-                        low = std::min(low, tile);
-                        high = std::max(high, tile + 1);
-                    }
-                    edges = edges || tile < 0;
-                    pixel += n;
-                }
+                );
             });
             if (edges) {
                 table.p.fill_page = 0;  // which one: lay()
@@ -324,20 +459,20 @@ namespace nn::plan {
                 });
             }
             uint32_t count = 0;
-            std::vector<uint16_t> runs;
+            std::vector<uint16_t> moved;
             for (const std::vector<Piece>& pieces : all) {
                 for (const Piece& piece : pieces) {
                     const bool last = &piece == &pieces.back();
                     halves.push_back(piece.source < 0 ? kFillTile : piece.source - low);
                     halves.push_back(piece.runs.size() | last << 8);
-                    runs.insert(runs.end(), piece.runs.begin(), piece.runs.end());
+                    moved.insert(moved.end(), piece.runs.begin(), piece.runs.end());
                     ++count;
                 }
             }
             sources_ += count;
             halves[0] = count;
             halves[1] = pool_ && edges;
-            halves.insert(halves.end(), runs.begin(), runs.end());
+            halves.insert(halves.end(), moved.begin(), moved.end());
             halves.resize(up(halves.size(), 2) * 2);
             const auto* of = reinterpret_cast<const uint32_t*>(halves.data());
             words.push_back(halves.size() / 2);
@@ -570,6 +705,9 @@ namespace nn::plan {
         nn::Window& p, const WindowTable& table, uint32_t patterns, const Card& card
     ) {
         const uint64_t all = uint64_t(p.images) * p.rows;
+        // where more goes out than in, mover A writes so much that both send as much
+        const double out = p.rows * (p.located ? 3.0 : 1.0);
+        p.share = out > p.tall ? kTurns * (1 - p.tall / out) / 2 + 0.5 : 0;
         double best = 1e300;
         nn::Window found = p;
         for (uint32_t across = 1; across <= std::min(p.columns, card.cores); ++across) {
@@ -595,6 +733,7 @@ namespace nn::plan {
                     : (std::min(rows, p.rows) + 2 * WindowRows::kInLine) *
                         sizeof(WindowRow)
             );
+            place(q.at_sent, 64);
             place(q.at_fill, p.fill_page == kNoFill ? 0 : kWindowPage);
             const uint32_t groups = up(columns, q.wide);
             q.made = std::min(rows, std::max(2u, up(8, groups)));
@@ -630,12 +769,14 @@ namespace nn::plan {
                                               : 0.0) +
                         70 * table.sources + 6 * table.moves + 150
             );
+            // what a row's tokens cost each CPU, and a group's
+            const double told = rows * (500.0 + 400.0 * up(columns, q.wide));
             const double reads = lines * columns * 90;
             const double memory = (
                 (lines * columns * q.bands * across + double(all) * p.columns) *
                 kWindowPage / 340
             );
-            const double time = std::max({tiles * made, reads, memory}) +
+            const double time = std::max({tiles * made + told, reads, memory}) +
                 0.05 * (reads + memory);
             if (time < best) {
                 best = time;

@@ -124,7 +124,8 @@ namespace knn {
     };
 
     // What a resizing or an average takes of an image, one Axis a spatial dim, whose
-    // weights are multiplied. `id`: another for another.
+    // weights are multiplied; without weights it is the elements as they are, a tap
+    // each. `id`: another for another.
     struct Weighing {
         struct Axis {
             int64_t in = 0, out = 0, taps = 0;

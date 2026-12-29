@@ -1486,11 +1486,13 @@ namespace knn {
         plan::WindowTable table_of(const Weighing& how) {
             plan::WindowAxes axes;
             const size_t missing = 3 - how.axes.size();
+            const bool as_they_are = how.axes[0].weight.empty();
             for (size_t d = 0; d < how.axes.size(); ++d) {
                 const Weighing::Axis& a = how.axes[d];
                 axes[missing + d] = {a.in, a.out, a.taps, a.from, a.weight};
             }
-            return plan::WindowMaker(axes, nn::kWeighs, nullptr).make();
+            const auto way = as_they_are ? nn::kMoves : nn::kWeighs;
+            return plan::WindowMaker(axes, way, nullptr).make();
         }
     }  // namespace
 
