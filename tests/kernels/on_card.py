@@ -14,6 +14,7 @@ from komorebi_nn.kernels.local import Local
 
 HANDLERS = {0: Local.copy, 1: Local.blocks, 2: Local.map, 3: Local.reduce}
 HANDLERS[6] = Local.normalize
+HANDLERS[20] = Local.reduce_tiles
 
 
 def tell_base(kept):

@@ -34,7 +34,8 @@ namespace nn::plan {
         poison,  // CardDevice::poison alone
         scatter_images,
         softmax,
-        softmax_backward
+        softmax_backward,
+        reduce_tiles
     };
 
     // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`

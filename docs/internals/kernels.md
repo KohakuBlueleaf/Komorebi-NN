@@ -699,6 +699,29 @@ composed once; each part to join is added.
 - Largest and smallest order NaN above all numbers.
 - A reduced program has six registers and no `index` leaves.
 
+### Tiles as they lie
+
+A sum, a mean, `amax` or `amin` of a tiled bf16 or fp32 tensor itself, with no program before it, is
+the command `reduce_tiles` (`reduce/tiles.h`, planned by `plan/reduce_tiles.hpp`, which `plan_reduce`
+asks first). Its groups are tile rows, tile columns, matrices, or tiles over leading dimensions.
+
+- Mover A brings a group's tiles by four, a transaction id a batch, and hands on each batch as it
+  lands. The vector unit adds them, element by element, to one tile of sums that stays in the
+  registers. At the group's end it folds that tile down, across, both or not at all; only then pack
+  writes 32 values, or a page, and mover B sends them to the output.
+- Four batches are added plainly, then their sum goes into the group's with what that addition
+  loses kept in a register of its own. A group of up to 16 tiles needs no such register.
+- A core has whole groups, or whole groups and a part of one more that it shares with its
+  neighbours. Those send their 32 values into the rows of one tile in the last one's memory, which
+  adds that tile down like any other. The shared part comes first, so parts travel meanwhile.
+- Sharing makes a command wait until all cores have left the one before it. `team_of` estimates a
+  call among others both ways, from times measured on one card, and takes the quicker: long groups
+  that are few are shared, a column whose tiles all lie in one DRAM bank is not.
+
+The rest is the general command's: programs, products, variances, places, integers, dense inputs,
+views that are not whole tiles in order, more than one run of reduced matrices, and outputs whose
+layout does not take whole lines or pages.
+
 ### Where the results differ from float64
 
 `python tests/kernels/test_reduce.py --cases 1500 --card` compares with float64; n is the count of
