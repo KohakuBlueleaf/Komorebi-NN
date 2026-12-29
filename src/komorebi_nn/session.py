@@ -85,8 +85,8 @@ def families(opened):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
+    kernels = kernels_for(len(getattr(opened, "cards", "1")))  # a km.Session has one
     # ordered: a core takes the queue's commands one after another by itself
-    kernels = kernels_for(len(opened.cards))
     made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
