@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
+#include <string_view>
 
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
@@ -118,6 +120,8 @@ namespace knn {
         };
 
         std::vector<Copy> list;
+        // Lookups since the last write, and how many come before a copy in rows.
+        int lookups = 0, wait = 1;
     };
 
     // The Bridge's own storage: no device sees it.
@@ -131,7 +135,11 @@ namespace knn {
         device_(std::move(device)),
         cards_(device_->cards()),
         split_from_(split_from),
-        rates_(device_->rates()) {
+        rates_(device_->rates()),
+        looks_in_rows_([] {
+            const char* asked = std::getenv("KOMOREBI_NN_LOOKUP_COPIES");
+            return asked == nullptr || std::string_view(asked) != "0";
+        }()) {
     }
 
     // ---- placement ----
@@ -319,7 +327,7 @@ namespace knn {
     }
 
     Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order, int bits) {
-        if (order.empty() && base.placement == at && bits != kInRows) {
+        if (order.empty() && base.placement == at && bits >= 0) {
             return base;
         }
         Recorder* const recorder = Recorder::current();
@@ -330,7 +338,9 @@ namespace knn {
             ++counters_.copies_used;
         } else {
             const Recorder::Pause pause(given);
-            if (bits == kInRows) {
+            if (bits == kLookedUp) {
+                copy = rows_of(kept(base, at));
+            } else if (bits == kInRows) {
                 copy = in_line(Input(base), base.placement, Call::write, 0).base;
             } else if (order.empty()) {
                 copy = exchanged(base, at, base.dtype);
@@ -338,11 +348,10 @@ namespace knn {
                 Dims across = order;
                 const int last = across.size() - 1;
                 std::swap(across[last - 1], across[last]);
-                const Tensor other =
-
-                    Joined::in(bits).count > 1
-                    ? Tensor{}
-                    : copy_of(base, permuted(at, across), across, bits);
+                const bool one = Joined::in(bits).count == 1;
+                const Tensor other = (
+                    one ? copy_of(base, permuted(at, across), across, bits) : Tensor{}
+                );
                 copy = (
                     other
                         ? turned(
@@ -376,11 +385,60 @@ namespace knn {
         copies->list.push_back({base.offset, base.shape, order, bits, copy, ++clock_});
     }
 
+    Tensor Bridge::rows_of(const Tensor& base) {
+        const Tensor out = device_->empty(base.dtype, base.shape, base.placement, true);
+        device_->move(Operand(base, cards_), out);
+        return out;
+    }
+
+    void Bridge::looked_up(const std::shared_ptr<Storage>& storage) {
+        std::lock_guard<std::mutex> hold(copies_lock_);
+        auto& copies = storage->copies;
+        if (!copies) {
+            copies = std::make_shared<Storage::Copies>();
+        }
+        if (!storage->by_rows && ++copies->lookups >= copies->wait) {
+            storage->by_rows = true;
+        }
+    }
+
+    void Bridge::hold_back(Storage& storage) {
+        storage.copies->lookups = 0;
+        storage.copies->wait = kLookupsAfter;
+        storage.by_rows = false;
+    }
+
+    Operand Bridge::table(const Input& in, const Operand& from) {
+        const auto& storage = in.base.storage;
+        Recorder* const recorder = Recorder::current();
+        const bool given = recorder != nullptr && recorder->is_given(in.base);
+        // a list's lookups are all as its first: it is given again where that holds
+        const bool rows = (
+            given ? recorder->looks_up(in.base, storage->by_rows) : +storage->by_rows
+        );
+        looked_up(storage);
+        if (!rows) {
+            return from;
+        }
+        try {
+            Operand out = from;
+            out.base = kept(in.base, from.base.placement, {}, kLookedUp);
+            return out;
+        } catch (const OutOfMemory&) {
+            std::lock_guard<std::mutex> hold(copies_lock_);
+            hold_back(*storage);
+            return from;
+        }
+    }
+
     void Bridge::written(const Tensor& t) {
         std::vector<Storage::Copies::Copy> dropped;  // freed after the lock
         std::lock_guard<std::mutex> hold(copies_lock_);
         if (t.storage->copies) {
             dropped.swap(t.storage->copies->list);
+            if (t.storage->copies->lookups) {
+                hold_back(*t.storage);
+            }
         }
     }
 
@@ -388,8 +446,12 @@ namespace knn {
         Tensor dropped;
         std::vector<std::shared_ptr<Storage>> held;
         std::lock_guard<std::mutex> hold(copies_lock_);
-        std::vector<Storage::Copies::Copy>* from = nullptr;
+        Storage* from = nullptr;
         size_t oldest = 0;
+        const auto before = [](const auto& a, const auto& b) {
+            const bool first = a.bits == kLookedUp, second = b.bits == kLookedUp;
+            return first != second ? first : a.used < b.used;
+        };
         for (const auto& weak : with_copies_) {
             const auto storage = weak.lock();
             if (!storage || !storage->copies) {
@@ -398,8 +460,8 @@ namespace knn {
             held.push_back(storage);
             auto& list = storage->copies->list;
             for (size_t k = 0; k < list.size(); ++k) {
-                if (!from || list[k].used < (*from)[oldest].used) {
-                    from = &list;
+                if (!from || before(list[k], from->copies->list[oldest])) {
+                    from = storage.get();
                     oldest = k;
                 }
             }
@@ -407,8 +469,12 @@ namespace knn {
         if (!from) {
             return false;
         }
-        dropped = std::move((*from)[oldest].copy);
-        from->erase(from->begin() + static_cast<std::ptrdiff_t>(oldest));
+        auto& list = from->copies->list;
+        if (list[oldest].bits == kLookedUp) {
+            hold_back(*from);
+        }
+        dropped = std::move(list[oldest].copy);
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(oldest));
         return true;
     }
 
@@ -2649,12 +2715,11 @@ namespace knn {
             x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
             (!bias || bias.dtype() == DType::bf16)
         );
-        // fp32 has inf and NaN: times the zeros they would reach other groups
-        const Joined joined =
-
-            halves && device_->joins_groups()
-            ? Joined::of(groups, ws[1], ws[0] / groups)
-            : Joined{};
+        // What lies beside the last channels in their tile may be a NaN, and fp32's
+        // times 0 is one: only the matrix unit makes 0 of it.
+        const bool joins = device_->joins_groups() && (halves || xs[1] % 32 == 0);
+        const Joined joined = joins ? Joined::of(groups, ws[1], ws[0] / groups)
+                                    : Joined{};
         std::vector<Way> ways{{{s0, kSame, kSame, s0}, s0, share(xs[0])}};
         if (groups == 1) {
             ways.push_back({{kSame, s0, s0, s1}, s1, share(ws[0])});
@@ -2964,7 +3029,11 @@ namespace knn {
     }
 
     std::pair<Input, Input> Bridge::max_pool(
-        const Input& x, const Dims& kernel, const Window& window, const Dims& spatial
+        const Input& x,
+        const Dims& kernel,
+        const Window& window,
+        const Dims& spatial,
+        bool places
     ) {
         Dims shape{x.shape()[0], x.shape()[1]};
         for (int64_t n : spatial) {
@@ -2987,9 +3056,41 @@ namespace knn {
         ).out;
         const Operand from = image(x, at, Call::max_pool, 0);
         const Operand out = new_image(x.dtype(), shape, at);
-        const Operand indices = new_image(DType::i32, shape, at);
+        const Operand indices = places ? new_image(DType::i32, shape, at) : Operand{};
         device_->max_pool(from, kernel, window, out, indices);
-        return {image_of(out), image_of(indices)};
+        return {image_of(out), places ? image_of(indices) : Input{}};
+    }
+
+    Input Bridge::weigh(const Input& x, const Weighing& how) {
+        if (!device_->weighs(x.dtype(), how)) {
+            return {};
+        }
+        Dims shape{x.shape()[0], x.shape()[1]};
+        double taps = 1;
+        for (const Weighing::Axis& axis : how.axes) {
+            shape.push_back(axis.out);
+            taps *= axis.taps;
+        }
+        if (shape.count() == 0) {
+            return fresh(x.dtype(), shape, kSame);
+        }
+        const Placement n = Placement::split(0), c = Placement::split(1);
+        const Placement at = choose(
+            {
+                {{n}, n, share(shape[0])},
+                {{c}, c, share(shape[1])},
+                {{kSame}, kSame}
+            },
+            {&x, 1},
+            seconds(
+                bytes_of(x.dtype(), x.shape().count() + shape.count()), taps
+            ),
+            bytes_of(x.dtype(), shape.count())
+        ).out;
+        const Operand from = image(x, at, Call::weigh, 0);
+        const Operand out = new_image(x.dtype(), shape, at);
+        device_->weigh(from, how, out);
+        return image_of(out);
     }
 
     // ---- move ----
@@ -3141,9 +3242,16 @@ namespace knn {
         const Input inputs[] = {in, index};
         const auto made = static_cast<double>(bytes_of(in.dtype(), shape.count()));
         const Way way = choose(ways, inputs, seconds(2 * made), made);
-        const Operand from = operand(in, way.inputs[0], Call::gather, 0);
+        Operand from = operand(in, way.inputs[0], Call::gather, 0);
         const Operand by = operand(index, way.inputs[1], Call::gather, 1);
+        // before the copy: it takes what room is left, and one held here is not freed
         const Tensor out = fresh(in.dtype(), shape, way.out);
+        if (
+            looks_in_rows_ && in.base.storage->role != Storage::Role::data &&
+            from.base.shape == in.base.shape && device_->gains_in_rows(from, by, dim)
+        ) {
+            from = table(in, from);
+        }
         with_room([&] {
             device_->gather(from, by, dim, out);
         });

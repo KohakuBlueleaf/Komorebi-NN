@@ -73,6 +73,7 @@ the device does not replace a module's code: write `F.rms_norm` where speed matt
 | `KOMOREBI_NN_CARDS` | how many cards the first use opens |
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
 | `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it: `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
+| `KOMOREBI_NN_LOOKUP_COPIES` | `0` keeps no copies in rows of the weights that are looked up by an index ([what they take](internals/changes.md#better-for-a-user)) |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |
 | `KOMOREBI_NN_SPLIT_FROM` | the size in bytes from which a new tensor is split over two cards; unset, 4 MiB |
 

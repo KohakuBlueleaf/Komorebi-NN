@@ -129,6 +129,21 @@ A tensor gathered for a call is kept beside the split one and serves later calls
 tensor is written, or a card has no room: then the copies go first, the one used longest ago
 before the others.
 
+A weight that is looked up by an index gets a copy in rows, which the lookup reads faster (`Bridge::table`):
+
+- A module's parameter or a tensor placed by `shard`, of 256 rows or more; a slice of it with that many reads the same
+  copy. A smaller table takes as long from tiles, and any other tensor may be gone before a copy has paid for itself.
+- The second lookup makes it. A write drops it, and from then on it takes 32 lookups without a write, so that a weight in
+  training has none: one that is looked up twice in a step, or in several steps before the optimizer's, gets one copy, in
+  the first step.
+- It is dropped before all other copies, and made only where there is room without dropping one; where there is none the
+  lookup reads the tiles.
+- Kept calls and a graph's lists hold which way they were made (`Storage::by_rows`) and are given again only to a weight
+  that is read the same way. A list counts as one lookup of each table.
+
+The conversion takes 0.36 ms for 32,000 x 1,024 and 1.6 ms for 32,000 x 4,096, once. The tied head reads the tiles, which
+is why the weight itself stays in them: a product of 512 rows out of rows took 748 us and not 294.
+
 | Call | Ways, besides everything `same` |
 |---|---|
 | map | everything split along one dim |
@@ -141,7 +156,7 @@ before the others.
 | conv_input_grad | the batch; the input channels (w split along C); whole groups |
 | conv_weight_grad | the batch (a term a card); the output or the input channels; whole groups |
 | attention and its gradients | batch or heads |
-| max_pool | batch or channels |
+| max_pool, weigh | batch or channels |
 | concat, gather, scatter | split along another dim; gather also with the index split along `dim` |
 | move, write, a view as an operand | where the base is, when the view keeps each card's elements on it |
 
@@ -212,8 +227,9 @@ view in its `Input`. `into` names a map writing in place.
 | matmul with weights made by map | `_adaptive_avg_pool2d` `_adaptive_avg_pool2d_backward` `_adaptive_avg_pool3d` `adaptive_avg_pool1d` `upsample_bilinear2d.vec` `_fft_r2c` `_fft_c2r` |
 | map and reduce | `_cdist_forward` `_pdist_forward` |
 | conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |
-| conv, conv_input_grad with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool2d_backward` `avg_pool3d` |
-| max_pool; scatter add | `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
+| weigh in bf16, else conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
+| conv_input_grad with a weight of ones | `avg_pool2d_backward` |
+| max_pool; scatter add | `max_pool1d` `max_pool2d` `max_pool3d` without places where no gradient needs them, `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
 | view | `alias` `as_strided` `diagonal` `expand` `permute` `select.int` `slice.Tensor` `split_with_sizes` `squeeze.dim` `squeeze.dims` `unsqueeze` `view` |
 | sizes only, no tensor | `sym_is_contiguous` `sym_numel` `sym_size.int` `sym_storage_offset` `sym_stride.int` |
 | move | `clone` `flip` (negative strides) `repeat` (strides of 0) |

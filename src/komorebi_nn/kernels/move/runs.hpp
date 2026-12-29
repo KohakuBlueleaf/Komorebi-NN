@@ -1,12 +1,14 @@
 // The copies that make a block's pages of others in L1: runs of neighbours, by tables
-// made once a command and used for every block.
+// made once a command, on the core and before it by the planner, to see that they fit.
 #pragma once
 
 #include <stdint.h>
 
+#include <initializer_list>
+
 #include "blocks.h"
 
-#if defined(TRISC_PACK) || defined(NN_HOST_CARD)
+#if defined(TRISC_PACK) || !defined(COMPILE_FOR_TRISC)
 
 #if defined(TRISC_PACK)
 #include "../common/copy.hpp"
@@ -220,11 +222,11 @@ namespace nn {
     // The group with the most rows at equal distances gives the rows copied together.
     class Runs {
     public:
-        Runs(const Blocks& p, uint32_t tables, bool turned_from, bool turned_to) :
+        Runs(const Blocks& p, uintptr_t tables, bool turned_from, bool turned_to) :
             p_(p),
             from_(p, true, turned_from),
             to_(p, false, turned_to),
-            runs_(reinterpret_cast<Rows*>(uintptr_t(tables))),
+            runs_(reinterpret_cast<Rows*>(tables)),
             rows_(runs_ + kMostRuns),
             offsets_(reinterpret_cast<Offset*>(rows_ + kMostRows)) {
             if (p.way == kTurnTiles || p.nests != 0) {
@@ -260,6 +262,15 @@ namespace nn {
             }
         }
 
+        // Whether each table has kept to its room.
+        bool fit() const {
+            return (
+                run_count_ <= kMostRuns && row_count_ <= kMostRows &&
+                offset_count_ <= kMostOffsets
+            );
+        }
+
+#if defined(TRISC_PACK) || defined(NN_HOST_ROWS)  // where there is a run_rows()
         // One block, from its pages at `from` to those at `to`: the place of
         // the last run stored.
         uint32_t copy(uint32_t from, uint32_t to) const {
@@ -317,6 +328,9 @@ namespace nn {
             return end;
         }
 
+#endif
+
+    private:
         __attribute__((noinline)) Offset
         place(const Places::At& from, const Places::At& to) const {
             return {from_.offset(from), to_.offset(to)};

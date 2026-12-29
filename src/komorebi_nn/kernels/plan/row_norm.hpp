@@ -135,6 +135,7 @@ namespace nn::plan {
         room(p.at_lines, kMostHeld * 256);
         room(p.at_page, page);
         room(p.at_sums, p.parts > 1 ? uint64_t(p.parts) * 4096 : 0);
+        room(p.at_pivot, p.shares_pivot() ? p.page_bytes() : 0);
         room(
             p.at_affine,
             p.scaled() ? uint64_t(p.each != 0 ? kMostHeld : 1) * p.affine_bytes() : 0
@@ -149,10 +150,39 @@ namespace nn::plan {
         return true;
     }
 
+    // Deals each row over the cores that make it soonest. In us: `tile` of the longest
+    // share; `told` and `each` a core for what they tell one another; never less than
+    // DRAM takes for x and y. Fitted at 32 to 1,920 rows of 128 to 4,096 columns. A
+    // core that has none takes the others' turn at the bank that the block lies in:
+    // `cores` are those that have.
+    inline void share_rows(
+        RowNorm& p, double tile, double told, double each, const Card& card
+    ) {
+        const double moved = double(p.rows) * p.wide * (p.page_bytes() + p.y_bytes());
+        const auto share = [&](uint32_t parts) {
+            RowNorm now = p;
+            now.parts = parts;
+            return std::max(now.tiles_of(0).count, now.tiles_of(parts - 1).count);
+        };
+        const auto time = [&](uint32_t parts) {
+            const double tells = parts == 1 ? 0 : told + each * parts;
+            return std::max(tile * share(parts) + tells, moved / 585e3);
+        };
+        const uint32_t most = std::min({p.fours(), card.cores / p.rows, kMostTogether});
+        double least = time(1) - 1.5;  // cores that wait for one another must gain that
+        for (uint32_t parts = 2; parts <= most; ++parts) {
+            if (time(parts) < least) {
+                least = time(parts);
+                p.parts = parts;
+            }
+        }
+        p.end = share(p.parts);  // of any core, until it knows which it is
+    }
+
     // Tiles of the core that has most of them, and an even share of them.
     inline std::pair<double, double> shares_of(const RowNorm& p, const Card& card) {
         return {
-            double((p.rows + card.cores - 1) / card.cores) * p.wide,
+            double((p.rows * p.parts + card.cores - 1) / card.cores) * p.end,
             double(p.rows) * p.wide / card.cores
         };
     }
@@ -169,23 +199,25 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         RowNorm p{};
-        if (!rows_of_tiles(x, y, p) || p.dense || p.y_type != p.type) {
+        if (!rows_of_tiles(x, y, p) || p.y_type != p.type) {
             return false;
         }
         p.flags = log ? kLogarithm : 0;
-        // a row is one core's: few long ones are quicker as reductions and maps on all
-        // cores, 60 us and 7 a page of an even share, 5 of a logarithm
-        const auto [most, even] = shares_of(p, card);
         const double each = log || p.type != kBf16 ? kExactTile : kShortTile;
+        share_rows(p, each, 0.3, 0.75, card);
+        // few long rows are quicker as reductions and maps on all cores, 60 us and 7 a
+        // page of an even share, 5 of a logarithm
+        const auto [most, even] = shares_of(p, card);
         if (
             each * most > 60 + (log ? 5 : 7) * even ||
-            !lay_rows(p, log ? 0 : uint64_t(p.wide) * 4096, card.arena)
+            !lay_rows(p, log ? 0 : uint64_t(p.end) * 4096, card.arena)
         ) {
             return false;
         }
         Command command;
         command.kernel = Kernel::softmax;
-        command.cores = card.cores;
+        command.cores = std::min(card.cores, p.rows * p.parts);
+        command.exclusive = p.parts > 1;  // its cores write to one another
         command.reads = {p.x};
         command.writes = {p.y};
         append(command.block, &p, 1);
@@ -228,30 +260,6 @@ namespace nn::plan {
         append(command.block, &p, 1);
         commands.push_back(std::move(command));
         return true;
-    }
-
-    // Deals each row over the cores that make it soonest. In us: 0.45 a tile of the
-    // longest share; 2 and 0.4 a core for what they tell one another; never less than
-    // DRAM takes for x and y. Fitted at 32 to 1,920 rows of 320 to 4,096 columns.
-    inline void share_rows(RowNorm& p, const Card& card) {
-        const double moved = double(p.rows) * p.wide * (p.page_bytes() + p.y_bytes());
-        const auto time = [&](uint32_t parts) {
-            RowNorm now = p;
-            now.parts = parts;
-            const uint32_t share = (
-                std::max(now.tiles_of(0).count, now.tiles_of(parts - 1).count)
-            );
-            const double told = parts == 1 ? 0 : 2 + 0.4 * parts;
-            return std::max(0.45 * share + told, moved / 585e3);
-        };
-        const uint32_t most = std::min({p.fours(), card.cores / p.rows, kMostTogether});
-        double least = time(1) - 1.5;  // cores that wait for one another must gain that
-        for (uint32_t parts = 2; parts <= most; ++parts) {
-            if (time(parts) < least) {
-                least = time(parts);
-                p.parts = parts;
-            }
-        }
     }
 
     // Whether it planned y = (x - mean) rstd weight + bias over the last dimension;
@@ -298,9 +306,8 @@ namespace nn::plan {
         std::memcpy(&p.eps, &least, 4);
         // 10 us and 0.46 a page of a core's: few long rows are quicker as reductions
         // and maps on all cores, 83 us and 2.8 a page of an even share
-        share_rows(p, card);
-        const auto [rows, even] = shares_of(p, card);
-        const double most = rows * p.tiles_of(0).count / p.wide;
+        share_rows(p, 0.45, 2, 0.4, card);
+        const auto [most, even] = shares_of(p, card);
         if (0.46 * most > 73 + 2.8 * even) {
             return false;
         }

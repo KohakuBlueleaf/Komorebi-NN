@@ -17,6 +17,7 @@
 #include "bridge/card/plans.hpp"
 #include "bridge/joined.hpp"
 #include "kernels/plan/contract.hpp"
+#include "kernels/plan/window.hpp"
 
 namespace knn {
 
@@ -30,6 +31,9 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        bool gains_in_rows(
+            const Operand& in, const Operand& index, int dim
+        ) const override;
         int weight_bits() const override;
 
         bool joins_groups() const override {
@@ -165,6 +169,8 @@ namespace knn {
         void max_pool(
             const Operand&, const Dims&, const Window&, const Operand&, const Operand&
         ) override;
+        bool weighs(DType dtype, const Weighing& how) override;
+        void weigh(const Operand& x, const Weighing& how, const Operand& out) override;
         void scatter(
             ScatterOp, const Tensor&, const Operand&, const Operand&, int
         ) override;
@@ -271,6 +277,15 @@ namespace knn {
             const ProductPlanner& plan
         );
         uint32_t keep(const std::vector<uint32_t>& words, int card);
+        void forget(int card);
+        bool windowed(
+            const char* name,
+            const Operand& x,
+            const Operand& out,
+            const Operand& places,
+            const nn::plan::Windows::Key& key,
+            const std::function<nn::plan::WindowTable()>& make
+        );
         // Fills the arenas of the cores `commands` take, once nothing else runs.
         void fill_arenas(const std::vector<std::optional<Command>>& commands);
         // Adds the command that fills a new scratch storage of a call.
@@ -287,6 +302,7 @@ namespace knn {
         std::mutex products_lock_;
         std::map<std::vector<int64_t>, bool> ends_;  // ends_sooner(), by its arguments
         std::vector<nn::plan::Products> products_;        // of each card
+        std::vector<nn::plan::Windows> windows_;
         std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address
     };
 

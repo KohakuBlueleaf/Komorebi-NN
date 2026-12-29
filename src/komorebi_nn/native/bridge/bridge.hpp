@@ -329,13 +329,16 @@ namespace knn {
             const AttentionCall& how
         );
         // (values, i32 positions in x's spatial dims) of x [N, C, ..]; `spatial`: the
-        // output's spatial sizes.
+        // output's spatial sizes. places: whether the second is asked for; else null.
         std::pair<Input, Input> max_pool(
             const Input& x,
             const Dims& kernel,
             const Window& window,
-            const Dims& spatial
+            const Dims& spatial,
+            bool places = true
         );
+        // The image that `how` makes of x [N, C, ..]; null where the device does not.
+        Input weigh(const Input& x, const Weighing& how);
 
         // ---- move ----
 
@@ -427,9 +430,17 @@ namespace knn {
         // kInRows: its elements in rows, where it lies; or with groups joined, a
         // convolution's weight (Joined::with).
         static constexpr int kInRows = -1;
+        // In rows for lookups: made only where there is room, else it raises
+        // OutOfMemory; dropped before the others.
+        static constexpr int kLookedUp = -2;
         Tensor kept(
             const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
         );
+
+        // `storage`, a weight, was looked up by an index: the next lookup reads a copy
+        // in rows. Once written, or dropped for room, it takes so many first.
+        static constexpr int kLookupsAfter = 32;
+        void looked_up(const std::shared_ptr<Storage>& storage);
 
     private:
         const Input& usable(const Input& in) const;
@@ -529,7 +540,13 @@ namespace knn {
         );
         // Drops the copies of a storage that is about to be written.
         void written(const Tensor& t);
-        // Drops the copy used longest ago; false when there is none.
+        // A copy of `base` in rows. OutOfMemory: other copies stay.
+        Tensor rows_of(const Tensor& base);
+        // `from`, the table of a lookup, or its copy in rows.
+        Operand table(const Input& in, const Operand& from);
+        // Has lookups read `storage` itself again. Under copies_lock_.
+        static void hold_back(Storage& storage);
+        // Drops a lookups' copy, else the one used longest ago; false: there is none.
         bool drop_a_copy();
         // `call`, again after each copy dropped for as long as a card has no room.
         template <class Fn>
@@ -611,6 +628,7 @@ namespace knn {
         const Rates rates_;
         Counters counters_;
 
+        const bool looks_in_rows_;  // unless KOMOREBI_NN_LOOKUP_COPIES is 0
         std::mutex copies_lock_;
         std::vector<std::weak_ptr<Storage>> with_copies_;
         uint64_t clock_ = 0;

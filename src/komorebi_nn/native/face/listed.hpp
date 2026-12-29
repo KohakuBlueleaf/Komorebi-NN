@@ -110,6 +110,8 @@ namespace knn::face {
         // The storages outside: the inputs', the outputs' own, the kept copies'.
         std::vector<uint64_t> ids_;
         std::vector<Copy> copies_;
+        // The inputs that lookups read, by their number, and whether in rows.
+        std::vector<std::pair<size_t, bool>> looked_;
         std::vector<size_t> place_;  // of each input and output among them
         Recording list_;
         std::weak_ptr<Bridge> owner_;

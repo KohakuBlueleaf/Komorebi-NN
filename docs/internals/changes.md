@@ -29,8 +29,9 @@ over: the tinygrad device, the command line tools.
 - **Layouts a user could see.** No tile padding of small or 1-D tensors and no format to choose. A convolution's
   result lies channels last on the cards; torch sees the strides it has on the CPU, so `view` works where it works
   there, and `memory_format=torch.channels_last` is never needed for speed.
-- **Switches between kernels** (about 90 environment variables). Six are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
-  `KOMOREBI_NN_CARDS`, `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`.
+- **Switches between kernels** (about 90 environment variables). Seven are left: `KOMOREBI_NN_DEVICE`, `KOMOREBI_NN_FIDELITY`,
+  `KOMOREBI_NN_CARDS`, `KOMOREBI_NN_SPLIT_FROM`, `KOMOREBI_NN_MEMORY`, `KOMOREBI_NN_CPU_FALLBACK`,
+  `KOMOREBI_NN_LOOKUP_COPIES`.
 - **Gathering a strided view through an index made on the host.** Views reach a kernel as sizes and strides.
 - **Limits on `gather`.** Any dim, any size; an index out of range raises.
 
@@ -48,6 +49,10 @@ over: the tinygrad device, the command line tools.
   maps that follow one another are one call ([graphs](graphs.md)).
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
   split where that takes less time. Random numbers are made on the cards and do not depend on how many there are.
+- An embedding used for inference is read out of a copy of its weight in rows, made at its second lookup: 512 tokens of
+  32,000 x 1,024 take 12 us and not 52. The copy takes the weight's size again: 64 MB for 32,000 x 1,024 in bf16, 311 MB
+  for the 151,936 x 1,024 of Qwen3-0.6B. It goes when the weight is written, and first of all when a card has no room.
+  A step of training makes none. `KOMOREBI_NN_LOOKUP_COPIES=0` switches it off.
 - `x.data = y` works between the CPU and tt, so `module.to()` keeps its parameters the same objects and the offloading
   of diffusers and accelerate runs; `torch.accelerator` works on tt.
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
@@ -72,6 +77,10 @@ over: the tinygrad device, the command line tools.
   and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half
   of them look like any other result. In fp32, and in every other family (sums, norms, softmax,
   element-wise), they are where torch has them.
+- A bf16 average pool is such a product too.
+- In a grouped convolution of fp32, a NaN or an inf in one channel may make NaN in the others of its 32. Finite values
+  are as exact as ever.
+- bf16 subnormals come out of a max pool as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
 
 ## Not there
 

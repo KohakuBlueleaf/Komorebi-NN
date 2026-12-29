@@ -203,7 +203,8 @@ int main(int count, char** words) {
             }
         }
         const View x = View::whole(Store{0, kFp32, random() % 2 == 0, sizes});
-        const Space space = space_of(axes, {x, in, in, x}, 120, false);
+        const bool variance = random() % 2 == 0;
+        const Space space = space_of(axes, {x, in, in, x}, 120, false, variance);
         if (space.cores > 1) {
             ++shares.looked;
             if (const char* what = shared(space)) {

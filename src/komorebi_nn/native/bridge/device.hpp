@@ -84,6 +84,7 @@ namespace knn {
         attention,
         attention_backward,
         max_pool,
+        weigh,
         write,
         concat,
         gather,
@@ -119,6 +120,19 @@ namespace knn {
     // pad_low and pad_high are the elements added before and after the dim.
     struct Window {
         Dims stride, pad_low, pad_high, dilation;
+    };
+
+    // What a resizing or an average takes of an image, one Axis a spatial dim, whose
+    // weights are multiplied. `id`: another for another.
+    struct Weighing {
+        struct Axis {
+            int64_t in = 0, out = 0, taps = 0;
+            std::vector<int32_t> from;  // [out, taps]: a place of in; -1: none
+            std::vector<float> weight;
+        };
+
+        int64_t id = 0;
+        std::vector<Axis> axes;
     };
 
     // What a product's result is made before it is written: `tail` of it. With a
@@ -191,6 +205,11 @@ namespace knn {
         // below (attention's mask: after v; its backward's: after lse; map_output: 0
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
+
+        // Whether gather() is faster out of a copy of `in`'s base in rows.
+        virtual bool gains_in_rows(const Operand&, const Operand&, int) const {
+            return false;
+        }
 
         // The bits of a number of a convolution's weight that its products multiply,
         // under the calling thread's numerics, where all its operands are bf16; 0: all.
@@ -453,7 +472,7 @@ namespace knn {
         ) = 0;
         // The largest element under each window of x [N, C, ..]; padding never wins.
         // indices: i32, its row-major position in x's spatial dims (the first of
-        // equals).
+        // equals); null: nobody asks for them.
         virtual void max_pool(
             const Operand& x,
             const Dims& kernel,
@@ -461,6 +480,17 @@ namespace knn {
             const Operand& out,
             const Operand& indices
         ) = 0;
+
+        // Whether weigh() makes an image of `dtype` so; else the face composes it.
+        virtual bool weighs(DType, const Weighing&) {
+            return false;
+        }
+
+        // out [N, C, ..] of x, of one dtype: each pixel the sum of those that `how`
+        // takes, times their weights. Images as max_pool's.
+        virtual void weigh(const Operand&, const Weighing&, const Operand&) {
+            throw Error("this device weighs no images");
+        }
 
         // ---- move ----
 

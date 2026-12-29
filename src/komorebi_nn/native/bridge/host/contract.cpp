@@ -466,7 +466,9 @@ namespace knn::host {
                 }
             });
             store(out, c, y);
-            store(indices, c, places);
+            if (indices.base) {
+                store(indices, c, places);
+            }
         }
     }
 

@@ -140,10 +140,11 @@ namespace nn {
             ++rows_;
         }
 
-        // Tile `t` of a row of x whose first is page `page`; of a dense row the 32
-        // elements: DRAM gives 64 bytes at least, in bf16 those of both upper faces.
-        void read_tile(const NormRow& row, uint32_t page, uint32_t t) {
-            const uint32_t bytes = p_.page_bytes(), to = row.data + t * bytes;
+        // Tile `t` of a row of x whose first is page `page`, to `to`; of a dense row
+        // the 32 elements: DRAM gives 64 bytes at least, in bf16 those of both upper
+        // faces.
+        void read_tile(uint32_t page, uint32_t t, uint32_t to) {
+            const uint32_t bytes = p_.page_bytes();
             if (!p_.dense) {
                 read_page(p_.x, page + t, bytes, to, bytes);
                 return;
@@ -158,8 +159,8 @@ namespace nn {
 
         // The elements that `read_tile` left behind those of the first face, to the
         // second one.
-        void part_tile(const NormRow& row, uint32_t t) {
-            volatile uint32_t* const from = l1_words(row.data + t * 2048 + 32);
+        static void part_tile(uint32_t at) {
+            volatile uint32_t* const from = l1_words(at + 32);
             volatile uint32_t* const to = from + (512 - 32) / 4;
             for (uint32_t i = 0; i < 8; ++i) {
                 to[i] = from[i];
@@ -173,11 +174,11 @@ namespace nn {
             }
             invalidate_l1_cache();
             const Band tiles = p_.batch(row.row, i);
-            for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
-                part_tile(row, t);
+            for (uint32_t t = 0; t < tiles.count; ++t) {
+                part_tile(row.data + (tiles.first - p_.begin + t) * 2048);
             }
             if (i == 0 && p_.shares_pivot()) {
-                part_tile(row, p_.pivot_tile(row.row));
+                part_tile(arena_ + p_.at_pivot);
             }
         }
 
@@ -191,7 +192,7 @@ namespace nn {
             noc_async_read_set_trid(tag(begun_));
             const uint32_t page = p_.x_page + row.row * p_.wide;
             for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
-                read_tile(row, page, t);
+                read_tile(page, t, row.data + (t - p_.begin) * bytes);
                 if (p_.flags & kPaired) {
                     const uint32_t to = row.data + (p_.wide + t) * bytes;
                     const uint32_t from = p_.with_page + row.row * p_.wide + t;
@@ -199,7 +200,7 @@ namespace nn {
                 }
             }
             if (i == 0 && p_.shares_pivot()) {
-                read_tile(row, page, p_.pivot_tile(row.row));
+                read_tile(page, p_.pivot_tile(row.row), arena_ + p_.at_pivot);
             }
             noc_async_read_set_trid(0);  // only then is the id's count whole (ReadRoom)
             ++begun_;

@@ -3,10 +3,13 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
+#include <memory>
 #include <numeric>
 #include <optional>
 
 #include "../move/blocks.h"
+#include "../move/runs.hpp"
 #include "plan.hpp"
 
 namespace nn::plan {
@@ -722,8 +725,10 @@ namespace nn::plan {
             p.groups = names.size();
         }
 
+        // Whether the kernel's tables have room. A run ends with a face of either side:
+        // where the runs may be too many, Runs makes the tables here and tells.
         bool tables_fit(const Blocks& p) const {
-            uint64_t offsets = 1, runs = 1;
+            uint64_t offsets = 1, runs = 1, most = 1;
             for (uint32_t group = 0; group < p.groups; ++group) {
                 uint64_t turns = 1;
                 for (uint32_t i = 0; i < p.loops; ++i) {
@@ -731,14 +736,32 @@ namespace nn::plan {
                     turns *= one ? p.loop[i].each : 1;
                 }
                 if (group == 0) {
-                    runs = turns * (p.loop[p.run_loop].each / kFaceItems + 2);
+                    const uint32_t each = p.loop[p.run_loop].each;
+                    runs = turns * (each / kFaceItems + 2);
+                    most = turns * (1 + 2 * ((each + kFaceItems - 2) / kFaceItems));
                 } else if (turns > kMostRows) {
                     return false;
                 } else {
                     offsets *= turns;
                 }
             }
-            return runs <= kMostRuns && offsets <= kMostOffsets;
+            if (runs > kMostRuns || offsets > kMostOffsets) {
+                return false;
+            }
+            if (most <= kMostRuns) {
+                return true;
+            }
+            // `most` is below twice `runs`: what goes past a table stays in here
+            const auto tables = std::make_unique<std::byte[]>(2 * kTableBytes);
+            return (
+                Runs(
+                    p,
+                    reinterpret_cast<uintptr_t>(tables.get()),
+                    way_ == kTurnThenCopy,
+                    way_ == kCopyThenTurn
+                )
+                .fit()
+            );
         }
 
         // The arena: the descriptor, the tables, the stage, the blocks of both sides.

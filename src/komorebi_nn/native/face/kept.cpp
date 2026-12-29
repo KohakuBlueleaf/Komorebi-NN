@@ -131,6 +131,7 @@ namespace knn::face::kept {
             return;
         }
         put(2 | flags << 8 | type << 16 | uint64_t{st.everywhere} << 24 |
+            uint64_t{base.storage->by_rows} << 25 |
             static_cast<uint64_t>(st.dtype) << 32 | uint64_t(t.dim()) << 40);
         for (const int64_t size : t.sizes()) {
             add(size);

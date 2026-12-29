@@ -43,6 +43,7 @@ namespace nn {
         uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
         // cores that share a row; where the pages lie that they tell one another
         uint32_t parts, at_sums;
+        uint32_t at_pivot;  // the tile that all of them take their pivot from
         // mover A's: which of the row's cores this is, and its tiles of the row
         uint32_t member, begin, end;
         uint8_t type, weight_type, bias_type, flags;  // `type`: of x
@@ -60,9 +61,9 @@ namespace nn {
             return kPageItems << item_shift(y_type);
         }
 
-        // Of a tile row in L1.
+        // Of a tile row, or a core's tiles of it, in L1.
         uint32_t row_bytes() const {
-            return (flags & kPaired ? 2 : 1) * wide * page_bytes();
+            return (flags & kPaired ? 2 : 1) * (end - begin) * page_bytes();
         }
 
         uint32_t groups() const {
@@ -156,8 +157,9 @@ namespace nn {
         }
     };
 
-    // A tile row in L1: where its pages are, its number, which of the held ones it is,
-    // and whether mover A, which has no other to read, writes some of its y.
+    // A tile row in L1: where its pages, or the core's, are, its number, which of the
+    // held ones it is, and whether mover A, which has no other to read, writes some of
+    // its y.
     struct NormRow {
         uint32_t data, row, seat, helped;
     };

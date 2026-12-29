@@ -14,8 +14,9 @@ class Kernels(
     """Local's moves, maps and reductions; `product`: out = a b + bias, a's tiles whole
     pages or made of its rows; `attention`: softmax(q k^T) v; `attention_backward`: its
     gradients; `normalize_backward`: a normalisation's; `normalize_groups`: one of groups
-    of columns, `normalize_groups_backward` its gradients; `send`: pages of a tensor to
-    any card; `clear`: runs once on every core after the load, before any other."""
+    of columns, `normalize_groups_backward` its gradients; `window`: an image's pixels
+    weighed, or the largest of them; `send`: pages of a tensor to any card; `clear`:
+    runs once on every core after the load, before any other."""
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
@@ -549,6 +550,74 @@ class Kernels(
                 self.done,
                 self.freed,
                 self.ready_b,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def window(self):
+        """One nn::Window, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../window/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_window(movement, block, at, work, ready, drained, rank) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.ready,
+                self.drained,
+                rank,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../window/compute.hpp"
+            nn::make_window(
+                compute, rank, {work, orders, done, drained, a_bf16, b_bf16}
+            );
+            """,
+            takes=[
+                self.work,
+                self.orders,
+                self.done,
+                self.drained,
+                self.a_bf16,
+                self.b_bf16,
+                rank,
+            ],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../window/movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::write_window(movement, block, at, ready, orders, done, rank) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.ready,
+                self.orders,
+                self.done,
+                rank,
                 self.left_a,
                 self.left_b,
             ],
