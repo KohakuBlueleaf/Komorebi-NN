@@ -3196,13 +3196,14 @@ namespace knn {
         const Way way = choose(ways, inputs, seconds(2 * made), made);
         Operand from = operand(in, way.inputs[0], Call::gather, 0);
         const Operand by = operand(index, way.inputs[1], Call::gather, 1);
+        // before the copy: it takes what room is left, and one held here is not freed
+        const Tensor out = fresh(in.dtype(), shape, way.out);
         if (
             looks_in_rows_ && in.base.storage->role != Storage::Role::data &&
             from.base.shape == in.base.shape && device_->gains_in_rows(from, by, dim)
         ) {
             from = table(in, from);
         }
-        const Tensor out = fresh(in.dtype(), shape, way.out);
         with_room([&] {
             device_->gather(from, by, dim, out);
         });
