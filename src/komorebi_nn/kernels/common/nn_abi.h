@@ -73,6 +73,7 @@ namespace nn {
         Side pick;                    // the index, i32, a place its element's number
         Place pick_step;              // the source's step for one more in the index
         uint32_t pick_way;
+        uint32_t cut;  // log2 of the parts of a dense page, which cores make apart
         Loop loops[kMostLoops];
     };
 

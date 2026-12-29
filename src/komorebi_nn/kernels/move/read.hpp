@@ -104,9 +104,13 @@ namespace nn {
             picks_(core, move, arena, outside) {
         }
 
-        // The pages [first, end) of the target's, in the order m, tile row, column.
+        // The pages [first, end) of the target's, in the order m, tile row, column; of
+        // dense ones in parts, those parts.
         bool run(uint32_t first, uint32_t end) {
             const Move& move = this->move_;
+            if (move.cut != 0) {
+                return cut_pages(first, end) && close_all();
+            }
             const uint32_t plane = move.count_tr * move.count_tc;
             while (first < end) {
                 uint32_t count = 1;
@@ -141,13 +145,42 @@ namespace nn {
                 first += count;
             }
             shut();
+            return close_all();
+        }
+
+    private:
+        bool close_all() {
             return (
                 this->flush() && give(core_, work_, kEnd) && settle(0) &&
                 this->lists_.finish()
             );
         }
 
-    private:
+        // Parts of dense pages: those of one page side by side are one piece of it.
+        bool cut_pages(uint32_t first, uint32_t end) {
+            const Move& move = this->move_;
+            const uint32_t parts = 1 << move.cut, items = kPageItems >> move.cut;
+            while (first < end) {
+                const uint32_t in = first % parts;
+                const uint32_t count = least(end - first, parts - in);
+                const uint32_t page = move.first_tc + first / parts;
+                const int32_t low = page * kPageItems + in * items;
+                if (this->c_.seek(low, low + count * items)) {
+                    if (!open(page, 1)) {
+                        return false;
+                    }
+                    open_->offset = in * items << move.to.item;
+                    open_->part = count * items << move.to.item;
+                    if (!this->runs(low)) {
+                        return false;
+                    }
+                    shut();
+                }
+                first += count;
+            }
+            return true;
+        }
+
         // Pages side by side picked together: their rows find room in a list's space.
         uint32_t most_picked() const {
             return least(8, kMoveRoom.line_bytes / (32 * row_bytes(1)));
@@ -433,7 +466,7 @@ namespace nn {
         if (block.bytes != used_bytes(move)) {
             return false;
         }
-        const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
+        const uint32_t pages = move.count_m * move.count_tr * move.count_tc << move.cut;
         Lists<Core> lists(core, arena, kMoveRoom, tokens.work, tokens.drained);
         Mover<Core> mover(core, move, arena, tokens, lists, outside);
         return mover.run(pages * rank / size, pages * (rank + 1) / size);
