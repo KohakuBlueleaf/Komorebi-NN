@@ -27,8 +27,8 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 All handlers are one program because a core holds the code, buffers and tables of every
 program of a load at once: as three programs, each with its own slots, they took 168 KB more.
 
-- The code of the families that nearly every call uses is always there: maps, reductions,
-  normalisations, products, attention, `blocks` and `send`. The others are written
+- The code of the families that nearly every call uses is always there: maps, reductions
+  of tiles, normalisations, products, attention, `blocks` and `send`. The others are written
   `@km.handler(overlay=True)`: they take turns in one place, as large in each CPU's part as the
   largest of them, and a core that does not hold the one a command names reads it from DRAM
   first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
@@ -655,6 +655,16 @@ in `dims`. `sum(x * y)` or `mean(|x - m|)` is one command, not two. `outputs[0]`
 `outputs[1]`, if given, is the place of a `max` or `min`, or the mean of a `var`. A place counts
 the reduced elements in row-major order, and is the first of equal ones.
 
+The usual calls, a sum or a mean of a tiled tensor itself, are `reduce_tiles` (below). `reduce`
+does the rest. It is an overlay, so its math part has a copy of the steps it runs, and only of the
+basic ones (`basic_step`, map/codes.h): sums, products, comparisons, `where`, casts. A program with
+another step, or more than six registers, is a map first, whose values stay as the registers had
+them, fp32 or i32, in a tensor of scratch; that is then reduced, as tiles where its operands are.
+
+The dimensions are taken as the first operand's storage has them (`as_stored`): the outermost first,
+those of its height one, those of its width one. An image of a convolution has its channels last and
+its rows and columns as the height, so its mean over them is a sum of tile columns.
+
 The values are made in pages, and each page belongs to one group: one page of the result, or
 one value. The planner picks the pages that are the quickest to read:
 
@@ -689,15 +699,16 @@ command: each tensor is a group, and a table in the command says where its pages
 of a model's gradients (`clip_grad_norm_`) are that and one map for the roots.
 
 The pages and the number of cores are chosen by an estimate of the busiest core's time, in pages
-read as they lie (`cost_of` and `share`, plan/reduce.hpp). A composed page costs more the shorter
+read as they lie (`cost_of` and `share`, plan/space.hpp). A composed page costs more the shorter
 the runs it is made of and the more pages of the source it needs; pages that come again are
-composed once; each part to join is added.
+composed once. A group on several cores costs a wait for each that sends a part, so the counts
+between one core and all are weighed too: a row of 128 tiles is quickest on 16 or 32.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.
 - A variance is one pass: mean and squared distance are updated value by value.
 - Largest and smallest order NaN above all numbers.
-- A reduced program has six registers and no `index` leaves.
+- A reduced program has no `index` leaves.
 
 ### Tiles as they lie
 
@@ -718,9 +729,8 @@ asks first). Its groups are tile rows, tile columns, matrices, or tiles over lea
   call among others both ways, from times measured on one card, and takes the quicker: long groups
   that are few are shared, a column whose tiles all lie in one DRAM bank is not.
 
-The rest is the general command's: programs, products, variances, places, integers, dense inputs,
-views that are not whole tiles in order, more than one run of reduced matrices, and outputs whose
-layout does not take whole lines or pages.
+The rest is `reduce`'s: programs, products, variances, places, integers, dense inputs, views that
+are not whole tiles in order, and more than one run of reduced matrices.
 
 ### Where the results differ from float64
 

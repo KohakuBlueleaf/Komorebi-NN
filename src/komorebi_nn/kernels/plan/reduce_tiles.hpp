@@ -101,11 +101,17 @@ namespace nn::plan {
         p.lanes = across ? (to.width() - 1) % 32 + 1 : 32;
 
         p.home = {kLines, 1, 1};
-        const int64_t first = home_of(output, space, lines_of(axes, space), p.home);
-        if (first < 0) {
-            return false;
+        View made = lines_of(axes, space);
+        const int64_t first = home_of(output, space, made, p.home);
+        made.store.type = output.store.type;
+        made.store.address = output.store.address;
+        if (first < 0) {  // made in whole lines, then moved where they belong
+            p.home = {kLines, 1, 1};
+            made.store.address = scratch_of(made.store, card);
         }
-        p.y = {output.store.address, uint32_t(first), output.store.type, 0, 0};
+        p.y = {
+            made.store.address, uint32_t(std::max<int64_t>(first, 0)), made.store.type
+        };
         const bool one_row = p.home.to == kTileRows && p.home.rows == 1;
         p.paged = (
             space.shape == kEach || (space.shape == kDown && one_row) ||
@@ -132,6 +138,9 @@ namespace nn::plan {
             command.exclusive |= shares.team(rank).count > 1;
         }
         commands.push_back(std::move(command));
+        if (first < 0) {
+            plan_move(output.sizes, made, output, card, commands);
+        }
         return true;
     }
 

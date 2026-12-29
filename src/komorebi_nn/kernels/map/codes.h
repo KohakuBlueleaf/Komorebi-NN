@@ -145,6 +145,17 @@ namespace nn {
         kDrawScalars
     };
 
+    // The steps a reduction's program may have (reduce/compute.hpp): a program with
+    // others is a map before it.
+    constexpr bool basic_step(uint8_t code) {
+        return (
+            (code >= kCopy && code <= kMaxF) || code == kNegF || code == kAbsF ||
+            (code >= kEqF && code <= kMaxI) || code == kAbsI ||
+            (code >= kEqI && code <= kWhere) || code == kAnd || code == kOr ||
+            (code >= kToF && code <= kSubMul)
+        );
+    }
+
     // The steps that keep a value of their own in register c.
     constexpr bool needs_spare(uint8_t code) {
         return (

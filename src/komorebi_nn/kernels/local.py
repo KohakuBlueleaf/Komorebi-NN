@@ -241,9 +241,10 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def reduce(self):
-        """A program's values gathered over some of their dimensions."""
+        """A program's values gathered over some of their dimensions: what
+        `reduce_tiles` does not take."""
         rank = self.rank
         size = self.size
         km.cxx(

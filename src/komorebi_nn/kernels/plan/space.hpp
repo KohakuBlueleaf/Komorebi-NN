@@ -324,8 +324,10 @@ namespace nn::plan {
     ) {
         constexpr double kParts = 2, kPart = 0.6;  // sending them; a line of one
         // measured, in the time a core gathers a page of kEach: a page of a line or
-        // less; the bytes all cores read; a part's line joined, its core waited for
-        constexpr double kFew = 0.55, kMemory = 228 * 1024, kJoined = 1.25;
+        // less; the bytes all cores read; that there are parts, a line of theirs
+        // joined, a core that sends one waited for
+        constexpr double kFew = 0.55, kMemory = 300 * 1024;
+        constexpr double kJoins = 3.5, kJoined = 1.25, kSender = 0.2;
         const int64_t each = (
             space.shape == kEach
                 ? kPageItems
@@ -338,28 +340,33 @@ namespace nn::plan {
         space.bundle = each < 32 && space.groups > 1 ? 32 / each : 1;
         space.values = each * space.bundle;
         const int64_t pages = space.groups * space.pages;
-        space.cost = INFINITY;
         double least = INFINITY;
         const double page = space.shape == kEach ? 1 : kFew;
         const int64_t unit = space.bundle * space.pages;
-        for (const bool whole : {true, false}) {
+        const auto weigh = [&](bool whole, int64_t some) {
             const int64_t units = whole ? parts_of(pages, unit) : pages;
-            const int64_t some = std::min(cores, units);
+            some = std::min(some, units);
             const int64_t share = parts_of(units, some) * (whole ? unit : 1);
             const int64_t senders = std::min(some, parts_of(unit, share) + 1);
-            const double lines = std::max(senders, parts_of(space.values, 32));
+            const int64_t lines = parts_of(space.values, 32);
             const double read = cost_of(inputs, double(share));
-            space.cost = (
-                std::min(space.cost, read + (whole ? 0 : kParts + kPart * lines))
-            );
+            const double joined = kParts + kPart * std::max(senders, lines);
             const double time = (
                 std::max(read * page, pages * bytes / kMemory) + read / 4 +
-                (whole ? 0 : kParts + kJoined * lines)
+                (whole ? 0 : kJoins + kJoined * lines + kSender * senders)
             );
             if (time < least) {
                 least = time;
                 space.cores = some;
                 space.whole = whole;
+            }
+            return read + (whole ? 0 : joined);
+        };
+        space.cost = std::min(weigh(true, cores), weigh(false, cores));
+        // fewer cores send fewer parts
+        for (int64_t some = 64; some > 1; some /= 2) {
+            if (some < std::min(cores, pages)) {
+                weigh(false, some);
             }
         }
     }

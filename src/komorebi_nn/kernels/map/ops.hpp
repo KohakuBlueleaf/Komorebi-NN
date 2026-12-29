@@ -38,6 +38,7 @@ namespace nn {
 
     constexpr float kInfinity = std::numeric_limits<float>::infinity();
     constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+
     sfpi_inline vFloat load_f(uint32_t at) {
         return sfpi::dst_reg[at].mode<sfpi::DataLayout::F32>();
     }
@@ -908,7 +909,6 @@ namespace nn {
         });
     }
 
-
     // gelu'(x) = [x >= 0] -+ (1 - t/t0) 2^-p, t0 where Phi(-t) - t phi(t) is 0.
     constexpr Power kGeluSlope = {
         {
@@ -1754,34 +1754,12 @@ namespace nn {
     });                                                             \
     break
 
-    inline void run_step(
-        const MapStep& step, const uint32_t* scalars, const PagePlace& place
-    ) {
-        const uint32_t dst = step.dst * kVectors, spare = step.c * kVectors;
-        if (step.code <= kMatrix) {
-            const uint32_t code = step.code;
-            uint32_t vector = 0;
-            each([&]() __attribute__((always_inline)) {
-                // vConstTileId: 16 times the row and twice the column of a face's four
-                vInt item = sfpi::vConstTileId + ((vector >> 1) * 64 + (vector & 1));
-                if (code == kItem) {
-                    item += place.item;
-                } else if (code == kRow) {
-                    item = ((item >> 4) & 15) + ((vector >> 4) * 16 + place.row);
-                } else if (code == kColumn) {
-                    item = (item & 15) + ((vector >> 3 & 1) * 16 + place.column);
-                } else {
-                    item = place.matrix;
-                }
-                store(dst, item);
-                ++vector;
-            });
-            return;
+    // The steps basic_step names; whether it is one.
+    inline bool run_basic(const MapStep& step, const uint32_t* scalars) {
+        if (!basic_step(step.code)) {
+            return false;
         }
-        if (step.code <= kDrawNormal) {
-            draw(step.code, dst, spare, scalars + step.a, place);
-            return;
-        }
+        const uint32_t dst = step.dst * kVectors;
         const Operand a(step.a, scalars), b(step.b, scalars);
         switch (step.code) {
             case kCopy:
@@ -1807,17 +1785,6 @@ namespace nn {
                 NN_TWO(vFloat, extreme<false>(x, y));
             case kMaxF:
                 NN_TWO(vFloat, extreme<true>(x, y));
-            case kRemF:
-                sfpi::vConstFloatPrgm0 = 2.0f;
-                remainder<true>(dst, a, b);
-                break;
-            case kFmodF:
-                sfpi::vConstFloatPrgm0 = 2.0f;
-                remainder<false>(dst, a, b);
-                break;
-            case kTurnPairs:
-                turned_pairs(dst, a);
-                break;
             case kNegF:
                 if (step.halves) {
                     flipped(dst, a, false);
@@ -1830,21 +1797,6 @@ namespace nn {
                     break;
                 }
                 NN_ONE(vFloat, sfpi::setsgn(x, 0));
-            case kSignF:
-                each([&]() __attribute__((always_inline)) {
-                    const vFloat x = get<vFloat>(a);
-                    vFloat r = sfpi::copysgn(vFloat(1.0f), x);
-                    v_if(plain(x) == 0.0f) {
-                        r = 0.0f;
-                    }
-                    v_endif;
-                    v_if(sfpi::is_nan(x)) {
-                        r = x;
-                    }
-                    v_endif;
-                    store(dst, r);
-                });
-                break;
             case kEqF:
                 NN_TWO(vFloat, equal(plain(x), plain(y), 1, 0));
             case kNeF:
@@ -1863,33 +1815,8 @@ namespace nn {
                 NN_TWO(vInt, y ^ ((x ^ y) & -less(x, y)));
             case kMaxI:
                 NN_TWO(vInt, x ^ ((x ^ y) & -less(x, y)));
-            case kRemI:
-            case kFmodI:
-                lib::remainder_int32_init<false>();
-                each([&]() __attribute__((always_inline)) {
-                    const vInt x = get<vInt>(a), y = get<vInt>(b);
-                    vInt r = lib::compute_unsigned_remainder_int32(x, y);
-                    const vInt again = get<vInt>(a);
-                    v_if(again < 0) {
-                        r = -r;
-                    }
-                    v_endif;
-                    if (step.code == kRemI) {
-                        const vInt by = get<vInt>(b);
-                        v_if(r != 0 && (again ^ by) < 0) {
-                            r += by;
-                        }
-                        v_endif;
-                    }
-                    store(dst, r);
-                });
-                break;
-            case kNegI:
-                NN_ONE(vInt, -x);
             case kAbsI:
                 NN_ONE(vInt, sfpi::as<vInt>(sfpi::abs(x)));
-            case kSignI:
-                NN_ONE(vInt, less(vInt(0), x) - less(x, vInt(0)));
             case kEqI:
             case kNeI:
                 each([&]() __attribute__((always_inline)) {
@@ -1920,6 +1847,110 @@ namespace nn {
                 });
                 break;
             }
+            case kAnd:
+                NN_TWO(vInt, x & y);
+            case kOr:
+                NN_TWO(vInt, x | y);
+            case kNotI:
+                NN_ONE(vInt, ~x);
+            case kToF:
+                each([&]() __attribute__((always_inline)) {
+                    store(dst, to_f(get<vInt>(a)));
+                });
+                break;
+            case kToI:
+                each([&]() __attribute__((always_inline)) {
+                    store(dst, to_i(get<vFloat>(a)));
+                });
+                break;
+        }
+        return true;
+    }
+
+    inline void run_step(
+        const MapStep& step, const uint32_t* scalars, const PagePlace& place
+    ) {
+        if (run_basic(step, scalars)) {
+            return;
+        }
+        const uint32_t dst = step.dst * kVectors, spare = step.c * kVectors;
+        if (step.code <= kMatrix) {
+            const uint32_t code = step.code;
+            uint32_t vector = 0;
+            each([&]() __attribute__((always_inline)) {
+                // vConstTileId: 16 times the row and twice the column of a face's four
+                vInt item = sfpi::vConstTileId + ((vector >> 1) * 64 + (vector & 1));
+                if (code == kItem) {
+                    item += place.item;
+                } else if (code == kRow) {
+                    item = ((item >> 4) & 15) + ((vector >> 4) * 16 + place.row);
+                } else if (code == kColumn) {
+                    item = (item & 15) + ((vector >> 3 & 1) * 16 + place.column);
+                } else {
+                    item = place.matrix;
+                }
+                store(dst, item);
+                ++vector;
+            });
+            return;
+        }
+        if (step.code <= kDrawNormal) {
+            draw(step.code, dst, spare, scalars + step.a, place);
+            return;
+        }
+        const Operand a(step.a, scalars), b(step.b, scalars);
+        switch (step.code) {
+            case kRemF:
+                sfpi::vConstFloatPrgm0 = 2.0f;
+                remainder<true>(dst, a, b);
+                break;
+            case kFmodF:
+                sfpi::vConstFloatPrgm0 = 2.0f;
+                remainder<false>(dst, a, b);
+                break;
+            case kTurnPairs:
+                turned_pairs(dst, a);
+                break;
+            case kSignF:
+                each([&]() __attribute__((always_inline)) {
+                    const vFloat x = get<vFloat>(a);
+                    vFloat r = sfpi::copysgn(vFloat(1.0f), x);
+                    v_if(plain(x) == 0.0f) {
+                        r = 0.0f;
+                    }
+                    v_endif;
+                    v_if(sfpi::is_nan(x)) {
+                        r = x;
+                    }
+                    v_endif;
+                    store(dst, r);
+                });
+                break;
+            case kRemI:
+            case kFmodI:
+                lib::remainder_int32_init<false>();
+                each([&]() __attribute__((always_inline)) {
+                    const vInt x = get<vInt>(a), y = get<vInt>(b);
+                    vInt r = lib::compute_unsigned_remainder_int32(x, y);
+                    const vInt again = get<vInt>(a);
+                    v_if(again < 0) {
+                        r = -r;
+                    }
+                    v_endif;
+                    if (step.code == kRemI) {
+                        const vInt by = get<vInt>(b);
+                        v_if(r != 0 && (again ^ by) < 0) {
+                            r += by;
+                        }
+                        v_endif;
+                    }
+                    store(dst, r);
+                });
+                break;
+            case kNegI:
+                NN_ONE(vInt, -x);
+            case kSignI:
+                NN_ONE(vInt, less(vInt(0), x) - less(x, vInt(0)));
             case kDiv:
                 sfpi::vConstFloatPrgm0 = 2.0f;
                 NN_TWO(vFloat, quotient(x, y));
@@ -2039,10 +2070,6 @@ namespace nn {
             case kGeluTanhShort:
                 gelu_tanh_short(dst, a, step.halves);
                 break;
-            case kAnd:
-                NN_TWO(vInt, x & y);
-            case kOr:
-                NN_TWO(vInt, x | y);
             case kXor:
                 NN_TWO(vInt, x ^ y);
             case kShl:
@@ -2084,18 +2111,6 @@ namespace nn {
                 ckernel::math::clear_dst_reg_addr();
                 break;
             }
-            case kNotI:
-                NN_ONE(vInt, ~x);
-            case kToF:
-                each([&]() __attribute__((always_inline)) {
-                    store(dst, to_f(get<vInt>(a)));
-                });
-                break;
-            case kToI:
-                each([&]() __attribute__((always_inline)) {
-                    store(dst, to_i(get<vFloat>(a)));
-                });
-                break;
         }
     }
 

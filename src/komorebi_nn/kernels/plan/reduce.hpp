@@ -81,6 +81,9 @@ namespace nn::plan {
                 costs.push_back(cost_of(spread(input, axes.sizes), space.place));
                 const bool shared = costs.back().each < 1;  // one page serves many
                 bytes += shared ? 0 : kPageItems << item_shift(input.store.type);
+                if (input.store.type == kU8) {  // widened by a CPU
+                    costs.back().each *= 4;
+                }
             }
             share(space, costs, bytes, cores);
             if (best == nullptr || space.cost < best->cost) {
@@ -88,6 +91,140 @@ namespace nn::plan {
             }
         }
         return *best;
+    }
+
+    // Whether a reduction's own program holds it: basic steps, two registers left.
+    inline bool folds(const Program& program) {
+        return std::all_of(
+            program.steps.begin(), program.steps.end(), [](const Step& step) {
+                const uint8_t code = code_of(step.op, step.integer);
+                const bool leaf = step.op <= Op::draw_normal;
+                return step.dst < kMapRegisters - 2 && (leaf || basic_step(code));
+            }
+        );
+    }
+
+    // What plan_reduce reduces, its outputs of the kept dimensions alone.
+    struct Reduced {
+        uint32_t dims;
+        std::vector<int64_t> sizes;
+        std::vector<View> inputs, outputs;
+    };
+
+    // The same with other dimensions: groups[i] are those that dimension i is made of,
+    // each going on where the one after it ends.
+    inline Reduced regrouped(
+        const Reduced& from, const std::vector<std::vector<size_t>>& groups
+    ) {
+        const Axes axes(from.sizes, from.dims);
+        Reduced to = from;
+        const auto clear = [](View& view) {
+            view.sizes.clear();
+            view.strides.clear();
+        };
+        to.dims = 0;
+        to.sizes.clear();
+        std::for_each(to.inputs.begin(), to.inputs.end(), clear);
+        std::for_each(to.outputs.begin(), to.outputs.end(), clear);
+        for (size_t i = 0; i < groups.size(); ++i) {
+            const auto one = [](
+                View& made, const View& view, int64_t size, size_t dim
+            ) {
+                made.sizes.push_back(size);
+                made.strides.push_back(view.strides[dim]);
+            };
+            const size_t last = groups[i].back();
+            int64_t size = 1;
+            for (const size_t dim : groups[i]) {
+                size *= from.sizes[dim];
+            }
+            to.sizes.push_back(size);
+            for (size_t k = 0; k < from.inputs.size(); ++k) {
+                const View& input = from.inputs[k];
+                const bool alone = groups[i].size() == 1;
+                one(to.inputs[k], input, alone ? input.sizes[last] : size, last);
+            }
+            if (axes.reduced[last]) {
+                to.dims |= 1u << i;
+                continue;
+            }
+            const auto begin = axes.reduced.begin();
+            const size_t kept = std::count(begin, begin + last, false);
+            for (size_t k = 0; k < from.outputs.size(); ++k) {
+                one(to.outputs[k], from.outputs[k], size, kept);
+            }
+        }
+        return to;
+    }
+
+    // The dimensions as the storage of a tiled input has them, where that is otherwise:
+    // the outermost first, those of its height one and those of its width one. An
+    // image's channels lie last, its rows and columns are the height.
+    inline std::optional<Reduced> as_stored(const Reduced& call) {
+        const View& input = call.inputs.at(0);
+        const std::vector<int64_t>& sizes = call.sizes;
+        if (!input.store.tiles || input.sizes != sizes) {
+            return std::nullopt;
+        }
+        const Axes axes(sizes, call.dims);
+        std::vector<size_t> order;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            if (sizes[i] != 1) {
+                if (input.strides[i] <= 0) {
+                    return std::nullopt;
+                }
+                order.push_back(i);
+            }
+        }
+        std::vector<size_t> sorted = order;
+        std::stable_sort(sorted.begin(), sorted.end(), [&](size_t a, size_t b) {
+            return input.strides[a] > input.strides[b];
+        });
+        // whether dimension a goes on where b ends, for all that is read and written
+        const auto goes_on = [&](size_t a, size_t b) {
+            const auto in = [&](const View& view, size_t a, size_t b, int64_t size) {
+                return view.strides[a] == view.strides[b] * size;
+            };
+            const auto begin = axes.reduced.begin();
+            const size_t to_a = std::count(begin, begin + a, false);
+            const size_t to_b = std::count(begin, begin + b, false);
+            bool on = axes.reduced[a] == axes.reduced[b];
+            for (const View& view : call.inputs) {
+                on = on && view.sizes == sizes && in(view, a, b, sizes[b]);
+            }
+            for (const View& view : call.outputs) {
+                on = on && (axes.reduced[a] || in(view, to_a, to_b, sizes[b]));
+            }
+            return on;
+        };
+        std::vector<std::vector<size_t>> groups;  // the innermost first
+        size_t left = sorted.size();
+        bool merged = false;
+        for (const int64_t side : {input.store.width(), input.store.height()}) {
+            if (side == 1 || left == 0) {
+                break;
+            }
+            std::vector<size_t> group{sorted[--left]};
+            int64_t size = sizes[group[0]];
+            while (size < side && left > 0 && goes_on(sorted[left - 1], group[0])) {
+                size *= sizes[sorted[--left]];
+                group.insert(group.begin(), sorted[left]);
+            }
+            if (size != side && group.size() > 1) {  // it is no side of the storage
+                left += group.size() - 1;
+                group = {group.back()};
+            }
+            merged = merged || group.size() > 1;
+            groups.push_back(group);
+        }
+        if (sorted == order && !merged) {
+            return std::nullopt;
+        }
+        while (left > 0) {
+            groups.push_back({sorted[--left]});
+        }
+        std::reverse(groups.begin(), groups.end());
+        return regrouped(call, groups);
     }
 
     // Reduces program(inputs), of `sizes`, to outputs[0]; outputs[1], if given, takes
@@ -118,6 +255,41 @@ namespace nn::plan {
         const bool place = how.op == ReduceOp::argmax || how.op == ReduceOp::argmin;
         const bool places = place || (outputs.size() > 1 && how.op != ReduceOp::var);
         const double count = how.count != 0 ? how.count : double(axes.in);
+        if (!places) {  // which are numbered as the call has the dimensions
+            if (const auto call = as_stored({how.dims, sizes, inputs, outputs})) {
+                Reduction as = how;
+                as.dims = call->dims;
+                as.count = count;
+                plan_reduce(
+                    as,
+                    program,
+                    call->inputs,
+                    call->sizes,
+                    call->outputs,
+                    card,
+                    commands
+                );
+                return;
+            }
+        }
+        if (!folds(program)) {
+            // its values first, unrounded, as a tensor
+            const bool tiles = std::any_of(
+                inputs.begin(), inputs.end(), [](const View& input) {
+                    return input.store.tiles;
+                }
+            );
+            Store store{0, integer ? kI32 : kFp32, tiles, sizes};
+            store.address = scratch_of(store, card);
+            const View values = View::whole(store);
+            plan_map(program, inputs, {values}, {}, card, commands);
+            Program one;
+            one.steps = {{Op::input, integer, 0, 0}};
+            one.outputs = {0};
+            one.integer = {integer};
+            plan_reduce(how, one, {values}, sizes, outputs, card, commands);
+            return;
+        }
         const auto is = [&](ReduceOp op) {
             return how.op == op;
         };

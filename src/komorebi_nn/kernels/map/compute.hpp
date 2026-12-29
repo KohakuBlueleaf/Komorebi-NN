@@ -15,7 +15,7 @@
 
 namespace nn {
 
-    template <DstSync kSync>
+    template <DstSync kSync, bool kBasic = false>
     class MapCompute : public Registers<kSync> {
     public:
         static constexpr bool kJoins = false;  // work of the kind kWorkJoin
@@ -107,7 +107,11 @@ namespace nn {
                     _llk_math_eltwise_sfpu_start_(0);
                     vectors = true;
                 }
-                run_step(*step, block_.scalars, place);
+                if constexpr (kBasic) {
+                    run_basic(*step, block_.scalars);
+                } else {
+                    run_step(*step, block_.scalars, place);
+                }
             }
             if (!vectors) {
                 _llk_math_eltwise_sfpu_start_(0);
