@@ -776,7 +776,9 @@ The pages and the number of cores are chosen by an estimate of the busiest core'
 read as they lie (`cost_of` and `share`, plan/space.hpp). A composed page costs more the shorter
 the runs it is made of and the more pages of the source it needs; pages that come again are
 composed once. A group on several cores costs a wait for each that sends a part, so the counts
-between one core and all are weighed too: a row of 128 tiles is quickest on 16 or 32.
+between one core and all are weighed too: a row of 128 tiles is quickest on 16 or 32. Dense pages
+whose kept elements lie inside them begin at several phases, and a CPU folds the pages of each phase
+apart: 13 us a phase for a variance, 1 to 11 for a sum, the more the shorter the step.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.

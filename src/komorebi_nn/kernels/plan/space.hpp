@@ -320,9 +320,12 @@ namespace nn::plan {
     // group that several have pages of is joined by parts they send one another.
     // `bytes`: read for a page.
     inline void share(
-        Space& space, const std::vector<PageCost>& inputs, double bytes, int64_t cores
+        Space& space,
+        const std::vector<PageCost>& inputs,
+        double bytes,
+        bool variance,
+        int64_t cores
     ) {
-        constexpr double kParts = 2, kPart = 0.6;  // sending them; a line of one
         // measured, in the time a core gathers a page of kEach: a page of a line or
         // less; the bytes all cores read; that there are parts, a line of theirs
         // joined, a core that sends one waited for
@@ -340,29 +343,48 @@ namespace nn::plan {
         space.bundle = each < 32 && space.groups > 1 ? 32 / each : 1;
         space.values = each * space.bundle;
         const int64_t pages = space.groups * space.pages;
+        space.cost = INFINITY;
         double least = INFINITY;
-        const double page = space.shape == kEach ? 1 : kFew;
+        const double spared = space.shape == kEach ? 0 : 1 - kFew;
         const int64_t unit = space.bundle * space.pages;
+        // Pages of one phase are gathered, then a CPU folds them by their steps.
+        const auto phases_of = [&](int64_t share) {
+            if (!periodic(space.shape)) {
+                return 0.0;
+            }
+            const double step = space.period.step;
+            const double folds = (
+                std::max(std::min<double>(space.period.phases, share), share / 16.0)
+            );
+            const double fold = variance ? 10 : 0.7;
+            return (
+                folds * (fold + 0.25 * std::max(kPageItems / step, 1.0)) +
+                step / kPageItems * (variance ? 27 : 3)
+            );
+        };
         const auto weigh = [&](bool whole, int64_t some) {
             const int64_t units = whole ? parts_of(pages, unit) : pages;
             some = std::min(some, units);
             const int64_t share = parts_of(units, some) * (whole ? unit : 1);
             const int64_t senders = std::min(some, parts_of(unit, share) + 1);
             const int64_t lines = parts_of(space.values, 32);
-            const double read = cost_of(inputs, double(share));
-            const double joined = kParts + kPart * std::max(senders, lines);
+            const double read = cost_of(inputs, double(share)) + phases_of(share);
+            const double joined = (
+                whole ? 0 : kJoins + kJoined * lines + kSender * senders
+            );
             const double time = (
-                std::max(read * page, pages * bytes / kMemory) + read / 4 +
-                (whole ? 0 : kJoins + kJoined * lines + kSender * senders)
+                std::max(read - share * spared, pages * bytes / kMemory) + read / 4 +
+                joined
             );
             if (time < least) {
                 least = time;
                 space.cores = some;
                 space.whole = whole;
             }
-            return read + (whole ? 0 : joined);
+            space.cost = std::min(space.cost, read + joined);
         };
-        space.cost = std::min(weigh(true, cores), weigh(false, cores));
+        weigh(true, cores);
+        weigh(false, cores);
         // fewer cores send fewer parts
         for (int64_t some = 64; some > 1; some /= 2) {
             if (some < std::min(cores, pages)) {

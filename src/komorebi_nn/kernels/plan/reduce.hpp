@@ -44,7 +44,11 @@ namespace nn::plan {
 
     // The space whose pages are the quickest to read.
     inline Space space_of(
-        const Axes& axes, const std::vector<View>& inputs, int64_t cores, bool places
+        const Axes& axes,
+        const std::vector<View>& inputs,
+        int64_t cores,
+        bool places,
+        bool variance
     ) {
         std::vector<Space> spaces = {as_lanes(axes), as_rows(axes), as_runs(axes)};
         for (const View& input : inputs) {
@@ -81,11 +85,11 @@ namespace nn::plan {
                 costs.push_back(cost_of(spread(input, axes.sizes), space.place));
                 const bool shared = costs.back().each < 1;  // one page serves many
                 bytes += shared ? 0 : kPageItems << item_shift(input.store.type);
-                if (input.store.type == kU8) {  // widened by a CPU
-                    costs.back().each *= 4;
+                if (input.store.type == kU8) {  // half a page's bytes, twice its time
+                    costs.back().each *= 2;
                 }
             }
-            share(space, costs, bytes, cores);
+            share(space, costs, bytes, variance, cores);
             if (best == nullptr || space.cost < best->cost) {
                 best = &space;
             }
@@ -326,7 +330,7 @@ namespace nn::plan {
         ) {
             return;
         }
-        Space space = space_of(axes, inputs, card.cores, places);
+        Space space = space_of(axes, inputs, card.cores, places, is(ReduceOp::var));
         std::vector<uint8_t> in_types;
         for (const View& input : inputs) {
             in_types.push_back(input.store.type);
