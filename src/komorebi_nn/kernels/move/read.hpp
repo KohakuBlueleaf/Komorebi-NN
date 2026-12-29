@@ -404,6 +404,15 @@ namespace nn {
         uint32_t opened_ = 0, out_ = 0, mine_ = 0;  // slots: all, on their way, its own
     };
 
+    // The move of a command's block, which has the loops in use alone.
+    __attribute__((noinline)) inline Move move_of(const km::Block& block) {
+        Move move{};
+        for (uint32_t i = 0; i < block.bytes / 4; ++i) {
+            reinterpret_cast<volatile uint32_t*>(&move)[i] = block.words[i];
+        }
+        return move;
+    }
+
     // Mover A's part of `copy`. Each handler's part is a function of its own: inlined
     // into one, their frames add up past the CPU's stack.
     template <typename Core>
@@ -416,12 +425,13 @@ namespace nn {
         uint32_t size,
         uint64_t outside
     ) {
-        if (block.bytes != sizeof(Move)) {
+        if (block.bytes < offsetof(Move, loops) || block.bytes > sizeof(Move)) {
             return false;
         }
-        const Move move = (
-            *reinterpret_cast<const Move*>(reinterpret_cast<uint32_t>(block.words))
-        );
+        const Move move = move_of(block);  // const: its loops keep it in registers
+        if (block.bytes != used_bytes(move)) {
+            return false;
+        }
         const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
         Lists<Core> lists(core, arena, kMoveRoom, tokens.work, tokens.drained);
         Mover<Core> mover(core, move, arena, tokens, lists, outside);

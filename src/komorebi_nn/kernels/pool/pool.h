@@ -51,7 +51,7 @@ namespace nn {
     constexpr uint32_t kPoolMadeAt = 4096;
     constexpr uint32_t kPoolMadeBytes = 2 * kPoolPages * 4096;  // values, places
     constexpr uint32_t kPoolReadAt = kPoolMadeAt + 2 * kPoolMadeBytes;
-    constexpr uint32_t kPoolReadBytes = (kArenaBytes - kPoolReadAt) / 2 / 4096 * 4096;
+    constexpr uint32_t kPoolReadBytes = (kArenaLeast - kPoolReadAt) / 2 / 4096 * 4096;
 
     static_assert(sizeof(Pool) <= kPoolTasksAt);
     static_assert(kPoolDraftAt + sizeof(PoolTask) <= kPoolSlotsAt);

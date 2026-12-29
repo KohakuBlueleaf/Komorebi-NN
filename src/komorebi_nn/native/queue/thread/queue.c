@@ -29,8 +29,12 @@ typedef struct {
     uint32_t came, started; /* a timed call's: when it was taken and submitted */
 } entry_t;
 
+/* It lies in the card's memory, where the core's cache holds it. The image's own data
+ * and stack are in the X280's local memory: 17 ns for every load, not cached. */
 typedef struct {
     volatile const uint64_t* list;
+    uint8_t* blocks;           /* the region's; their bank address, and a block's bank */
+    uint32_t blocks_at, blocks_bank;
     volatile uint8_t* status;  /* the status page, through its window */
     volatile uint8_t* records; /* this card's error records, through theirs */
     uint32_t card, most;       /* this card; commands in flight at most */
@@ -50,7 +54,8 @@ typedef struct {
     entry_t entry[KNQ_WINDOW];
 } queue_t;
 
-static queue_t g_queue __attribute__((section(".data"))) = {.card = 1};
+#define STACK_AT ((sizeof(queue_t) + 63u) / 64u * 64u)
+_Static_assert(STACK_AT + 8192u <= KNQ_OWN_BYTES, "room for a stack");
 
 static inline uint32_t bit(uint32_t number) {
     return 1u << (number % KNQ_WINDOW);
@@ -112,11 +117,8 @@ static void record(
 /* The error of an indexed call that is done, if one of its cores told an index. */
 static void look_outside(queue_t* queue, uint32_t number) {
     const uint32_t at = number % KNQ_WINDOW * KNQ_PLACE_BYTES + KNQ_OUTSIDE_AT;
-    uint64_t bytes = 0;
     kmx_invalidate_at(KNQ_REGION_BLOCKS, at, 8u);
-    const uint64_t told = (
-        *(volatile uint64_t*)((uint8_t*)kmx_region(KNQ_REGION_BLOCKS, &bytes) + at)
-    );
+    const uint64_t told = *(volatile uint64_t*)(queue->blocks + at);
     if ((uint32_t)told != 0u) {
         record(queue, number, KNQ_OUTSIDE, 0u, (uint32_t)(told >> 32), (uint32_t)told);
     }
@@ -149,10 +151,31 @@ static void finish(queue_t* queue, uint32_t number) {
     queue->published = 0;
 }
 
+/* A line of the list as it is now: one load of 64 bytes, for each costs the same. */
+static inline void load_line(volatile const uint64_t* line, uint64_t* to) {
+#if defined(__riscv)
+    __asm__ volatile(
+        ".option push\n.option arch, +v\n"
+        "vsetivli zero, 8, e64, m1, ta, ma\n"
+        "vle64.v v0, (%0)\n"
+        "vse64.v v0, (%1)\n"
+        ".option pop\n"
+        :
+        : "r"(line), "r"(to)
+        : "memory", "v0"
+    );
+#else
+    for (uint32_t word = 0; word < 8u; word++) {
+        to[word] = line[word];
+    }
+#endif
+}
+
 /* The payload of line `number` as pairs of words, if it has landed: 1, else 0. */
 static int line_landed(const queue_t* queue, uint32_t number, uint64_t* pairs) {
-    volatile const uint64_t*
-        line = (queue->list + (number % KNQ_LINES) * (KNQ_LINE_BYTES / 8u));
+    uint64_t loaded[KNQ_LINE_BYTES / 8u] __attribute__((aligned(64)));
+    load_line(queue->list + (number % KNQ_LINES) * (KNQ_LINE_BYTES / 8u), loaded);
+    const uint64_t* line = loaded;
     for (uint32_t half = 0; half < 2u; half++, line += 4, pairs += 3) {
         /* each 16 bytes: the number, then what came with it */
         const uint64_t first = line[0], second = line[1];
@@ -190,10 +213,7 @@ static int take_block(
     queue_t* queue, entry_t* entry, const uint64_t* second, uint32_t count
 ) {
     const uint32_t offset = (entry->number % KNQ_WINDOW) * KNQ_PLACE_BYTES;
-    uint64_t bytes = 0;
-    uint64_t* block = (
-        (uint64_t*)((uint8_t*)kmx_region(KNQ_REGION_BLOCKS, &bytes) + offset)
-    );
+    uint64_t* block = (uint64_t*)(queue->blocks + offset);
     uint32_t copied = KNQ_PAYLOAD - KNQ_E_BODY % KNQ_PAYLOAD;
     for (uint32_t pair = 0; pair < copied / 2u; pair++) {
         block[pair] = second[KNQ_E_BODY % KNQ_PAYLOAD / 2u + pair];
@@ -209,10 +229,9 @@ static int take_block(
         block[KNQ_OUTSIDE_AT / 8u] = 0;
         kmx_flush_at(KNQ_REGION_BLOCKS, offset + KNQ_OUTSIDE_AT, 8u);
     }
-    const int status = (
-        kmx_block(&entry->command, KNQ_REGION_BLOCKS, offset, 4u * count)
-    );
-    return status == KMX_OK ? KMX_OK : broken(queue, KNQ_BROKEN_BLOCK, status);
+    entry->command.a7 = queue->blocks_at + offset;
+    entry->command.a8 = queue->blocks_bank | 4u * count;
+    return KMX_OK;
 }
 
 /* The command of an entry whose first line holds `first`. */
@@ -443,10 +462,9 @@ static volatile uint8_t* host_window(
     return window != 0 && noc_verify_tlb_2m(slot, &programmed) == 0 ? window : 0;
 }
 
-/* SERVE: the list until its END, the run's stop, the end of the host's process, or what
- * breaks it. */
-static uint32_t serve(const km_command_t* command) {
-    queue_t* queue = &g_queue;
+/* The list until its END, the run's stop, the end of the host's process, or what breaks
+ * it. */
+static uint64_t serve(queue_t* queue, const km_command_t* command) {
     queue->status = (host_window(STATUS_WINDOW, command->a3, command->a1, command->a2));
     queue->records = host_window(RECORDS_WINDOW, command->a3, command->a7, command->a8);
     if (queue->status == 0 || queue->records == 0) {
@@ -454,6 +472,14 @@ static uint32_t serve(const km_command_t* command) {
     }
     queue->list = ((volatile const uint64_t*)((uintptr_t)kmx_args_get() + command->a0));
     queue->card = command->a4 & 0xFFu;
+    km_command_t block;
+    const int status = kmx_block(&block, KNQ_REGION_BLOCKS, 0u, 4u);
+    if (status != KMX_OK) {
+        broken(queue, KNQ_BROKEN_BLOCK, (uint32_t)status);
+        return KNQ_STATE_BROKEN;
+    }
+    queue->blocks_at = block.a7;
+    queue->blocks_bank = block.a8 - 4u;
     queue->most = command->a4 >> 8;
     if (queue->most > FLIGHT) {
         queue->most = FLIGHT;
@@ -514,6 +540,47 @@ static uint32_t serve(const km_command_t* command) {
     return going == KMX_BAD ? KNQ_STATE_BROKEN : KNQ_STATE_ENDED;
 }
 
+/* serve() with its stack below `top`. */
+static uint64_t serve_on(queue_t* queue, const km_command_t* command, uint8_t* top) {
+#if defined(__riscv)
+    register uint64_t result __asm__("a0") = (uint64_t)(uintptr_t)queue;
+    register const km_command_t* second __asm__("a1") = command;
+    register uint64_t (*function)(queue_t*, const km_command_t*) __asm__("t0") = serve;
+    __asm__ volatile(
+        "mv s2, sp\nmv sp, %3\njalr t0\nmv sp, s2\n"
+        : "+r"(result), "+r"(second), "+r"(function)
+        : "r"(top)
+        : "memory", "s2", "ra", "t1", "t2", "t3", "t4", "t5", "t6", "a2", "a3", "a4",
+          "a5", "a6", "a7", "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7",
+          "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7", "ft8", "ft9", "ft10",
+          "ft11"
+    );
+    return result;
+#else
+    (void)top;
+    return serve(queue, command);
+#endif
+}
+
+/* SERVE. No line of the thread's own memory stays in the cache: it would land in what
+ * lies there later. */
 uint32_t kmx_program(const km_command_t* command) {
-    return kmx_handler(command) == KNQ_HANDLER_SERVE ? serve(command) : 0u;
+    if (kmx_handler(command) != KNQ_HANDLER_SERVE) {
+        return 0u;
+    }
+    uint64_t bytes = 0;
+    uint8_t* region = (uint8_t*)kmx_region(KNQ_REGION_BLOCKS, &bytes);
+    if (region == 0 || bytes < KNQ_REGION_BYTES) {
+        return KNQ_STATE_BROKEN;
+    }
+    kmx_invalidate_at(KNQ_REGION_BLOCKS, KNQ_OWN_AT, KNQ_OWN_BYTES);
+    uint8_t* own = region + KNQ_OWN_AT;
+    for (uint32_t at = 0; at < sizeof(queue_t) / 8u; at++) {
+        ((volatile uint64_t*)own)[at] = 0u;
+    }
+    queue_t* queue = (queue_t*)own;
+    queue->blocks = region;
+    const uint64_t state = serve_on(queue, command, own + KNQ_OWN_BYTES);
+    kmx_flush_at(KNQ_REGION_BLOCKS, KNQ_OWN_AT, KNQ_OWN_BYTES);
+    return (uint32_t)state;
 }

@@ -482,7 +482,7 @@ namespace {
             );
             end = zone.at + zone.bytes;
         }
-        check(end <= arena + kArenaBytes, "%u bytes of arena", end - arena);
+        check(end <= arena + kArenaLeast, "%u bytes of arena", end - arena);
         for (const BlockSide* s : {&p.from, &p.to}) {
             check(
                 s->rings - 1 < kMostRings && s->slots != 0, "%u blocks held", s->rings
@@ -506,7 +506,7 @@ namespace {
     }
 
     constexpr size_t kTileBytes = (
-        kArenaBytes + kBuffers * kBufferBytes + sizeof(Blocks)
+        kArenaLeast + kBuffers * kBufferBytes + sizeof(Blocks)
     );
 
     // A core as a command finds it: whatever the last one left, but no token.
@@ -530,7 +530,7 @@ namespace {
         }
         for (uint32_t i = 0; i < kBuffers; ++i) {
             tile.buffers[i].fifo_num_pages = kDepths[i];
-            tile.buffers[i].at = tile.arena + kArenaBytes + i * kBufferBytes;
+            tile.buffers[i].at = tile.arena + kArenaLeast + i * kBufferBytes;
             tile.buffers[i].received = tile.buffers[i].acked = 0;
         }
         for (std::vector<Access>& under_way : tile.tagged) {
@@ -605,9 +605,19 @@ const char* nn_run_blocks(
     for (uint32_t rank = 0; rank < cores; ++rank) {
         Tile& tile = tiles[rank];
         begin(tile);
-        const uint32_t at = tile.arena + kArenaBytes + kBuffers * kBufferBytes;
-        std::memcpy(l1(at), block, sizeof(Blocks));
-        const Blocks& p = *reinterpret_cast<const Blocks*>(uintptr_t(at));
+        const uint32_t at = tile.arena + kArenaLeast + kBuffers * kBufferBytes;
+        std::memcpy(l1(at), block, size);
+        static Blocks p;
+        const uint8_t* next = block;
+        if (size == sizeof(Blocks)) {
+            std::memcpy(&p, block, size);
+        } else {
+            each_part(p, [&](uint32_t to, uint32_t count) {
+                std::memcpy(reinterpret_cast<uint8_t*>(&p) + to, next, count);
+                next += count;
+            });
+            check(next == block + size, "a block of %u bytes", size);
+        }
         check_places(p, tile);
         check(p.parts - 1u < kMostParts && p.count % p.parts == 0, "%u parts", p.parts);
         check(uint64_t(p.count) * cores <= UINT32_MAX, "%u blocks", p.count);

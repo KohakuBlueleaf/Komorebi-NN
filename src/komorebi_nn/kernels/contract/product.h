@@ -223,7 +223,8 @@ namespace nn {
         uint32_t row_band;
         Group a, b;              // a rectangle; its place in all rectangles of an area
         uint32_t share, shares;  // among the cores that sum one band
-        uint32_t first_group;    // of the channels, of a block's chunks
+        uint16_t first_group;    // of the channels, of a block's chunks
+        uint16_t first_block;    // of columns, of a row of blocks
 
         Seat(const Product& p, uint32_t core) {
             const uint32_t x = core % p.grid_x, y = core / p.grid_x;
@@ -253,7 +254,11 @@ namespace nn {
             row_band = ay * wide + ax;
             runs = band(p.runs, p.cells, cell);
             rows = band(p.rows, wide * high, row_band);
-            columns = band(p.columns >> p.pairs, column_bands(p), py * p.rect_x + px);
+            // A block of few columns is read from few banks and written to few: the same
+            // ones for all bands, did each begin with its first.
+            const uint32_t column_band = py * p.rect_x + px;
+            first_block = column_band % p.across;
+            columns = band(p.columns >> p.pairs, column_bands(p), column_band);
             columns = {columns.first << p.pairs, columns.count << p.pairs};
             channels = band(p.channels, shares, share);
             a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
@@ -291,7 +296,8 @@ namespace nn {
             const bool none = turn >= here.runs.count;
             run = here.runs.first + turn;
             row_block = block / p.across;
-            column_block = block - row_block * p.across;
+            column_block = block - row_block * p.across + here.first_block;
+            column_block -= column_block >= p.across ? p.across : 0;
             rows = cut(here.rows, none, row_block * p.block_m, p.block_m);
             columns = cut(here.columns, none, column_block * p.block_n, p.block_n);
         }

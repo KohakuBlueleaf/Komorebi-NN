@@ -84,7 +84,7 @@
 /* a line or an entry that cannot be: the word its number */
 #define KNQ_BROKEN_LIST 1u
 #define KNQ_BROKEN_RING 2u  /* the command ring failed: the word its status */
-#define KNQ_BROKEN_BLOCK 3u /* a block could not be written: the word its status */
+#define KNQ_BROKEN_BLOCK 3u /* the blocks have no bank address: the word its status */
 #define KNQ_BROKEN_EVENT 4u /* an event of no call in flight: the word its handle */
 #define KNQ_BROKEN_ORDER 5u /* a command came between this queue's: the word a call */
 
@@ -96,9 +96,12 @@
  * a7 a8 the error records' NoC address (inside 2 MiB), a9 the offset from the thread's
  * argument block of a word that is KNQ_GONE once the host's process is */
 #define KNQ_GONE 0x454E4F47u  /* the thread then ends and writes no host memory */
-#define KNQ_REGION_BLOCKS 0   /* the thread's region: KNQ_WINDOW blocks */
+#define KNQ_REGION_BLOCKS 0   /* the thread's region: KNQ_WINDOW blocks first */
 #define KNQ_PLACE_BYTES 1088u /* a block's, copied by whole lines, in 64-byte steps */
-#define KNQ_REGION_BYTES (KNQ_WINDOW * KNQ_PLACE_BYTES)
+/* Behind the blocks: the thread's own state and its stack. */
+#define KNQ_OWN_AT (KNQ_WINDOW * KNQ_PLACE_BYTES)
+#define KNQ_OWN_BYTES 16384u
+#define KNQ_REGION_BYTES (KNQ_OWN_AT + KNQ_OWN_BYTES)
 /* In the place of an indexed call's block, behind the largest: the size of the dim
  * (0: none was outside) and an index outside it, from any of its cores. */
 #define KNQ_OUTSIDE_AT 1024u

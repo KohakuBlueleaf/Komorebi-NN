@@ -154,6 +154,27 @@ namespace nn {
         });
     }
 
+    // Each pair of columns of a tile turned a quarter: the vector 2j holds the even
+    // columns of four rows, 2j+1 the odd ones beside them; (re, im) goes to (-im, re).
+    __attribute__((noinline)) void turned_pairs(uint32_t dst, const Operand& a) {
+        const uint32_t x = vector_of(a, 0), y = a.held ? x : vector_of(a, 1);
+        const uint32_t at = a.at * kRows, to = dst * kRows;
+        const uint32_t length = a.held ? 4 : 6;
+        TT_REPLAY(0, length, 1, 1);
+        if (!a.held) {
+            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
+            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at + kRows);
+        }
+        TT_SFPMOV(0, y, 4, 1);  // -im
+        TT_SFPSTORE(4, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to);
+        TT_SFPSTORE(x, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + kRows);
+        TTI_INCRWC(0, 2 * kRows, 0, 0);
+        for (uint32_t i = 1; i < kVectors / 2; ++i) {
+            TT_REPLAY(0, length, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
     // a rounded to a bf16, to nearest even, where the packer takes it: times 1 less 0
     // first, for NaN's one form; then 0x7FFF and the last bit kept are added.
     __attribute__((noinline)) void rounded16(uint32_t dst, const Operand& a) {
@@ -1793,6 +1814,9 @@ namespace nn {
             case kFmodF:
                 sfpi::vConstFloatPrgm0 = 2.0f;
                 remainder<false>(dst, a, b);
+                break;
+            case kTurnPairs:
+                turned_pairs(dst, a);
                 break;
             case kNegF:
                 if (step.halves) {

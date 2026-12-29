@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 from card import CORES, Memory, card_base
-from map_cases import of_steps, passed_through
+from map_cases import of_steps, passed_through, turned
 from map_ops import draw_ops, judge
 
 
@@ -53,14 +53,16 @@ def main():
     parser.add_argument("--card", action="store_true")
     parser.add_argument("--ops", action="store_true", help="each operation, on a card")
     parser.add_argument("--steps", action="store_true", help="programs, on a card")
+    parser.add_argument("--turns", action="store_true", help="turn_pairs, on a card")
     args = parser.parse_args()
-    on_card = args.card or args.ops or args.steps
+    on_card = args.card or args.ops or args.steps or args.turns
     base = card_base() if on_card else 4096
     memory = Memory(args.megabytes, base, args.cores, args.banks)
     if args.ops:
         return operations(args, memory)
     # a program of steps needs a card's math
-    cases = draw(args, memory, of_steps if args.steps else passed_through)
+    case_of = of_steps if args.steps else turned if args.turns else passed_through
+    cases = draw(args, memory, case_of)
     calls, failed = [commands for _, commands in cases], {}
     if on_card:
         _, failed = memory.run_on_card(calls, "map")

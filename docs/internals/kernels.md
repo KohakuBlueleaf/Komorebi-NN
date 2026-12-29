@@ -34,9 +34,10 @@ program of a load at once: as three programs, each with its own slots, they took
   first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
   always there. A new family is an overlay unless a model's step changes to it at most of its
   calls.
-- One arena, `arena`, laid out by each command itself. It is as large as the load on several
-  cards allows with some 120 KB left, the code of three more handlers. An exchange uses it
-  too: no command runs beside another on a core.
+- One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
+  (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
+  is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
+  the arena too: no command runs beside another on a core.
 - One set of tokens, declared once: a token has one CPU that gives and one that takes, for
   each keeps its own pointer into the buffer. A new handler takes those that fit, and adds one
   only for a new pair.
@@ -216,6 +217,13 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
   and its derivative e (1 + e - 3 V + 2 w0 t) / (1 + e)^2, or 1 less that. The two gradients take
   e to 2^-18 so that the difference at their zero holds.
 
+`turn_pairs` turns each pair of columns (re, im) of the last dim to (-im, re), the second half
+of a rotary embedding over pairs: `x cos + turn_pairs(x) sin` is one command where diffusers'
+`apply_rotary_emb` makes some eight. The vector unit holds the even and the odd columns of four
+rows in vectors of their own, so a turn is two loads, a negation and two stores. The result lies
+as its values do, so the program turns none of its operands' orders into it. Flux's query of one
+image (1 x 4,608 x 24 x 128, bf16) takes 0.24 ms on one card, where the operators alone take 3.4.
+
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
@@ -316,8 +324,13 @@ movers cannot read this way is copied by a move first.
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
   Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
   by it, so the best comes first and most are never opened. An SDXL U-Net's 44 kinds of product
-  are planned in 0.25 s, once each. Of ten cuts measured for each of eight convolutions, the one
-  chosen is within 4 % of the best.
+  are planned in 0.25 s, once each. The estimate's terms are fitted to the measured times of some
+  1,400 plans of 81 products and convolutions. For shapes a fit has not seen, the cut taken is about
+  5 % slower than the best one measured.
+- Where a card's DRAM lies cuts a row's broadcast in two (`Product::panels`), and which columns those are
+  differs from card to card: a plan made with other columns can lay a rectangle the other way round.
+- Bands of columns begin with different blocks of the result (`Seat::first_block`): with blocks one tile
+  wide all bands would write to the same bank at the same time.
 - Cores that share neither a's nor b's chunks begin at different channels (`Seat::first_group`).
   An image of 256 channels is eight tiles wide and the card has eight banks, so a channel's tiles
   all lie in one bank: 110 cores that go through the channels in step read one bank at a time.
@@ -332,30 +345,31 @@ movers cannot read this way is copied by a move first.
   with the weight until the weight is written.
 - `clear` zeroes, once after the load, the words the cores write to one another.
 
-Microseconds of a call in a chain of the same, bf16, HiFi2, one P150A. "Products" is the time of the
+Microseconds of a call in a chain of the same, bf16, HiFi2, with a bias, one P150A. "Products" is the time of the
 tile products alone on 120 cores, "DRAM" that of every operand read once and the result written, at
 495.6 GB/s; "before" is the kernel this one replaced, in which both operands were cast to whole rows and
 columns of the grid. (`tests/kernels/contract_times.py` measures single plans.)
 
 | Linear, batch x rows x inputs to outputs | Products | DRAM | Before | Now |
 |---|---:|---:|---:|---:|
-| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 54 |
-| 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 697 |
-| 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 34 |
+| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 36 |
+| 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 804 |
+| 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 30 |
+| 1 x 1,024 x 1,280 to 1,280 | 10 | 17 | - | 45 |
 | 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 63 |
-| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 287 |
-| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 157 |
+| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 266 |
+| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 155 |
 | 2 x 4,096 x 640 to 5,120 | 162 | 204 | 569 | 293 |
-| 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 167 |
+| 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 165 |
 
 | Convolution, inputs to outputs, images | Products | DRAM | Before | Now |
 |---|---:|---:|---:|---:|
-| 1 x 1, 1,920 to 640, 2 of 64 x 64 | 61 | 90 | 229 | 144 |
-| 3 x 3, 1,280 to 1,280, 2 of 32 x 32 | 182 | 81 | 405 | 340 |
-| 3 x 3, 640 to 640, 2 of 64 x 64 | 182 | 57 | 387 | 361 |
-| 3 x 3, 320 to 320, 2 of 128 x 128 | 182 | 88 | 341 | 447 |
-| 3 x 3, 512 to 512, 1 of 128 x 128 | 233 | 77 | 495 | 587 |
-| 3 x 3, 256 to 256, 1 of 512 x 512 | 932 | 544 | 2,824 | 3,009 |
+| 1 x 1, 1,920 to 640, 2 of 64 x 64 | 61 | 90 | 229 | 146 |
+| 3 x 3, 1,280 to 1,280, 2 of 32 x 32 | 182 | 81 | 405 | 353 |
+| 3 x 3, 640 to 640, 2 of 64 x 64 | 182 | 57 | 387 | 356 |
+| 3 x 3, 320 to 320, 2 of 128 x 128 | 182 | 88 | 341 | 395 |
+| 3 x 3, 512 to 512, 1 of 128 x 128 | 233 | 77 | 495 | 567 |
+| 3 x 3, 256 to 256, 1 of 512 x 512 | 932 | 544 | 2,824 | 2,964 |
 | 3 x 3, 256 to 128, 1 of 1,024 x 1,024 | 1,864 | 1,626 | 8,938 | 9,129 |
 | 3 x 3, 128 to 128, 1 of 1,024 x 1,024 | 932 | 1,084 | 3,807 | 4,930 |
 
@@ -450,21 +464,22 @@ map of f; "one call" the product that ends itself. "Alone" is the product withou
 
 | Batch x rows x inputs to outputs | Alone | gelu, two calls | One | silu, two | One | relu, two | One |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 2 x 1,024 x 1,280 to 5,120 | 186 | 320 | 229 | 313 | 196 | 332 | 186 |
-| 32 x 197 x 768 to 3,072 | 196 | 451 | 301 | 435 | 264 | 475 | 198 |
-| 1 x 4,096 x 1,152 to 4,608 | 254 | 475 | 288 | 463 | 337 | 497 | 254 |
+| 2 x 1,024 x 1,280 to 5,120 | 163 | 297 | 163 | 290 | 171 | 309 | 162 |
+| 32 x 197 x 768 to 3,072 | 204 | 455 | 251 | 441 | 237 | 481 | 203 |
+| 1 x 4,096 x 1,152 to 4,608 | 247 | 467 | 281 | 458 | 246 | 492 | 247 |
+| 2 x 1,024 x 1,280 to 10,240 | 266 | 509 | 307 | 497 | 308 | 534 | 269 |
 
 With a second weight, to so many outputs, of twice as many columns. "Product" is the one that makes both sums
 of one weight, "and a map" that and the map of both; "two products" makes them of two weights.
 
 | Batch x rows x inputs to outputs, f | Product | And a map | Two products and a map | One call |
 |---|---:|---:|---:|---:|
-| 2 x 1,024 x 1,280 to 5,120, gelu | 277 | 501 | 595 | 353 |
-| 2 x 4,096 x 640 to 2,560, gelu | 298 | 679 | 774 | 292 |
-| 1 x 512 x 1,024 to 2,816, silu | 95 | 135 | 149 | 100 |
-| 1 x 512 x 4,096 to 11,008, silu | 868 | 995 | 1,220 | 665 |
-| 1 x 2,048 x 2,048 to 5,632, silu | 461 | 693 | 797 | 577 |
-| 1 x 2,048 x 4,096 to 11,008, silu | 2,388 | 2,779 | 2,989 | 2,542 |
+| 2 x 1,024 x 1,280 to 5,120, gelu | 266 | 491 | 548 | 314 |
+| 2 x 4,096 x 640 to 2,560, gelu | 293 | 676 | 726 | 295 |
+| 1 x 512 x 1,024 to 2,816, silu | 62 | 109 | 118 | 67 |
+| 1 x 512 x 4,096 to 11,008, silu | 635 | 768 | 855 | 610 |
+| 1 x 2,048 x 2,048 to 5,632, silu | 463 | 694 | 724 | 578 |
+| 1 x 2,048 x 4,096 to 11,008, silu | 1,872 | 2,263 | 2,229 | 2,011 |
 
 The error against float64, of the result's root mean square: 0.0049 at HiFi2 for (a b1) gelu(a b2) of 1,024 x
 1,280 to 5,120, 0.0056 by a product and a map; 0.0017 and 0.0034 at HiFi4.
@@ -600,13 +615,16 @@ next scores in the other half of Dst.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
   are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
 - Each row of D sums to 0 by mathematics, and what is left of one goes into dq along what the keys
-  share. Two things keep it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
-  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded, so where one
-  block holds all the keys each row of D is centred, D - r P with r its sum, before D k and D^T q.
-  Where the keys take several blocks or commands the second is not done, and dq and dk are off where
-  tokens are much alike. On a ViT-H/16's blocks 5, 16 and 31 at its third step, dq against float64
-  is 0.20, 0.98, 2.4 without both, 0.069, 0.35, 0.85 with the first and 0.011, 0.025, 0.039 with
-  both (the CPU in bf16: 0.013, 0.047, 0.092).
+  share. Two things kept it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
+  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded. So where one
+  block holds all the keys, each row of D is centred, D - r P with r its sum, before D k and D^T q.
+- Where the keys take several blocks or commands, a pass comes first: the same command over all
+  keys with no sums of them, which adds each row's sum of D to its m and writes that mean of g v^T
+  under P, a line a tile row. The gradients' commands take it for m, in place of g . out. It takes
+  the gradients of long keys a third to a half longer. On a ViT-H/16's blocks 5, 16 and 31 at its
+  third step, dq against float64 is 0.20, 0.98, 2.4 without these, 0.011, 0.025, 0.039 with them
+  (the CPU in bf16: 0.013, 0.047, 0.092); in the last block of examples/language.py's model at
+  1,024 characters, 2.8 without the pass and 0.034 with it (the CPU: 0.30).
 - Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
   cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
   of them and cast to all. At a head's end each core of the strip is sent the others' parts of

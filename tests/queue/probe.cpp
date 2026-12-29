@@ -407,6 +407,7 @@ namespace {
             made.port = std::make_unique<SimPort>(card.list);
             made.cores = 120;
             made.arena_bytes = bank_bytes;
+            made.core_arena = nn::kArenaLeast;
             made.channel = card.channel;
             made.channel_bytes = channel_bytes;
             card.records = card.channel + KNQ_RECORDS_AT;

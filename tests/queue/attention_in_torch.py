@@ -140,6 +140,10 @@ SHARED = [
     ((2, 4, 300, 231), "every key"),
     ((2, 4, 300, 231), "left padding"),
     ((2, 4, 77, 64), "one key"),
+    # keys past one block and one command, whose rows' means a pass makes
+    ((1, 4, 1536, 1536), "causal"),
+    ((1, 2, 128, 1500), "every key"),
+    ((2, 4, 300, 1100), "left padding"),
 ]
 
 

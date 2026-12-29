@@ -58,7 +58,7 @@ namespace {
             fine = fine || (inside && (write ? writes : reads));
         }
         const bool held = (
-            l1 >= arena_at && uint64_t(l1) + bytes <= arena_at + nn::kArenaBytes
+            l1 >= arena_at && uint64_t(l1) + bytes <= arena_at + nn::kArenaLeast
         );
         strays += !fine || (arena_at != 0 && !held) || bytes == 0;
     }
@@ -568,7 +568,7 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
     static uint8_t* const l1 = (
         static_cast<uint8_t*>(mmap(
             nullptr,
-            nn::kArenaBytes,
+            nn::kArenaLeast,
             PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT,
             -1,

@@ -8,9 +8,9 @@
 
 namespace nn {
 
-    inline void fill_arena(uint32_t arena, uint32_t word) {
+    inline void fill_arena(uint32_t arena, uint32_t bytes, uint32_t word) {
         volatile tt_l1_ptr uint32_t* at = l1_words(arena);
-        volatile tt_l1_ptr uint32_t* const end = l1_words(arena + kArenaBytes);
+        volatile tt_l1_ptr uint32_t* const end = l1_words(arena + bytes);
         for (; at != end; at += 8) {
             at[0] = word;
             at[1] = word;
