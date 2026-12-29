@@ -32,6 +32,10 @@ namespace knn {
         bool takes(Call call, int position, const Operand& operand) const override;
         int weight_bits() const override;
 
+        bool joins_groups() const override {
+            return true;
+        }
+
         void poison(std::optional<uint32_t> word, std::optional<int64_t> only) override;
 
         void move(const Operand& in, const Tensor& out) override;
