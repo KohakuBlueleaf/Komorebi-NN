@@ -207,6 +207,11 @@ namespace knn {
         // for the first output).
         virtual bool takes(Call call, int position, const Operand& operand) const = 0;
 
+        // Whether gather() is faster out of a copy of `in`'s base in rows.
+        virtual bool gains_in_rows(const Operand&, const Operand&, int) const {
+            return false;
+        }
+
         // The bits of a number of a convolution's weight that its products multiply,
         // under the calling thread's numerics, where all its operands are bf16; 0: all.
         // The Bridge rounds its copy of the weight to them.

@@ -142,6 +142,12 @@ namespace knn::face {
             ids_.push_back(copy.id);
             copies_.push_back({at, std::move(copy)});
         }
+        for (size_t k = 0; k < inputs_.size(); ++k) {
+            const auto at = from.looked.find(inputs_[k].id);
+            if (at != from.looked.end()) {
+                looked_.emplace_back(k, at->second);
+            }
+        }
         list_ = from.list(ids_);
     }
 
@@ -154,7 +160,10 @@ namespace knn::face {
                 return false;
             }
         }
-        return true;
+        return std::all_of(looked_.begin(), looked_.end(), [&](const auto& one) {
+            const auto& [k, rows] = one;
+            return storage_of(given[k]).base.base.storage->by_rows == rows;
+        });
     }
 
     std::vector<size_t> Listed::moved(const Tensors& given) const {
@@ -238,6 +247,9 @@ namespace knn::face {
                 generator->used = used;
             }
             return std::nullopt;
+        }
+        for (const auto& [k, rows] : looked_) {
+            bridge().looked_up(outside[place_[k]].storage);
         }
         return outside;
     }
