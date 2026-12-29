@@ -110,7 +110,9 @@ def convolution_gradients(draw):
         out = convolve(x, w)
         given = out.detach() / out.numel() ** 0.5
         dx, dw = torch.autograd.grad(out, (x, w), given)
-        return torch.cat([dx.flatten() / dx.abs().max(), dw.flatten() / dw.abs().max()])
+        # each by its largest; both are zeros where all windows lie in the padding
+        some = [t.flatten() / t.abs().max().clamp(min=1e-3) for t in (dx, dw)]
+        return torch.cat(some)
 
     said = f"gradients of conv {kernel}x{kernel}/{stride} pad {pad} groups {groups}"
     return f"{said} to {o}", shape, [w], call

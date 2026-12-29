@@ -165,99 +165,25 @@ namespace knn::face {
             return product(spread, turned, {}, under, groups, dtype);
         }
 
-        // The gradient of a weight of `w_sizes`: a product of `grad` and, for each of
-        // its elements, the inputs that every weight met there.
-        T composed_weight_grad(
-            const T& grad,
-            const T& x,
-            Ints w_sizes,
-            const Window& win,
-            int64_t groups,
-            at::ScalarType dtype
+        // The gradient of a weight of `w_sizes` that takes patches of x: a product of
+        // `grad` and, for each of its pixels, the patch the weight met there.
+        T patch_weight_grad(
+            const T& grad, const T& x, Ints w_sizes, at::ScalarType dtype
         ) {
             const int64_t n = x.dim() - 2, out = w_sizes[0], in = w_sizes[1];
-            const Ints window = w_sizes.slice(2);
-            const int64_t taps = c10::multiply_integers(window);
+            T covered = x;
+            std::vector<int64_t> apart{x.size(0), in};
+            for (int64_t i = 0; i < n; ++i) {
+                const int64_t steps = grad.size(i + 2), window = w_sizes[i + 2];
+                covered = covered.narrow(i + 2, 0, steps * window);
+                apart.insert(apart.end(), {steps, window});
+            }
+            const T met = covered.reshape(apart).permute(by_patch(n));
             const int64_t rows = grad.numel() / out;
-            const bool patches = tiles(win, w_sizes, groups);
-            T met;
-            if (patches) {
-                T covered = x;
-                std::vector<int64_t> apart{x.size(0), in};
-                for (int64_t i = 0; i < n; ++i) {
-                    const int64_t steps = grad.size(i + 2);
-                    covered = covered.narrow(i + 2, 0, steps * window[i]);
-                    apart.insert(apart.end(), {steps, window[i]});
-                }
-                met = covered.reshape(apart).permute(by_patch(n));
-                met = met.reshape({1, rows, in * taps});
-            } else {
-                T padded = channels_last(x);
-                std::vector<int64_t> last = padded.sizes().vec();
-                bool pads = false;
-                for (int i = 0; i < n; ++i) {
-                    const int64_t reach = (
-                        win.stride[i] * (grad.size(i + 2) - 1) +
-                        win.dilation[i] * (window[i] - 1) + 1
-                    );
-                    pads = pads || win.pad_low[i] > 0 || reach > last[i + 1];
-                    last[i + 1] = std::max(reach, x.size(i + 2) + win.pad_low[i]);
-                }
-                if (pads) {
-                    const T zeros = at::zeros(last, x.options());
-                    T inside = zeros;
-                    for (int i = 0; i < n; ++i) {
-                        inside = inside.narrow(i + 1, win.pad_low[i], x.size(i + 2));
-                    }
-                    inside.copy_(padded);
-                    padded = zeros;
-                }
-                // every window at once, [N, .., C, ..window], a view of the image
-                T windows = padded;
-                for (int i = 0; i < n; ++i) {
-                    const int64_t reach = win.dilation[i] * (window[i] - 1) + 1;
-                    windows = (
-                        windows.narrow(
-                            i + 1, 0, win.stride[i] * (grad.size(i + 2) - 1) + reach
-                        )
-                    );
-                    windows = windows.unfold(i + 1, reach, win.stride[i]);
-                    windows = windows.slice(-1, 0, std::nullopt, win.dilation[i]);
-                }
-                // it lies as the product reads it, not as the image, on the cards that
-                // have the images
-                Bridge& b = bridge();
-                const Lies now = lies(elements(x), b.cards());
-                const bool images = (
-                    now.kept && now.at == Placement::split(0) &&
-                    x.size(0) % b.cards() == 0
-                );
-                const Placement at = images ? Placement::split(1) : Placement::same();
-                const Dims lines{groups, rows, taps * in};
-                met = (
-                    make(b.empty(held_as(x.scalar_type()), lines, at), x.scalar_type())
-                );
-                const auto write = [&](const T& to, const T& from) {
-                    write_into(to.view(from.sizes()), WriteOp::put, elements(from));
-                };
-                if (n < 3) {  // as [groups, N, .., ..window, C / groups]
-                    windows = windows.unflatten(n + 1, {groups, in});
-                    write(met, windows.movedim(n + 1, 0).movedim(n + 2, -1));
-                } else {  // that has a dim more than a tensor may: a group at a time
-                    for (int64_t g = 0; g < groups; ++g) {
-                        const T some = windows.narrow(n + 1, g * in, in);
-                        write(met.select(0, g), some.movedim(n + 1, -1));
-                    }
-                }
-            }
-            const T sums = channels_last(grad)
-                               .reshape({rows, groups, out / groups})
-                               .permute({1, 2, 0});
-            T dw = at::matmul(sums, met);
-            if (!patches) {
-                dw = dw.reshape({out, taps, in}).transpose(1, 2);
-            }
-            return dw.reshape(w_sizes).to(dtype);
+            const T sums = channels_last(grad).reshape({rows, 1, out}).permute({1, 2, 0});
+            const Input a = input(sums), b = input(met.reshape({1, rows, -1}));
+            const Input dw = bridge().matmul(a, b, {}, held_as(dtype), true);
+            return make(dw, dtype).reshape(w_sizes);
         }
 
     }  // namespace
@@ -294,11 +220,8 @@ namespace knn::face {
             at::ScalarType dtype
         ) {
             Bridge& b = bridge();
-            // of patches: a product of two whole matrices
-            if (
-                !b.device().runs(Call::conv_weight_grad) || tiles(win, w_sizes, groups)
-            ) {
-                return composed_weight_grad(grad, x, w_sizes, win, groups, dtype);
+            if (tiles(win, w_sizes, groups)) {
+                return patch_weight_grad(grad, x, w_sizes, dtype);
             }
             const DType held = held_as(dtype);
             const Dims sizes = dims(w_sizes);

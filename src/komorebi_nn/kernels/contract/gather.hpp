@@ -168,7 +168,7 @@ namespace nn {
                     }
                     return true;
                 default:
-                    return make_tiles();
+                    return p_.gather == kOfB ? make_tiles<true>() : make_tiles<false>();
             }
         }
 
@@ -223,19 +223,15 @@ namespace nn {
             }
         }
 
-        // Tiles of the same runs: where the first one goes, the bytes to the next, how
-        // many, and how many of the held channels come before them.
+        // Tiles of the same runs: where the first one goes, the bytes to the next and
+        // of all, and how many of the held channels come before them.
         struct Alike {
-            uint32_t to, step, count, skipped;
+            uint32_t to, step, bytes, skipped;
         };
 
+        // Those of a gathered b.
         Alike next_tiles() {
             const uint32_t tile = 64 * line_;
-            if (p_.gather != kOfB) {  // a line's channels, side by side
-                const uint32_t to = to_;
-                to_ += channels_.count * tile;
-                return {to, tile, channels_.count, 0};
-            }
             // Column (c, t) of the block's: its lines (`inner_`) side by side.
             const uint32_t fan = p_.fan, first = channels_.first * fan + tap_;
             const uint32_t end = columns_.first + columns_.count;
@@ -243,10 +239,11 @@ namespace nn {
             const uint32_t last = first + (channels_.count - 1) * fan;
             const uint32_t past = skipped + (last >= end);
             const uint32_t column = first + skipped * fan - columns_.first;
+            const uint32_t step = fan * inner_ * tile;
             const Alike made{
                 to_ + (column * inner_ + line_at_) * tile,
-                fan * inner_ * tile,
-                past < channels_.count ? channels_.count - past : 0,
+                step,
+                past < channels_.count ? (channels_.count - past) * step : 0,
                 skipped
             };
             if (++tap_ == fan) {
@@ -256,31 +253,39 @@ namespace nn {
             return made;
         }
 
-        // Some of the chunk's tiles; false: the last is made.
+        // Some of the chunk's tiles; false: the last is made. The two are apart because
+        // the inner loop is what a convolution of stride 2 waits for.
+        template <bool of_b>
         bool make_tiles() {
             NN_SPAN(kMakes);
-            const uint32_t face = 16 * line_;
+            const uint32_t face = 16 * line_, wide = channels_.count * 4 * face;
             const uint32_t plane_bytes = p_.raw_rows * 32 * line_;
             const uint32_t* run_at = (
                 reinterpret_cast<const uint32_t*>(uintptr_t(runs_))
             );
             L1Copies copies(self_, kTagGather, room_);
             for (uint32_t i = 0; i < kTilesAStep && left_ != 0; ++i, --left_) {
-                const Alike tiles = next_tiles();
+                const Alike tiles = of_b ? next_tiles() : Alike{to_, 4 * face, wide, 0};
                 for (bool last = false; !last;) {
                     const Span run{*run_at++};
                     last = run.word & Span::kLast;
                     const uint32_t bytes = run.rows() * line_, row = run.to();
-                    uint32_t to = tiles.to + ((row & 16) * 2 + (row & 15)) * line_;
+                    const uint32_t in = (
+                        tiles.to + ((row & 16) * 2 + (row & 15)) * line_
+                    );
                     const bool zero = run.word & Span::kZero;
                     const uint32_t step = zero ? 0 : plane_bytes;
                     uint32_t from = zero ? zero_ : raw_ + run.from() * line_;
                     from += tiles.skipped * 2 * step;
-                    for (uint32_t c = 0; c < tiles.count; ++c, to += tiles.step) {
+                    const uint32_t end = in + tiles.bytes;
+                    for (uint32_t to = in; to < end; to += tiles.step) {
                         copies.copy(from, to, bytes);
                         copies.copy(from + step, to + face, bytes);
                         from += 2 * step;
                     }
+                }
+                if constexpr (!of_b) {
+                    to_ += wide;
                 }
             }
             runs_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(run_at));
