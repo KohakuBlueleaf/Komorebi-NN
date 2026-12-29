@@ -43,8 +43,7 @@ def collect(weights):
     import komorebi_nn  # noqa: PLC0415
     from komorebi_nn import session  # noqa: PLC0415
 
-    families = session.families
-    session.families = lambda opened: families(opened, cores.Watched)
+    session.kernels_for = lambda cards: cores.Watched
     torch.manual_seed(0)
     torch.set_grad_enabled(False)
     block = BasicTransformerBlock(
@@ -55,7 +54,6 @@ def collect(weights):
     block.to(torch.bfloat16).eval().to("tt")
     x = torch.randn(1, 1024, 1280, dtype=torch.bfloat16).to("tt")
     text = torch.randn(1, 77, 2048, dtype=torch.bfloat16).to("tt")
-    komorebi_nn._C.set_fast(True)
     for _ in range(4):
         block(x, encoder_hidden_states=text)
     komorebi_nn.synchronize()

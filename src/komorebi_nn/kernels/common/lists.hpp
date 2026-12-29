@@ -136,7 +136,7 @@ namespace nn {
                 return true;
             }
             heads_[lists_ - 1]->drained = 1;
-            if (!core_.flushed(km::kFlushReads, km::kStReader)) {
+            if (!NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader))) {
                 return false;
             }
             for (uint32_t i = 0; i < lists_; ++i) {

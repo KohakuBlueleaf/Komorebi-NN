@@ -54,7 +54,7 @@ namespace nn {
                     at,
                     kPickLineBytes
                 );
-                if (!core_.flushed(km::kFlushReads, km::kStReader)) {
+                if (!NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader))) {
                     return false;
                 }
                 held_[slot] = line;
@@ -425,6 +425,7 @@ namespace nn {
         uint32_t size,
         uint64_t outside
     ) {
+        NN_PART();
         if (block.bytes < offsetof(Move, loops) || block.bytes > sizeof(Move)) {
             return false;
         }

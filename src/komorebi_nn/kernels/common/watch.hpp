@@ -82,8 +82,11 @@ namespace nn::watch {
         return words()[kLogAt] == kLogMark;
     }
 
-    // Waits under kShort cycles are left out: they are the time of looking.
-    inline void log(uint32_t from, uint32_t to, uint32_t what, uint32_t more) {
+    // Waits under kShort cycles are left out: they are the time of looking. Not
+    // inlined: its frame would not fit pack's stack beside a product's.
+    __attribute__((noinline)) inline void log(
+        uint32_t from, uint32_t to, uint32_t what, uint32_t more
+    ) {
         constexpr uint32_t kShort = 200;
         volatile uint32_t* const at = words() + kLogAt;
         const uint32_t n = at[2], slot = what & 0xFF;
