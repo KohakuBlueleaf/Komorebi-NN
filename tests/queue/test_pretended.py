@@ -41,6 +41,32 @@ ONE_ROW = """
         torch.tt.synchronize()
         assert len(calls) == before + 1, len(calls) - before
 """
+# A convolution's weight lies by its taps from its first step on, until a view cannot be
+# taken of it so: the step then has one call more, the view's, and each later one none.
+WEIGHT_BY_TAPS = """
+    conv = torch.nn.Conv2d(64, 64, 3, device="tt", dtype=torch.bfloat16)
+    optimizer = torch.optim.AdamW(conv.parameters())
+    x = torch.zeros(2, 64, 16, 16, device="tt", dtype=torch.bfloat16)
+    def given(call):
+        torch.tt.synchronize()
+        before = len(calls)
+        call()
+        torch.tt.synchronize()
+        return len(calls) - before
+    def step():
+        optimizer.zero_grad()
+        conv(x).float().sum().backward()
+        optimizer.step()
+    def rows():
+        with torch.no_grad():
+            conv.weight.view(64, -1) + 0
+    assert given(rows) == 1  # it lies in rows
+    step()
+    laid = given(rows)
+    assert laid > 1, laid
+    step()
+    assert given(rows) == 1  # and does for good
+"""
 
 # ---- the models of the README and of examples/, at their sizes, without weights
 
@@ -153,7 +179,10 @@ def planned(script):
     assert ran.returncode == 0, f"{ran.returncode}: {ran.stderr[-2000:]}"
 
 
-@pytest.mark.parametrize("script", [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW])
+SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS]
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
 def test_a_script_is_planned(script):
     planned(script)
 

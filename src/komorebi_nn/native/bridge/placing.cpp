@@ -223,6 +223,25 @@ namespace knn {
         return order;
     }
 
+    Dims taps_order(int rank) {
+        Dims order;
+        for (int i = 2; i < rank; ++i) {
+            order.push_back(i);
+        }
+        order.push_back(0);
+        order.push_back(1);
+        return order;
+    }
+
+    bool by_taps(const Input& in) {
+        const int rank = in.view.sizes.size();
+        if (rank < 3 || in.base.layout != Layout::tile) {
+            return false;
+        }
+        const View lie = permuted(in, taps_order(rank)).view;
+        return lie.sizes == in.base.shape && in_order(lie, in.base.shape);
+    }
+
     bool channels_last(const View& view) {
         const Dims &shape = view.sizes, order = order_of(view);
         const int rank = shape.size();

@@ -83,6 +83,10 @@ namespace knn {
     Dims plain_order(int rank);
     // Channels last: 0, 2, .., 1.
     Dims image_order(int rank);
+    // A convolution's weight [O, C, ..] by its taps, as its gradient is made: 2, .., 0,
+    // 1; and whether `in` is all of a tensor that lies so, in tiles.
+    Dims taps_order(int rank);
+    bool by_taps(const Input& in);
     Dims inverse(const Dims& order);
 
     // Whether a view [N, C, ..] of elements lies as an image, its channels last: dims

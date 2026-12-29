@@ -36,6 +36,9 @@ namespace knn::face {
         // Every element is this number and none is stored yet: on several cards a new
         // constant has no place until something is written into it or reads it.
         std::optional<double> constant;
+        // A view could not be taken of what its elements lay in, so they were laid in
+        // their own order; no write lays them by taps again (Map::whole()).
+        bool plain = false;
         // Its values are kept whole on every card (parameters).
         bool everywhere = everywhere_scope();
 
@@ -203,9 +206,17 @@ namespace knn::face {
             at::Tensor dst;
             Input into;  // null: dst's storage takes the result
             DType dtype;
+            bool anew = false;  // `into` is to be the storage's base, by taps
         };
 
+        // What a result written over all of `dst` goes into, where the storage is to
+        // lie by taps; else null.
+        Input taps_for(const at::Tensor& dst) const;
+
         std::vector<Target> targets_;
+        // The first tensor written is a weight: how all that are written whole will
+        // lie.
+        enum class Form { any, taps, plain } form_ = Form::any;
     };
 
     // A value as `dtype` stores it: an f, or an i wrapped to the dtype's width.
