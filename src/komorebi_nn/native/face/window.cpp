@@ -655,8 +655,12 @@ namespace knn::face {
             return w;
         }
 
-        // The antialiased form: the filter as wide as the step between outputs.
+        // The antialiased form: the filter as wide as the step between outputs. A dim
+        // that keeps its size stays as it is, whatever the factor.
         T smoothed(Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor) {
+            if (in == out) {
+                return at::eye(in, at::kFloat);
+            }
             const T w = weights(in, out);
             float* p = w.data_ptr<float>();
             const double scale = scale_of(in, out, corners, factor);
