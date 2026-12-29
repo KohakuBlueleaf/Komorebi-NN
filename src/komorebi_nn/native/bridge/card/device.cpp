@@ -16,6 +16,7 @@
 #include "bridge/recorder.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
+#include "kernels/plan/lookup.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
 #include "kernels/plan/nonzero.hpp"
@@ -650,7 +651,7 @@ namespace knn {
             {out, in.base, index.base},
             CallKey::of(dim, in, index, out),
             [&](Views& see, const plan::Card& at, Commands& commands) {
-                plan::plan_gather(see(in), dim, see(index), see(whole), at, commands);
+                plan::plan_lookup(see(in), dim, see(index), see(whole), at, commands);
             });
     }
 

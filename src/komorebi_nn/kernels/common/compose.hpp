@@ -271,9 +271,12 @@ namespace nn {
             if (!c_.seek(low, low + (count << kPageShift))) {
                 return true;
             }
-            if (!self().open(page, count)) {
-                return false;
-            }
+            return self().open(page, count) && runs(low);
+        }
+
+        // The runs from the cursor on, into pages, or a part of one, from element
+        // `low`.
+        bool runs(int32_t low) {
             for (;;) {
                 Run across{};
                 const int32_t turns = c_.turns(across);

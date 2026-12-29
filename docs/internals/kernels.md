@@ -14,6 +14,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `common/` | a storage and a loop (`nn_abi.h`), the walk over a view, the lists of copies it makes, the tokens the CPUs of a core pass |
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
+| `lookup/` | rows and elements that an index picks out of tiles |
 | `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
 | `contract/` | matrix products and convolutions |
 | `attention/` | softmax(q k^T) v of many heads |
@@ -64,13 +65,14 @@ its layout; strides may be 0 or negative. Elements are bf16 (2 bytes), fp32 and 
 ## Planning a call
 
 ```cpp
+#include "plan/lookup.hpp"  // and with it move.hpp
 #include "plan/reduce.hpp"  // and with it map.hpp and move.hpp
 
 nn::plan::Card card{cores, banks, scratch};
 std::vector<nn::plan::Command> commands;
 nn::plan::plan_move(from.sizes, from, to, card, commands);   // out = view, or a write
 nn::plan::plan_concat(inputs, dim, to, card, commands);
-nn::plan::plan_gather(from, dim, index, to, card, commands);
+nn::plan::plan_lookup(from, dim, index, to, card, commands);  // or plan_gather: by the walk
 nn::plan::plan_map(program, inputs, outputs, first, card, commands);
 nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, card, commands);
 ```
@@ -89,7 +91,8 @@ An empty list: the call has nothing to do. `card.scratch(pages, page_bytes)` is 
 storage when a call needs one between two of its commands. Every view is read as it lies.
 
 Within a command a page is written by one core. A core that writes part of a page reads it
-first and keeps the rest.
+first and keeps the rest. One exception: a few pages of rows that an index fills are cut into
+parts of 64 elements or more (`Move::cut`), and each core writes its parts and nothing else.
 
 ## The descriptor of a move
 
@@ -173,11 +176,54 @@ would share is given to one.
 random order, and holds every read, write and add against the call's storages, the plan's places
 in L1 and the shared word.
 
-A lookup whose index picks whole rows (`kPickRows`: an embedding, rows of a matrix) or whole pages
-(`kPickPages`: images, latents) reads them by the index alone, without the walk.
+Where an index picks and the lookup below does not serve, the walk does. Whole rows (`kPickRows`)
+and whole pages (`kPickPages`: images, latents) are read by the index alone, without the walk.
 
 A gather's index is read by mover A in pieces of 128 elements. A value outside the dimension is
 told to the queue's thread, and element 0 is taken in its place.
+
+## A lookup
+
+An index that picks rows or elements asks the walk for a read an element, or a read for every 32
+elements of a row. A bank serves some 60 requests of 64 B in a microsecond and 55 of 576 B, so
+the number of requests is what such a move costs. The lookup (`lookup/`, `plan/lookup.hpp`) reads
+whole tiles, or pieces of them that lie side by side, once, and picks out of L1.
+
+A unit is a piece of a line of the target's pages, and a core makes whole units. Three ways:
+
+- `kRowsByTile`, whole rows (an embedding, `index_select` of rows). Mover A puts every row of the
+  unit into the list of the source tile it is asked of, 16 bits a row, and reads each tile
+  that has a list once, in the order they were first asked of. Pack copies the tile's rows to all
+  places that ask for them.
+- `kPickAcross`, elements along the last dim (`gather`, `index_select` of columns). The strip is a
+  tile row of the source, or a band of 16, 8 or 4 of its rows where the row does not fit L1. Pack
+  picks 16 elements at a time with an indexed vector load.
+- `kPickDown`, elements along the dim before it. The strip is a tile column or half of one; one
+  that does not fit L1 comes in parts, and the unit's index is gone through once a part.
+
+A strip that the core's next unit needs too stays. An index outside the dim is told as the walk
+tells it. The tables are tiles, bf16 or float32; an integer table, a source that begins inside a
+tile and an index of uneven strides go by the walk.
+
+The planner compares times (`LookupPlanner`). With R rows asked of a table of T tiles in a
+column, a unit reads T (1 - (1 - 1/T)^R) of them, by chance, and the walk R pieces, so rows go by
+tiles where
+
+    T (1 - (1 - 1/T)^R) x t(tile)  <  R x t(32 elements)
+
+t(b) being the time a bank takes for a request of b bytes, fitted to measured times: 18 ns for 32
+elements of bf16, 54 ns for a tile of it that is read alone. In words: tiles read against rows
+asked for. More rows in a unit make fewer tiles; more units make more cores work: each cut that
+fits L1 is estimated, with the cores' own work, and the least time is taken.
+
+Microseconds a call in a row on a P150A, bf16, random indices, by the walk before and now:
+
+| Rows | Embedding, 1,000 x 1,024 | 32,000 x 1,024 | Gather, dim 1 of 1,280 | Gather, dim 0, as many rows |
+|---|---|---|---|---|
+| 32 | 15, 9 | 15, 12 | 405, 19 | 368, 12 |
+| 512 | 53, 23 | 56, 56 | 1,970, 58 | 2,163, 61 |
+| 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
+| 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
 
 ## A map
 

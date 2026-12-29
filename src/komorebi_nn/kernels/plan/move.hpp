@@ -756,7 +756,19 @@ namespace nn::plan {
                 return;
             }
         }
-        const uint64_t pages = (uint64_t(move.count_m) * move.count_tr * move.count_tc);
+        uint64_t pages = (uint64_t(move.count_m) * move.count_tr * move.count_tc);
+        // few dense pages of picks: cores make parts of them, down to 64 elements
+        uint64_t made = 1;
+        for (const int64_t size : sizes) {
+            made *= size;
+        }
+        while (
+            pick.limit && !to.store.tiles && !move.keep && move.cut < 4 && made > 64 &&
+            pages < card.cores
+        ) {
+            ++move.cut;
+            pages *= 2;
+        }
         const uint32_t cores = std::min<uint64_t>(card.cores, pages);
         if (pages * cores > UINT32_MAX) {
             throw std::invalid_argument("a move of more than 2^32 / cores pages");
