@@ -461,10 +461,7 @@ namespace nn {
 
         // The list at hand ends; last: so do the pages of its slot.
         void close(bool last) {
-            const uint8_t item = (
-                move_.to.item != move_.from.item ? kWiden : move_.to.item
-            );
-            lists_.close(slot_, last, item);
+            lists_.close(slot_, last, move_.to.item);
         }
 
         // The generation given to pack, the next one begun.

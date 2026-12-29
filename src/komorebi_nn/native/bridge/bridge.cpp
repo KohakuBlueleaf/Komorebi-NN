@@ -844,7 +844,7 @@ namespace knn {
             placement.kind != Placement::kOne || placement.at < cards_,
             "a tensor is placed on a card that is not open"
         );
-        return fresh(dtype, shape, placement);
+        return fresh(dtype, shape, placement, read_by_row(dtype, shape));
     }
 
     Tensor Bridge::upload(
@@ -1122,13 +1122,21 @@ namespace knn {
         // written after.
         std::vector<bool> after(results, false);
         const auto role = made_of(aligned);
-        const auto wide = [&](const Input& in) {
-            return is_float(in.dtype()) && in.shape() == out_shape;
+        // A result lies in rows where the floats of its shape do; bytes, where all do.
+        const auto rows = [&](DType dtype) {
+            if (aligned.empty()) {
+                return read_by_row(dtype, out_shape);
+            }
+            bool any = false, all = true;
+            for (const Input& in : aligned) {
+                const bool counts = is_float(in.dtype()) || dtype == DType::u8;
+                if (counts && in.shape() == out_shape) {
+                    any = true;
+                    all = all && in_rows(in);
+                }
+            }
+            return any && all;
         };
-        const bool rows = std::any_of(aligned.begin(), aligned.end(), wide) &&
-            std::all_of(aligned.begin(), aligned.end(), [&](const Input& in) {
-                return !wide(in) || in_rows(in);
-            });
         for (size_t k = 0; k < results; ++k) {
             if (!outputs[k] && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
@@ -1148,7 +1156,7 @@ namespace knn {
                 made[k] = (
                     image && !given(k)
                         ? fresh_image(dtypes[k], out_shape, at)
-                        : Input(fresh(dtypes[k], out_shape, at, rows))
+                        : Input(fresh(dtypes[k], out_shape, at, rows(dtypes[k])))
                 );
                 outputs[k] = located(made[k], at);
                 made[k].base.storage->role = role;
@@ -2018,8 +2026,8 @@ namespace knn {
         }
         const Call call = Call::normalize_backward;
         const bool terms = split && (summed >> at.at & 1);
-        // of groups of columns they are a line to the caller, a value a channel; one row
-        // is what the kernels make side by side
+        // of groups of columns they are a line to the caller, a value a channel; one
+        // row is what the kernels make side by side
         const bool line = (
             (grouped(shape, dims) && (summed & dims) != 0) ||
             affine.count() == affine.back()

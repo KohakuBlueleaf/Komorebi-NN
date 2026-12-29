@@ -43,11 +43,10 @@ namespace nn {
         uint32_t slot;    // of a move: the Slot whose pages they lie in
         uint8_t last;     // the slot's pages are whole after these
         uint8_t drained;  // the generation's last list
-        uint8_t item;     // log2 of an element's bytes, or kWiden
+        uint8_t item;     // log2 of an element's bytes
         uint8_t pad;
     };
 
-    constexpr uint8_t kWiden = 3;  // u8 elements copied to 32 bits each
     constexpr uint32_t kGenerations = 2;
 
     // Where a handler's generations lie in its arena, in bytes from its start.

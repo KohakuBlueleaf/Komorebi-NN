@@ -125,56 +125,7 @@ namespace nn {
     NN_COPY_ROWS(32, m8, 4)
 #undef NN_COPY_ROWS
 
-    // t rows of n bytes, each widened to 32 bits.
-    __attribute__((noinline)) void widen_rows(const Piece& piece) {
-        uint32_t from = piece.from, to = piece.to;
-        // elements side by side at both ends go a register at a time, far quicker
-        const bool packed = piece.from_along == 1 && piece.to_along == 1;
-        for (uint32_t t = piece.t; t != 0; --t) {
-            uint32_t a = from, b = to;
-            for (uint32_t n = piece.n; n != 0;) {
-                const size_t vl = __riscv_vsetvl_e32m8(n);
-                const auto* at = reinterpret_cast<const uint8_t*>(a);
-                auto* out = reinterpret_cast<uint32_t*>(b);
-                if (packed) {
-                    const auto bytes = __riscv_vle8_v_u8m2(at, vl);
-                    __riscv_vse32_v_u32m8(out, __riscv_vzext_vf4_u32m8(bytes, vl), vl);
-                } else {
-                    const auto bytes = (__riscv_vlse8_v_u8m2(at, piece.from_along, vl));
-                    __riscv_vsse32_v_u32m8(
-                        out, piece.to_along * 4, __riscv_vzext_vf4_u32m8(bytes, vl), vl
-                    );
-                }
-                a += piece.from_along * static_cast<int32_t>(vl);
-                b += piece.to_along * 4 * static_cast<int32_t>(vl);
-                n -= vl;
-            }
-            from += piece.from_across;
-            to += piece.to_across * 4;
-        }
-    }
-
-    // The low bytes of n neighbouring words, side by side at the same place.
-    __attribute__((noinline)) void narrow(uint32_t at, uint32_t n) {
-        const uint32_t* from = reinterpret_cast<const uint32_t*>(at);
-        uint8_t* to = reinterpret_cast<uint8_t*>(at);
-        while (n != 0) {
-            const size_t vl = __riscv_vsetvl_e32m8(n);
-            const auto words = __riscv_vle32_v_u32m8(from, vl);
-            const auto halves = __riscv_vnsrl_wx_u16m4(words, 0, vl);
-            __riscv_vse8_v_u8m2(to, __riscv_vnsrl_wx_u8m2(halves, 0, vl), vl);
-            from += vl;
-            to += vl;
-            n -= vl;
-        }
-        settle_stores(reinterpret_cast<uint32_t>(to) - 1);
-    }
-
     inline void copy_piece(const Piece& piece, uint32_t item) {
-        if (item == kWiden) {
-            widen_rows(piece);
-            return;
-        }
         uint32_t n = piece.n, t = piece.t;
         int32_t fs = piece.from_along << item, ts = piece.to_along << item;
         int32_t fa = piece.from_across << item, ta = piece.to_across << item;
@@ -230,7 +181,7 @@ namespace nn {
             const int32_t end = (
                 (last.t - 1) * last.to_across + (last.n - 1) * last.to_along
             );
-            settle_stores(last.to + (end << (list.item == kWiden ? 2 : list.item)));
+            settle_stores(last.to + (end << list.item));
         }
         return (
             (!list.last || give(compute, done, list.slot)) &&

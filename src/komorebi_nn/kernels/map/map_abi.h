@@ -114,9 +114,4 @@ namespace nn {
         uint32_t slots;  // pages of it that are kept in L1
     };
 
-    // Bytes of an element while it is in L1: a u8 lies there as 32 bits.
-    constexpr uint32_t l1_shift(uint8_t type) {
-        return type == kU8 ? 2 : item_shift(type);
-    }
-
 }  // namespace nn

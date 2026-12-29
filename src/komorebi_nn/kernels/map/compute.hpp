@@ -15,8 +15,12 @@
 
 namespace nn {
 
+    constexpr uint8_t width_of(uint8_t type) {
+        return type == kBf16 ? kHalfWidth : type == kU8 ? kByteWidth : kFullWidth;
+    }
+
     template <DstSync kSync>
-    class MapCompute : public Registers<kSync> {
+    class MapCompute : public Registers<kSync, true> {
     public:
         static constexpr bool kJoins = false;  // work of the kind kWorkJoin
 
@@ -45,8 +49,7 @@ namespace nn {
                     continue;
                 }
                 const MapInput& input = block_.inputs[step->a];
-                const bool wide = input.type != kBf16;
-                const uint32_t bytes = wide ? 4096 : 2048;
+                const uint32_t bytes = kPageItems << item_shift(input.type);
                 const uint32_t at = (
                     input.reading == kHeld
                         ? held_ + step->a * 4096
@@ -54,7 +57,7 @@ namespace nn {
                             ? batch.composed[step->a][page]
                             : batch.data + areas_.inputs[step->a] + page * bytes
                 );
-                this->bring(at, wide);
+                this->bring(at, width_of(input.type));
             }
         }
 #endif
@@ -90,13 +93,13 @@ namespace nn {
                         vectors = false;
                     }
                     const MapInput& input = block_.inputs[step->a];
-                    const bool wide = input.type != kBf16;
-                    this->brought(step->dst, wide);
+                    const bool half = input.type == kBf16;
+                    this->brought(step->dst, width_of(input.type));
                     if (input.reading > kComposed) {
                         _llk_math_eltwise_sfpu_start_(0);
                         vectors = true;
-                        spread_row(step->dst, !wide, input.reading == kRowFaces);
-                    } else if (!wide) {
+                        spread_row(step->dst, half, input.reading == kRowFaces);
+                    } else if (half) {
                         _llk_math_eltwise_sfpu_start_(0);
                         vectors = true;
                         raise_half(step->dst);
@@ -120,11 +123,12 @@ namespace nn {
             _llk_packer_wait_for_math_done_();
             for (uint32_t i = 0; i < block_.head->outputs; ++i) {
                 const MapOutput& output = block_.outputs[i];
-                const bool wide = output.type != kBf16;
-                const uint32_t at = (
-                    batch.data + areas_.outputs[i] + page * (wide ? 4096 : 2048)
+                const uint32_t bytes = kPageItems << item_shift(output.type);
+                this->pack_page(
+                    output.from,
+                    batch.data + areas_.outputs[i] + page * bytes,
+                    width_of(output.type)
                 );
-                this->pack_page(output.from, at, wide);
             }
             _llk_pack_dest_section_done_<kSync, true>();
         }
@@ -135,12 +139,6 @@ namespace nn {
             for (uint32_t i = 0; i < block_.head->outputs; ++i) {
                 const MapOutput& output = block_.outputs[i];
                 const uint32_t data = batch.data + areas_.outputs[i];
-                if (output.type == kU8) {
-                    TTI_STALLWAIT(p_stall::STALL_THCON, p_stall::PACK);
-                    ckernel::tensix_sync();
-                    invalidate_l1_cache();
-                    narrow(data, batch.count * kPageItems);
-                }
                 batch.slots[i] = {
                     data,
                     batch.first + output.first,
