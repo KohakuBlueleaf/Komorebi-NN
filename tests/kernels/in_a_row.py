@@ -1,7 +1,7 @@
-"""Products, convolutions, attention, reductions, normalisations on a card, each straight
-after others: every result must be, bit for bit, the one the call gives on an idle card,
-and that one near the CPU's. The plans' host checks run one mover at a time and miss such faults.
-Through the machine's card queue; one case again: --seed SEED --cases 1."""
+"""Products, convolutions, attention, reductions, normalisations, pools on a card, each
+straight after others: every result must be, bit for bit, the one the call gives on an
+idle card, and that one near the CPU's. The plans' host checks run one mover at a time
+and miss such faults. Through the card queue; one again: --seed SEED --cases 1."""
 
 import argparse
 import collections
@@ -166,12 +166,37 @@ def normalisation(draw):
     return said, shape, [draw.normal(channels) for _ in "wb"], call
 
 
+def pooling(draw):
+    """The same of an image's averages or largest, with their places or without."""
+    name = draw.of("average", "largest", "places")
+    shape = (
+        draw.upto(3),
+        draw.of(32, 40, 64, 320),
+        draw.upto(60) + 4,
+        draw.upto(60) + 4,
+    )
+    side, step = draw.upto(4), draw.upto(3)
+
+    def call(x):
+        x = x.contiguous(memory_format=LAST)
+        if name == "average":
+            return F.avg_pool2d(x, side, step, side // 2)
+        both = F.max_pool2d(x, side, step, side // 2, return_indices=name == "places")
+        if name == "largest":
+            return both
+        # what lies at each place: of values as good as equal any may be the largest
+        return x.flatten(2).gather(2, both[1].flatten(2).long())
+
+    return f"{name} of {side} x {side}, step {step}", shape, [], call
+
+
 KINDS = {
     "product": product,
     "conv": convolution,
     "attention": attention,
     "reduction": reduction,
     "norm": normalisation,
+    "pool": pooling,
 }
 
 

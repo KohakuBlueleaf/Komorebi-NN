@@ -1,5 +1,8 @@
 // Pooling, resizing, padding and patches: small matrices, indices and views along the
 // spatial dims, handed to the bridge's families.
+#include <map>
+#include <memory>
+#include <mutex>
 #include <numeric>
 
 #include <ATen/ExpandUtils.h>
@@ -116,6 +119,30 @@ namespace knn::face {
             return at::ones(sizes, x.options());
         }
 
+        // 1 over the count of dim k's window i: a factor of the average's.
+        float factor(
+            const T& x,
+            const Pool& p,
+            bool count_pad,
+            std::optional<int64_t> divisor,
+            int k,
+            int64_t i
+        ) {
+            const auto n = static_cast<int64_t>(p.out.size());
+            const int64_t size = x.size(x.dim() - n + k), pad = p.window.pad_low[k];
+            const int64_t low = i * p.window.stride[k] - pad, high = low + p.kernel[k];
+            const int64_t count = (
+                count_pad
+                    ? std::min(high, size + pad) - low
+                    : std::min(high, size) - std::max<int64_t>(low, 0)
+            );
+            return (
+                divisor
+                    ? (k ? 1.f : 1.f / static_cast<float>(*divisor))
+                    : 1.f / static_cast<float>(count)
+            );
+        }
+
         // 1 over each average's count, one factor a spatial dim.
         std::vector<T> divisors(
             const T& x, const Pool& p, bool count_pad, std::optional<int64_t> divisor
@@ -126,25 +153,67 @@ namespace knn::face {
                 Sizes shape(n, 1);
                 shape[k] = p.out[k];
                 const T one = at::empty({p.out[k]}, at::kFloat);
-                const int64_t size = x.size(x.dim() - n + k), pad = p.window.pad_low[k];
                 for (int64_t i = 0; i < p.out[k]; ++i) {
-                    const int64_t low = i * p.window.stride[k] - pad;
-                    const int64_t high = low + p.kernel[k];
-                    const int64_t count = (
-                        count_pad
-                            ? std::min(high, size + pad) - low
-                            : std::min(high, size) - std::max<int64_t>(low, 0)
-                    );
-                    one.data_ptr<float>()[i] = divisor
-                        ? (k ? 1.f : 1.f / static_cast<float>(*divisor))
-                        : 1.f / static_cast<float>(count);
+                    one.data_ptr<float>()[i] = factor(x, p, count_pad, divisor, k, i);
                 }
                 all.push_back(one.to(x.device()).view(shape));
             }
             return all;
         }
 
-        // The sum under each window is a convolution with ones.
+        // An average as weights a dim, made once for a window: the calls of a model
+        // ask for the same again and again. 1 over the count is a product of the dims'.
+        std::shared_ptr<const Weighing> averaging(
+            const T& x, const Pool& p, bool count_pad, std::optional<int64_t> divisor
+        ) {
+            static std::mutex lock;
+            static std::map<Sizes, std::shared_ptr<const Weighing>> made;
+            const auto n = static_cast<int64_t>(p.out.size());
+            Sizes key{n, count_pad, divisor.value_or(0)};
+            for (int k = 0; k < static_cast<int>(n); ++k) {
+                for (
+                    const int64_t v :
+                    {
+                        x.size(x.dim() - n + k),
+                        p.out[k],
+                        p.kernel[k],
+                        p.window.stride[k],
+                        p.window.pad_low[k]
+                    }
+                ) {
+                    key.push_back(v);
+                }
+            }
+            const std::lock_guard hold(lock);
+            const auto found = made.find(key);
+            if (found != made.end()) {
+                return found->second;
+            }
+            const auto how = std::make_shared<Weighing>();
+            for (int k = 0; k < static_cast<int>(n); ++k) {
+                const int64_t in = x.size(x.dim() - n + k), taps = p.kernel[k];
+                Weighing::Axis axis{in, p.out[k], taps, {}, {}};
+                for (int64_t i = 0; i < p.out[k]; ++i) {
+                    const float w = factor(x, p, count_pad, divisor, k, i);
+                    const int64_t low = i * p.window.stride[k] - p.window.pad_low[k];
+                    for (int64_t t = low; t < low + taps; ++t) {
+                        const bool there = t >= 0 && t < in;
+                        axis.from.push_back(there ? static_cast<int32_t>(t) : -1);
+                        axis.weight.push_back(there ? w : 0);
+                    }
+                }
+                how->axes.push_back(std::move(axis));
+            }
+            static int64_t last = 0;
+            how->id = ++last;
+            if (made.size() >= 1024) {
+                made.clear();
+            }
+            made.emplace(key, how);
+            return how;
+        }
+
+        // By weights, or the sum under each window as a convolution with ones.
         template <int n>
         T& avg_pool_out(
             const T& x,
@@ -162,7 +231,18 @@ namespace knn::face {
             if (out.numel() == 0) {
                 return out;
             }
-            const T in = batched(x, n), w = ones_for(in, p.kernel);
+            const T in = batched(x, n);
+            if (
+                x.scalar_type() == at::kBFloat16 && out.scalar_type() == at::kBFloat16
+            ) {
+                const auto how = averaging(x, p, count_pad, divisor);
+                if (const Input made = bridge().weigh(input(in), *how); made) {
+                    const T a = make(made, at::kBFloat16);
+                    settle(out, input(x.dim() == n + 1 ? a.squeeze(0) : a));
+                    return out;
+                }
+            }
+            const T w = ones_for(in, p.kernel);
             const T sum = make(
                 bridge().conv(
                     input(in), input(w), {}, p.window, in.size(1), DType::fp32
@@ -245,6 +325,43 @@ namespace knn::face {
             T out = blank({0}, x.scalar_type()), places = blank({0}, at::kLong);
             max_pool_out<n>(x, kernel, stride, padding, dilation, ceil, out, places);
             return {out, places};
+        }
+
+        // The largest alone: their places only where a gradient will ask for them, or
+        // torch.compile, on tensors that hold nothing (its _drop_places).
+        template <int n>
+        T largest(
+            const T& x, Ints kernel, Ints stride, Ints padding, Ints dilation, bool ceil
+        ) {
+            const bool traced = x.key_set().has(c10::DispatchKey::Python);
+            if (traced || (at::GradMode::is_enabled() && x.requires_grad())) {
+                const auto both = (
+                    n == 3
+                        ? at::max_pool3d_with_indices(
+                            x, kernel, stride, padding, dilation, ceil
+                        )
+                        : n == 2
+                            ? at::max_pool2d_with_indices(
+                                x, kernel, stride, padding, dilation, ceil
+                            )
+                            : at::max_pool1d_with_indices(
+                                x, kernel, stride, padding, dilation, ceil
+                            )
+                );
+                return std::get<0>(both);
+            }
+            const Pool p = pooling(x, kernel, stride, padding, dilation, ceil, n);
+            const Sizes sizes = with_spatial(x, p.out);
+            if (c10::multiply_integers(sizes) == 0) {
+                return blank(sizes, x.scalar_type());
+            }
+            const auto made = (
+                bridge().max_pool(
+                    input(batched(x, n)), p.kernel, p.window, dims(p.out), false
+                )
+            );
+            const T a = make(made.first, x.scalar_type());
+            return x.dim() == n + 1 ? a.squeeze(0) : a;
         }
 
         // Each value back to the place it was taken from.
@@ -1185,6 +1302,9 @@ namespace knn::face {
     }
 
     KNN_COMPOSED(m) {
+        op(m, "max_pool1d", &largest<1>);
+        op(m, "max_pool2d", &largest<2>);
+        op(m, "max_pool3d", &largest<3>);
         op(m, "grid_sampler_2d", &grid_sample);
         op(m, "grid_sampler_3d", &grid_sample);
     }

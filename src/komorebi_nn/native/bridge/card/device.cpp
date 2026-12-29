@@ -26,6 +26,7 @@
 #include "kernels/plan/scan.hpp"
 #include "kernels/plan/scatter.hpp"
 #include "kernels/plan/sort.hpp"
+#include "kernels/plan/window.hpp"
 #include "komorebi/abi/km_abi.h"
 
 namespace knn {
@@ -117,9 +118,11 @@ namespace knn {
             if (queue_->spec(c).core_arena < nn::kArenaLeast) {
                 throw std::runtime_error("the kernels' arena is below kArenaLeast");
             }
-            products_.emplace_back([this, c](const std::vector<uint32_t>& words) {
+            const auto keeps = [this, c](const std::vector<uint32_t>& words) {
                 return keep(words, c);
-            });
+            };
+            products_.emplace_back(keeps);
+            windows_.emplace_back(keeps);
         }
     }
 
@@ -584,6 +587,7 @@ namespace knn {
             case Call::scan:
             case Call::nonzero:
             case Call::max_pool:
+            case Call::weigh:
             case Call::map:
             case Call::map_output:
             case Call::matmul:
@@ -781,6 +785,13 @@ namespace knn {
         );
     }
 
+    // The products and windows that a card has planned, and their tables.
+    void CardDevice::forget(int card) {
+        products_[card].clear();
+        windows_[card].clear();
+        tables_[card].clear();
+    }
+
     // ---- products ----
 
     void CardDevice::product(
@@ -793,8 +804,7 @@ namespace knn {
         const std::lock_guard lock(products_lock_);  // until the calls hold the tables
         for (int c = 0; c < cards(); ++c) {
             if (products_[c].count() >= kMostPlans) {
-                products_[c].clear();
-                tables_[c].clear();
+                forget(c);
             }
         }
         const Operand whole(out, cards());
@@ -1399,17 +1409,132 @@ namespace knn {
         const Operand& out,
         const Operand& indices
     ) {
+        const bool located(indices.base);
+        const Dims& sizes = x.local(0);
+        // few channels lie in dense rows, which the older kernel reads
+        const bool tiled = x.base.layout == Layout::tile || sizes[1] >= 16;
+        if (x.base.dtype == DType::bf16 && tiled) {
+            const plan::Window how = window_of(window);
+            const auto spatial = [](const Dims& all) {
+                return std::vector<int64_t>(all.begin() + 2, all.end());
+            };
+            const std::vector<int64_t> in = spatial(sizes);
+            const std::vector<int64_t> to = spatial(out.local(0));
+            plan::Windows::Key key{-1, located, kernel.size()};
+            for (
+                const auto& part :
+                {in, to, list(kernel), how.stride, how.before, how.dilation}
+            ) {
+                key.insert(key.end(), part.begin(), part.end());
+            }
+            const auto make = [&] {
+                const plan::WindowAxes axes = (
+                    plan::pool_axes(in, to, list(kernel), how)
+                );
+                return (
+                    plan::WindowMaker(axes, nn::kMoves, located ? &how : nullptr).make()
+                );
+            };
+            if (windowed("max_pool", x, out, indices, key, make)) {
+                return;
+            }
+        }
         const CallKey key = (
-            CallKey::of(
-                kernel, window.stride, window.pad_low, window.dilation, x, out, indices
-            )
+            CallKey::of(kernel, window.stride, window.pad_low, window.dilation, x, out)
+                .add(located)
         );
-        const std::vector<Tensor> operands{x.base, out.base, indices.base};
-        run("max_pool", operands, key, [&](Views& see, auto&... at) {
+        std::vector<Tensor> operands{x.base, out.base};
+        CallKey whole = key;
+        if (located) {
+            whole.add(indices);
+            operands.push_back(indices.base);
+        }
+        run("max_pool", operands, whole, [&](Views& see, auto&... at) {
+            const plan::View places = located ? see(indices) : plan::View{};
             plan::plan_pool(
-                see(x), list(kernel), window_of(window), see(out), see(indices), at...
+                see(x),
+                list(kernel),
+                window_of(window),
+                see(out),
+                located ? &places : nullptr,
+                at...
             );
         });
+    }
+
+    // Runs the window of `key`, whose table `make` makes; false: no core holds what it
+    // needs, and nothing is done.
+    bool CardDevice::windowed(
+        const char* name,
+        const Operand& x,
+        const Operand& out,
+        const Operand& places,
+        const plan::Windows::Key& key,
+        const std::function<plan::WindowTable()>& make
+    ) {
+        constexpr size_t kMostWindows = 256;
+        const std::lock_guard lock(products_lock_);  // until the call holds the table
+        for (int c = 0; c < cards(); ++c) {
+            if (windows_[c].count() >= kMostWindows) {
+                forget(c);
+            }
+            if (!plan::holds(windows_[c].of(key, make), queue_->spec(c).core_arena)) {
+                return false;
+            }
+        }
+        std::vector<Tensor> operands{x.base, out.base};
+        if (places.base) {
+            operands.push_back(places.base);
+        }
+        run(name,
+            std::move(operands),
+            CallKey::none(),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                plan::Windows& windows = windows_[see.card];
+                const plan::View to = places.base ? see(places) : plan::View{};
+                plan::plan_window(
+                    see(x),
+                    see(out),
+                    places.base ? &to : nullptr,
+                    windows.of(key, make),
+                    windows,
+                    at,
+                    commands
+                );
+            });
+        return true;
+    }
+
+    namespace {
+        plan::WindowTable table_of(const Weighing& how) {
+            plan::WindowAxes axes;
+            const size_t missing = 3 - how.axes.size();
+            for (size_t d = 0; d < how.axes.size(); ++d) {
+                const Weighing::Axis& a = how.axes[d];
+                axes[missing + d] = {a.in, a.out, a.taps, a.from, a.weight};
+            }
+            return plan::WindowMaker(axes, nn::kWeighs, nullptr).make();
+        }
+    }  // namespace
+
+    bool CardDevice::weighs(DType dtype, const Weighing& how) {
+        if (dtype != DType::bf16) {
+            return false;
+        }
+        const std::lock_guard lock(products_lock_);
+        const plan::WindowTable& table = windows_[0].of({how.id}, [&] {
+            return table_of(how);
+        });
+        return plan::holds(table, queue_->spec(0).core_arena);
+    }
+
+    void CardDevice::weigh(const Operand& x, const Weighing& how, const Operand& out) {
+        const bool done = windowed("weigh", x, out, {}, {how.id}, [&] {
+            return table_of(how);
+        });
+        if (!done) {
+            throw std::runtime_error("weigh: a card's cores have less memory");
+        }
     }
 
     static_assert(

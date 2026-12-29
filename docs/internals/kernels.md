@@ -420,11 +420,12 @@ movers cannot read this way is copied by a move first.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
   with the weight until the weight is written.
-- A grouped convolution of bf16 with few channels a group takes several groups as one of whole tiles of channels
+- A grouped convolution with few channels a group takes several groups as one of whole tiles of channels
   (`Bridge::Joined`): 32 groups of a depthwise one. The kept copy of the weight has zeros between them, so the image is
   read where it lies; a group for itself needs its channels copied to a tile of their own. Where the tiles of zeros are
-  many, the groups stay apart. So does fp32: its inf and NaN times those zeros would be NaN in the other groups, while
-  the matrix unit makes 0 of them.
+  many, the groups stay apart. In fp32 an inf or a NaN times those zeros is NaN in the other groups of its 32 channels;
+  the matrix unit makes 0 of them. So fp32 groups are joined only where the channels fill their tiles: what lies beside
+  the last ones may be a NaN.
 
   | Depthwise 3 x 3, bf16, one P150A, us a call | Each group for itself | 32 groups as one |
   |---|---|---|
@@ -1190,7 +1191,30 @@ gives each core a range of its pages: the core adds up the counts until it meets
 place, reads only the source's pages that hold its own, lists the elements found in vectors
 and writes their places along each dimension. `scans_in_torch.py` compares this too.
 
-## Max pooling
+## Windows of an image
+
+An image is tiles of 32 pixels in a row by 32 channels, and what a pooling does to one channel it does to all. So a
+tile row of the result is made of whole tile rows of the image, and one core makes it for many channels:
+
+- **Weighed** (an average): the sum of M x over the image's tile rows x, a product of the matrix unit. M, 32 by 32,
+  holds the taps' weights, and its zeros are what no tap takes. A weight in SrcB has seven bits at HiFi2, so one that
+  does not fit is split in two tiles.
+- **Moved** (the largest): a tap's pixels are moved to their places a row at a time, and the vector unit keeps the
+  larger, a tap after the other. The moves are recorded once a call, eight pixels with the stride as their step;
+  a run of pixels is then an address and a replay. The rows go from SrcB (`MOVB2D`): `MOVA2D` loses half of them.
+  With the places asked for, the low half of a register holds which tap it was, so that the first of equal values
+  wins, and of NaN the last, as in torch; without them there is half the work.
+
+`WindowMaker` (`plan/window.hpp`) makes the table: for each tile row of a result its pattern, M or the runs, and the
+first of the image's tile rows it takes. Rows often have the same pattern, so few are kept; the table stays in the
+card's DRAM for the next call of that shape. Mover A keeps a ring of the image's tile rows in L1, mover B brings the
+patterns and writes the results, and it orders a row only when its results have room.
+
+A resizing or an average is a list of taps and weights a dimension (`Weighing` of the bridge). What `holds()` finds too
+large for a core's L1, images of fewer than 16 channels in dense rows, and fp32 go the older ways: a convolution with
+ones, and the kernel below.
+
+## Max pooling of rows
 
 `plan_pool` (`plan/pool.hpp`) takes one to three dimensions, the image and the results in
 dense rows with the channels last. A core makes a range of the results' pages: mover A brings
@@ -1266,8 +1290,9 @@ A row of about 200 tiles in bf16, of 100 in fp32, no longer fits and takes a red
 
 ## Tests
 
-`tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6 and
-compares them with numpy, bit for bit. Without `--card` the reader's own code runs on the host.
+`tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6, and
+larger moves between views as products, splits and permutes leave them, and compares them with
+numpy, bit for bit. Without `--card` the reader's own code runs on the host.
 With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's command) and
 which holds the card only to send, run and fetch. The image is made for the bank address a
 session gives the arena, asked of a card once and kept in the tests' folder (`NN_TEST_BASE` says

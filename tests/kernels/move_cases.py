@@ -146,11 +146,74 @@ def pieces_of(rng, memory, dtype):
     return Case("nn_plan_concat", words + out.words(), (count, dim), out, want, told)
 
 
+LAID = [2, 3, 5, 7, 8, 9, 14, 16, 17, 20, 25, 32, 33, 46, 50, 64, 77]
+
+
+def laid(rng, sizes):
+    """How a tensor of `sizes` lies as products, splits and permutes leave it: its dims
+    in any order, neighbours as one matrix' rows or columns, the storage all of it or
+    more. The storage's shape, the view's strides and offset."""
+    rank = len(sizes)
+    order = [int(d) for d in rng.permutation(rank)]
+    stored, offset = list(sizes), 0
+    if rng.random() < 0.3:
+        d = int(rng.integers(rank))
+        pieces = int(rng.integers(2, 4))
+        stored[d] *= pieces
+        offset = int(rng.integers(pieces)) * sizes[d]
+    strides, step = [0] * rank, 1
+    for at in reversed(order):
+        strides[at], step = step, step * stored[at]
+    offset *= strides[d] if stored != list(sizes) else 0
+    rows, columns = sorted(rng.choice(range(rank), 2, replace=False).tolist())
+    parts = order[:rows], order[rows:columns], order[columns:]
+    shape = [int(np.prod([stored[d] for d in part])) for part in parts]
+    return shape, strides, offset
+
+
+def moved(rng, memory, dtype, tiles, sizes, source, target):
+    """The move of `sizes` from one view as `laid` gives it to another."""
+    (stored, strides, offset), (shape, steps, begin) = source, target
+    values, old = values_of(rng, dtype, stored), values_of(rng, dtype, shape)
+    a = Tensor(memory, dtype, stored, bool(tiles[0])).store(values)
+    b = Tensor(memory, dtype, shape, bool(tiles[1])).store(old)
+    index = np.indices(sizes).reshape(len(sizes), -1)
+    want = old.copy().reshape(-1)
+    want[begin + np.array(steps) @ index] = values.reshape(-1)[
+        offset + np.array(strides) @ index
+    ]
+    words = a.words(sizes, strides, offset) + b.words(sizes, steps, begin)
+    told = f"laid {dtype} {a.tiles:d}{b.tiles:d} {sizes} {source} -> {target}"
+    return Case("nn_plan_move", words, (), b, want.reshape(shape), told)
+
+
+def laid_out(rng, memory, dtype):
+    """A move between two such views, of a size that about fills the kernel's tables."""
+    while True:
+        sizes = [int(n) for n in rng.choice(LAID, int(rng.integers(3, 6)))]
+        if 10000 <= np.prod(sizes) <= 30000:
+            break
+    tiles = rng.random(2) < 0.85
+    return moved(rng, memory, dtype, tiles, sizes, laid(rng, sizes), laid(rng, sizes))
+
+
+def image_of_a_product(memory):
+    """Two images of 32 channels, 7 x 46, stored as a product's rows, channels last:
+    2,239 runs, more than the kernel's table holds."""
+    rng, sizes = np.random.default_rng(0), [2, 7, 46, 32]
+    source = [448, 46], [224 * 46, 46, 1, 7 * 46], 0
+    target = [2, 322, 32], [322 * 32, 46 * 32, 32, 1], 0
+    return moved(rng, memory, "bf16", (True, True), sizes, source, target)
+
+
 def drawn(rng, memory, most):
     dtype = str(rng.choice(list(DTYPES)))
-    kind = str(rng.choice(["move", "move", "write", "concat", "pieces", "gather"]))
+    kinds = ["move", "move", "write", "concat", "pieces", "gather", "laid"]
+    kind = str(rng.choice(kinds))
     if kind == "pieces":
         return pieces_of(rng, memory, dtype)
+    if kind == "laid":
+        return laid_out(rng, memory, dtype)
     rank = int(rng.integers(0, 7))
     shape = shape_of(rng, rank, most)
     values = values_of(rng, dtype, shape)

@@ -11,13 +11,14 @@
 namespace nn::plan {
 
     // The largest element of each window of `in` [N, C, ..] into `out`, its place in
-    // the image into `places`. `kernel` and `window`: of the 1 to 3 last dimensions.
+    // the image into `places`, if any. `kernel` and `window`: of the 1 to 3 last
+    // dimensions.
     inline void plan_pool(
         const View& in,
         const std::vector<int64_t>& kernel,
         const Window& window,
         const View& out,
-        const View& places,
+        const View* places,
         const Card& card,
         std::vector<Command>& commands
     ) {
@@ -51,7 +52,11 @@ namespace nn::plan {
         std::tie(call.source, call.first) = in_rows(from, card, commands);
         std::vector<std::pair<View, View>> after;
         call.values = made_in_rows(to, card, after);
-        call.places = made_in_rows(last_of(places, 1), card, after);
+        call.places = (
+            places
+                ? made_in_rows(last_of(*places, 1), card, after)
+                : card.scratch(call.pages, 4096)
+        );
         Command command;
         command.kernel = Kernel::pool;
         command.cores = std::min(card.cores, call.pages);

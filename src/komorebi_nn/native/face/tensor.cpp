@@ -486,13 +486,24 @@ namespace knn::face {
     // ---- tensors ----
 
     TtStorage& storage_of(const at::Tensor& t) {
+        TORCH_CHECK(t.defined(), "komorebi_nn: an operator was given no tensor");
         TORCH_CHECK(
             t.is_privateuseone(),
             "Expected all tensors to be on the same device, but found one on ",
             t.device(),
             " beside tensors on tt; move it with .to(\"tt\")"
         );
-        auto& st = *static_cast<TtStorage*>(t.storage().data_ptr().get_context());
+        auto* held = (
+            t.has_storage()
+                ? static_cast<TtStorage*>(t.storage().data_ptr().get_context())
+                : nullptr
+        );
+        TORCH_CHECK(
+            held != nullptr,
+            "komorebi_nn: an operator was given a tensor that holds nothing, as "
+            "torch.compile's tracing makes them"
+        );
+        TtStorage& st = *held;
         if (st.base) {
             TORCH_CHECK(
                 st.owner == bridge_if_open(),
