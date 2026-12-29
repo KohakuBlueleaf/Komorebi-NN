@@ -72,8 +72,9 @@ over: the tinygrad device, the command line tools.
   and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half
   of them look like any other result. In fp32, and in every other family (sums, norms, softmax,
   element-wise), they are where torch has them.
-- A bf16 average pool is such a product too. A NaN or an inf in an fp32 convolution of several groups may make NaN of
-  the other groups' channels in its 32; finite values are as exact as ever.
+- A bf16 average pool is such a product too.
+- In a grouped convolution of fp32, a NaN or an inf in one channel may make NaN in the others of its 32. Finite values
+  are as exact as ever.
 - bf16 subnormals come out of a max pool as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
 
 ## Not there
