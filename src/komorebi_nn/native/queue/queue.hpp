@@ -61,6 +61,10 @@ namespace knn {
         // Called now and then while a wait goes on, the queue unlocked; what it
         // throws ends the wait.
         std::function<void()> waiting;
+        // Asked with the queue unlocked, of a card and the program of its call: where
+        // the cores of a call given up waited; why the card's run ended, empty: it
+        // runs.
+        std::function<std::string(int, uint32_t)> waited, ended;
     };
 
     // What one card runs for a call: a handler of a program on `cores` of its cores.
@@ -164,6 +168,8 @@ namespace knn {
         void push(const Tensor& in, int card, uint64_t pages, const Use& use);
 
         uint64_t last();
+        // Waits for every call given so far, or until one is given up.
+        void synchronize();
         bool done(uint64_t call);
         void wait(uint64_t call);
 
@@ -229,7 +235,8 @@ namespace knn {
             bool timed = false;
             // a timed call's first core and cores on each card; no cores: nothing
             std::vector<std::pair<uint32_t, uint32_t>> cores;
-            int span_card = -1;  // the staging to give back when it is done
+            std::vector<uint32_t> programs;  // on each card; alone(): of its command
+            int span_card = -1;              // the staging to give back when it is done
             uint64_t span = 0;
         };
 
@@ -280,8 +287,20 @@ namespace knn {
         ) const;
 
         void require_alive() const;
+        uint64_t arrived() const;  // every call up to it is done on every card
         void reap();
+        // The card that gave `call` up, or -1.
+        int late_on(uint64_t call) const;
+        // Whether the next call was given up and `waited` is asked about it now: the
+        // caller looks again. Until it is told, reap() leaves the call open.
+        bool explain(Lock& lock);
+        // `ended`'s answer for the first card whose run ended, the lock let go
+        // meanwhile.
+        std::string ended(Lock& lock);
+        const char* oldest() const;  // the oldest open call's name
         void settle(uint64_t call);
+        void pass_on(uint64_t call);
+        static void fail(const Open& open, const std::string& failure);
         void lose(std::string why);
         // A timed call's times, once they are here.
         void read_times(uint64_t call, const Open& open);
@@ -317,6 +336,11 @@ namespace knn {
         std::string lost_;
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty
         std::function<void()> waiting_;
+        std::function<std::string(int, uint32_t)> waited_, ended_;
+        bool explaining_ = false;
+        uint64_t explained_ = 0;   // the call that `explanation_` is of
+        std::string explanation_;  // what its cores waited for
+        std::string unsaid_;       // the first call given up, until synchronize() tells
         bool closed_ = false;
         bool timing_ = false;
         // a card's clock beyond the 32 bits a call tells: the last time read

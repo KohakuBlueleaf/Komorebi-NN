@@ -447,7 +447,8 @@ class Kernel:
     def _run(self, tensors):
         with self._open().kept.lock:
             _, commands, shape, dtype = self._plan(tensors)
-            return _C.own(list(tensors), list(shape), dtype, commands)
+            name = f"kernel({self.form.cls.__name__})"  # what an error calls it
+            return _C.own(name, list(tensors), list(shape), dtype, commands)
 
 
 class _Differentiable(torch.autograd.Function):

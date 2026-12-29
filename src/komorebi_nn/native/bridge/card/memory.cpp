@@ -705,6 +705,10 @@ namespace knn {
         queue_->wait(queue_->last());
     }
 
+    void CardMemory::synchronize() {
+        queue_->synchronize();
+    }
+
     uint64_t CardMemory::event() {
         return queue_->last();
     }

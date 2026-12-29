@@ -379,6 +379,20 @@ namespace {
         uint8_t* status = channels[0] + KNQ_CHANNEL_AT;
         spec.status = status;
         spec.limit = limit;
+        // what a session reads of the cores and of the dispatcher (session.Cards)
+        spec.waited = [](int card, uint32_t program) {
+            return (
+                "cores of card " + std::to_string(card) + " wait in program " +
+                std::to_string(program)
+            );
+        };
+        spec.ended = [at = sim.get()](int card, uint32_t program) {
+            return (
+                at->cards[card].failed
+                    ? "a load in program " + std::to_string(program)
+                    : std::string()
+            );
+        };
         spec.banks = 8;
         spec.first_call = first_call;
         spec.first_line = first_line;
@@ -424,9 +438,7 @@ namespace {
                 throw Error(dlerror());
             }
             const auto run = (
-                reinterpret_cast<uint32_t (*)(const SimCard*)>(
-                    dlsym(library, "sim_card")
-                )
+                reinterpret_cast<uint32_t (*)(SimCard*)>(dlsym(library, "sim_card"))
             );
             sim->threads.emplace_back(run, &sim->cards[c]);
         }
@@ -500,6 +512,19 @@ NB_MODULE(probe, m) {
                 c.sim->stop = 1;
             }
         ).def(
+            "synchronize",
+            [](Calls& c) {
+                nb::gil_scoped_release release;
+                c.queue->synchronize();
+            }
+        ).def(
+            "stuck",  // the next load of the device's program does not end
+            [](Calls& c) {
+                for (SimCard& card : c.sim->cards) {
+                    card.stuck = 1;
+                }
+            }
+        ).def(
             "lost",
             [](Calls& c) {
                 return c.queue->lost();
@@ -533,6 +558,7 @@ NB_MODULE(probe, m) {
             c.queue->close();
         });
     m.def("simulated", &simulated);
+    m.attr("OWN") = static_cast<uint32_t>(CALL_OWN);
     // what komorebi_nn.session.Cards.queue holds, and the programs' numbers
     m.def(
         "on_cards",

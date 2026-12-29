@@ -18,6 +18,7 @@ namespace knn {
 
         constexpr uint32_t kTransferCores = 16;
         constexpr uint64_t kTransferBytes = 16 << 20;  // of one call, at most
+        constexpr double kQuietSeconds = 0.25;           // before a wait asks whether a run ended
         constexpr double kWordSeconds = 5;  // a done push's last bytes on their way
 
         double seconds_since(Clock::time_point from) {
@@ -80,7 +81,9 @@ namespace knn {
         reaped_(spec.first_call - 1),
         open_(KNQ_LINES),
         log_(spec.log.empty() ? "" : "; the log: " + spec.log),
-        waiting_(std::move(spec.waiting)) {
+        waiting_(std::move(spec.waiting)),
+        waited_(std::move(spec.waited)),
+        ended_(std::move(spec.ended)) {
         if (spec.cards.empty() || spec.cards.size() > KNQ_CARDS) {
             throw Error("a queue is over 1 to 32 cards");
         }
@@ -276,6 +279,12 @@ namespace knn {
             barrier_ = {number, 1, several ? number : 0};
             bits = 1;
         }
+        for (size_t i = 0; calls.size() > 1 && i < calls.size(); ++i) {
+            auto& programs = open_[(next_ - 1 - i) % KNQ_LINES].programs;
+            for (size_t c = 0; c < cards_.size(); ++c) {
+                programs[c] = calls[1][c] ? calls[1][c]->program : 0;
+            }
+        }
         return barrier_.last;
     }
 
@@ -296,6 +305,11 @@ namespace knn {
             holder_.reset();
             freed_.notify_all();
             throw;
+        }
+        if (!lost_.empty()) {
+            holder_.reset();
+            freed_.notify_all();
+            require_alive();
         }
     }
 
@@ -479,6 +493,10 @@ namespace knn {
         open.span_card = -1;
         open.timed = timing_;
         open.cores.clear();
+        open.programs.clear();
+        for (const auto& command : commands) {
+            open.programs.push_back(command ? command->program : 0);
+        }
         if (timing_) {
             for (const auto& command : commands) {
                 open.cores.push_back({
@@ -633,10 +651,7 @@ namespace knn {
 
     // ---- completions ----
 
-    void Queue::reap() {
-        if (closed_) {  // all are done, and the status page may be gone
-            return;
-        }
+    uint64_t Queue::arrived() const {
         uint64_t done = next_ - 1;
         for (size_t c = 0; c < cards_.size(); ++c) {
             const uint32_t low = load(status_ + KNQ_S_DONE(c));
@@ -646,10 +661,89 @@ namespace knn {
             done = std::min(done, reaped_ + static_cast<uint64_t>(std::max(ahead, 0)));
         }
         std::atomic_thread_fence(std::memory_order_acquire);
+        return done;
+    }
+
+    void Queue::reap() {
+        if (closed_) {  // all are done, and the status page may be gone
+            return;
+        }
+        const uint64_t done = arrived();
         while (reaped_ < done) {
+            const uint64_t next = reaped_ + 1;
+            if (waited_ && explained_ != next && late_on(next) >= 0) {
+                return;
+            }
             settle(reaped_ + 1);
             ++reaped_;
         }
+    }
+
+    int Queue::late_on(uint64_t call) const {
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            const CardSpec& card = cards_[c].spec;
+            const auto low = static_cast<uint32_t>(call);
+            const volatile uint8_t*
+                record = (card.channel + card.records + KNQ_RECORD(low));
+            if ((load(record + 4) & 0xFF) == KNQ_LATE && load(record) == low) {
+                return static_cast<int>(c);
+            }
+        }
+        return -1;
+    }
+
+    bool Queue::explain(Lock& lock) {
+        const uint64_t call = reaped_ + 1;
+        if (!waited_ || closed_ || explained_ == call || call > arrived()) {
+            return false;
+        }
+        const int card = late_on(call);
+        if (card < 0) {
+            return false;
+        }
+        if (explaining_) {  // another thread asks
+            lock.unlock();
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            lock.lock();
+            return true;
+        }
+        explaining_ = true;
+        const uint32_t program = open_[call % KNQ_LINES].programs.at(card);
+        lock.unlock();
+        std::string text;
+        try {
+            text = waited_(card, program);
+        } catch (...) {  // an interrupt
+            lock.lock();
+            explaining_ = false;
+            throw;
+        }
+        lock.lock();
+        explaining_ = false;
+        explanation_ = std::move(text);
+        explained_ = call;
+        return true;
+    }
+
+    std::string Queue::ended(Lock& lock) {
+        std::string why;
+        const std::vector<uint32_t> programs = (
+            open_[(reaped_ + 1) % KNQ_LINES].programs
+        );
+        lock.unlock();
+        for (int c = 0; c < cards() && why.empty(); ++c) {
+            why = ended_(c, programs.at(c));
+            if (!why.empty()) {
+                why = "card " + std::to_string(c) + "'s run ended: " + why;
+            }
+        }
+        lock.lock();
+        return why;
+    }
+
+    const char* Queue::oldest() const {
+        const Open& open = open_[(reaped_ + 1) % KNQ_LINES];
+        return open.op != nullptr ? open.op : open.name;
     }
 
     // A call is done on every card: its error, or one of what it read, is its results'.
@@ -659,8 +753,12 @@ namespace knn {
             read_times(call, open);
         }
         std::string failure = failure_of(call, open);
+        const bool late = !failure.empty() && late_on(call) >= 0;
         if (!failure.empty()) {
             failure += log_;
+            if (late && unsaid_.empty()) {
+                unsaid_ = failure;
+            }
         }
         for (const Operand& read : open.reads) {
             if (failure.empty()) {
@@ -668,20 +766,41 @@ namespace knn {
             }
         }
         if (!failure.empty()) {
-            for (const Operand& write : open.writes) {
-                if (write.fate->failure.empty()) {
-                    write.fate->failure = failure;
-                    if (write.fate->storage != nullptr) {
-                        write.fate->storage->fail(failure);
-                    }
-                }
-            }
+            fail(open, failure);
+        }
+        if (late) {
+            pass_on(call);
         }
         if (open.span_card >= 0) {
             unstage(open.span_card, open.span);
         }
         open.reads.clear();
         open.writes.clear();
+    }
+
+    // What the open calls after `call` make of its results fails with them now: a read
+    // of it is told without their being done, which a card in trouble may never do.
+    void Queue::pass_on(uint64_t call) {
+        for (uint64_t next = call + 1; next < next_; ++next) {
+            const Open& open = open_[next % KNQ_LINES];
+            for (const Operand& read : open.reads) {
+                if (!read.fate->failure.empty()) {
+                    fail(open, read.fate->failure);
+                    break;
+                }
+            }
+        }
+    }
+
+    void Queue::fail(const Open& open, const std::string& failure) {
+        for (const Operand& write : open.writes) {
+            if (write.fate->failure.empty()) {
+                write.fate->failure = failure;
+                if (write.fate->storage != nullptr) {
+                    write.fate->storage->fail(failure);
+                }
+            }
+        }
     }
 
     std::string Queue::failure_of(uint64_t call, const Open& open) const {
@@ -714,7 +833,11 @@ namespace knn {
                         text + "the card refused the command (reason " + detail + ")"
                     );
                 case KNQ_LATE:
-                    return text + "it was not done by its deadline and was given up";
+                    text += "it was not done by its deadline and was given up";
+                    if (explained_ == call && !explanation_.empty()) {
+                        text += ": " + explanation_;
+                    }
+                    return text;
                 case KNQ_OUTSIDE:
                     return (
                         text +
@@ -732,14 +855,7 @@ namespace knn {
     void Queue::lose(std::string why) {
         lost_ = std::move(why) + log_;
         for (uint64_t call = reaped_ + 1; call < next_; ++call) {
-            for (const Operand& write : open_[call % KNQ_LINES].writes) {
-                if (write.fate->failure.empty()) {
-                    write.fate->failure = lost_;
-                    if (write.fate->storage != nullptr) {
-                        write.fate->storage->fail(lost_);
-                    }
-                }
-            }
+            fail(open_[call % KNQ_LINES], lost_);
         }
         reaped_ = next_ - 1;
     }
@@ -749,14 +865,19 @@ namespace knn {
         Pause pause;
         uint64_t seen = reaped_;
         auto since = Clock::now();
+        double asked = 0;
         for (uint32_t turn = 1; lost_.empty(); ++turn) {
             reap();
+            if (explain(lock)) {
+                continue;
+            }
             if (ready()) {
                 return;
             }
             if (reaped_ != seen || reaped_ == next_ - 1) {
                 seen = reaped_;
                 since = Clock::now();
+                asked = 0;
             }
             if (turn % 1024 == 0) {
                 if (waiting_) {
@@ -784,13 +905,23 @@ namespace knn {
                         return;
                     }
                 }
+                if (ended_ && seconds_since(since) > asked + kQuietSeconds) {
+                    const std::string first = oldest();
+                    const std::string why = ended(lock);
+                    if (!lost_.empty() || closed_) {  // another thread's wait was first
+                        return;
+                    }
+                    if (!why.empty()) {
+                        lose(why + "; the oldest call not done is " + first);
+                        return;
+                    }
+                    asked = seconds_since(since);
+                }
                 if (seconds_since(since) > limit_) {
-                    const Open& oldest = open_[(reaped_ + 1) % KNQ_LINES];
                     lose(
                         std::string("no call was done for ") +
                         std::to_string(static_cast<int>(limit_)) +
-                        " s; the oldest is " +
-                        (oldest.op != nullptr ? oldest.op : oldest.name)
+                        " s; the oldest is " + oldest()
                     );
                     return;
                 }
@@ -808,7 +939,9 @@ namespace knn {
 
     bool Queue::done(uint64_t call) {
         Lock lock(mutex_);
-        reap();
+        do {
+            reap();
+        } while (explain(lock));
         return reaped_ >= call;
     }
 
@@ -817,6 +950,19 @@ namespace knn {
         until(lock, [&] {
             return reaped_ >= call;
         });
+    }
+
+    void Queue::synchronize() {
+        Lock lock(mutex_);
+        const uint64_t call = next_ - 1;
+        until(lock, [&] {
+            return reaped_ >= call || !unsaid_.empty();
+        });
+        if (const std::string& why = lost_.empty() ? unsaid_ : lost_; !why.empty()) {
+            const std::string told = why;
+            unsaid_.clear();
+            throw Error(told);
+        }
     }
 
     std::string Queue::lost() {
@@ -1059,10 +1205,15 @@ namespace knn {
                     require_alive();
                     next += pieces.back().pages;
                 }
+                const auto& from = static_cast<const CardStorage&>(*in.storage);
+                const std::string& failure = from.fate_->failure;
                 until(lock, [&] {
-                    return reaped_ >= pieces.front().call;
+                    return reaped_ >= pieces.front().call || !failure.empty();
                 });
                 require_alive();
+                if (!failure.empty()) {  // no values come; the storage tells why
+                    return;
+                }
             }
             const Piece piece = pieces.front();
             pieces.pop_front();

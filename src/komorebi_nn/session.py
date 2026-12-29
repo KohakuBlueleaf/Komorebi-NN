@@ -10,6 +10,7 @@ import importlib.util
 import math
 import os
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -26,6 +27,7 @@ from komorebi.program import thread
 from komorebi.session import process
 from komorebi.session.dispatch.left import DriverFile
 
+from komorebi_nn import stuck
 from komorebi_nn.kernels.kernels import kernels_for
 from komorebi_nn.kernels.local import arena_bytes
 
@@ -146,13 +148,15 @@ def said(line):
 
 class Log:
     """What the openings of `cards` report: Komorebi's kernel and L1 tables, and
-    tt-metal's lines, in one file of the cache, emptied by the next process. `echo`,
-    when given, is also called with each of Komorebi's lines."""
+    tt-metal's lines, in one file of the cache for each process, the last KEPT of them.
+    `echo`, when given, is also called with each of Komorebi's lines."""
+
+    KEPT = 8
 
     def __init__(self, cards, echo=None):
         self.echo = echo
-        name = f"komorebi-nn-card{'-'.join(map(str, cards))}.log"
-        self.path = metal.cache_directory() / name
+        self.name = f"komorebi-nn-card{'-'.join(map(str, cards))}"
+        self.path = metal.cache_directory() / f"{self.name}.pid{os.getpid()}.log"
         self.held = []  # until save(): tt-metal empties the file at its first line
 
     def __call__(self, line):
@@ -170,15 +174,31 @@ class Log:
             file.writelines(self.held)
         self.held = []
 
+    def files(self):
+        """The processes' files for these cards, the newest first."""
+        found = []
+        for path in self.path.parent.glob(f"{self.name}.pid*.log"):
+            with contextlib.suppress(FileNotFoundError):  # another process clears too
+                found.append((path.stat().st_mtime, path))
+        return [path for _, path in sorted(found, reverse=True)]
+
+    def clear(self):
+        """Takes away the files of processes that are gone, but for the last KEPT."""
+        for path in self.files()[self.KEPT :]:
+            pid = path.suffixes[-2].removeprefix(".pid")
+            if not Path(f"/proc/{pid}").exists():
+                path.unlink(missing_ok=True)
+                shutil.rmtree(path.with_suffix(""), ignore_errors=True)
+
     def l1_left(self):
         """The bytes of a core's L1 that no buffer, slot or kernel takes, by the last
-        table in the file; None without one."""
-        said = self.path.read_text(errors="replace") if self.path.exists() else ""
+        table in the newest file that has one; None without one."""
         table = re.compile(r"^ +total +([\d,]+) B of ([\d,]+) B", re.M)
-        found = [
-            [int(word.replace(",", "")) for word in row] for row in table.findall(said)
-        ]
-        return found[-1][1] - found[-1][0] if found else None
+        for path in self.files():
+            if rows := table.findall(path.read_text(errors="replace")):
+                taken, whole = (int(word.replace(",", "")) for word in rows[-1])
+                return whole - taken
+        return None
 
     @contextlib.contextmanager
     def metal_lines(self):
@@ -260,6 +280,7 @@ class Cards:
             )
         if self.first and not mock.active():
             said("`python -m komorebi_nn.prebuild` does this before a card is taken")
+        self.log.clear()
         try:
             with self.log.metal_lines():
                 self._open(programs, cards, memory, in_flight, deadline, session)
@@ -462,6 +483,37 @@ class Cards:
             if time.monotonic() > until:
                 raise km.KomorebiError("a card's queue did not start within 10 s")
             time.sleep(0.0001)
+
+    def _class_of(self, field):
+        """The build of the user's class that is program `field` of the run, or None."""
+        for planned in list(self.kept.programs.values()):
+            if planned.commands and planned.commands[0][0][0] == field:
+                return getattr(planned.made[0].program, "built", None)
+        return None
+
+    def waited(self, i, field):
+        """Where the cores of card `i` waited in the command it gave up last, one of
+        program `field`: for the error of its call."""
+        seen = stuck.late(self.run.island(i))
+        return stuck.told(seen[1], self._class_of(field)) if seen else ""
+
+    def ended(self, i, field):
+        """Why card `i`'s run has ended by itself, in a command of program `field` or
+        in the change to or from it; "": it runs. The cards are stopped then: only so
+        the cores' words can be read, and nothing runs on them any more."""
+        run = self.run.island(i)
+        if not stuck.failed(run):
+            return ""
+        seen, more = stuck.late(run), ""
+        try:
+            with uninterrupted():
+                self.run.abort()
+        except km.KomorebiError as error:  # the card may need a reset: it says so
+            more = f"; {error}"
+        why = stuck.after_stop(run, seen, self._class_of(field)) + more
+        self.log(f"card {self.session.cards[i]}'s run ended: {why}")
+        self.log.save()
+        return why
 
     def close(self):
         """Stops the run and closes the cards: the queue made from this is closed. An

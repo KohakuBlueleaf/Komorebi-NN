@@ -49,7 +49,7 @@ namespace {
         bool late = false;
     };
 
-    const SimCard* sim;
+    SimCard* sim;
     std::mt19937_64 dice;
     std::deque<Job> jobs;
     std::deque<kmx_event> events;
@@ -213,7 +213,7 @@ namespace {
     }
 
     void advance() {
-        if (jobs.empty() || dice() % 4 == 0) {
+        if (jobs.empty() || sim->failed || dice() % 4 == 0) {
             return;
         }
         const size_t at = dice() % jobs.size();
@@ -231,6 +231,14 @@ namespace {
             const uint32_t why = load ? KMX_REJECT_BUSY : 13u;  // as the dispatcher's
             events.push_back({job.handle, KM_EVENT_REJECTED, why, 0});
             jobs.erase(jobs.begin() + at);
+            return;
+        }
+        const bool deaf = (
+            !load && (job.command.hdr & 0xFF) == CALL_HANG && program != 1 &&
+            program != 2 && job.command.a1 != 0
+        );
+        if (job.step == 0 && (deaf || (load && program != CALL_OWN && sim->stuck))) {
+            sim->failed = 1;  // no event comes, and no command runs any more
             return;
         }
         if (job.step == 0 && load) {
@@ -316,7 +324,7 @@ int kmx_stop_requested(void) {
 void kmx_progress(uint32_t) {
 }
 
-uint32_t sim_card(const SimCard* card) {
+uint32_t sim_card(SimCard* card) {
     sim = card;
     dice.seed(card->seed);
     km_command_t serve = {};

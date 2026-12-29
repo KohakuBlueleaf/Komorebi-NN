@@ -15,8 +15,11 @@ struct SimCard {
     uint32_t first_call, first_line;
     uint64_t seed;
     volatile uint32_t* stop;
+    // The dispatcher ends at a late command that its cores do not leave, and says so
+    // here; stuck: the next load of the device's own program is such a one.
+    volatile uint32_t failed = 0, stuck = 0;
     uint32_t others = 0;  // commands the session gave beside the queue
 };
 
 // Runs the thread until it returns: its result.
-extern "C" uint32_t sim_card(const SimCard* card);
+extern "C" uint32_t sim_card(SimCard* card);

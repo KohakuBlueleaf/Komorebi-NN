@@ -49,5 +49,8 @@ def open_pretended(memory=29 << 30, arena=None):
     place += [300_000, 32 << 10, columns, sum(1 << p for p in panels)]
     place += [arena or arena_bytes(1)]
     kernels = list(range(1, len(session.KERNELS) + 1))
-    _C.open_cards(1 << 62, [place], 8, 30.0, len(kernels) + 1, kernels, "none")
+    quiet = lambda card, program: ""  # noqa: E731
+    _C.open_cards(
+        1 << 62, [place], 8, 30.0, len(kernels) + 1, kernels, "none", quiet, quiet
+    )
     return calls

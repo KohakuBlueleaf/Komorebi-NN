@@ -407,6 +407,10 @@ namespace knn {
             device_->wait();
         }
 
+        void synchronize() {
+            device_->synchronize();
+        }
+
         void hold(bool on) {
             device_->hold(on);
         }

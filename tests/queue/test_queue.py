@@ -185,6 +185,51 @@ def test_a_call_past_its_deadline_is_named(made):
     assert "given up" in late.failure() and good.failure() is None
 
 
+def test_a_synchronize_raises_a_call_given_up_once(made):
+    """It names the call and where its cores waited, also behind calls that go on; the
+    next one is quiet, and its result keeps the failure."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 90)
+    late, good, after = (queue.empty(1, True) for _ in range(3))
+    queue.hang(late, 0)
+    queue.add(after, late, late)
+    queue.fill(good, 1)
+    with pytest.raises(probe.Error, match="given up: cores of card 0 wait in program"):
+        queue.synchronize()
+    queue.synchronize()
+    queue.download(late, 0, np.empty(4096, np.uint8))
+    assert "given up" in late.failure() and after.failure() == late.failure()
+    assert good.failure() is None and queue.lost() == ""
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+@pytest.mark.parametrize("load", [False, True])
+def test_a_run_that_ended_is_told_at_once(made, cards, load):
+    """A command its cores do not leave, or the load behind a class that left a buffer
+    uneven, ends the dispatcher: no event comes, and the wait does not sit out its
+    limit; the error names the class, whose own command was done."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, cards, 90 + 2 * load + cards)
+    late = queue.empty(1, True)
+    if load:
+        queue.stuck()
+        queue.alone(late, 3)
+    else:
+        queue.hang(late, 1)
+    began = time.monotonic()
+    with pytest.raises(probe.Error, match="'s run ended: a load in program") as said:
+        queue.synchronize()
+    assert time.monotonic() - began < 3
+    oldest = "alone" if load else "hang"
+    assert f"the oldest call not done is {oldest}" in str(said.value)
+    if load:  # not the device's, which was to come back
+        assert f"in program {probe.OWN};" in str(said.value)
+    calls = queue.synchronize, lambda: queue.fill(late, 0), lambda: queue.hold(True)
+    for again in calls:
+        with pytest.raises(probe.Error, match="'s run ended"):
+            again()
+
+
 def test_large_transfers_share_the_channel(made):
     """Tensors larger than a piece and, together, than the channel."""
     probe, library, folder = made
