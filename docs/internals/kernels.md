@@ -240,7 +240,8 @@ Microseconds a call in a row on a P150A, bf16, random indices, by the walk befor
 | 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
 | 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
 
-Out of 32,000 rows that lie in rows, bf16, before and now:
+Out of 32,000 rows that lie in rows, bf16, before and now. A weight that is looked up again has a copy that lies so
+([bridge](bridge.md)):
 
 | Rows | 64 wide | 1,024 | 4,096 |
 |---|---|---|---|

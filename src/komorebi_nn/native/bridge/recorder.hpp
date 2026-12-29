@@ -53,6 +53,11 @@ namespace knn {
         // Those that the steps use.
         std::vector<Copy> copies() const;
 
+        // A lookup in `table`, one that the calls are given: whether in rows, `now` or
+        // as the first one was.
+        bool looks_up(const Tensor& table, bool now);
+        std::map<uint64_t, bool> looked;  // by the storage's id
+
         // Numbers that the calls draw, which are others at every run: the next `count`
         // of the default generator, or those that the host has in the numbers so many
         // of what the list is given.

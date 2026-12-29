@@ -127,6 +127,21 @@ A tensor gathered for a call is kept beside the split one and serves later calls
 tensor is written, or a card has no room: then the copies go first, the one used longest ago
 before the others.
 
+A weight that is looked up by an index gets a copy in rows, which the lookup reads faster (`Bridge::table`):
+
+- A module's parameter or a tensor placed by `shard`, of 256 rows or more; a slice of it with that many reads the same
+  copy. A smaller table takes as long from tiles, and any other tensor may be gone before a copy has paid for itself.
+- The second lookup makes it. A write drops it, and from then on it takes 32 lookups without a write, so that a weight in
+  training has none: one that is looked up twice in a step, or in several steps before the optimizer's, gets one copy, in
+  the first step.
+- It is dropped before all other copies, and made only where there is room without dropping one; where there is none the
+  lookup reads the tiles.
+- Kept calls and a graph's lists hold which way they were made (`Storage::by_rows`) and are given again only to a weight
+  that is read the same way. A list counts as one lookup of each table.
+
+The conversion takes 0.36 ms for 32,000 x 1,024 and 1.6 ms for 32,000 x 4,096, once. The tied head reads the tiles, which
+is why the weight itself stays in them: a product of 512 rows out of rows took 748 us and not 294.
+
 | Call | Ways, besides everything `same` |
 |---|---|
 | map | everything split along one dim |

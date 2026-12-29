@@ -114,6 +114,20 @@ def scalars():
     return seen
 
 
+def looked_up():
+    """A module's table looked up and written in turns. The second lookup, and later the
+    33rd after a write, begin to read a copy in rows."""
+    torch.manual_seed(7)
+    table = nn.Embedding(1000, 96, dtype=BF16, device="tt").requires_grad_(False)
+    at, seen = torch.randint(0, 1000, (3, 70)).to("tt"), []
+    with torch.no_grad():
+        for step in range(4):
+            seen += [table(at) for _ in range(40)][::8]
+            table.weight[100 * step : 100 * step + 90] = step
+            seen += [table(at), table.weight[300:900].index_select(0, at[0] % 600)]
+    return seen
+
+
 def threads():
     """Two threads that give the same calls on tensors of their own."""
     torch.manual_seed(6)
@@ -136,7 +150,7 @@ def threads():
 
 def main():
     wrong = 0
-    for case in (training, written, precision, results, scalars, threads):
+    for case in (training, written, precision, results, scalars, looked_up, threads):
         seen, count = {}, {}
         for mode in ("off", "on", "checked"):
             before = _C.keep_calls(mode)
