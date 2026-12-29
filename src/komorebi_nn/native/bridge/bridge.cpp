@@ -349,9 +349,9 @@ namespace knn {
                 const int last = across.size() - 1;
                 std::swap(across[last - 1], across[last]);
                 const bool one = Joined::in(bits).count == 1;
-                const Tensor other = (
-                    one ? copy_of(base, permuted(at, across), across, bits) : Tensor{}
-                );
+                const Tensor other =
+
+                    one ? copy_of(base, permuted(at, across), across, bits) : Tensor{};
                 copy = (
                     other
                         ? turned(
@@ -2820,12 +2820,7 @@ namespace knn {
         const Operand from = image(grad, way.inputs[0], Call::conv_weight_grad, 0);
         const Operand by = image(x, way.inputs[1], Call::conv_weight_grad, 1);
         // made as [.., O, C], a matrix for each of the kernel's taps
-        Dims last;
-        for (int d = 2; d < w_shape.size(); ++d) {
-            last.push_back(d);
-        }
-        last.push_back(0);
-        last.push_back(1);
+        const Dims last = taps_order(w_shape.size());
         const Dims back = inverse(last), shape = permuted(w_shape, last);
         const bool partial = way.out.kind == Placement::kPartial;
         const Tensor out = (

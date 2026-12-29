@@ -196,6 +196,7 @@ namespace knn::face {
             if (const auto in = composed(base, v)) {
                 return *in;
             }
+            storage_of(t).plain = true;
             base = laid(t, base);
             return {base.base, v};
         }
@@ -1034,6 +1035,28 @@ namespace knn::face {
         return expr_.draw(kind, how);
     }
 
+    Input Map::taps_for(const at::Tensor& dst) const {
+        const TtStorage& st = storage_of(dst);
+        const DType held = held_as(dst.scalar_type());
+        if (
+            form_ != Form::taps || st.plain || !fills(dst) || is_blank(dst) ||
+            st.pending.defined() || st.dtype != dst.scalar_type()
+        ) {
+            return {};
+        }
+        if (st.base) {
+            const auto now = composed(st.base, view_of(dst));
+            if (now && (by_taps(*now) || bridge().parts(*now))) {
+                return {};
+            }
+        }
+        const Dims order = taps_order(shape_.size());
+        const Placement at = Placement::same();
+        const Tensor made = bridge().empty(held, permuted(shape_, order), at);
+        made.storage->role = Storage::Role::weight;
+        return seen(made, order);
+    }
+
     void Map::whole(const at::Tensor& dst, Value v) {
         TORCH_CHECK(
             dst.sizes() == at::IntArrayRef(sizes_),
@@ -1043,7 +1066,27 @@ namespace knn::face {
             dst.sizes()
         );
         // all of memory that another holds too is not copied first: it gets its own
-        const bool apart = fills(dst) && storage_of(dst).shared.use_count() > 1;
+        bool apart = fills(dst) && storage_of(dst).shared.use_count() > 1;
+        if (const Input& base = storage_of(dst).base; targets_.empty() && base) {
+            const bool weight = (
+                base.base.storage->role == Storage::Role::weight &&
+                !bridge().parts(base)
+            );
+            const bool taps = std::any_of(
+                inputs_.begin(), inputs_.end(), [&](const Input& in) {
+                    return in.shape() == shape_ && by_taps(in);
+                }
+            );
+            // a graph's list writes where the tensors it is given lie
+            if (weight && taps && Recorder::current() == nullptr) {
+                form_ = storage_of(dst).plain ? Form::plain : Form::taps;
+            }
+        }
+        const Input taps = taps_for(dst);
+        if (form_ == Form::plain && fills(dst) && storage_of(dst).base) {
+            const auto now = composed(storage_of(dst).base, view_of(dst));
+            apart = apart || (now && by_taps(*now));  // it is made new, as the first
+        }
         if (constant_of(dst) && fills(dst)) {  // its number is read already
             storage_of(dst).constant.reset();
         } else if (!inputs_.empty()) {
@@ -1051,11 +1094,8 @@ namespace knn::face {
         }
         const bool fresh = apart || dst.numel() == 0 || (is_blank(dst) && fills(dst));
         expr_.output(stored(v, dst.scalar_type()));
-        targets_.push_back({
-            dst,
-            fresh ? Input{} : place_of(dst),
-            held_as(dst.scalar_type())
-        });
+        const Input into = taps ? taps : fresh ? Input{} : place_of(dst);
+        targets_.push_back({dst, into, held_as(dst.scalar_type()), bool(taps)});
     }
 
     void Map::to(const at::Tensor& dst, Value v) {
@@ -1092,7 +1132,15 @@ namespace knn::face {
             if (dst.numel() == 0) {
                 continue;
             }
-            if (into[k]) {
+            if (targets_[k].anew) {
+                TtStorage& st = storage_of(dst);
+                const Input lies(results[k].base, into[k].view);
+                st.base = permuted(lies, order_of(view_of(dst)));
+                st.shared.reset();
+                st.owner = bridge_if_open();
+                st.dtype = element_type(dst.scalar_type());
+                keep_everywhere(dst, st.everywhere);
+            } else if (into[k]) {
                 storage_of(dst).base.base = results[k].base;
             } else {
                 if (TtStorage& st = storage_of(dst); st.base) {

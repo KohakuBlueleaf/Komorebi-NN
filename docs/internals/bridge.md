@@ -66,6 +66,16 @@ view of it that has the asked shape.
   (`face/convolution.cpp`): the gradient, spread by the stride, under the weight with its channels exchanged and its
   taps turned round. The gradients of a convolution over patches, whose windows do not overlap, are products.
 - `conv_weight_grad`'s result lies [.., O, C], a matrix for each of the kernel's taps, and is seen as the weight is.
+- The weight itself comes to lie so, and its optimizer's state with it. A map that writes all of a weight in place, and
+  reads a tensor that lies by taps, puts the result by taps (`Map::whole`): the first step of `AdamW`, `SGD`, the update
+  of an average. No call is made for it, but that first map gathers rows and is slow: 80 ms and not 30 for the step of
+  four weights of 1,280 x 1,280 x 3 x 3. All later ones read and write whole tiles, and so does the copy that a
+  convolution keeps of its weight.
+  - A weight uploaded, or a state loaded, lies in rows until its next step. A model that is not trained stays so.
+  - `weight.view(out, -1)` cannot be taken of it. The weight is laid in rows for it, and stays there for good
+    (`TtStorage::plain`), as its state then does: a script that asks for such a view at each step would have it go to
+    and fro.
+  - Weights of 1 x 1, and those with one channel a group, lie in rows as before; so does one that you placed.
 - Everything else returns row-major order.
 
 ## Several cards

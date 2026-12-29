@@ -62,6 +62,7 @@ over: the tinygrad device, the command line tools.
   causal, fp32) is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
 - `safetensors` loads onto `device="tt"`.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
+  After its first step a convolution's weight lies on the card as its gradient does, which no script sees.
 - `DataLoader(pin_memory=True)`, `nn.LSTM`, `nn.GRU` and `nn.TransformerEncoder` with a padding mask run unchanged.
 
 ## Different from the CPU, on purpose

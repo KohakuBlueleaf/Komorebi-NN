@@ -80,12 +80,12 @@ namespace knn::face {
                 const Value a = m.f(means[k]), b = m.f(squares[k]);
                 const Value mean = a + (g - a) * (1 - beta1);
                 const Value square = b * beta2 + g * g * (1 - beta2);
-                Value top = square;
+                const Value top = amsgrad ? max(m.f(most[k]), square) : square;
+                // the parameter first: its state lies as it does (Map::whole())
+                m.to(params[k], p - step * mean / (sqrt(top) * root + eps));
                 if (amsgrad) {
-                    top = max(m.f(most[k]), square);
                     m.to(most[k], top);
                 }
-                m.to(params[k], p - step * mean / (sqrt(top) * root + eps));
                 m.to(means[k], mean);
                 m.to(squares[k], square);
                 m.run();
@@ -196,14 +196,15 @@ namespace knn::face {
                 g = *by == 1 ? g : g * *by;
                 g = maximize ? -g : g;
                 g = decay ? g + p * decay : g;
+                Value kept = g;
                 if (momentum) {
-                    const Value kept = (
-                        first ? g : m.f(buffers[k]) * momentum + g * (1 - dampening)
-                    );
-                    m.to(buffers[k], kept);
+                    kept = first ? g : m.f(buffers[k]) * momentum + g * (1 - dampening);
                     g = nesterov ? g + kept * momentum : kept;
                 }
                 m.to(params[k], p - g * m.f(lr));
+                if (momentum) {
+                    m.to(buffers[k], kept);
+                }
                 m.run();
             }
         }
@@ -272,8 +273,8 @@ namespace knn::face {
                 g = maximize ? -g : g;
                 g = decay ? g + p * decay : g;
                 const Value sum = m.f(sums[k]) + g * g;
-                m.to(sums[k], sum);
                 m.to(params[k], p - m.f(rate) * g / (sqrt(sum) + eps));
+                m.to(sums[k], sum);
                 m.run();
             }
         }
