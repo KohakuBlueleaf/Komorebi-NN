@@ -19,8 +19,7 @@ class Local(
     others, `map` steps on elements, `reduce` their values gathered, `reduce_tiles`
     those of tiles as they lie, `normalize` rows of tiles, `softmax` over them,
     `scatter` updates by an index, `sort` runs or merges, `scan` running sums, `nonzero`
-    places, `pool` the largest of windows. `poison` fills the arena, to find what reads
-    it unwritten.
+    places, `pool` the largest of windows.
     """
 
     # laid out by each command, a family's own way: */arena.hpp
@@ -948,27 +947,5 @@ class Local(
             return nn::leave(movement, left_a, left_b);
             """,
             takes=[self.done, self.freed, self.left_a, self.left_b],
-            on="mover_b",
-        )
-
-    @km.handler(overlay=True)
-    def poison(self):
-        """The whole arena set to the command's first word."""
-        km.cxx(
-            """
-            #include "../../common/leave.hpp"
-            #include "../../common/poison.hpp"
-            nn::fill_arena(get_write_ptr(arena), kFieldArenaPageBytes, command.a0);
-            return nn::leave(movement, left_a, left_b);
-            """,
-            takes=[self.arena, self.left_a, self.left_b],
-            on="mover_a",
-        )
-        km.cxx(
-            """
-            #include "../../common/leave.hpp"
-            return nn::leave(movement, left_a, left_b);
-            """,
-            takes=[self.left_a, self.left_b],
             on="mover_b",
         )

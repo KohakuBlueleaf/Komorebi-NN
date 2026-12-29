@@ -15,7 +15,8 @@ class Kernels(
     pages or made of its rows; `attention`: softmax(q k^T) v; `attention_backward`: its
     gradients; `normalize_backward`: a normalisation's; `normalize_groups`: one of groups
     of columns, `normalize_groups_backward` its gradients; `window`: an image's pixels
-    weighed, or the largest of them; `send`: pages of a tensor to any card; `clear`:
+    weighed, or the largest of them; `send`: pages of a tensor to any card; `poison`:
+    the arena filled, to find what reads it unwritten; `clear`:
     runs once on every core after the load, before any other."""
 
     # The command's block; of an attention, then blocks of its mask.
@@ -624,6 +625,40 @@ class Kernels(
                 self.left_a,
                 self.left_b,
             ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def poison(self):
+        """The whole arena set to the command's first word. Gives up where a command before
+        left a buffer in the middle whose places a product takes several at once."""
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/poison.hpp"
+            nn::fill_arena(get_write_ptr(arena), kFieldArenaPageBytes, command.a0);
+            if (!movement.wait([&] {
+                return nn::at_first(results_a) && nn::at_first(results_b);
+            })) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.results_a,
+                self.results_b,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.left_a, self.left_b],
             on="mover_b",
         )
 

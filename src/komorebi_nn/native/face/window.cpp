@@ -65,6 +65,31 @@ namespace knn::face {
 
         T batched(const T& x, int64_t n);
 
+        // The gradient's list: what an element gives to is what its gradient takes
+        // from.
+        Weighing::Axis turned(const Weighing::Axis& given) {
+            std::vector<int64_t> count(given.in);
+            for (const int32_t j : given.from) {
+                if (j >= 0) {
+                    ++count[j];
+                }
+            }
+            const int64_t most = *std::max_element(count.begin(), count.end());
+            const int64_t taps = std::max<int64_t>(most, 1);
+            Weighing::Axis axis{given.out, given.in, taps, {}, {}};
+            axis.from.assign(given.in * taps, -1);
+            axis.weight.assign(given.in * taps, 0);
+            for (size_t at = given.from.size(); at-- > 0;) {
+                const int32_t j = given.from[at];
+                if (j >= 0) {
+                    const int64_t place = j * taps + --count[j];
+                    axis.from[place] = static_cast<int32_t>(at / given.taps);
+                    axis.weight[place] = given.weight.empty() ? 1 : given.weight[at];
+                }
+            }
+            return axis;
+        }
+
         // Writes `out`, whose sizes fit, from the last `n` dims of x where the device
         // does it by such a list; else false.
         bool by_taps(
@@ -239,6 +264,30 @@ namespace knn::face {
             return axes;
         }
 
+        Sizes averages_key(
+            const T& x,
+            const Pool& p,
+            bool count_pad,
+            std::optional<int64_t> divisor,
+            bool back
+        ) {
+            const auto n = static_cast<int>(p.out.size());
+            Sizes key{kAverages, n, back, count_pad, divisor.value_or(0)};
+            for (int k = 0; k < n; ++k) {
+                key.insert(
+                    key.end(),
+                    {
+                        x.size(x.dim() - n + k),
+                        p.out[k],
+                        p.kernel[k],
+                        p.window.stride[k],
+                        p.window.pad_low[k]
+                    }
+                );
+            }
+            return key;
+        }
+
         // By weights, or the sum under each window as a convolution with ones.
         template <int n>
         T& avg_pool_out(
@@ -258,20 +307,7 @@ namespace knn::face {
                 return out;
             }
             const T in = batched(x, n);
-            Sizes key{kAverages, n, count_pad, divisor.value_or(0)};
-            for (int k = 0; k < n; ++k) {
-                key.insert(
-                    key.end(),
-                    {
-                        x.size(x.dim() - n + k),
-                        p.out[k],
-                        p.kernel[k],
-                        p.window.stride[k],
-                        p.window.pad_low[k]
-                    }
-                );
-            }
-            if (by_taps(x, n, key, out, [&] {
+            if (by_taps(x, n, averages_key(x, p, count_pad, divisor, false), out, [&] {
                 return averaging(x, p, count_pad, divisor);
             })) {
                 return out;
@@ -308,6 +344,17 @@ namespace knn::face {
             const Pool p = pooling(x, kernel, stride, padding, {}, ceil, n);
             fit(out, x.sizes());
             if (x.numel() == 0) {
+                return out;
+            }
+            if (by_taps(
+                grad, n, averages_key(x, p, count_pad, divisor, true), out, [&] {
+                    std::vector<Weighing::Axis> axes;
+                    for (const auto& axis : averaging(x, p, count_pad, divisor)) {
+                        axes.push_back(turned(axis));
+                    }
+                    return axes;
+                }
+            )) {
                 return out;
             }
             Map m(grad.sizes());
@@ -1018,27 +1065,8 @@ namespace knn::face {
                 std::vector<Weighing::Axis> axes;
                 for (size_t k = 0; k < n; ++k) {
                     const int64_t from = in[in.size() - n + k];
-                    if (!back) {
-                        axes.push_back({from, size[k], 1, at[k], {}});
-                        continue;
-                    }
-                    std::vector<std::vector<int32_t>> places(from);
-                    size_t taps = 1;
-                    for (int64_t i = 0; i < size[k]; ++i) {
-                        places[at[k][i]].push_back(static_cast<int32_t>(i));
-                        taps = std::max(taps, places[at[k][i]].size());
-                    }
-                    Weighing::Axis axis{
-                        size[k], from, static_cast<int64_t>(taps), {}, {}
-                    };
-                    for (auto& each : places) {
-                        for (size_t t = 0; t < taps; ++t) {
-                            const bool there = t < each.size();
-                            axis.from.push_back(there ? each[t] : -1);
-                            axis.weight.push_back(there);
-                        }
-                    }
-                    axes.push_back(std::move(axis));
+                    const Weighing::Axis shown{from, size[k], 1, at[k], {}};
+                    axes.push_back(back ? turned(shown) : shown);
                 }
                 return axes;
             });

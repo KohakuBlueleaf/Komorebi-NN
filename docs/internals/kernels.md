@@ -42,6 +42,9 @@ program of a load at once: as three programs, each with its own slots, they took
 - One set of tokens, declared once: a token has one CPU that gives and one that takes, for
   each keeps its own pointer into the buffer. A new handler takes those that fit, and adds one
   only for a new pair.
+- A product takes several places of `results_a` and `results_b` in one reservation, and those must lie side by side.
+  So whatever pushes to one of the two leaves it at its first place, with empty tokens up to a whole round; else a
+  later product waits for ever, far from the command at fault. `poison` checks it before each command.
 - A command ends on a core when nothing of it uses the arena any more. The runtime does not see
   to that: a CPU whose part returns begins the next command. So the last line of both movers'
   parts is `nn::leave` (`common/leave.hpp`), which joins them. Mover B writes compute's last
@@ -1316,8 +1319,8 @@ core of 1 x 320 x 256 x 256 ended after 454 us and the last after 750, still wri
 in, mover A writes a part of the results, as much as makes both NoCs carry the same: 3 groups in 8 here. Pack and both
 movers count the groups alike (`WindowTurns`), A writes only while it waits for something else, and tells B by a word in
 L1 how many it has sent, for a row's place is free when both have written. In a row of calls: 630 us to 580. A core with fewer than four tiles
-leaves them all to B, since the tokens would cost more. Pack's tokens for A are the product's, `results_a`, and a
-product takes several of them at once: so a command ends at the first place of that buffer, rounded up as a product's.
+leaves them all to B, since the tokens would cost more. Pack's tokens for A are the product's, `results_a`,
+which the command leaves at its first place.
 
 A resizing, its gradient or an average is a list of taps and weights a dimension (`Weighing` of the bridge), made once
 for its sizes; without weights the pixels are moved as they are. What `holds()` finds too large for a core's L1 and fp32
