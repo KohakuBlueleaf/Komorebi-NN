@@ -232,17 +232,18 @@ namespace nn {
         }
         if (written != 0) {
             const Slot& slot = *reinterpret_cast<const Slot*>(uintptr_t(written));
+            const uint32_t part = slot.part == 0 ? slot.bytes : slot.part;
             for (uint32_t i = 0; i < slot.count; ++i) {
                 const uint64_t at = (
-                    page_noc(slot.address, slot.page + i, slot.bytes, 0)
+                    page_noc(slot.address, slot.page + i, slot.bytes, slot.offset)
                 );
-                look(at, slot.data + i * slot.bytes, slot.bytes, true);
+                look(at, slot.data + i * slot.bytes, part, true);
                 std::memcpy(
                     image + at,
                     reinterpret_cast<const void*>(
                         uintptr_t(slot.data + i * slot.bytes)
                     ),
-                    slot.bytes
+                    part
                 );
             }
             tokens[kFreed].push_back(1);
@@ -586,7 +587,9 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         } else {
             nn::Move move;
             std::memcpy(&move, block, sizeof(move));
-            const uint32_t pages = move.count_m * move.count_tr * move.count_tc;
+            const uint32_t pages = (
+                move.count_m * move.count_tr * move.count_tc << move.cut
+            );
             const uint32_t first = part(pages, 0), end = part(pages, 1);
             nn::Lists<Core> lists(core, arena, nn::kMoveRoom, kWork, kDrained);
             nn::Mover<Core> mover(

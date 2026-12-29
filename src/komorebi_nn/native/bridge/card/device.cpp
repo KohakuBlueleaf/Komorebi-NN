@@ -651,7 +651,12 @@ namespace knn {
             {out, in.base, index.base},
             CallKey::of(dim, in, index, out),
             [&](Views& see, const plan::Card& at, Commands& commands) {
-                plan::plan_lookup(see(in), dim, see(index), see(whole), at, commands);
+                // a card that has the moves' kernels alone walks the index
+                const bool all = (
+                    kernels_.size() > static_cast<size_t>(plan::Kernel::lookup)
+                );
+                const auto plan = all ? plan::plan_lookup : plan::plan_gather;
+                plan(see(in), dim, see(index), see(whole), at, commands);
             });
     }
 
