@@ -636,6 +636,25 @@ def _end_norms(graph):
             graph.erase_node(gone)
 
 
+def _drop_places(graph):
+    """A max pool whose places nobody reads gives its values alone."""
+    aten = torch.ops.aten
+    alone = {
+        aten.max_pool2d_with_indices.default: aten.max_pool2d.default,
+        aten.max_pool3d_with_indices.default: aten.max_pool3d.default,
+    }
+    for node in [n for n in graph.nodes if n.target in alone]:
+        if any(n.target is not operator.getitem or n.args[1] for n in node.users):
+            continue
+        with graph.inserting_before(node):
+            values = graph.call_function(alone[node.target], node.args, node.kwargs)
+        values.meta = {**node.meta, "val": node.meta["val"][0]}
+        for read in list(node.users):
+            read.replace_all_uses_with(values)
+            graph.erase_node(read)
+        graph.erase_node(node)
+
+
 def _drop_ones(graph):
     """Takes out `x * 1` and `x / 1`, which libraries write for a factor that is a
     setting."""
@@ -868,6 +887,7 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
         if node is not first:
             first.prepend(node)  # a constant among the calls would part a list
     _checks_are_read(graph)
+    _drop_places(graph)
     if joins:
         _end_norms(graph)
         end_layer_norms(graph)

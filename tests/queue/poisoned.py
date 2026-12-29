@@ -334,15 +334,18 @@ def places(draw):
 def pools(draw):
     sizes = [2, draw.choice((1, 3, 32, 40)), *shape(draw, 2, sizes=(8, 15, 16, 33, 64))]
     k, last = draw.choice((2, 3)), draw.random() < 0.5
+    kind = draw.choice(("max_pool2d", "avg_pool2d"))
     x = values(sizes, floats(draw))
     x = x.permute(0, 2, 3, 1).contiguous() if last else x
 
     def call(x):
         x = x.permute(0, 3, 1, 2) if last else x
-        return F.max_pool2d(x, k, 2, k // 2)
+        return getattr(F, kind)(x, k, 2, k // 2)
 
-    what = f"max_pool2d {sizes} window {k}{' channels last' * last}"
-    return what, [x], lambda x: with_gradients(call, x)
+    what = f"{kind} {sizes} window {k}{' channels last' * last}"
+    if draw.random() < 0.5:  # the largest without their places
+        return what, [x], lambda x: [call(x)]
+    return what + " and its gradient", [x], lambda x: with_gradients(call, x)
 
 
 def updates(draw):

@@ -532,7 +532,7 @@ the optimizer and the averaged weights are elementwise arithmetic.
 | Not held | sparse, quantized and nested tensors, the float8 dtypes |
 | Repaired on 2026-12-26 | builds from before gave attention's gradients for queries and keys wrong, without an error, where tokens are much alike: in the third step of a ViT-H/16 from random weights the last block's queries' gradient was 240 % off, now 4 % (9 % on the CPU in bfloat16). If a training of yours may have met this, update and train it again |
 | Slow in float32 | products take 60 to 85 times as long as in bfloat16: use `torch.autocast` |
-| Slow so far | attention in float32, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling |
+| Slow so far | attention in float32, trainings of convolutions, `permute`, `softmax`, `embedding`, max pooling in float32 |
 | Cards | one or two Blackhole P150A |
 | Install | from source; no wheel on PyPI yet |
 
