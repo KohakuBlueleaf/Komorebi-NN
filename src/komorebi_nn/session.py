@@ -86,8 +86,8 @@ def families(opened):
     """The program behind the device's calls, for the Komorebi session `opened`: the
     families of nearly every call stay in a core's memory, the rare ones
     (`overlay=True`) take turns in one place beside them."""
+    kernels = kernels_for(len(getattr(opened, "cards", "1")))  # a km.Session has one
     # ordered: a core takes the queue's commands one after another by itself
-    kernels = kernels_for(len(opened.cards))
     made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
     return [made.slots(count=1, home=True, service="shared")]
 
@@ -168,6 +168,16 @@ class Log:
         with os.fdopen(os.open(self.path, appending), "a") as file:
             file.writelines(self.held)
         self.held = []
+
+    def l1_left(self):
+        """The bytes of a core's L1 that no buffer, slot or kernel takes, by the last
+        table in the file; None without one."""
+        said = self.path.read_text(errors="replace") if self.path.exists() else ""
+        table = re.compile(r"^ +total +([\d,]+) B of ([\d,]+) B", re.M)
+        found = [
+            [int(word.replace(",", "")) for word in row] for row in table.findall(said)
+        ]
+        return found[-1][1] - found[-1][0] if found else None
 
     @contextlib.contextmanager
     def metal_lines(self):
