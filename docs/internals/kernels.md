@@ -1176,8 +1176,9 @@ A row of about 200 tiles in bf16, of 100 in fp32, no longer fits and takes a red
 
 ## Tests
 
-`tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6 and
-compares them with numpy, bit for bit. Without `--card` the reader's own code runs on the host.
+`tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6, and
+larger moves between views as products, splits and permutes leave them, and compares them with
+numpy, bit for bit. Without `--card` the reader's own code runs on the host.
 With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's command) and
 which holds the card only to send, run and fetch. The image is made for the bank address a
 session gives the arena, asked of a card once and kept in the tests' folder (`NN_TEST_BASE` says

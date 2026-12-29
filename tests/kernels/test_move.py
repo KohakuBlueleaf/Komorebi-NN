@@ -8,7 +8,7 @@ from collections import Counter
 
 import numpy as np
 from card import BLOCKS, CORES, Memory, Tensor, card_base
-from move_cases import case_of
+from move_cases import case_of, image_of_a_product
 
 
 def way_of(block):
@@ -23,8 +23,9 @@ def way_of(block):
 
 
 def draw(args, memory):
-    """The cases that fit the memory, each with its commands."""
-    cases = []
+    """The cases that fit the memory, each with its commands; a known one first."""
+    known = image_of_a_product(memory)
+    cases = [(known, memory.plan(known.plan, known.words))]
     for i in range(args.cases):
         rng, start = np.random.default_rng((args.seed, i)), memory.next
         case = case_of(rng, memory, args.most)
