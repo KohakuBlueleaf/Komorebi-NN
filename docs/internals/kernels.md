@@ -1274,7 +1274,9 @@ An image made twice as high and wide is four pages written for one read. All of 
 core of 1 x 320 x 256 x 256 ended after 454 us and the last after 750, still writing. So where more goes out than
 in, mover A writes a part of the results, as much as makes both NoCs carry the same: 3 groups in 8 here. Pack and both
 movers count the groups alike (`WindowTurns`), A writes only while it waits for something else, and tells B by a word in
-L1 how many it has sent, for a row's place is free when both have written. In a row of calls: 630 us to 580.
+L1 how many it has sent, for a row's place is free when both have written. In a row of calls: 630 us to 580. A core with fewer than four tiles
+leaves them all to B, since the tokens would cost more. Pack's tokens for A are the product's, `results_a`, and a
+product takes several of them at once: so a command ends at the first place of that buffer, rounded up as a product's.
 
 A resizing, its gradient or an average is a list of taps and weights a dimension (`Weighing` of the bridge), made once
 for its sizes; without weights the pixels are moved as they are. What `holds()` finds too large for a core's L1 and fp32

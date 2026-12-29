@@ -165,10 +165,19 @@ namespace nn {
                 }
             }
             NN_SPAN(kWrites);
-            return core_.wait([&] {
+            if (!core_.wait([&] {
                 write();
                 return results_.row() == here_.end && told_ == sent_;
-            });
+            })) {
+                return false;
+            }
+            for (uint32_t i = WindowTurns::left_of(p_, here_); i != 0; --i) {
+                uint32_t word = 0;
+                if (!take(core_, done_, word)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
     private:
@@ -184,7 +193,7 @@ namespace nn {
         // Writes a group that is made, if one is, and tells of all once they are sent:
         // done while this mover waits for something else, it waits for nothing.
         void write() {
-            if (unread(done_) != 0) {
+            if (results_.row() != here_.end && unread(done_) != 0) {
                 uint32_t from = 0;
                 take(core_, done_, from);
                 results_.put(from);

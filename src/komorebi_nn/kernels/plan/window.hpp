@@ -707,7 +707,8 @@ namespace nn::plan {
         const uint64_t all = uint64_t(p.images) * p.rows;
         // where more goes out than in, mover A writes so much that both send as much
         const double out = p.rows * (p.located ? 3.0 : 1.0);
-        p.share = out > p.tall ? kTurns * (1 - p.tall / out) / 2 + 0.5 : 0;
+        const uint32_t share = out > p.tall ? kTurns * (1 - p.tall / out) / 2 + 0.5 : 0;
+        constexpr uint32_t kFewTiles = 4;  // of a core: tokens cost more than is won
         double best = 1e300;
         nn::Window found = p;
         for (uint32_t across = 1; across <= std::min(p.columns, card.cores); ++across) {
@@ -716,6 +717,7 @@ namespace nn::plan {
             q.bands = std::min<uint64_t>(all, card.cores / across);
             const uint32_t rows = up(all, q.bands);
             const uint32_t columns = up(p.columns, across);
+            q.share = rows * columns < kFewTiles ? 0 : share;
             const bool alone = p.way == kMoves && (p.taps > 1 || p.located);
             q.wide = alone ? 1 : std::min(columns, 4u);
             const uint32_t group = q.wide * kWindowPage * (p.located ? 3 : 1);

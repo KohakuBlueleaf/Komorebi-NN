@@ -70,8 +70,10 @@ over: the tinygrad device, the command line tools.
 - The gradient of `ctc_loss` with respect to its input is the plain one. The CPU gives it as it is behind a
   `log_softmax`; behind one, both agree.
 - Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
-- An antialiased resizing leaves a dimension whose size does not change as it is, as the CPU does. The
-  gradient here is that of this forward; the CPU's own (torch 2.15) then differs from its forward's.
+- A `scale_factor` that leaves a dimension's size as it was changes nothing in it for the linear, the antialiased and
+  the two-dimensional nearest resizings, and does for the others, as on the CPU; a doubled size is just doubled by the
+  two-dimensional nearest one. The gradient here is that of this
+  forward; for the antialiased and some nearest ones the CPU's own (torch 2.15) is then not that of its forward.
 - The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
 - Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
 - NaN and inf in a bf16 matmul, convolution or attention: the matrix unit has neither and takes

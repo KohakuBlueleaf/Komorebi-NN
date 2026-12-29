@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
+#include "../contract/product.h"
 
 namespace nn {
 
@@ -124,6 +125,11 @@ namespace nn {
         // Mover A's of the first `groups`.
         static uint32_t reads_of(const Window& p, uint32_t groups) {
             return groups * p.share / kTurns;
+        }
+
+        // Tokens for mover A that pack adds for their number to be whole rings.
+        static uint32_t left_of(const Window& p, const WindowSeat& here) {
+            return -reads_of(p, (here.end - here.first) * here.groups) % kMadeTokens;
         }
 
     private:

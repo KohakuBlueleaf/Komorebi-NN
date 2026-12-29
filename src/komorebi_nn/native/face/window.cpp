@@ -717,9 +717,14 @@ namespace knn::face {
             );
         }
 
+        // Linear, a dim that keeps its size stays as it is, whatever the factor; cubic,
+        // it goes by the factor. Both as torch does.
         T interpolation(
             Kind2 kind, int64_t in, int64_t out, bool corners, Factor factor
         ) {
+            if (kind == Kind2::linear && in == out) {
+                return at::eye(in, at::kFloat);
+            }
             const T w = weights(in, out);
             float* p = w.data_ptr<float>();
             const double scale = scale_of(in, out, corners, factor);
@@ -916,7 +921,8 @@ namespace knn::face {
             t.is_alias_of(grad) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
-        // For each of the last dims, the element each place of the output shows.
+        // For each of the last dims, the element each place of the output shows. As in
+        // torch one of two dims that keeps or doubles its size goes by it, not `exact`.
         template <bool exact>
         std::vector<std::vector<int32_t>> nearest(
             Ints in, Ints out, const std::vector<Factor>& by
@@ -924,8 +930,11 @@ namespace knn::face {
             std::vector<std::vector<int32_t>> all(out.size());
             for (size_t k = 0; k < out.size(); ++k) {
                 const int64_t n = in[in.size() - out.size() + k];
-                const auto scale = (
-                    static_cast<float>(scale_of(n, out[k], false, by[k]))
+                const bool sized = (
+                    !exact && out.size() == 2 && (out[k] == n || out[k] == 2 * n)
+                );
+                const auto scale = static_cast<float>(
+                    scale_of(n, out[k], false, sized ? Factor{} : by[k])
                 );
                 for (int64_t i = 0; i < out[k]; ++i) {
                     const float x = (
@@ -941,9 +950,13 @@ namespace knn::face {
             return all;
         }
 
-        // How often each place shows in turn; empty when they do not all show equally.
+        // How often each place shows in turn; empty when they do not all show equally
+        // or a copy with two dims for each of the image's has too many.
         Sizes repeats(const std::vector<std::vector<int32_t>>& at, Ints in) {
             Sizes times;
+            if (2 * in.size() > kMaxRank) {
+                return {};
+            }
             for (size_t k = 0; k < at.size(); ++k) {
                 const int64_t n = in[in.size() - at.size() + k];
                 const auto size = static_cast<int64_t>(at[k].size());

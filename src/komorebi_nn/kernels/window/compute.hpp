@@ -70,6 +70,14 @@ namespace nn {
                 }
                 PACK((give(compute_, with_.drained, 1)));
             }
+#if defined(TRISC_PACK)
+            // a product counts on the first of these places: on to it, round the ring
+            for (uint32_t i = WindowTurns::left_of(p_, here_); i != 0; --i) {
+                if (!give(compute_, with_.done_a, 0)) {
+                    return false;
+                }
+            }
+#endif
             // what a product after this one counts on
             MATH((ckernel::math::_configure_default_zero_flag_state_()));
             return true;
