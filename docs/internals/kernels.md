@@ -657,8 +657,8 @@ the reduced elements in row-major order, and is the first of equal ones.
 
 The usual calls, a sum or a mean of a tiled tensor itself, are `reduce_tiles` (below). `reduce`
 does the rest. It is an overlay, so its math part has a copy of the steps it runs, and only of the
-basic ones (`basic_step`, map/codes.h): sums, products, comparisons, `where`, casts. A program with
-another step, or more than six registers, is a map first, whose values stay as the registers had
+basic ones (`basic_step`, map/codes.h): sums, products, quotients, comparisons, `where`, casts,
+roots, `exp` and `log`. A program with another step, or more than six registers, is a map first, whose values stay as the registers had
 them, fp32 or i32, in a tensor of scratch; that is then reduced, as tiles where its operands are.
 
 The dimensions are taken as the first operand's storage has them (`as_stored`): the outermost first,

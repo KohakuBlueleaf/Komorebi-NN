@@ -151,7 +151,8 @@ namespace nn {
         return (
             (code >= kCopy && code <= kMaxF) || code == kNegF || code == kAbsF ||
             (code >= kEqF && code <= kMaxI) || code == kAbsI ||
-            (code >= kEqI && code <= kWhere) || code == kAnd || code == kOr ||
+            (code >= kEqI && code <= kDiv) || (code >= kSqrt && code <= kExp) ||
+            code == kLog || code == kAnd || code == kOr ||
             (code >= kToF && code <= kSubMul)
         );
     }

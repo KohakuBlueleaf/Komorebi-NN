@@ -1863,6 +1863,23 @@ namespace nn {
                     store(dst, to_i(get<vFloat>(a)));
                 });
                 break;
+            case kDiv:
+                sfpi::vConstFloatPrgm0 = 2.0f;
+                NN_TWO(vFloat, quotient(x, y));
+            case kSqrt:
+                lib::sqrt_init<false>();
+                NN_ONE(vFloat, lib::_calculate_sqrt_body_(x));
+            case kRsqrt:
+                lib::sqrt_init<false>();
+                NN_ONE(vFloat, (lib::_calculate_sqrt_body_<false, true>(x)));
+            case kRecip:
+                sfpi::vConstFloatPrgm0 = 2.0f;
+                NN_ONE(vFloat, quotient(1.0f, x));
+            case kExp:
+                NN_ONE(vFloat, lib::_sfpu_exp_fp32_accurate_(x));
+            case kLog:
+                log_constants();
+                NN_ONE(vFloat, log_of(x));
         }
         return true;
     }
@@ -1951,9 +1968,6 @@ namespace nn {
                 NN_ONE(vInt, -x);
             case kSignI:
                 NN_ONE(vInt, less(vInt(0), x) - less(x, vInt(0)));
-            case kDiv:
-                sfpi::vConstFloatPrgm0 = 2.0f;
-                NN_TWO(vFloat, quotient(x, y));
             case kPow:
                 power(dst, a, b, spare);
                 break;
@@ -1973,26 +1987,12 @@ namespace nn {
                     store(dst, sfpi::copysgn(r, get<vFloat>(a)));
                 });
                 break;
-            case kSqrt:
-                lib::sqrt_init<false>();
-                NN_ONE(vFloat, lib::_calculate_sqrt_body_(x));
-            case kRsqrt:
-                lib::sqrt_init<false>();
-                NN_ONE(vFloat, (lib::_calculate_sqrt_body_<false, true>(x)));
-            case kRecip:
-                sfpi::vConstFloatPrgm0 = 2.0f;
-                NN_ONE(vFloat, quotient(1.0f, x));
-            case kExp:
-                NN_ONE(vFloat, lib::_sfpu_exp_fp32_accurate_(x));
             case kExp2:
                 lib::exp2_init<false, true>();
                 NN_ONE(vFloat, lib::_sfpu_exp2_fp32_accurate_(x));
             case kExpm1:
                 lib::expm1_init<false, true>();
                 NN_ONE(vFloat, lib::_sfpu_expm1_<true>(x));
-            case kLog:
-                log_constants();
-                NN_ONE(vFloat, log_of(x));
             case kLog2:
                 log_in_base(dst, a, 1.44269504f);
                 break;
