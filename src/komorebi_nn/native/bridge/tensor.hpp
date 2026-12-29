@@ -249,6 +249,8 @@ namespace knn {
         // until it is written or a card has no room. A device does not look at them.
         struct Copies;
         std::shared_ptr<Copies> copies;
+        // The next lookup by an index reads a copy in rows (Bridge::looked_up).
+        std::atomic<bool> by_rows{false};
 
     private:
         std::atomic<const std::string*> failure_{nullptr};

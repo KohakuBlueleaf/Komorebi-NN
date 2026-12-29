@@ -72,6 +72,11 @@ namespace knn {
         return found;
     }
 
+    bool Recorder::looks_up(const Tensor& table, bool now) {
+        const uint64_t id = static_cast<const CardStorage&>(*table.storage).id;
+        return looked.emplace(id, now).first->second;
+    }
+
     void Recorder::draws(const Drawn& fresh) {
         const int same = number_of(fresh.numbers);
         if (same < 0) {

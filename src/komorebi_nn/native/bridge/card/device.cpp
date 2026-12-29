@@ -605,6 +605,29 @@ namespace knn {
         }
     }
 
+    // Rows of a table in tiles, one an index. Measured: a smaller table takes as long
+    // either way.
+    bool CardDevice::gains_in_rows(
+        const Operand& in, const Operand& index, int dim
+    ) const {
+        constexpr int64_t kLeastRows = 256;
+        const DType dtype = in.dtype();
+        bool rows = (
+            in.base.layout == Layout::tile && in.shape.size() == 2 && dim == 0 &&
+            in.shape[0] >= kLeastRows && in.shape[1] > 1 &&
+            (dtype == DType::bf16 || dtype == DType::fp32)
+        );
+        for (int c = 0; rows && c < cards(); ++c) {
+            const View &from = in.views[c], &by = index.views[c];
+            rows = (
+                from.strides[1] == 1 && from.strides[0] > 0 &&
+                (by.sizes[1] == 1 || by.strides[1] == 0) &&
+                (by.sizes[0] == 1 || by.strides[0] == 1)
+            );
+        }
+        return rows;
+    }
+
     // ---- moves ----
 
     void CardDevice::move(const Operand& in, const Tensor& out) {

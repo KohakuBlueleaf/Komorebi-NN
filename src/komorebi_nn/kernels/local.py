@@ -16,10 +16,11 @@ class Local(
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
     """A handler for each family: `copy` any strided view, `blocks` pages made of a few
-    others, `map` steps on elements, `reduce` their values gathered, `normalize` rows of
-    tiles, `softmax` over them, `scatter` updates by an index, `sort` runs or merges,
-    `scan` running sums, `nonzero` places, `pool` the largest of windows. `poison` fills
-    the arena, to find what reads it unwritten.
+    others, `map` steps on elements, `reduce` their values gathered, `reduce_tiles`
+    those of tiles as they lie, `normalize` rows of tiles, `softmax` over them,
+    `scatter` updates by an index, `sort` runs or merges, `scan` running sums, `nonzero`
+    places, `pool` the largest of windows. `poison` fills the arena, to find what reads
+    it unwritten.
     """
 
     # laid out by each command, a family's own way: */arena.hpp
@@ -303,9 +304,10 @@ class Local(
             on="mover_b",
         )
 
-    @km.handler
+    @km.handler(overlay=True)
     def reduce(self):
-        """A program's values gathered over some of their dimensions."""
+        """A program's values gathered over some of their dimensions: what
+        `reduce_tiles` does not take."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -353,6 +355,68 @@ class Local(
             }
             const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::send_folds(movement, at, words, done, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.done,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler
+    def reduce_tiles(self):
+        """One nn::TileFold, the command's block: tiles as they lie summed, or their
+        largest."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../reduce/tiles_read.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            return nn::read_tiles(
+                    movement, block, at, words, work, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../reduce/tiles_compute.hpp"
+            nn::fold_tiles(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../reduce/tiles_write.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
+            return nn::write_tiles(movement, at, words, done, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -435,13 +499,14 @@ class Local(
                 return false;
             }
             const km::Block block = movement.block(command);
-            const uint32_t at = get_write_ptr(arena);
+            const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::read_rows(
-                    movement, block, at, work, drained, freed, rank, size
+                    movement, block, at, work, drained, freed, rank, size, words
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
+                self.cells,
                 self.work,
                 self.drained,
                 self.freed,

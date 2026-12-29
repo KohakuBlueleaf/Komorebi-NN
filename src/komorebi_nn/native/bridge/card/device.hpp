@@ -31,6 +31,9 @@ namespace knn {
 
         Rates rates() const override;
         bool takes(Call call, int position, const Operand& operand) const override;
+        bool gains_in_rows(
+            const Operand& in, const Operand& index, int dim
+        ) const override;
         int weight_bits() const override;
 
         bool joins_groups() const override {

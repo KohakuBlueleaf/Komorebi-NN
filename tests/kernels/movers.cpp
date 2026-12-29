@@ -16,6 +16,7 @@
 
 #define tt_l1_ptr
 #define NN_HOST_CARD 1
+#define NN_HOST_ROWS 1
 #define COMPILE_FOR_BRISC 1
 #define NUM_DRAM_BANKS banks
 #define nn nn_movers  // the planners' library has functions of the same names

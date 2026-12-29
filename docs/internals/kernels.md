@@ -28,8 +28,8 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 All handlers are one program because a core holds the code, buffers and tables of every
 program of a load at once: as three programs, each with its own slots, they took 168 KB more.
 
-- The code of the families that nearly every call uses is always there: maps, reductions,
-  normalisations, products, attention, `blocks` and `send`. The others are written
+- The code of the families that nearly every call uses is always there: maps, reductions
+  of tiles, normalisations, products, attention, `blocks` and `send`. The others are written
   `@km.handler(overlay=True)`: they take turns in one place, as large in each CPU's part as the
   largest of them, and a core that does not hold the one a command names reads it from DRAM
   first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
@@ -240,7 +240,8 @@ Microseconds a call in a row on a P150A, bf16, random indices, by the walk befor
 | 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
 | 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
 
-Out of 32,000 rows that lie in rows, bf16, before and now:
+Out of 32,000 rows that lie in rows, bf16, before and now. A weight that is looked up again has a copy that lies so
+([bridge](bridge.md)):
 
 | Rows | 64 wide | 1,024 | 4,096 |
 |---|---|---|---|
@@ -745,6 +746,16 @@ in `dims`. `sum(x * y)` or `mean(|x - m|)` is one command, not two. `outputs[0]`
 `outputs[1]`, if given, is the place of a `max` or `min`, or the mean of a `var`. A place counts
 the reduced elements in row-major order, and is the first of equal ones.
 
+The usual calls, a sum or a mean of a tiled tensor itself, are `reduce_tiles` (below). `reduce`
+does the rest. It is an overlay, so its math part has a copy of the steps it runs, and only of the
+basic ones (`basic_step`, map/codes.h): sums, products, quotients, comparisons, `where`, casts,
+roots, `exp` and `log`. A program with another step, or more than six registers, is a map first, whose values stay as the registers had
+them, fp32 or i32, in a tensor of scratch; that is then reduced, as tiles where its operands are.
+
+The dimensions are taken as the first operand's storage has them (`as_stored`): the outermost first,
+those of its height one, those of its width one. An image of a convolution has its channels last and
+its rows and columns as the height, so its mean over them is a sum of tile columns.
+
 The values are made in pages, and each page belongs to one group: one page of the result, or
 one value. The planner picks the pages that are the quickest to read:
 
@@ -779,15 +790,40 @@ command: each tensor is a group, and a table in the command says where its pages
 of a model's gradients (`clip_grad_norm_`) are that and one map for the roots.
 
 The pages and the number of cores are chosen by an estimate of the busiest core's time, in pages
-read as they lie (`cost_of` and `share`, plan/reduce.hpp). A composed page costs more the shorter
+read as they lie (`cost_of` and `share`, plan/space.hpp). A composed page costs more the shorter
 the runs it is made of and the more pages of the source it needs; pages that come again are
-composed once; each part to join is added.
+composed once. A group on several cores costs a wait for each that sends a part, so the counts
+between one core and all are weighed too: a row of 128 tiles is quickest on 16 or 32. Dense pages
+whose kept elements lie inside them begin at several phases, and a CPU folds the pages of each phase
+apart: 13 us a phase for a variance, 1 to 11 for a sum, the more the shorter the step.
 
 - A sum in registers is 16 steps long at most, and the totals keep what each addition loses, so
   the error hardly grows with the count.
 - A variance is one pass: mean and squared distance are updated value by value.
 - Largest and smallest order NaN above all numbers.
-- A reduced program has six registers and no `index` leaves.
+- A reduced program has no `index` leaves and draws nothing: it is refused.
+
+### Tiles as they lie
+
+A sum, a mean, `amax` or `amin` of a tiled bf16 or fp32 tensor itself, with no program before it, is
+the command `reduce_tiles` (`reduce/tiles.h`, planned by `plan/reduce_tiles.hpp`, which `plan_reduce`
+asks first). Its groups are tile rows, tile columns, matrices, or tiles over leading dimensions.
+
+- Mover A brings a group's tiles by four, a transaction id a batch, and hands on each batch as it
+  lands. The vector unit adds them, element by element, to one tile of sums that stays in the
+  registers. At the group's end it folds that tile down, across, both or not at all; only then pack
+  writes 32 values, or a page, and mover B sends them to the output.
+- Four batches are added plainly, then their sum goes into the group's with what that addition
+  loses kept in a register of its own. A group of up to 16 tiles needs no such register.
+- A core has whole groups, or whole groups and a part of one more that it shares with its
+  neighbours. Those send their 32 values into the rows of one tile in the last one's memory, which
+  adds that tile down like any other. The shared part comes first, so parts travel meanwhile.
+- Sharing makes a command wait until all cores have left the one before it. `team_of` estimates a
+  call among others both ways, from times measured on one card, and takes the quicker: long groups
+  that are few are shared, a column whose tiles all lie in one DRAM bank is not.
+
+The rest is `reduce`'s: programs, products, variances, places, integers, dense inputs, views that
+are not whole tiles in order, and more than one run of reduced matrices.
 
 ### Where the results differ from float64
 
@@ -851,6 +887,29 @@ One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one 
 | 2,048 | 20.7, 20.4 | 36.5, 35.4 | 55.0, 53.9 | 109.5, 107.3 |
 
 Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
+
+**A softmax's row dealt over cores.** The same, with one exchange. A core that waited for the row's greatest value and
+then for its sum would wait twice, so each scales by the greatest of its own tiles and tells that with its sum. When all
+are here a core knows the row's greatest g; core i's sum counts exp(g_i - g) times, and the core's own exponentials are
+multiplied by that factor over the row's sum. A share that is all -inf scales by the lowest finite number: its powers
+are 0 and it is nothing against the others'. The planner reckons 0.9 us a tile of the longest share (1.3 in fp32 and for
+a logarithm) and 0.3 + 0.75 a core for the exchange. One P150A, microseconds of a call in a chain, one core a row and
+dealt:
+
+| Rows x columns | bf16 | fp32 | logarithm, bf16 |
+|---:|---:|---:|---:|
+| 32 x 320 | 14.6, 10.7 | | |
+| 32 x 1,280 | 38.2, 15.2 | 51.3, 17.1 | 47.3, 17.0 |
+| 512 x 1,280 | 38.4, 18.8 | 55.1, 26.7 | 47.6, 20.8 |
+| 1,024 x 1,280 | 41.0, 25.8 | | |
+| 2,048 x 1,280 | 51.4, 50.7 | 83.6, 82.5 | 60.6, 59.9 |
+
+One dense row is taken as it lies: 1 x 1,280 16 for 46, 1 x 32,000 75 for 127 as reductions and maps. Several dense rows,
+such as 8 x 32,000, and one of 128,256 stay reductions and maps.
+
+**A step that the compiler does not see.** A raw `TTI_INCRWC` moves the place that the vector library's loads read, and
+the compiler does not know: it left out a load that looked the same as the one before, and a band got the factor of the
+band above it. `each_band` therefore steps by `sfpi::dst_reg +=`. Raw loads and stores are never left out.
 
 **One dense row.** A tensor [.., 1, W] that lies side by side, as a view of a vector, has a y that does. `RowNorm::dense` lets
 the kernel take and give it so: mover A reads 64 bytes a tile, in bf16 those of both upper faces, and moves the second
@@ -1298,8 +1357,9 @@ A row of about 200 tiles in bf16, of 100 in fp32, no longer fits and takes a red
 
 ## Tests
 
-`tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6 and
-compares them with numpy, bit for bit. Without `--card` the reader's own code runs on the host.
+`tests/kernels/test_move.py` draws random views, writes, concats and gathers of rank 0 to 6, and
+larger moves between views as products, splits and permutes leave them, and compares them with
+numpy, bit for bit. Without `--card` the reader's own code runs on the host.
 With it, the cases run in one card job, which `NN_ON_CARD` may start (a queue's command) and
 which holds the card only to send, run and fetch. The image is made for the bank address a
 session gives the arena, asked of a card once and kept in the tests' folder (`NN_TEST_BASE` says
