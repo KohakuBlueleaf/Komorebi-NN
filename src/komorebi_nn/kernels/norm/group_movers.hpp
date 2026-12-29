@@ -159,7 +159,7 @@ namespace nn {
 
     private:
         // The core's part of the next turn: worked out, then its few values a column or
-        // a group begun; of a normalisation nothing waits for them but y.
+        // a group begun; of a normalisation nothing waits for them but a whole turn.
         void begin_turn() {
             const uint32_t t = reading_;
             const GroupSeat* const before = t == 0 ? nullptr : &teams_[t - 1].here;
@@ -228,7 +228,8 @@ namespace nn {
             } else if (state == kSentOn && heard(t, 1)) {
                 state = kWhole;
             }
-            if (state == kWhole && room()) {
+            // what makes y's factors reads the weight and the bias
+            if (state == kWhole && room() && flushed(kValuesTag)) {
                 notes_ += notes_before(p_, teams_[t].here);
                 (void)give(core_, work_, kTurnWhole + t);
                 state = kMaking;
@@ -328,17 +329,13 @@ namespace nn {
             states_[t] = hop == 0 ? kSent : kSentOn;
         }
 
+        static bool flushed(uint32_t id) {
+            return ncrisc_noc_read_with_transaction_id_flushed(noc_index, id);
+        }
+
+        // A normalisation's sums need no values; its results come after a whole turn.
         bool landed(uint32_t number) const {
-            const auto flushed = [](uint32_t id) {
-                return ncrisc_noc_read_with_transaction_id_flushed(noc_index, id);
-            };
-            return (
-                flushed(tag(number)) &&
-                (
-                    (p_.tensors == 1 && !(words_[number % kTags] & kMakes)) ||
-                    flushed(kValuesTag)
-                )
-            );
+            return flushed(tag(number)) && (p_.tensors == 1 || flushed(kValuesTag));
         }
 
         static uint32_t tag(uint32_t number) {
