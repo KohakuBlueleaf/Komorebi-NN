@@ -230,7 +230,7 @@ view in its `Input`. `into` names a map writing in place.
 | map and reduce | `_cdist_forward` `_pdist_forward` |
 | conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |
 | weigh in bf16, else conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
-| conv_input_grad with a weight of ones | `avg_pool2d_backward` |
+| weigh in bf16, else conv_input_grad with a weight of ones | `avg_pool2d_backward` |
 | max_pool; scatter add | `max_pool1d` `max_pool2d` `max_pool3d` without places where no gradient needs them, `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |
 | view | `alias` `as_strided` `diagonal` `expand` `permute` `select.int` `slice.Tensor` `split_with_sizes` `squeeze.dim` `squeeze.dims` `unsqueeze` `view` |
 | sizes only, no tensor | `sym_is_contiguous` `sym_numel` `sym_size.int` `sym_storage_offset` `sym_stride.int` |
