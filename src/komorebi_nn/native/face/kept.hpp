@@ -14,10 +14,12 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <ATen/ATen.h>
+#include <c10/util/SmallVector.h>
 
 #include "bridge/recorder.hpp"
 #include "face/listed.hpp"
@@ -105,11 +107,11 @@ namespace knn::face::kept {
         }
 
         std::span<const uint64_t> words() const {
-            return {words_.data(), count_};
+            return {words_.data(), words_.size()};
         }
 
         std::span<const at::Tensor* const> inputs() const {
-            return {inputs_.data(), given_};
+            return {inputs_.data(), inputs_.size()};
         }
 
         const std::vector<at::Tensor>& drawn() const {
@@ -119,21 +121,20 @@ namespace knn::face::kept {
         uint64_t hash() const;
 
     private:
-        // the norms of a model's gradients at once are among them
-        static constexpr size_t kMostInputs = 80, kMostWords = 2048;
-
         void put(uint64_t word) {
-            if (count_ == kMostWords) {
-                fine = false;
-                return;
-            }
-            words_[count_++] = word;
+            words_.push_back(word);
         }
 
-        std::array<uint64_t, kMostWords> words_;
-        std::array<const at::Tensor*, kMostInputs> inputs_;
+        // The first input that lies in `storage`; the next one's number: none does.
+        size_t first_in(const Storage* storage);
+
+        // As long as the call's lists are; on the stack for all but those.
+        c10::SmallVector<uint64_t, 256> words_;
+        c10::SmallVector<const at::Tensor*, 16> inputs_;
+        c10::SmallVector<const Storage*, 16> storages_;  // of each input
+        // Those of a long list, by which the first is found.
+        std::unordered_map<const Storage*, size_t> first_;
         std::vector<at::Tensor> drawn_;
-        size_t count_ = 0, given_ = 0;
     };
 
     struct Call;

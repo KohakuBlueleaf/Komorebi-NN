@@ -10,6 +10,7 @@ at its second.
 Exits 1 where a result is wrong, and says the program up to it."""
 
 import argparse
+import os
 import random
 import sys
 import time
@@ -303,7 +304,10 @@ def main():
     ask.add_argument("--seed", type=int, default=1)
     ask.add_argument("--seconds", type=float, default=50)
     asked = ask.parse_args()
-    komorebi_nn.mesh(range(asked.cards), split_from=asked.split_from)
+    given = os.environ.get("TT_VISIBLE_DEVICES", "0,1").split(",")
+    komorebi_nn.mesh(
+        [int(card) for card in given][: asked.cards], split_from=asked.split_from
+    )
     ran, wrong = check(
         asked.seed, asked.programs, asked.seconds, ("off", "on"), times=3
     )
