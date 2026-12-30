@@ -1640,10 +1640,9 @@ namespace nn::plan {
                 costs.picks = copies->summed();
                 Product other = whole;
                 other.selects = 1;
+                const double most = std::min(time.cycles / kShorter, 1e30);
                 const Estimate now = (
-                    choose(
-                        other, cuts, card, costs, copies.get(), time.cycles / kShorter
-                    )
+                    choose(other, cuts, card, costs, copies.get(), most)
                 );
                 if (now.cycles < 1e30) {
                     time = now;
