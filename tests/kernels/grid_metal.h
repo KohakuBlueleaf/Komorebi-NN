@@ -26,6 +26,7 @@ namespace grid {
     constexpr uint32_t kL1 = 0x10000000, kL1Bytes = 1 << 21, kArena = 1100000 / 64 * 64;
     constexpr uint32_t kRings = kArena, kFlow = kArena + kBuffers * 1024;
     constexpr uint32_t kZeros = kFlow + 2048;  // a face's, as the runtime keeps them
+    constexpr uint32_t kLive = kZeros + 512;   // its words of the CPUs' commands
     constexpr uint64_t kDram = 1ull << 62;
     using Tile = std::vector<float>;  // 1024, row by row
 
@@ -88,7 +89,8 @@ namespace grid {
 
 inline grid::Core* mine;
 inline grid::Card* card;
-inline uint32_t me, base;  // this core, its L1's address
+inline uint32_t me, base;                 // this core, its L1's address
+inline uint32_t ended = 0, produces = 0;  // commands; the buffers this CPU fills
 inline const char* doing = "";
 
 [[noreturn]] inline void fail(const char* why) {
@@ -159,6 +161,7 @@ inline void ring_push(uint32_t buffer, uint32_t pages) {
         fail("pushes into a full ring");
     }
     mine->received[buffer] += pages;
+    produces |= 1u << buffer;
 }
 
 inline void ring_pop(uint32_t buffer, uint32_t pages) {
@@ -168,6 +171,17 @@ inline void ring_pop(uint32_t buffer, uint32_t pages) {
     }
     mine->acked[buffer] += pages;
 }
+
+#include "live.h"
+
+#if CPU < 5
+// The end of a command on this CPU.
+inline void ends_command() {
+    end_command(base + grid::kLive, ++ended, produces, [](uint32_t buffer) {
+        return mine->received[buffer].load();
+    });
+}
+#endif
 
 #if CPU >= 3
 #include "grid_movers.h"

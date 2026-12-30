@@ -34,43 +34,58 @@ HEADERS = (
 )
 
 
-def build(folder, changed=None):
-    """The program and its libraries; `changed`: (attention/ file, text, other text)."""
+MOVERS, COMPUTE = (3, 4), (0, 1, 2)
+
+
+def build(folder, changed=None, made=None):
+    """The program, its libraries and a folder for their copies. `changed`: (attention/
+    file, text, other text), for which the libraries that have it are built, the rest
+    being those of `made`."""
     compiler = shutil.which("g++") or pytest.skip("no C++ compiler")
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
     shutil.copy(HERE / "grid_vector.h", kernels / "attention" / "vector.hpp")
     (kernels / "contract" / "vector.hpp").write_text(VECTOR)
     (kernels / "map" / "short.hpp").write_text(SHORT)
+    wanted = range(5)
     if changed:
         path = kernels / "attention" / changed[0]
         text = path.read_text()
         assert text.count(changed[1]) == 1
         path.write_text(text.replace(*changed[1:]))
+        wanted = COMPUTE if changed[0] == "attend.hpp" else MOVERS
     for name in HEADERS:
         header = folder / "api" / "compute" / f"{name}.h"
         header.parent.mkdir(parents=True, exist_ok=True)
         header.write_text('#include "grid_metal.h"\n')
     flags = [compiler, "-std=c++20", "-O2", "-w", "-fpermissive", "-pthread"]
     flags += [f"-I{folder}", f"-I{kernels}", f"-I{HERE}", f"-I{KERNELS.parent}"]
-    made = [folder / "grid"]
-    jobs = [[*flags, HERE / "grid.cpp", "-ldl", "-o", made[0]]]
+    paths = list(made or [folder / "grid", *range(5)])
+    jobs = [] if made else [[*flags, HERE / "grid.cpp", "-ldl", "-o", paths[0]]]
     for cpu, (name, compiled) in enumerate(CPUS.items()):
-        made.append(folder / f"cpu{cpu}.so")
+        if cpu not in wanted:
+            continue
+        paths[1 + cpu] = folder / f"cpu{cpu}.so"
         here = [f"-DCPU={cpu}", f"-D{name}", f"-DCOMPILE_FOR_{compiled}"]
         # hidden, or g++ makes one variable of all CPUs' of a name
         here += ["-shared", "-fPIC", "-Wl,-Bsymbolic", "-fvisibility=hidden"]
         here += ["-fvisibility-inlines-hidden", HERE / "grid_cpu.cpp"]
-        jobs.append([*flags, *here, "-o", made[-1]])
+        jobs.append([*flags, *here, "-o", paths[1 + cpu]])
     running = [subprocess.Popen(job, stderr=subprocess.PIPE, text=True) for job in jobs]
     said = [each.communicate()[1] for each in running]
     assert not any(each.returncode for each in running), "".join(said)[:4000]
     (folder / "copies").mkdir()
-    return [*made, folder / "copies"]
+    return [*paths[:6], folder / "copies"]
 
 
-def ran(made, trials):
-    done = subprocess.run([*made, str(trials)], capture_output=True, text=True)
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    return build(tmp_path_factory.mktemp("grid"))
+
+
+def ran(made, trials, first=0):
+    command = [*made, str(trials), str(first)]
+    done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode == 77:
         pytest.skip(done.stdout)
     return done.returncode, "\n".join(done.stdout.splitlines()[-24:])
@@ -83,8 +98,11 @@ def test_the_rings_hold_what_is_waited_for():
         assert Kernels.__annotations__[ring].shape[0] == pages
 
 
-def test_every_cpu_ends_and_every_number_is_right(tmp_path):
-    code, said = ran(build(tmp_path), 40)
+@pytest.mark.parametrize(
+    "first, trials", [(0, 5), (5, 5), (10, 10), (20, 10), (30, 10)]
+)
+def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
+    code, said = ran(made, trials, first)
     assert code == 0, said
 
 
@@ -145,10 +163,12 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
             "if (!landed(tag_of(at.slot(), step_))) {",
             "if (false) {",
         ),
+        # mover A begins while unpack and math still read the arena
+        ("../common/ahead.h", "? drained_.ring().out()", "? true"),
         # states with a v of their own are added as if they had none
         ("attend.hpp", "flag_of(from) != kPlain", "false"),
     ],
 )
-def test_it_sees_a_wait_that_is_missing(tmp_path, file, text, other):
-    code, said = ran(build(tmp_path, (file, text, other)), 100)
+def test_it_sees_a_wait_that_is_missing(made, tmp_path, file, text, other):
+    code, said = ran(build(tmp_path, (file, text, other), made), 100)
     assert code == 1, said

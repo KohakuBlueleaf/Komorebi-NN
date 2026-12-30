@@ -222,80 +222,14 @@ inline void pops(uint32_t buffer, uint32_t pages) {
     machine->goes++;
 }
 
-// The live words of a core as the runtime keeps them (km_core.hpp): commands each CPU
-// has ended, and the pages each producer had pushed when it ended its last two.
-#define KM_CONTROL_LIVE 0
-
-namespace km {
-    enum Role : uint32_t {
-        kRoleReader,
-        kRoleWriter,
-        kRoleUnpack,
-        kRoleMath,
-        kRolePack
-    };
-
-    enum Producer : uint32_t { kProducerReader, kProducerPack, kProducerWriter };
-
-    constexpr uint32_t kLvFinished = 15, kLvEnds = 32;
-
-    inline volatile uint16_t* ends(
-        uint32_t control, uint32_t producer, uint32_t index
-    ) {
-        const uint32_t word = kLvEnds + (producer * 2 + (index & 1)) * 16;
-        return (
-            reinterpret_cast<volatile uint16_t*>(
-                uintptr_t(control + KM_CONTROL_LIVE + word * 4)
-            )
-        );
-    }
-}  // namespace km
+#include "live.h"
 
 #if CPU < 5
-inline volatile uint32_t& finished(uint32_t role) {
-    const uint32_t word = l1_of(me) + kLiveAt + (km::kLvFinished + role) * 4;
-    return *reinterpret_cast<volatile uint32_t*>(uintptr_t(word));
-}
-
 // The end of a command on this CPU.
 inline void ends_command() {
-    constexpr uint32_t kRole[] = {
-        km::kRoleUnpack, km::kRoleMath, km::kRolePack, km::kRoleReader, km::kRoleWriter
-    };
-    constexpr uint32_t kProducer[] = {
-        0, 0, km::kProducerPack, km::kProducerReader, km::kProducerWriter
-    };
-    ++ended;
-    // Unpack ends when math and pack have, and mover B last of all: then the core has
-    // left the command (km_ordered.hpp).
-    if (CPU == 0 || CPU == 4) {
-        wait_for(
-            [] {
-                return (
-                    finished(km::kRoleMath) >= ended &&
-                    finished(km::kRolePack) >= ended &&
-                    (
-                        CPU == 0 ||
-                        (
-                            finished(km::kRoleUnpack) >= ended &&
-                            finished(km::kRoleReader) >= ended
-                        )
-                    )
-                );
-            },
-            "waits for the others to end a command"
-        );
-    }
-    if (CPU >= 2) {
-        volatile uint16_t* table = km::ends(l1_of(me) + kLiveAt, kProducer[CPU], ended);
-        for (uint32_t i = 0; i < kBuffers; ++i) {
-            if (produces >> i & 1) {
-                table[i] = static_cast<uint16_t>(shared->pushed[i]);
-            }
-        }
-    }
-    invalidate_l1_cache();
-    finished(kRole[CPU]) = ended;
+    end_command(l1_of(me) + kLiveAt, ++ended, produces, [](uint32_t buffer) {
+        return shared->pushed[buffer].load();
+    });
     machine->goes++;
 }
 #endif

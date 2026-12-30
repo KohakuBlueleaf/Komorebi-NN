@@ -3,7 +3,6 @@
 
 #define NUM_DRAM_BANKS 8
 #define KM_BLOCK_BANK_SHIFT 28
-#define KM_CONTROL_LIVE 0
 constexpr uint32_t noc_index = CPU == 3 ? 0 : 1;
 
 struct km_command_t {
@@ -139,15 +138,6 @@ inline void noc_async_write_barrier() {
 namespace km {
     constexpr uint32_t kFlushReads = 1, kFlushWrites = 2, kFlushAtomics = 4;
     constexpr uint32_t kFlushSent = 8, kStReader = 0, kStWriter = 1;
-    // Of commands left open, which an attention never does: names alone.
-    constexpr uint32_t kRoleReader = 0, kRoleWriter = 1, kRoleUnpack = 2, kRolePack = 3;
-    constexpr uint32_t kProducerWriter = 0, kProducerPack = 1, kLvFinished = 0;
-
-    inline volatile uint32_t* ends(uint32_t, uint32_t, uint32_t) {
-        fail("asks for the end of a command left open");
-        return nullptr;
-    }
-
     constexpr uint32_t kFirstRank = 120;  // the cards before this one have these
 
     struct Args {
@@ -156,7 +146,7 @@ namespace km {
 
     class Movement {
     public:
-        const Args args_{::me, 0};
+        const Args args_{::me, base + grid::kLive};
 
         const Args& args() const {
             return args_;
@@ -175,8 +165,10 @@ namespace km {
             return address - base + grid::kL1 + uint64_t(core) * grid::kL1Bytes;
         }
 
-        volatile uint32_t* control(uint32_t) const {
-            return nullptr;
+        volatile uint32_t* control(uint32_t offset) const {
+            return (
+                reinterpret_cast<volatile uint32_t*>(uintptr_t(args_.control + offset))
+            );
         }
 
         void produce(uint32_t) const {

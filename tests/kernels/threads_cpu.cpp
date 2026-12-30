@@ -43,7 +43,7 @@ namespace {
 #else  // these can still be in the block when pack has given its last token
         wait_for(
             [] {
-                return finished(km::kRolePack) > ended;
+                return finished(l1_of(me) + kLiveAt, km::kRolePack) > ended;
             },
             "waits for pack to end a map"
         );
