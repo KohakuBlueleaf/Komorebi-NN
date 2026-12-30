@@ -63,6 +63,29 @@ class Gate(km.Program):
             out.push(km.silu(a) * b)
 
 
+class RowNorm(km.Program):
+    """y = x / sqrt(mean(x^2) + 1e-6) over the rows of x."""
+
+    WIDE = km.constant()  # tiles of a row
+
+    @km.tile_function
+    def norm(row, columns, eps=1e-6):
+        """A row of tiles; it takes the whole Dst register, the others here half."""
+        mean = km.reduce_sum(row * row, exact=True) * (1 / columns)
+        return row * km.rsqrt(mean + eps).col()
+
+    @km.handler
+    def rows(self, x: km.Tensor, y: km.Tensor, count: int):
+        """A core's rows of tiles."""
+        last = (self.rank + 1) * count // self.size
+        for r in range(self.rank * count // self.size, last):
+            results = y.tiles[r : r + 1, 0 : self.WIDE]
+            out = km.Stream(results, write=True, block=self.WIDE)
+            tiles = x.tiles[r : r + 1, 0 : self.WIDE]
+            for row in km.Stream(tiles, block=self.WIDE, row=self.WIDE):
+                out.push(self.norm(row, 32 * self.WIDE))
+
+
 matmul = komorebi_nn.kernel(
     MatMul,
     y=lambda x, w: (x.shape[0], w.shape[1]),
@@ -70,6 +93,12 @@ matmul = komorebi_nn.kernel(
     grad=lambda d, x, w: (matmul(d, w.T), matmul(x.T, d)),
 )
 gate = komorebi_nn.kernel(Gate, y=lambda h, g: h.shape)
+norm = komorebi_nn.kernel(
+    RowNorm,
+    y=lambda x: x.shape,
+    WIDE=lambda x: x.shape[1] // 32,
+    count=lambda x: x.shape[0] // 32,
+)
 
 
 @km.tile_function
@@ -99,6 +128,11 @@ def product(x, w, call=matmul):
 def gated(h, g):
     """The gate's result."""
     return (gate(h, g),)
+
+
+def normed(x):
+    """The row norm's result."""
+    return (norm(x),)
 
 
 def learned(h, g, call=formula):
@@ -155,6 +189,7 @@ def main():
         matmul.build(((n, m), kind), ((m, k), kind))
         matmul.build(((k, n), kind), ((n, m), kind))
     gate.build(((64, 512), kind), ((64, 512), kind))
+    norm.build(((32, 1024), kind))
 
     dice = torch.Generator().manual_seed(0)
     wrong, cases = 0, []
@@ -184,6 +219,14 @@ def main():
         wrong += error > 5e-3
         print(f"gate of {list(shape)}: largest error {error:.1e}")
         cases.append((gated, there, first))
+    for rows in (32, 1024, 8192):
+        x = torch.randn(rows, 1024, generator=dice).to(kind)
+        there = (x.to("tt"),)
+        first = [t.cpu() for t in normed(*there)]
+        error = off(first, (F.rms_norm(x.double(), (1024,), None, 1e-6),))
+        wrong += error > 5e-3
+        print(f"norm of {rows} rows: largest error {error:.1e}")
+        cases.append((normed, there, first))
     for high, wide in ((7, 45), (64, 512), (300, 1000), (2048, 1024)):
         h = torch.randn(high, 2 * wide, generator=dice).to(kind)
         g = torch.randn(high if wide % 2 else 1, wide, generator=dice).to(kind)
