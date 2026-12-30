@@ -354,8 +354,8 @@ namespace nn {
         // the source, at `from`, whose values this leaves as they are.
         __attribute__((noinline)) bool select(const Chunk& chunk, uint32_t from) {
             settle();
-            // Math reads the table's counts too: unpack, which alone waited for the
-            // chunk and has the arena's address, tells it where.
+            // Math reads the table's counts too, and has no buffer's address, so not
+            // the arena's either: unpack tells it where.
             uint32_t table = arena_ + part_at(p_, chunk.block.row_block);
             UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, table)));
             MATH((table = compute_.handed(ckernel::ThreadId::UnpackThreadId)));

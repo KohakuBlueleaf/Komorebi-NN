@@ -1510,6 +1510,8 @@ session gives the arena, asked of a card once and kept in the tests' folder (`NN
 it without asking).
 
 `tests/kernels/test_contract.py` draws products and convolutions, compared with float64.
+`tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, and
+compares what unpack sends with what math takes: on a card a difference is a hang.
 That check runs a core's movers one after the other, so it cannot see one write where another reads.
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
