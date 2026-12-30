@@ -4,6 +4,7 @@ through ctypes, and a call's commands run on the host or on a card. A card job
 """
 
 import ctypes
+import hashlib
 import json
 import os
 import shlex
@@ -46,19 +47,27 @@ def card_base():
     return BASE or int(kept.read_text(), 0)
 
 
-def library():
-    """The planners' library, built when a source is newer."""
+def built(name, *units):
+    """The library of these units of this folder, loaded. Its file's name tells what
+    its sources hold: trees that share FOLDER do not take one another's."""
+    told = hashlib.sha256()
+    for source in sorted([*HERE.glob("*.[ch]*"), *KERNELS.rglob("*.[ch]*")]):
+        told.update(f"{source.name} {source.stat().st_size} ".encode())
+        told.update(source.read_bytes())
     FOLDER.mkdir(parents=True, exist_ok=True)
-    built = FOLDER / "nn_plan.so"
-    units = [HERE / "api.cpp", HERE / "movers.cpp"]
-    sources = [*units, *KERNELS.rglob("*.h"), *KERNELS.rglob("*.hpp")]
-    newest = max(source.stat().st_mtime for source in sources)
-    if not built.exists() or built.stat().st_mtime < newest:
+    out = FOLDER / f"{name}.{told.hexdigest()[:16]}.so"
+    if not out.exists():
         command = ["g++", "-std=c++20", "-O2", "-shared", "-fPIC", "-fpermissive", "-w"]
-        fresh = FOLDER / f"nn_plan.{os.getpid()}.so"
-        subprocess.run([*command, *map(str, units), "-o", str(fresh)], check=True)
-        fresh.replace(built)
-    lib = ctypes.CDLL(str(built))
+        fresh = out.with_suffix(f".{os.getpid()}")
+        made = [str(HERE / unit) for unit in units]
+        subprocess.run([*command, *made, "-o", str(fresh)], check=True)
+        fresh.replace(out)
+    return ctypes.CDLL(str(out))
+
+
+def library():
+    """The planners' library."""
+    lib = built("nn_plan", "api.cpp", "movers.cpp")
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
     lib.nn_run_blocks.restype = lib.nn_run_pages.restype = ctypes.c_char_p

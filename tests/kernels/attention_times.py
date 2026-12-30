@@ -41,18 +41,8 @@ CASES = {
 
 
 def library():
-    """The planners' library with the attention's, built when a source is newer."""
-    card.FOLDER.mkdir(parents=True, exist_ok=True)
-    built = card.FOLDER / "nn_attention.so"
-    units = [HERE / "attention_api.cpp", HERE / "movers.cpp"]
-    sources = [*units, HERE / "api.cpp", *card.KERNELS.rglob("*.h*")]
-    newest = max(source.stat().st_mtime for source in sources)
-    if not built.exists() or built.stat().st_mtime < newest:
-        command = ["g++", "-std=c++20", "-O2", "-shared", "-fPIC", "-fpermissive", "-w"]
-        fresh = card.FOLDER / f"nn_attention.{os.getpid()}.so"
-        subprocess.run([*command, *map(str, units), "-o", str(fresh)], check=True)
-        fresh.replace(built)
-    lib = ctypes.CDLL(str(built))
+    """The planners' library with the attention's."""
+    lib = card.built("nn_attention", "attention_api.cpp", "movers.cpp")
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
     lib.nn_estimate.restype = ctypes.c_double

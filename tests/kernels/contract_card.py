@@ -19,18 +19,8 @@ PRODUCT = 4  # plan.hpp's Kernel
 
 
 def library():
-    """The planners' library with the host card, built when a source is newer."""
-    card.FOLDER.mkdir(parents=True, exist_ok=True)
-    built = card.FOLDER / "nn_contract.so"
-    sources = [*HERE.glob("*.cpp"), *card.KERNELS.rglob("*.h*")]
-    newest = max(source.stat().st_mtime for source in sources)
-    if not built.exists() or built.stat().st_mtime < newest:
-        command = ["g++", "-std=c++20", "-O2", "-shared", "-fPIC", "-fpermissive", "-w"]
-        fresh = card.FOLDER / f"nn_contract.{os.getpid()}.so"
-        units = [str(HERE / "contract_api.cpp"), str(HERE / "movers.cpp")]
-        subprocess.run([*command, *units, "-o", str(fresh)], check=True)
-        fresh.replace(built)
-    lib = ctypes.CDLL(str(built))
+    """The planners' library with the host card."""
+    lib = card.built("nn_contract", "contract_api.cpp", "movers.cpp")
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
     lib.nn_run_blocks.restype = ctypes.c_char_p
