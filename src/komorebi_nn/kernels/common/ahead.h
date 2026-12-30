@@ -1,8 +1,8 @@
 // What mover A knows when it begins a command while compute and mover B are still in
 // the one before: where that one's pages lie in the arena, and how many of its tokens
-// are still to come. No more than these two commands are ever open on a core: the runtime
-// hands on the next when the others have taken the last. Plain C++: tests/kernels/ahead
-// runs the same code off the card.
+// are still to come. No more than these two commands are ever open on a core: the
+// runtime hands on the next when the others have taken the last. Plain C++:
+// tests/kernels/ahead.cpp runs the same code off the card.
 #pragma once
 
 #include <stdint.h>

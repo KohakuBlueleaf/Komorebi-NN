@@ -41,7 +41,7 @@ program of a load at once: as three programs, each with its own slots, they took
 - One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
   (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
   is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
-  the arena too: no command runs beside another on a core.
+  the arena too: no command runs beside another on a core, but beside a map (below).
 - One set of tokens, declared once: a token has one CPU that gives and one that takes, for
   each keeps its own pointer into the buffer. A new handler takes those that fit, and adds one
   only for a new pair.
@@ -52,6 +52,15 @@ program of a load at once: as three programs, each with its own slots, they took
   to that: a CPU whose part returns begins the next command. So the last line of both movers'
   parts is `nn::leave` (`common/leave.hpp`), which joins them. Mover B writes compute's last
   pages, so compute is done by then.
+- `map` does not join: mover A leaves once its last batch is given, and the next command begins
+  while those pages are made and written. The planner says how much of the arena a map takes
+  (`Command::room`; 0 where it holds an element or walks a view: all of it), the next map's
+  pages lie beside them, and mover A keeps in a few words of its own what is still owed
+  (`common/ahead.h`, which `tests/kernels/ahead.cpp` runs off the card). Every other handler
+  settles that first: `nn::enter(core, command, left_a)`; on mover A the form without `left_a`
+  does not compile.
+- A program is loaded only when every buffer is even, so the handler `settle` comes before the
+  load of a class of the user's own, the one place where a program changes in a session.
 - Each handler's part of a mover is a function of its own that is not inlined: together their
   frames would not fit the CPU's stack.
 
