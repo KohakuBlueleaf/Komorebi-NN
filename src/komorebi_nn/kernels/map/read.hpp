@@ -170,8 +170,7 @@ namespace nn {
         bool hand(Batch& batch) {
             ++out_;
             return (
-                NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader)) &&
-                lists_.flush() &&
+                landed() && lists_.flush() &&
                 give(
                     core_, tokens_.work, reinterpret_cast<uint32_t>(&batch) | kWorkBatch
                 )
@@ -194,11 +193,47 @@ namespace nn {
             return lists_.finish();
         }
 
+        // Every read asked for so far is there; the first time, the elements that serve
+        // all pages go into the block, where math takes them once it has a batch.
+        bool landed() {
+            if (!NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader))) {
+                return false;
+            }
+            if (holds_) {
+                holds_ = false;
+                numbers();
+            }
+            return true;
+        }
+
+        __attribute__((noinline)) void numbers() {
+            for (uint32_t i = 0; i < block_.head->inputs; ++i) {
+                const MapInput& input = block_.inputs[i];
+                if (input.reading != kHeld) {
+                    continue;
+                }
+                const uint32_t shift = item_shift(input.type);
+                const uint32_t inside = (input.item << shift) & 63;
+                const uint32_t word = l1_words(held_at(i) + (inside & ~3u))[0];
+                uint32_t bits = word >> (inside & 3) * 8;
+                if (shift == 1) {
+                    bits <<= 16;  // a bf16 is an fp32's upper half
+                } else if (shift == 0) {
+                    bits &= 0xFF;
+                }
+                const_cast<volatile uint32_t&>(input.address) = bits;
+            }
+        }
+
+        uint32_t held_at(uint32_t input) const {
+            return arena_ + kHeldAt + input * 64;
+        }
+
         Move& move(uint32_t input) const {
             return reinterpret_cast<Move*>(arena_ + kMovesAt)[input];
         }
 
-        // The composed inputs' moves written out, the held elements' pages begun.
+        // The composed inputs' moves written out, the held elements asked for.
         bool prepare() {
             const MapHead& head = *block_.head;
             const uint8_t* at = block_.sources;
@@ -209,7 +244,16 @@ namespace nn {
             for (uint32_t i = 0; i < head.inputs; ++i) {
                 const MapInput& input = block_.inputs[i];
                 if (input.reading == kHeld) {
-                    hold(input, arena_ + kHeldAt + i * 4096);
+                    const uint32_t shift = item_shift(input.type);
+                    const uint32_t inside = (input.item << shift) & ~63u;
+                    noc_async_read(
+                        page_noc(
+                            input.address, input.first, kPageItems << shift, inside
+                        ),
+                        held_at(i),
+                        64
+                    );
+                    holds_ = true;
                 }
                 if (!walked(input.reading)) {
                     continue;
@@ -249,24 +293,7 @@ namespace nn {
             for (uint32_t i = 0; i < slots; ++i) {
                 kept_[i] = {~0u, 0};
             }
-            return lists_.flush();
-        }
-
-        // A page of one element, copied from the 64 bytes that hold it.
-        void hold(const MapInput& input, uint32_t to) {
-            const uint32_t shift = item_shift(input.type);
-            const uint32_t inside = input.item << shift, line = lists_.space();
-            lists_.use_space(64);
-            noc_async_read(
-                page_noc(
-                    input.address, input.first, kPageItems << shift, inside & ~63u
-                ),
-                line,
-                64
-            );
-            lists_.open();
-            lists_.add() = {line + (inside & 63), to, kPageItems, 1, 0, 1, 0, 0};
-            lists_.close(0, false, shift);
+            return true;
         }
 
         // Pages [first, first + count) of every input, from page `at` of the batch on.
@@ -484,6 +511,7 @@ namespace nn {
         Lists<Core> lists_;
         uint32_t turn_ = 0, out_ = 0;  // the next batch, and those handed out
         uint32_t number_ = 0;          // batches begun
+        bool holds_ = false;  // held elements are asked for, not yet in the block
         Kept* kept_ = nullptr;
         Again again_[kMapInputs];
     };

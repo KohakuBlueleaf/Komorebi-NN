@@ -74,8 +74,12 @@ namespace nn {
         }
 
     private:
-        // Every batch's outputs are written.
+        // Every batch's outputs are written, and no read is under way: a core without a
+        // page of its own has asked for the held elements alone.
         bool settle() {
+            if (this->holds_ && !this->landed()) {
+                return false;
+            }
             for (; this->out_ != 0; --this->out_) {
                 if (!this->written()) {
                     return false;

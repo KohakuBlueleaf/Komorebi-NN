@@ -49,10 +49,11 @@ namespace nn {
     constexpr uint32_t kBatchesAt = 0;
     constexpr uint32_t kBlockAt = kBatchesAt + kBatches * sizeof(Batch);
     constexpr uint32_t kMovesAt = kBlockAt + kBlockBytes;
+    // 64 bytes for each input of one element: those that hold it
     constexpr uint32_t kHeldAt = (
-        (kMovesAt + kMapInputs * sizeof(Move) + 4095) / 4096 * 4096
+        (kMovesAt + kMapInputs * sizeof(Move) + 63) / 64 * 64
     );
-    constexpr uint32_t kDataAt = kHeldAt + kMapInputs * 4096;
+    constexpr uint32_t kDataAt = (kHeldAt + kMapInputs * 64 + 4095) / 4096 * 4096;
     // of a reduction: the chunk's and the totals' pages; this core's parts of the two
     // bundles it shares; those that came from others; the notes and a line's fields
     constexpr uint32_t kFoldAt = kDataAt + kBatches * kFoldBatchBytes;
