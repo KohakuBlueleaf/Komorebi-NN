@@ -78,7 +78,33 @@ namespace nn {
             return changed;
         }
 
+        static constexpr uint32_t kHalves = (
+            static_cast<uint32_t>(DataFormat::Float16_b)
+        );
+
 #if defined(TRISC_UNPACK)
+        // For pages of bf16 that go to SrcA as numbers, `turned`: rows become columns.
+        static void unpack_halves_init(bool turned) {
+            _llk_unpack_reconfig_data_format_srca_impl_<
+                true,
+                p_dim_stride_target::FACE_ROW_MAJOR>(
+                    kHalves, kHalves, page_words(kHalfWidth)
+                );
+            _llk_unpack_A_init_<
+                BroadcastType::NONE,
+                false,
+                EltwiseBinaryReuseDestType::NONE,
+                false>(turned, turned, ckernel::DEFAULT_TENSOR_SHAPE, kHalves, kHalves);
+        }
+
+        static void unpack_halves(uint32_t at) {
+            _llk_unpack_A_<
+                BroadcastType::NONE,
+                false,
+                EltwiseBinaryReuseDestType::NONE,
+                false>((at >> 4) - 1, kHalves, kHalves);
+        }
+
         void bring(uint32_t at, uint8_t width) {
             const uint32_t format = format_of(width);
             if (changes(width)) {
@@ -105,6 +131,31 @@ namespace nn {
                 true>((at >> 4) - 1, format, format);
         }
 #elif defined(TRISC_MATH)
+        // All bits pass as they are; a change of format sets that flag back.
+        static void copy_halves_init() {
+            _llk_math_reconfig_data_format_srca_<true>(kHalves);
+            math::_configure_preserve_zero_flag_state_();
+        }
+
+        // Such a page, from SrcA to register `to`, as fp32.
+        static void copy_halves(uint32_t to) {
+            math::set_dst_write_addr<
+                DstTileShape::Tile32x32,
+                UnpackDestination::SrcRegs>(to);
+            TTI_SETRWC(p_setrwc::CLR_NONE, 0, 0, 0, 0, p_setrwc::SET_ABD_F);
+            copy_face<0>();
+            copy_face<16>();
+            copy_face<32>();
+            copy_face<48>();
+        }
+
+        template <uint32_t to>
+        [[gnu::always_inline]] static void copy_face() {
+            TTI_MOVA2D(p_mov::DEST_NORM, 0, ADDR_MOD_7, p_mova2d::MOV_8_ROWS, to);
+            TTI_MOVA2D(p_mov::DEST_NORM, 8, ADDR_MOD_7, p_mova2d::MOV_8_ROWS, to + 8);
+            TTI_SETRWC(p_setrwc::CLR_AB, 0, 0, 0, 0, p_setrwc::SET_AB);
+        }
+
         // The page unpack brings next, in register `to`; a bf16 in the low half.
         void brought(uint32_t to, uint8_t width) {
             const uint32_t format = format_of(width);

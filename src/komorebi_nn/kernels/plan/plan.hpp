@@ -39,6 +39,7 @@ namespace nn::plan {
         window,
         reduce_tiles,
         scan_tiles,
+        topk_tiles,
         attention_long_backward
     };
 

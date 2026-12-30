@@ -110,11 +110,10 @@ namespace nn {
             const Band& lines = of_b ? chunk.block.columns : chunk.block.rows;
             uint32_t part = 0;  // of the table
             if (of_b) {
-                const uint32_t fan = p_.fan, first = lines.first / fan;
-                channels_ = {first, (lines.first + lines.count - 1) / fan - first + 1};
+                channels_ = channels_of(p_, lines);
                 columns_ = lines;
                 inner_ = chunk.channels.count;
-                left_ = inner_ * fan;
+                left_ = inner_ * p_.fan;
                 line_at_ = tap_ = 0;
                 const uint32_t number = (
                     here_.share * p_.groups +
@@ -129,9 +128,13 @@ namespace nn {
                 piece_ = chunk.piece;
             }
             if (p_.selects) {
-                table_at_ = table_ - p_.at_table + part_at(p_, chunk.block.row_block);
+                table_at_ = (
+                    of_b
+                        ? to + p_.at_table
+                        : table_ - p_.at_table + part_at(p_, chunk.block.row_block)
+                );
             }
-            if (part == held_) {
+            if (part == held_ && !selects_b(p_)) {
                 start_rows();
             } else {
                 held_ = part;

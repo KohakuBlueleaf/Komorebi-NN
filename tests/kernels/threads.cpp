@@ -30,19 +30,27 @@ namespace {
     std::vector<uint32_t> g_table;
     uint32_t g_last, g_next = 0x1000;
 
-    // As mover A: the chunk's part of the table, over what lay there.
-    void arrives(uint32_t number) {
+    // As the movers: the chunk's part of the table, over what lay there.
+    void arrives(int of_b, uint32_t number) {
         const Product& p = g_product;
-        const Chunk chunk(p, *g_seat, number * served(p, p.held_a));
+        const Chunk chunk(p, *g_seat, number * served(p, of_b ? p.held_b : p.held_a));
         const uint32_t row = chunk.block.row_block;
-        if (!p.selects || row == g_last || chunk.empty()) {
+        if (!(of_b ? selects_b(p) : selects_a(p)) || chunk.empty()) {
+            return;
+        }
+        const size_t each = size_t(p.table_pages) * kTablePage;
+        size_t part = g_seat->row_band * p.down + row;
+        uint32_t to = part_at(p, row);
+        if (of_b) {
+            const uint32_t in = chunk.channels.first - g_seat->channels.first;
+            part = g_seat->share * p.groups + in / p.block_c;
+            to = p.at_b + number % p.slots_b * p.chunk_b + p.at_table;
+        } else if (row == g_last) {
             return;
         }
         g_last = row;
-        const size_t each = size_t(p.table_pages) * kTablePage;
-        const size_t part = g_seat->row_band * p.down + row;
         std::memcpy(
-            reinterpret_cast<void*>(uintptr_t(kL1 + part_at(p, row))),
+            reinterpret_cast<void*>(uintptr_t(kL1 + to)),
             reinterpret_cast<const char*>(g_table.data()) + part * each,
             each
         );
@@ -74,10 +82,12 @@ namespace {
         return false;
     }
 
-    bool runs(uint32_t core) {
+    bool runs(uint32_t core, uint32_t seed) {
         Shared shared{};
         shared.arrives = arrives;
-        shared.chunk_parts = g_product.parts_a;
+        shared.chunk_parts[0] = g_product.parts_a;
+        shared.chunk_parts[1] = g_product.parts_b;
+        shared.seed = seed;
         g_shared = &shared;
         g_last = ~0u;
         const Seat seat(g_product, core);
@@ -130,8 +140,9 @@ int main(int, char** given) {
     const auto one_of = [&](std::initializer_list<int64_t> of) {
         return of.begin()[random() % of.size()];
     };
-    int selecting = 0;
-    for (int i = 0; i < 60; ++i) {
+    int selecting[2] = {};
+    for (int i = 0; i < 120; ++i) {
+        const bool gradient = i % 2;  // of the weight
         const int64_t n = one_of({1, 2, 16}), c = one_of({3, 32, 64, 100, 320});
         const int64_t o = one_of({32, 64, 100, 320}), s = one_of({16, 31, 32, 64});
         const int64_t k = one_of({1, 3, 3, 3, 5}), st = one_of({1, 2, 2, 3}),
@@ -143,35 +154,48 @@ int main(int, char** given) {
         const View x{image, {n, c, s, s}, {s * s * c, 1, s * c, c}, 0},
             b = View::whole(bias);
         const View w{weight, {o, c, k, k}, {c, 1, k * o * c, o * c}, 0};
+        const Window window{{st, st}, {pad, pad}, {1, 1}};
+        const Store result = store(kBf16, true, {n * h * h, o});
+        const View grad{result, {n, o, h, h}, {h * h * o, 1, h * o, o}, 0};
         std::vector<Command> commands;
         g_table.clear();
-        plan_conv(
-            x,
-            w,
-            i % 3 ? &b : nullptr,
-            nullptr,
-            {{st, st}, {pad, pad}, {1, 1}},
-            {n, o, h, h},
-            store(kBf16, true, {n * h * h, o}),
-            kHiFi2,
-            card,
-            products,
-            commands
-        );
-        const Command& last = commands.back();
-        if (last.block.size() != sizeof(Product)) {
-            return std::puts("the last command is no product"), 2;
+        if (gradient) {
+            plan_conv_weight_grad(grad, x, window, w, kHiFi2, card, products, commands);
+        } else {
+            plan_conv(
+                x,
+                w,
+                i % 3 ? &b : nullptr,
+                nullptr,
+                window,
+                {n, o, h, h},
+                result,
+                kHiFi2,
+                card,
+                products,
+                commands
+            );
         }
+        const auto found = std::find_if(
+            commands.begin(), commands.end(), [](const Command& each) {
+                return each.kernel == Kernel::contract_product;
+            }
+        );
+        if (found == commands.end()) {
+            return std::puts("no command is a product"), 2;
+        }
+        const Command& last = *found;
         std::memcpy(&g_product, last.block.data(), sizeof(Product));
         if (g_product.selects && g_table.empty()) {
             continue;  // planned before
         }
-        selecting += g_product.selects;
+        selecting[gradient] += g_product.selects;
         for (const uint32_t core : {0u, 59u, last.cores - 1}) {
             // Told first: a CPU that fails ends the program.
             std::printf(
-                "%ld x %ld x %ld^2 to %ld, kernel %ld, stride %ld, selects %u, core "
+                "%s%ld x %ld x %ld^2 to %ld, kernel %ld, stride %ld, selects %u, core "
                 "%u: ",
+                gradient ? "gradient of " : "",
                 n,
                 c,
                 s,
@@ -181,12 +205,14 @@ int main(int, char** given) {
                 g_product.selects,
                 core
             );
-            if (core < last.cores && !runs(core)) {
-                return 1;
+            for (uint32_t seed = 1; core < last.cores && seed <= 4; ++seed) {
+                if (!runs(core, i * 1000 + core * 8 + seed)) {
+                    return 1;
+                }
             }
             std::puts("right");
         }
     }
-    std::printf("%d plans select\n", selecting);
-    return selecting < 10;
+    std::printf("%d plans select, and %d of a gradient\n", selecting[0], selecting[1]);
+    return std::min(selecting[0], selecting[1]) < 10;
 }
