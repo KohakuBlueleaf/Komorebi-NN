@@ -2395,6 +2395,10 @@ namespace nn::plan {
             weight_pages(copy);
         }
 
+        // A tile of one number lies both ways: at HiFi2 it is a rounded one, Product.
+        if (each == 1 && wide == 1 && fidelity == kHiFi2 && p.b.type == kBf16) {
+            p.b.turned = 1;
+        }
         p.flipped = p.b.turned;
         p.taps = taps;
         p.rest = each % 32;

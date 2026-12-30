@@ -272,6 +272,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
+| `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
 | `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 

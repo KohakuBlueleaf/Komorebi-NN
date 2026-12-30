@@ -713,6 +713,9 @@ tile of the result once, at the end. The bias goes in as two channels, its first
 that it stays exact; whole numbers up to 127 stay so too. The lines of the copy are an odd number of tiles
 wide, or cores that read a channel for different outputs would all wait for one bank.
 
+Where an output has one term (a kernel of one tap from one channel, a depthwise one too), nothing averages the
+weight's rounding out: the output is the image times the rounded weight, up to 0.8 % off, either way.
+
 Errors of whole models against fp32, rms over that of the result, one P150A, bf16; the linears' inputs lose their
 bit in the first two columns:
 
