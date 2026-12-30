@@ -57,6 +57,12 @@ def tied(x, w, m):
     return F.layer_norm(y, w.shape, w, w)
 
 
+def several(x, matrix, bias, scale, w, b):
+    """Five small sums of three shapes, added together: packed side by side, one that
+    took another number of pages than its terms would move all behind it."""
+    return F.layer_norm(F.linear(x, matrix, bias), w.shape, w, b) * scale
+
+
 def calls():
     """What it is, x's shape, the weights' shapes and call(x, *weights)."""
     for x, out in LINEAR:
@@ -106,6 +112,8 @@ def calls():
     row = (512,), (512,)
     yield "rms norm", TOKENS, row, lambda x, w, b: F.rms_norm(x, w.shape, w) + b
     yield "two norms, tied", (32, 64, 256), ((256,), (256, 256)), tied
+    small = ((64, 48), (64,), (64, 1), (64,), (64,))
+    yield "several small sums", (32, 64, 48), small, several
     for w, b in (row, ((1, 1, 512), (1, 64, 1)), ((1,), ())):
         yield f"x * {w} + {b}", TOKENS, (w, b), lambda x, w, b: x * w + b
     prelu = (64,), (64, 1, 1)
@@ -137,8 +145,8 @@ def of_weights(dtype):
         for times in (1, 2):
             got = gradients(call, x.to("tt"), there, grad.to("tt"), times)
             right = gradients(call, x.double(), exact, grad.double(), times)
-            for name, g, r in zip(("first", "second"), got, right, strict=True):
-                yield f"{what}, its {name} weight, {times} times", away(g, r)
+            for i, (g, r) in enumerate(zip(got, right, strict=True), 1):
+                yield f"{what}, weight {i}, {times} times", away(g, r)
 
 
 def of_reductions(dtype):
