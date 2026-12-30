@@ -35,7 +35,7 @@ namespace nn {
 
         // Whether a maker may have several parts under way.
         bool several() const {
-            return rows_ == nullptr;
+            return rows_ == nullptr || takes_turns(p_);
         }
 
         uint32_t begin(uint32_t number, uint32_t to, uint32_t place) {
@@ -49,7 +49,7 @@ namespace nn {
             }
             return (
                 rows_
-                    ? rows_->begin(chunk_, to)
+                    ? rows_->begin(chunk_, to, place)
                     : pages_.begin(chunk_, tiles, to, place)
             );
         }
@@ -72,11 +72,13 @@ namespace nn {
         }
 
         bool landed(uint32_t place) const {
-            return rows_ ? rows_->landed() : pages_.landed(place);
+            return rows_ ? rows_->made() : pages_.landed(place);
         }
 
         void finish(uint32_t place) {
-            if (rows_ == nullptr) {
+            if (rows_) {
+                rows_->finish();
+            } else {
                 pages_.finish(place);
             }
         }

@@ -3051,7 +3051,9 @@ namespace knn {
         const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
                                   : Operand{};
         const Operand out = new_image(dtype, shape, way.out);
-        device_->conv(from, taps, line, more, window, out);
+        Window how = window;
+        how.adjoint = phased;
+        device_->conv(from, taps, line, more, how, out);
         return image_of(out);
     }
 

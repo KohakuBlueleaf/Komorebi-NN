@@ -296,14 +296,14 @@ namespace nn::plan {
         }
 
         // The same of a product that selects: source tile rows of a chunk, the words of
-        // a part of the table, and its patterns.
+        // a part of the table, and its patterns. `apart`: each piece has a part.
         struct Picks {
             uint32_t rows = 1, words = 0, patterns = 0;
         };
 
-        const Picks& picks(uint32_t count, uint32_t taps) {
+        const Picks& picks(uint32_t count, uint32_t taps, bool apart) {
             find_patterns();
-            const auto [found, added] = picks_.try_emplace({count, taps});
+            const auto [found, added] = picks_.try_emplace({count, taps, apart});
             Picks& most = found->second;
             if (!added) {
                 return most;
@@ -315,23 +315,35 @@ namespace nn::plan {
                 const Band block{
                     uint32_t(begin), uint32_t(std::min<int64_t>(count, tiles_ - begin))
                 };
-                uint32_t words = pieces, patterns = 0;
-                for (uint32_t piece = 0; piece < pieces; ++piece) {
-                    const Band some = ProductBlock::cut(
-                        {0, uint32_t(taps_)}, false, piece * taps, taps
-                    );
-                    words += 1 + sources(block, some).size() + block.count * some.count;
+                const uint32_t many = apart ? 1 : pieces;
+                for (uint32_t part = 0; part < pieces; part += many) {
+                    uint32_t words = many, patterns = 0;
+                    std::vector<uint32_t> met;
+                    for (uint32_t piece = part; piece < part + many; ++piece) {
+                        const Band some = ProductBlock::cut(
+                            {0, uint32_t(taps_)}, false, piece * taps, taps
+                        );
+                        words += (
+                            1 + sources(block, some).size() + block.count * some.count
+                        );
+                        for (uint32_t i = 0; i < block.count; ++i) {
+                            const size_t at = (begin + i) * taps_ + some.first;
+                            met.insert(
+                                met.end(),
+                                picked_.begin() + starts_[at],
+                                picked_.begin() + starts_[at + some.count]
+                            );
+                        }
+                    }
+                    for (const uint32_t pattern : met) {
+                        patterns += times[pattern]++ == 0;
+                    }
+                    for (const uint32_t pattern : met) {
+                        times[pattern] = 0;
+                    }
+                    most.words = std::max<uint32_t>(most.words, words + met.size());
+                    most.patterns = std::max(most.patterns, patterns);
                 }
-                const size_t low = starts_[begin * taps_];
-                const size_t high = starts_[(begin + block.count) * taps_];
-                for (size_t r = low; r < high; ++r) {
-                    patterns += times[picked_[r]]++ == 0;
-                }
-                for (size_t r = low; r < high; ++r) {
-                    times[picked_[r]] = 0;
-                }
-                most.words = std::max<uint32_t>(most.words, words + high - low);
-                most.patterns = std::max(most.patterns, patterns);
             }
             return most;
         }
@@ -533,7 +545,7 @@ namespace nn::plan {
 
         // For each block row of a band, or b's chunk of a share: where its pieces
         // begin; of each its source rows, then its tiles' sources (pattern << 16 |
-        // place).
+        // place). In turns each piece has a part of its own.
         std::vector<uint32_t> table_of_picks(const Product& p) const {
             const bool of_b = p.gather == kOfB;
             const uint32_t bands = (
@@ -544,16 +556,20 @@ namespace nn::plan {
             const uint32_t high = of_b ? p.block_c : p.block_m;
             const uint32_t some = of_b ? p.fan : p.block_t;
             const size_t each = size_t(p.table_pages) * kTablePage / 4;
-            std::vector<uint32_t> words(bands * blocks * each);
-            for (uint32_t part = 0; part < bands * blocks; ++part) {
-                const Band lines = band(all, bands, part / blocks);
+            const uint32_t apart = takes_turns(p) ? p.pieces : 1;
+            const uint32_t many = p.pieces / apart;
+            std::vector<uint32_t> words(bands * blocks * apart * each);
+            for (uint32_t part = 0; part < bands * blocks * apart; ++part) {
+                const uint32_t row = part / apart;
+                const Band lines = band(all, bands, row / blocks);
                 const Band block = (
-                    ProductBlock::cut(lines, false, part % blocks * high, high)
+                    ProductBlock::cut(lines, false, row % blocks * high, high)
                 );
-                std::vector<uint32_t> list(p.pieces), tiles;
+                std::vector<uint32_t> list(many), tiles;
                 std::map<uint32_t, uint32_t> held;  // patterns, their places
-                for (uint32_t piece = 0; piece < p.pieces; ++piece) {
-                    list[piece] = list.size();
+                for (uint32_t i = 0; i < many; ++i) {
+                    const uint32_t piece = part % apart + i;
+                    list[i] = list.size();
                     const Band taps = ProductBlock::cut(
                         {0, uint32_t(taps_)}, false, piece * some, some
                     );
@@ -562,11 +578,14 @@ namespace nn::plan {
                     for (uint32_t k = 0; k < read.size(); ++k) {
                         list.push_back(read[k] | k << kRowBits);
                     }
-                    for (uint32_t i = block.first; i < block.first + block.count; ++i) {
+                    for (
+                        uint32_t line = block.first; line < block.first + block.count;
+                        ++line
+                    ) {
                         for (
                             uint32_t t = taps.first; t < taps.first + taps.count; ++t
                         ) {
-                            const size_t at = i * taps_ + t;
+                            const size_t at = line * taps_ + t;
                             list.push_back(starts_[at + 1] - starts_[at]);
                             for (size_t r = starts_[at]; r < starts_[at + 1]; ++r) {
                                 const auto [found, added] = (
@@ -841,7 +860,7 @@ namespace nn::plan {
         std::vector<uint32_t> reads_;          // source tile rows
         std::vector<uint32_t> picked_;         // of each of reads_ the pattern
         std::vector<Pattern> patterns_;
-        std::map<std::pair<uint32_t, uint32_t>, Picks> picks_;
+        std::map<std::array<uint32_t, 3>, Picks> picks_;
         std::vector<uint32_t> held_;  // times each is in the block; all 0
         std::vector<uint8_t> repeats_[2];
         std::map<uint32_t, Places> places_;

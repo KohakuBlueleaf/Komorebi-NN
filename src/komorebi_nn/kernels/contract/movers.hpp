@@ -71,6 +71,7 @@ namespace nn {
         const Route& b,
         uint32_t mover,
         uint32_t arena,
+        const SelectTokens& tokens,
         Rest&... rest
     ) {
         const uint32_t lane_a = mover ^ p.swapped;
@@ -80,7 +81,7 @@ namespace nn {
         if (has_totals(p, here.columns)) {
             make_ones(arena + p.at_bias, p.b);
         }
-        Gather rows(p, here, arena, self, hand);
+        Gather rows(p, here, arena, self, hand, tokens);
         Chunks chunks_a(p, here, p.gather == kOfA ? &rows : nullptr, true, ones);
         Chunks chunks_b(p, here, p.gather == kOfB ? &rows : nullptr, false, ones);
         Maker<Core, Chunks> maker_b(core, b, chunks_b, 1 - lane_a, parts_of(p, false));
@@ -97,6 +98,7 @@ namespace nn {
         uint32_t arena,
         uint32_t cells,
         uint32_t words,
+        uint32_t selected,
         uint32_t ready,
         uint32_t made
     ) {
@@ -114,10 +116,10 @@ namespace nn {
         const Route b = route_of(p, here, arena, cells, false);
         Receiver<Core> chunks(core, a, parts_of(p, true), ready);
         Results<Core> results(core, p, here, arena, made, true);
-        return (
-            make_chunks(core, p, here, a, b, 0, arena, chunks, results) &&
-            core.flushed(km::kFlushAtomics, km::kStReader)
-        );
+        return make_chunks(
+            core, p, here, a, b, 0, arena, {words, selected}, chunks, results
+        ) &&
+            core.flushed(km::kFlushAtomics, km::kStReader);
     }
 
     // Mover B's part.
@@ -142,12 +144,22 @@ namespace nn {
         Shares<Core> shares(core, p, here, arena, cells, tokens);
         Added<Core> added(core, p, here, arena, tokens.plus, chunks);
         Results<Core> results(core, p, here, arena, tokens.made, false);
-        return (
-            make_chunks(
-                core, p, here, a, b, 1, arena, chunks, biases, shares, results, added
-            ) &&
-            core.flushed(km::kFlushAtomics, km::kStWriter)
-        );
+        return make_chunks(
+            core,
+            p,
+            here,
+            a,
+            b,
+            1,
+            arena,
+            {},
+            chunks,
+            biases,
+            shares,
+            results,
+            added
+        ) &&
+            core.flushed(km::kFlushAtomics, km::kStWriter);
     }
 
 }  // namespace nn

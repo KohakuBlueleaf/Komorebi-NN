@@ -1,15 +1,18 @@
-// Plans of the real planner, run by the product's compute code with a thread for each
-// of a core's three CPUs: do all three do the same steps? Arguments: the three
-// libraries.
-#define CPU 3
+// Plans of the real planner on small machines, run by the product's code as it is with
+// a thread for each of the five CPUs of every core: does it end, do the CPUs do the
+// same steps, and are the tiles of a that meet those of their chunk? Arguments: the
+// five libraries.
+#define CPU 5
 
 #include <dlfcn.h>
 #include <signal.h>
 #include <sys/mman.h>
 
 #include <algorithm>
-#include <cstring>
+#include <map>
+#include <memory>
 #include <random>
+#include <set>
 #include <thread>
 
 #include "threads_metal.h"
@@ -19,42 +22,14 @@ using namespace nn;
 using namespace nn::plan;
 
 namespace {
-    constexpr uint32_t kL1 = 0x10000000, kL1Bytes = 1 << 21;
     constexpr uint32_t kJunk = 0x3FFFFFFF;  // as a place or a count: far outside
+    constexpr uint32_t kSeeds = 3;
 
-    using CpuRuns = void (*)(Shared*, const Product*, uint32_t, uint32_t);
-    CpuRuns g_cpus[3];
-    Shared* g_shared;
+    using CpuRuns = void (*)(Machine*, uint32_t);
+    CpuRuns g_cpus[5];
     Product g_product;
-    const Seat* g_seat;
     std::vector<uint32_t> g_table;
-    uint32_t g_last, g_next = 0x1000;
-
-    // As the movers: the chunk's part of the table, over what lay there.
-    void arrives(int of_b, uint32_t number) {
-        const Product& p = g_product;
-        const Chunk chunk(p, *g_seat, number * served(p, of_b ? p.held_b : p.held_a));
-        const uint32_t row = chunk.block.row_block;
-        if (!(of_b ? selects_b(p) : selects_a(p)) || chunk.empty()) {
-            return;
-        }
-        const size_t each = size_t(p.table_pages) * kTablePage;
-        size_t part = g_seat->row_band * p.down + row;
-        uint32_t to = part_at(p, row);
-        if (of_b) {
-            const uint32_t in = chunk.channels.first - g_seat->channels.first;
-            part = g_seat->share * p.groups + in / p.block_c;
-            to = p.at_b + number % p.slots_b * p.chunk_b + p.at_table;
-        } else if (row == g_last) {
-            return;
-        }
-        g_last = row;
-        std::memcpy(
-            reinterpret_cast<void*>(uintptr_t(kL1 + to)),
-            reinterpret_cast<const char*>(g_table.data()) + part * each,
-            each
-        );
-    }
+    uint32_t g_table_at, g_next = 0x1000;
 
     uint32_t take(int64_t pages, uint32_t bytes) {
         const uint32_t at = g_next;
@@ -68,49 +43,185 @@ namespace {
         return s;
     }
 
-    bool same(const char* what, const auto& x, const auto& y) {
-        if (x == y) {
-            return true;
+    // The stamps of the tiles that compute selects for a chunk of a, by the table.
+    std::set<uint32_t> tiles_of(const Seat& here, const Chunk& chunk) {
+        const Product& p = g_product;
+        const uint32_t row = here.row_band * p.down + chunk.block.row_block;
+        const bool turns = takes_turns(p);  // then each piece has a part of the table
+        const uint32_t part = turns ? row * p.pieces + chunk.piece : row;
+        const uint32_t* const begin = &g_table[part * p.table_pages * 512];
+        const uint32_t* word = begin + begin[turns ? 0 : chunk.piece];
+        std::map<uint32_t, uint32_t> rows;  // by place
+        for (uint32_t left = *word++; left != 0; --left, ++word) {
+            rows[*word >> kRowBits] = *word & ((1u << kRowBits) - 1);
         }
-        const size_t n = std::min(x.size(), y.size());
-        const size_t at = (
-            std::mismatch(x.begin(), x.begin() + n, y.begin()).first - x.begin()
-        );
-        std::printf(
-            "%s: %zu and %zu, unlike from %zu on\n", what, x.size(), y.size(), at
-        );
-        return false;
+        std::set<uint32_t> stamps;
+        for (uint32_t i = chunk.block.rows.count * chunk.taps.count; i-- != 0;) {
+            const uint32_t count = *word++;
+            for (uint32_t c = 0; c < chunk.channels.count; ++c) {
+                uint32_t sum = 0;
+                for (uint32_t k = 0; k < count; ++k) {
+                    const uint32_t* pattern = (
+                        begin + p.patterns / 4 + (word[k] >> 16) * (kPatternBytes / 4)
+                    );
+                    uint32_t picks = 0;
+                    for (uint32_t at = 0; at < kPatternBytes / 4; ++at) {
+                        picks = mix(picks, pattern[at]);
+                    }
+                    const uint32_t page = (
+                        batch_page(p.a, chunk.block.run) +
+                        int32_t(rows.at(word[k] & 0xFFFF)) * p.a.row +
+                        int32_t(chunk.channels.first + c) * p.a.column
+                    );
+                    sum += (
+                        mix(
+                            stamp(page % kBanks, p.a.address + page / kBanks * 2048), picks
+                        )
+                    );
+                }
+                stamps.insert(sum);
+            }
+            word += count;
+        }
+        return stamps;
     }
 
-    bool runs(uint32_t core, uint32_t seed) {
-        Shared shared{};
-        shared.arrives = arrives;
-        shared.chunk_parts[0] = g_product.parts_a;
-        shared.chunk_parts[1] = g_product.parts_b;
-        shared.seed = seed;
-        g_shared = &shared;
-        g_last = ~0u;
-        const Seat seat(g_product, core);
-        g_seat = &seat;
-        std::fill_n(reinterpret_cast<uint32_t*>(uintptr_t(kL1)), kL1Bytes / 4, kJunk);
+    // Whether the products of a core met its chunks of a, each its own tiles.
+    bool in_order(uint32_t core, const Shared& own) {
+        const Seat here(g_product, core);
+        const std::vector<uint32_t>& met = own.met[g_product.flipped];
+        size_t at = 0;
+        for (uint32_t number = 0; here.in && number < chunks_of(g_product); ++number) {
+            const Chunk chunk(g_product, here, number);
+            if (chunk.empty()) {
+                continue;
+            }
+            if (at == own.starts.size() || own.starts[at] != number) {
+                std::printf("core %u does not come to chunk %u\n", core, number);
+                return false;
+            }
+            const uint32_t first = own.starts[at + 1];
+            at += 2;
+            const size_t end = (
+                at == own.starts.size() ? met.size() : own.starts[at + 1]
+            );
+            const std::set<uint32_t> tiles = tiles_of(here, chunk);
+            for (size_t i = first; i < end; ++i) {
+                // or the ones that a bias is added by
+                if (!tiles.count(met[i]) && (met[i] & 0xFFFF) != 0x3F80) {
+                    std::printf(
+                        "core %u meets another tile than chunk %u's\n", core, number
+                    );
+                    return false;
+                }
+            }
+        }
+        return at == own.starts.size();
+    }
+
+    // A command, and what it did alone.
+    struct Alone {
+        Product product;
+        Machine::Command command;
+        std::unique_ptr<Machine> did;
+    };
+
+    // The commands by `count` cores, one straight after another; false: something is
+    // wrong.
+    bool runs(
+        const std::vector<const Alone*>& commands,
+        uint32_t count,
+        uint32_t columns,
+        uint32_t seed,
+        std::unique_ptr<Machine>& all
+    ) {
+        all = std::make_unique<Machine>();
+        all->count = count;
+        all->columns = columns;
+        all->seed = seed;
+        for (const Alone* each : commands) {
+            all->commands.push_back(each->command);
+        }
+        for (uint32_t core = 0; core < count; ++core) {
+            auto* const l1 = reinterpret_cast<uint8_t*>(uintptr_t(l1_of(core)));
+            std::fill_n(reinterpret_cast<uint32_t*>(l1), kL1Bytes / 4, kJunk);
+            std::memset(l1 + kCellsAt, 0, kWordsAt - kCellsAt);
+            for (size_t i = 0; i < commands.size(); ++i) {
+                std::memcpy(
+                    l1 + kWordsAt + i * kWordsBytes,
+                    &commands[i]->product,
+                    sizeof(Product)
+                );
+            }
+        }
         std::vector<std::thread> cpus;
-        for (CpuRuns cpu : g_cpus) {
-            cpus.emplace_back(cpu, &shared, &g_product, core, kL1);
+        for (uint32_t core = 0; core < count; ++core) {
+            for (CpuRuns cpu : g_cpus) {
+                cpus.emplace_back(cpu, all.get(), core);
+            }
         }
         for (std::thread& cpu : cpus) {
             cpu.join();
         }
-        return (
-            same("unpack's and math's steps", shared.did[0], shared.did[1]) &&
-            same("math's and pack's halves of Dst", shared.regs[1], shared.regs[2])
-        );
+        for (uint32_t core = 0; core < count; ++core) {
+            const Shared& own = all->cores[core];
+            const char* wrong = nullptr;
+            if (own.did[0] != own.did[1]) {
+                wrong = "unpack and math do other steps";
+            } else if (own.regs[1] != own.regs[2]) {
+                wrong = "math and pack use Dst otherwise";
+            }
+            for (uint32_t i = 0; i < kBuffers; ++i) {
+                if (own.pushed[i] != own.popped[i]) {
+                    wrong = "a token is left";
+                }
+            }
+            if (wrong) {
+                return std::printf("core %u: %s\n", core, wrong), false;
+            }
+            if (commands.size() == 1 && selects_a(g_product) && !in_order(core, own)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The commands in a row do what each does alone, whatever the one before left.
+    bool in_a_row(
+        const std::vector<const Alone*>& commands, uint32_t count, uint32_t columns
+    ) {
+        for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+            std::unique_ptr<Machine> all;
+            if (!runs(commands, count, columns, count * 1000 + seed, all)) {
+                return false;
+            }
+            uint32_t result = 0;
+            for (const Alone* each : commands) {
+                result += each->did->result;
+            }
+            bool same = result == all->result;
+            for (uint32_t core = 0; core < count; ++core) {
+                for (int of : {0, 1}) {
+                    std::vector<uint32_t> met;
+                    for (const Alone* each : commands) {
+                        const auto& its = each->did->cores[core].met[of];
+                        met.insert(met.end(), its.begin(), its.end());
+                    }
+                    same = same && met == all->cores[core].met[of];
+                }
+            }
+            if (!same) {
+                return std::puts("commands in a row do other than alone"), false;
+            }
+        }
+        return true;
     }
 }  // namespace
 
 int main(int, char** given) {
     if (mmap(
         reinterpret_cast<void*>(uintptr_t(kL1)),
-        kL1Bytes,
+        size_t(kMostCores) * kL1Bytes,
         PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
         -1,
@@ -123,38 +234,55 @@ int main(int, char** given) {
         static_cast<void>(!write(1, said, sizeof said - 1));
         _exit(1);
     });
-    for (int cpu = 0; cpu < 3; ++cpu) {
+    for (int cpu = 0; cpu < 5; ++cpu) {
         void* library = dlopen(given[1 + cpu], RTLD_NOW | RTLD_LOCAL);
         if (library == nullptr) {
             return std::puts(dlerror()), 2;
         }
         g_cpus[cpu] = reinterpret_cast<CpuRuns>(dlsym(library, "cpu_runs"));
     }
-    Card card{120, 8, take, 12, {0, 7}};
-    card.arena = 860000;
-    Products products([](const std::vector<uint32_t>& table) {
-        g_table = table;
-        return take((table.size() * 4 + 4095) / 4096, 4096);
-    });
     std::mt19937 random(1);
     const auto one_of = [&](std::initializer_list<int64_t> of) {
         return of.begin()[random() % of.size()];
     };
-    int selecting[2] = {};
-    for (int i = 0; i < 120; ++i) {
-        const bool gradient = i % 2;  // of the weight
-        const int64_t n = one_of({1, 2, 16}), c = one_of({3, 32, 64, 100, 320});
-        const int64_t o = one_of({32, 64, 100, 320}), s = one_of({16, 31, 32, 64});
-        const int64_t k = one_of({1, 3, 3, 3, 5}), st = one_of({1, 2, 2, 3}),
-                      pad = k / 2;
-        const int64_t h = (s + 2 * pad - k) / st + 1;
+    std::map<uint32_t, uint32_t> turns;  // plans whose rows of so many select in turns
+    uint32_t alone = 0, few = 0, gradients = 0, deep = 0;
+    std::map<uint32_t, std::vector<Alone>> rows;  // by the machine's cores
+    uint32_t after[2][2] = {};  // in a row: whether one takes turns, and the next
+    for (int i = 0; i < 240; ++i) {
+        const uint32_t grids[][2] = {
+            {1, 1}, {2, 2}, {6, 3}, {8, 4}, {12, 12}, {24, 12}
+        };
+        const uint32_t whole[2] = {120, 12};  // as a card's
+        const bool real = i % 10 == 0;
+        const auto& [cores, columns] = (
+            real ? whole : grids[random() % std::size(grids)]
+        );
+        Card card{cores, kBanks, take, columns, {0}};
+        if (columns == 12) {
+            card.panels.push_back(7);
+        }
+        card.arena = kArenaBytes;
+        Products products([](const std::vector<uint32_t>& table) {
+            g_table = table;
+            g_table_at = take((table.size() * 4 + 4095) / 4096, 4096);
+            return g_table_at;
+        });
+        const bool gradient = i % 4 == 3;  // of the weight
+        const int64_t n = one_of({1, 1, 2, 3}),
+                      c = real ? 1280 : one_of({3, 32, 64, 100, 320});
+        const int64_t o = one_of({32, 64, 100, 320, 640}), s = one_of({9, 16, 31, 32});
+        const int64_t k = one_of({1, 3, 3, 3, 5}), st = one_of({1, 1, 2, 2, 3});
+        // With taps far apart some chunks are padding alone.
+        const int64_t apart = one_of({1, 1, 1, 2, 24}), pad = k / 2 * apart;
+        const int64_t h = (s + 2 * pad - (k - 1) * apart - 1) / st + 1;
         const Store image = store(kBf16, true, {n, s * s, c}),
                     bias = store(kBf16, false, {o});
         const Store weight = store(kBf16, true, {k, k, o, c});
         const View x{image, {n, c, s, s}, {s * s * c, 1, s * c, c}, 0},
             b = View::whole(bias);
         const View w{weight, {o, c, k, k}, {c, 1, k * o * c, o * c}, 0};
-        const Window window{{st, st}, {pad, pad}, {1, 1}};
+        const Window window{{st, st}, {pad, pad}, {apart, apart}};
         const Store result = store(kBf16, true, {n * h * h, o});
         const View grad{result, {n, o, h, h}, {h * h * o, 1, h * o, o}, 0};
         std::vector<Command> commands;
@@ -184,35 +312,98 @@ int main(int, char** given) {
         if (found == commands.end()) {
             return std::puts("no command is a product"), 2;
         }
-        const Command& last = *found;
-        std::memcpy(&g_product, last.block.data(), sizeof(Product));
-        if (g_product.selects && g_table.empty()) {
-            continue;  // planned before
-        }
-        selecting[gradient] += g_product.selects;
-        for (const uint32_t core : {0u, 59u, last.cores - 1}) {
-            // Told first: a CPU that fails ends the program.
-            std::printf(
-                "%s%ld x %ld x %ld^2 to %ld, kernel %ld, stride %ld, selects %u, core "
-                "%u: ",
-                gradient ? "gradient of " : "",
-                n,
-                c,
-                s,
-                o,
-                k,
-                st,
-                g_product.selects,
-                core
-            );
-            for (uint32_t seed = 1; core < last.cores && seed <= 4; ++seed) {
-                if (!runs(core, i * 1000 + core * 8 + seed)) {
-                    return 1;
+        std::memcpy(&g_product, found->block.data(), sizeof(Product));
+        const Product& p = g_product;
+        // Told first: a CPU that fails ends the program.
+        std::printf(
+            "%s%ld x %ld x %ld^2 to %ld, kernel %ld, stride %ld, taps %ld apart, %u "
+            "cores: selects %u, rows of %u, %u chunks: ",
+            gradient ? "gradient of " : "",
+            n,
+            c,
+            s,
+            o,
+            k,
+            st,
+            apart,
+            cores,
+            p.selects,
+            column_bands(p),
+            chunks_of(p)
+        );
+        Alone one{p, {g_table, g_table_at, found->cores}, nullptr};
+        std::unique_ptr<Machine>& first = one.did;
+        std::unique_ptr<Machine> other;
+        for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+            std::unique_ptr<Machine>& now = seed == 1 ? first : other;
+            if (!runs({&one}, cores, columns, i * 1000 + seed, now)) {
+                return 1;
+            }
+            for (uint32_t core = 0; core < cores; ++core) {
+                for (int of : {0, 1}) {
+                    if (now->cores[core].met[of] != first->cores[core].met[of]) {
+                        std::printf(
+                            "core %u meets other tiles in other orders\n", core
+                        );
+                        return 1;
+                    }
                 }
             }
+            if (now->result != first->result) {
+                return std::puts("another result in another order"), 1;
+            }
+        }
+        std::puts("right");
+        turns[column_bands(p)] += takes_turns(p);
+        few += takes_turns(p) && chunks_of(p) < column_bands(p);
+        alone += selects_a(p) && !takes_turns(p);
+        gradients += selects_b(p);
+        deep += takes_turns(p) && p.pieces > 1 && p.block_c > 1;
+        std::vector<Alone>& row = rows[cores];
+        row.push_back(std::move(one));
+        if (row.size() == kInARow) {
+            std::vector<const Alone*> commands;
+            for (const Alone& each : row) {
+                if (!commands.empty()) {
+                    after[takes_turns(commands.back()->product)]
+                         [takes_turns(each.product)]++;
+                }
+                commands.push_back(&each);
+            }
+            std::printf("%u in a row by %u cores: ", kInARow, cores);
+            if (!in_a_row(commands, cores, columns)) {
+                return 1;
+            }
             std::puts("right");
+            row.clear();
         }
     }
-    std::printf("%d plans select, and %d of a gradient\n", selecting[0], selecting[1]);
-    return std::min(selecting[0], selecting[1]) < 10;
+    std::printf(
+        "plans that select: %u for a core alone, %u of a gradient, %u with fewer "
+        "chunks "
+        "than cores in a row; in turns",
+        alone,
+        gradients,
+        few
+    );
+    for (const auto& [cores, plans] : turns) {
+        std::printf(", %u in rows of %u", plans, cores);
+    }
+    std::printf(
+        "; %u with some taps of several channel tiles; in a row: %u in turns after "
+        "others, %u others after them, %u after their like\n",
+        deep,
+        after[0][1],
+        after[1][0],
+        after[1][1]
+    );
+    return std::min({
+        alone,
+        gradients,
+        few,
+        deep,
+        after[0][1],
+        after[1][0],
+        after[1][1]
+    }) == 0;
 }
