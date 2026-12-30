@@ -45,8 +45,12 @@ namespace knn::face::kept {
         // The calls by their words. One is kept at its second time: many come once.
         struct Store {
             static constexpr size_t kMost = 4096;
+            // Of all calls: one of a long list has thousands, and its commands weigh
+            // some four times what they do.
+            static constexpr size_t kMostWords = 4 << 20;
 
             std::mutex lock;
+            size_t words = 0;
             std::unordered_map<uint64_t, std::shared_ptr<const Call>> calls;
             SeenOnce seen;
             std::atomic<int64_t> given{0}, kept{0}, refused{0}, unchecked{0};
@@ -61,10 +65,16 @@ namespace knn::face::kept {
             Store& in = store();
             std::unordered_map<uint64_t, std::shared_ptr<const Call>> old;
             const std::lock_guard hold(in.lock);
-            if (in.calls.size() >= Store::kMost) {
+            const size_t more = call->words.size();
+            if (
+                in.calls.size() >= Store::kMost || in.words + more > Store::kMostWords
+            ) {
                 old.swap(in.calls);  // freed after the lock is
+                in.words = 0;
             }
-            in.calls.insert_or_assign(hash, std::move(call));
+            std::shared_ptr<const Call>& place = in.calls[hash];
+            in.words += more - (place != nullptr ? place->words.size() : 0);
+            place = std::move(call);
         }
 
     }  // namespace
@@ -111,7 +121,7 @@ namespace knn::face::kept {
             !below &&
             ((learns && c10::GradMode::is_enabled()) || t._fw_grad(0).defined())
         );
-        if (!is_real(t) || followed || given_ == kMostInputs) {
+        if (!is_real(t) || followed) {
             fine = false;
             return;
         }
@@ -165,15 +175,22 @@ namespace knn::face::kept {
         add_dims(base.shape);
         add_dims(view.sizes);
         add_dims(view.strides);
-        size_t first = 0;  // the first input of the same memory
-        while (
-            first < given_ &&
-            storage_of(*inputs_[first]).base.base.storage != base.storage
-        ) {
-            ++first;
+        put(first_in(base.storage.get()));
+        inputs_.push_back(&t);
+    }
+
+    size_t Words::first_in(const Storage* storage) {
+        constexpr size_t kFew = 16;
+        const size_t next = storages_.size();
+        storages_.push_back(storage);
+        if (next < kFew) {
+            return std::find(storages_.begin(), storages_.end(), storage) -
+                storages_.begin();
         }
-        put(first);
-        inputs_[given_++] = &t;
+        for (size_t k = first_.empty() ? 0 : next; k < next; ++k) {
+            first_.try_emplace(storages_[k], k);
+        }
+        return first_.try_emplace(storage, next).first->second;
     }
 
     void Words::add_held(const at::Tensor& output) {
@@ -181,13 +198,16 @@ namespace knn::face::kept {
             return;
         }
         const TtStorage& st = storage_of(output);
-        uint64_t views = 0;
-        for (size_t k = 0; k < given_; ++k) {
-            views |= uint64_t{inputs_[k]->is_alias_of(output)} << k;
-        }
         const auto role = static_cast<uint64_t>(st.base.base.storage->role.load());
         put(5 | uint64_t{st.shared.use_count() > 1} << 8 | uint64_t{st.plain} << 9 |
-            role << 16 | views << 32);
+            role << 16);
+        for (size_t k = 0; k < inputs_.size(); k += 64) {
+            uint64_t views = 0;
+            for (size_t i = k; i < std::min(k + 64, inputs_.size()); ++i) {
+                views |= uint64_t{inputs_[i]->is_alias_of(output)} << (i - k);
+            }
+            put(views);
+        }
     }
 
     void Words::add(const at::Scalar& s) {
@@ -256,7 +276,7 @@ namespace knn::face::kept {
     }
 
     uint64_t Words::hash() const {
-        uint64_t made = count_;
+        uint64_t made = words_.size();
         for (const uint64_t word : words()) {
             made = (std::rotl(made, 23) ^ word) * 0x9E3779B97F4A7C15u;
         }
