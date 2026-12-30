@@ -197,6 +197,75 @@ def laid_out(rng, memory, dtype):
     return moved(rng, memory, dtype, tiles, sizes, laid(rng, sizes), laid(rng, sizes))
 
 
+def whole_pages(rng, memory, dtype):
+    """A move whose pages are pages of its source: dims of whole tiles in another order,
+    cut, repeated, or side by side with others of other sizes, the last ones cut short.
+    """
+    tiles, rank = bool(rng.random() < 0.8), int(rng.integers(2, 5))
+    unit = [1] * (rank - 2) + ([32, 32] if tiles else [1, 1024])
+    counts = [int(rng.integers(1, 6)) for _ in range(rank)]
+    shape = [n * u for n, u in zip(counts, unit, strict=True)]
+    dim, kind = int(rng.integers(rank)), str(
+        rng.choice(["cat", "cut", "again", "turn"])
+    )
+    if kind == "cat":
+        parts, words = [], []
+        for i in range(count := int(rng.integers(1, 18))):
+            shape[dim] = int(rng.integers(1, 4)) * unit[dim]
+            if i == count - 1 and tiles and rng.random() < 0.5:
+                shape[dim] = max(1, shape[dim] - int(rng.integers(32)) % unit[dim])
+            parts.append(values_of(rng, dtype, shape))
+            words += Tensor(memory, dtype, shape, tiles).store(parts[-1]).words()
+        want = np.concatenate(parts, dim)
+        out = Tensor(memory, dtype, want.shape, tiles)
+        told = f"whole {dtype} {tiles:d} cat {dim} of {[p.shape for p in parts]}"
+        return Case(
+            "nn_plan_concat", words + out.words(), (count, dim), out, want, told
+        )
+    values = values_of(rng, dtype, shape)
+    source = Tensor(memory, dtype, shape, tiles).store(values)
+    places = np.arange(values.size, dtype=np.int64).reshape(shape)
+    if kind == "cut":
+        for d in range(rank):
+            first = int(rng.integers(counts[d]))
+            last = int(rng.integers(first, counts[d])) + 1
+            cut = [slice(None)] * rank
+            cut[d] = slice(first * unit[d], last * unit[d])
+            places = places[tuple(cut)]
+    elif kind == "again":
+        places = np.expand_dims(places, dim)
+        times = [1] * (rank + 1)
+        times[dim] = int(rng.choice([2, 3, 4, 40]))
+        places = np.broadcast_to(places, np.maximum(places.shape, times))
+    else:  # a dim of tiles split into tiles' groups, and those in any order
+        at = rank - 2
+        groups = places.reshape(
+            [*counts[:-2], counts[-2], unit[-2], counts[-1], unit[-1]]
+        )
+        order = [int(d) for d in rng.permutation([*range(at), at, at + 2])]
+        places = groups.transpose([*order, at + 1, at + 3])
+    want = values.reshape(-1)[places]
+    if rng.random() < 0.5 and kind != "again":  # through a view of a larger target
+        old = values_of(rng, dtype, [2, *places.shape])
+        out = Tensor(memory, dtype, old.shape, tiles).store(old)
+        steps = [int(np.prod(places.shape[i + 1 :])) for i in range(places.ndim)]
+        to, full = out.words(places.shape, steps, places.size), old.copy()
+        full[1] = want
+    else:
+        shapes = [places.shape]
+        if kind == "again":  # as torch's repeat, one dim of two
+            joined = list(places.shape)
+            joined[dim : dim + 2] = [joined[dim] * joined[dim + 1]]
+            shapes.append(joined)
+        out = Tensor(memory, dtype, shapes[-1], tiles)
+        steps = [int(np.prod(places.shape[i + 1 :])) for i in range(places.ndim)]
+        to, full = out.words(places.shape, steps, 0), want.reshape(shapes[-1])
+    strides = [s // 8 for s in places.strides]
+    words = source.words(places.shape, strides, int(places.flat[0])) + to
+    told = f"whole {dtype} {tiles:d} {kind} {shape} -> {places.shape} {strides}"
+    return Case("nn_plan_move", words, (), out, full, told)
+
+
 def image_of_a_product(memory):
     """Two images of 32 channels, 7 x 46, stored as a product's rows, channels last:
     2,239 runs, more than the kernel's table holds."""
@@ -208,12 +277,14 @@ def image_of_a_product(memory):
 
 def drawn(rng, memory, most):
     dtype = str(rng.choice(list(DTYPES)))
-    kinds = ["move", "move", "write", "concat", "pieces", "gather", "laid"]
+    kinds = ["move", "move", "write", "concat", "pieces", "gather", "laid", "whole"]
     kind = str(rng.choice(kinds))
     if kind == "pieces":
         return pieces_of(rng, memory, dtype)
     if kind == "laid":
         return laid_out(rng, memory, dtype)
+    if kind == "whole":
+        return whole_pages(rng, memory, dtype)
     rank = int(rng.integers(0, 7))
     shape = shape_of(rng, rank, most)
     values = values_of(rng, dtype, shape)

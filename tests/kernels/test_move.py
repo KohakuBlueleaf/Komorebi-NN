@@ -7,7 +7,7 @@ import time
 from collections import Counter
 
 import numpy as np
-from card import BLOCKS, CORES, Memory, Tensor, card_base
+from card import BLOCKS, CORES, PAGES, Memory, Tensor, card_base
 from move_cases import case_of, image_of_a_product
 
 
@@ -37,6 +37,19 @@ def draw(args, memory):
                 pass
         memory.next = start
     return cases
+
+
+def in_a_row(memory, calls, failed):
+    """The calls that are one move of whole pages, up to seven one after another."""
+    single = [i for i, call in enumerate(calls) if [c[0] for c in call] == [PAGES]]
+    for at in range(0, len(single), 7):
+        some = single[at : at + 1 + at % 7]
+        for few in (some, single[at + len(some) : at + 7]):
+            try:
+                if few:
+                    memory.run_pages([calls[i][0] for i in few])
+            except RuntimeError as error:
+                failed.update((i, str(error)) for i in few)
 
 
 def taken_too_far():
@@ -81,17 +94,23 @@ def main():
     else:
         for i, commands in enumerate(calls):
             try:
-                memory.run_on_host(commands)
+                if [kernel for kernel, *_ in commands] != [PAGES]:
+                    memory.run_on_host(commands)
             except RuntimeError as error:
                 failed[i] = str(error)
+        in_a_row(memory, calls, failed)
     ran, wrong, ways = Counter(), Counter(), Counter()
     done = time.time()
     for i, (case, commands) in enumerate(cases):
         kind = case.told.split()[0]
         ran[kind] += 1
         for kernel, _, block in commands:
-            if kernel == BLOCKS:
+            if kernel in BLOCKS:
                 ways["blocks, way " + str(way_of(block))] += 1
+                continue
+            if kernel == PAGES:
+                ways["pages"] += 1
+                ways["pages' parts"] += block[0]
                 continue
             ways["copy"] += 1
             ways["divided"] += block[15]

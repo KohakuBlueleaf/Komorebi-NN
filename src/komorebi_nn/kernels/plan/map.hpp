@@ -714,17 +714,7 @@ namespace nn::plan {
         if (store.tiles != to.tiles || rank == 0 || !in_order(place)) {
             return std::nullopt;
         }
-        // of the pages that the outputs have: (how many, the storage's pages apart)
-        std::vector<std::pair<int64_t, int64_t>> levels;
-        const auto add = [&](int64_t count, int64_t step) {
-            if (levels.empty()) {
-                levels.push_back({count, step});
-            } else if (step == levels.back().first * levels.back().second) {
-                levels.back().first *= count;
-            } else if (count != 1) {
-                levels.push_back({count, step});
-            }
-        };
+        Levels levels;
         Jumped found{};
         size_t dims = rank;  // the dimensions not yet taken: of matrices, of elements
         const int64_t width = store.width(), height = store.height();
@@ -754,8 +744,8 @@ namespace nn::plan {
                 view.offset / (width * height) * from.matrix + row / 32 * from.wide +
                 column / 32
             );
-            add((wide + 31) / 32, 1);
-            add((high + 31) / 32, from.wide);
+            levels.add((wide + 31) / 32, 1);
+            levels.add((high + 31) / 32, from.wide);
             dims = rank > 1 ? rank - 2 : 0;
             column += wide;
             row += high;
@@ -770,7 +760,7 @@ namespace nn::plan {
                 return std::nullopt;
             }
             found.first = view.offset / kPageItems;
-            add(run / kPageItems, 1);
+            levels.add(run / kPageItems, 1);
         }
         while (dims > 0) {
             --dims;
@@ -782,16 +772,13 @@ namespace nn::plan {
                 return std::nullopt;
             }
             if (step == 0 && found.again == INT64_MAX) {
-                found.again = 1;
-                for (const auto& [some, apart] : levels) {
-                    found.again *= some;
-                }
+                found.again = levels.pages();
             }
             if (!to.tiles) {
                 if (step % kPageItems != 0) {
                     return std::nullopt;
                 }
-                add(size, step / kPageItems);
+                levels.add(size, step / kPageItems);
                 continue;
             }
             // a step of matrices, rows and columns, each of whole tiles
@@ -803,24 +790,20 @@ namespace nn::plan {
             }
             column += (size - 1) * across;
             row += (size - 1) * down;
-            add(size, matrices * from.matrix + down / 32 * from.wide + across / 32);
+            levels.add(
+                size, matrices * from.matrix + down / 32 * from.wide + across / 32
+            );
         }
         // no step may run off the end of a row or a matrix into the next
         if (to.tiles && (column > width || (!tall && row > height))) {
             return std::nullopt;
         }
-        if (levels.size() > kJumpLevels + 1) {
+        const std::optional<Jumps> jumps = levels.jumps();
+        if (!jumps) {
             return std::nullopt;
         }
-        found.straight = levels.size() == 1;
-        found.jumps.run = static_cast<uint32_t>(levels[0].first);
-        levels.resize(kJumpLevels + 1, {INT32_MAX, 0});
-        for (uint32_t i = 0; i < kJumpLevels; ++i) {
-            found.jumps.levels[i] = {
-                static_cast<uint32_t>(levels[i + 1].first),
-                static_cast<uint32_t>(levels[i + 1].second)
-            };
-        }
+        found.straight = levels.straight();
+        found.jumps = *jumps;
         return found;
     }
 

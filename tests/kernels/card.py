@@ -19,7 +19,8 @@ FOLDER = Path(os.environ.get("NN_TEST_FOLDER", HERE / "build"))
 PAGE = 1024
 BASE = int(os.environ.get("NN_TEST_BASE", "0"), 0)  # the arena's, where given
 CORES, BANKS = 120, 8  # a Blackhole card's
-BLOCKS = 1  # nn::plan::Kernel::move_blocks
+# nn::plan::Kernel's move_blocks and move_uneven, move_pages
+BLOCKS, PAGES = (1, 27), 26
 DTYPES = {"bf16": 0, "fp32": 1, "i32": 2, "u8": 3}
 WORDS = {"bf16": np.uint16, "fp32": np.float32, "i32": np.int32, "u8": np.uint8}
 
@@ -60,7 +61,7 @@ def library():
     lib = ctypes.CDLL(str(built))
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
-    lib.nn_run_blocks.restype = ctypes.c_char_p
+    lib.nn_run_blocks.restype = lib.nn_run_pages.restype = ctypes.c_char_p
     return lib
 
 
@@ -115,6 +116,7 @@ class Memory:
         self.image = np.zeros((megabytes * 256 // banks * banks, PAGE), np.uint32)
         self.next = 0  # bytes of each bank given
         self.areas = {}  # by a command's block: the storages its call may touch
+        self.rooms = {}  # by a command's block: Command::room
         self.asked = np.zeros(7, np.uint64)  # of the NoC, movers.cpp's Counts
 
     @staticmethod
@@ -153,6 +155,7 @@ class Memory:
             size = self.lib.nn_command(i, out, block)
             commands.append((out[0], out[1], bytes(block[:size])))
             self.areas[commands[-1][2]] = areas
+            self.rooms[commands[-1][2]] = self.lib.nn_room(i)
             if out[2] != self.base + start:  # it took scratch
                 self.next = out[2] - self.base
         if self.next * self.banks > self.image.nbytes:
@@ -162,7 +165,10 @@ class Memory:
     def run_on_host(self, commands):
         self.use()
         for kernel, cores, block in commands:
-            if kernel == BLOCKS:
+            if kernel == PAGES:
+                self.run_pages([(kernel, cores, block)])
+                continue
+            if kernel in BLOCKS:
                 self.run_blocks(cores, block)
                 continue
             areas = self.areas[block]
@@ -175,10 +181,23 @@ class Memory:
 
     def run_blocks(self, cores, block):
         """A move by blocks by the movers' own code: its accesses checked, counted."""
+        self.run_movers(
+            "nn_run_blocks", self.areas.get(block, []), cores, block, len(block)
+        )
+
+    def run_pages(self, commands):
+        """Moves of whole pages in a row that read nothing of one another."""
+        areas = [n for *_, block in commands for n in self.areas[block]]
+        about = [(cores, self.rooms[b], len(b)) for _, cores, b in commands]
+        about = (ctypes.c_uint32 * (3 * len(about)))(*sum(about, ()))
+        blocks = b"".join(block.ljust(1024, b"\0") for *_, block in commands)
+        self.run_movers("nn_run_pages", areas, len(commands), about, blocks)
+
+    def run_movers(self, name, areas, *what):
         at, base = ctypes.c_void_p(self.image.ctypes.data), ctypes.c_uint32(self.base)
-        areas, asked = self.areas.get(block, []), (ctypes.c_uint64 * 7)()
-        more = self.words(areas), len(areas) // 5, cores, block, len(block), asked
-        fault = self.lib.nn_run_blocks(at, base, self.banks, *more)
+        asked = (ctypes.c_uint64 * 7)()
+        more = self.words(areas), len(areas) // 5, *what, asked
+        fault = getattr(self.lib, name)(at, base, self.banks, *more)
         if fault:
             raise RuntimeError(fault.decode())
         most = max(self.asked[6], asked[6])  # reads with one tag at once
@@ -198,7 +217,7 @@ class Memory:
         for row, (_, _, block) in zip(blocks, flat, strict=True):
             row[: len(block)] = np.frombuffer(block, np.uint8)
         call = np.repeat(np.arange(len(calls)), [len(c) for c in calls])
-        sizes = [[k, n, len(b)] for k, n, b in flat]
+        sizes = [[k, n, len(b), self.rooms[b]] for k, n, b in flat]
         np.savez(folder / "commands.npz", call=call, sizes=sizes, blocks=blocks)
         start_job(folder / "log.txt", folder, hex(self.base), repeat)
         after = np.load(folder / "after.npy", mmap_mode="r")

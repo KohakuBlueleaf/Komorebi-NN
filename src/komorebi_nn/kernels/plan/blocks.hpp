@@ -10,18 +10,15 @@
 
 #include "../move/blocks.h"
 #include "../move/runs.hpp"
+#include "pages.hpp"
 #include "plan.hpp"
 
 namespace nn::plan {
 
-    // The first page of a view as one of the storage's, taken out of the side.
+    // page_at(), taken out of the side.
     inline uint32_t take_page(Side& side) {
         Place& at = side.at;
-        const uint32_t page = (
-            side.tiles
-                ? at.m * side.matrix + at.r / 32 * side.wide + at.c / 32
-                : at.c / kPageItems
-        );
+        const uint32_t page = page_at(side);
         const int32_t across = side.tiles ? 32 : kPageItems;
         at = {0, at.r % 32, at.c % across};
         return page;
@@ -63,9 +60,7 @@ namespace nn::plan {
 
     class BlockPlanner {
     public:
-        // whole: every target page is one of the source.
-        BlockPlanner(const Move& move, const Card& card, bool whole) :
-            move_(move), card_(card), whole_(whole) {
+        BlockPlanner(const Move& move, const Card& card) : move_(move), card_(card) {
         }
 
         // The command's descriptor; none: the move is not one of blocks, or a block
@@ -78,11 +73,11 @@ namespace nn::plan {
             double least = 0;
             const Side& from = move_.from;
             // a slot holds a whole page, or less: rows of a tile, elements of a row
-            const bool cuts = !whole_ && !(from.tiles && turns_source());
-            const int64_t whole = from.tiles ? 32 : kPageItems;
-            for (int64_t part = whole; part >= whole / 4; part /= 2) {
+            const bool cuts = !(from.tiles && turns_source());
+            const int64_t page = from.tiles ? 32 : kPageItems;
+            for (int64_t part = page; part >= page / 4; part /= 2) {
                 if (
-                    part != whole &&
+                    part != page &&
                     (!cuts || (from.tiles ? from.at.r : from.at.c) % part)
                 ) {
                     break;
@@ -146,10 +141,7 @@ namespace nn::plan {
 
         bool read_loops() {
             const Side &from = move_.from, &to = move_.to;
-            if (
-                move_.gather || from.divided || from.item != to.item ||
-                (whole_ && move_.keep)
-            ) {
+            if (move_.gather || from.divided || from.item != to.item) {
                 return false;
             }
             const uint32_t count = move_.loops_m + move_.loops_r + move_.loops_c;
@@ -168,7 +160,7 @@ namespace nn::plan {
                 const bool on_m = i < move_.loops_m;
                 const bool on_r = !on_m && i < move_.loops_m + move_.loops_r;
                 turns.to = {uint32_t(on_m ? kAxisM : on_r ? kAxisR : kAxisC), loop.to};
-                if (turns.from.step < 0 && !whole_) {
+                if (turns.from.step < 0) {
                     if (!on_m) {
                         return false;
                     }
@@ -182,7 +174,7 @@ namespace nn::plan {
                 }
                 loops_.push_back(turns);
             }
-            if (loops_.empty() && !whole_) {  // one element, a run of its own
+            if (loops_.empty()) {  // one element, a run of its own
                 loops_.push_back({1, {kAxisC, 1}, {kAxisC, 1}, 1});
             }
             return true;
@@ -201,10 +193,6 @@ namespace nn::plan {
 
         bool choose_way() {
             find_shared();
-            if (whole_) {
-                way_ = kWholePages;
-                return true;
-            }
             const bool turns = move_.from.item == 1 || move_.from.item == 2;
             const int along_from = neighbours(true, kAxisC);
             const int along_to = neighbours(false, kAxisC);
@@ -474,7 +462,7 @@ namespace nn::plan {
                     uint32_t(loop.to.step), slots_[0][i], uint8_t(loop.to.axis), 0
                 };
             }
-            const bool copies = way_ != kWholePages && way_ != kTurnTiles;
+            const bool copies = way_ != kTurnTiles;
             if (copies) {
                 group(p);
                 nest(p);
@@ -780,12 +768,6 @@ namespace nn::plan {
             );
             p.stages = way_ == kCopyThenTurn ? 2 : 1;
             p.from.rings = p.to.rings = 1;
-            if (whole_) {  // one place for both
-                p.from.at = p.to.at = at;
-                const uint32_t most = std::min(kAhead, card_.arena - at) / from;
-                p.from.rings = p.to.rings = std::min(most, kMostRings);
-                return most != 0;
-            }
             const auto all = [&] {
                 return (
                     at + uint64_t(p.stages) * p.stage_bytes +
@@ -819,7 +801,6 @@ namespace nn::plan {
 
         Move move_;  // its reversed loops the other way round on both sides
         const Card& card_;
-        const bool whole_;
         std::vector<Turns> loops_;
         BlockWay way_ = kCopyRuns;
         int run_ = 0;

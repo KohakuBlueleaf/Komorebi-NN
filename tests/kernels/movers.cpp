@@ -1,5 +1,5 @@
-// The cores of a move by blocks in host memory, all at once: the movers' own code runs
-// on them, and every access it asks of the NoC is held against what the plan gave.
+// The cores of a move in host memory, all at once, by the movers' own code: every
+// access is held against the plan. Whole pages: one move after another.
 #include <algorithm>
 #include <cstdarg>
 #include <cstdint>
@@ -21,10 +21,12 @@
 #define NUM_DRAM_BANKS banks
 #define nn nn_movers  // the planners' library has functions of the same names
 
+#include "../../src/komorebi_nn/kernels/common/ahead.h"
 #include "../../src/komorebi_nn/kernels/move/blocks.h"
 
 namespace {
 
+    constexpr uint32_t kFlushReads = 0;
     constexpr uint32_t kPacket = 16384;   // bytes of a NoC packet at most
     constexpr uint32_t kIdle = 50000000;  // turns of all CPUs without a step: stuck
     constexpr uint32_t kMostCores = 128, kCpus = 3;
@@ -72,6 +74,11 @@ namespace {
         std::vector<Access> tagged[16], sent;
         uint32_t tag = 0;
         Zone source, target, copy_from, copy_to;
+        // of moves of whole pages: each command's room, how many each CPU has done, and
+        // the tokens it had given mover A by then
+        std::vector<Zone> rooms;
+        uint32_t ended[kCpus] = {}, ends[kCpus][2] = {};
+        nn::Behind behind{};
     };
 
     uint8_t* image = nullptr;
@@ -87,10 +94,11 @@ namespace {
     std::vector<uint32_t> left;  // the CPUs whose part has not ended
     uint32_t running = 0, idle = 0;
     Tile tiles[kMostCores];
-    Tile* here = tiles;                    // the core of the CPU that runs
-    uint32_t block_bytes = 0;              // of a block's source pages
-    bool keeps = false;                    // Blocks::keep
-    std::unordered_set<uint64_t> written;  // the command's pages
+    Tile* here = tiles;                               // the core of the CPU that runs
+    uint32_t block_bytes = 0;                         // of a block's source pages
+    bool keeps = false;                               // Blocks::keep
+    std::unordered_set<uint64_t> written;             // the command's pages
+    std::vector<std::unordered_set<uint64_t>> wrote;  // each command's, of whole pages
 
     // The first fault of a command, kept.
     bool check(bool fine, const char* format, ...) {
@@ -200,9 +208,18 @@ namespace {
         void consume(uint32_t) {
         }
 
-        // The writes leave L1 now, as late as they may.
-        bool flushed(uint32_t, uint32_t) {
+        // The reads land now, or the writes leave L1: as late as they may.
+        bool flushed(uint32_t what, uint32_t) {
             yield();
+            if (what == kFlushReads) {
+                for (std::vector<Access>& under_way : here->tagged) {
+                    for (const Access& access : under_way) {
+                        land(access);
+                    }
+                    under_way.clear();
+                }
+                return true;
+            }
             for (const Access& access : here->sent) {
                 if (uint8_t* const to = dram(access, true)) {
                     std::memcpy(to, l1(access.l1), access.bytes);
@@ -216,7 +233,8 @@ namespace {
 }  // namespace
 
 namespace km {
-    constexpr uint32_t kFlushSent = 1, kStWriter = 0;
+    constexpr uint32_t kFlushReads = 0, kFlushSent = 1, kStWriter = 0, kStReader = 0;
+    constexpr uint32_t kGaveBadItem = 0, kWhereData = 0;
 
     struct Block {
         const uint32_t* words;
@@ -272,8 +290,14 @@ inline void noc_async_read_set_trid(uint32_t to) {
 }
 
 // The page comes when its tag is found flushed; until then its place holds other bytes.
+void read_whole(const Access& access);
+
 inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
     const Access access{from, to, bytes};
+    if (!here->rooms.empty()) {
+        read_whole(access);
+        return;
+    }
     const uint32_t tag = here->tag;
     const Zone& source = here->source;
     const Zone ring{source.at + (tag - 1) * block_bytes, block_bytes};
@@ -351,8 +375,42 @@ struct km_command_t {
     uint32_t a7, a8;
 };
 
-inline void noc_async_write(uint32_t, uint64_t, uint32_t) {
-    check(false, "a write that is no block's");
+// Whole pages: in the command's own room, and each page of the target written once.
+void read_whole(const Access& access) {
+    const auto& [from, to, bytes] = access;
+    ++counts.reads;
+    counts.read_bytes += bytes;
+    if (
+        sound(access, 64) && dram(access, false) != nullptr &&
+        check(here->rooms.back().holds(to, bytes), "a read out of its command's room")
+    ) {
+        std::memset(l1(to), 0xA5, bytes);
+        std::vector<Access>& under_way = here->tagged[here->tag];
+        under_way.push_back(access);
+        counts.tagged = std::max<uint64_t>(counts.tagged, under_way.size());
+        check(under_way.size() <= NOC_MAX_TRANSACTION_ID_COUNT, "a counter overflows");
+    }
+}
+
+inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
+    read_whole({from, to, bytes});
+}
+
+inline void noc_async_write(uint32_t from, uint64_t to, uint32_t bytes) {
+    const Access access{to, from, bytes};
+    const uint32_t command = here->ended[running % kCpus];
+    ++counts.writes;
+    counts.written_bytes += bytes;
+    if (
+        check(command < here->rooms.size(), "a write before its command's room") &&
+        sound(access, 16) && dram(access, true) != nullptr &&
+        check(
+            here->rooms[command].holds(from, bytes), "a write out of its command's room"
+        ) &&
+        check(wrote[command].insert(to).second, "a page is written twice")
+    ) {
+        here->sent.push_back(access);
+    }
 }
 
 inline void noc_async_write_barrier() {
@@ -382,6 +440,8 @@ inline void run_rows(
     }
 }
 
+#include "../../src/komorebi_nn/kernels/common/write.hpp"
+#include "../../src/komorebi_nn/kernels/map/read.hpp"
 #include "../../src/komorebi_nn/kernels/move/blocks.hpp"
 #include "../../src/komorebi_nn/kernels/move/runs.hpp"
 
@@ -411,14 +471,11 @@ namespace {
             return;
         }
         const Blocks& p = *reinterpret_cast<const Blocks*>(uintptr_t(arena));
-        if (p.way == kWholePages) {
-            return;
-        }
         const uint32_t item = p.from.side.item;
         const uint32_t from_bytes = p.from.slots * p.from.bytes;
         const uint32_t to_bytes = p.to.slots * p.to.bytes;
         std::optional<Runs> runs;
-        if (p.way != kTurnTiles) {
+        if (p.way != kTurnTiles && p.nests == 0) {
             runs.emplace(
                 p, arena + p.at_tables, p.way == kTurnThenCopy, p.way == kCopyThenTurn
             );
@@ -426,7 +483,11 @@ namespace {
         const auto copy = [&](uint32_t from, uint32_t to) {
             here->copy_from = {from, from_bytes};
             here->copy_to = {to, to_bytes};
-            runs->copy(from, to);
+            if (runs) {
+                runs->copy(from, to);
+            } else {
+                copy_nests(p, from, to);
+            }
         };
         const auto turn = [&](uint32_t from, uint32_t to, uint32_t pages) {
             for (; pages != 0; --pages) {
@@ -462,7 +523,7 @@ namespace {
     // The parts of the arena the plan gave, one after another and none in another.
     void check_places(const Blocks& p, Tile& tile) {
         const uint32_t arena = tile.arena;
-        const bool tables = p.way != kTurnTiles && p.way != kWholePages && p.nests == 0;
+        const bool tables = p.way != kTurnTiles && p.nests == 0;
         block_bytes = p.from.slots * p.from.bytes;
         keeps = p.keep != 0;
         const uint32_t made = p.to.slots * p.to.bytes;
@@ -473,8 +534,7 @@ namespace {
             {arena + p.at_tables, tables ? kTableBytes : 0},
             {arena + p.at_stage, p.stages * p.stage_bytes},
             tile.source,
-            p.way == kWholePages ? Zone{tile.source.at + tile.source.bytes, 0}
-                                 : tile.target
+            tile.target
         };
         uint32_t end = arena;
         for (const Zone& zone : zones) {
@@ -489,11 +549,6 @@ namespace {
                 s->rings - 1 < kMostRings && s->slots != 0, "%u blocks held", s->rings
             );
         }
-        check(
-            p.way != kWholePages ||
-                (tile.source.at == tile.target.at && block_bytes == made),
-            "whole pages of two sizes"
-        );
         const uint32_t stage = p.way == kTurnThenCopy ? block_bytes : made;
         check(
             p.stage_bytes == 0 || p.stage_bytes == stage, "%u of stage", p.stage_bytes
@@ -538,7 +593,68 @@ namespace {
             under_way.clear();
         }
         tile.sent.clear();
+        tile.rooms.clear();
         tile.tag = 0;
+        std::fill_n(tile.ended, kCpus, 0);
+        std::fill_n(&tile.ends[0][0], kCpus * 2, 0);
+        tile.behind = {};
+    }
+
+    // A buffer that mover A drains, as Ahead asks for it (common/leave.hpp's Told).
+    struct Told {
+        Tile* tile;
+        uint32_t buffer, from;
+
+        Told(Core& core, uint32_t buffer, bool by_pack) :
+            tile(&tiles[core.me]), buffer(buffer), from(by_pack ? 1 : 2) {
+        }
+
+        uint32_t unread() const {
+            return nn::unread(buffer);
+        }
+
+        uint32_t pages() const {
+            return tile->buffers[buffer].fifo_num_pages;
+        }
+
+        bool over() const {
+            return tile->ended[from] >= tile->ended[0];
+        }
+
+        bool out() const {
+            return tile->ended[1] >= tile->ended[0];
+        }
+
+        uint32_t left() const {
+            return tile->ends[from][tile->ended[0] & 1] - tile->buffers[buffer].acked;
+        }
+
+        void pop() const {
+            cb_pop_front(buffer, 1);
+        }
+    };
+
+    // Which notes the room it finds for a command.
+    class Way : public WayOf<Core, Told> {
+    public:
+        Way(Core& core, Tile& tile) :
+            WayOf(core, tile.behind, kFreed, kDrained), tile_(&tile) {
+        }
+
+        bool claim(uint32_t need, uint32_t all, uint32_t& at) {
+            const bool fine = Ahead::claim(need, all, at);
+            tile_->rooms.push_back({tile_->arena + at, need});
+            return fine;
+        }
+
+    private:
+        Tile* tile_;
+    };
+
+    // A CPU's part of a command is done; `buffer` is the one it fills for mover A.
+    void ends(Tile& tile, uint32_t cpu, uint32_t buffer) {
+        tile.ends[cpu][(tile.ended[cpu] + 1) & 1] = tile.buffers[buffer].received;
+        ++tile.ended[cpu];
     }
 
     void check_end(const Tile& tile) {
@@ -549,6 +665,67 @@ namespace {
         for (const Buffer& buffer : tile.buffers) {
             check(buffer.received == buffer.acked, "a token is left");
         }
+    }
+
+    // What a run works on: the memory's image and the storages it may touch.
+    void open_image(
+        uint8_t* bytes,
+        uint32_t from,
+        uint32_t bank_count,
+        const int64_t* more,
+        int area_count
+    ) {
+        image = bytes;
+        base = from;
+        banks = bank_count;
+        areas.clear();
+        for (int i = 0; i < area_count; ++i, more += 5) {
+            areas.push_back({
+                uint32_t(more[0]),
+                uint32_t(more[1]),
+                uint64_t(more[2]),
+                uint32_t(more[3]),
+                uint32_t(more[4])
+            });
+        }
+        wrong[0] = 0;
+        counts = {};
+        written.clear();
+        idle = 0;
+        left.clear();
+    }
+
+    void start_core(uint32_t rank) {
+        static std::vector<uint8_t> stacks(kCpus * kMostCores * kStack);
+        for (uint32_t i = kCpus * rank; i < kCpus * (rank + 1); ++i) {
+            getcontext(&cpus[i]);
+            cpus[i].uc_stack = {stacks.data() + i * kStack, 0, kStack};
+            makecontext(&cpus[i], run_part, 0);
+            left.push_back(i);
+        }
+    }
+
+    // All CPUs, a random one at a time, to their ends; the first fault, or null.
+    const char* run_all(uint32_t cores, uint64_t* totals) {
+        while (wrong[0] == 0 && !left.empty()) {
+            running = left[dice() % left.size()];
+            here = &tiles[running / kCpus];
+            swapcontext(&all, &cpus[running]);
+        }
+        for (uint32_t rank = 0; rank < cores && wrong[0] == 0; ++rank) {
+            check_end(tiles[rank]);
+        }
+        const uint64_t made[] = {
+            counts.reads,
+            counts.read_bytes,
+            counts.writes,
+            counts.written_bytes,
+            counts.runs,
+            counts.turns,
+            counts.tagged
+        };
+        std::memcpy(totals, made, sizeof(made));
+        return wrong[0] == 0 ? nullptr : wrong;
     }
 
 }  // namespace
@@ -583,26 +760,8 @@ const char* nn_run_blocks(
     uint32_t size,
     uint64_t* totals
 ) {
-    static std::vector<uint8_t> stacks(kCpus * kMostCores * kStack);
     static std::vector<Core> kernels(kMostCores);
-    image = bytes;
-    base = from;
-    banks = bank_count;
-    areas.clear();
-    for (int i = 0; i < area_count; ++i, more += 5) {
-        areas.push_back({
-            uint32_t(more[0]),
-            uint32_t(more[1]),
-            uint64_t(more[2]),
-            uint32_t(more[3]),
-            uint32_t(more[4])
-        });
-    }
-    wrong[0] = 0;
-    counts = {};
-    written.clear();
-    idle = 0;
-    left.clear();
+    open_image(bytes, from, bank_count, more, area_count);
     for (uint32_t rank = 0; rank < cores; ++rank) {
         Tile& tile = tiles[rank];
         begin(tile);
@@ -628,9 +787,7 @@ const char* nn_run_blocks(
         const uint32_t arena = tile.arena;
         parts[kCpus * rank] = [=, &core] {
             check(
-                read_blocks(
-                    core, given, arena, {kWork, kReady, kDrained, kFreed}, rank, cores
-                ),
+                read_blocks(core, given, arena, {kWork, kDrained, kFreed}, rank, cores),
                 "mover A gave up"
             );
         };
@@ -639,35 +796,106 @@ const char* nn_run_blocks(
         };
         parts[kCpus * rank + 2] = [=, &core] {
             check(
-                write_blocks(core, given, arena, kReady, kDone, kFreed, rank, cores),
+                write_blocks(core, given, arena, kDone, kFreed, rank, cores),
                 "mover B gave up"
             );
         };
-        for (uint32_t i = kCpus * rank; i < kCpus * (rank + 1); ++i) {
-            getcontext(&cpus[i]);
-            cpus[i].uc_stack = {stacks.data() + i * kStack, 0, kStack};
-            makecontext(&cpus[i], run_part, 0);
-            left.push_back(i);
-        }
+        start_core(rank);
     }
-    while (wrong[0] == 0 && !left.empty()) {
-        running = left[dice() % left.size()];
-        here = &tiles[running / kCpus];
-        swapcontext(&all, &cpus[running]);
+    return run_all(cores, totals);
+}
+
+// Runs moves of whole pages in a row, all on core 0 and up: `about` holds each one's
+// cores, room and block's bytes, `blocks` 1024 bytes for each block.
+const char* nn_run_pages(
+    uint8_t* bytes,
+    uint32_t from,
+    uint32_t bank_count,
+    const int64_t* more,
+    int area_count,
+    uint32_t count,
+    const uint32_t* about,
+    const uint8_t* blocks,
+    uint64_t* totals
+) {
+    static std::vector<Core> kernels(kMostCores);
+    open_image(bytes, from, bank_count, more, area_count);
+    wrote.assign(count, {});
+    uint32_t most = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        most = std::max(most, about[3 * i]);
     }
-    for (uint32_t rank = 0; rank < cores && wrong[0] == 0; ++rank) {
-        check_end(tiles[rank]);
+    for (uint32_t rank = 0; rank < most; ++rank) {
+        Tile& tile = tiles[rank];
+        Core& core = kernels[rank];
+        begin(tile);
+        core.me = rank;
+        // every core has every command: one of fewer cores is empty on the others
+        const auto each = [=, &tile, &core](uint32_t cpu, uint32_t buffer, auto part) {
+            for (uint32_t i = 0; i < count; ++i) {
+                core.wait([&] {  // the runtime hands on the next one, no third
+                    return (
+                        cpu != 0
+                            ? tile.ended[0] >= i
+                            : tile.ended[1] + 1 >= i && tile.ended[2] + 1 >= i
+                    );
+                });
+                const uint32_t* const one = about + 3 * i;
+                check(
+                    part(one, blocks + 1024 * i, rank < one[0]), "CPU %u gave up", cpu
+                );
+                ends(tile, cpu, buffer);
+            }
+        };
+        parts[kCpus * rank] = [=, &tile, &core] {
+            each(0, kWork, [&](const uint32_t* one, const uint8_t* block, bool has) {
+                const bool odd = tile.ended[0] % 2 != 0;
+                Way way(core, tile);
+                if (!has) {
+                    uint32_t at = 0;
+                    const bool fine = way.claim(4096, kArenaLeast, at);
+                    way.leave(at, 4096, 1, 0);
+                    return fine;
+                }
+                const auto* const words = reinterpret_cast<const uint32_t*>(block);
+                return read_map(
+                    core,
+                    km::Block{words, one[2]},
+                    tile.arena,
+                    one[1],
+                    kArenaLeast,
+                    way,
+                    {kWork, kFreed, kDrained, kReady},
+                    true,
+                    odd,
+                    rank,
+                    one[0],
+                    [] {
+                        return false;
+                    }
+                );
+            });
+            uint32_t at = 0;
+            check(
+                Way(core, tile).claim(kArenaLeast, kArenaLeast, at) && at == 0,
+                "what is owed does not come"
+            );
+        };
+        parts[kCpus * rank + 1] = [=] {
+            each(1, kDrained, [](const uint32_t*, const uint8_t*, bool) {
+                return true;
+            });
+        };
+        parts[kCpus * rank + 2] = [=, &core] {
+            each(2, kFreed, [&](const uint32_t*, const uint8_t*, bool has) {
+                return (
+                    (!has || write_slots(core, kReady, kFreed, true)) &&
+                    give(core, kFreed, 1)
+                );
+            });
+        };
+        start_core(rank);
     }
-    const uint64_t made[] = {
-        counts.reads,
-        counts.read_bytes,
-        counts.writes,
-        counts.written_bytes,
-        counts.runs,
-        counts.turns,
-        counts.tagged
-    };
-    std::memcpy(totals, made, sizeof(made));
-    return wrong[0] == 0 ? nullptr : wrong;
+    return run_all(most, totals);
 }
 }

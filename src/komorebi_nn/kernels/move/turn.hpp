@@ -138,7 +138,9 @@ namespace nn {
         const uint32_t bytes_;
     };
 
-    // The tokens' words are the blocks' numbers in this core + 1.
+    // The tokens' words are the blocks' numbers in this core + 1. kTables: the copies
+    // are Runs' tables, else loops around a run.
+    template <bool kTables>
     inline void move_blocks(
         km::Compute& compute, uint32_t work, uint32_t done, uint32_t drained
     ) {
@@ -149,14 +151,26 @@ namespace nn {
         invalidate_l1_cache();
         const Blocks& p = *reinterpret_cast<const Blocks*>(arena);
         const uint8_t way = p.way;
-        if (way == kWholePages) {
-            return;
-        }
         Turner turner(p.from.side.item == 2);
 #if defined(TRISC_PACK)
-        const Runs runs(
-            p, arena + p.at_tables, way == kTurnThenCopy, way == kCopyThenTurn
-        );
+        const auto copies = [&] {
+            if constexpr (kTables) {
+                return (
+                    Runs(
+                        p, arena + p.at_tables, way == kTurnThenCopy, way == kCopyThenTurn
+                    )
+                );
+            } else {
+                return 0;
+            }
+        }();
+        const auto copy = [&](uint32_t from, uint32_t to) {
+            if constexpr (kTables) {
+                return copies.copy(from, to);
+            } else {
+                return copy_nests(p, from, to);
+            }
+        };
 #endif
         for (uint32_t word = 0; take(compute, work, word) && word != kEnd;) {
             uint32_t from = block_at(p.from, arena, word - 1);
@@ -170,7 +184,7 @@ namespace nn {
                     ckernel::tensix_sync();
                 }
                 invalidate_l1_cache();
-                settle_stores(runs.copy(from, way == kCopyRuns ? to : stage));
+                settle_stores(copy(from, way == kCopyRuns ? to : stage));
             }
 #endif
             if (way == kCopyThenTurn) {
@@ -188,7 +202,7 @@ namespace nn {
             if (way == kTurnThenCopy) {
                 ckernel::tensix_sync();
                 invalidate_l1_cache();
-                settle_stores(runs.copy(stage, to));
+                settle_stores(copy(stage, to));
             }
             if (!give(compute, drained, 1) || !give(compute, done, word)) {
                 break;

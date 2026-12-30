@@ -21,7 +21,10 @@ namespace nn {
         // not 0: the first rows of `count` tiles, side by side from element `page` of a
         // dense target on; half a row's bytes, which are a face's own row
         uint32_t half;
-        uint32_t pad[8];
+        // write_slots' `asked`: the transaction id of the reads for the slots of one
+        // token, and whether no token follows it
+        uint32_t tag, last;
+        uint32_t pad[6];
     };
 
     static_assert(sizeof(Slot) == 64);

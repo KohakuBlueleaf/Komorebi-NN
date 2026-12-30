@@ -218,8 +218,39 @@ namespace nn {
         uint32_t turns_[kMostLoops] = {};
     };
 
-    // A block's copies: every run of group 0 at every sum of the other groups' offsets.
-    // The group with the most rows at equal distances gives the rows copied together.
+#if defined(TRISC_PACK) || defined(NN_HOST_ROWS)  // where there is a run_rows()
+    // One block of even copies, loops around a run, from its pages at `from` to those
+    // at `to`: the place of the last run stored.
+    __attribute__((noinline)) inline uint32_t copy_nests(
+        const Blocks& p, uint32_t from, uint32_t to
+    ) {
+        const Nest& rows = p.nest[0];
+        uint32_t turns[kMostNests] = {};
+        from += p.run_from;
+        for (;;) {
+            run_rows(from, to, p.run_bytes, rows.n, rows.from, rows.to);
+            const uint32_t end = to + (rows.n - 1) * rows.to;
+            for (uint32_t i = 1;; ++i) {
+                if (i == p.nests) {
+                    return end;
+                }
+                const Nest& nest = p.nest[i];
+                from += nest.from;
+                to += nest.to;
+                if (++turns[i] < nest.n) {
+                    break;
+                }
+                from -= nest.n * nest.from;
+                to -= nest.n * nest.to;
+                turns[i] = 0;
+            }
+        }
+    }
+
+#endif
+
+    // Copies that are no loops around a run, as tables: group 0's runs at every sum
+    // of the others' offsets, the rows at equal distances copied together.
     class Runs {
     public:
         Runs(const Blocks& p, uintptr_t tables, bool turned_from, bool turned_to) :
@@ -229,9 +260,6 @@ namespace nn {
             runs_(reinterpret_cast<Rows*>(tables)),
             rows_(runs_ + kMostRuns),
             offsets_(reinterpret_cast<Offset*>(rows_ + kMostRows)) {
-            if (p.way == kTurnTiles || p.nests != 0) {
-                return;
-            }
             uint32_t chosen = 0, most = find_runs(true);
             for (uint32_t group = 1; group < p.groups; ++group) {
                 const uint32_t together = find_rows(group);
@@ -274,36 +302,6 @@ namespace nn {
         // One block, from its pages at `from` to those at `to`: the place of
         // the last run stored.
         uint32_t copy(uint32_t from, uint32_t to) const {
-            return p_.nests != 0 ? copy_nest(from, to) : copy_tables(from, to);
-        }
-
-    private:
-        __attribute__((noinline)) uint32_t copy_nest(uint32_t from, uint32_t to) const {
-            const Nest& rows = p_.nest[0];
-            uint32_t turns[kMostNests] = {};
-            from += p_.run_from;
-            for (;;) {
-                run_rows(from, to, p_.run_bytes, rows.n, rows.from, rows.to);
-                const uint32_t end = to + (rows.n - 1) * rows.to;
-                for (uint32_t i = 1;; ++i) {
-                    if (i == p_.nests) {
-                        return end;
-                    }
-                    const Nest& nest = p_.nest[i];
-                    from += nest.from;
-                    to += nest.to;
-                    if (++turns[i] < nest.n) {
-                        break;
-                    }
-                    from -= nest.n * nest.from;
-                    to -= nest.n * nest.to;
-                    turns[i] = 0;
-                }
-            }
-        }
-
-        __attribute__((noinline)) uint32_t
-        copy_tables(uint32_t from, uint32_t to) const {
             const uint32_t item = p_.from.side.item;
             uint32_t end = to;
             for (uint32_t i = 0; i < offset_count_; ++i) {

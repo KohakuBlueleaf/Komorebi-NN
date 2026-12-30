@@ -27,10 +27,10 @@ class Local(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """A handler for each family: `copy` any strided view, `blocks` pages made of others,
-    `map` steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
-    over them, `scatter` updates by an index, `sort` and `topk_tiles` orders,
-    `scan` and `scan_tiles` running sums, `nonzero` places, `pool` windows' largest."""
+    """`copy` any strided view, `blocks` and `uneven_blocks` pages made of others, `map`
+    steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax` over
+    them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `scan` and
+    `scan_tiles` running sums, `nonzero` places, `pool` windows' largest."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -212,7 +212,7 @@ class Local(
 
     @km.handler
     def blocks(self):
-        """One nn::Blocks, the command's block."""
+        """One nn::Blocks, the command's block: tiles turned, copies as loops."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -224,7 +224,7 @@ class Local(
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
-            const nn::BlockTokens tokens{work, ready, drained, freed};
+            const nn::BlockTokens tokens{work, drained, freed};
             return nn::read_blocks(
                     movement, block, at, tokens, rank, size
                 ) && nn::leave(movement, left_a, left_b);
@@ -232,7 +232,6 @@ class Local(
             takes=[
                 self.arena,
                 self.work,
-                self.ready,
                 self.drained,
                 self.freed,
                 rank,
@@ -245,7 +244,7 @@ class Local(
         km.cxx(
             """
             #include "../../move/turn.hpp"
-            nn::move_blocks(compute, work, done, drained);
+            nn::move_blocks<false>(compute, work, done, drained);
             """,
             takes=[self.work, self.done, self.drained],
         )
@@ -259,12 +258,74 @@ class Local(
             }
             const uint32_t at = get_write_ptr(arena);
             return nn::write_blocks(
-                    movement, block, at, ready, done, freed, rank, size
+                    movement, block, at, done, freed, rank, size
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
-                self.ready,
+                self.done,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def uneven_blocks(self):
+        """One nn::Blocks, the command's block: copies that are no loops, by tables."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../move/blocks.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena);
+            const nn::BlockTokens tokens{work, drained, freed};
+            return nn::read_blocks(
+                    movement, block, at, tokens, rank, size
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.drained,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../move/turn.hpp"
+            nn::move_blocks<true>(compute, work, done, drained);
+            """,
+            takes=[self.work, self.done, self.drained],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../move/blocks.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena);
+            return nn::write_blocks(
+                    movement, block, at, done, freed, rank, size
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
                 self.done,
                 self.freed,
                 rank,
@@ -277,7 +338,8 @@ class Local(
 
     @km.handler
     def map(self):
-        """A program of steps on each element of its inputs."""
+        """A program of steps on each element of its inputs; command.a1: whole pages that
+        go as they are, from mover to mover."""
         rank = self.rank
         size = self.size
         km.cxx(
@@ -298,14 +360,28 @@ class Local(
                 return km::overlay_members_held(control, number) ||
                     km::Overlay(movement, NN_RARE_STEPS).load();
             };
-            const nn::MapTokens tokens{work, freed, drained};
+            const nn::MapTokens tokens{work, freed, drained, ready};
+            const uint32_t batches = command.a0;
+            const bool as_they_are = command.a1 != 0;
             return nn::read_map(
-                core, block, at, command.a0, all, way, tokens, rank, size, load
+                core,
+                block,
+                at,
+                batches,
+                all,
+                way,
+                tokens,
+                as_they_are,
+                command.sequence % 2 != 0,
+                rank,
+                size,
+                load
             );
             """,
             takes=[
                 self.arena,
                 self.work,
+                self.ready,
                 self.freed,
                 self.drained,
                 rank,
@@ -318,11 +394,13 @@ class Local(
             """
             #include "../../map/compute.hpp"
             using nn::MapCompute;
-            nn::run_block<
-                MapCompute<ckernel::DstSync::SyncFull>,
-                MapCompute<ckernel::DstSync::SyncHalf>>(
-                compute, {work, 0, drained}, done, NN_RARE_STEPS
-            );
+            if (command.a1 == 0) {
+                nn::run_block<
+                    MapCompute<ckernel::DstSync::SyncFull>,
+                    MapCompute<ckernel::DstSync::SyncHalf>>(
+                    compute, {work, 0, drained}, done, NN_RARE_STEPS
+                );
+            }
             """,
             takes=[self.work, self.done, self.drained],
         )
@@ -333,11 +411,13 @@ class Local(
             if (!nn::enter(movement, command)) {
                 return false;
             }
+            const bool as_they_are = command.a1 != 0;
+            const uint32_t slots = as_they_are ? ready : done;
             // the last token: this mover is out of the command's room
-            return nn::write_slots(movement, done, freed) &&
+            return nn::write_slots(movement, slots, freed, as_they_are) &&
                 nn::give(movement, freed, 1);
             """,
-            takes=[self.done, self.freed],
+            takes=[self.done, self.ready, self.freed],
             on="mover_b",
         )
 

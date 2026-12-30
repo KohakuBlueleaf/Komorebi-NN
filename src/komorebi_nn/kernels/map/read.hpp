@@ -85,20 +85,191 @@ namespace nn {
     // Of a kernel that begins with every token its own and ends when all are taken.
     struct NoWay {};
 
-    template <typename Core, typename Way = NoWay>
-    class MapReader {
+    // A core's batches going round in its arena: each one's room, and what mover B
+    // still owes of them.
+    template <typename Core, typename Way>
+    class Rounds {
     public:
         static constexpr bool kGoesAhead = !std::is_same_v<Way, NoWay>;
 
+        Rounds(Core& core, uint32_t arena, const MapTokens& tokens, Way way) :
+            core_(core), way_(way), arena_(arena), tokens_(tokens) {
+        }
+
+        // Leaves the command with its last batches still to be made and written: its
+        // room is `need` bytes at `place` of the arena.
+        void leave(uint32_t place, uint32_t need) {
+            // two commands' always fit
+            static_assert(2 * (kBatches * kMapOutputs + 1) <= 66);
+            way_.leave(place, need, out_ * outputs_ + 1, 0);
+        }
+
+    protected:
+        // Each batch has `bytes` of pages, and mover B frees each of its `outputs`.
+        void begin(uint32_t bytes, uint32_t outputs) {
+            bytes_ = bytes;
+            outputs_ = outputs;
+        }
+
+        // The next batch's room, once its last outputs are written; null: gave up.
+        __attribute__((noinline)) Batch* next() {
+            if (out_ == kBatches) {
+                if (!written()) {
+                    return nullptr;
+                }
+                --out_;
+            }
+            Batch& batch = reinterpret_cast<Batch*>(arena_ + kBatchesAt)[turn_];
+            batch.data = arena_ + kDataAt + turn_ * bytes_;
+            turn_ = turn_ + 1 == kBatches ? 0 : turn_ + 1;
+            ++number_;
+            return &batch;
+        }
+
+        // Asks for `count` pages of a storage from `page` on, side by side at `to`.
+        static __attribute__((noinline)) void ask(
+            uint32_t address, uint32_t page, uint32_t count, uint32_t bytes, uint32_t to
+        ) {
+            for (; count != 0; --count, ++page, to += bytes) {
+                noc_async_read_one_packet(page_noc(address, page, bytes, 0), to, bytes);
+            }
+        }
+
+        // Every read asked for so far is there.
+        __attribute__((noinline)) bool arrived() {
+            return NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader));
+        }
+
+        // Waits until the oldest batch's outputs are written.
+        bool written() {
+            uint32_t word = 0;
+            if constexpr (kGoesAhead) {
+                if (!way_.settled() && !way_.told(false)) {
+                    return false;
+                }
+            }
+            for (uint32_t i = 0; i < outputs_; ++i) {
+                if (!take(core_, tokens_.freed, word)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        Core& core_;
+        Way way_;
+        const uint32_t arena_;
+        const MapTokens tokens_;
+        uint32_t bytes_ = 0, outputs_ = 0;
+        uint32_t turn_ = 0, out_ = 0;  // the next batch, and those handed out
+        uint32_t number_ = 0;          // batches begun
+    };
+
+    // Whole pages that go as they are (PagePart), from this mover to the other, which
+    // waits for the reads: this one goes on. odd: of two commands in a row, one is.
+    template <typename Core, typename Way>
+    class PageMover : public Rounds<Core, Way> {
+    public:
+        using Rounds<Core, Way>::Rounds;
+
+        // The part of core `rank` of `size`; false: it gave up.
+        bool run(const MapHead& head, bool odd, uint32_t rank, uint32_t size) {
+            const PagePart* part = reinterpret_cast<const PagePart*>(&head + 1);
+            const MapShare share = share_of(head, rank, size);
+            const uint32_t bytes = head.made;
+            this->begin(head.batch * bytes, 1);
+            uint32_t at = share.first;
+            for (; at >= part->pages; ++part) {
+                at -= part->pages;
+            }
+            PageWalk from, to;
+            const auto begin = [&](uint32_t page) __attribute__((noinline)) {
+                from.begin(part->source, part->first_from, page);
+                to.begin(part->target, part->first_to, page);
+            };
+            begin(at);
+            uint32_t rest = part->pages - at;
+            for (uint32_t left = share.count; left != 0;) {
+                const uint32_t turn = this->turn_;
+                Batch* const batch = this->next();
+                if (batch == nullptr) {
+                    return false;
+                }
+                Slot* const slots = (
+                    reinterpret_cast<Slot*>(
+                        arena_ + kPageSlotsAt + turn * kPageSlotBytes
+                    )
+                );
+                const uint32_t tag = 1 + turn + (odd ? kBatches : 0);
+                noc_async_read_set_trid(tag);
+                Slot* slot = slots - 1;
+                uint32_t data = batch->data;     // where the next page read goes
+                uint32_t held = kNone, in = 0;   // the last one read, and its place
+                uint32_t page = kNone, out = 0;  // what would go on the slot at hand
+                for (uint32_t n = least(left, head.batch); n != 0; --n, --left) {
+                    if (rest == 0) {
+                        ++part;
+                        begin(0);
+                        rest = part->pages;
+                        held = page = kNone;
+                    }
+                    if (from.page != held) {  // one that is repeated comes in a row
+                        held = from.page;
+                        in = data;
+                        this->ask(part->from, held, 1, bytes, in);
+                        data += bytes;
+                    }
+                    if (to.page != page || in != out) {
+                        ++slot;
+                        slot->data = in;
+                        slot->page = to.page;
+                        slot->count = 0;
+                        slot->address = part->to;
+                        slot->bytes = bytes;
+                        slot->offset = slot->part = slot->half = 0;
+                    }
+                    ++slot->count;
+                    page = to.page + 1;
+                    out = in + bytes;
+                    from.go(1);
+                    to.go(1);
+                    --rest;
+                }
+                slots->tag = tag;
+                slots->last = left == 0;
+                ++out_;
+                noc_async_read_set_trid(0);  // the last read is counted from here on
+                const uint32_t first = reinterpret_cast<uint32_t>(slots);
+                if (!give(core_, tokens_.ready, first + (slot - slots))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+    private:
+        static constexpr uint32_t kNone = ~0u;  // no page's number
+
+        using Rounds<Core, Way>::core_;
+        using Rounds<Core, Way>::arena_;
+        using Rounds<Core, Way>::tokens_;
+        using Rounds<Core, Way>::out_;
+    };
+
+    template <typename Core, typename Way = NoWay>
+    class MapReader : public Rounds<Core, Way> {
+        using Base = Rounds<Core, Way>;
+
+    public:
+        using Base::kGoesAhead;
+
         // The block's words lie at `arena` + kBlockAt.
         MapReader(Core& core, uint32_t arena, const MapTokens& tokens, Way way = {}) :
-            core_(core),
-            way_(way),
-            arena_(arena),
-            tokens_(tokens),
+            Base(core, arena, tokens, way),
             block_(arena + kBlockAt),
             areas_(block_),
             lists_(core, arena, kMapRoom, tokens.work, tokens.drained) {
+            this->begin(areas_.end, block_.head->outputs);
         }
 
         // The outputs' pages that core `rank` of `size` makes. `load` brings the code
@@ -124,15 +295,15 @@ namespace nn {
             return finish();
         }
 
-        // Leaves the command with its last batches still to be made and written: its
-        // room is `need` bytes at `place` of the arena.
-        void leave(uint32_t place, uint32_t need) {
-            // two commands' always fit
-            static_assert(2 * (kBatches * kMapOutputs + 1) <= 66);
-            way_.leave(place, need, out_ * block_.head->outputs + 1, 0);
-        }
-
     protected:
+        using Base::arena_;
+        using Base::core_;
+        using Base::next;
+        using Base::number_;
+        using Base::out_;
+        using Base::tokens_;
+        using Base::written;
+
         // The outputs' pages [first, end).
         bool make(uint32_t first, uint32_t end) {
             const MapHead& head = *block_.head;
@@ -149,21 +320,6 @@ namespace nn {
                 first += batch->count;
             }
             return true;
-        }
-
-        // The next batch's room, once its last outputs are written; null: gave up.
-        Batch* next() {
-            if (out_ == kBatches) {
-                if (!written()) {
-                    return nullptr;
-                }
-                --out_;
-            }
-            Batch& batch = reinterpret_cast<Batch*>(arena_ + kBatchesAt)[turn_];
-            batch.data = arena_ + kDataAt + turn_ * areas_.end;
-            turn_ = turn_ + 1 == kBatches ? 0 : turn_ + 1;
-            ++number_;
-            return &batch;
         }
 
         // A filled batch, to compute once its reads have landed.
@@ -196,7 +352,7 @@ namespace nn {
         // Every read asked for so far is there; the first time, the elements that serve
         // all pages go into the block, where math takes them once it has a batch.
         bool landed() {
-            if (!NN_TIMED(kReads, core_.flushed(km::kFlushReads, km::kStReader))) {
+            if (!this->arrived()) {
                 return false;
             }
             if (holds_) {
@@ -442,45 +598,23 @@ namespace nn {
             const MapInput& input, uint32_t first, uint32_t count, uint32_t data
         ) {
             const uint32_t bytes = kPageItems << item_shift(input.type);
+            if (input.reading == kDirect) {
+                this->ask(input.address, input.first + first, count, bytes, data);
+                return;
+            }
+            PageWalk walk;
+            walk.begin(
+                *reinterpret_cast<const Jumps*>(block_.scalars + input.item),
+                input.first,
+                first
+            );
             while (count != 0) {
-                uint32_t page = first, n = count;
-                if (input.reading == kPaged) {
-                    const Jumps& jumps = (
-                        *reinterpret_cast<const Jumps*>(block_.scalars + input.item)
-                    );
-                    uint32_t turn = first / jumps.run;
-                    page = first - turn * jumps.run;
-                    n = least(count, jumps.run - page);
-                    for (const Jumps::Level& level : jumps.levels) {
-                        const uint32_t next = turn / level.count;
-                        page += (turn - next * level.count) * level.step;
-                        turn = next;
-                    }
-                }
-                first += n;
+                const uint32_t n = least(count, walk.side_by_side);
+                this->ask(input.address, walk.page, n, bytes, data);
+                walk.go(n);
+                data += n * bytes;
                 count -= n;
-                for (page += input.first; n != 0; --n, ++page, data += bytes) {
-                    noc_async_read(
-                        page_noc(input.address, page, bytes, 0), data, bytes
-                    );
-                }
             }
-        }
-
-        // Waits until the oldest batch's outputs are written.
-        bool written() {
-            uint32_t word = 0;
-            if constexpr (kGoesAhead) {
-                if (!way_.settled() && !way_.told(false)) {
-                    return false;
-                }
-            }
-            for (uint32_t i = 0; i < block_.head->outputs; ++i) {
-                if (!take(core_, tokens_.freed, word)) {
-                    return false;
-                }
-            }
-            return true;
         }
 
         // Where a repeating input's kept pages are, and which of them page p is.
@@ -502,15 +636,9 @@ namespace nn {
             }
         };
 
-        Core& core_;
-        Way way_;
-        const uint32_t arena_;
-        const MapTokens tokens_;
         const Block block_;
         const Areas areas_;
         Lists<Core> lists_;
-        uint32_t turn_ = 0, out_ = 0;  // the next batch, and those handed out
-        uint32_t number_ = 0;          // batches begun
         bool holds_ = false;  // held elements are asked for, not yet in the block
         Kept* kept_ = nullptr;
         Again again_[kMapInputs];
@@ -524,8 +652,8 @@ namespace nn {
         return block.bytes != 0 && block.bytes <= kBlockBytes;
     }
 
-    // Mover A's part of `map`; `load`: MapReader::run's. batches: the bytes of its
-    // batches, behind which it needs nothing of the arena's `all`; 0: it needs all.
+    // Mover A's part of `map`. batches: its bytes of the arena's `all`, 0: it needs
+    // all; as_they_are: the block is of PageParts; odd: PageMover's.
     template <typename Core, typename Way, typename Load>
     __attribute__((noinline)) bool read_map(
         Core& core,
@@ -535,6 +663,8 @@ namespace nn {
         uint32_t all,
         Way way,
         const MapTokens& tokens,
+        bool as_they_are,
+        bool odd,
         uint32_t rank,
         uint32_t size,
         Load load
@@ -542,7 +672,23 @@ namespace nn {
         NN_PART();
         const uint32_t need = batches == 0 ? all : kDataAt + batches;
         uint32_t place = 0;
-        if (!way.claim(need, all, place) || !keep_block(block, base + place)) {
+        if (!way.claim(need, all, place)) {
+            return false;
+        }
+        if (as_they_are) {
+            PageMover<Core, Way> mover(core, base + place, tokens, way);
+            const auto& head = (
+                *reinterpret_cast<const MapHead*>(
+                    const_cast<const uint32_t*>(block.words)
+                )
+            );
+            if (!mover.run(head, odd, rank, size)) {
+                return false;
+            }
+            mover.leave(place, need);
+            return true;
+        }
+        if (!keep_block(block, base + place)) {
             return false;
         }
         MapReader<Core, Way> reader(core, base + place, tokens, way);

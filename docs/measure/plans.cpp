@@ -36,8 +36,12 @@ namespace {
     // Heads split from [B, S, parts H D]: part `at` of them.
     View heads(const Store& from, int64_t parts, int64_t at) {
         const int64_t each = kWidth / kHeads, line = parts * kWidth;
-        return {from, {kImages, kHeads, kTokens, each}, {kTokens * line, each, line, 1},
-                at * kWidth};
+        return {
+            from,
+            {kImages, kHeads, kTokens, each},
+            {kTokens * line, each, line, 1},
+            at * kWidth
+        };
     }
 
     template <typename Block>
@@ -67,8 +71,16 @@ int main() {
                 "ATTENTION = {'cores': %u, 'heads': %u, 'rows': %u, 'keys': %u, "
                 "'lines': %u, 'across': %u, 'ring': %u, "
                 "'block': (%u, %u), 'words': %zu}\n",
-                command.cores, p.heads, p.rows, p.keys, p.lines, p.across, p.ring,
-                p.block_rows, p.block_keys, command.block.size() / 4
+                command.cores,
+                p.heads,
+                p.rows,
+                p.keys,
+                p.lines,
+                p.across,
+                p.ring,
+                p.block_rows,
+                p.block_keys,
+                command.block.size() / 4
             );
         }
     }
@@ -88,8 +100,18 @@ int main() {
                 "'block': (%u, %u),\n    'memory': [('rows', %u), ('keys', %u), "
                 "('p', %u), ('d', %u), ('turned', %u), ('dq', %u), "
                 "('sums', %u), ('out', %u)]}\n",
-                commands.size(), command.cores, p.runs, p.block_rows, p.block_keys,
-                p.at_held, p.at_cast, p.at_p, p.at_d, p.at_turned, p.at_dq, p.at_sums,
+                commands.size(),
+                command.cores,
+                p.runs,
+                p.block_rows,
+                p.block_keys,
+                p.at_held,
+                p.at_cast,
+                p.at_p,
+                p.at_d,
+                p.at_turned,
+                p.at_dq,
+                p.at_sums,
                 p.at_out
             );
         }
@@ -101,15 +123,23 @@ int main() {
         const RowNorm p = block_of<RowNorm>(commands.at(0));
         std::printf(
             "NORM = {'cores': %u, 'rows': %u, 'wide': %u, 'held': %u}\n",
-            commands[0].cores, p.rows, p.wide, p.held
+            commands[0].cores,
+            p.rows,
+            p.wide,
+            p.held
         );
     }
     // one call of each other family (docs/measure/families.py)
     const std::map<Kernel, const char*> names{
-        {Kernel::move_copy, "copy"}, {Kernel::move_blocks, "blocks"},
-        {Kernel::map, "map"},        {Kernel::reduce, "reduce"},
-        {Kernel::scatter, "scatter"}, {Kernel::sort, "sort"},
-        {Kernel::reduce_tiles, "reduce_tiles"}
+        {Kernel::move_copy, "copy"},
+        {Kernel::move_blocks, "blocks"},
+        {Kernel::map, "map"},
+        {Kernel::reduce, "reduce"},
+        {Kernel::scatter, "scatter"},
+        {Kernel::sort, "sort"},
+        {Kernel::reduce_tiles, "reduce_tiles"},
+        {Kernel::move_pages, "map"},
+        {Kernel::move_uneven, "uneven_blocks"}
     };
     const auto told = [&](const char* name) {
         std::printf("%s = [", name);
@@ -140,7 +170,12 @@ int main() {
     plan_map(sum, {x, tiled(kBf16, sizes)}, {tiled(kBf16, sizes)}, {}, card, commands);
     told("MAP");
     plan_reduce(
-        {ReduceOp::sum, 3}, same, {x}, sizes, {tiled(kFp32, {1, 1, kWidth})}, card,
+        {ReduceOp::sum, 3},
+        same,
+        {x},
+        sizes,
+        {tiled(kFp32, {1, 1, kWidth})},
+        card,
         commands
     );
     told("REDUCE");

@@ -43,8 +43,8 @@ namespace nn {
 
     // How an input's elements come to the outputs' places.
     enum Reading : uint8_t {
-        kDirect,    // page p + first of the storage is page p of the outputs
-        kPaged,     // whole pages too, with jumps: Jumps at scalar number `item`
+        kDirect,  // page p + first of the storage is page p of the outputs
+        kPaged,   // whole pages too, with jumps: Jumps at scalar number `item`
         // one element, number `item` of page `first`, for all: mover A reads it and
         // leaves its bits, as a register has them, in `address`
         kHeld,
@@ -66,6 +66,74 @@ namespace nn {
             uint32_t count, step;
         } levels[kJumpLevels];
     };
+
+    // Goes over a view's pages in order: the storage's page that is the next one, and
+    // how many lie side by side from there on.
+    class PageWalk {
+    public:
+        // From the view's page `at` on; its first is the storage's page `first`.
+        __attribute__((noinline)) void begin(
+            const Jumps& jumps, uint32_t first, uint32_t at
+        ) {
+            jumps_ = &jumps;
+            // a division takes as long as a dozen other steps, and most give 0
+            uint32_t turn = at < jumps.run ? 0 : at / jumps.run;
+            const uint32_t inside = at - turn * jumps.run;
+            page = first + inside;
+            side_by_side = jumps.run - inside;
+#pragma GCC unroll 1
+            for (uint32_t i = 0; i < kJumpLevels; ++i) {
+                const Jumps::Level& level = jumps.levels[i];
+                const uint32_t next = turn < level.count ? 0 : turn / level.count;
+                at_[i] = turn - next * level.count;
+                page += at_[i] * level.step;
+                turn = next;
+            }
+        }
+
+        // n pages on, `side_by_side` at most.
+        void go(uint32_t n) {
+            page += n;
+            side_by_side -= n;
+            if (side_by_side == 0) {
+                jump();
+            }
+        }
+
+        uint32_t page, side_by_side;
+
+    private:
+        __attribute__((noinline)) void jump() {
+            side_by_side = jumps_->run;
+            page -= side_by_side;
+#pragma GCC unroll 1
+            for (uint32_t i = 0; i < kJumpLevels; ++i) {
+                const Jumps::Level& level = jumps_->levels[i];
+                page += level.step;
+                if (++at_[i] != level.count) {
+                    return;
+                }
+                page -= level.count * level.step;
+                at_[i] = 0;
+            }
+        }
+
+        const Jumps* jumps_;
+        uint32_t at_[kJumpLevels];
+    };
+
+    // Whole pages from storage to storage: a MapHead of no outputs, then `inputs`
+    // parts like this one; `pages` are those of all, `made` the bytes of one.
+    struct PagePart {
+        uint32_t from, to;              // bank addresses
+        uint32_t first_from, first_to;  // the first page's numbers in the storages
+        uint32_t pages;
+        Jumps source, target;
+    };
+
+    constexpr uint32_t kMostMoveParts = (
+        (kBlockBytes - sizeof(MapHead)) / sizeof(PagePart)
+    );
 
     // Whether an input's source is in the block, and its pages' places in the batch.
     constexpr bool walked(uint8_t reading) {

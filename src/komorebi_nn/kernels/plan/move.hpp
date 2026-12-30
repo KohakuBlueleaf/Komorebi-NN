@@ -273,7 +273,10 @@ namespace nn::plan {
     // Whether a page of the target is a page of the source, for every page.
     inline bool whole_pages(const Move& move) {
         const Side &from = move.from, &to = move.to;
-        if (move.gather || move.keep || from.tiles != to.tiles || from.divided) {
+        if (
+            move.gather || move.keep || from.tiles != to.tiles || from.divided ||
+            from.item != to.item
+        ) {
             return false;
         }
         const int32_t side = to.tiles ? 32 : kPageItems;
@@ -551,7 +554,8 @@ namespace nn::plan {
 
     inline Command command_of(const Blocks& blocks, const Card& card) {
         Command command;
-        command.kernel = Kernel::move_blocks;
+        const bool tables = blocks.way != kTurnTiles && blocks.nests == 0;
+        command.kernel = tables ? Kernel::move_uneven : Kernel::move_blocks;
         command.cores = std::min(card.cores, blocks.count);
         command.reads = {blocks.from.side.address};
         command.writes = {blocks.to.side.address};
@@ -635,7 +639,7 @@ namespace nn::plan {
             if (shape_move(sizes, a, b, {}, move) != Shape::direct) {
                 return std::nullopt;
             }
-            return BlockPlanner(move, card, false).plan();
+            return BlockPlanner(move, card).plan();
         };
         std::optional<Blocks> into = plan({from.store, sizes, first, start}, filled);
         std::optional<Blocks> out = plan(read, {to.store, sizes, second, to.offset});
@@ -790,11 +794,17 @@ namespace nn::plan {
             plan_move(rows.shape, all, back, card, commands);
             return;
         }
-        const bool whole = whole_pages(move);
+        if (whole_pages(move)) {
+            if (const std::optional<PagePart> part = part_of(move)) {
+                const uint32_t bytes = kPageItems << move.to.item;
+                commands.push_back(pages_command({*part}, bytes, card));
+                return;
+            }
+        }
         if (!pick.limit) {
-            const std::optional<Blocks> blocks = BlockPlanner(move, card, whole).plan();
+            const std::optional<Blocks> blocks = BlockPlanner(move, card).plan();
             const double least = blocks ? BlockPlanner::time(*blocks, card) : INFINITY;
-            const bool few = !whole && (!blocks || blocks->count < card.cores);
+            const bool few = !blocks || blocks->count < card.cores;
             const double walk = few && blocks ? walk_time(move, card) : INFINITY;
             const double other = std::min(least, walk);
             if (few && through_tiles(sizes, from, to, card, other, commands)) {
@@ -838,9 +848,16 @@ namespace nn::plan {
         commands.push_back(std::move(command));
     }
 
-    // `next`'s blocks done by the command before it as well; false: they are not alike.
+    // `next` done by the command before it as well; false: they are not alike.
     inline bool join(Command& command, const Command& next, const Card& card) {
-        if (command.kernel != Kernel::move_blocks || next.kernel != command.kernel) {
+        if (join_pages(command, next, card)) {
+            return true;
+        }
+        const bool blocks = (
+            command.kernel == Kernel::move_blocks ||
+            command.kernel == Kernel::move_uneven
+        );
+        if (!blocks || next.kernel != command.kernel) {
             return false;
         }
         Blocks all = unpacked(command.block);

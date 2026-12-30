@@ -36,8 +36,14 @@ namespace nn {
         }
     }
 
+    // A token is a slot's place, and in its low bits how many follow it there.
+    constexpr uint32_t kSlotsAtOnce = 16;
+
+    // asked: the slots come from mover A while its reads for them are still under way.
     template <typename Core>
-    inline bool write_slots(Core& core, uint32_t done, uint32_t freed) {
+    inline bool write_slots(
+        Core& core, uint32_t done, uint32_t freed, bool asked = false
+    ) {
         NN_PART();
         for (;;) {
             uint32_t at = 0;
@@ -47,14 +53,32 @@ namespace nn {
             if (at == kEnd) {
                 return true;
             }
-            const Slot& slot = *reinterpret_cast<const Slot*>(at);
-            write_slot(slot);
-            NN_EVENT(kWritten, slot.page);
+            const uint32_t more = at & (kSlotsAtOnce - 1);
+            const Slot* slot = reinterpret_cast<const Slot*>(at - more);
+            const auto landed = [&] {
+                // mover A reads on its own NoC, the other one
+                return (
+                    ncrisc_noc_read_with_transaction_id_flushed(
+                        1 - noc_index, slot->tag
+                    )
+                );
+            };
+            if (asked && !landed() && !NN_TIMED(kReads, core.wait(landed))) {
+                return false;
+            }
+            const bool ends = asked && slot->last != 0;
+            for (const Slot* const end = slot + more; slot <= end; ++slot) {
+                write_slot(*slot);
+                NN_EVENT(kWritten, slot->page);
+            }
             if (
                 !NN_TIMED(kWrites, core.flushed(km::kFlushSent, km::kStWriter)) ||
                 !give(core, freed, 1)
             ) {
                 return false;
+            }
+            if (ends) {
+                return true;
             }
         }
     }
