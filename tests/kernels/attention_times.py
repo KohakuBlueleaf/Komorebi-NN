@@ -1,5 +1,5 @@
-"""Attention of the shapes models run, at every strip height the planner may take,
-beside its own choice: the card's microseconds a call, each waiting for the one before,
+"""The gradients of attentions of the shapes models run, at every strip height the
+planner may take, beside its own choice: the card's microseconds a call, each waiting for the one before,
 at HiFi2, and what the choice loses to the best. Cards through the queue:
 NN_ON_CARD="kq ... --".
 
@@ -22,45 +22,21 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 STRIPS = range(1, 11)  # the rows of the grid
 
-# name: batch, heads, queries, keys, columns of a head, causal, with gradients, and how
-# large q and k are (a large one keeps the running maximum)
+# name: batch, heads, queries, keys, columns of a head, causal
 CASES = {
-    "sd self 4096 h8 d40": (2, 8, 4096, 4096, 40, False, False, 1),
-    "sd self 1024 h8 d80": (2, 8, 1024, 1024, 80, False, True, 1),
-    "sd self 256 h8 d160": (2, 8, 256, 256, 160, False, False, 1),
-    "sd cross 4096 x 77 d40": (2, 8, 4096, 77, 40, False, False, 1),
-    "sd cross 1024 x 77 d80": (2, 8, 1024, 77, 80, False, True, 1),
-    "sdxl self 4096 h10": (2, 10, 4096, 4096, 64, False, False, 1),
-    "sdxl self 1024 h20": (2, 20, 1024, 1024, 64, False, True, 1),
-    "sdxl cross 4096 x 77": (2, 10, 4096, 77, 64, False, False, 1),
-    "sdxl cross 1024 x 77": (2, 20, 1024, 77, 64, False, True, 1),
-    "dit xl 256 b8": (8, 16, 256, 256, 64, False, True, 1),
-    "dit s 256 b64": (64, 6, 256, 256, 64, False, False, 1),
-    "dit 1024 h16": (1, 16, 1024, 1024, 64, False, False, 1),
-    "language 256 b64": (64, 4, 256, 256, 64, True, True, 1),
-    "gpt2 64 b1": (1, 12, 64, 64, 64, True, False, 1),
-    "causal 512 b8": (8, 8, 512, 512, 64, True, True, 1),
-    "causal 2048 h32": (1, 32, 2048, 2048, 64, True, False, 1),
-    "llm 1024 h32 d128": (1, 32, 1024, 1024, 128, True, False, 1),
-    "llm 4096 h32 d128": (1, 32, 4096, 4096, 128, True, True, 1),
-    "vit b 197 b8": (8, 12, 197, 197, 64, False, True, 1),
-    "vit tiny 197 b64": (64, 3, 197, 197, 64, False, False, 1),
-    "vit l 577 b2": (2, 16, 577, 577, 64, False, False, 1),
-    "vit h 577 d80": (1, 16, 577, 577, 80, False, True, 1),
-    "cross 1024 x 256": (2, 8, 1024, 256, 64, False, False, 1),
-    "cross 2048 x 512": (1, 12, 2048, 512, 64, False, True, 1),
-    "queries 64 x 512 b8": (8, 8, 64, 512, 64, False, False, 1),
-    "cross 256 x 512": (2, 16, 256, 512, 64, False, False, 1),
-    "latents 4096 x 512 d128": (1, 4, 4096, 512, 128, False, False, 1),
-    "narrow 1024 h16 d32": (1, 16, 1024, 1024, 32, False, False, 1),
-    "narrow 256 b8 d32": (8, 8, 256, 256, 32, False, True, 1),
-    "self 2048 h20": (1, 20, 2048, 2048, 64, False, False, 1),
-    "self 1024 h12 b4": (4, 12, 1024, 1024, 64, False, True, 1),
-    "self 4096 h6 d160": (2, 6, 4096, 4096, 160, False, False, 1),
-    "vae 4096 d512": (1, 1, 4096, 4096, 512, False, False, 1),
-    "self 1024 b16": (16, 8, 1024, 1024, 64, False, False, 1),
-    "large q k 1024 h20": (2, 20, 1024, 1024, 64, False, False, 8),
-    "large q k 4096 h10": (2, 10, 4096, 4096, 64, False, False, 8),
+    "sd self 1024 h8 d80": (2, 8, 1024, 1024, 80, False),
+    "sd cross 1024 x 77 d80": (2, 8, 1024, 77, 80, False),
+    "sdxl self 1024 h20": (2, 20, 1024, 1024, 64, False),
+    "sdxl cross 1024 x 77": (2, 20, 1024, 77, 64, False),
+    "dit xl 256 b8": (8, 16, 256, 256, 64, False),
+    "language 256 b64": (64, 4, 256, 256, 64, True),
+    "causal 512 b8": (8, 8, 512, 512, 64, True),
+    "llm 4096 h32 d128": (1, 32, 4096, 4096, 128, True),
+    "vit b 197 b8": (8, 12, 197, 197, 64, False),
+    "vit h 577 d80": (1, 16, 577, 577, 80, False),
+    "cross 2048 x 512": (1, 12, 2048, 512, 64, False),
+    "narrow 256 b8 d32": (8, 8, 256, 256, 32, False),
+    "self 1024 h12 b4": (4, 12, 1024, 1024, 64, False),
 }
 
 
@@ -130,17 +106,15 @@ def split(memory, rng, shape, scale, dtype="bf16"):
 
 
 def case_of(memory, rng, case):
-    """A case's operands as words: forward's and, with gradients, backward's."""
-    batch, heads, rows, keys, deep, _, grad, large = CASES[case]
+    """A case's operands as words: the attention's, and its gradients'."""
+    batch, heads, rows, keys, deep, _ = CASES[case]
     of_rows, of_keys = (batch, heads, rows, deep), (batch, heads, keys, deep)
-    q = split(memory, rng, of_rows, large)
-    k = split(memory, rng, of_keys, large)
+    q = split(memory, rng, of_rows, 1)
+    k = split(memory, rng, of_keys, 1)
     v = split(memory, rng, of_keys, 1)
     out = split(memory, rng, of_rows, 1)
     lines = card.Tensor(memory, "fp32", (batch, heads, rows, 1), True)
     forward = [*q, *k, *v, *out, *lines.words()]
-    if not grad:
-        return forward, None
     g = split(memory, rng, of_rows, 1 / 16)
     dq = split(memory, rng, of_rows, 1)
     dk, dv = (split(memory, rng, of_keys, 1) for _ in range(2))
@@ -148,42 +122,26 @@ def case_of(memory, rng, case):
 
 
 def plans_of(memory, case, forward, backward):
-    """[{what, setup commands, variants by strip height: commands, us, calls}]."""
-    batch, heads, rows, keys, deep, causal, grad, _ = CASES[case]
+    """{name, setup commands, variants by strip height: commands, us}."""
+    *_, deep, causal = CASES[case]
     scale = ctypes.c_double(1 / math.sqrt(deep))
-    ways = [("forward", "nn_plan_attention", forward, (int(causal), 0, scale))]
-    if grad:
-        ways.append(
-            ("backward", "nn_plan_attention_backward", backward, (int(causal), scale))
+    # its attention once, with the rows' logarithms
+    setup = memory.plan("nn_plan_attention", forward, int(causal), scale)[0]
+    # the plans run one after the other: they may share what each takes to work in
+    mark = peak = memory.next
+    chosen, variants = None, {}
+    for strip in (0, *STRIPS):
+        memory.next = mark
+        planned = memory.plan(
+            "nn_plan_attention_backward", backward, int(causal), scale, strip
         )
-    made = []
-    for way, name, words, more in ways:
-        setup = []
-        if way == "backward":  # its forward once, with the rows' logarithms
-            setup = memory.plan("nn_plan_attention", forward, int(causal), 1, scale, 0)[
-                0
-            ]
-        # the plans run one after the other: they may share what each takes to work in
-        mark = peak = memory.next
-        chosen, variants = None, {}
-        for strip in (0, *STRIPS):
-            memory.next = mark
-            planned = memory.plan(name, words, *more, strip)
-            peak = max(peak, memory.next)
-            if strip == 0:
-                chosen = planned
-            elif planned is not None and planned[2] == strip:
-                variants[strip] = planned[:2]
-        memory.next = peak
-        made.append(
-            {
-                "name": case if way == "forward" else f"{case}, gradients",
-                "setup": setup,
-                "chosen": chosen[2],
-                "variants": variants,
-            }
-        )
-    return made
+        peak = max(peak, memory.next)
+        if strip == 0:
+            chosen = planned
+        elif planned is not None and planned[2] == strip:
+            variants[strip] = planned[:2]
+    memory.next = peak
+    return {"name": case, "setup": setup, "chosen": chosen[2], "variants": variants}
 
 
 def run_job(memory, made, name):
@@ -241,7 +199,7 @@ def main():
         made = []
         for case in names:
             forward, backward = case_of(memory, rng, case)
-            made += plans_of(memory, case, forward, backward)
+            made.append(plans_of(memory, case, forward, backward))
         said = run_job(memory, made, f"attention_times_{job}")
         for one in made:
             results[one["name"]] = {

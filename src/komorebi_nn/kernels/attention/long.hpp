@@ -142,7 +142,7 @@ namespace nn {
             if (held() == 0) {
                 return true;
             }
-            if (!compute_.reserve_back(ready_.made, 1)) {
+            if (!has_room(compute_, ready_.made)) {
                 return false;
             }
             const uint32_t to = arena_ + p_.at_out;

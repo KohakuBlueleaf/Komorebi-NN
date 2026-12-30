@@ -22,10 +22,11 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias; sums packed, whole, come; a chunk that compute
-    # selected for its row (`words` says that its source tiles are here); what is added;
-    # an attention's result (of its gradients, one of the two places for them); a
-    # product's results for mover A, for mover B.
+    # Tokens: parts of a, of b; a bias; sums packed, whole (an attention's: a row's
+    # state, to be handed on), come; a chunk that compute selected for its row (`words`
+    # says that its source tiles are here); what is added; an attention's result (of its
+    # gradients, one of the two places for them); a product's results for mover A, for
+    # mover B.
     ready_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 16, 4] = km.own(push="mover_b", raw=True)
     bias: km.L1[km.u32, 2, 4] = km.own(push="mover_b", raw=True)
@@ -92,13 +93,20 @@ class Kernels(
         km.cxx(
             """
             #include "../../contract/multiply.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, summed, came, results_b, 0,
+                bias, results_a, plus, selected
+            };
             nn::make_product(
                 compute,
                 rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, results_b, 0,
-                 bias, results_a, plus, selected}
+                kFormats,
+                kReady
             );
             """,
             takes=[
@@ -165,11 +173,10 @@ class Kernels(
     @km.handler
     def attention(self):
         """One nn::Attention, the command's block."""
-        rank = self.rank
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../attention/movers.hpp"
+            #include "../../attention/flow_movers.hpp"
             if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
@@ -179,19 +186,19 @@ class Kernels(
                 return false;
             }
             const nn::Attention p = *reinterpret_cast<const nn::Attention*>(at);
-            return nn::bring_queries(
+            return nn::bring_keys(
                     movement,
                     p,
                     at,
                     get_write_ptr(arena),
-                    get_write_ptr(cells),
+                    get_write_ptr(flow) + command.a6 * nn::kFlowLine,
                     words,
                     ready_a
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
-                self.cells,
+                self.flow,
                 self.words,
                 self.ready_a,
                 self.left_a,
@@ -201,13 +208,19 @@ class Kernels(
         )
         km.cxx(
             """
-            #include "../../attention/compute.hpp"
+            #include "../../attention/attend.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, summed, came, made, stepped
+            };
             nn::make_attention(
                 compute,
-                rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made, stepped}
+                kFormats,
+                kReady
             );
             """,
             takes=[
@@ -227,13 +240,12 @@ class Kernels(
                 self.factor_a,
                 self.factor_b,
                 self.sums,
-                rank,
             ],
         )
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../attention/movers.hpp"
+            #include "../../attention/flow_movers.hpp"
             if (!nn::enter(movement, command)) {
                 return false;
             }
@@ -244,19 +256,27 @@ class Kernels(
             const nn::Attention p = *reinterpret_cast<const nn::Attention*>(
                 reinterpret_cast<uint32_t>(block.words)
             );
-            return nn::cast_keys(
+            const uint32_t words = get_write_ptr(flow) + command.a6 * nn::kFlowLine;
+            if (!nn::bring_values(
                     movement,
                     p,
                     get_write_ptr(arena),
-                    get_write_ptr(cells),
+                    words,
                     ready_b,
+                    came,
+                    summed,
                     made
-                ) && nn::leave(movement, left_a, left_b);
+                ) || !nn::leave(movement, left_a, left_b)) {
+                return false;
+            }
+            nn::clear_flow(words);
             """,
             takes=[
                 self.arena,
-                self.cells,
+                self.flow,
                 self.ready_b,
+                self.came,
+                self.summed,
                 self.made,
                 self.left_a,
                 self.left_b,
@@ -302,12 +322,19 @@ class Kernels(
         km.cxx(
             """
             #include "../../attention/backward.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, summed, came, made
+            };
             nn::make_backward(
                 compute,
                 rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made},
+                kFormats,
+                kReady,
                 given
             );
             """,
@@ -409,12 +436,19 @@ class Kernels(
         km.cxx(
             """
             #include "../../attention/long.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, 0, 0, made
+            };
             nn::make_long(
                 compute,
                 rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, 0, 0, made}
+                kFormats,
+                kReady
             );
             """,
             takes=[

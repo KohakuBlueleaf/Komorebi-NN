@@ -210,7 +210,8 @@ never stored. That takes a ninth of the time of a matrix product, a softmax and 
 reads the result again for the second product. For this layer that is 67 MB each time, and nobody wants to see it: what
 matters is one weighted sum of the values for each query. So the kernel turns the work round. A row of queries stays on
 one core, and all keys and values of its head are brought to it, a few at a time. The scores are made in the registers,
-turned into weights in the same registers, used, and forgotten.
+turned into weights in the same registers, used, and forgotten. Where there are fewer rows than cores, several cores
+share the keys of a row, and their sums are added up at the end.
 
 **A softmax needs a sum it does not have yet.** The weights must be divided by the sum over all keys, and the last keys
 have not come when the first are used. The kernel adds up both, the weighted values and the weights, and divides once at

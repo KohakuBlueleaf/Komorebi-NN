@@ -1,11 +1,11 @@
 // Attention: out[i] = sum over j of softmax(scale q[i] k[j]) v[j], for the query tile
-// rows of many heads. A row stays on one core; keys and values are cast to all that
-// need them.
+// rows of many heads, dealt to the cores as flow.h says.
 #pragma once
 
 #include <stdint.h>
 
 #include "../contract/product.h"
+#include "flow.h"
 
 namespace nn {
 
@@ -15,6 +15,19 @@ namespace nn {
     constexpr uint32_t kBlockSteps = 4;            // of a block of keys, at most
     constexpr uint32_t kStates = kBlockSteps + 1;  // a row's that are kept
     constexpr uint32_t kTurnRows = 13;             // of a turn
+
+    // Pages of ready_a, ready_b and stepped (kernels.py). Compute waits for several
+    // tokens at once, which must be able to lie there: of keys, a block's steps; of
+    // pack's items, those between two waits, the steps of two units.
+    constexpr uint32_t kReady = 16;
+    static_assert(2 * kBlockSteps <= kReady);
+
+    constexpr uint32_t kBands = 8;  // a tile's rows in fours
+
+    // The fours that hold a tile's first `rest` rows; 0: all of them.
+    inline uint32_t bands_of(uint32_t rest) {
+        return rest == 0 ? kBands : (rest + 3) / 4;
+    }
 
     // Pages of a batch of heads: two loops at most, so that a command's words stay few.
     struct HeadPages {
@@ -121,34 +134,27 @@ namespace nn {
     // What a tile of a turn's steps hides, a bit each: its index among them.
     enum TurnKeys : uint8_t { kHideTail = 1, kHideLater = 2, kHideHead = 4 };
 
-    struct Attention {
-        HeadPages q, k, v, out;     // their batches: the heads, `runs` of them
-        uint32_t runs, rows, keys;  // tile rows of one head's queries and keys
-        uint32_t share;             // heads of q that a head of k and v has
-        uint32_t rest;              // keys of the last key tile; 0: all 32
-        uint32_t rest_head;         // columns of q's last tile; 0: all 32
-        uint32_t rest_rows;         // queries of the last query tile row; 0: all 32
+    // `heads` heads of queries on the cores as the flow deals them.
+    struct Attention : Flow {
+        HeadPages q, k, v, out;  // their batches
+        uint32_t rest;           // keys of the last key tile; 0: all 32
+        uint32_t rest_head;      // columns of q's last tile; 0: all 32
+        uint32_t rest_rows;      // queries of the last query tile row; 0: all 32
         uint32_t lse;  // bank address of the rows' logarithms, a line a tile row; or 0
         uint32_t scale;  // fp32: of a score, times log2(e)
         Weights weights;
         uint8_t head, value;  // tiles across: of q and k, of v
         uint8_t fidelity;
-
-        // `strips` parts of `strip` cores of a grid column, each with a band of the
-        // rows of all heads, dealt out to its cores one by one.
-        uint8_t grid_x, strip;
-        uint16_t strips;
-
-        // A turn: at most block_rows rows a core, all of one head, against its keys in
-        // blocks of block_keys tiles, the first of first_keys.
-        uint8_t block_rows, block_keys, first_keys;
-        uint16_t blocks;
-        uint8_t slots_q, slots_k, stages, lanes;
+        uint8_t slots_q;  // runs whose queries are held
 
         // L1, in bytes from the arena's start.
-        uint32_t at_q, at_k, at_stage, at_ones, at_mask, at_p, at_state, at_sum, at_out;
+        uint32_t at_q, at_k, at_p, at_state, at_sum, at_out;
+        uint32_t at_ones;   // the column of ones beside v
+        uint32_t at_plain;  // the state of rows whose powers the short form made
+        uint32_t at_come;   // states of other cores, by round and row
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
+        uint32_t at_table, at_row;   // with a raw mask: its heads' RowTable; its rows
         uint32_t at_norm;            // a tile the largest norm of rows is read from
         // The short form takes a block of keys while the bits of the largest |q row|^2
         // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
@@ -158,6 +164,7 @@ namespace nn {
     static_assert(sizeof(Attention) <= kBlockBytes);
 
     constexpr uint32_t kTurnBytes = 8 * kBf16Tile;  // a slot's turn tiles
+    constexpr uint32_t kKeySlots = 2;               // blocks of keys a core holds
 
     // A place of the arena: a multiple of 64, as the DRAM's reads need their targets.
     template <typename T>
@@ -167,22 +174,12 @@ namespace nn {
 
     // The most heads a core's table holds.
     inline uint32_t table_entries(const Attention& p) {
-        return (p.runs * p.rows + p.strips - 1) / p.strips / p.rows + 2;
-    }
-
-    // With a raw mask at_mask holds, in place of its tiles: each q slot's 8 turn
-    // tiles, then each mover's table (RowTable), then each mover's row buffer.
-    inline uint32_t turns_at(const Attention& p) {
-        return p.at_mask;
+        return nn_up(p.heads * p.rows, p.lines) / p.rows + 3;
     }
 
     template <typename Shape>
     inline uint32_t table_bytes(const Shape& p) {
         return aligned(table_entries(p) * RowTable::kEach);
-    }
-
-    inline uint32_t table_at(const Attention& p, uint32_t mover) {
-        return p.at_mask + p.slots_q * kTurnBytes + mover * table_bytes(p);
     }
 
     // The raw rows' elements: kept in the mask's row, and 1 over the scale (fp32) in
@@ -195,23 +192,19 @@ namespace nn {
         return aligned(4 * (row_elements(w) * 4 + 128));  // four rows at once
     }
 
-    // The tiles of a block of `keys` key tiles: k's [head][keys], then v's
-    // [keys][value].
-    inline uint32_t block_tiles(const Attention& p, uint32_t keys) {
-        return keys * (uint32_t(p.head) + p.value);
+    // The bytes of a slot of keys: k's [head][keys], then v's [keys][value].
+    inline uint32_t slot_bytes(const Attention& p) {
+        return p.block_keys * (uint32_t(p.head) + p.value) * kBf16Tile;
     }
 
-    // An attention's first block is small: compute starts on it while the rest lands.
-    // Of `keys` key tiles, counted from the first of them.
-    inline Band key_block(const Attention& p, uint32_t block, uint32_t keys) {
-        const uint32_t at = block == 0 ? 0 : p.first_keys + (block - 1) * p.block_keys;
-        return ProductBlock::cut(
-            {0, keys}, false, at, block == 0 ? p.first_keys : p.block_keys
-        );
+    // Tiles of a row's state as it goes from core to core: v, then its sums.
+    inline uint32_t state_tiles(const Attention& p) {
+        return p.value + 2u;
     }
 
-    inline Band key_block(const Attention& p, uint32_t block) {
-        return key_block(p, block, p.keys);
+    // Where the state of row `row` of a run comes in round `round`.
+    inline uint32_t come_at(const Attention& p, uint32_t round, uint32_t row) {
+        return (p.at_come + (round * p.block_rows + row) * state_tiles(p) * kSumBytes);
     }
 
     // Where the mask's tiles of block `number` of a core's lie, [rows][keys].
@@ -253,10 +246,6 @@ namespace nn {
     struct Dealing {
         uint32_t heads, rows, most;
     };
-
-    inline Dealing dealing(const Attention& p) {
-        return {p.runs, p.rows, p.block_rows};
-    }
 
     // What core `core` of the grid does.
     struct AttentionSeat {
@@ -329,32 +318,35 @@ namespace nn {
         return n;
     }
 
-    // An attention's turns' rows with each block of their keys, one after the other.
-    class TurnBlocks {
+    // The runs of an attention with each block of their keys, one after the other.
+    class FlowBlocks {
     public:
-        uint32_t run = 0;
+        uint32_t run = 0;  // the head
         HeadLines rows{}, keys{};
 
-        TurnBlocks(const Attention& p, const AttentionSeat& here) :
-            p_(p), turns_(p, here) {
+        FlowBlocks(const Attention& p, const FlowSeat& here) :
+            here_(here), runs_(p, here) {
         }
 
         bool next() {
-            if (block_ == 0 && !turns_.next()) {
-                return false;
+            const FlowRun& now = runs_.run;
+            if (step_ == now.ring * now.sweeps) {
+                if (!runs_.next()) {
+                    return false;
+                }
+                step_ = 0;
             }
-            const Band some = key_block(p_, block_);
-            run = turns_.run;
-            rows = turns_.lines();
+            const Band some = flow_block(here_, now, step_++);
+            run = now.head;
+            rows = {now.first, now.count, 1};
             keys = {some.first, some.count, 1};
-            block_ = block_ + 1 == p_.blocks ? 0 : block_ + 1;
             return true;
         }
 
     private:
-        const Attention& p_;
-        Turns turns_;
-        uint32_t block_ = 0;
+        const FlowSeat& here_;
+        FlowRuns runs_;
+        uint32_t step_ = 0;
     };
 
 }  // namespace nn

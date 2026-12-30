@@ -325,22 +325,16 @@ int nn_broadcasts_meet(uint32_t cores, const uint8_t* block) {
     return routes::meet(p, cores);
 }
 
-// The same of the strips of an attention, or of its gradients (`backward`), in a grid
-// of 12 x 10; `far`: were the broadcasts by the first core of each strip.
-int nn_strips_meet(
-    int backward, uint32_t strip, uint32_t strips, uint32_t lanes, int far
-) {
-    const auto set = [&](auto p) {
-        p.grid_x = 12;
-        p.strip = strip;
-        p.strips = strips;
-        p.lanes = lanes;
-        p.runs = p.rows = p.share = 1;
-        return p;
-    };
-    return backward
-        ? routes::meet_down<nn::BackwardSeat>(set(nn::AttentionBackward{}), 120, far)
-        : routes::meet_down<nn::AttentionSeat>(set(nn::Attention{}), 120, far);
+// The same of the strips of an attention's gradients, in a grid of 12 x 10; `far`: were
+// the broadcasts by the first core of each strip.
+int nn_strips_meet(uint32_t strip, uint32_t strips, uint32_t lanes, int far) {
+    nn::AttentionBackward p{};
+    p.grid_x = 12;
+    p.strip = strip;
+    p.strips = strips;
+    p.lanes = lanes;
+    p.runs = p.rows = p.share = 1;
+    return routes::meet_down<nn::BackwardSeat>(p, 120, far);
 }
 
 // Runs a product on the host card; 0: done, else 1 + the core that went wrong.

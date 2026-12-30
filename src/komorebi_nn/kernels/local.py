@@ -47,6 +47,8 @@ class Local(
     orders: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)
     # Words other cores write, which `clear` sets to zero: scatter/scatter.h.
     mail: km.L1[km.u32, 1, 2048] = km.own(push=None, raw=True)
+    # attention/flow.h: words of others and the core's part, for each command in flight.
+    flow: km.L1[km.u32, 8, 32] = km.own(push=None, raw=True)
 
     @km.handler
     def clear(self):
@@ -57,6 +59,9 @@ class Local(
             #include "../../contract/cells.hpp"
             #include "../../scatter/scatter.h"
             static_assert(nn::kCells * nn::kCellBytes <= kFieldCellsPageBytes);
+            for (uint32_t i = 0; i < 8 * 32; ++i) {
+                nn::l1_words(get_write_ptr(flow))[i] = 0;
+            }
             for (uint32_t i = 0; i < nn::kCells * nn::kCellBytes / 4; ++i) {
                 nn::l1_words(get_write_ptr(cells))[i] = 0;
             }
@@ -68,7 +73,7 @@ class Local(
             noc_async_read_barrier();
             nn::begin_alone(left_a);
             """,
-            takes=[self.cells, self.mail, self.left_a],
+            takes=[self.cells, self.mail, self.flow, self.left_a],
             on="mover_a",
         )
 

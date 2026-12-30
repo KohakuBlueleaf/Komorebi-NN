@@ -80,7 +80,7 @@ namespace nn {
     private:
         bool wait(km::Compute& compute, uint32_t parts) {
             seen_ = parts;
-            return compute.wait_front<false>(buffer_, parts);
+            return has_tokens<true>(compute, buffer_, parts);
         }
 
         const uint16_t buffer_, parts_, each_;  // short: pack's stack is all but full
@@ -169,7 +169,7 @@ namespace nn {
             }
             if (
                 plus && number % serves == 0 &&
-                !NN_TIMED(kToken, compute_.wait_front(ready_.bias, 1))
+                !NN_TIMED(kToken, has_tokens(compute_, ready_.bias))
             ) {
                 return false;
             }
@@ -230,7 +230,7 @@ namespace nn {
         bool room(bool by_a) {
             const uint32_t buffer = by_a ? ready_.made_a : ready_.made;
             const uint32_t tokens = kMadeTokens / places(by_a);
-            return NN_TIMED(kRoom, compute_.reserve_back(buffer, tokens));
+            return NN_TIMED(kRoom, has_room(compute_, buffer, tokens));
         }
 
         bool give_out(bool by_a) {
@@ -241,7 +241,7 @@ namespace nn {
         }
 
         bool pushed(uint32_t buffer) {
-            if (!compute_.reserve_back(buffer, 1)) {
+            if (!has_room(compute_, buffer)) {
                 return false;
             }
             cb_push_back(buffer, 1);
@@ -251,7 +251,7 @@ namespace nn {
         // Tells unpack that pack has written what it reads next.
         bool packed() {
             NN_SPAN(kUnits);
-            if (!pushed(ready_.packed) || !compute_.wait_front(ready_.packed, 1)) {
+            if (!pushed(ready_.packed) || !has_tokens(compute_, ready_.packed)) {
                 return false;
             }
             cb_pop_front(ready_.packed, 1);
@@ -260,7 +260,7 @@ namespace nn {
 
         // Copies `count` tiles from `from` of buffer `in` to `to` of `out`, transposed
         // or as they are.
-        void copy(
+        __attribute__((noinline, noclone)) void copy(
             uint32_t in,
             uint32_t from,
             uint32_t out,
@@ -452,7 +452,7 @@ namespace nn {
                 const uint32_t made = arena_ + p_.stage_a + stage * p_.chunk_a;
                 // `words` tells of source tiles, `selected` of the chunk.
                 if (
-                    !NN_TIMED(kToken, compute_.wait_front<false>(ready_.words, 1)) ||
+                    !NN_TIMED(kToken, has_tokens<true>(compute_, ready_.words)) ||
                     !select(chunk, from, made) || !pushed(ready_.selected)
                 ) {
                     return false;
@@ -821,7 +821,7 @@ namespace nn {
             }
             const Band own = sums_of(p_, block, here_.shares, here_.share);
             if (shared) {
-                if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
+                if (!NN_TIMED(kToken, has_tokens(compute_, ready_.came))) {
                     return false;
                 }
                 reconfig_data_format_srca(formats_.sums);
@@ -829,7 +829,7 @@ namespace nn {
                 add(own);
             }
             if (p_.adds) {
-                if (!NN_TIMED(kToken, compute_.wait_front(ready_.plus, 1))) {
+                if (!NN_TIMED(kToken, has_tokens(compute_, ready_.plus))) {
                     return false;
                 }
                 add_plus(own);
@@ -928,24 +928,31 @@ namespace nn {
         uint32_t next_ = 0;      // the chunk of a that this core selects next
     };
 
-    // Copies a command's words from where mover A says they are, on all three CPUs; the
-    // token goes when each has them.
-    template <typename Words>
-    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words& p) {
-        uint32_t at = 0;
-        if (!compute.wait_front(buffer, 1)) {
+    // Copies a command's words from where mover A's token says they are, an address for
+    // each of `words`, on all three CPUs; the token goes when each has them.
+    template <typename... Words>
+    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words&... words) {
+        constexpr uint32_t count = sizeof...(Words);
+        uint32_t at[count] = {};
+        if (!has_tokens(compute, buffer)) {
             return false;
         }
-        UNPACK(({
-            invalidate_l1_cache();
-            at = *l1_words(get_local_cb_interface(buffer).fifo_rd_ptr << cb_addr_shift);
-            compute.hand(ckernel::ThreadId::MathThreadId, at);
-            compute.hand(ckernel::ThreadId::PackThreadId, at);
-        }));
-        MATH((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
-        PACK((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+        UNPACK((invalidate_l1_cache()));
+        for (uint32_t i = 0; i < count; ++i) {
+            UNPACK(({
+                const uint32_t token = (
+                    get_local_cb_interface(buffer).fifo_rd_ptr << cb_addr_shift
+                );
+                at[i] = l1_words(token)[i];
+                compute.hand(ckernel::ThreadId::MathThreadId, at[i]);
+                compute.hand(ckernel::ThreadId::PackThreadId, at[i]);
+            }));
+            MATH((at[i] = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+            PACK((at[i] = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+        }
         invalidate_l1_cache();
-        p = *reinterpret_cast<const Words*>(at);
+        const uint32_t* from = at;
+        ((words = *reinterpret_cast<const Words*>(*from++)), ...);
         MATH((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         UNPACK((compute.handed(ckernel::ThreadId::MathThreadId)));

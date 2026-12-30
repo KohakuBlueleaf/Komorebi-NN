@@ -634,6 +634,16 @@ namespace knn {
         if (command && command->indexed) {
             kind |= KNQ_INDEXED;
         }
+        const bool flows = command && command->flows;
+        const uint32_t flow = card.flows % KNQ_FLOWS;
+        if (flows) {
+            const uint64_t before = card.flow_calls[flow];
+            if (before != 0 && call - before < KNQ_WINDOW) {
+                after |= 1u << before % KNQ_WINDOW;
+            }
+            card.flow_calls[flow] = call;
+            ++card.flows;
+        }
         const bool chained = command && command->chained;
         const bool exclusive = command && command->flags & KM_FLAG_EXCLUSIVE;
         Before before;
@@ -675,6 +685,9 @@ namespace knn {
             }
             if (chained) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);
+            }
+            if (flows) {
+                put(KNQ_E_ARGUMENTS + KNQ_A_FLOW, flow);
             }
             for (uint32_t i = 0; i < command->block.size(); ++i) {
                 put(KNQ_E_BODY + i, command->block[i]);

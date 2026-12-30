@@ -39,6 +39,10 @@
  * it, which every core must have left before this one reads or writes */
 #define KNQ_A_BEFORE 5u
 #define KNQ_BLOCK_WORDS 256u /* the largest block */
+/* A command whose cores wake one another in words of its own: which of so many such
+ * words, and the command that had them before has been left by every core. */
+#define KNQ_A_FLOW 6u
+#define KNQ_FLOWS 8u
 
 /* Kinds. */
 /* this card has no part in the call: done here once what it waits for is */

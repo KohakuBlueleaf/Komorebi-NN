@@ -4,7 +4,8 @@ kernel each way) and composed of matmul and softmax:
     python docs/measure/attention.py [--device cuda]
 
 Each time is the median of 9 runs of several calls in a row, waited for at their end,
-over the number of calls. The first shape is that of examples/diffusion.py."""
+over the number of calls. The first shape is that of examples/diffusion.py. Then the
+kernel's output alone at more shapes: a call that is waited for, and one among 24."""
 
 import argparse
 import math
@@ -21,12 +22,57 @@ SHAPES = [
     ((2, 10, 4096, 77, 64), 8),
     ((2, 10, 4096, 4096, 64), 1),
 ]
+# heads, queries, keys, 64 wide
+FORWARD = [
+    (10, 1, 128),
+    (10, 1, 1024),
+    (10, 1, 4096),
+    (10, 128, 128),
+    (10, 256, 256),
+    (20, 256, 256),
+    (10, 512, 512),
+    (10, 1024, 77),
+    (10, 4096, 77),
+    (20, 4096, 77),
+    (10, 1024, 1024),
+    (10, 4096, 4096),
+]
 
 
 def composed(q, k, v):
     """The same by its definition."""
     scores = q @ k.transpose(-2, -1) / math.sqrt(q.size(-1))
     return scores.softmax(-1) @ v
+
+
+def outputs(device, wait):
+    """Prints a line for each of FORWARD."""
+
+    def median(calls):
+        times = []
+        for _ in range(9):
+            wait()
+            began = time.perf_counter()
+            made = [F.scaled_dot_product_attention(*inputs) for _ in range(calls)]
+            wait()
+            times.append((time.perf_counter() - began) / calls * 1e6)
+            del made
+        return statistics.median(times)
+
+    for heads, queries, keys in FORWARD:
+        inputs = [
+            torch.randn(1, n, heads * 64)
+            .to(device, torch.bfloat16)
+            .view(1, n, heads, 64)
+            .transpose(1, 2)
+            for n in (queries, keys, keys)
+        ]
+        median(3)
+        print(
+            f"{heads} x {queries} x {keys}: waited for {median(1):.1f} us, "
+            f"in a row {median(24):.1f} us",
+            flush=True,
+        )
 
 
 def main():
@@ -67,6 +113,8 @@ def main():
             )
             shape = " x ".join(map(str, (batch, heads, queries, keys, width)))
             print(shape, name, *(f"{us:.0f} us" for us in both), flush=True)
+    with torch.no_grad():
+        outputs(device, wait)
 
 
 if __name__ == "__main__":

@@ -253,6 +253,8 @@ namespace knn {
         command.cores = from.cores;
         command.flags = from.exclusive ? KM_FLAG_EXCLUSIVE : 0;
         command.indexed = from.indexed;
+        static_assert(nn::kFlowOpen == KNQ_FLOWS);
+        command.flows = from.kernel == plan::Kernel::attention;
         command.args[0] = from.room;
         command.chained = true;
         command.block = block;
