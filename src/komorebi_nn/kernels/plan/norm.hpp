@@ -154,16 +154,18 @@ namespace nn::plan {
     }
 
     // y = (x - mean) rstd weight + bias over `dims`, rstd = 1 / sqrt(var + eps); null:
-    // no weight, no bias, a mean of 0. `tail`: y is that of it.
+    // no weight, no bias, a statistic that nobody wants. Not `centred`: a mean of 0.
+    // `tail`: y is that of it.
     inline void plan_normalize(
         const View& x,
         const View* weight,
         const View* bias,
         uint32_t dims,
+        bool centred,
         double eps,
         const View& y,
         const View* mean,
-        const View& rstd,
+        const View* rstd,
         Tail tail,
         bool ones,
         const Card& card,
@@ -175,14 +177,26 @@ namespace nn::plan {
         );
         const bool rows = (
             dims == 1u << (x.sizes.size() - 1) &&
-            plan_rows(x, weight, bias, ones, eps, y, mean, rstd, card, commands)
+            plan_rows(
+                x, weight, bias, ones, centred, eps, y, mean, rstd, card, commands
+            )
         );
+        const bool wanted = rstd != nullptr;
+        View own_rstd, own_mean;  // the other ways need both
+        if (!rows && !wanted) {
+            own_rstd = between(x.sizes, dims, View{}, card);
+            rstd = &own_rstd;
+        }
+        if (!rows && centred && mean == nullptr) {
+            own_mean = between(x.sizes, dims, View{}, card);
+            mean = &own_mean;
+        }
         if (
             rows ||
             (
                 !ones && y.store.type == x.store.type &&
                 plan_groups(
-                    x, weight, bias, dims, eps, &y, mean, rstd, within, card, commands
+                    x, weight, bias, dims, eps, &y, mean, *rstd, within, card, commands
                 )
             )
         ) {
@@ -196,14 +210,14 @@ namespace nn::plan {
         }
         View whole;  // the weight, 1 and what is given
         if (weight != nullptr && ones) {
-            whole = between(weight->sizes, 0, rstd, card);
+            whole = between(weight->sizes, 0, *rstd, card);
             Steps sum;
             sum.read(0, *weight);
             sum.step(Op::add, 0, 0, sum.scalar(1));
             plan_map(sum.give(0), sum.inputs, {whole}, {}, card, commands);
             weight = &whole;
         }
-        const View var = between(x.sizes, dims, rstd, card);
+        const View var = between(x.sizes, dims, *rstd, card);
         Steps values;
         values.read(0, x);
         std::vector<View> results{var};
@@ -236,8 +250,8 @@ namespace nn::plan {
         if (!few) {
             sizes = var.sizes;
         }
-        const View times = few ? between(sizes, 0, rstd, card) : rstd;
-        const View plus = between(sizes, 0, rstd, card);
+        const View times = few ? between(sizes, 0, *rstd, card) : *rstd;
+        const View plus = between(sizes, 0, *rstd, card);
         const auto root = [&](Steps& steps) {
             steps.read(0, var);
             steps.step(Op::add, 0, 0, steps.scalar(eps));
@@ -276,10 +290,10 @@ namespace nn::plan {
         }
         add_tail(scaled, tail, half);
         plan_map(scaled.give(0), scaled.inputs, {y}, {}, card, commands);
-        if (few) {
+        if (few && wanted) {
             Steps alone;
             root(alone);
-            plan_map(alone.give(0), alone.inputs, {rstd}, {}, card, commands);
+            plan_map(alone.give(0), alone.inputs, {*rstd}, {}, card, commands);
         }
     }
 

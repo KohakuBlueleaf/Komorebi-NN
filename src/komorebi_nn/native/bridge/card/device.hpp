@@ -101,6 +101,7 @@ namespace knn {
             const Operand& weight,
             const Operand& bias,
             uint32_t dims,
+            bool centred,
             double eps,
             const Operand& y,
             const Operand& mean,

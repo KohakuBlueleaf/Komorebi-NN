@@ -272,6 +272,49 @@ def test_every_load_comes_after_what_is_owed():
     planned(LOADS)
 
 
+# A norm whose gradient nobody asks for is one call, kept, also of a module whose
+# weights learn; under a mode it is not given from there but made for the mode to see.
+NORMS_ALONE = """
+    from torch.nn import functional as F
+    from torch.utils._python_dispatch import TorchDispatchMode
+    from komorebi_nn import _C
+    class Seen(TorchDispatchMode):
+        def __torch_dispatch__(self, op, types, args=(), kwargs=None):
+            ops.append(op.overloadpacket.__name__)
+            return op(*args, **(kwargs or {}))
+    def given():
+        return dict(_C.kept_calls())["given"]
+    x = torch.zeros(64, 64, device="tt", dtype=torch.bfloat16)
+    w = torch.zeros(64, device="tt", dtype=torch.bfloat16)
+    layer = torch.nn.LayerNorm(64, device="tt", dtype=torch.bfloat16)
+    still = torch.nn.LayerNorm(64, device="tt", dtype=torch.bfloat16)
+    still.requires_grad_(False)
+    norms = (
+        ("native_layer_norm", False, lambda: F.layer_norm(x, (64,), w, w)),
+        ("_fused_rms_norm", False, lambda: F.rms_norm(x, (64,), w)),
+        ("native_layer_norm", True, lambda: layer(x)),
+        ("native_layer_norm", False, lambda: still(x)),
+    )
+    for name, learns, norm in norms:
+        with torch.set_grad_enabled(not learns):
+            for _ in range(3):
+                norm()
+            before = given()
+            for _ in range(5):
+                assert not norm().requires_grad
+            assert given() == before + 5, (name, learns, given() - before)
+            ops = []
+            with Seen():
+                norm()
+            assert name in ops, ops
+        assert norm().requires_grad == learns
+"""
+
+
+def test_a_norm_alone_is_one_kept_call():
+    planned(NORMS_ALONE)
+
+
 SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_PATCHES]
 
 

@@ -201,7 +201,8 @@ namespace knn {
         // normalisation. mean (null without center) and rstd, 1 / sqrt(var + eps):
         // fp32, reduced dims of size 1. With a `tail` y is that function of it, made
         // before it is written; its type is x's, or `to`: bf16 of an fp32 x. With
-        // `ones` the weight is 1 and what is given.
+        // `ones` the weight is 1 and what is given. Not `keep`: mean and rstd are not
+        // wanted, and may be null.
         struct Normalized {
             Input y, mean, rstd;
         };
@@ -215,7 +216,8 @@ namespace knn {
             bool center = true,
             nn::Tail tail = nn::Tail::None,
             std::optional<DType> to = {},
-            bool ones = false
+            bool ones = false,
+            bool keep = true
         );
 
         // The mean and the variance (over the count) that normalize() has for x: fp32,
@@ -648,7 +650,8 @@ namespace knn {
             bool center,
             nn::Tail tail,
             DType to,
-            bool ones
+            bool ones,
+            bool keep
         );
         NormalizeGrads normalize_backward_in_order(
             const Input& grad,

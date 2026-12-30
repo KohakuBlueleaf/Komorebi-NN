@@ -1156,6 +1156,13 @@ Of a row of 1,280 columns the vector unit takes about 13 us for dx, unpack 7 and
 
 `aten::rms_norm` is torch's `_fused_rms_norm` here, whose gradient is this kernel without a mean.
 
+**A norm that no gradient follows.** Torch makes a layer norm by `native_layer_norm`, whose mean and deviation only a
+gradient reads, and gives autograd that call. `aten::layer_norm` and `aten::rms_norm` have entries of their own for
+gradients too (`KNN_COMPOSED`): where none of x, weight and bias needs one, has a tangent, or is a trace's, and no dispatch
+mode is on (`alone`), the entry makes y itself, below autograd, and no statistics are made or written (`keep` in
+`Bridge::normalize`). Anything else goes torch's way. The host's part of a one-tile call, in us, before and now:
+`F.layer_norm` 6.9 and 5.1, `nn.LayerNorm` 11.0 and 7.2, `nn.RMSNorm` 9.4 and 5.7.
+
 In a chain, with an earlier cut; before, the gradients were reductions and maps of several commands:
 
 | Shape | dtype | forward | gradients |

@@ -280,10 +280,11 @@ namespace nn::plan {
         const View* weight,
         const View* bias,
         bool ones,
+        bool centred,
         double eps,
         const View& y,
         const View* mean,
-        const View& rstd,
+        const View* rstd,
         const Card& card,
         std::vector<Command>& commands
     ) {
@@ -323,7 +324,10 @@ namespace nn::plan {
         if (0.46 * most > 73 + 2.8 * even) {
             return false;
         }
-        p.flags |= kKeepRstd | (mean != nullptr ? kKeepMean | kCentred : 0);
+        p.flags |= (
+            (centred ? kCentred : 0) | (mean != nullptr ? kKeepMean : 0) |
+            (rstd != nullptr ? kKeepRstd : 0)
+        );
         if (!lay_rows(p, 4096, card.arena)) {
             return false;
         }
@@ -341,7 +345,7 @@ namespace nn::plan {
             }
         };
         kept(mean, p.mean);
-        kept(&rstd, p.rstd);
+        kept(rstd, p.rstd);
         Command command;
         command.kernel = Kernel::normalize;
         // which has which rows: RowNorm::rows_of; a core that has none only takes the
@@ -355,7 +359,10 @@ namespace nn::plan {
         if (bias != nullptr) {
             command.reads.push_back(p.bias);
         }
-        command.writes = {p.y, p.rstd};
+        command.writes = {p.y};
+        if (rstd != nullptr) {
+            command.writes.push_back(p.rstd);
+        }
         if (mean != nullptr) {
             command.writes.push_back(p.mean);
         }

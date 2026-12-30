@@ -1994,7 +1994,8 @@ namespace knn {
         bool center,
         nn::Tail tail,
         std::optional<DType> to,
-        bool ones
+        bool ones,
+        bool keep
     ) {
         const Dims order = common_order({&x, 1}, x.shape()), back = inverse(order);
         Normalized out = (
@@ -2007,7 +2008,8 @@ namespace knn {
                 center,
                 tail,
                 to.value_or(x.dtype()),
-                ones
+                ones,
+                keep
             )
         );
         return {
@@ -2100,7 +2102,8 @@ namespace knn {
         bool center,
         nn::Tail tail,
         DType to,
-        bool ones
+        bool ones,
+        bool keep
     ) {
         usable(x);
         const Dims& shape = x.shape();
@@ -2198,16 +2201,18 @@ namespace knn {
         const auto statistic = [&] {
             return Input(fresh(f, lines, at, true), View{stats, lines.strides(), 0});
         };
-        const Input mean = center ? statistic() : Input{}, rstd = statistic();
+        const Input mean = center && keep ? statistic() : Input{};
+        const Input rstd = keep ? statistic() : Input{};
         device_->normalize(
             from,
             by,
             plus,
             dims,
+            center,
             eps,
             y,
-            center ? operand(mean, at, call, 4) : Operand{},
-            operand(rstd, at, call, 5),
+            mean ? operand(mean, at, call, 4) : Operand{},
+            rstd ? operand(rstd, at, call, 5) : Operand{},
             tail,
             ones
         );

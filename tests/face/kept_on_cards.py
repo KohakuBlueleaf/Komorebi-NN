@@ -73,6 +73,26 @@ def learned():
     return seen
 
 
+def normed():
+    """Norms that a gradient follows and that none does, in turns on one x."""
+    torch.manual_seed(10)
+    x, w, b, g = (torch.randn(s, 64, device="tt", dtype=BF16) for s in (96, 1, 1, 96))
+    seen = []
+    for norm in (
+        lambda x, w, b: F.layer_norm(x, (64,), w[0], b[0]),
+        lambda x, w, b: F.rms_norm(x, (64,), w[0]),
+    ):
+        leaves = [t.detach().requires_grad_() for t in (x, w, b)]
+        for _ in range(4):
+            seen.append(norm(x, w, b))
+            with torch.no_grad():
+                seen.append(norm(*leaves))
+            y = norm(*leaves)
+            learnt = torch.autograd.grad(y, leaves, g, allow_unused=True)
+            seen += [y, *(t for t in learnt if t is not None)]
+    return seen
+
+
 def attended():
     """Attentions and their gradients: plain, causal with dropout, whose gradient is
     given its numbers, with a mask, and with fewer heads of keys."""
@@ -222,7 +242,7 @@ def threads():
 
 
 # Calls of a case given from the kept ones at least: all but the first two of a kind.
-LEAST = {"learned": 24, "attended": 72, "into": 60, "one_by_one": 500}
+LEAST = {"learned": 24, "normed": 48, "attended": 72, "into": 60, "one_by_one": 500}
 
 
 def main():
@@ -230,6 +250,7 @@ def main():
     for case in (
         training,
         learned,
+        normed,
         attended,
         written,
         into,
