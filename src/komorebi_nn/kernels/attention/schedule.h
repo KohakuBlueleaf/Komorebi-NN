@@ -29,8 +29,8 @@ typedef struct {
     uint32_t causal, cores;
 } nn_shapes;
 
-/* ns of a core's work, fitted to calls alone and in a row. A step takes up to
- * NN_AT_ONCE key tiles of a row: */
+/* ns of a core's work, fitted to calls alone. A step takes up to NN_AT_ONCE key tiles
+ * of a row: */
 #define NN_AT_ONCE 3u
 #define NN_STEP_STATE 273u  /* its state, */
 #define NN_STEP_KEY 316u    /* and each key tile */
@@ -46,6 +46,7 @@ typedef struct {
 #define NN_JOIN 1208u       /* a tile of it added, */
 #define NN_SHORT_JOIN 540u  /* and where it has no v */
 #define NN_DIVIDE 541u      /* a tile of results */
+#define NN_CAUSAL_END 1300u /* the last key tile of a causal row */
 #define NN_PASS 521u        /* a block of keys handed round a ring, */
 #define NN_PASS_TILE 31u    /* and each of its tiles */
 /* Bytes a ns between memory and a core, both its movers reading, and all cores, where
@@ -53,8 +54,6 @@ typedef struct {
 #define NN_CORE_READS 15u
 #define NN_ALL_READ 374u
 #define NN_MOST_READ 454u
-/* What a call among others like it counts against one alone, in the choice. */
-#define NN_IN_A_ROW 6u
 
 static inline uint32_t nn_up(uint32_t n, uint32_t by) {
     return (n + by - 1u) / by;
@@ -82,12 +81,20 @@ static inline uint32_t nn_pairs_before(const nn_flow* p, uint32_t row) {
     return rising * (rising + 1u) / 2u + (row - rising) * p->keys;
 }
 
-/* The first row of line `line`, counted through all heads: the lines have equal pairs,
+/* What the rows of a head before `row` cost, in pairs: of causal ones each has its last
+ * key tile, seen in part, and its results beside them. */
+#define NN_CAUSAL_ROW 8u
+
+static inline uint32_t nn_cost_before(const nn_flow* p, uint32_t row) {
+    return nn_pairs_before(p, row) + (p->causal ? NN_CAUSAL_ROW * row : 0u);
+}
+
+/* The first row of line `line`, counted through all heads: the lines have equal costs,
  * but for a row. */
 __attribute__((noinline, unused)) static uint32_t nn_first_row(
     const nn_flow* p, uint32_t line
 ) {
-    const uint32_t each = nn_pairs_before(p, p->rows);
+    const uint32_t each = nn_cost_before(p, p->rows);
     /* heads * each * line / lines, in words of 32 bits: whole heads, then of one */
     const uint32_t lines = p->lines, all = p->heads * line;
     const uint32_t head = all / lines, rest = all - head * lines;
@@ -95,10 +102,10 @@ __attribute__((noinline, unused)) static uint32_t nn_first_row(
     if (!p->causal) {
         return head * p->rows + nn_up(left, p->keys);
     }
-    uint32_t low = 0, high = p->rows; /* the first with `left` pairs before it */
+    uint32_t low = 0, high = p->rows; /* the first with `left` before it */
     while (low < high) {
         const uint32_t middle = (low + high) / 2u;
-        if (nn_pairs_before(p, middle) < left) {
+        if (nn_cost_before(p, middle) < left) {
             low = middle + 1u;
         } else {
             high = middle;
@@ -216,19 +223,21 @@ static inline uint32_t nn_work(
     );
 }
 
-/* ns that a call takes alone, and among others like it, but for what all calls have.
- * Alone, its cores read at the same time. In a row each begins and ends at its own: at
- * any moment some read and others work. A core then reads at its own pace, and the call
- * takes no less than all it reads and writes takes the memory. */
-typedef struct {
-    uint64_t alone, in_a_row;
-} nn_times;
-
-static inline uint64_t nn_weighed(const nn_times* t) {
-    return t->alone + NN_IN_A_ROW * t->in_a_row;
+/* The most lines, up to `lines`, that end where heads end. */
+static inline uint32_t nn_even_lines(uint32_t heads, uint32_t lines) {
+    if (lines >= heads) {
+        return lines - lines % heads;
+    }
+    while (heads % lines != 0u) {
+        --lines;
+    }
+    return lines;
 }
 
-static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
+/* ns that a call takes alone, but for what all calls have. So does one that waits for
+ * the command before it, as a model's do for their queries: its cores read at the same
+ * time. */
+static inline uint64_t nn_time(const nn_shapes* s, const nn_flow* p) {
     const uint32_t all = s->heads * s->rows, cores = p->lines * p->across;
     const uint32_t part = nn_up(s->keys, p->across);
     const int is_short = s->keys >= NN_SHORT_KEYS;
@@ -238,12 +247,22 @@ static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
     /* of a head of keys: read once by each of its rings, or by each line's head */
     const uint32_t reads = nn_most(s->heads / s->share * copies, p->lines / ring);
     uint32_t rows = nn_up(all, p->lines); /* of the fullest line */
-    if (s->causal) { /* as many as have its pairs, all of whose keys are seen */
-        const uint64_t pairs = (uint64_t)s->heads * nn_pairs_before(p, s->rows);
-        rows = (uint32_t)(pairs / (s->keys * p->lines)) + 1u;
+    uint32_t whole = rows;                /* as many that see all keys of its core */
+    if (s->causal) {
+        /* the first line has the most rows, and they see the first of the keys */
+        nn_flow core = *p;
+        core.keys = (uint16_t)part;
+        rows = nn_first_row(p, 1u);
+        const uint32_t pairs = (
+            rows / s->rows * nn_pairs_before(&core, s->rows) +
+            nn_pairs_before(&core, rows % s->rows)
+        );
+        whole = nn_up(pairs, part);
     }
     const uint32_t blocks = ring * nn_sweeps(p, part, ring);
-    const uint32_t runs = nn_up(rows, nn_least(p->block_rows, s->rows));
+    /* where lines do not end with heads, the rows of one lie in two of them */
+    const uint32_t crosses = rows > 1u && nn_even_lines(s->heads, p->lines) != p->lines;
+    const uint32_t runs = nn_up(rows, nn_least(p->block_rows, s->rows)) + crosses;
     const uint32_t held = nn_up(rows, runs);
     uint32_t again = 1; /* a run after another of the same head reads its keys again */
     if (blocks != 1u) {
@@ -267,7 +286,10 @@ static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
     const uint32_t tiles = s->head + s->value;
     const uint32_t passed = ring == 1u ? 0u : blocks - blocks / ring;
     const uint32_t pass = NN_PASS + nn_up(part, blocks) * tiles * NN_PASS_TILE;
-    const uint32_t work = nn_work(held, part, blocks, is_short);
+    const uint32_t work = (
+        nn_work(nn_up(whole, runs), part, blocks, is_short) +
+        (s->causal ? held * NN_CAUSAL_END : 0u)
+    );
     const uint64_t works = (
         (uint64_t)runs * (NN_RUN + work + passed * pass + join + divide)
     );
@@ -276,34 +298,50 @@ static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
     const uint64_t results = (uint64_t)all * s->value;
     const uint64_t keys = (uint64_t)reads * again * s->keys * tiles;
     const uint32_t most = nn_least(NN_ALL_READ + cores, NN_MOST_READ);
-    uint64_t took[2];
-    for (uint32_t in_a_row = 0; in_a_row < 2u; ++in_a_row) {
-        const uint32_t readers = NN_CORE_READS * cores;
-        const uint32_t writers = NN_CORE_READS * nn_least(cores, all);
-        const uint32_t read = in_a_row ? readers : nn_least(readers, most);
-        const uint32_t written = in_a_row ? writers : nn_least(writers, most);
-        /* A run's queries and its first block of keys come before any work, its results
-         * leave after it. Between them reading and work go on at once, but for the work
-         * on the last block. */
-        const uint64_t first = nn_moving(queries / runs, read);
-        const uint64_t last = nn_moving(results / runs, written);
-        /* Rows first meet a whole block; a core that reads all its blocks asks for two
-         * at once, and the first is there when nearly both are. */
-        const uint64_t reading = nn_moving(keys, read);
-        const uint64_t begin = (
-            reading * (ring == 1u ? nn_least(blocks, 2u) : ring) / (blocks * again)
-        );
-        const uint64_t memory = (
-            reading - begin + (first + last) * (runs - 1u) + work / blocks + join +
-            divide
-        );
-        took[in_a_row] = first + begin + (works > memory ? works : memory) + last;
+    const uint32_t read = nn_least(NN_CORE_READS * cores, most);
+    const uint32_t written = nn_least(NN_CORE_READS * nn_least(cores, all), most);
+    /* A run's queries and its first block of keys come before any work, its results
+     * leave after it. Between them reading and work go on at once, but for the work on
+     * the last block. */
+    const uint64_t first = nn_moving(queries / runs, read);
+    const uint64_t last = nn_moving(results / runs, written);
+    /* Rows first meet a whole block; a core that reads all its blocks asks for two at
+     * once, and the first is there when nearly both are. */
+    const uint64_t reading = nn_moving(keys, read);
+    const uint64_t begin = (
+        reading * (ring == 1u ? nn_least(blocks, 2u) : ring) / (blocks * again)
+    );
+    const uint64_t memory = (
+        reading - begin + (first + last) * (runs - 1u) + work / blocks + join + divide
+    );
+    /* A line's few rows of a second head meet all of its keys: half of that read is
+     * under way beside no work. */
+    const uint64_t second = (
+        crosses ? nn_moving((uint64_t)cores * part * tiles, read) / (2u * ring) : 0u
+    );
+    return first + begin + (works > memory ? works : memory) + second + last;
+}
+
+/* Of all rings and blocks of rows for the lines of `p`: into `best` what takes less
+ * than `least`. `part`: the key tiles of its fullest core. */
+static inline void nn_deal_rows(
+    const nn_shapes* s, nn_flow* p, uint32_t part, nn_flow* best, uint64_t* least
+) {
+    const uint32_t on = nn_most(1u, p->lines / s->heads * s->share);
+    /* a causal line's rows differ in number: those of the first see few keys */
+    const uint32_t rows = s->causal ? s->rows : nn_up(s->heads * s->rows, p->lines);
+    const uint32_t fewest = nn_up(rows, nn_least(s->held, s->rows)); /* runs */
+    for (uint32_t ring = 1; ring <= nn_least(on, part); ++ring) {
+        p->ring = (uint8_t)ring;
+        for (uint32_t n = fewest; n < fewest + 4u && n <= rows; ++n) {
+            p->block_rows = (uint8_t)nn_up(rows, n);
+            const uint64_t time = nn_time(s, p);
+            if (time < *least) {
+                *least = time;
+                *best = *p;
+            }
+        }
     }
-    const uint64_t all_moved = nn_moving(queries + keys + results, most);
-    nn_times t;
-    t.alone = took[0];
-    t.in_a_row = took[1] > all_moved ? took[1] : all_moved;
-    return t;
 }
 
 /* The schedule that takes least by nn_time. */
@@ -325,22 +363,14 @@ static inline nn_flow nn_schedule(const nn_shapes* s) {
             continue; /* the fullest core has no fewer keys */
         }
         p.across = (uint8_t)across;
-        p.lines = (uint16_t)nn_least(s->cores / across, all);
         const uint32_t part = nn_up(s->keys, across);
-        const uint32_t on = nn_most(1u, p.lines / s->heads * s->share);
-        /* a causal line's rows differ in number: those of the first see few keys */
-        const uint32_t rows = s->causal ? s->rows : nn_up(all, p.lines);
-        const uint32_t fewest = nn_up(rows, nn_least(s->held, s->rows)); /* runs */
-        for (uint32_t ring = 1; ring <= nn_least(on, part); ++ring) {
-            p.ring = (uint8_t)ring;
-            for (uint32_t n = fewest; n < fewest + 4u && n <= rows; ++n) {
-                p.block_rows = (uint8_t)nn_up(rows, n);
-                const nn_times t = nn_time(s, &p);
-                const uint64_t sum = nn_weighed(&t);
-                if (sum < least) {
-                    least = sum;
-                    best = p;
-                }
+        const uint32_t most_lines = nn_least(s->cores / across, all);
+        const uint32_t even = nn_even_lines(s->heads, most_lines);
+        for (uint32_t lines = most_lines;; lines = even) {
+            p.lines = (uint16_t)lines;
+            nn_deal_rows(s, &p, part, &best, &least);
+            if (lines == even) {
+                break;
             }
         }
     }

@@ -298,14 +298,14 @@ namespace nn::plan {
                     cores
                 };
                 static_cast<Flow&>(p) = nn_schedule(&shapes);
-                const nn_times times = nn_time(&shapes, &p);
+                const uint64_t time = nn_time(&shapes, &p);
                 p.slots_q = 2;
                 if (!lay_out(p, arena)) {
                     p.slots_q = 1;
                 }
                 if (lay_out(p, arena)) {
-                    if (nn_weighed(&times) < least) {
-                        least = nn_weighed(&times);
+                    if (time < least) {
+                        least = time;
                         best = p;
                     }
                     break;

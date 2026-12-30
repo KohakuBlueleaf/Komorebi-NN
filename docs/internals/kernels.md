@@ -796,10 +796,17 @@ matrix of scores never leaves the registers.
 - Data is told of once it has left (`wake_once_sent`, `common/wake.hpp`); room is told of at once, for nothing was
   written.
 
-**How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call from its shape, the cores of a line and
-those of a ring: alone, and in a row, where cores read at different times and the memory's rate over all is the floor.
-`nn_schedule` takes the least of the one plus six times the other. The costs in it are ns of one core's work, fitted
-to measured calls. It is plain C: the planner, the cores and the host's tests use the same file.
+**How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call alone from its shape, the lines, the cores of
+a line and those of a ring, and `nn_schedule` takes the least. A model's attention waits for the product that makes its
+queries, so its cores begin at the same time and share the memory, as those of a call alone do. Independent calls in a
+row overlap and would do better with fewer cores a ring; they are not what is chosen for. The costs are ns of one core's
+work, fitted to measured calls. It is plain C: the planner, the cores and the host's tests use the same file.
+
+- Causal rows differ in what they cost: a pair of tiles for each key tile seen, and as much as eight pairs
+  (`NN_CAUSAL_ROW`) for the last of them, seen in part, and the row's results. The lines are dealt equal costs. A causal
+  line of several cores is seldom taken: its first rows see only the first core's keys.
+- As many lines as there are cores, or the most that end where heads end (`nn_even_lines`): a line with a few rows of a
+  second head has to read all of its keys.
 
 **What a core computes** (`attention/attend.hpp`).
 
@@ -854,22 +861,27 @@ of the sum as the formula has it. In a query that sees no key it is 1e30.
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
 `python docs/measure/attention.py` on one P150A, bf16, HiFi2, heads 64 wide; the time by the host's clock of a call that
-is waited for, and of one among 24:
+is waited for, of one among 24 that need nothing of one another, and of one of 24 whose queries are the output before,
+as a model's calls wait for one another:
 
-| Heads x queries x keys | waited for, us | in a row, us |
-|---|---:|---:|
-| 10 x 1 x 128 | 24.2 | 11.6 |
-| 10 x 1 x 1024 | 35.2 | 16.6 |
-| 10 x 1 x 4096 | 56.2 | 27.2 |
-| 10 x 128 x 128 | 25.6 | 12.9 |
-| 10 x 256 x 256 | 36.4 | 18.0 |
-| 20 x 256 x 256 | 43.4 | 24.1 |
-| 10 x 512 x 512 | 55.0 | 30.4 |
-| 10 x 1024 x 77 | 36.5 | 17.4 |
-| 10 x 4096 x 77 | 70.7 | 40.4 |
-| 20 x 4096 x 77 | 111.6 | 70.9 |
-| 10 x 1024 x 1024 | 93.1 | 68.1 |
-| 10 x 4096 x 4096 | 671.9 | 600.8 |
+| Heads x queries x keys | waited for, us | in a row, us | each after the one before, us |
+|---|---:|---:|---:|
+| 10 x 1 x 128 | 22.7 | 11.4 | 11.5 |
+| 10 x 1 x 1024 | 33.4 | 17.8 | 22.0 |
+| 10 x 1 x 4096 | 53.8 | 32.9 | 41.6 |
+| 10 x 128 x 128 | 25.7 | 12.8 | 14.1 |
+| 10 x 256 x 256 | 34.7 | 19.0 | 22.7 |
+| 20 x 256 x 256 | 40.2 | 23.2 | 28.2 |
+| 10 x 512 x 512 | 51.5 | 31.7 | 38.7 |
+| 10 x 1024 x 77 | 36.1 | 17.5 | 24.2 |
+| 10 x 4096 x 77 | 65.8 | 41.9 | 52.9 |
+| 20 x 4096 x 77 | 102.6 | 72.2 | 92.6 |
+| 10 x 1024 x 1024 | 91.8 | 70.4 | 80.2 |
+| 10 x 4096 x 4096 | 660.8 | 630.2 | 654.3 |
+| 8 x 512 x 512, causal | 47.0 | 29.4 | 35.9 |
+| 12 x 1024 x 1024, causal | 82.9 | 62.6 | 72.1 |
+| 96 x 1024 x 1024, causal | 402.2 | 336.0 | 394.3 |
+| 16 x 2048 x 2048, causal | 218.8 | 190.0 | 211.9 |
 
 The rms error over the rms of the float64 result, normal inputs, is 5e-3 to 6e-3.
 
