@@ -269,14 +269,14 @@ namespace nn {
                     state_ = kSent;
                     return true;
                 case kSent:
-                    // A wake has a command buffer of its own, and can overtake a write.
-                    if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
-                        return false;
-                    }
-                    for (uint32_t s = 0; s < here_.shares; ++s) {
-                        if (s != here_.share) {
-                            count(core_, here_.peer(p_, s), cells_, kArrived);
+                    if (!wake_once_sent([&] {
+                        for (uint32_t s = 0; s < here_.shares; ++s) {
+                            if (s != here_.share) {
+                                count(core_, here_.peer(p_, s), cells_, kArrived);
+                            }
                         }
+                    })) {
+                        return false;
                     }
                     state_ = kOthers;
                     return true;
