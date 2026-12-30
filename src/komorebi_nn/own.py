@@ -58,7 +58,7 @@ from komorebi_nn.plain import FIDELITIES, current_numerics
 
 DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 # Bytes of every bank for the programs of kernels: a Product's parts are 41 KB, and the
-# commands' words name 47 programs beside the device's own (62 less its overlays' last).
+# commands' words name 44 programs beside the device's own (62 less its overlays' last).
 RESERVE = 4 << 20
 CALLS = 4096  # the shapes whose words a program keeps
 
@@ -387,7 +387,13 @@ class Kernel:
             return self._cards
         device = importlib.import_module("komorebi_nn.device")  # not the function
         if device._open is None:
-            raise RuntimeError(f"{self!r} runs on a card: komorebi_nn has none open")
+            raise RuntimeError(
+                f"{self!r} runs on a card: komorebi_nn has none open. Without one, "
+                "`kmr prebuild --cards 0 SCRIPT` compiles it where its build() stands "
+                "before the first tensor on tt, and says what cannot run with its "
+                "line; numbers come of its element by element functions alone, each "
+                "as kernel(function)"
+            )
         if self._cards is not device._open:
             self._planned, self._cards = {}, device._open
         return self._cards

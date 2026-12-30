@@ -10,7 +10,7 @@ from pathlib import Path
 import komorebi as km
 import numpy as np
 
-from komorebi_nn.kernels.local import Local
+from komorebi_nn.kernels.local import Local, with_rare_steps
 from komorebi_nn.session import KERNELS
 
 NAMES = ("copy", "blocks", "map", "reduce", "normalize", "reduce_tiles")
@@ -44,7 +44,7 @@ def main():
         marks.append(("send", time.time()))
         arena.write(image)
         marks.append(("load", time.time()))
-        made = Local(session=session, form="runtime", ordered=True)
+        made = with_rare_steps(Local(session=session, form="runtime", ordered=True))
         run = session.load(
             [made.slots(count=1, home=True, service="shared")], recover=False
         )

@@ -1163,7 +1163,12 @@ namespace nn::plan {
                 read.item += lowered.scalars.size();
             }
         }
-        head.full = lowered.registers > 4;
+        const bool rare = std::any_of(
+            lowered.steps.begin(), lowered.steps.end(), [](const MapStep& step) {
+                return rare_step(step.code);
+            }
+        );
+        head.asks = (lowered.registers > 4 ? kOneBank : 0) | (rare ? kRareCode : 0);
         head.tiles = to.tiles;
         head.placed = lowered.placed;
         head.pages = side.pages;

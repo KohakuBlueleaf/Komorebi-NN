@@ -22,9 +22,15 @@ namespace nn {
     // of a reduction, which has pages of its own beside its batches
     constexpr uint32_t kFoldBatchBytes = kBatchBytes - 21 * 4096;
 
+    // What a program asks for beside its operands.
+    enum Ask : uint8_t {
+        kOneBank = 1,   // more than four registers: they are one bank, not two
+        kRareCode = 2,  // a rare_step: its code loaded first
+    };
+
     struct MapHead {
         uint8_t inputs, outputs, steps, scalars;
-        uint8_t full;    // 1: more than four registers
+        uint8_t asks;    // Ask, each a bit
         uint8_t batch;   // pages that go through L1 together
         uint8_t tiles;   // the outputs' layout
         uint8_t placed;  // 1: a step asks for an element's place

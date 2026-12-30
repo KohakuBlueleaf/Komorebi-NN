@@ -157,6 +157,18 @@ namespace nn {
         );
     }
 
+    // The steps whose code is not always in a core's memory (functions.hpp): functions
+    // that hardly a model or a training step calls, counted over some twenty of them.
+    constexpr bool rare_step(uint8_t code) {
+        return (
+            code == kDrawNormal || code == kRemF || code == kFmodF || code == kRemI ||
+            code == kFmodI || code == kPow || code == kAtan2 || code == kExp2 ||
+            (code >= kLog2 && code <= kLog1p) || (code >= kTan && code <= kCosh) ||
+            (code >= kAsinh && code <= kErf) || (code >= kErfinv && code <= kRound) ||
+            code == kIdiv || (code >= kShl && code <= kGcd)
+        );
+    }
+
     // The steps that keep a value of their own in register c.
     constexpr bool needs_spare(uint8_t code) {
         return (
