@@ -157,10 +157,11 @@ def off(got, right):
 
 
 class Beside(threading.Thread):
-    """Calls `call` on `inputs` again and again until it is told to end."""
+    """Calls `call` on `inputs` again and again until it is told to end, or the main
+    thread does: a process that a limit stops must not go on using the cards."""
 
     def __init__(self, call, inputs):
-        super().__init__()
+        super().__init__(daemon=True)
         self.call, self.inputs = call, inputs
         self.right = [t.cpu() for t in call(*inputs)]
         self.calls = self.wrong = 0
@@ -188,7 +189,8 @@ def main():
         matmul.build(((n, k), kind), ((k, m), kind))
         matmul.build(((n, m), kind), ((m, k), kind))
         matmul.build(((k, n), kind), ((n, m), kind))
-    gate.build(((64, 512), kind), ((64, 512), kind))
+    for shape in ((64, 512), (256, 256)):
+        gate.build((shape, kind), (shape, kind))
     norm.build(((32, 1024), kind))
 
     dice = torch.Generator().manual_seed(0)

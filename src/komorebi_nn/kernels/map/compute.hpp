@@ -28,8 +28,8 @@ namespace nn {
         static constexpr bool kJoins = false;  // work of the kind kWorkJoin
         static constexpr bool kAllSteps = !kBasic;
 
-        MapCompute(const Block& block, uint32_t held) :
-            block_(block), areas_(block), held_(held) {
+        // arena: where the command's room begins, for the reductions.
+        MapCompute(const Block& block, uint32_t) : block_(block), areas_(block) {
         }
 
         // The overlay of rare steps, loaded, for a program that has one.
@@ -58,13 +58,14 @@ namespace nn {
                     continue;
                 }
                 const MapInput& input = block_.inputs[step->a];
+                if (input.reading == kHeld) {
+                    continue;  // a number: math has it from the block
+                }
                 const uint32_t bytes = kPageItems << item_shift(input.type);
                 const uint32_t at = (
-                    input.reading == kHeld
-                        ? held_ + step->a * 4096
-                        : walked(input.reading)
-                            ? batch.composed[step->a][page]
-                            : batch.data + areas_.inputs[step->a] + page * bytes
+                    walked(input.reading)
+                        ? batch.composed[step->a][page]
+                        : batch.data + areas_.inputs[step->a] + page * bytes
                 );
                 this->bring(at, width_of(input.type));
             }
@@ -93,7 +94,10 @@ namespace nn {
             const MapStep* step = block_.steps;
             bool vectors = false;  // whether the vector unit holds the registers
             for (uint32_t i = 0; i < head.steps; ++i, ++step) {
-                if (step->code == kInput) {
+                const bool number = (
+                    step->code == kInput && block_.inputs[step->a].reading == kHeld
+                );
+                if (step->code == kInput && !number) {
                     if (vectors) {
                         TTI_STALLWAIT(
                             p_stall::STALL_MATH | p_stall::STALL_SYNC,
@@ -118,6 +122,15 @@ namespace nn {
                 if (!vectors) {
                     _llk_math_eltwise_sfpu_start_(0);
                     vectors = true;
+                }
+                if (number) {
+                    const uint32_t bits = block_.inputs[step->a].address;
+                    copied(
+                        step->dst * kVectors,
+                        Operand(kScalarBit, &bits),
+                        sfpi::SFPSTORE_MOD0_FMT_INT32
+                    );
+                    continue;
                 }
                 if constexpr (kBasic) {
                     run_basic(*step, block_.scalars);
@@ -177,7 +190,6 @@ namespace nn {
 
         const Block block_;
         const Areas areas_;
-        const uint32_t held_;  // the pages of the held inputs
         km::Overlay<km::Compute>* rare_ = nullptr;
     };
 
@@ -191,7 +203,7 @@ namespace nn {
         uint32_t done,
         uint32_t rare
     ) {
-        Pages map(Block(at), at - kBlockAt + kHeldAt);
+        Pages map(Block(at), at - kBlockAt);
         km::Overlay code(compute, rare);
         if constexpr (Pages::kAllSteps) {
             if (reinterpret_cast<const MapHead*>(at)->asks & kRareCode) {
@@ -254,24 +266,17 @@ namespace nn {
 #else
         constexpr bool kOneWay = std::is_same_v<Full, Half>;
 #endif
-        for (;;) {
-            uint32_t word = 0;
-            if (!take(compute, tokens.work, word)) {
-                return;
-            }
-            if ((word & 3) == kWorkBlock) {
-                const uint32_t at = word & ~3u;
-                invalidate_l1_cache();
-                const uint8_t asks = reinterpret_cast<const MapHead*>(at)->asks;
-                if (kOneWay || (asks & kOneBank)) {
-                    run_batches<Full>(compute, at, tokens, done, rare);
-                } else {
-                    run_batches<Half>(compute, at, tokens, done, rare);
-                }
-                return;
-            }
-            // the held elements' lists come before the block
-            PACK((copy_list(compute, word, done, tokens.drained)));
+        uint32_t word = 0;
+        if (!take(compute, tokens.work, word)) {
+            return;
+        }
+        const uint32_t at = word & ~3u;  // kWorkBlock: the first of every program
+        invalidate_l1_cache();
+        const uint8_t asks = reinterpret_cast<const MapHead*>(at)->asks;
+        if (kOneWay || (asks & kOneBank)) {
+            run_batches<Full>(compute, at, tokens, done, rare);
+        } else {
+            run_batches<Half>(compute, at, tokens, done, rare);
         }
     }
 

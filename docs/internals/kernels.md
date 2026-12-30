@@ -328,11 +328,12 @@ whole output, made in the vector unit, so a dropout is one command that reads it
 writes the result and the mask. 10 x 1024 x 1024 elements in ms on one card: uniform 0.21, normal
 0.47, dropout 0.63.
 
-How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's
-pages is read as it lies, one element is read once, and any other view is composed by the walk
-of a move, copied by the pack CPU. Then unpack, math and pack take the pages one by one while
-mover A reads the next batch, and mover B writes the last one. Programs with more than four
-registers use the registers as one bank, others as two.
+How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's pages
+is read as it lies, and any other view is composed by the walk of a move, copied by the pack CPU.
+One element is read once, beside the first batch's pages; mover A leaves it in the block as the bits
+a register has, and math loads it as it does a number of the program. Then unpack, math and pack
+take the pages one by one while mover A reads the next batch, and mover B writes the last one.
+Programs with more than four registers use the registers as one bank, others as two.
 
 An input of the output's elements in the same order but in the other layout, as a mask in tiles made
 into 32-bit integers, is first laid as the output by the blocks of a move (`laid_as`), unless it is

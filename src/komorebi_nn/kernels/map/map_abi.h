@@ -45,7 +45,9 @@ namespace nn {
     enum Reading : uint8_t {
         kDirect,    // page p + first of the storage is page p of the outputs
         kPaged,     // whole pages too, with jumps: Jumps at scalar number `item`
-        kHeld,      // one element, number `item` of page `first`, for all
+        // one element, number `item` of page `first`, for all: mover A reads it and
+        // leaves its bits, as a register has them, in `address`
+        kHeld,
         kComposed,  // through a walk over its view
         // one line for all lines of a matrix, whose 32 elements for a tile lie side by
         // side; or in two faces of a tile, 16 in each

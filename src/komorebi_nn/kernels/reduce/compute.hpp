@@ -151,13 +151,13 @@ namespace nn {
     public:
         static constexpr bool kJoins = true;
 
-        FoldCompute(const Block& block, uint32_t held) :
-            Base(block, held),
+        FoldCompute(const Block& block, uint32_t arena) :
+            Base(block, arena),
             fold_(block.fold())
 #if defined(TRISC_PACK)
             ,
-            arena_(held - kHeldAt),
-            chunk_(held - kHeldAt + kFoldAt),
+            arena_(arena),
+            chunk_(arena + kFoldAt),
             totals_(fold_, chunk_ + 2 * 4096),
             period_(fold_.period()),
             periods_(period_, totals_, chunk_ + kFoldPages * 4096)
