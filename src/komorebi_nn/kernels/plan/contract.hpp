@@ -81,6 +81,9 @@ namespace nn::plan {
         double hot = 0.4365;  // of the reads that wait in one bank
         // Of the DRAM's time, what a gather's makers wait beside `read`.
         double serial = 0.3;
+        // Of the DRAM's time for all operands, what makers of a's tiles hold up, for
+        // each copy that half a tile takes: the same movers bring b.
+        double behind = 0.01;
     };
 
     struct Estimate {
@@ -643,13 +646,17 @@ namespace nn::plan {
         });
         const double blocks = blocks_of(p), writes = out / costs.dram / blocks;
         const double stalls = p.in_place ? (blocks - 1) * writes : 0;
+        const bool makes = p.gather == kOfA && !p.selects;
+        const double behind = (
+            makes ? costs.behind * copies->runs() * (e.dram - writes) : 0
+        );
         // The movers go on from the start, compute once it has something to multiply.
         const double together = beside({
             begins + e.compute,
             e.dram - writes,
             noc_a,
             noc_b,
-            e.movers,
+            e.movers + behind,
             cast_a,
             cast_b,
             places_a,

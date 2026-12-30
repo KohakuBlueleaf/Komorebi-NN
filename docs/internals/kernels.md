@@ -504,6 +504,9 @@ the image as it lies and P_s zeros and ones, a one where a row of T is a row of 
 - An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched.
 - The planner estimates both ways and takes the shorter. Selecting costs compute's time, so wide images at a stride of 1,
   where compute is what is waited for, go the older way. It is for bf16 on the matrix unit and one matrix of b.
+- Movers that make tiles of rows hold up b, which they bring too: at a stride of 2 the time is near the sum of their work
+  and the DRAM's. So the estimate adds a share of the DRAM's time for every copy a tile takes (`Costs::behind`), fitted
+  to which of its plans were the shortest for 68 convolutions.
 - It is a part of the product and not one loaded when it is needed: with the product around it such a part would be larger
   than the largest there is, and take about 33 KB of every core for the 3 to 4 it takes so.
 
@@ -515,7 +518,9 @@ Microseconds of a call in a row, bf16, HiFi2, with a bias, one P150A:
 | 3 x 3, stride 2, 16 of 128, 64 to 64 | 466 | 169 |
 | 3 x 3, stride 2, 1 of 64, 320 to 320 | 93 | 56 |
 | 3 x 3, stride 2, 1 of 256, 320 to 320 | 956 | 307 |
-| 3 x 3, stride 2, 1 of 64, 1,280 to 1,280 (copies) | 421 | 421 |
+| 3 x 3, stride 2, 2 of 128, 640 to 640 | 1,058 | 540 |
+| 3 x 3, stride 2, 1 of 32, 1,280 to 1,280 (copies) | 186 | 163 |
+| 3 x 3, stride 2, 1 of 64, 1,280 to 1,280 (copies) | 418 | 340 |
 | 7 x 7, stride 2, 32 of 224, 3 to 64 | 8,149 | 1,819 |
 | 3 x 3, stride 1, 16 of 64, 64 to 64 | 127 | 85 |
 | 3 x 3, stride 1, 128 of 32, 64 to 64 | 174 | 127 |
@@ -1510,11 +1515,11 @@ session gives the arena, asked of a card once and kept in the tests' folder (`NN
 it without asking).
 
 `tests/kernels/test_contract.py` draws products and convolutions, compared with float64.
-`tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, and
-compares what unpack sends with what math takes: on a card a difference is a hang.
 That check runs a core's movers one after the other, so it cannot see one write where another reads.
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
+`tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, and
+compares what unpack sends with what math takes: on a card a difference is a hang.
 
 **At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
 then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some

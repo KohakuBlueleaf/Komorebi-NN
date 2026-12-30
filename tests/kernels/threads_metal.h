@@ -12,7 +12,7 @@
 
 struct Shared {
     std::atomic<uint32_t> pushed[32], popped[32];
-    std::atomic<uint32_t> mail[3][3][8], sent[3][3], read[3][3];
+    std::atomic<uint32_t> mail[3][3][4], sent[3][3], read[3][3];
     void (*arrives)(uint32_t);  // chunk `n` of a and its part of the table come
     uint32_t chunk_parts;
     std::vector<uint32_t> did[3];  // by CPU: the products and copies, in order
@@ -64,8 +64,8 @@ inline void does(std::vector<uint32_t>& list, uint32_t what) {
 template <class Ready>
 void wait_for(Ready ready, const char* why) {
     for (int i = 0; !ready(); ++i) {
-        if (i > 100000) {
-            fail(why);  // some seconds
+        if (i > 600000) {
+            fail(why);  // half a minute
         }
         usleep(i < 100 ? 0 : 50);
     }
@@ -151,9 +151,16 @@ inline void cb_pop_front(uint32_t buffer, uint32_t pages) {
 namespace km {
     class Compute {
     public:
-        void hand(uint32_t to, uint32_t word) const {
-            shared->mail[CPU][to][shared->sent[CPU][to] % 8] = word;
-            shared->sent[CPU][to]++;
+        void hand(uint32_t to, uint32_t word) const {  // a mailbox holds four words
+            auto& sent = shared->sent[CPU][to];
+            wait_for(
+                [&] {
+                    return sent - shared->read[CPU][to] < 4;
+                },
+                "is not heard"
+            );
+            shared->mail[CPU][to][sent % 4] = word;
+            sent++;
         }
 
         uint32_t handed(uint32_t from) const {
@@ -164,7 +171,9 @@ namespace km {
                 },
                 "waits for a word"
             );
-            return shared->mail[from][CPU][read++ % 8];
+            const uint32_t word = shared->mail[from][CPU][read % 4];
+            read++;  // its place is free only now
+            return word;
         }
 
         // Unpack alone waits, and tells the others: as the real one.
