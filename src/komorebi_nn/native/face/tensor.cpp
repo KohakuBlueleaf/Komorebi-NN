@@ -23,6 +23,20 @@ namespace knn::face {
         return v;
     }
 
+    Tensor laid_as(const Dims& shape, const Input& in) {
+        const DType held = in.dtype();
+        const View whole = View::whole(in.shape());
+        if (shape == in.shape()) {
+            return bridge().move(in);
+        }
+        const Placement at = bridge().place_beside(shape, held, whole, in);
+        if (at == Placement::same() && bridge().parts(in)) {
+            return bridge().move(in);  // no dim of `shape` keeps it on its cards
+        }
+        const Tensor out = bridge().empty(held, shape, at);
+        return bridge().write(WriteOp::put, out, whole, in);
+    }
+
     namespace {
 
         std::shared_ptr<Bridge> g_bridge;
@@ -175,18 +189,7 @@ namespace knn::face {
         // The elements of a storage laid in row-major order; when `t` covers it, in the
         // shape `t` lies in, so that `t` is read as it is from then on.
         Tensor laid(const at::Tensor& t, const Input& base) {
-            const Dims shape = stored_shape(view_of(t));
-            if (!fills(t) || shape == base.shape()) {
-                return bridge().move(base);
-            }
-            const DType held = base.dtype();
-            const View whole = View::whole(base.shape());
-            const Placement at = bridge().place_beside(shape, held, whole, base);
-            if (at == Placement::same() && bridge().parts(base)) {
-                return bridge().move(base);  // no dim of `shape` keeps it on its cards
-            }
-            const Tensor out = bridge().empty(held, shape, at);
-            return bridge().write(WriteOp::put, out, whole, base);
+            return laid_as(fills(t) ? stored_shape(view_of(t)) : base.shape(), base);
         }
 
         // The view of `t` in what its storage's elements lie in; they are laid in

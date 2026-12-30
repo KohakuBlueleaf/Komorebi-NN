@@ -24,6 +24,7 @@ def operators(x, other, index, rows):
     yield "index_select", x.index_select(1, index)
     yield "gather", x.gather(2, rows)
     yield "repeat", x.repeat(1, 2, 1)
+    yield "repeat, last dim", x.repeat(1, 1, 4)
     y = x.clone()
     y[:, 2:9, ::2] = other[:, :7, ::2]
     yield "assignment to a slice", y
