@@ -309,11 +309,17 @@ namespace km {
     class Movement {
     public:
         struct Args {
-            uint32_t me;
+            uint32_t me, control;
         };
 
         Args args() const {
-            return {me};
+            return {me, l1_of(me) + kLiveAt};
+        }
+
+        volatile uint32_t* control(uint32_t offset) const {
+            return (
+                reinterpret_cast<volatile uint32_t*>(uintptr_t(args().control + offset))
+            );
         }
 
         uint64_t core_noc(uint32_t core, uint32_t address) const {
