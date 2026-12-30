@@ -21,6 +21,7 @@
 
 #include "bridge/recorder.hpp"
 #include "face/listed.hpp"
+#include "face/random.hpp"
 #include "face/tensor.hpp"
 
 namespace knn::face::kept {
@@ -51,6 +52,7 @@ namespace knn::face::kept {
         void add_held(const at::Tensor& output);
         // A draw's seed or offset, another at every call: that it is there, not what.
         void add_drawn(const at::Tensor& number);
+        void add(const Changing& numbers);
 
         template <class T>
             requires std::is_integral_v<T> || std::is_enum_v<T>
@@ -117,7 +119,8 @@ namespace knn::face::kept {
         uint64_t hash() const;
 
     private:
-        static constexpr size_t kMostWords = 384, kMostInputs = 24;
+        // the norms of a model's gradients at once are among them
+        static constexpr size_t kMostInputs = 80, kMostWords = 2048;
 
         void put(uint64_t word) {
             if (count_ == kMostWords) {
@@ -150,11 +153,11 @@ namespace knn::face::kept {
     bool is_new(const at::Tensor& t);
     Found find(const Words& words);
 
-    // Give the call into `output`, or into new tensors. False or none, with nothing
-    // done: there is no room. held: `output` holds something.
-    bool give(
-        const Call& call, const Words& words, const at::Tensor& output, bool held
-    );
+    using Outputs = std::span<const at::Tensor* const>;
+
+    // Give the call into `outputs`, or into new tensors. False or none, with nothing
+    // done: there is no room. held: they hold something.
+    bool give(const Call& call, const Words& words, Outputs outputs, bool held);
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words);
     const std::vector<int64_t>& sizes_of(const Call& call);
 
@@ -170,26 +173,27 @@ namespace knn::face::kept {
         uint64_t used
     );
 
-    // The same of a call into a tensor that holds something: made before the operator
-    // writes it, for the kept call to begin from the same.
+    // The same of a call into tensors that hold something: made before the operator
+    // writes them, for the kept call to begin from the same.
     class Held {
     public:
-        explicit Held(const at::Tensor& output);
+        explicit Held(Outputs outputs);
         void check(
-            const char* op,
-            const Call& call,
-            const Words& words,
-            const at::Tensor& output,
-            uint64_t used
+            const char* op, const Call& call, const Words& words, uint64_t used
         ) const;
 
     private:
+        struct One {
+            const at::Tensor* output;
+            TtStorage was;  // but for what it shares
+            std::weak_ptr<bool> shared;
+            std::vector<std::byte> values;
+        };
+
         // Puts `values` back into what `base` lies in; false: they would lie elsewhere.
         static bool fill(const Input& base, const std::vector<std::byte>& values);
 
-        TtStorage was_;  // but for what it shares
-        std::weak_ptr<bool> shared_;
-        std::vector<std::byte> values_;
+        std::vector<One> all_;
     };
 
     // "on", "off" or "checked"; returns what it was.
@@ -199,8 +203,8 @@ namespace knn::face::kept {
     // Records the calls of its lifetime.
     class Keeper {
     public:
-        // held: the output, if it holds something.
-        explicit Keeper(const Words& words, const at::Tensor* held = nullptr);
+        // held: the outputs, if they hold something.
+        explicit Keeper(const Words& words, Outputs held = {});
         ~Keeper();
         Keeper(const Keeper&) = delete;
         Keeper& operator=(const Keeper&) = delete;
@@ -213,7 +217,7 @@ namespace knn::face::kept {
 
     private:
         const Words& words_;
-        const at::Tensor* const held_;
+        const Outputs held_;
         std::unique_ptr<Recorder> recorder_;
         std::vector<Note> inputs_;
     };
@@ -373,12 +377,12 @@ namespace knn::face::kept {
             const uint64_t used = checked ? numbers_used() : 0;
             std::optional<Held> before;
             if (checked && held) {
-                before.emplace(*output);
+                before.emplace(Outputs(&output, 1));
             }
             Found found = find(words);
             if (found.call && !checked) {
                 if constexpr (kInto) {
-                    if (give(*found.call, words, *output, held)) {
+                    if (give(*found.call, words, Outputs(&output, 1), held)) {
                         return const_cast<at::Tensor&>(*output);
                     }
                 } else if (auto made = give(*found.call, words)) {
@@ -390,7 +394,7 @@ namespace knn::face::kept {
             }
             std::optional<Keeper> keeper;
             if (found.keep) {
-                keeper.emplace(words, held ? output : nullptr);
+                keeper.emplace(words, held ? Outputs(&output, 1) : Outputs());
             }
             R made = f(args...);
             if (keeper) {
@@ -402,11 +406,52 @@ namespace knn::face::kept {
                 found = checked ? find(words) : found;
             }
             if (before && found.call) {
-                before->check(op, *found.call, words, *output, used);
+                before->check(op, *found.call, words, used);
             } else if (checked && found.call) {
                 check(op, *found.call, words, list(made), used);
             }
             return static_cast<R>(made);
+        }
+    }
+
+    // f(), a part of an operator that writes all of `outputs`, which hold something, or
+    // its commands given again. words: all else that f() depends on, the outputs among
+    // it.
+    template <class F>
+    void into(const char* op, Words& words, Outputs outputs, const F& f) {
+        for (const at::Tensor* const output : outputs) {
+            if (!is_real(*output) || is_new(*output)) {
+                return f();
+            }
+            words.add_held(*output);
+        }
+        if (!words.fine) {
+            return f();
+        }
+        const bool checked = checks();
+        const uint64_t used = checked ? numbers_used() : 0;
+        std::optional<Held> before;
+        if (checked) {
+            before.emplace(outputs);
+        }
+        Found found = find(words);
+        if (found.call && !checked && give(*found.call, words, outputs, true)) {
+            return;
+        }
+        if (found.keep) {
+            Keeper keeper(words, outputs);
+            f();
+            std::vector<at::Tensor> made;
+            for (const at::Tensor* const output : outputs) {
+                made.push_back(*output);
+            }
+            keeper.done(made);
+            found = checked ? find(words) : found;
+        } else {
+            f();
+        }
+        if (before && found.call) {
+            before->check(op, *found.call, words, used);
         }
     }
 

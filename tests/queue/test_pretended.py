@@ -268,6 +268,50 @@ LOADS = """
 """
 
 
+# What a step gives lies as the step before it did, and its numbers are others.
+STEADY = """
+    from torch import nn
+    import komorebi_nn
+    from komorebi_nn import _C
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.image = nn.Sequential(*[
+                nn.Sequential(nn.Conv2d(32, 32, 3, padding=1), nn.GroupNorm(8, 32))
+                for _ in range(8)
+            ])
+            self.last = nn.Linear(32, 5)
+        def forward(self, x):
+            return self.last(self.image(x).mean((2, 3)))
+    net = Net().to("tt")
+    optimizer = torch.optim.{}
+    rates = torch.optim.lr_scheduler.ExponentialLR(optimizer, 0.9)
+    def step():
+        with torch.autocast("tt", dtype=torch.bfloat16):
+            loss = net(torch.zeros(4, 32, 16, 16, device="tt") + 1).sum()
+        loss.backward()
+        nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        optimizer.step()
+        optimizer.zero_grad()
+        rates.step()
+    for _ in range(8):  # the first step of an optimizer is another one
+        step()
+    planned = ("map", "reduce", "write", "move", "kept_plans", "calls")
+    before = [komorebi_nn.counters().get(name, 0) for name in planned]
+    step()
+    after = [komorebi_nn.counters().get(name, 0) for name in planned]
+    assert before == after, (before, after)
+"""
+
+
+@pytest.mark.parametrize(
+    "optimizer",
+    ["AdamW(net.parameters(), 0.1)", "SGD(net.parameters(), 0.1, momentum=0.1)"],
+)
+def test_a_step_like_the_last_is_not_planned(optimizer):
+    planned(STEADY.format(optimizer))
+
+
 def test_every_load_comes_after_what_is_owed():
     planned(LOADS)
 

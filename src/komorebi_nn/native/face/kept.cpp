@@ -10,6 +10,7 @@
 #include <c10/core/impl/LocalDispatchKeySet.h>
 
 #include "bridge/numerics.hpp"
+#include "bridge/seen_once.hpp"
 #include "face/random.hpp"
 #include "face/recorded.hpp"
 
@@ -46,7 +47,7 @@ namespace knn::face::kept {
 
             std::mutex lock;
             std::unordered_map<uint64_t, std::shared_ptr<const Call>> calls;
-            std::array<uint64_t, kMost> seen{};
+            SeenOnce seen;
             std::atomic<int64_t> given{0}, kept{0}, refused{0}, unchecked{0};
         };
 
@@ -77,7 +78,7 @@ namespace knn::face::kept {
             uint64_t{c10::GradMode::is_enabled()} << 2 | uint64_t{sums_kept()} << 3 |
             uint64_t{TtStorage::everywhere_scope()} << 4 |
             static_cast<uint64_t>(at::get_default_dtype_as_scalartype()) << 8);
-        add(reinterpret_cast<uintptr_t>(bridge_if_open().get()));
+        add(reinterpret_cast<uintptr_t>(which_is_open()));
     }
 
     void Words::add(const at::Tensor& t) {
@@ -242,6 +243,13 @@ namespace knn::face::kept {
         drawn_.push_back(number);
     }
 
+    void Words::add(const Changing& numbers) {
+        for (const at::Tensor& seed : numbers.seeds()) {
+            add_drawn(seed);
+        }
+        add_drawn(Changing::offset());
+    }
+
     uint64_t Words::hash() const {
         uint64_t made = count_;
         for (const uint64_t word : words()) {
@@ -287,15 +295,13 @@ namespace knn::face::kept {
                 return {at->second->list ? at->second : nullptr, false};
             }
         }
-        uint64_t& seen = in.seen[hash % Store::kMost];
-        return {nullptr, std::exchange(seen, hash) == hash || checks()};
+        return {nullptr, in.seen.again(hash) || checks()};
     }
 
-    bool give(
-        const Call& call, const Words& words, const at::Tensor& output, bool held
-    ) {
-        const at::Tensor* const outputs[] = {&output};
-        const bool done = call.list->run_into(words.inputs(), outputs, held);
+    bool give(const Call& call, const Words& words, Outputs outputs, bool held) {
+        const bool done = (
+            call.list->run_into(words.inputs(), outputs, held, words.drawn())
+        );
         store().given += done;
         return done;
     }
@@ -387,10 +393,13 @@ namespace knn::face::kept {
 
     }  // namespace
 
-    Held::Held(const at::Tensor& output) :
-        was_(storage_of(output)), shared_(was_.shared) {
-        was_.shared.reset();  // held here it would be shared once more
-        values_ = values_of(was_.base);
+    Held::Held(Outputs outputs) {
+        for (const at::Tensor* const output : outputs) {
+            One& one = all_.emplace_back(output, storage_of(*output));
+            one.shared = one.was.shared;
+            one.was.shared.reset();  // held here it would be shared once more
+            one.values = values_of(one.was.base);
+        }
     }
 
     bool Held::fill(const Input& base, const std::vector<std::byte>& values) {
@@ -405,48 +414,72 @@ namespace knn::face::kept {
     }
 
     void Held::check(
-        const char* op,
-        const Call& call,
-        const Words& words,
-        const at::Tensor& output,
-        uint64_t used
+        const char* op, const Call& call, const Words& words, uint64_t used
     ) const {
-        TtStorage& st = storage_of(output);
-        const Note made = Note::of(output);
-        const std::vector<std::byte> right = values_of(st.base);
+        struct Right {
+            Note note;
+            std::vector<std::byte> values;
+            TtStorage after;
+            bool in_place;
+        };
+        std::vector<Right> right;
+        std::vector<const at::Tensor*> outputs;
+        for (const One& one : all_) {
+            const TtStorage& st = storage_of(*one.output);
+            right.push_back({
+                Note::of(*one.output),
+                values_of(st.base),
+                st,
+                st.base.base.storage == one.was.base.base.storage
+            });
+            outputs.push_back(one.output);
+        }
+        // what the operator has left, again
+        const auto restore = [&] {
+            for (size_t k = 0; k < all_.size(); ++k) {
+                TtStorage& st = storage_of(*all_[k].output);
+                st = right[k].after;
+                if (right[k].in_place) {
+                    fill(st.base, right[k].values);
+                }
+            }
+        };
+        for (const One& one : all_) {
+            TtStorage& st = storage_of(*one.output);
+            st = one.was;
+            st.shared = one.shared.lock();
+        }
         std::vector<at::Tensor> inputs;
         for (const at::Tensor* const t : words.inputs()) {
             inputs.push_back(*t);
         }
-        const TtStorage after = st;
-        st = was_;
-        st.shared = shared_.lock();
-        const bool in_place = after.base.base.storage == was_.base.base.storage;
-        if (
-            !call.list->fits(inputs) ||
-            (in_place && !fill(was_.base, values_))
-        ) {
-            st = after;
-            if (in_place) {
-                fill(st.base, right);
-            }
+        bool begins = call.list->fits(inputs);
+        for (size_t k = 0; begins && k < all_.size(); ++k) {
+            begins = !right[k].in_place || fill(all_[k].was.base, all_[k].values);
+        }
+        if (!begins) {
+            restore();
             ++store().unchecked;
             return;
         }
         auto* const generator = default_generator().unsafeGetGeneratorImpl();
         const uint64_t drawn = generator->get_offset();
         generator->set_offset(used);
-        const bool again = give(call, words, output, true);
-        const bool alike = !again || generator->get_offset() == drawn;
+        const bool again = give(call, words, outputs, true);
+        bool alike = !again || generator->get_offset() == drawn;
         generator->set_offset(drawn);
         if (!again) {  // no room for it
-            st = after;
-            if (in_place) {
-                fill(st.base, right);
-            }
+            restore();
             return;
         }
-        if (!alike || !made.fits(output) || values_of(st.base) != right) {
+        for (size_t k = 0; alike && k < all_.size(); ++k) {
+            const at::Tensor& output = *all_[k].output;
+            alike = (
+                right[k].note.fits(output) &&
+                values_of(storage_of(output).base) == right[k].values
+            );
+        }
+        if (!alike) {
             throw Error(
                 std::string(op) +
                 ": the call given from the kept ones does not leave in its output "
@@ -483,7 +516,7 @@ namespace knn::face::kept {
 
     // ---- keeping one ----
 
-    Keeper::Keeper(const Words& words, const at::Tensor* held) :
+    Keeper::Keeper(const Words& words, Outputs held) :
         words_(words), held_(held), recorder_(std::make_unique<Recorder>()) {
         recorder_->eager = true;
         for (const at::Tensor* const t : words.inputs()) {
@@ -492,8 +525,8 @@ namespace knn::face::kept {
                 recorder_->know(static_cast<const CardStorage&>(*base.storage));
             }
         }
-        if (held != nullptr) {
-            const Tensor& base = storage_of(*held).base.base;
+        for (const at::Tensor* const output : held) {
+            const Tensor& base = storage_of(*output).base.base;
             recorder_->writes_to(static_cast<const CardStorage&>(*base.storage));
         }
         for (const at::Tensor& number : words.drawn()) {
@@ -556,17 +589,22 @@ namespace knn::face::kept {
                 return &other != &t && other.defined() && other.is_alias_of(t);
             };
             keeps = keeps && std::none_of(outputs.begin(), outputs.end(), seen);
-            if (held_ != nullptr) {  // of the sizes it had: a list does not resize it
-                const auto at = std::ranges::find(words_.inputs(), held_);
+            if (!held_.empty()) {  // of the sizes it had: a list does not resize it
+                const at::Tensor* const held = held_[&t - outputs.data()];
+                const auto at = std::ranges::find_if(
+                    words_.inputs(), [&](const at::Tensor* from) {
+                        return from->is_same(*held);
+                    }
+                );
                 const Note& was = inputs_[at - words_.inputs().begin()];
                 keeps = (
-                    keeps && t.is_same(*held_) && was.seen(t) &&
+                    keeps && t.is_same(*held) && was.seen(t) &&
                     was.offset == t.storage_offset() &&
                     was.nbytes == t.storage().nbytes()
                 );
             }
             for (const at::Tensor* const from : words_.inputs()) {
-                keeps = keeps && (held_ != nullptr || !from->is_alias_of(t));
+                keeps = keeps && (!held_.empty() || !from->is_alias_of(t));
             }
             if (keeps) {
                 notes.push_back(Note::of(t));

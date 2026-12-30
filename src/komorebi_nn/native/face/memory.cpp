@@ -4,6 +4,7 @@
 
 #include <ATen/ExpandUtils.h>
 #include <ATen/ops/_reshape_alias_native.h>
+#include <ATen/ops/_to_copy_native.h>
 #include <ATen/ops/as_strided_native.h>
 #include <ATen/ops/is_set_to_native.h>
 #include <ATen/ops/set_native.h>
@@ -486,6 +487,22 @@ namespace knn::face {
             return self;
         }
 
+        // As torch has it, a new tensor and a copy into it: here so that both are one
+        // call, which is kept.
+        T to_copy(
+            const T& self,
+            std::optional<at::ScalarType> dtype,
+            std::optional<at::Layout> layout,
+            std::optional<at::Device> device,
+            std::optional<bool> pin,
+            bool non_blocking,
+            std::optional<at::MemoryFormat> format
+        ) {
+            return at::native::_to_copy(
+                self, dtype, layout, device, pin, non_blocking, format
+            );
+        }
+
         T copy_from(const T& self, const T& dst, bool non_blocking) {
             T out = dst;
             return copy_(out, self, non_blocking);
@@ -749,6 +766,7 @@ namespace knn::face {
         op(m, "triu_indices", &triangle<false>);
 
         op(m, "copy_", &copy_);
+        op(m, "_to_copy", &to_copy);
         op(m, "_copy_from", &copy_from);
         op(m, "_copy_from_and_resize", &copy_from_and_resize);
         op(m, "_local_scalar_dense", &item);

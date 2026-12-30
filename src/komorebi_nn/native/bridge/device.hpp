@@ -232,6 +232,16 @@ namespace knn {
         virtual const char* kind() const = 0;
 
         // Whether a call's commands may be given again later, on other storages.
+        // make(): a new tensor made of `from` alone, by calls that are the same for
+        // every tensor that lies as it does. key: all else that they depend on.
+        virtual Tensor made_of(
+            [[maybe_unused]] const Tensor& from,
+            [[maybe_unused]] std::span<const uint64_t> key,
+            const std::function<Tensor()>& make
+        ) {
+            return make();
+        }
+
         virtual bool keeps_calls() const {
             return false;
         }

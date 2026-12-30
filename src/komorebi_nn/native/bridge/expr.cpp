@@ -1,6 +1,7 @@
 #include "bridge/expr.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <limits>
 
@@ -175,6 +176,26 @@ namespace knn {
         return add(n);
     }
 
+    Value Expr::changing(uint64_t pair, bool high) {
+        const auto at = std::find(pairs_.begin(), pairs_.end(), pair);
+        Node n{Op::input, Kind::f, true};
+        n.a = static_cast<int>(at - pairs_.begin());
+        n.b = high;
+        n.value = std::bit_cast<float>(static_cast<uint32_t>(high ? pair >> 32 : pair));
+        if (at == pairs_.end()) {
+            pairs_.push_back(pair);
+        }
+        return add(n);
+    }
+
+    std::vector<Draw> Program::drawn() const {
+        std::vector<Draw> all = draws;
+        for (const uint64_t pair : pairs) {
+            all.push_back({pair, 0});
+        }
+        return all;
+    }
+
     Value Expr::apply(Op op, Value a, Value b, Value c) {
         const Shape& s = shape(op);
         const Kind operand = op == Op::where ? b.kind : a.kind;
@@ -288,6 +309,7 @@ namespace knn {
         Program p;
         p.inputs = inputs_;
         p.draws = draws_;
+        p.pairs = pairs_;
         std::vector<int> where(n, -1);  // operand code of each value made so far
         std::array<bool, kMapRegisters> taken{};
         // The next step from `from` on that reads the value; n: an output alone.
@@ -355,8 +377,13 @@ namespace knn {
                 const Node& leaf_node = nodes_[id];
                 if (leaf_node.is_scalar) {
                     check(p.scalars.size() < kMapScalars, "scalars");
-                    where[id] = kScalar + static_cast<int>(p.scalars.size());
+                    const auto number = static_cast<uint8_t>(p.scalars.size());
+                    where[id] = kScalar + number;
                     p.scalars.push_back(leaf_node.value);
+                    if (leaf_node.a >= 0) {
+                        const auto pair = static_cast<uint8_t>(leaf_node.a);
+                        p.changing.push_back({number, pair, leaf_node.b != 0});
+                    }
                 } else {
                     const uint8_t r = take(reader, reader);
                     p.steps.push_back({

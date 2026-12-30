@@ -2,6 +2,10 @@
 // two alone, not on the number of cards.
 #pragma once
 
+#include <initializer_list>
+#include <vector>
+
+#include <ATen/ATen.h>
 #include <ATen/core/Generator.h>
 
 #include "bridge/bridge.hpp"
@@ -34,5 +38,22 @@ namespace knn::face {
     // again: in a list of calls they are others at every run.
     void tell(const Draw& draw, const int64_t* seed, const int64_t* offset);
     Draw told(const int64_t* seed, const int64_t* offset);
+
+    // Floats that the host works out anew for every call. In a map (Map::f) they are
+    // not part of what is kept: they go to the cards as draws' seeds do, two in one.
+    class Changing {
+    public:
+        explicit Changing(std::initializer_list<double> values);
+
+        // The seeds, and the offset of all: a number each, on the host.
+        const std::vector<at::Tensor>& seeds() const {
+            return seeds_;
+        }
+
+        static const at::Tensor& offset();
+
+    private:
+        std::vector<at::Tensor> seeds_;
+    };
 
 }  // namespace knn::face

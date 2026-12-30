@@ -105,7 +105,13 @@ namespace knn {
             add(program.outputs[i] | uint64_t(program.output_kinds[i]) << 8);
         }
         add(program.scalars.size());
-        for (const double value : program.scalars) {
+        std::vector<double> scalars = program.scalars;
+        add(program.changing.size());
+        for (const Program::Changing& one : program.changing) {
+            scalars[one.scalar] = 0;  // which it is, not what
+            add(one.scalar | uint64_t{one.pair} << 8 | uint64_t{one.high} << 16);
+        }
+        for (const double value : scalars) {
             add(value);
         }
         add(program.draws.size());
@@ -360,7 +366,7 @@ namespace knn {
     bool KeptPlans::again(const CallKey& key) {
         const uint64_t hash = key.hash();
         const std::lock_guard hold(lock_);
-        return std::exchange(seen_[hash % kMost], hash) == hash;
+        return seen_.again(hash);
     }
 
     void KeptPlans::add(std::shared_ptr<KeptPlan> plan, const CallKey& key) {
