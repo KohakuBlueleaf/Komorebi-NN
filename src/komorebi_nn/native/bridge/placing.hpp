@@ -66,6 +66,9 @@ namespace knn {
     // It reads the whole of a tensor in order, and not as matrices in tiles: what is
     // made of it lies in rows too.
     bool in_rows(const Input& in);
+    // The first of the last dims of `in` that are together one whole line of its base,
+    // which lies in tiles; else the rank.
+    int line_of(const Input& in);
     // Whether values that no operand gives a layout lie in rows: bytes of less than a
     // tile's rows, for a mask of keys is read so.
     bool read_by_row(DType dtype, const Dims& shape);

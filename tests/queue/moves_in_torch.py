@@ -21,6 +21,11 @@ def operators(x, other, index, rows):
     yield "cat", torch.cat([x, other], 1)
     yield "cat of a view", torch.cat([x.transpose(1, 2), x.transpose(1, 2)], 2)
     yield "stack", torch.stack([x, x], 1)
+    lines = x[:, :32, :64].clone(), x[:, 8:, :64].clone()  # two heads of 32 in each
+    heads = [t.view(3, 32, 2, 32) for t in lines]
+    yield "stack of heads", torch.stack(heads, 2)
+    yield "stack of turned heads", torch.stack([t.transpose(1, 2) for t in heads])
+    yield "cat of heads", torch.cat(heads, 2).view(3, 32, -1)
     yield "index_select", x.index_select(1, index)
     yield "gather", x.gather(2, rows)
     yield "repeat", x.repeat(1, 2, 1)
