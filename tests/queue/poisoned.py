@@ -554,7 +554,7 @@ def away(got, right):
 
 def look(family, number, seed):
     """One case: (its name, the results that depend on the filling and by how much,
-    the largest error against the CPU)."""
+    the largest error against the CPU, 0 if a CPU's in the same dtype is like it)."""
     draw = random.Random(f"{family} {number} {seed}")
     torch.manual_seed(draw.randrange(1 << 30))
     what, given, call = FAMILIES[family](draw)
@@ -577,7 +577,9 @@ def look(family, number, seed):
         return what, differ, 0.0
     right = call(*(t.double() if t.is_floating_point() else t for t in given))
     error = max(away(a, b) for a, b in zip(seen["as it is"], right, strict=True))
-    return what, differ, error
+    # terms that cancel leave a small sum with the error of large ones, on a CPU as well
+    alike = max(away(a, b) for a, b in zip(call(*given), right, strict=True))
+    return what, differ, error if error > 2 * alike else 0.0
 
 
 def main():
