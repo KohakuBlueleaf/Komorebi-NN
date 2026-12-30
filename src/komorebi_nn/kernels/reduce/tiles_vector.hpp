@@ -253,7 +253,7 @@ namespace nn::tiles {
             );
         };
         const uint32_t at = reg * kVectors;
-        rows::each_band([&]() __attribute__((always_inline)) {
+        rows::each_band(8, [&]() __attribute__((always_inline)) {
             const vFloat x = over(at);
             vFloat lost = 0.0f;
             if (loses) {

@@ -84,6 +84,7 @@ namespace nn::plan {
             return false;
         }
         p.dense = 1;
+        p.bands = 1;
         p.x_page = x.offset;
         p.y_page = y.offset;
         p.wide = (width + 31) / 32;
@@ -118,6 +119,8 @@ namespace nn::plan {
             p.y_page = y_page;
             p.wide = side.wide;
             p.rows = side.pages / side.wide;
+            const int64_t high = x.sizes[rank - 2];
+            p.bands = high <= 32 ? (high + 3) / 4 : 8;
             found = x_page >= 0 && y_page >= 0;
         }
         p.end = p.wide;
@@ -134,7 +137,7 @@ namespace nn::plan {
         room(p.at_slots, uint64_t(kMostHeld) * p.writes() * 64);
         room(p.at_lines, kMostHeld * 256);
         room(p.at_page, page);
-        room(p.at_sums, p.parts > 1 ? uint64_t(p.parts) * 4096 : 0);
+        room(p.at_sums, p.parts > 1 ? 2 * 4096 : 0);
         room(p.at_pivot, p.shares_pivot() ? p.page_bytes() : 0);
         room(
             p.at_affine,
@@ -151,13 +154,16 @@ namespace nn::plan {
     }
 
     // Deals each row over the cores that make it soonest. In us: `tile` of the longest
-    // share; `told` and `each` a core for what they tell one another; never less than
-    // DRAM takes for x and y. Fitted at 32 to 1,920 rows of 128 to 4,096 columns. A
-    // core that has none takes the others' turn at the bank that the block lies in:
-    // `cores` are those that have.
-    inline void share_rows(
-        RowNorm& p, double tile, double told, double each, const Card& card
-    ) {
+    // share; what a row's cores tell one another; what many cores at DRAM at once take
+    // longer, more so where all read the same `values`, a weight and a bias; never less
+    // than DRAM takes for x and y. Fitted to calls in a row and alone: a layer norm or
+    // a softmax of 1 to 1,024 rows of 256 to 4,096 columns is at most 0.3 us from its
+    // best cut. A core that has no row takes the others' turn at the bank that the
+    // block lies in: `cores` are those that have.
+    inline void share_rows(RowNorm& p, double tile, uint32_t values, const Card& card) {
+        constexpr double kTells = 1.2, kEach = 0.1;   // a row's cores, and each
+        constexpr double kCrowd = 0.055, kFree = 32;  // each core above so many
+        constexpr double kValues = 0.16, kMost = 96;  // the same for a weight or bias
         const double moved = double(p.rows) * p.wide * (p.page_bytes() + p.y_bytes());
         const auto share = [&](uint32_t parts) {
             RowNorm now = p;
@@ -165,11 +171,16 @@ namespace nn::plan {
             return std::max(now.tiles_of(0).count, now.tiles_of(parts - 1).count);
         };
         const auto time = [&](uint32_t parts) {
-            const double tells = parts == 1 ? 0 : told + each * parts;
-            return std::max(tile * share(parts) + tells, moved / 585e3);
+            const double cores = std::min(p.rows * parts, card.cores);
+            const double tells = parts == 1 ? 0 : kTells + kEach * parts;
+            const double crowd = (
+                kCrowd * std::max(0.0, cores - kFree) +
+                kValues * values * std::max(0.0, cores - kMost)
+            );
+            return std::max(tile * share(parts) + tells + crowd, moved / 585e3);
         };
         const uint32_t most = std::min({p.fours(), card.cores / p.rows, kMostTogether});
-        double least = time(1) - 1.5;  // cores that wait for one another must gain that
+        double least = time(1) - 0.5;  // cores that wait for one another must gain that
         for (uint32_t parts = 2; parts <= most; ++parts) {
             if (time(parts) < least) {
                 least = time(parts);
@@ -204,7 +215,7 @@ namespace nn::plan {
         }
         p.flags = log ? kLogarithm : 0;
         const double each = log || p.type != kBf16 ? kExactTile : kShortTile;
-        share_rows(p, each, 0.3, 0.75, card);
+        share_rows(p, each, 0, card);
         // few long rows are quicker as reductions and maps on all cores, 60 us and 7 a
         // page of an even share, 5 of a logarithm
         const auto [most, even] = shares_of(p, card);
@@ -269,10 +280,11 @@ namespace nn::plan {
         const View* weight,
         const View* bias,
         bool ones,
+        bool centred,
         double eps,
         const View& y,
         const View* mean,
-        const View& rstd,
+        const View* rstd,
         const Card& card,
         std::vector<Command>& commands
     ) {
@@ -306,12 +318,16 @@ namespace nn::plan {
         std::memcpy(&p.eps, &least, 4);
         // 10 us and 0.46 a page of a core's: few long rows are quicker as reductions
         // and maps on all cores, 83 us and 2.8 a page of an even share
-        share_rows(p, 0.45, 2, 0.4, card);
+        const uint32_t values = (weight != nullptr) + (bias != nullptr);
+        share_rows(p, 0.45, values, card);
         const auto [most, even] = shares_of(p, card);
         if (0.46 * most > 73 + 2.8 * even) {
             return false;
         }
-        p.flags |= kKeepRstd | (mean != nullptr ? kKeepMean | kCentred : 0);
+        p.flags |= (
+            (centred ? kCentred : 0) | (mean != nullptr ? kKeepMean : 0) |
+            (rstd != nullptr ? kKeepRstd : 0)
+        );
         if (!lay_rows(p, 4096, card.arena)) {
             return false;
         }
@@ -329,7 +345,7 @@ namespace nn::plan {
             }
         };
         kept(mean, p.mean);
-        kept(&rstd, p.rstd);
+        kept(rstd, p.rstd);
         Command command;
         command.kernel = Kernel::normalize;
         // which has which rows: RowNorm::rows_of; a core that has none only takes the
@@ -343,7 +359,10 @@ namespace nn::plan {
         if (bias != nullptr) {
             command.reads.push_back(p.bias);
         }
-        command.writes = {p.y, p.rstd};
+        command.writes = {p.y};
+        if (rstd != nullptr) {
+            command.writes.push_back(p.rstd);
+        }
         if (mean != nullptr) {
             command.writes.push_back(p.mean);
         }

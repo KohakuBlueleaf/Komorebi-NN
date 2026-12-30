@@ -114,14 +114,13 @@ namespace nn {
         kTileBatchesAt + (kMostTilePlaces + kMostPageParts) * sizeof(TileBatch)
     );
     constexpr uint32_t kTileLineAt = 2048;  // a unit's line, what the results are made of
-    constexpr uint32_t kTileHeadAt = kTileLineAt + 128;  // pack's own
-    constexpr uint32_t kTileStateAt = 4096;              // the registers' page
+    constexpr uint32_t kTileStateAt = 4096;  // the registers' page
     constexpr uint32_t kTileResultsAt = 2 * 4096;
     // lines in the rows of tiles, or pages
     constexpr uint32_t kTilePartsAt = kTileResultsAt + kMostMade * 4096;
     constexpr uint32_t kTilePlacesAt = kTilePartsAt + kMostPageParts * 4096;
 
-    static_assert(sizeof(TileFold) <= kTileBatchesAt);
+    static_assert(sizeof(TileFold) <= kTileBatchesAt && sizeof(TileFold) % 16 == 0);
     static_assert(kTileMadeAt + kMostMade * sizeof(TileMade) <= kTileLineAt);
 
     // Where core `member` of a team has its line in the owner's tiles of parts.

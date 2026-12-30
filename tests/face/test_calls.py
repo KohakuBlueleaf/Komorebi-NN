@@ -7,6 +7,8 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.autograd import forward_ad
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import komorebi_nn as knn
 from komorebi_nn import patches
@@ -174,6 +176,65 @@ def test_norms_keep_the_weights_gradients_whole(norm):
     ):
         assert got.dtype == torch.float32
         assert (got.cpu() - right).abs().max() < 1e-5 * right.abs().max()
+
+
+NORMS = {
+    "layer": lambda x, w: F.layer_norm(x, x.shape[-1:], w),
+    "rms": lambda x, w: F.rms_norm(x, x.shape[-1:], w, 1e-5),
+}
+
+
+@pytest.mark.parametrize("norm", NORMS)
+def test_a_norm_with_and_without_a_gradient(norm, close):
+    """Alone it makes no statistics; what follows on the same tensors has its own."""
+    call, x, w = NORMS[norm], torch.randn(3, 40, 64), torch.rand(64) + 0.5
+    y, v, right = x.to("tt"), w.to("tt"), call(x, w)
+    with torch.inference_mode():
+        close(call(y, v), right, 1e-5, 1e-5)
+    learnt = [t.clone().requires_grad_() for t in (x, w)]
+    ours = [t.clone().requires_grad_() for t in (y, v)]
+    for _ in range(3):
+        assert not call(y, v).requires_grad
+        with torch.no_grad():
+            close(call(*ours), right, 1e-5, 1e-5)
+        got = torch.autograd.grad(call(*ours).square().sum(), ours)
+        want = torch.autograd.grad(call(*learnt).square().sum(), learnt)
+        for a, b in zip(got, want, strict=True):
+            close(a, b, 1e-3, 1e-3)
+    with forward_ad.dual_level():
+        made = call(forward_ad.make_dual(y, y.cos()), v)
+        want = call(forward_ad.make_dual(x, x.cos()), w)
+        tangents = [forward_ad.unpack_dual(t).tangent for t in (made, want)]
+        close(*tangents, 1e-4, 1e-4)
+    close(torch.func.vmap(call, (0, None))(y, v), right, 1e-5, 1e-5)
+
+
+@pytest.mark.parametrize("norm", NORMS)
+def test_a_norm_is_seen_by_what_records(norm, close):
+    call, w = NORMS[norm], torch.rand(64) + 0.5
+
+    class Seen(TorchDispatchMode):
+        def __torch_dispatch__(self, op, types, args=(), kwargs=None):
+            ops.append(op.overloadpacket.__name__)
+            return op(*args, **(kwargs or {}))
+
+    ops, x = [], torch.randn(3, 40, 64)
+    with Seen():
+        call(x.to("tt"), w.to("tt"))
+    assert {"layer": "native_layer_norm", "rms": "_fused_rms_norm"}[norm] in ops
+    compiled = torch.compile(call, backend="tt", dynamic=norm == "layer")
+    for rows in (40, 40, 7, 64):
+        x = torch.randn(3, rows, 64)
+        close(compiled(x.to("tt"), w.to("tt")), call(x, w), 1e-5, 1e-5)
+    leaf = w.to("tt").requires_grad_()
+    made = torch.autograd.grad(compiled(x.to("tt"), leaf).sum(), leaf)[0]
+    w.requires_grad_()
+    close(made, torch.autograd.grad(call(x, w).sum(), w)[0], 1e-3, 1e-3)
+
+
+def test_a_layer_norm_of_no_dims():
+    with pytest.raises(RuntimeError, match="at least 1-dimensional"):
+        F.layer_norm(torch.zeros(4, 4, device="tt"), ())
 
 
 def test_a_library_is_changed_when_it_is_imported(tmp_path, monkeypatch):

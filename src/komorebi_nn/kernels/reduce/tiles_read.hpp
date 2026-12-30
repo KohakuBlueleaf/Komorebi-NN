@@ -61,6 +61,12 @@ namespace nn {
         }
 
         bool run() {
+            if (left_ != 0) {
+                begin_batch();  // before the wait is set up, which takes a while
+            }
+            if (!give(core_, work_, arena_)) {  // compute begins
+                return false;
+            }
             const bool done = core_.wait([&] {
                 return step();
             });
@@ -177,7 +183,7 @@ namespace nn {
         }
 
         // The next tiles of the group at hand.
-        void begin_batch() {
+        __attribute__((noinline)) void begin_batch() {
             uint32_t count = least(fold_.tiles - at_, kTogether);
             count = least(count, left_);
             const uint32_t data = arena_ + kTilePlacesAt + place_ * kTogether * bytes_;
@@ -240,7 +246,7 @@ namespace nn {
         }
 
         // A word to compute, where there is room for it.
-        void push(uint32_t word) {
+        __attribute__((noinline)) void push(uint32_t word) {
             *l1_words(get_write_ptr(work_)) = word;
             invalidate_l1_cache();
             cb_push_back(work_, 1);
@@ -287,13 +293,9 @@ namespace nn {
         if (block.bytes != sizeof(TileFold)) {
             return false;
         }
-        for (uint32_t i = 0; i < sizeof(TileFold) / 4; ++i) {
-            l1_words(arena)[i] = block.words[i];
-        }
-        invalidate_l1_cache();
+        copy_block(block.words, sizeof(TileFold), arena);
         const TileFold& fold = *reinterpret_cast<const TileFold*>(arena);
         return (
-            give(core, work, arena) &&
             TileReader<Core>(core, fold, arena, cells, work, freed, rank, size).run()
         );
     }

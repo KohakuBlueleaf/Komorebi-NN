@@ -53,7 +53,7 @@ namespace nn::grads {
 
     // The state as L1 has it made a band's: the statistics in every column, sums of 0.
     __attribute__((noinline)) void begin_row() {
-        rows::each_band([&]() __attribute__((always_inline)) {
+        rows::each_band(8, [&]() __attribute__((always_inline)) {
             store(rows::state(kMean), spread(rows::state(kMean)));
             store(rows::state(kRstd), spread(rows::state(kRstd)));
             store(rows::state(kFirst), vFloat(0.0f));
@@ -270,7 +270,7 @@ namespace nn::grads {
 
     // The row's sums made what dx takes.
     __attribute__((noinline)) void end_row(bool centred, float over) {
-        rows::each_band([&]() __attribute__((always_inline)) {
+        rows::each_band(8, [&]() __attribute__((always_inline)) {
             const vFloat r = load_f(rows::state(kRstd));
             const vFloat along = rows::across(load_f(rows::state(kSecond))) * over;
             store(rows::state(kSecond), along * r * r);

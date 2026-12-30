@@ -41,7 +41,8 @@ namespace nn {
         uint32_t ahead;            // batches a core reads at once
         // at_page: the statistics' register, or a softmax's exponentials
         uint32_t at_slots, at_lines, at_affine, at_page, at_rows;
-        // cores that share a row; where the pages lie that they tell one another
+        // cores that share a row; the page whose head is a core's own part, and behind
+        // it that of all
         uint32_t parts, at_sums;
         uint32_t at_pivot;  // the tile that all of them take their pivot from
         // mover A's: which of the row's cores this is, and its tiles of the row
@@ -51,7 +52,8 @@ namespace nn {
         // x and y are one row, dense: x_page and y_page are its first element. In L1 it
         // is the first row of tiles whose others mean nothing.
         uint8_t dense;
-        uint8_t pad[2];
+        uint8_t bands;  // of four rows, that a tile row has: 8 where any has all
+        uint8_t pad[5];
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);
@@ -142,6 +144,17 @@ namespace nn {
             return {begin + first, tiles - first < 4 ? tiles - first : 4};
         }
 
+        // Whether a core's tiles of a row come together: they stay in the registers.
+        bool stays() const {
+            return batches() == 1;
+        }
+
+        // Whether compute is told of the weight and the bias apart from a row's tiles:
+        // it has work until they come.
+        bool tells_values() const {
+            return stays() && scaled() && parts == 1;
+        }
+
         // Pages of the weight, and of the bias.
         uint32_t affine_pages() const {
             return (width + kPageItems - 1) / kPageItems;
@@ -170,15 +183,16 @@ namespace nn {
         return (0x52 >> (i & 7) & 1) != 0;
     }
 
-    constexpr uint32_t kShare = 1;   // pack to mover A: the core's sums are in L1
-    constexpr uint32_t kJoined = 1;  // mover A to compute: the others' are here
+    constexpr uint32_t kShare = 1;  // pack to mover A: the core's part is in L1
+    constexpr uint32_t kTold = 1;   // mover A to compute: all cores' are here
+    constexpr uint32_t kRowPartBytes = 256;  // two fp32 for each of 32 rows (vector.hpp)
 
-    constexpr uint32_t kMostTogether = 16;  // cores of a row: their pages are L1
+    constexpr uint32_t kMostTogether = 16;  // cores of a row: their parts are a page
     constexpr uint32_t kNormRowsAt = 256;   // the NormRows, after the block
     constexpr uint32_t kMostHeld = 3;
     constexpr uint32_t kNormHeadBytes = 512;
 
-    static_assert(sizeof(RowNorm) <= kNormRowsAt);
+    static_assert(sizeof(RowNorm) <= kNormRowsAt && sizeof(RowNorm) % 16 == 0);
     static_assert(kNormRowsAt + kMostHeld * sizeof(NormRow) <= kNormHeadBytes);
 
 }  // namespace nn

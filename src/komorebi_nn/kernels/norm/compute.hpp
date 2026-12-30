@@ -42,7 +42,8 @@ namespace nn {
             MATH((rows::end(
                 p_.flags & kCentred,
                 __builtin_bit_cast(float, p_.over),
-                __builtin_bit_cast(float, p_.eps)
+                __builtin_bit_cast(float, p_.eps),
+                p_.bands
             )));
             // the statistics stay in their register for y, which math makes meanwhile
             if (p_.flags & (kKeepMean | kKeepRstd)) {
@@ -52,6 +53,9 @@ namespace nn {
                     return false;
                 }
 #endif
+            }
+            if (p_.tells_values() && !next()) {
+                return false;
             }
             for (uint32_t first = p_.begin; first < p_.end; first += 2) {
                 make(row, first, least(p_.end - first, 2), first == p_.begin);
@@ -70,8 +74,8 @@ namespace nn {
     private:
 #if defined(TRISC_MATH)
         void begin() {
-            wide_ ? rows::begin<false>(p_.flags & kCentred)
-                  : rows::begin<true>(p_.flags & kCentred);
+            wide_ ? rows::begin<false>(p_.flags & kCentred, p_.bands)
+                  : rows::begin<true>(p_.flags & kCentred, p_.bands);
         }
 #endif
 
@@ -98,8 +102,8 @@ namespace nn {
                 }
                 rows::pad(ragged_);
             }
-            wide_ || ragged ? rows::add<false>(batch.count)
-                            : rows::add<true>(batch.count);
+            wide_ || ragged ? rows::add<false>(batch.count, p_.bands)
+                            : rows::add<true>(batch.count, p_.bands);
 #endif
         }
 
@@ -108,12 +112,19 @@ namespace nn {
         __attribute__((noinline)) bool share(
             km::Compute& compute, Next next, uint32_t drained
         ) {
+#if defined(TRISC_MATH)
+            using namespace rows;
+            gather(state(kSum), vector_of(kParts, 0), true, p_.bands);
+            gather(state(kSquares), vector_of(kParts, 1), true, p_.bands);
+#endif
             if (!tell(compute, next, drained)) {
                 return false;
             }
-            each_told(false, [&](uint32_t first, uint32_t count) {
-                MATH((rows::join(count, first == 0)));
-            });
+#if defined(TRISC_MATH)
+            join(p_.parts);
+            spread(vector_of(kJoined, 0), state(kSum), false, p_.bands);
+            spread(vector_of(kJoined, 1), state(kSquares), false, p_.bands);
+#endif
             return true;
         }
 
@@ -134,7 +145,9 @@ namespace nn {
                     values + p_.affine_pages() * 4096, kBiased, p_.bias_type, kBiasAt
                 );
             }
-            tiles_in(row, first, tiles, at);
+            if (!stays_) {
+                tiles_in(row, first, tiles, at);
+            }
 #if defined(TRISC_MATH)
             _llk_math_eltwise_sfpu_start_(0);
             if (at == 0) {
@@ -146,9 +159,9 @@ namespace nn {
                     (p_.weight_type == kBf16 ? 1 : 0) | (p_.bias_type == kBf16 ? 2 : 0)
                 );
             }
-            !wide_        ? rows::apply<true, true>(at, tiles)
-                : y_wide_ ? rows::apply<false, false>(at, tiles)
-                          : rows::apply<false, true>(at, tiles);
+            !wide_        ? rows::apply<true, true>(at, tiles, p_.bands)
+                : y_wide_ ? rows::apply<false, false>(at, tiles, p_.bands)
+                          : rows::apply<false, true>(at, tiles, p_.bands);
             _llk_math_dest_section_done_<kSync, true>();
 #endif
         }
@@ -180,7 +193,7 @@ namespace nn {
 
         // The row's mean and rstd from the register's page, 32 values each.
         bool keep(km::Compute& compute, const NormRow& row, uint32_t done) {
-            pack_state(arena_ + p_.at_page);
+            pack_register(kStateAt, arena_ + p_.at_page);
             ckernel::tensix_sync();
             invalidate_l1_cache();
             const uint32_t* page = (

@@ -8,6 +8,7 @@
 
 #include <c10/core/GradMode.h>
 #include <c10/core/impl/LocalDispatchKeySet.h>
+#include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include "bridge/numerics.hpp"
 #include "face/random.hpp"
@@ -105,7 +106,11 @@ namespace knn::face::kept {
                 c10::DispatchKey::AutogradFunctionality
             )
         );
-        if (!is_real(t) || (learns && !below) || given_ == kMostInputs) {
+        const bool followed = (
+            !below &&
+            ((learns && c10::GradMode::is_enabled()) || t._fw_grad(0).defined())
+        );
+        if (!is_real(t) || followed || given_ == kMostInputs) {
             fine = false;
             return;
         }
@@ -253,7 +258,10 @@ namespace knn::face::kept {
     // ---- the calls ----
 
     bool on() {
-        if (g_mode == Mode::off || Recorder::current() != nullptr) {
+        if (
+            g_mode == Mode::off || Recorder::current() != nullptr ||
+            c10::impl::TorchDispatchModeTLS::any_modes_set()
+        ) {  // a mode is to see what a call is made of
             return false;
         }
         const auto open = bridge_if_open();
@@ -395,8 +403,8 @@ namespace knn::face::kept {
 
     bool Held::fill(const Input& base, const std::vector<std::byte>& values) {
         Bridge& b = bridge();
-        const Tensor from = b.upload(
-            values.data(), base.dtype(), base.shape(), base.base.placement
+        const Tensor from = (
+            b.upload(values.data(), base.dtype(), base.shape(), base.base.placement)
         );
         return (
             b.write(WriteOp::put, base.base, base.view, from).storage ==
@@ -422,10 +430,7 @@ namespace knn::face::kept {
         st = was_;
         st.shared = shared_.lock();
         const bool in_place = after.base.base.storage == was_.base.base.storage;
-        if (
-            !call.list->fits(inputs) ||
-            (in_place && !fill(was_.base, values_))
-        ) {
+        if (!call.list->fits(inputs) || (in_place && !fill(was_.base, values_))) {
             st = after;
             if (in_place) {
                 fill(st.base, right);

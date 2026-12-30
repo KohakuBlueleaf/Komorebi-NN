@@ -99,6 +99,7 @@ namespace knn::host {
             const Operand&,
             const Operand&,
             uint32_t,
+            bool,
             double,
             const Operand&,
             const Operand&,

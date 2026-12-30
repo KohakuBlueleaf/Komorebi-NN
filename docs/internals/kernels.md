@@ -1004,8 +1004,11 @@ asks first). Its groups are tile rows, tile columns, matrices, or tiles over lea
   neighbours. Those send their 32 values into the rows of one tile in the last one's memory, which
   adds that tile down like any other. The shared part comes first, so parts travel meanwhile.
 - Sharing makes a command wait until all cores have left the one before it. `team_of` estimates a
-  call among others both ways, from times measured on one card, and takes the quicker: long groups
-  that are few are shared, a column whose tiles all lie in one DRAM bank is not.
+  call for each number of cores a unit, from times measured on one card in a row and alone, and
+  takes the quickest: long groups that are few are shared. It is seldom all 120 cores: a sum of
+  1,024 x 1,024 takes 12.8 us on 32 and 13.2 on 120, whose parts and waits at DRAM cost more.
+- The 32 sums of a line leave the vector unit as fp32; pack's processor makes the output's type of
+  them, 16 at a time.
 
 The rest is `reduce`'s: programs, products, variances, places, integers, dense inputs, views that
 are not whole tiles in order, and more than one run of reduced matrices.
@@ -1055,39 +1058,51 @@ has the cases); the floor is x read and y written at 495.6 GB/s:
 **A row dealt over cores.** Of a row a core makes a tile in 0.45 us, 250 cycles to add it up and 350 for y, and with
 one core a row 32 rows took as long as 1,024. So where there are cores to spare each row is dealt over up to 16 of them
 (`share_rows`), by four tiles, as they are written. The row's cores take their pivot from the same tile of it, another
-one in each row, so that not all read the same bank; their sums then simply add up. Pack leaves a core's state register
-in L1, mover A sends its two faces that hold sums to the row's other cores, and when all are here compute adds them, on
-every core in the same order, so that all have the same bits. The weight and the bias are waited for only then. The row's
-first core writes the statistics. Since these cores write into one another's memory the command is `exclusive`. Where
-DRAM is the limit, from about 2,048 rows of 1,280 on, a row stays on one core.
+one in each row, so that not all read the same bank; their sums then simply add up. Since these cores write into one
+another's memory the command is `exclusive`. The row's first core writes the statistics.
+
+What a core tells is two values for each of 32 rows, its part of the row. The vector unit gathers them from the state
+register into two vectors, one band of a tile, which pack leaves in L1: 256 bytes. Mover A writes them into the core's
+place in one page of every core of the row, its own too, so 16 parts are one tile. When all are here that tile is brought
+once; the vector unit adds the parts, on every core in the same order, so that all have the same bits, and spreads the
+sums back over the state register (`gather`, `join`, `spread` in norm/vector.hpp). The exchange takes about 1.2 us, nearly
+the same for 2 cores as for 16.
+
+A core with no more than four tiles of a row keeps them in the registers from the sums to y, and neither unpacks nor
+packs them twice (`RowNorm::stays`). The vector unit passes over the bands of a tile that hold no row of the tensor
+(`RowNorm::bands`): one row costs an eighth of 32. Mover A asks for the first tiles before it wakes compute, which gains
+up to 0.1 us; the weight and the bias are waited for only when the sums are made.
+
+`share_rows` estimates each number of cores a row: 0.45 us a tile of the longest share, 1.2 and 0.1 a core for the
+exchange, 0.055 for each core above 32, since more of them wait for DRAM's banks, and never less than DRAM takes. A
+weight and a bias are the same pages for all cores: each adds 0.16 us for every core above 96. So 1,920 rows of 1,024
+keep a core a row in a layer norm, 30.1 us for 31.3, and have two without weight and bias, 23.7 for 28.6. In all 14 shapes
+measured of 1 to 1,024 rows the choice is at most 0.3 us from the best number.
 
 One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one core a row and dealt:
 
-| Rows | 640 columns | 1,280 | 2,048 | 4,096 |
+| Rows | 512 columns | 1,024 | 2,048 | 4,096 |
 |---:|---:|---:|---:|---:|
-| 32 | 14.8, 13.8 | 23.3, 13.3 | 33.1, 13.3 | 59.8, 15.7 |
-| 256 | 15.2, 13.5 | 23.5, 13.8 | 33.6, 15.0 | 60.0, 20.9 |
-| 512 | 14.8, 13.8 | 23.5, 15.2 | 33.2, 18.7 | 59.9, 28.1 |
-| 1,024 | 15.3, 15.3 | 25.3, 20.7 | 35.5, 27.9 | 62.3, 51.8 |
-| 2,048 | 20.7, 20.4 | 36.5, 35.4 | 55.0, 53.9 | 109.5, 107.3 |
-
-Below 14 us the host is the limit: it needs 13.5 us to give a layer norm.
+| 1 | | 15.2, 8.8 | | 62.2, 11.8 |
+| 32 | 12.9, 9.9 | 19.7, 10.3 | 33.4, 11.3 | 62.7, 13.3 |
+| 256 | 13.1, 10.2 | 19.9, 12.1 | 33.6, 14.5 | |
+| 512 | | 20.0, 14.0 | | |
+| 1,024 | | 21.9, 18.8 | | |
 
 **A softmax's row dealt over cores.** The same, with one exchange. A core that waited for the row's greatest value and
 then for its sum would wait twice, so each scales by the greatest of its own tiles and tells that with its sum. When all
 are here a core knows the row's greatest g; core i's sum counts exp(g_i - g) times, and the core's own exponentials are
 multiplied by that factor over the row's sum. A share that is all -inf scales by the lowest finite number: its powers
-are 0 and it is nothing against the others'. The planner reckons 0.9 us a tile of the longest share (1.3 in fp32 and for
-a logarithm) and 0.3 + 0.75 a core for the exchange. One P150A, microseconds of a call in a chain, one core a row and
-dealt:
+are 0 and it is nothing against the others'. The planner reckons 0.9 us a tile of the longest share, 1.3 in fp32 and for
+a logarithm, and the rest as for a norm. One P150A, bf16, microseconds of a call in a chain, one core a row and dealt:
 
-| Rows x columns | bf16 | fp32 | logarithm, bf16 |
-|---:|---:|---:|---:|
-| 32 x 320 | 14.6, 10.7 | | |
-| 32 x 1,280 | 38.2, 15.2 | 51.3, 17.1 | 47.3, 17.0 |
-| 512 x 1,280 | 38.4, 18.8 | 55.1, 26.7 | 47.6, 20.8 |
-| 1,024 x 1,280 | 41.0, 25.8 | | |
-| 2,048 x 1,280 | 51.4, 50.7 | 83.6, 82.5 | 60.6, 59.9 |
+| Rows | 512 columns | 1,024 | 2,048 | 4,096 |
+|---:|---:|---:|---:|---:|
+| 1 | | 17.7, 8.4 | | |
+| 32 | 18.5, 10.9 | 31.2, 11.5 | 58.3, 12.6 | |
+| 256 | 18.7, 11.0 | 31.4, 12.4 | 58.5, 17.5 | |
+| 512 | | 31.5, 16.8 | | |
+| 1,024 | | 31.6, 22.8 | | |
 
 One dense row is taken as it lies: 1 x 1,280 16 for 46, 1 x 32,000 75 for 127 as reductions and maps. Several dense rows,
 such as 8 x 32,000, and one of 128,256 stay reductions and maps.
@@ -1165,6 +1180,13 @@ and dx written at 495.6 GB/s:
 Of a row of 1,280 columns the vector unit takes about 13 us for dx, unpack 7 and pack 5, one after the other.
 
 `aten::rms_norm` is torch's `_fused_rms_norm` here, whose gradient is this kernel without a mean.
+
+**A norm that no gradient follows.** Torch makes a layer norm by `native_layer_norm`, whose mean and deviation only a
+gradient reads, and gives autograd that call. `aten::layer_norm` and `aten::rms_norm` have entries of their own for
+gradients too (`KNN_COMPOSED`): where none of x, weight and bias needs one, has a tangent, or is a trace's, and no dispatch
+mode is on (`alone`), the entry makes y itself, below autograd, and no statistics are made or written (`keep` in
+`Bridge::normalize`). Anything else goes torch's way. The host's part of a one-tile call, in us, before and now:
+`F.layer_norm` 6.9 and 5.1, `nn.LayerNorm` 11.0 and 7.2, `nn.RMSNorm` 9.4 and 5.7.
 
 In a chain, with an earlier cut; before, the gradients were reductions and maps of several commands:
 
