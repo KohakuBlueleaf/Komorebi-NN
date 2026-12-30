@@ -649,8 +649,11 @@ namespace knn {
             std::vector<Tensor> terms, sums;
             for (const auto& one : left) {
                 if (one->dtype == dtype) {
-                    terms.push_back(one->terms);
-                    sums.push_back(fresh(dtype, one->terms.shape, kSame));
+                    const Tensor& own = one->terms;
+                    terms.push_back(own);  // added page by page: the sum lies alike
+                    sums.push_back(
+                        fresh(dtype, own.shape, kSame, own.layout == Layout::row)
+                    );
                     counters_.exchanged_bytes += (
                         bytes_of(one->terms.dtype, one->terms.count())
                     );

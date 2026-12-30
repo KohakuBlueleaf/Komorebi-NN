@@ -571,6 +571,10 @@ namespace knn {
         };
         for (size_t k = 0; k < terms.size(); ++k) {
             const int64_t pages = Pages(terms[k], n, 0).count();
+            const bool alike = terms[k].layout == sums[k].layout;
+            if (!alike || Pages(sums[k], n, 0).count() != pages) {
+                throw Error("the cards' terms and their sum lie in different pages");
+            }
             const auto paged = [&](Tensor t) {
                 t.layout = Layout::tile;
                 t.shape = {pages, kTileSide, kTileSide};
