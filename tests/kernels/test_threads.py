@@ -134,6 +134,12 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
         ),
         # a command that begins before all cores have left the one before it
         ("../common/leave.hpp", "left != 0; left &= left - 1", "false;"),
+        # mover A does not take what a map that it left early still owes
+        (
+            "../common/ahead.h",
+            "if (!room(need, all, at) && !told(true)) {",
+            "if (false) {",
+        ),
     ],
 )
 def test_it_sees_what_hangs_a_card(tmp_path, file, text, other):

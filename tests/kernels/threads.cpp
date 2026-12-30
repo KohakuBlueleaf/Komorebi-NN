@@ -29,7 +29,7 @@ namespace {
     CpuRuns g_cpus[5];
     Product g_product;
     std::vector<uint32_t> g_table;
-    uint32_t g_table_at, g_next = 0x1000;
+    uint32_t g_table_at, g_next = 0x1000, g_maps = 0;
 
     uint32_t take(int64_t pages, uint32_t bytes) {
         const uint32_t at = g_next;
@@ -141,6 +141,13 @@ namespace {
         all->seed = seed;
         for (const Alone* each : commands) {
             all->commands.push_back(each->command);
+        }
+        std::mt19937 random(seed);
+        for (size_t i = 0; i < commands.size(); ++i) {
+            const bool some = random() % 4 != 0;
+            const uint32_t freed = random() % kPages[kFreed] + 1;
+            all->maps.push_back({some ? freed : 0, random() % (kPages[kDrained] + 1)});
+            g_maps += some;
         }
         for (uint32_t core = 0; core < count; ++core) {
             auto* const l1 = reinterpret_cast<uint8_t*>(uintptr_t(l1_of(core)));
@@ -390,9 +397,11 @@ int main(int, char** given) {
         std::printf(", %u in rows of %u", plans, cores);
     }
     std::printf(
-        "; %u with some taps of several channel tiles; in a row: %u in turns after "
-        "others, %u others after them, %u after their like\n",
+        "; %u with some taps of several channel tiles; %u maps left early before one; "
+        "in a row: %u in turns after others, %u others after them, %u after their "
+        "like\n",
         deep,
+        g_maps,
         after[0][1],
         after[1][0],
         after[1][1]

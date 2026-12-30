@@ -17,6 +17,7 @@
 constexpr uint32_t kL1 = 0x10000000, kL1Bytes = 1 << 20;  // core after core
 constexpr uint32_t kArenaBytes = 860000, kRings = 0xE0000, kCellsAt = 0xF0000;
 constexpr uint32_t kWordsAt = 0xF8000, kWordsBytes = 1024;  // the commands' blocks
+constexpr uint32_t kLiveAt = 0xF4000;                       // the runtime's live words
 constexpr uint32_t kInARow = 20;                            // commands, at most
 constexpr uint32_t kMostCores = 120, kBanks = 8;
 
@@ -35,6 +36,10 @@ enum Buffer : uint32_t {
     kPlus,
     kLeftA,
     kLeftB,
+    kWork,
+    kDrained,
+    kDone,
+    kFreed,
     kA16,
     kA32,
     kB16,
@@ -46,7 +51,14 @@ enum Buffer : uint32_t {
 };
 
 // The rings' pages, as kernels.py has them.
-constexpr uint32_t kPages[kBuffers] = {1, 2, 16, 16, 2, 2, 1, 1, 16, 16, 2, 1, 1, 1};
+constexpr uint32_t kPages[kBuffers] = {
+    1, 2, 16, 16, 2, 2, 1, 1, 16, 16, 2, 1, 1, 1, 2, 4, 1, 32
+};
+
+// What the map before a product leaves behind (threads_cpu.cpp).
+struct MapBefore {
+    uint32_t freed = 0, drained = 0;  // tokens still to come; no `freed`: no map
+};
 
 inline uint32_t mix(uint32_t a, uint32_t b) {
     uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u) * 0x85EBCA77u;
@@ -80,6 +92,7 @@ struct Machine {
     };
 
     std::vector<Command> commands;
+    std::vector<MapBefore> maps;   // one before each command
     std::atomic<uint32_t> goes;    // steps of anyone
     std::atomic<uint32_t> result;  // a sum over the pages written
     std::mutex says;
@@ -93,6 +106,7 @@ inline Machine* machine;
 inline thread_local Shared* shared;
 inline thread_local uint32_t me, dice;
 inline thread_local Interface interfaces[kBuffers];
+inline thread_local uint32_t produces, ended;  // buffers it filled; its commands
 inline thread_local uint32_t units;  // what the units are set for: wide << 8 | high
 
 inline uint32_t l1_of(uint32_t core) {
@@ -160,7 +174,7 @@ inline void begins(Machine* all, uint32_t core) {
     machine = all;
     shared = &all->cores[core];
     me = core;
-    units = 0;
+    units = produces = ended = 0;
     dice = mix(all->seed, core * 8 + CPU);
     for (uint32_t i = 0; i < kBuffers; ++i) {
         const uint32_t ring = l1_of(core) + (i == kArena ? 0 : kRings + i * 512);
@@ -195,6 +209,7 @@ inline void pushes(uint32_t buffer, uint32_t pages) {
     }
     moves_on(interfaces[buffer].fifo_wr_ptr, buffer, pages);
     shared->pushed[buffer] += pages;
+    produces |= 1u << buffer;
     machine->goes++;
 }
 
@@ -206,6 +221,84 @@ inline void pops(uint32_t buffer, uint32_t pages) {
     shared->popped[buffer] += pages;
     machine->goes++;
 }
+
+// The live words of a core as the runtime keeps them (km_core.hpp): commands each CPU
+// has ended, and the pages each producer had pushed when it ended its last two.
+#define KM_CONTROL_LIVE 0
+
+namespace km {
+    enum Role : uint32_t {
+        kRoleReader,
+        kRoleWriter,
+        kRoleUnpack,
+        kRoleMath,
+        kRolePack
+    };
+
+    enum Producer : uint32_t { kProducerReader, kProducerPack, kProducerWriter };
+
+    constexpr uint32_t kLvFinished = 15, kLvEnds = 32;
+
+    inline volatile uint16_t* ends(
+        uint32_t control, uint32_t producer, uint32_t index
+    ) {
+        const uint32_t word = kLvEnds + (producer * 2 + (index & 1)) * 16;
+        return (
+            reinterpret_cast<volatile uint16_t*>(
+                uintptr_t(control + KM_CONTROL_LIVE + word * 4)
+            )
+        );
+    }
+}  // namespace km
+
+#if CPU < 5
+inline volatile uint32_t& finished(uint32_t role) {
+    const uint32_t word = l1_of(me) + kLiveAt + (km::kLvFinished + role) * 4;
+    return *reinterpret_cast<volatile uint32_t*>(uintptr_t(word));
+}
+
+// The end of a command on this CPU.
+inline void ends_command() {
+    constexpr uint32_t kRole[] = {
+        km::kRoleUnpack, km::kRoleMath, km::kRolePack, km::kRoleReader, km::kRoleWriter
+    };
+    constexpr uint32_t kProducer[] = {
+        0, 0, km::kProducerPack, km::kProducerReader, km::kProducerWriter
+    };
+    ++ended;
+    // Unpack ends when math and pack have, and mover B last of all: then the core has
+    // left the command (km_ordered.hpp).
+    if (CPU == 0 || CPU == 4) {
+        wait_for(
+            [] {
+                return (
+                    finished(km::kRoleMath) >= ended &&
+                    finished(km::kRolePack) >= ended &&
+                    (
+                        CPU == 0 ||
+                        (
+                            finished(km::kRoleUnpack) >= ended &&
+                            finished(km::kRoleReader) >= ended
+                        )
+                    )
+                );
+            },
+            "waits for the others to end a command"
+        );
+    }
+    if (CPU >= 2) {
+        volatile uint16_t* table = km::ends(l1_of(me) + kLiveAt, kProducer[CPU], ended);
+        for (uint32_t i = 0; i < kBuffers; ++i) {
+            if (produces >> i & 1) {
+                table[i] = static_cast<uint16_t>(shared->pushed[i]);
+            }
+        }
+    }
+    invalidate_l1_cache();
+    finished(kRole[CPU]) = ended;
+    machine->goes++;
+}
+#endif
 
 #define tt_l1_ptr
 
