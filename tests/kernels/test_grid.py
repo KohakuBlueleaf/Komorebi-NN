@@ -3,12 +3,15 @@ of cores over a stand-in for tt-metal: a thread for each of a core's five CPUs, 
 and writes that land late, up to twenty calls in a row, the shapes models use first.
 Every CPU must end, and every number be what float64 makes of the inputs."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 from test_threads import SHORT, VECTOR
+
+from komorebi_nn.kernels.kernels import Kernels
 
 HERE = Path(__file__).resolve().parent
 KERNELS = HERE.parents[1] / "src" / "komorebi_nn" / "kernels"
@@ -71,6 +74,13 @@ def ran(made, trials):
     if done.returncode == 77:
         pytest.skip(done.stdout)
     return done.returncode, "\n".join(done.stdout.splitlines()[-24:])
+
+
+def test_the_rings_hold_what_is_waited_for():
+    header = (KERNELS / "attention" / "attention.h").read_text()
+    pages = int(re.search(r"kReady = (\d+);", header)[1])
+    for ring in ("ready_a", "ready_b", "stepped"):
+        assert Kernels.__annotations__[ring].shape[0] == pages
 
 
 def test_every_cpu_ends_and_every_number_is_right(tmp_path):

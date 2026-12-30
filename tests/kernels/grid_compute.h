@@ -128,6 +128,9 @@ namespace km {
             if (CPU != 0) {
                 return handed(0) != 0;
             }
+            if (pages > interfaces[buffer].fifo_num_pages) {
+                fail("waits for more tokens than the ring has pages");
+            }
             if (item) {
                 fits(interfaces[buffer].fifo_rd_ptr, buffer, pages);
             }

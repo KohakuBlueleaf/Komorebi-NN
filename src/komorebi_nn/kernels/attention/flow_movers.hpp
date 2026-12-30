@@ -320,7 +320,7 @@ namespace nn {
                 return false;
             }
             if (step_ < steps) {
-                if (unread(ready_) >= kTokens) {
+                if (unread(ready_) >= kReady) {
                     return false;
                 }
                 if (at.mine && !at.run.kept) {
@@ -400,7 +400,6 @@ namespace nn {
             }
         }
 
-        static constexpr uint32_t kTokens = 16;  // the ring of `ready`
         static constexpr uint32_t kMostHeld = 2;
 
         const Attention& p_;

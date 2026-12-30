@@ -15,6 +15,14 @@ namespace nn {
     constexpr uint32_t kBlockSteps = 4;            // of a block of keys, at most
     constexpr uint32_t kStates = kBlockSteps + 1;  // a row's that are kept
     constexpr uint32_t kNorms = 4;  // the rows' of a run, and of three steps of keys
+
+    // Pages of ready_a, ready_b and stepped (kernels.py). Compute waits for several
+    // tokens at once, which must be able to lie there: of keys, a block's steps and the
+    // next one's first; of pack's items, those between two waits: the steps of two
+    // units, and the norms of a block's steps, the next one's first and the rows.
+    constexpr uint32_t kReady = 16;
+    static_assert(kBlockSteps + 1 <= kReady && 3 * kBlockSteps + 2 <= kReady);
+
     constexpr uint32_t kTurnRows = 13;  // of a turn
 
     // Pages of a batch of heads: two loops at most, so that a command's words stay few.
