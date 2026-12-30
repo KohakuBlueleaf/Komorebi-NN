@@ -58,7 +58,7 @@ from komorebi_nn.plain import FIDELITIES, current_numerics
 
 DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 # Bytes of every bank for the programs of kernels: a Product's parts are 41 KB, and the
-# commands' words name 44 programs beside the device's own (62 less its overlays' last).
+# commands' words name 43 programs beside the device's own (62 less its overlays' last).
 RESERVE = 4 << 20
 CALLS = 4096  # the shapes whose words a program keeps
 
