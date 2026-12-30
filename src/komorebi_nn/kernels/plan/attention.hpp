@@ -243,7 +243,7 @@ namespace nn::plan {
             where = static_cast<uint32_t>(at);
             at += aligned(bytes);
         };
-        const uint64_t rows = p.block_rows, units = rows * p.states;
+        const uint64_t rows = p.block_rows;
         const bool raw = p.weights.lengths;
         const uint64_t rounds = std::bit_width(uint32_t(p.across) - 1);
         place(p.at_ones, kBf16Tile);
@@ -253,8 +253,8 @@ namespace nn::plan {
         place(p.at_p, 4 * uint64_t(p.block_keys) * kBf16Tile);
         place(p.at_kept, p.weights.drops ? 4 * uint64_t(p.block_keys) * kBf16Tile : 0);
         place(p.at_masks, mask_bytes(p));
-        place(p.at_state, kStates * units * kSumBytes);
-        place(p.at_sum, units * (p.value + 1) * kSumBytes);
+        place(p.at_state, kStates * rows * kSumBytes);
+        place(p.at_sum, rows * (p.value + 1) * kSumBytes);
         place(p.at_come, rounds * rows * state_tiles(p) * kSumBytes);
         place(p.at_out, rows * p.value * kBf16Tile);
         place(p.at_q, p.slots_q * rows * p.head * kBf16Tile);
@@ -322,7 +322,7 @@ namespace nn::plan {
     inline bool fits_attention(int64_t head, int64_t value) {
         Attention p{};
         p.heads = p.share = p.rows = p.lines = p.across = p.ring = 1;
-        p.states = p.block_rows = p.slots_q = 1;
+        p.block_rows = p.slots_q = 1;
         p.keys = p.block_keys = kStep;
         p.head = std::min<int64_t>(up(head, 32), 255);
         p.value = std::min<int64_t>(up(value, 32), 254);

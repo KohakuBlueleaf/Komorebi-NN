@@ -174,7 +174,6 @@ namespace {
         p.lines = std::min(cores / p.across, all);
         const uint32_t on = std::max(1u, p.lines / p.heads * p.share);
         p.ring = 1 + random() % std::min(on, 8u);
-        p.states = 1 + random() % 2;
         p.block_keys = kStep * (1 + random() % kBlockSteps);
         p.block_rows = 1 + random() % std::min(p.rows, kTurnRows);
         p.slots_q = 1 + random() % 2;
@@ -467,7 +466,7 @@ int main(int count, char** given) {
     }
     const int trials = std::atoi(given[7]);
     const uint32_t first = count > 8 ? std::atoi(given[8]) : 0;
-    uint32_t rings = 0, trees = 0, states = 0, calls = 0;
+    uint32_t rings = 0, trees = 0, calls = 0;
     double most = 0;
     for (int trial = 0; trial < trials; ++trial) {
         std::mt19937 random(first + trial);
@@ -485,7 +484,7 @@ int main(int count, char** given) {
             // Told first: a CPU that fails ends the program.
             std::printf(
                 "%u: %u x %u heads (%u share), %u x %u, wide %u and %u, kind %d: %u "
-                "lines of %u, ring %u, %u states, blocks of %u, short to %d\n",
+                "lines of %u, ring %u, blocks of %u, short to %d\n",
                 first + trial,
                 c.batch,
                 c.heads,
@@ -498,13 +497,11 @@ int main(int count, char** given) {
                 c.p.lines,
                 c.p.across,
                 c.p.ring,
-                c.p.states,
                 c.p.block_keys,
                 c.p.short_limit
             );
             rings += c.p.ring > 1;
             trees += c.p.across > 1;
-            states += c.p.states > 1;
             ++calls;
         }
         std::fflush(stdout);
@@ -568,12 +565,11 @@ int main(int count, char** given) {
         }
     }
     std::printf(
-        "%u calls, %u with rings, %u with trees, %u with several states: the worst is "
+        "%u calls, %u with rings, %u with trees: the worst is "
         "off by %.4f\n",
         calls,
         rings,
         trees,
-        states,
         most
     );
 }

@@ -694,7 +694,7 @@ namespace nn {
             }
             const uint32_t v = *l1_words(get_read_ptr(given_));
             const uint32_t sums = (
-                arena_ + p_.at_sum + row_ * p_.states * (p_.value + 1u) * kSumBytes
+                arena_ + p_.at_sum + row_ * (p_.value + 1u) * kSumBytes
             );
             const uint32_t at = arena_ + come_at(p_, round_, row_);
             noc_async_write_set_trid(kTagState);

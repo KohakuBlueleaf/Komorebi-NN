@@ -1,5 +1,5 @@
 /* The schedule of an attention: how many cores share a row's keys, how many hand a
- * head's keys round, how many states a core holds of a row. Worked out from the shapes
+ * head's keys round. Worked out from the shapes
  * and from what a step, a join and the memory cost. Plain C: the queue's thread, the
  * cores and the host's checks use this one file. */
 #pragma once
@@ -18,7 +18,6 @@ typedef struct {
     uint8_t ring;               /* lines that hand one head's keys round, at most */
     uint8_t block_keys;         /* key tiles that a core takes at once, at most, */
     uint8_t block_rows;         /* and rows of a head */
-    uint8_t states;             /* of a row on a core, worked in turn */
     uint8_t causal;             /* a row sees no key tile after its own */
 } nn_flow;
 
@@ -200,19 +199,16 @@ static inline uint64_t nn_moving(uint64_t tiles, uint32_t rate) {
     return tiles * 2048u / rate;
 }
 
-/* ns of a core's work: `rows` rows with `keys` key tiles in `blocks` blocks, `states`
- * of a row in turn. Two units take turns, and a step waits for the state of its unit's
- * last. */
+/* ns of a core's work: `rows` rows with `keys` key tiles in `blocks` blocks. Two
+ * rows take turns, and a step waits for the state of its row's last. */
 static inline uint32_t nn_work(
-    uint32_t rows, uint32_t keys, uint32_t blocks, uint32_t states, int is_short
+    uint32_t rows, uint32_t keys, uint32_t blocks, int is_short
 ) {
     const uint32_t steps = nn_up(nn_up(keys, blocks), NN_AT_ONCE); /* of a block */
     const uint32_t each = is_short ? NN_SHORT_STEP : NN_STEP_STATE;
     const uint32_t row = keys * NN_STEP_KEY + blocks * steps * each;
     const uint32_t turn = (
-        is_short
-            ? 0u
-            : NN_STEP_WHOLE / nn_least(rows * states, 2u) * (steps - 1u) * blocks
+        is_short ? 0u : NN_STEP_WHOLE / nn_least(rows, 2u) * (steps - 1u) * blocks
     );
     return (
         rows * (nn_most(row, turn) + blocks * NN_ROW) +
@@ -264,15 +260,14 @@ static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
             : nn_most(rounds, nn_up(held * (p->across - 1u), p->across))
     );
     const uint32_t join = (
-        (joined + (p->states - 1u) * held) * (s->value + 1u) *
-            (is_short ? NN_SHORT_JOIN : NN_JOIN) +
+        joined * (s->value + 1u) * (is_short ? NN_SHORT_JOIN : NN_JOIN) +
         rounds * NN_HAND
     );
     const uint32_t divide = nn_up(held, p->across) * s->value * NN_DIVIDE;
     const uint32_t tiles = s->head + s->value;
     const uint32_t passed = ring == 1u ? 0u : blocks - blocks / ring;
     const uint32_t pass = NN_PASS + nn_up(part, blocks) * tiles * NN_PASS_TILE;
-    const uint32_t work = nn_work(held, part, blocks, p->states, is_short);
+    const uint32_t work = nn_work(held, part, blocks, is_short);
     const uint64_t works = (
         (uint64_t)runs * (NN_RUN + work + passed * pass + join + divide)
     );
@@ -338,17 +333,13 @@ static inline nn_flow nn_schedule(const nn_shapes* s) {
         const uint32_t fewest = nn_up(rows, nn_least(s->held, s->rows)); /* runs */
         for (uint32_t ring = 1; ring <= nn_least(on, part); ++ring) {
             p.ring = (uint8_t)ring;
-            const uint32_t steps = nn_up(part, NN_AT_ONCE);
-            for (uint32_t states = 1; states <= nn_least(steps, 2u); ++states) {
-                p.states = (uint8_t)states;
-                for (uint32_t n = fewest; n < fewest + 4u && n <= rows; ++n) {
-                    p.block_rows = (uint8_t)nn_up(rows, n);
-                    const nn_times t = nn_time(s, &p);
-                    const uint64_t sum = nn_weighed(&t);
-                    if (sum < least) {
-                        least = sum;
-                        best = p;
-                    }
+            for (uint32_t n = fewest; n < fewest + 4u && n <= rows; ++n) {
+                p.block_rows = (uint8_t)nn_up(rows, n);
+                const nn_times t = nn_time(s, &p);
+                const uint64_t sum = nn_weighed(&t);
+                if (sum < least) {
+                    least = sum;
+                    best = p;
                 }
             }
         }

@@ -65,10 +65,10 @@ int main() {
             const Attention p = block_of<Attention>(command);
             std::printf(
                 "ATTENTION = {'cores': %u, 'heads': %u, 'rows': %u, 'keys': %u, "
-                "'lines': %u, 'across': %u, 'ring': %u, 'states': %u, "
+                "'lines': %u, 'across': %u, 'ring': %u, "
                 "'block': (%u, %u), 'words': %zu}\n",
                 command.cores, p.heads, p.rows, p.keys, p.lines, p.across, p.ring,
-                p.states, p.block_rows, p.block_keys, command.block.size() / 4
+                p.block_rows, p.block_keys, command.block.size() / 4
             );
         }
     }

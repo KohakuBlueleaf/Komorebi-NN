@@ -114,7 +114,7 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
         # the values meet powers that pack has not made
         (
             "attend.hpp",
-            "            if (!arrived(unit.item)) {\n                return false;",
+            "            if (!arrived(part.item)) {\n                return false;",
             "            if (false) {\n                return false;",
         ),
         # a kept block's place is filled while a run still has it

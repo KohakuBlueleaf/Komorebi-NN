@@ -59,7 +59,7 @@ namespace {
         uint32_t cells[kFlowOpen][kCells] = {};
         uint32_t left = 0;  // commands it has ended
         Block slots[2];
-        std::vector<State> states[2];          // rows * states, of two runs
+        std::vector<State> states[2];          // of the rows of two runs
         std::map<uint32_t, Arrival> arrivals;  // by round << 16 | row of the run
     };
 
@@ -227,7 +227,7 @@ namespace {
                     on(kCompute, has(kQueries, j + 1), nothing);
                     // a run's states in the place of the run before last
                     on(kCompute, has(kSent, j < 2 ? 0 : j - 1), [=, &mine] {
-                        mine.states[place].assign(run.count * p.states, State(p.keys));
+                        mine.states[place].assign(run.count, State(p.keys));
                     });
                     const uint32_t steps = run.ring * run.sweeps;
                     for (uint32_t s = 0; s < steps; ++s, ++block) {
@@ -255,7 +255,7 @@ namespace {
                             there = has(kCame, ++told[kCame]);
                         }
                         on(kCompute, there, [=, this] {
-                            work(p, core, slot, run, what, place, s);
+                            work(p, core, slot, run, what, place);
                             ++cells[kUsed];
                         });
                         on(kPasses, there, nothing);
@@ -278,11 +278,6 @@ namespace {
                             }
                         });
                     }
-                    if (p.states > 1) {
-                        on(kCompute, always, [=, this] {
-                            join_own(p, core, run, place);
-                        });
-                    }
                     for (uint32_t t = 0; t < tree.rounds(); ++t) {
                         std::vector<uint32_t> out, in;
                         for (uint32_t i = 0; i < run.count; ++i) {
@@ -303,9 +298,7 @@ namespace {
                             on(kPasses, has(kMade, ++made), nothing);
                             on(kPasses, has(kReady + t, ++told[kReady + t]), [=, this] {
                                 for (const uint32_t i : out) {
-                                    const State state = (
-                                        cores_[core].states[place][i * p.states]
-                                    );
+                                    const State state = cores_[core].states[place][i];
                                     later(kPasses, [=, this] {
                                         arrive(line + tree.to(t), t << 16 | i, state);
                                     });
@@ -321,7 +314,7 @@ namespace {
                                has(kStates + t, ++told[kStates + t]),
                                [=, this] {
                                    for (const uint32_t i : in) {
-                                       join(p, core, t << 16 | i, i, place);
+                                       join(core, t << 16 | i, i, place);
                                    }
                                });
                         };
@@ -435,8 +428,7 @@ namespace {
             uint32_t slot,
             const FlowRun& run,
             const Block& keys,
-            uint32_t place,
-            uint32_t step
+            uint32_t place
         ) {
             const Block& at = cores_[core].slots[slot];
             if (
@@ -450,8 +442,7 @@ namespace {
                 for (
                     uint32_t k = keys.first; k < keys.first + keys.count && k < end; ++k
                 ) {
-                    const uint32_t which = (step + k / NN_AT_ONCE) % p.states;
-                    ++cores_[core].states[place][i * p.states + which][k];
+                    ++cores_[core].states[place][i][k];
                 }
             }
         }
@@ -459,17 +450,6 @@ namespace {
         static void add(State& to, const State& from) {
             for (size_t k = 0; k < to.size(); ++k) {
                 to[k] += from[k];
-            }
-        }
-
-        void join_own(
-            const Flow& p, uint32_t core, const FlowRun& run, uint32_t place
-        ) {
-            std::vector<State>& states = cores_[core].states[place];
-            for (uint32_t i = 0; i < run.count; ++i) {
-                for (uint32_t which = 1; which < p.states; ++which) {
-                    add(states[i * p.states], states[i * p.states + which]);
-                }
             }
         }
 
@@ -481,14 +461,12 @@ namespace {
             at = {state, true};
         }
 
-        void join(
-            const Flow& p, uint32_t core, uint32_t place, uint32_t row, uint32_t states
-        ) {
+        void join(uint32_t core, uint32_t place, uint32_t row, uint32_t states) {
             Arrival& at = cores_[core].arrivals[place];
             if (!at.busy) {
                 return wrong("a core joins a state that did not come");
             }
-            add(cores_[core].states[states][row * p.states], at.state);
+            add(cores_[core].states[states][row], at.state);
             at.busy = false;
         }
 
@@ -496,7 +474,7 @@ namespace {
             uint32_t n, uint32_t core, const FlowRun& run, uint32_t row, uint32_t states
         ) {
             const Flow& p = commands_[n];
-            const State& state = cores_[core].states[states][row * p.states];
+            const State& state = cores_[core].states[states][row];
             for (uint32_t k = 0; k < p.keys; ++k) {
                 if (state[k] != (k < nn_seen(&p, run.first + row))) {
                     return wrong("a row did not meet each key it sees once");
@@ -543,7 +521,6 @@ int main(int count, char** given) {
                 p.lines = nn_least(cores / p.across, s.heads * s.rows);
                 p.lines = random() % 2 ? p.lines : up_to(p.lines);
                 p.ring = up_to(8);
-                p.states = up_to(3);
             } else {
                 ++dealt;
             }
@@ -551,7 +528,7 @@ int main(int count, char** given) {
             std::printf(
                 "%u heads (%u share keys), %u rows, %u keys%s: %u lines of %u, rings "
                 "of "
-                "%u, blocks of %u, %u rows held, %u states\n",
+                "%u, blocks of %u, %u rows held\n",
                 p.heads,
                 p.share,
                 p.rows,
@@ -561,8 +538,7 @@ int main(int count, char** given) {
                 p.across,
                 p.ring,
                 p.block_keys,
-                p.block_rows,
-                p.states
+                p.block_rows
             );
             bool ring = false, runs = false, swept = false;
             for (uint32_t core = 0; core < uint32_t(p.lines) * p.across; ++core) {
