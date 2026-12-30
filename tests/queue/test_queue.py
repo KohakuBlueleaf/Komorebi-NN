@@ -363,7 +363,9 @@ def test_every_mover_waits_for_the_calls_before():
                 if not str(on).startswith("mover") or made.name in apart:
                     continue
                 source = call.args[0].value
-                assert "nn::enter(" in source, (made.name, on)
+                goes_ahead = made.name in ahead and on == "mover_a"
+                enters = "nn::Way<km::Movement>::enter(" if goes_ahead else "nn::enter("
+                assert enters in source, (made.name, on)
                 if made.name in ahead:
                     assert ("nn::Way" in source) == (on == "mover_a"), (made.name, on)
                     assert "nn::leave(" not in source, (made.name, on)

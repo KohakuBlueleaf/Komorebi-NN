@@ -9,6 +9,21 @@
 
 namespace nn {
 
+    // Until every core has left the commands before this one that it needs
+    // (KNQ_A_BEFORE): neither mover reads an operand, casts or writes earlier.
+    template <typename Core>
+    inline bool wait_before(Core& core, const km_command_t& command) {
+        NN_SPAN_OF(kTaken, command.sequence);
+        for (uint32_t left = command.a5; left != 0; left &= left - 1) {
+            const uint32_t back = __builtin_ctz(left);
+            NN_SPAN_OF(kBefore, command.sequence - back);
+            if (!km::wait_left(core, command.sequence - back)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
 #if defined(COMPILE_FOR_BRISC)
     // A buffer that mover A drains, as Ahead asks for it.
     template <typename Core>
@@ -89,6 +104,11 @@ namespace nn {
             core.consume(freed);
             core.consume(drained);
         }
+
+        // The first line of mover A in a kernel that goes ahead; claim() comes next.
+        static bool enter(Core& core, const km_command_t& command) {
+            return wait_before(core, command);
+        }
     };
 
     // Mover A has the whole arena and every token buffer for itself: what a kernel
@@ -107,27 +127,24 @@ namespace nn {
 #endif
 
     // The first line of both movers' parts but for the read of the command's block,
-    // which lies in words that this mover alone writes: neither reads an operand, casts
-    // or writes before every core has left the commands before this one that it needs
-    // (KNQ_A_BEFORE).
+    // which lies in words that this mover alone writes: wait_before().
     template <typename Core>
     inline bool enter(Core& core, const km_command_t& command) {
-        NN_SPAN_OF(kTaken, command.sequence);
-        for (uint32_t left = command.a5; left != 0; left &= left - 1) {
-            const uint32_t back = __builtin_ctz(left);
-            NN_SPAN_OF(kBefore, command.sequence - back);
-            if (!km::wait_left(core, command.sequence - back)) {
-                return false;
-            }
-        }
-        return true;
+#if defined(COMPILE_FOR_BRISC)
+        static_assert(
+            sizeof(Core) == 0,
+            "mover A enters with left_a, or by its Way: the command before may still "
+            "have its pages in the arena"
+        );
+#endif
+        return wait_before(core, command);
     }
 
 #if defined(COMPILE_FOR_BRISC)
     // Mover A's, in a kernel that does not go ahead.
     template <typename Core>
     inline bool enter(Core& core, const km_command_t& command, uint32_t left_a) {
-        return nn::enter(core, command) && nn::alone(core, left_a);
+        return wait_before(core, command) && nn::alone(core, left_a);
     }
 #endif
 

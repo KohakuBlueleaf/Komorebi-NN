@@ -280,7 +280,7 @@ class Local(
             #include "../../common/leave.hpp"
             #include "../../map/read.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
+            if (!nn::Way<km::Movement>::enter(movement, command)) {
                 return false;
             }
             const uint32_t at = get_write_ptr(arena), all = nn::kArenaLeast;
