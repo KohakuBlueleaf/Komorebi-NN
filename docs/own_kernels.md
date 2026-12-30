@@ -137,8 +137,9 @@ the gradient works in a model that is not compiled.
 
 A class of Komorebi says which tiles a core reads, what it keeps in its memory and what it sends to others. Write one for
 what a formula cannot say, or to try an order of work of your own.
-[own_kernel_class.py](../examples/own_kernel_class.py) has the gate above as a class, twice as long;
-[Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
+[own_kernel_class.py](../examples/own_kernel_class.py) has the gate above as a class, twice as long.
+[From a formula to a class](own_classes.md) shows how to write one that is fast, with a recurrence and a gated product,
+and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
 
 ```python
 matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)

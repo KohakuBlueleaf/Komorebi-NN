@@ -29,7 +29,7 @@ from komorebi.session.dispatch.left import DriverFile
 
 from komorebi_nn import stuck
 from komorebi_nn.kernels.kernels import kernels_for
-from komorebi_nn.kernels.local import arena_bytes
+from komorebi_nn.kernels.local import arena_bytes, with_rare_steps
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
@@ -62,6 +62,7 @@ KERNELS = [
     "lookup",
     "window",
     "reduce_tiles",
+    "scan_tiles",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 # The arena is one stretch of every bank whatever its page. Komorebi's own transfers keep
@@ -93,6 +94,7 @@ def families(opened):
     kernels = kernels_for(len(getattr(opened, "cards", "1")))  # a km.Session has one
     # ordered: a core takes the queue's commands one after another by itself
     made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
+    made = with_rare_steps(made)
     return [made.slots(count=1, home=True, service="shared")]
 
 
@@ -105,10 +107,12 @@ def ports_file():
 
 
 def built_mark(count):
-    """The file that says everything a session over `count` cards loads is built: named
-    by what the builds are made from."""
+    """The file an opening of `count` cards leaves, named by what its builds are made
+    from and where that stands. For the line of a first use alone: what is built, only
+    the caches know, and a prebuild asks them by an opening."""
     tree = metal.metal_tree()
     digest = hashlib.sha256(remembered.code_digest().encode())
+    digest.update(f"{HERE} {Path(km.__file__).parent}".encode())  # in the parts' keys
     for folder in (Path(km.__file__).parents[1] / "komorebi_native", HERE):
         for file in sorted(folder.rglob("*")):
             if file.is_file() and file.suffix not in (".pyc", ".so"):
@@ -190,16 +194,6 @@ class Log:
             if not Path(f"/proc/{pid}").exists():
                 path.unlink(missing_ok=True)
                 shutil.rmtree(path.with_suffix(""), ignore_errors=True)
-
-    def l1_left(self):
-        """The bytes of a core's L1 that no buffer, slot or kernel takes, by the last
-        table in the newest file that has one; None without one."""
-        table = re.compile(r"^ +total +([\d,]+) B of ([\d,]+) B", re.M)
-        for path in self.files():
-            if rows := table.findall(path.read_text(errors="replace")):
-                taken, whole = (int(word.replace(",", "")) for word in rows[-1])
-                return whole - taken
-        return None
 
     @contextlib.contextmanager
     def metal_lines(self):

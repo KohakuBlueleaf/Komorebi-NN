@@ -2,7 +2,11 @@
 reductions. One class, for they share a core's memory. The planners (plan/) pick the
 handler and fill its block; no size, dtype or operation is known here."""
 
+from pathlib import Path
+
 import komorebi as km
+
+RARE_STEPS = Path(__file__).with_name("map") / "functions.cpp"
 
 
 def arena_bytes(cards):
@@ -11,16 +15,22 @@ def arena_bytes(cards):
     return 819200 if cards == 1 else 802816
 
 
+def with_rare_steps(program):
+    """`program`, a Local, with the code of a map's rare steps as an overlay: compute's
+    part alone, which `map` loads and calls. Its number comes after the handlers'."""
+    number = max(each.number for each in program.overlays.values()) + 1
+    program.defines["NN_RARE_STEPS"] = str(number)
+    return program.overlay("rare_steps", {"compute": RARE_STEPS}, number)
+
+
 class Local(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """A handler for each family: `copy` any strided view, `blocks` pages made of a few
-    others, `map` steps on elements, `reduce` their values gathered, `reduce_tiles`
-    those of tiles as they lie, `normalize` rows of tiles, `softmax` over them,
-    `scatter` updates by an index, `sort` runs or merges, `scan` running sums, `nonzero`
-    places, `pool` the largest of windows.
-    """
+    """A handler for each family: `copy` any strided view, `blocks` pages made of others,
+    `map` steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
+    over them, `scatter` updates by an index, `sort` runs or merges, `scan` and
+    `scan_tiles` running sums, `nonzero` places, `pool` the largest of windows."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -260,7 +270,15 @@ class Local(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
-            return nn::read_map(core, block, at, {work, freed, drained}, rank, size) &&
+            // Without a part for this mover a load() looks at all five again: 1 us.
+            const uint32_t control = movement.args().control;
+            const uint32_t number = NN_RARE_STEPS + KM_OVERLAY_SHIFT;
+            const auto load = [&] {
+                return km::overlay_members_held(control, number) ||
+                    km::Overlay(movement, NN_RARE_STEPS).load();
+            };
+            const nn::MapTokens tokens{work, freed, drained};
+            return nn::read_map(core, block, at, tokens, rank, size, load) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -282,7 +300,7 @@ class Local(
             nn::run_block<
                 MapCompute<ckernel::DstSync::SyncFull>,
                 MapCompute<ckernel::DstSync::SyncHalf>>(
-                compute, {work, 0, drained}, done
+                compute, {work, 0, drained}, done, NN_RARE_STEPS
             );
             """,
             takes=[self.work, self.done, self.drained],
@@ -844,6 +862,55 @@ class Local(
             return nn::leave(movement, left_a, left_b);
             """,
             takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def scan_tiles(self):
+        """One nn::TileScan, the command's block: running sums of tiles as they lie."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scan/tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_scan_tiles(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../scan/tiles_compute.hpp"
+            nn::scan_tiles(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scan/tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_scan_tiles(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
 

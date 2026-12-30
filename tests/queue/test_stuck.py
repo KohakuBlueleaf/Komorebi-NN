@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from komorebi.errors import KomorebiError
 
-from komorebi_nn import session, stuck
+from komorebi_nn import prebuild, session, stuck
 
 SWITCH = {"code": "deadline", "where": "programswitch", "slot": 3, "sequence": 9}
 
@@ -126,11 +126,27 @@ def test_a_log_a_process(monkeypatch, tmp_path):
     for pid in range(session.Log.KEPT + 3):
         (tmp_path / f"komorebi-nn-card0.pid{10**8 + pid}.log").write_text("old")
     other = tmp_path / "komorebi-nn-card0-1.pid1.log"  # of two cards
-    other.write_text("  total  1,000 B of 9,000 B\n")
+    other.write_text("old")
     log = session.Log([0])
-    assert log.l1_left() is None and session.Log([0, 1]).l1_left() == 8000
-    log("  total  1,000 B of 3,000 B")
+    log("a line")
     log.save()
     log.clear()
     assert len(log.files()) == log.KEPT and log.path in log.files() and other.exists()
-    assert log.l1_left() == 2000
+
+
+def test_a_prebuild_tells_what_its_own_openings_found(tmp_path):
+    """ "built already" is said when no opening compiled a kernel or a part."""
+
+    def note(name, rest, compiled, whole):
+        text = f"  total  1,000 B of 9,000 B\n  total  1,000 B of {whole} B\n"
+        if compiled is not None:  # None: refused by its size, before its line
+            text += f"built: 93 found, {compiled} compiled (kernels and parts)\n"
+        (tmp_path / name).write_text(text)
+        return f"{rest} {tmp_path / name}"
+
+    found = note("found", 0, 0, "3,000")
+    assert prebuild.done([found]) == (True, 2000)
+    assert prebuild.done([note("refused", 0, None, "4,000"), found]) == (True, 2000)
+    assert prebuild.done([note("refused", 88, None, "4,000"), found]) == (False, 2000)
+    assert prebuild.done([note("made", 0, 5, "3,000"), found]) == (False, 2000)
+    assert prebuild.done([]) == (False, None)

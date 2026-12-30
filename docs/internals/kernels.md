@@ -15,7 +15,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
 | `lookup/` | rows and elements that an index picks, into tiles |
-| `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
+| `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills; `functions.hpp`: the rare ones |
 | `contract/` | matrix products and convolutions |
 | `attention/` | softmax(q k^T) v of many heads |
 | `exchange/` | pages of a tensor on any card into this one's |
@@ -35,6 +35,9 @@ program of a load at once: as three programs, each with its own slots, they took
   first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
   always there. A new family is an overlay unless a model's step changes to it at most of its
   calls.
+- An overlay need not be a handler. The functions a map seldom calls (`rare_step`, `map/codes.h`:
+  powers, inverse and hyperbolic trigonometry, `erf`, `erfinv`, `lgamma`, remainders, roundings,
+  shifts) are math's part alone (`with_rare_steps`, `local.py`), 22.9 KB in the same place.
 - One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
   (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
   is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
@@ -303,7 +306,11 @@ as its values do, so the program turns none of its operands' orders into it. Flu
 image (1 x 4,608 x 24 x 128, bf16) takes 0.24 ms on one card, where the operators alone take 3.4.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
-loop over the 32 vectors of a tile, so reading it costs little beside running it. The
+loop over the 32 vectors of a tile, so reading it costs little beside running it. The code of a
+rare step is in an overlay: the planner marks such a program (`kRareCode`), mover A loads the
+overlay once compute has the block, and math calls it for that step alone, so a program may mix
+rare steps with any others. Which steps are rare was counted over some twenty models and training
+steps; `erfc` (GELU in fp32), `expm1` (a fused AdamW), `tanh`, `sin` and `cos` are not. The
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
 vector unit's replay buffer, which takes them at an instruction a cycle.
 
@@ -1355,7 +1362,33 @@ what its last line comes to there, 64 bytes a core; each core then joins those o
 before it, back to the line's start. Of equal maxima the last one's place counts, and a NaN
 stays.
 
-`tests/queue/scans_in_torch.py` compares them with float64 on the CPU, samples tokens from a
+A sum or a product of bf16 or fp32 along one of the last two dimensions, from whole tiles into
+whole tiles, does not leave them: `scan_tiles` (`scan/tiles.h`, planned by `plan/scan_tiles.hpp`,
+which `plan_scan` asks first).
+
+- A line of tiles, down a matrix or across it, is one core's. Mover A brings its tiles by four, and
+  what the line came to so far stays in the vector unit's registers from tile to tile.
+- The vector unit takes four rows of all 32 columns, turns the four vectors so that each is one row,
+  adds each row to the one before it, and turns them back. Every sum is made in fp32; a bf16 result
+  is rounded once, to nearest even. Along the rows a tile is turned before that and after it: a bf16
+  by the unpacker on its way in, everything else inside Dst.
+- As few cores work as the busiest one's share allows: 128 lines go to 64 cores by two, since of 120
+  cores the 8 with a second line would end alone.
+- A line is not dealt over cores. A tile takes 0.29 us down, and across 0.32 in bf16 and 0.46 in
+  fp32; over dense rows all cores share a line, and a call takes 50 us and 0.2 for each tile of the
+  tensor. The planner takes the quicker, the latter only for one or two lines of hundreds of tiles.
+
+One P150A, microseconds of a call in a row, bf16 and fp32:
+
+| Shape | Dim 0, bf16 | Dim 0, fp32 | Dim 1, bf16 | Dim 1, fp32 | Over dense rows, bf16, dim 0 and 1 |
+|---|---:|---:|---:|---:|---:|
+| 32 x 1,280 | 4.7 | 4.5 | 17.4 | 23.0 | 33, 80 |
+| 1,024 x 1,280 | 14.6 | 26.7 | 17.5 | 25.6 | 221, 237 |
+| 4,096 x 1,280 | 51.9 | 106.6 | 59.4 | 114.4 | |
+| 16,384 x 1,280 | 225.6 | 427.5 | 216.7 | 439.1 | 2,978, 2,746 |
+| 16,384 x 320 | 154.9 | 143.0 | 56.3 | 109.9 | 852, 725 |
+
+`tests/queue/scans_in_torch.py` compares them all with float64 on the CPU, samples tokens from a
 distribution, and prints what they cost.
 
 ## The places of what is not 0
@@ -1539,6 +1572,9 @@ for bit the same (3,900 cases in 50 seconds). `--run nan SCRIPT` runs any script
 It is `komorebi_nn.poison(value)`: from then on a command fills the arena of the cores the next one
 takes, and a call's scratch storages are filled when they are made. `poison(value, only=n)` fills the arena
 before one command alone, which tells which one is at fault; where none is, it is the scratch.
+
+`tests/kernels/test_rare_steps.py` sees that each step of a map has its code in one place, always in
+memory or in the overlay: a step in neither would do nothing, and say nothing.
 
 `tests/kernels/test_kept_pages.py` looks at the plans of reductions element by element, on the host in
 eight seconds: pages kept for their next use must hold what each page they stand for holds, and every core that
