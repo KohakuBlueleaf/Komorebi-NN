@@ -1062,7 +1062,7 @@ namespace knn::face {
     Value Map::f(const Changing& some, size_t k) {
         const auto* const pair = some.seeds()[k / 2].data_ptr<int64_t>();
         const auto* const none = Changing::offset().data_ptr<int64_t>();
-        return expr_.changing(told(pair, none).seed, k % 2 != 0);
+        return expr_.changing(pair, told(pair, none).seed, k % 2 != 0);
     }
 
     Value Map::i(double v) {

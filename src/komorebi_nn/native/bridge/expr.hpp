@@ -192,8 +192,9 @@ namespace knn {
         Value draw(RandomKind kind, const Draw& how);
         // A constant for every element; an i outside the int32 range raises, naming it.
         Value scalar(double v, Kind kind = Kind::f);
-        // The same of an fp32 that is another at the next call, a half of `pair`.
-        Value changing(uint64_t pair, bool high);
+        // The same of an fp32 that is another at the next call: a half of `pair`, which
+        // the caller has as `of`. Two that are equal now are two all the same.
+        Value changing(const void* of, uint64_t pair, bool high);
 
         // The value `op` gives; raises when the operands' kinds do not suit it.
         Value apply(Op op, Value a, Value b = {}, Value c = {});
@@ -228,6 +229,7 @@ namespace knn {
         std::vector<int> outputs_;
         std::vector<Draw> draws_;
         std::vector<uint64_t> pairs_;
+        std::vector<const void*> pairs_of_;
         int inputs_ = 0;
     };
 

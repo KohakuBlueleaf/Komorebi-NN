@@ -1,7 +1,8 @@
 """A card that says at once that every call is done and computes nothing: the planner,
 the memory and the queue run as over a real one, at any size, in milliseconds. Nothing
 can be read back. open_pretended() before the first use of "tt". A call whose number is
-added to LATE is given up instead; SAID: what the queue said of it."""
+added to LATE is given up instead; SAID: what the queue said of it. BLOCKS: the words of
+each command's block, once it is a list."""
 
 import ctypes
 import mmap
@@ -22,6 +23,7 @@ STORE = ctypes.CFUNCTYPE(
 )
 KEPT, LATE, SAID, ASKED = [], set(), [], []
 GIVEN = []  # of each command: its handler, its program
+BLOCKS = None
 
 
 def open_pretended(memory=29 << 30, arena=None):
@@ -31,13 +33,19 @@ def open_pretended(memory=29 << 30, arena=None):
     channel = np.frombuffer(host, np.uint8)
     done = channel[STATUS : STATUS + 4].view(np.uint32)
     channel[STATUS + STATE : STATUS + STATE + 4].view(np.uint32)[0] = 1  # it serves
-    calls, left = [], 0
+    calls, left, entry = [], 0, []
 
     def store(window, first, words, count):
         nonlocal left
         for line in range(count):
+            if BLOCKS is not None:
+                if not left:
+                    entry.clear()
+                entry.extend(words[16 * line + p + p // 3 + 1] for p in range(12))
             if left:
                 left -= 1
+                if BLOCKS is not None and left == 0:
+                    BLOCKS.append(entry[18 : 18 + entry[6]])  # KNQ_E_BODY, _BLOCK
                 continue
             kind, number = words[16 * line + 1], words[16 * line + 2]
             left = max((kind >> 8 & 0xFF) - 1, 0)
