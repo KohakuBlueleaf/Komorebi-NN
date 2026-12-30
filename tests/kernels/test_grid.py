@@ -127,10 +127,14 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
             "        l1_words(flow)[kSeatMade] = 1;\n"
             "        std::this_thread::sleep_for(std::chrono::microseconds(50));",
         ),
-        # a step of keys too large for the short form is taken in it
-        ("attend.hpp", "rows_norm_ + norm <= p_.short_limit", "true"),
         # the keys past the last count
-        ("attend.hpp", "last && p_.rest != 0", "false"),
+        ("attend.hpp", "tail_ = p_.rest;", ""),
+        # compute is told of values whose rows past the last key are not zeroed yet
+        (
+            "flow_movers.hpp",
+            "if (!landed(tag_of(at.slot(), step_))) {",
+            "if (false) {",
+        ),
         # states with a v of their own are added as if they had none
         ("attend.hpp", "flag_of(from) != kPlain", "false"),
     ],

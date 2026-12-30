@@ -59,6 +59,14 @@ inline uint32_t noc_available_transactions(uint32_t, uint32_t id) {
     return 255 - my_noc().reading[id] - my_noc().writing[id];
 }
 
+#define MEM_ZEROS_SIZE 512
+#define MEM_ZEROS_BASE (base + grid::kZeros)
+
+// Of this core's L1.
+inline uint64_t get_noc_addr(uint32_t address) {
+    return address - base + grid::kL1 + uint64_t(me) * grid::kL1Bytes;
+}
+
 inline void send(bool read, const grid::Transfer& what) {
     grid::Noc& noc = my_noc();
     std::lock_guard held(noc.lock);
@@ -70,8 +78,9 @@ inline void send(bool read, const grid::Transfer& what) {
 }
 
 inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {
-    if ((from & 63) != (to & 63)) {
-        fail("reads to a place that the memory's 64 bytes do not lie at");
+    const uint32_t line = (from & grid::kDram) != 0 ? 63 : 15;  // L1's lines are 16
+    if ((from & line) != (to & line)) {
+        fail("reads to a place that the bytes of a line do not lie at");
     }
     send(true, {from, to, bytes, read_id});
 }

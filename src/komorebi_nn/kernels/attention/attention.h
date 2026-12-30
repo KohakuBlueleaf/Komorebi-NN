@@ -14,16 +14,20 @@ namespace nn {
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
     constexpr uint32_t kBlockSteps = 4;            // of a block of keys, at most
     constexpr uint32_t kStates = kBlockSteps + 1;  // a row's that are kept
-    constexpr uint32_t kNorms = 4;  // the rows' of a run, and of three steps of keys
+    constexpr uint32_t kTurnRows = 13;             // of a turn
 
     // Pages of ready_a, ready_b and stepped (kernels.py). Compute waits for several
-    // tokens at once, which must be able to lie there: of keys, a block's steps and the
-    // next one's first; of pack's items, those between two waits: the steps of two
-    // units, and the norms of a block's steps, the next one's first and the rows.
+    // tokens at once, which must be able to lie there: of keys, a block's steps; of
+    // pack's items, those between two waits, the steps of two units.
     constexpr uint32_t kReady = 16;
-    static_assert(kBlockSteps + 1 <= kReady && 3 * kBlockSteps + 2 <= kReady);
+    static_assert(2 * kBlockSteps <= kReady);
 
-    constexpr uint32_t kTurnRows = 13;  // of a turn
+    constexpr uint32_t kBands = 8;  // a tile's rows in fours
+
+    // The fours that hold a tile's first `rest` rows; 0: all of them.
+    inline uint32_t bands_of(uint32_t rest) {
+        return rest == 0 ? kBands : (rest + 3) / 4;
+    }
 
     // Pages of a batch of heads: two loops at most, so that a command's words stay few.
     struct HeadPages {
@@ -145,13 +149,13 @@ namespace nn {
 
         // L1, in bytes from the arena's start.
         uint32_t at_q, at_k, at_p, at_state, at_sum, at_out;
-        uint32_t at_ones;   // the column of ones beside v; again, with the last tile's
+        uint32_t at_ones;   // the column of ones beside v
         uint32_t at_plain;  // the state of rows whose powers the short form made
         uint32_t at_come;   // states of other cores, by round and row
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_table, at_row;   // with a raw mask: its heads' RowTable; its rows
-        uint32_t at_norm;  // kNorms tiles: the norms of rows, of steps of keys
+        uint32_t at_norm;            // a tile the largest norm of rows is read from
         // The short form takes a block of keys while the bits of the largest |q row|^2
         // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
         int32_t short_limit;

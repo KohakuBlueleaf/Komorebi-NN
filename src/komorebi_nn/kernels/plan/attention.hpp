@@ -246,7 +246,7 @@ namespace nn::plan {
         const uint64_t rows = p.block_rows, units = rows * p.states;
         const bool raw = p.weights.lengths;
         const uint64_t rounds = std::bit_width(uint32_t(p.across) - 1);
-        place(p.at_ones, 2 * kBf16Tile);
+        place(p.at_ones, kBf16Tile);
         place(p.at_plain, p.across > 1 ? kSumBytes : 0);
         place(p.at_table, raw ? table_bytes(p) : 0);
         place(p.at_row, raw ? row_bytes(p.weights) : 0);
@@ -261,7 +261,7 @@ namespace nn::plan {
         place(p.at_k, kKeySlots * uint64_t(slot_bytes(p)));
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
-        place(p.at_norm, kNorms * kBf16Tile);
+        place(p.at_norm, kSumBytes);
         return at <= arena;
     }
 
@@ -304,8 +304,8 @@ namespace nn::plan {
                     p.slots_q = 1;
                 }
                 if (lay_out(p, arena)) {
-                    if (nn_sum(&times) < least) {
-                        least = nn_sum(&times);
+                    if (nn_weighed(&times) < least) {
+                        least = nn_weighed(&times);
                         best = p;
                     }
                     break;

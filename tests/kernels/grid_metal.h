@@ -25,6 +25,7 @@ namespace grid {
     constexpr uint32_t kBanks = 8, kBuffers = 32, kRingPage = 16;
     constexpr uint32_t kL1 = 0x10000000, kL1Bytes = 1 << 21, kArena = 1100000 / 64 * 64;
     constexpr uint32_t kRings = kArena, kFlow = kArena + kBuffers * 1024;
+    constexpr uint32_t kZeros = kFlow + 2048;  // a face's, as the runtime keeps them
     constexpr uint64_t kDram = 1ull << 62;
     using Tile = std::vector<float>;  // 1024, row by row
 

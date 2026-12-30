@@ -281,13 +281,17 @@ namespace nn {
         __attribute__((noinline)) bool tell() {
             BlockWalk& at = told_;
             if (!kValues && at.first && step_ == 0 && !queries_said_) {
-                if (
-                    turn_ == queries_told_ ||
-                    !ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagQuery)
-                ) {
+                if (turn_ == queries_told_ || !landed(kTagQuery)) {
                     return false;
                 }
-                finish_queries();
+                if (!finished_) {
+                    finish_queries();
+                    finished_ = true;
+                }
+                if (!landed(kTagQuery)) {
+                    return false;
+                }
+                finished_ = false;
                 push();
                 NN_EVENT(kBegun, queries_told_);  // a run's queries are here
                 ++queries_told_;
@@ -309,9 +313,7 @@ namespace nn {
                                 at_ < (step_ + 1) * kStep * wide
                             )
                         ) ||
-                        !ncrisc_noc_read_with_transaction_id_flushed(
-                            noc_index, tag_of(at.slot(), step_)
-                        )
+                        !landed(tag_of(at.slot(), step_))
                     )
                 ) {
                     return false;
@@ -324,7 +326,14 @@ namespace nn {
                     return false;
                 }
                 if (at.mine && !at.run.kept) {
-                    finish_step(step_, step_ + 1 == steps);
+                    if (!finished_) {
+                        finish_step(step_, step_ + 1 == steps);
+                        finished_ = true;
+                    }
+                    if (!landed(tag_of(at.slot(), step_))) {
+                        return false;
+                    }
+                    finished_ = false;
                 }
                 push();
                 ++step_;
@@ -353,8 +362,12 @@ namespace nn {
             return kTagStep + slot * kBlockSteps + step;
         }
 
-        // Zeroes q's columns past the head's, and its rows past the last query, whose
-        // norms the short form reads.
+        bool landed(uint32_t tag) const {
+            return ncrisc_noc_read_with_transaction_id_flushed(noc_index, tag);
+        }
+
+        // Zeroes q's columns past the head's; its rows past the last query too where
+        // the gradients read those rows' logarithms, which are then of finite numbers.
         void finish_queries() {
             const FlowRun& run = told_.run;
             const uint32_t at = query_at(queries_told_);
@@ -366,26 +379,28 @@ namespace nn {
                     );
                 }
                 const bool last = run.first + row + 1 == p_.rows;
-                for (uint32_t i = 0; p_.rest_rows != 0 && last && i < p_.head; ++i) {
-                    clear_tile(line + i * kBf16Tile, 1, p_.rest_rows, true);
+                const bool zeros = p_.lse != 0 && p_.rest_rows != 0 && last;
+                for (uint32_t i = 0; zeros && i < p_.head; ++i) {
+                    ask_zero_rows(line + i * kBf16Tile, p_.rest_rows, kTagQuery);
                 }
             }
         }
 
-        // Zeroes k's columns past the head's in the keys of a step, and at the block's
-        // last the rows past the last key: compute may read a step once it is told.
+        // Zeroes k's columns past the head's in the keys of a step, and the values'
+        // rows past the last key: their weights are 0, but they may be no numbers.
         void finish_step(uint32_t step, bool last) {
             const Band& keys = told_.keys;
             const uint32_t at = keys_at(told_.slot());
-            const bool ends = (
-                last && p_.rest != 0 && keys.first + keys.count == p_.keys
-            );
             if (kValues) {
+                const bool ends = (
+                    last && p_.rest != 0 && keys.first + keys.count == p_.keys
+                );
                 const uint32_t from = (
                     keys.count * p_.head + (keys.count - 1) * p_.value
                 );
+                const uint32_t tag = tag_of(told_.slot(), step);
                 for (uint32_t i = 0; ends && i < p_.value; ++i) {
-                    clear_tile(at + (from + i) * kBf16Tile, 1, p_.rest, true);
+                    ask_zero_rows(at + (from + i) * kBf16Tile, p_.rest, tag);
                 }
                 return;
             }
@@ -393,10 +408,6 @@ namespace nn {
             for (uint32_t i = step * kStep; p_.rest_head != 0 && i < end; ++i) {
                 const uint32_t tile = (p_.head - 1) * keys.count + i;
                 clear_tile(at + tile * kBf16Tile, 1, p_.rest_head, false);
-            }
-            for (uint32_t i = 0; ends && i < p_.head; ++i) {
-                // scores no larger than a real key's; their values are 0
-                repeat_row(at + ((i + 1) * keys.count - 1) * kBf16Tile, p_.rest);
             }
         }
 
@@ -412,6 +423,7 @@ namespace nn {
         uint32_t turn_ = 0, queries_told_ = 0;  // runs whose queries are asked, there
         bool queries_asked_ = false, queries_said_ = false;
         uint32_t step_ = 0;              // of the block told
+        bool finished_ = false;          // the zeros of what is told next are asked for
         uint32_t given_ = 0;             // tokens
         uint32_t ends_[kMostHeld] = {};  // of a run, the tokens to its end
         uint32_t ended_ = 0;
@@ -905,19 +917,17 @@ namespace nn {
     ) {
         NN_PART();
         NN_EVENT(kCame, 0);
-        put_seat(flow, nn_seat_of(&p, core.args().me));
+        const FlowSeat here = nn_seat_of(&p, core.args().me);
+        put_seat(flow, here);
         NN_EVENT(kCame, 1);
-        FlowSeat here;
-        if (
-            !take_seat(core, flow, here) || !give(core, words, at) ||
-            !give(core, words, flow + kFlowSeat)
-        ) {
-            return false;
-        }
         if (here.rows.count == 0) {
-            return core.wait([&] {
+            return give(core, words, at, flow + kFlowSeat) && core.wait([&] {
                 return unread(words) == 0;
             });
+        }
+        // before any read: compute's copy of the words and its settings take longer
+        if (!give(core, words, at, flow + kFlowSeat)) {
+            return false;
         }
         FlowWords<Core> told(core, flow);
         Bringer<Core, false> keys(core, p, here, told, arena, ready);
@@ -939,7 +949,7 @@ namespace nn {
             return false;
         }
         MaskBlocks<Core, Attention, FlowBlocks> masks(
-            core, p, FlowBlocks(p, here), p.rest, 0, arena, words
+            core, p, FlowBlocks(p, here), 0, 0, arena, words
         );
         RowSeen row;
         RowMasks<Core, Attention, FlowBlocks> rows(

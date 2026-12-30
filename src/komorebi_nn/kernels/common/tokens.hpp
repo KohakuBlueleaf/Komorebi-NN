@@ -68,9 +68,9 @@ namespace nn {
     // and its give-up, and what the compiler copies into its callers grows with every
     // one.
 
-    // This CPU pushes a token, one word; false: gave up.
-    template <typename Core>
-    __attribute__((noinline)) bool give(Core& core, uint32_t buffer, uint32_t word) {
+    // This CPU pushes a token, of a word or more; false: gave up.
+    template <typename Core, typename... Words>
+    __attribute__((noinline)) bool give(Core& core, uint32_t buffer, Words... words) {
         core.produce(buffer);
         const uint32_t pages = get_local_cb_interface(buffer).fifo_num_pages;
         NN_SPAN(kRoom);
@@ -79,7 +79,8 @@ namespace nn {
         })) {
             return false;
         }
-        *l1_words(get_write_ptr(buffer)) = word;
+        volatile tt_l1_ptr uint32_t* to = l1_words(get_write_ptr(buffer));
+        ((*to++ = words), ...);
         invalidate_l1_cache();
         cb_push_back(buffer, 1);
         return true;

@@ -30,22 +30,32 @@ typedef struct {
     uint32_t causal, cores;
 } nn_shapes;
 
-/* ns, measured on a core. A step takes up to NN_AT_ONCE key tiles of a row: */
+/* ns of a core's work, fitted to calls alone and in a row. A step takes up to
+ * NN_AT_ONCE key tiles of a row: */
 #define NN_AT_ONCE 3u
-#define NN_STEP_STATE 700u  /* its state, */
-#define NN_STEP_KEY 300u    /* and each key tile */
-#define NN_STEP_WHOLE 3400u /* from its begin until its state can be used */
-#define NN_ROW 385u         /* a row's values met in a block of keys */
-#define NN_BLOCK 1360u      /* the last of them: nothing else is under way then */
+#define NN_STEP_STATE 273u  /* its state, */
+#define NN_STEP_KEY 316u    /* and each key tile */
+#define NN_STEP_WHOLE 2422u /* from its begin until its state can be used */
+#define NN_ROW 28u          /* a row's values met in a block of keys */
+#define NN_BLOCK 1867u      /* the last of them: nothing else is under way then */
 /* From NN_SHORT_KEYS key tiles on, the scores are taken to be small (attend.hpp): */
 #define NN_SHORT_KEYS 16u
-#define NN_SHORT_STEP 205u  /* a step then has no state, */
-#define NN_SHORT_BLOCK 240u /* but each block's keys are looked at first */
-#define NN_RUN 1000u        /* a run begun, the one before it left */
-#define NN_HAND 330u        /* a state handed to another core */
-#define NN_JOIN 1210u       /* a tile of it added, */
-#define NN_SHORT_JOIN 740u  /* and where it has no v */
-#define NN_DIVIDE 390u      /* a tile of results */
+#define NN_SHORT_STEP 254u  /* a step then has no state, */
+#define NN_SHORT_BLOCK 136u /* but each block's keys are looked at first */
+#define NN_RUN 624u         /* a run begun, the one before it left */
+#define NN_HAND 181u        /* a state handed to another core */
+#define NN_JOIN 1208u       /* a tile of it added, */
+#define NN_SHORT_JOIN 540u  /* and where it has no v */
+#define NN_DIVIDE 541u      /* a tile of results */
+#define NN_PASS 521u        /* a block of keys handed round a ring, */
+#define NN_PASS_TILE 31u    /* and each of its tiles */
+/* Bytes a ns between memory and a core, both its movers reading, and all cores, where
+ * each adds one, at most. */
+#define NN_CORE_READS 15u
+#define NN_ALL_READ 374u
+#define NN_MOST_READ 454u
+/* What a call among others like it counts against one alone, in the choice. */
+#define NN_IN_A_ROW 6u
 
 static inline uint32_t nn_up(uint32_t n, uint32_t by) {
     return (n + by - 1u) / by;
@@ -185,10 +195,8 @@ static inline uint32_t nn_sweeps(const nn_flow* p, uint32_t keys, uint32_t ring)
     return nn_up(keys, ring * p->block_keys);
 }
 
-/* ns for `tiles` bf16 tiles from memory to `readers` cores, both movers reading: 15
- * GB/s a core, and 340 + readers for all, as far as 460. */
-static inline uint64_t nn_reading(uint64_t tiles, uint32_t readers) {
-    const uint32_t rate = nn_least(nn_least(15u * readers, 340u + readers), 460u);
+/* ns for `tiles` bf16 tiles at `rate` bytes a ns. */
+static inline uint64_t nn_moving(uint64_t tiles, uint32_t rate) {
     return tiles * 2048u / rate;
 }
 
@@ -212,15 +220,16 @@ static inline uint32_t nn_work(
     );
 }
 
-/* The parts of a schedule's time, ns. The first run's queries and its first block of
- * keys come before any work; the last run's results leave after it. Between them the
- * memory and the cores' work go on at once, but for the work on the last block. */
+/* ns that a call takes alone, and among others like it, but for what all calls have.
+ * Alone, its cores read at the same time. In a row each begins and ends at its own: at
+ * any moment some read and others work. A core then reads at its own pace, and the call
+ * takes no less than all it reads and writes takes the memory. */
 typedef struct {
-    uint64_t first, work, memory, last;
+    uint64_t alone, in_a_row;
 } nn_times;
 
-static inline uint64_t nn_sum(const nn_times* t) {
-    return t->first + (t->work > t->memory ? t->work : t->memory) + t->last;
+static inline uint64_t nn_weighed(const nn_times* t) {
+    return t->alone + NN_IN_A_ROW * t->in_a_row;
 }
 
 static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
@@ -260,27 +269,49 @@ static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
         rounds * NN_HAND
     );
     const uint32_t divide = nn_up(held, p->across) * s->value * NN_DIVIDE;
-    nn_times t;
-    /* every core of a line reads its rows' queries */
-    t.first = nn_reading((uint64_t)all * p->across * s->head / runs, cores);
-    t.last = nn_reading((uint64_t)all * s->value / runs, nn_least(cores, all));
+    const uint32_t tiles = s->head + s->value;
+    const uint32_t passed = ring == 1u ? 0u : blocks - blocks / ring;
+    const uint32_t pass = NN_PASS + nn_up(part, blocks) * tiles * NN_PASS_TILE;
     const uint32_t work = nn_work(held, part, blocks, p->states, is_short);
-    t.work = (uint64_t)runs * (NN_RUN + work + join + divide);
-    const uint64_t keys = (
-        nn_reading((uint64_t)reads * again * s->keys * (s->head + s->value), cores)
+    const uint64_t works = (
+        (uint64_t)runs * (NN_RUN + work + passed * pass + join + divide)
     );
-    /* Rows first meet a whole block; a core that reads all its blocks asks for two at
-     * once, and the first is there when nearly both are. */
-    const uint64_t begin = (
-        keys * (ring == 1u ? nn_least(blocks, 2u) : ring) / (blocks * again)
-    );
-    t.memory = keys - begin + (t.first + t.last) * (runs - 1u);
-    t.memory += work / blocks + join + divide; /* the last block's, once it is there */
-    t.first += begin;
+    /* every core of a line reads its rows' queries */
+    const uint64_t queries = (uint64_t)all * p->across * s->head;
+    const uint64_t results = (uint64_t)all * s->value;
+    const uint64_t keys = (uint64_t)reads * again * s->keys * tiles;
+    const uint32_t most = nn_least(NN_ALL_READ + cores, NN_MOST_READ);
+    uint64_t took[2];
+    for (uint32_t in_a_row = 0; in_a_row < 2u; ++in_a_row) {
+        const uint32_t readers = NN_CORE_READS * cores;
+        const uint32_t writers = NN_CORE_READS * nn_least(cores, all);
+        const uint32_t read = in_a_row ? readers : nn_least(readers, most);
+        const uint32_t written = in_a_row ? writers : nn_least(writers, most);
+        /* A run's queries and its first block of keys come before any work, its results
+         * leave after it. Between them reading and work go on at once, but for the work
+         * on the last block. */
+        const uint64_t first = nn_moving(queries / runs, read);
+        const uint64_t last = nn_moving(results / runs, written);
+        /* Rows first meet a whole block; a core that reads all its blocks asks for two
+         * at once, and the first is there when nearly both are. */
+        const uint64_t reading = nn_moving(keys, read);
+        const uint64_t begin = (
+            reading * (ring == 1u ? nn_least(blocks, 2u) : ring) / (blocks * again)
+        );
+        const uint64_t memory = (
+            reading - begin + (first + last) * (runs - 1u) + work / blocks + join +
+            divide
+        );
+        took[in_a_row] = first + begin + (works > memory ? works : memory) + last;
+    }
+    const uint64_t all_moved = nn_moving(queries + keys + results, most);
+    nn_times t;
+    t.alone = took[0];
+    t.in_a_row = took[1] > all_moved ? took[1] : all_moved;
     return t;
 }
 
-/* The schedule that takes least by nn_time; of equal ones, that which reads least. */
+/* The schedule that takes least by nn_time. */
 static inline nn_flow nn_schedule(const nn_shapes* s) {
     nn_flow p, best;
     p.heads = s->heads;
@@ -291,7 +322,7 @@ static inline nn_flow nn_schedule(const nn_shapes* s) {
     p.block_keys = (uint8_t)s->block;
     p.block_rows = (uint8_t)s->held;
     best = p;
-    uint64_t least = ~0ull, memory = ~0ull;
+    uint64_t least = ~0ull;
     const uint32_t all = s->heads * s->rows;
     const uint32_t most = nn_least(nn_least(s->keys, s->cores), 64u);
     for (uint32_t across = 1; across <= most; ++across) {
@@ -313,10 +344,9 @@ static inline nn_flow nn_schedule(const nn_shapes* s) {
                 for (uint32_t n = fewest; n < fewest + 4u && n <= rows; ++n) {
                     p.block_rows = (uint8_t)nn_up(rows, n);
                     const nn_times t = nn_time(s, &p);
-                    const uint64_t sum = nn_sum(&t);
-                    if (sum < least || (sum == least && t.memory < memory)) {
+                    const uint64_t sum = nn_weighed(&t);
+                    if (sum < least) {
                         least = sum;
-                        memory = t.memory;
                         best = p;
                     }
                 }

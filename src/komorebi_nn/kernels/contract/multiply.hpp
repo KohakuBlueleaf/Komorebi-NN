@@ -866,24 +866,31 @@ namespace nn {
         uint32_t made_[2] = {};  // results for mover B, for mover A
     };
 
-    // Copies a command's words from where mover A says they are, on all three CPUs; the
-    // token goes when each has them.
-    template <typename Words>
-    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words& p) {
-        uint32_t at = 0;
+    // Copies a command's words from where mover A's token says they are, an address for
+    // each of `words`, on all three CPUs; the token goes when each has them.
+    template <typename... Words>
+    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words&... words) {
+        constexpr uint32_t count = sizeof...(Words);
+        uint32_t at[count] = {};
         if (!compute.wait_front(buffer, 1)) {
             return false;
         }
-        UNPACK(({
-            invalidate_l1_cache();
-            at = *l1_words(get_local_cb_interface(buffer).fifo_rd_ptr << cb_addr_shift);
-            compute.hand(ckernel::ThreadId::MathThreadId, at);
-            compute.hand(ckernel::ThreadId::PackThreadId, at);
-        }));
-        MATH((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
-        PACK((at = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+        UNPACK((invalidate_l1_cache()));
+        for (uint32_t i = 0; i < count; ++i) {
+            UNPACK(({
+                const uint32_t token = (
+                    get_local_cb_interface(buffer).fifo_rd_ptr << cb_addr_shift
+                );
+                at[i] = l1_words(token)[i];
+                compute.hand(ckernel::ThreadId::MathThreadId, at[i]);
+                compute.hand(ckernel::ThreadId::PackThreadId, at[i]);
+            }));
+            MATH((at[i] = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+            PACK((at[i] = compute.handed(ckernel::ThreadId::UnpackThreadId)));
+        }
         invalidate_l1_cache();
-        p = *reinterpret_cast<const Words*>(at);
+        const uint32_t* from = at;
+        ((words = *reinterpret_cast<const Words*>(*from++)), ...);
         MATH((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         PACK((compute.hand(ckernel::ThreadId::UnpackThreadId, 1)));
         UNPACK((compute.handed(ckernel::ThreadId::MathThreadId)));

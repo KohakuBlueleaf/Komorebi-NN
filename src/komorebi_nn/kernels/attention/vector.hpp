@@ -95,12 +95,13 @@ namespace nn::vec {
         );
     }
 
-    // `part` on each four rows of a tile, Dst's counter at them.
+    // `part` on each four rows of a tile, Dst's counter at them; of the first `bands`
+    // fours, where the rows after them hold no query.
     template <typename Part>
-    [[gnu::always_inline]] inline void each_band(Part&& part) {
+    [[gnu::always_inline]] inline void each_band(Part&& part, uint32_t bands = kBands) {
         math::clear_dst_reg_addr();
 #pragma GCC unroll 1
-        for (uint32_t band = 0; band < 8; ++band) {
+        for (uint32_t band = 0; band < bands; ++band) {
             if (band > 0) {
                 math::inc_dst_addr<4>();
             }
@@ -115,42 +116,95 @@ namespace nn::vec {
 
     // The largest of each lane over score tiles 0 .. tiles - 1, into the state tile.
     template <uint32_t tiles>
-    inline void lane_maxima() {
-        each_band([] {
-            constexpr uint32_t offsets[4] = {0, 2, 16, 18};
-            TTI_SFPLOAD(L0, 0, kStay, 0);
+    inline void lane_maxima(uint32_t bands) {
+        each_band(
+            [] {
+                constexpr uint32_t offsets[4] = {0, 2, 16, 18};
+                TTI_SFPLOAD(L0, 0, kStay, 0);
 #pragma GCC unroll 12
-            for (uint32_t i = 1; i < 4 * tiles; ++i) {
-                TT_SFPLOADMACRO(
-                    (2 << 2) | (1 + (i & 1)), 0, kStay, 64 * (i / 4) + offsets[i % 4]
-                );
+                for (uint32_t i = 1; i < 4 * tiles; ++i) {
+                    TT_SFPLOADMACRO(
+                        (2 << 2) | (1 + (i & 1)),
+                        0,
+                        kStay,
+                        64 * (i / 4) + offsets[i % 4]
+                    );
+                    TTI_SFPNOP;
+                }
                 TTI_SFPNOP;
-            }
-            TTI_SFPNOP;
-            TTI_SFPSTORE(L0, 0, kStay, kState + 2);
-        });
+                TTI_SFPSTORE(L0, 0, kStay, kState + 2);
+            },
+            bands
+        );
     }
 
-    // The largest of each lane over tiles 0 .. tiles - 1, kept in L6 over calls.
+    // `bits`, an fp32, in tile `tile`'s columns from `tail` on.
+    inline void fill_tail(uint32_t tile, uint32_t tail, uint32_t bits, uint32_t bands) {
+        {
+            const sfpi::vInt place = sfpi::vConstTileId;  // 16 row + column, even
+            sfpi::l_reg[sfpi::LRegs::LReg3] = place;
+        }
+        load_bits(L4, 15);
+        TTI_SFPAND(0, L4, L3, 0);         // the lane's column
+        load_bits(L1, 0u - (tail & 15));  // + column: not negative where it is filled,
+        load_bits(L2, 1u - (tail & 15));  // of the even columns and of the odd
+        TTI_SFPIADD(0, L3, L1, sfpi::SFPIADD_MOD1_CC_NONE);
+        TTI_SFPIADD(0, L3, L2, sfpi::SFPIADD_MOD1_CC_NONE);
+        load_bits(L5, bits);
+        const uint32_t at = 64 * tile + (tail >> 4) * 16;
+        each_band(
+            [&] {
+                TTI_SFPSETCC(0, L1, 0, sfpi::SFPSETCC_MOD1_LREG_GTE0);
+                TT_SFPSTORE(L5, 0, kStay, at);
+                TTI_SFPENCC(3, 0, 0, 10);
+                TTI_SFPSETCC(0, L2, 0, sfpi::SFPSETCC_MOD1_LREG_GTE0);
+                TT_SFPSTORE(L5, 0, kStay, at + 2);
+                TTI_SFPENCC(3, 0, 0, 10);
+                if (tail < 16) {
+                    TT_SFPSTORE(L5, 0, kStay, at + 16);
+                    TT_SFPSTORE(L5, 0, kStay, at + 18);
+                }
+            },
+            bands
+        );
+    }
+
+    // The largest magnitude of each lane over the elements of tile 0, kept in L6 over
+    // calls: a NaN of either sign stays the largest.
     inline void clear_largest() {
         TTI_SFPMOV(0, kZero, L6, 0);
     }
 
-    template <uint32_t tiles>
-    inline void largest() {
-        TTI_SFPMOV(0, L6, L0, 0);
-        each_band([] {
-            constexpr uint32_t offsets[4] = {0, 2, 16, 18};
-#pragma GCC unroll 12
-            for (uint32_t i = 0; i < 4 * tiles; ++i) {
-                TT_SFPLOADMACRO(
-                    (2 << 2) | (1 + (i & 1)), 0, kStay, 64 * (i / 4) + offsets[i % 4]
-                );
-                TTI_SFPNOP;
-            }
-            TTI_SFPNOP;
-        });
-        TTI_SFPMOV(0, L0, L6, 0);
+    // `rest`: only its first so many rows and columns count; 0: all.
+    inline void largest(uint32_t rest) {
+        const uint32_t part = rest & 3;  // rows of the last four
+        uint32_t left = bands_of(rest);
+        if (rest != 0) {
+            fill_tail(0, rest, 0, left);
+            const sfpi::vInt place = sfpi::vConstTileId;
+            sfpi::l_reg[sfpi::LRegs::LReg3] = place;
+            TTI_SFPSHFT(-4 & 0xFFF, L3, L3, 5);  // the lane's row of four
+            load_bits(L4, 0u - part);
+            TTI_SFPIADD(0, L4, L3, sfpi::SFPIADD_MOD1_CC_NONE);
+        }
+        each_band(
+            [&] {
+                --left;
+#pragma GCC unroll 4
+                for (uint32_t i = 0; i < 4; ++i) {
+                    TT_SFPLOAD(L0, 0, kStay, (i >> 1) * 16 + (i & 1) * 2);
+                    TTI_SFPSETSGN(0, 0, 0, 1);  // the sign off
+                    if (left == 0 && part != 0) {
+                        TTI_SFPSETCC(0, L3, 0, sfpi::SFPSETCC_MOD1_LREG_GTE0);
+                        TTI_SFPMOV(0, kZero, L0, 0);
+                        TTI_SFPENCC(3, 0, 0, 10);
+                    }
+                    TTI_SFPSWAP(0, L6, L0, 1);  // L6 the larger
+                    TTI_SFPNOP;
+                }
+            },
+            left
+        );
     }
 
     // L0 = the largest of its eight lanes of a row, in all of them.
@@ -176,31 +230,20 @@ namespace nn::vec {
         TTI_SFPSTORE(L0, 0, kStay, 0);
     }
 
-    // Tile 0 = ones, tile 1 = ones in the rows before `rest`, tile 2 = kUnity.
-    __attribute__((noinline)) inline void constants(uint32_t rest) {
-        math::clear_dst_reg_addr();
-        {
-            const sfpi::vInt place = sfpi::vConstTileId;  // 16 row + column, even
-            sfpi::l_reg[sfpi::LRegs::LReg3] = place;
-        }
-        TTI_SFPSHFT(-4 & 0xFFF, L3, L6, 5);  // the lane's row of four
+    // Tile 0 = ones, tile 1 = kUnity.
+    inline void constants() {
         load_const(L5, 1.0f);
         load_const(L7, kUnity);
-#pragma GCC unroll 1
-        for (uint32_t i = 0; i < 32; ++i) {
-            const uint32_t band = i >> 2, row = band * 4;
-            const uint32_t at = (
-                (band >> 2) * 32 + (band & 3) * 4 + (i >> 1 & 1) * 16 + (i & 1) * 2
-            );
-            TT_SFPSTORE(L5, 0, kStay, at);
-            TT_SFPSTORE(L5, 0, kStay, 64 + at);
-            TT_SFPSTORE(L7, 0, kStay, 128 + at);
-            load_bits(L4, row - rest);
-            TTI_SFPMOV(0, L6, L2, 0);
-            TTI_SFPIADD(0, L4, L2, sfpi::SFPIADD_MOD1_CC_GTE0);
-            TT_SFPSTORE(kZero, 0, kStay, 64 + at);
-            TTI_SFPENCC(3, 0, 0, 10);
-        }
+        each_band([] {
+            TTI_SFPSTORE(L5, 0, kStay, 0);
+            TTI_SFPSTORE(L5, 0, kStay, 2);
+            TTI_SFPSTORE(L5, 0, kStay, 16);
+            TTI_SFPSTORE(L5, 0, kStay, 18);
+            TTI_SFPSTORE(L7, 0, kStay, 64);
+            TTI_SFPSTORE(L7, 0, kStay, 66);
+            TTI_SFPSTORE(L7, 0, kStay, 80);
+            TTI_SFPSTORE(L7, 0, kStay, 82);
+        });
     }
 
     // Tile 1 = a state tile for rows whose sums, the same in every column, are in tile
@@ -228,33 +271,36 @@ namespace nn::vec {
     // The rows' v from the lanes' maxima m: 639 - m scale for the first keys; later
     // only where a power would be too large, else v stays.
     template <bool first>
-    inline void move_state() {
+    inline void move_state(uint32_t bands) {
         load_const(L7, kUnity);
         if constexpr (!first) {
             TTI_SFPMOV(0, kZero, L6, 0);  // the lanes that moved
             load_const(L5, kMoves);
         }
-        each_band([] {
-            TTI_SFPLOAD(L0, 0, kStay, kState + 2);
-            row_maximum();
-            if constexpr (first) {
-                TTI_SFPMAD(L0, kFactor, L7, L1, 1);
-            } else {
-                // as for the first keys, not by a difference: v may be 1e30
-                TTI_SFPLOAD(L1, 0, kStay, kState);
-                TTI_SFPMAD(L0, kFactor, L1, L4, 0);
-                TTI_SFPMAD(L0, kFactor, L7, L3, 1);
-                TTI_SFPGT(0, L5, L4, 8);
-                TTI_SFPOR(0, L4, L6, 0);
-                TTI_SFPAND(0, L4, L3, 0);
-                TTI_SFPNOT(0, L4, L4, 0);
-                TTI_SFPAND(0, L4, L1, 0);
-                TTI_SFPOR(0, L3, L1, 0);
-            }
-            TTI_SFPNOP;
-            TTI_SFPSTORE(L1, 0, kStay, kState);
-            TTI_SFPSTORE(L1, 0, kStay, kState + 16);
-        });
+        each_band(
+            [] {
+                TTI_SFPLOAD(L0, 0, kStay, kState + 2);
+                row_maximum();
+                if constexpr (first) {
+                    TTI_SFPMAD(L0, kFactor, L7, L1, 1);
+                } else {
+                    // as for the first keys, not by a difference: v may be 1e30
+                    TTI_SFPLOAD(L1, 0, kStay, kState);
+                    TTI_SFPMAD(L0, kFactor, L1, L4, 0);
+                    TTI_SFPMAD(L0, kFactor, L7, L3, 1);
+                    TTI_SFPGT(0, L5, L4, 8);
+                    TTI_SFPOR(0, L4, L6, 0);
+                    TTI_SFPAND(0, L4, L3, 0);
+                    TTI_SFPNOT(0, L4, L4, 0);
+                    TTI_SFPAND(0, L4, L1, 0);
+                    TTI_SFPOR(0, L3, L1, 0);
+                }
+                TTI_SFPNOP;
+                TTI_SFPSTORE(L1, 0, kStay, kState);
+                TTI_SFPSTORE(L1, 0, kStay, kState + 16);
+            },
+            bands
+        );
         if constexpr (!first) {  // 1.0 or 0 where moved() reads it
             TTI_SFPMOV(0, L6, L0, 0);
             TTI_SFPMOV(0, kZero, L1, 0);
@@ -270,41 +316,50 @@ namespace nn::vec {
         }
     }
 
-    // As free_tile but at most 2^61, where v is too large to be exact: each vector's
-    // steps one after the other.
-    template <uint32_t t>
-    inline void bounded_tile() {
-        constexpr uint32_t body = 25;
-        load_replay_buf<Exec>(0, body, [] {
-            TTI_SFPLOAD(L7, 0, kStay, 64 * (3 - t));
-            TTI_SFPLOAD(L0, 0, kStay, 0);
-            TTI_SFPLOAD(L3, 0, kStay, 2);
-            TTI_SFPMAD(L0, kFactor, L7, L0, 0);
-            TTI_SFPMAD(L3, kFactor, L7, L3, 0);
-            TTI_SFPLOADI(L1, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);  // 700
-            TTI_SFPLOADI(L4, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);
-            TTI_SFPSWAP(0, L1, L0, 1);
-            TTI_SFPSWAP(0, L4, L3, 1);
-            TTI_SFPSWAP(0, L0, kFloor, 1);
-            TTI_SFPSWAP(0, L3, kFloor, 1);
-            TTI_SFPSHFT(9, L0, L0, 5);
-            TTI_SFPSHFT(9, L3, L3, 5);
-            TTI_SFPSETEXP(127, L0, L1, 1);
-            TTI_SFPSETEXP(127, L3, L4, 1);
-            TTI_SFPMUL(L1, L1, kZero, L2, 0);
-            TTI_SFPMUL(L4, L4, kZero, L5, 0);
-            TTI_SFPMAD(L2, kCube, kLinear, L2, 0);
-            TTI_SFPMAD(L5, kCube, kLinear, L5, 0);
-            TTI_SFPMAD(L2, L1, L6, L2, 0);
-            TTI_SFPMAD(L5, L4, L6, L5, 0);
-            TTI_SFPSETEXP(0, L2, L0, 2);
-            TTI_SFPSETEXP(0, L5, L3, 2);
-            TTI_SFPSTORE(L0, 0, kStay, 0);
-            TTI_SFPSTORE(L3, 0, kNext, 2);
-        });
+    // As free_tile, on the first `bands` fours of rows and at most 2^61, for few rows
+    // and where v is too large to be exact: each vector's steps one after the other.
+    __attribute__((noinline)) inline void plain_tile(
+        uint32_t tile, uint32_t bands, bool fixed
+    ) {
+        math::clear_dst_reg_addr();
 #pragma GCC unroll 1
-        for (uint32_t i = 1; i < 16; ++i) {
-            TTI_REPLAY(0, body, 0, 0);
+        for (uint32_t i = 0; i < 2 * bands; ++i) {
+            const uint32_t row = (i >> 3) * 32 + (i >> 1 & 3) * 4 + (i & 1) * 16;
+            const uint32_t at = 64 * tile + row;
+            if (!fixed) {
+                TT_SFPLOAD(L7, 0, kStay, kState + row);
+            }
+            TT_SFPLOAD(L0, 0, kStay, at);
+            TT_SFPLOAD(L3, 0, kStay, at + 2);
+            constexpr uint32_t body = 20;
+            if (i != 0) {
+                TTI_REPLAY(0, body, 0, 0);
+            } else {
+                load_replay_buf<Exec>(0, body, [] {
+                    TTI_SFPMAD(L0, kFactor, L7, L0, 0);
+                    TTI_SFPMAD(L3, kFactor, L7, L3, 0);
+                    TTI_SFPLOADI(L1, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);  // 700
+                    TTI_SFPLOADI(L4, sfpi::SFPLOADI_MOD0_FLOATB, 0x442F);
+                    TTI_SFPSWAP(0, L1, L0, 1);
+                    TTI_SFPSWAP(0, L4, L3, 1);
+                    TTI_SFPSWAP(0, L0, kFloor, 1);
+                    TTI_SFPSWAP(0, L3, kFloor, 1);
+                    TTI_SFPSHFT(9, L0, L0, 5);
+                    TTI_SFPSHFT(9, L3, L3, 5);
+                    TTI_SFPSETEXP(127, L0, L1, 1);
+                    TTI_SFPSETEXP(127, L3, L4, 1);
+                    TTI_SFPMUL(L1, L1, kZero, L2, 0);
+                    TTI_SFPMUL(L4, L4, kZero, L5, 0);
+                    TTI_SFPMAD(L2, kCube, kLinear, L2, 0);
+                    TTI_SFPMAD(L5, kCube, kLinear, L5, 0);
+                    TTI_SFPMAD(L2, L1, L6, L2, 0);
+                    TTI_SFPMAD(L5, L4, L6, L5, 0);
+                    TTI_SFPSETEXP(0, L2, L0, 2);
+                    TTI_SFPSETEXP(0, L5, L3, 2);
+                });
+            }
+            TT_SFPSTORE(L0, 0, kStay, at);
+            TT_SFPSTORE(L3, 0, kStay, at + 2);
         }
     }
 
@@ -365,86 +420,76 @@ namespace nn::vec {
         TTI_SFPSTORE(L3, 0, kNext, 2);
     }
 
-    // Score tile t; `bounded`: at most 2^61, where v is too large to be exact.
-    template <uint32_t t, bool bounded, bool fixed = false>
-    inline void power_tile() {
-        if constexpr (bounded) {
-            bounded_tile<t>();
-        } else {
-            free_tile<t, fixed>();
-        }
-    }
-
-    template <uint32_t tiles, bool bounded, bool fixed = false>
-    inline void powers() {
-        load_const(L6, kC0);
-        if constexpr (fixed) {
-            load_const(L7, kUnity);
-        }
-        math::clear_dst_reg_addr();
-        power_tile<0, bounded, fixed>();
-        if constexpr (tiles > 1) {
-            power_tile<1, bounded, fixed>();
-        }
-        if constexpr (tiles > 2) {
-            power_tile<2, bounded, fixed>();
-        }
-        math::clear_dst_reg_addr();
-    }
-
-    // Tile `tile` of powers(), of `count` made in turn: the address walks through them.
+    // Tile `tile` of the `count` that hold a step's scores, made in turn, as powers:
+    // free_tile's address walks through them. `bounded`: at most 2^61, where v is too
+    // large to be exact; `fixed`: v is kUnity, not in tile 3.
     template <bool bounded, bool fixed = false>
-    inline void power(uint32_t tile, uint32_t count) {
+    inline void power(uint32_t tile, uint32_t count, uint32_t bands = kBands) {
         load_const(L6, kC0);
         if constexpr (fixed) {
             load_const(L7, kUnity);
+        }
+        if (bounded || bands <= kBands / 2) {
+            plain_tile(tile, bands, fixed);
+            return;
         }
         if (tile == 0) {
             math::clear_dst_reg_addr();
-            power_tile<0, bounded, fixed>();
+            free_tile<0, fixed>();
         } else if (tile == 1) {
-            power_tile<1, bounded, fixed>();
+            free_tile<1, fixed>();
         } else {
-            power_tile<2, bounded, fixed>();
+            free_tile<2, fixed>();
         }
         if (tile + 1 == count) {
             math::clear_dst_reg_addr();
         }
     }
 
+    template <bool bounded, bool fixed = false>
+    inline void powers(uint32_t tiles, uint32_t bands = kBands) {
+#pragma GCC unroll 1
+        for (uint32_t tile = 0; tile < tiles; ++tile) {
+            power<bounded, fixed>(tile, tiles, bands);
+        }
+    }
+
     // Tile 0 = tile 1 times 2^(v - v before), v in tile 2, the one before in tile 3.
-    inline void rescale() {
-        each_band([] {
-            TTI_SFPLOAD(L1, 0, kStay, 128);
-            TTI_SFPLOAD(L2, 0, kStay, kState);
-            TTI_SFPMAD(L1, kOne, L2, L4, 2);
-            TTI_SFPMOV(0, kZero, L3, 0);
-            TTI_SFPGT(0, L4, L3, 8);  // where v moved: it only falls
-            load_const(L5, kUnity);
-            TTI_SFPMAD(L4, kOne, L5, L5, 0);
-            TTI_SFPNOP;  // the swap's first cycle reads L5
-            TTI_SFPSWAP(0, L5, kFloor, 1);
-            TTI_SFPSHFT(9, L5, L5, 5);
-            TTI_SFPSETEXP(127, L5, L2, 1);
-            TTI_SFPMUL(L2, L2, kZero, L4, 0);
-            TTI_SFPMAD(L4, kCube, kLinear, L4, 0);
-            load_const(L0, kC0);
-            TTI_SFPMAD(L4, L2, L0, L4, 0);
-            TTI_SFPSETEXP(0, L4, L5, 2);
-            TTI_SFPAND(0, L3, L5, 0);
-            TTI_SFPLOADI(L7, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
-            TTI_SFPNOT(0, L3, L4, 0);
-            TTI_SFPAND(0, L4, L7, 0);
-            TTI_SFPOR(0, L5, L7, 0);
+    inline void rescale(uint32_t bands) {
+        each_band(
+            [] {
+                TTI_SFPLOAD(L1, 0, kStay, 128);
+                TTI_SFPLOAD(L2, 0, kStay, kState);
+                TTI_SFPMAD(L1, kOne, L2, L4, 2);
+                TTI_SFPMOV(0, kZero, L3, 0);
+                TTI_SFPGT(0, L4, L3, 8);  // where v moved: it only falls
+                load_const(L5, kUnity);
+                TTI_SFPMAD(L4, kOne, L5, L5, 0);
+                TTI_SFPNOP;  // the swap's first cycle reads L5
+                TTI_SFPSWAP(0, L5, kFloor, 1);
+                TTI_SFPSHFT(9, L5, L5, 5);
+                TTI_SFPSETEXP(127, L5, L2, 1);
+                TTI_SFPMUL(L2, L2, kZero, L4, 0);
+                TTI_SFPMAD(L4, kCube, kLinear, L4, 0);
+                load_const(L0, kC0);
+                TTI_SFPMAD(L4, L2, L0, L4, 0);
+                TTI_SFPSETEXP(0, L4, L5, 2);
+                TTI_SFPAND(0, L3, L5, 0);
+                TTI_SFPLOADI(L7, sfpi::SFPLOADI_MOD0_FLOATB, 0x3F80);
+                TTI_SFPNOT(0, L3, L4, 0);
+                TTI_SFPAND(0, L4, L7, 0);
+                TTI_SFPOR(0, L5, L7, 0);
 #pragma GCC unroll 4
-            for (uint32_t i = 0; i < 4; ++i) {
-                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
-                TT_SFPLOAD(L1, 0, kStay, 64 + at);
-                TTI_SFPMUL(L1, L7, kZero, L0, 0);
-                TTI_SFPNOP;
-                TT_SFPSTORE(L0, 0, kStay, at);
-            }
-        });
+                for (uint32_t i = 0; i < 4; ++i) {
+                    const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                    TT_SFPLOAD(L1, 0, kStay, 64 + at);
+                    TTI_SFPMUL(L1, L7, kZero, L0, 0);
+                    TTI_SFPNOP;
+                    TT_SFPSTORE(L0, 0, kStay, at);
+                }
+            },
+            bands
+        );
     }
 
     // `x` = 2^(x - 639), a floor under it; `y` and `z` are used.
@@ -462,35 +507,38 @@ namespace nn::vec {
 
     // Tile 0 = the sum of tiles 0 and 1 at the smaller of their v, in tiles 2 and 3;
     // tile 2 = that v.
-    inline void join() {
+    inline void join(uint32_t bands) {
         load_const(L6, kC0);
         load_const(L7, kUnity);
-        each_band([] {
-            TTI_SFPLOAD(L1, 0, kStay, 128);
-            TTI_SFPLOAD(L2, 0, kStay, kState);
-            TTI_SFPMOV(0, L1, L3, 0);
-            TTI_SFPMOV(0, L2, L4, 0);
-            TTI_SFPSWAP(0, L3, L4, 1);  // L4 the smaller
-            TTI_SFPNOP;
-            TTI_SFPMAD(L4, kOne, L1, L1, 2);  // each v's way down to it
-            TTI_SFPMAD(L4, kOne, L2, L2, 2);
-            TTI_SFPMAD(L1, kOne, L7, L1, 0);
-            TTI_SFPMAD(L2, kOne, L7, L2, 0);
-            TTI_SFPSTORE(L4, 0, kStay, 128);
-            TTI_SFPSTORE(L4, 0, kStay, 128 + 16);
-            power_of<L1, L3, L5>();
-            power_of<L2, L3, L5>();
-#pragma GCC unroll 4
-            for (uint32_t i = 0; i < 4; ++i) {
-                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
-                TT_SFPLOAD(L3, 0, kStay, at);
-                TT_SFPLOAD(L5, 0, kStay, 64 + at);
-                TTI_SFPMUL(L3, L1, kZero, L3, 0);
-                TTI_SFPMAD(L5, L2, L3, L3, 0);
+        each_band(
+            [] {
+                TTI_SFPLOAD(L1, 0, kStay, 128);
+                TTI_SFPLOAD(L2, 0, kStay, kState);
+                TTI_SFPMOV(0, L1, L3, 0);
+                TTI_SFPMOV(0, L2, L4, 0);
+                TTI_SFPSWAP(0, L3, L4, 1);  // L4 the smaller
                 TTI_SFPNOP;
-                TT_SFPSTORE(L3, 0, kStay, at);
-            }
-        });
+                TTI_SFPMAD(L4, kOne, L1, L1, 2);  // each v's way down to it
+                TTI_SFPMAD(L4, kOne, L2, L2, 2);
+                TTI_SFPMAD(L1, kOne, L7, L1, 0);
+                TTI_SFPMAD(L2, kOne, L7, L2, 0);
+                TTI_SFPSTORE(L4, 0, kStay, 128);
+                TTI_SFPSTORE(L4, 0, kStay, 128 + 16);
+                power_of<L1, L3, L5>();
+                power_of<L2, L3, L5>();
+#pragma GCC unroll 4
+                for (uint32_t i = 0; i < 4; ++i) {
+                    const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                    TT_SFPLOAD(L3, 0, kStay, at);
+                    TT_SFPLOAD(L5, 0, kStay, 64 + at);
+                    TTI_SFPMUL(L3, L1, kZero, L3, 0);
+                    TTI_SFPMAD(L5, L2, L3, L3, 0);
+                    TTI_SFPNOP;
+                    TT_SFPSTORE(L3, 0, kStay, at);
+                }
+            },
+            bands
+        );
     }
 
     // -1e30, in L5, at `at` in the lanes where `lane` + `more` is not negative.
@@ -543,32 +591,48 @@ namespace nn::vec {
         }
     }
 
+    // Tile t of divide(), four rows: times L7.
+    template <uint32_t t>
+    [[gnu::always_inline]] inline void times_shared() {
+#pragma GCC unroll 4
+        for (uint32_t i = 0; i < 4; ++i) {
+            const uint32_t at = 64 * t + (i >> 1) * 16 + (i & 1) * 2;
+            TT_SFPLOAD(L0, 0, kStay, at);
+            TTI_SFPMUL(L0, L7, kZero, L0, 0);
+            TT_SFPSTORE(L0, 0, kStay, at);
+        }
+    }
+
     // Tiles 0 .. tiles - 1 times `times` over tile 3, whose columns are all alike;
     // `masked`: 0 in rows that saw no key, their v in tile 2.
-    inline void divide(uint32_t tiles, uint32_t times, bool masked) {
-        each_band([&] {
-            TTI_SFPLOAD(L7, 0, kStay, kState);
-            TTI_SFPARECIP(0, L7, L1, 0);
-            TTI_SFPMAD(L7, L1, kOne, L2, 1);
-            TTI_SFPMAD(L1, L2, L1, L1, 0);
-            TTI_SFPMAD(L7, L1, kOne, L2, 1);
-            TTI_SFPMAD(L1, L2, L1, L7, 0);
-            load_bits(L6, times);
-            TTI_SFPMUL(L7, L6, kZero, L7, 0);
-            if (masked) {
-                TTI_SFPLOAD(L3, 0, kStay, 128);
-                load_const(L4, kUnseen);
-                TTI_SFPGT(0, L3, L4, 8);  // all ones where v is below
-                TTI_SFPAND(0, L4, L7, 0);
-            }
-#pragma GCC unroll 1
-            for (uint32_t i = 0; i < 4 * tiles; ++i) {
-                const uint32_t at = (i >> 2) * 64 + (i >> 1 & 1) * 16 + (i & 1) * 2;
-                TT_SFPLOAD(L0, 0, kStay, at);
-                TTI_SFPMUL(L0, L7, kZero, L0, 0);
-                TT_SFPSTORE(L0, 0, kStay, at);
-            }
-        });
+    inline void divide(uint32_t tiles, uint32_t times, bool masked, uint32_t bands) {
+        load_bits(L6, times);
+        load_const(L5, kUnseen);
+        each_band(
+            [&] {
+                TTI_SFPLOAD(L7, 0, kStay, kState);
+                TTI_SFPARECIP(0, L7, L1, 0);
+                TTI_SFPMAD(L7, L1, kOne, L2, 1);
+                TTI_SFPMAD(L1, L2, L1, L1, 0);
+                TTI_SFPMAD(L7, L1, kOne, L2, 1);
+                TTI_SFPMAD(L1, L2, L1, L7, 0);
+                TTI_SFPMUL(L7, L6, kZero, L7, 0);
+                if (masked) {
+                    TTI_SFPLOAD(L3, 0, kStay, 128);
+                    TTI_SFPMOV(0, L5, L4, 0);
+                    TTI_SFPGT(0, L3, L4, 8);  // all ones where v is below
+                    TTI_SFPAND(0, L4, L7, 0);
+                }
+                times_shared<0>();
+                if (tiles > 1) {
+                    times_shared<1>();
+                }
+                if (tiles > 2) {
+                    times_shared<2>();
+                }
+            },
+            bands
+        );
     }
 
     // Tile 0 = ln2 (log2(sum of powers in tile 0) + 639 - v), v in tile 1; 1e30 in rows

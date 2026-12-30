@@ -36,25 +36,6 @@ namespace nn {
         }
     }
 
-    // The rows of a bf16 tile from `rest` on: each its row rest - 1.
-    inline void repeat_row(uint32_t at, uint32_t rest) {
-        const auto line = [&](uint32_t row, uint32_t right) {
-            return at + ((row >> 4) * 2 + right) * 512 + (row & 15) * 32;
-        };
-        for (uint32_t right = 0; right < 2; ++right) {
-            uint32_t words[8];
-            for (uint32_t i = 0; i < 8; ++i) {
-                words[i] = *l1_words(line(rest - 1, right) + 4 * i);
-            }
-            for (uint32_t row = rest; row < 32; ++row) {
-                const uint32_t to = line(row, right);
-                for (uint32_t i = 0; i < 8; ++i) {
-                    *l1_words(to + 4 * i) = words[i];
-                }
-            }
-        }
-    }
-
     // Element [i, 0] of a tile, or [0, i].
     inline uint32_t edge_item(uint32_t i, bool down) {
         return down ? (i >> 4) * 512 + (i & 15) * 16 : (i >> 4) * 256 + (i & 15);

@@ -523,7 +523,7 @@ int main(int count, char** given) {
         return 1 + uint32_t(random() % n);
     };
     uint32_t shapes = 0, rings = 0, trees = 0, several = 0, sweeps = 0, dealt = 0;
-    for (int i = 0; i < 500; ++i) {
+    for (int i = 0; i < 800; ++i) {
         const uint32_t cores = i % 4 == 0 ? 120 : up_to(30);
         std::vector<Flow> commands;
         for (uint32_t n = up_to(i % 6 == 0 ? 12 : 4); n != 0; --n) {
@@ -538,7 +538,7 @@ int main(int count, char** given) {
             s.causal = random() % 2;
             s.cores = cores;
             Flow p = nn_schedule(&s);
-            if (random() % 2) {  // any other deal has to be right too
+            if (random() % 3 != 0) {  // any other deal has to be right too
                 p.across = up_to(nn_least(nn_least(s.keys, cores), 40));
                 p.lines = nn_least(cores / p.across, s.heads * s.rows);
                 p.lines = random() % 2 ? p.lines : up_to(p.lines);

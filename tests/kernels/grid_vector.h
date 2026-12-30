@@ -10,8 +10,8 @@ namespace nn::vec {
     inline float largest_ = 0;
 
     template <typename Part>
-    void rows(Part part) {
-        for (uint32_t r = 0; r < 32; ++r) {
+    void rows(Part part, uint32_t bands = kBands) {
+        for (uint32_t r = 0; r < 4 * bands; ++r) {
             part(r * 32);
         }
     }
@@ -39,49 +39,68 @@ namespace nn::vec {
         }
     }
 
-    template <uint32_t tiles>
-    void lane_maxima() {
-        rows([](uint32_t row) {
-            float most = -INFINITY;
-            for (uint32_t t = 0; t < tiles; ++t) {
-                for (uint32_t c = 0; c < 32; ++c) {
-                    most = std::max(most, grid::dst()[t][row + c]);
+    inline void fill_tail(uint32_t tile, uint32_t tail, uint32_t bits, uint32_t bands) {
+        rows(
+            [&](uint32_t row) {
+                for (uint32_t c = tail; c < 32; ++c) {
+                    grid::dst()[tile][row + c] = std::bit_cast<float>(bits);
                 }
-            }
-            grid::dst()[3][row + 1] = most;
-        });
+            },
+            bands
+        );
+    }
+
+    template <uint32_t tiles>
+    void lane_maxima(uint32_t bands) {
+        rows(
+            [](uint32_t row) {
+                float most = -INFINITY;
+                for (uint32_t t = 0; t < tiles; ++t) {
+                    for (uint32_t c = 0; c < 32; ++c) {
+                        most = std::max(most, grid::dst()[t][row + c]);
+                    }
+                }
+                grid::dst()[3][row + 1] = most;
+            },
+            bands
+        );
     }
 
     template <bool first>
-    void move_state() {
+    void move_state(uint32_t bands) {
         bool any = false;
-        rows([&](uint32_t row) {
-            float* const state = grid::dst()[3] + row;
-            const bool moves = first || state[1] * mine->scale + state[0] > kUnity + 16;
-            state[0] = moves ? kUnity - state[1] * mine->scale : state[0];
-            any |= moves;
-        });
+        rows(
+            [&](uint32_t row) {
+                float* const state = grid::dst()[3] + row;
+                const bool moves = (
+                    first || state[1] * mine->scale + state[0] > kUnity + 16
+                );
+                state[0] = moves ? kUnity - state[1] * mine->scale : state[0];
+                any |= moves;
+            },
+            bands
+        );
         grid::dst()[3][17] = !first && any;
     }
 
     template <bool bounded, bool fixed = false>
-    void power(uint32_t tile, uint32_t) {
-        for (uint32_t i = 0; i < 1024; ++i) {
+    void power(uint32_t tile, uint32_t, uint32_t bands = kBands) {
+        for (uint32_t i = 0; i < 128 * bands; ++i) {
             const float v = fixed ? kUnity : grid::dst()[3][i / 32 * 32];
             float& s = grid::dst()[tile][i];
             s = power_of(std::min(s * mine->scale + v, 700.0f));
         }
     }
 
-    template <uint32_t tiles, bool bounded, bool fixed = false>
-    void powers() {
+    template <bool bounded, bool fixed = false>
+    void powers(uint32_t tiles, uint32_t bands = kBands) {
         for (uint32_t t = 0; t < tiles; ++t) {
-            power<bounded, fixed>(t, tiles);
+            power<bounded, fixed>(t, tiles, bands);
         }
     }
 
-    inline void rescale() {
-        for (uint32_t i = 0; i < 1024; ++i) {
+    inline void rescale(uint32_t bands) {
+        for (uint32_t i = 0; i < 128 * bands; ++i) {
             const uint32_t row = i / 32 * 32;
             const float way = grid::dst()[2][row] - grid::dst()[3][row];
             grid::dst()[0][i] = grid::dst()[1][i] *
@@ -89,24 +108,27 @@ namespace nn::vec {
         }
     }
 
-    inline void join() {
-        rows([](uint32_t row) {
-            const float x = grid::dst()[2][row], y = grid::dst()[3][row];
-            const float v = std::min(x, y);
-            for (uint32_t i = row; i < row + 32; ++i) {
-                grid::dst()[0][i] =
-                    (
-                        grid::dst()[0][i] * power_of(v - x + kUnity) +
-                        grid::dst()[1][i] * power_of(v - y + kUnity)
-                    );
-            }
-            grid::dst()[2][row] = v;
-        });
+    inline void join(uint32_t bands) {
+        rows(
+            [](uint32_t row) {
+                const float x = grid::dst()[2][row], y = grid::dst()[3][row];
+                const float v = std::min(x, y);
+                for (uint32_t i = row; i < row + 32; ++i) {
+                    grid::dst()[0][i] =
+                        (
+                            grid::dst()[0][i] * power_of(v - x + kUnity) +
+                            grid::dst()[1][i] * power_of(v - y + kUnity)
+                        );
+                }
+                grid::dst()[2][row] = v;
+            },
+            bands
+        );
     }
 
-    inline void divide(uint32_t tiles, uint32_t times, bool masked) {
+    inline void divide(uint32_t tiles, uint32_t times, bool masked, uint32_t bands) {
         for (uint32_t t = 0; t < tiles; ++t) {
-            for (uint32_t i = 0; i < 1024; ++i) {
+            for (uint32_t i = 0; i < 128 * bands; ++i) {
                 const uint32_t row = i / 32 * 32;
                 const bool unseen = masked && grid::dst()[2][row] > kUnseen;
                 float& x = grid::dst()[t][i];
@@ -123,11 +145,10 @@ namespace nn::vec {
         });
     }
 
-    inline void constants(uint32_t rest) {
+    inline void constants() {
         for (uint32_t i = 0; i < 1024; ++i) {
             grid::dst()[0][i] = 1;
-            grid::dst()[1][i] = i / 32 < rest;
-            grid::dst()[2][i] = kUnity;
+            grid::dst()[1][i] = kUnity;
         }
     }
 
@@ -142,10 +163,13 @@ namespace nn::vec {
         largest_ = 0;
     }
 
-    template <uint32_t tiles>
-    void largest() {
-        for (uint32_t i = 0; i < 1024 * tiles; ++i) {
-            largest_ = std::max(largest_, grid::dst()[i / 1024][i % 1024]);
+    inline void largest(uint32_t rest) {
+        const uint32_t count = rest == 0 ? 32 : rest;
+        for (uint32_t i = 0; i < 1024; ++i) {
+            const float x = std::fabs(grid::dst()[0][i]);
+            if (i / 32 < count && i % 32 < count && !(largest_ >= x)) {
+                largest_ = x;  // a NaN too, and then it stays
+            }
         }
     }
 

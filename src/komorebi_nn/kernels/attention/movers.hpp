@@ -19,6 +19,25 @@ namespace nn {
         return noc_available_transactions(noc_index, tag) >= 8;
     }
 
+    // Asks, under transaction id `tag`, for zeros in a bf16 tile's rows from `first`
+    // on: a face's are one piece, read from the zeros that the runtime keeps in each
+    // L1.
+    inline void ask_zero_rows(uint32_t at, uint32_t first, uint32_t tag) {
+        static_assert(MEM_ZEROS_SIZE >= 512);  // a face
+        noc_async_read_set_trid(tag);
+        for (uint32_t face = (first >> 4) * 2; face < 4; ++face) {
+            const uint32_t begin = (face >> 1) * 16;
+            const uint32_t before = first <= begin ? 0 : (first - begin) * 32;  // bytes
+            while (noc_available_transactions(noc_index, tag) == 0) {
+                ;
+            }
+            noc_async_read_one_packet(
+                get_noc_addr(MEM_ZEROS_BASE), at + face * 512 + before, 512 - before
+            );
+        }
+        noc_async_read_set_trid(0);
+    }
+
     // A tile whose elements in columns from `rest` on are `word`'s halves, others 0.
     inline void fill_tile(uint32_t at, uint32_t word, uint32_t rest) {
         for (uint32_t i = 0; i < 512; ++i) {
