@@ -76,6 +76,7 @@ namespace knn {
         uint32_t first = 0, cores = 1;  // counted from the card's first core
         uint32_t flags = 0;             // KM_FLAG_*
         bool indexed = false;           // it tells an index outside its dim
+        bool flows = false;             // its cores wake one another (KNQ_A_FLOW)
         // Its cores wait for those of the commands before it (nn::enter), not the
         // thread.
         bool chained = false;
@@ -210,6 +211,8 @@ namespace knn {
             std::deque<Span> spans;
             uint64_t span_id = 0;   // the first of `spans`
             uint32_t commands = 0;  // given to this card
+            uint32_t flows = 0;     // of them, those whose cores wake one another
+            uint64_t flow_calls[KNQ_FLOWS] = {};  // the last calls of these
 
             // What this card did in call n, at n % KNQ_WINDOW.
             struct Part {

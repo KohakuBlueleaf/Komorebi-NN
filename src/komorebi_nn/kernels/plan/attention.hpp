@@ -243,26 +243,21 @@ namespace nn::plan {
             where = static_cast<uint32_t>(at);
             at += aligned(bytes);
         };
-        const uint64_t rows = p.block_rows;
-        const uint64_t block = uint64_t(block_tiles(p, p.block_keys)) * kBf16Tile;
+        const uint64_t rows = p.block_rows, units = rows * p.states;
+        const bool raw = p.weights.lengths;
+        const uint64_t rounds = std::bit_width(uint32_t(p.across) - 1);
         place(p.at_ones, kBf16Tile);
-        const uint64_t last = (p.weights.causal ? kLastKeys : 1) * kBf16Tile;
-        place(
-            p.at_mask,
-            p.weights.lengths
-                ? p.slots_q * kTurnBytes + 2 * table_bytes(p) +
-                    2 * uint64_t(row_bytes(p.weights))
-                : last
-        );
+        place(p.at_table, raw ? table_bytes(p) : 0);
+        place(p.at_row, raw ? row_bytes(p.weights) : 0);
         place(p.at_p, 4 * uint64_t(p.block_keys) * kBf16Tile);
         place(p.at_kept, p.weights.drops ? 4 * uint64_t(p.block_keys) * kBf16Tile : 0);
         place(p.at_masks, mask_bytes(p));
-        place(p.at_state, kStates * rows * kSumBytes);
-        place(p.at_sum, rows * (p.value + 1) * kSumBytes);
+        place(p.at_state, kStates * units * kSumBytes);
+        place(p.at_sum, units * (p.value + 1) * kSumBytes);
+        place(p.at_come, rounds * rows * state_tiles(p) * kSumBytes);
         place(p.at_out, rows * p.value * kBf16Tile);
         place(p.at_q, p.slots_q * rows * p.head * kBf16Tile);
-        place(p.at_k, p.slots_k * block);
-        place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
+        place(p.at_k, kKeySlots * uint64_t(slot_bytes(p)));
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
         place(p.at_norm, kSumBytes);
@@ -280,19 +275,28 @@ namespace nn::plan {
         return w.causal ? 1 - (beside - 1) * beside / 2 / (rows * keys) : 1;
     }
 
-    // The largest blocks that fit: keys to 12 tiles, rows to `most`; false: none do.
-    inline bool best_blocks(Attention& p, uint32_t most, uint32_t arena) {
-        for (uint32_t rows = std::min(most, 13u); rows > 0; --rows) {
-            for (uint32_t keys = 12; keys > 0; keys -= kStep) {
-                p.block_rows = rows;
-                p.block_keys = std::min(keys, up(p.keys, kStep) * kStep);
-                p.first_keys = p.keys > p.block_keys ? kStep : p.block_keys;
-                p.blocks = (
-                    p.keys > p.block_keys
-                        ? 1 + up(p.keys - p.first_keys, p.block_keys)
-                        : 1
-                );
-                p.slots_k = 2;
+    // Deals `p` for `cores` cores by the time a deal takes (attention/schedule.h), with
+    // the largest blocks that fit the arena; false: none do.
+    inline bool deal(Attention& p, uint32_t cores, uint32_t arena) {
+        for (uint32_t rows = std::min(p.rows, kTurnRows); rows > 0; --rows) {
+            const uint32_t most = kBlockSteps * kStep;
+            for (
+                uint32_t keys = std::min(up(p.keys, kStep) * kStep, most); keys > 0;
+                keys -= kStep
+            ) {
+                const nn_shapes shapes{
+                    p.heads,
+                    p.rows,
+                    p.keys,
+                    p.share,
+                    p.head,
+                    p.value,
+                    keys,
+                    rows,
+                    p.weights.causal,
+                    cores
+                };
+                static_cast<Flow&>(p) = nn_schedule(&shapes);
                 for (const uint32_t slots : {2u, 1u}) {
                     p.slots_q = slots;
                     if (lay_out(p, arena)) {
@@ -311,15 +315,16 @@ namespace nn::plan {
     // and any number of keys.
     inline bool fits_attention(int64_t head, int64_t value) {
         Attention p{};
+        p.heads = p.share = p.rows = p.lines = p.across = p.ring = 1;
+        p.states = p.block_rows = p.slots_q = 1;
+        p.keys = p.block_keys = kStep;
         p.head = std::min<int64_t>(up(head, 32), 255);
         p.value = std::min<int64_t>(up(value, 32), 254);
-        p.keys = kStep;
-        p.strip = p.stages = p.lanes = 1;
         p.lse = 1;
         p.weights.causal = p.weights.masked = p.weights.drops = 1;
         p.weights.mask.type = kFp32;
         p.weights.mask.row = 1;
-        return head <= 255 * 32 && value <= 254 * 32 && best_blocks(p, 1, kArenaLeast);
+        return head <= 255 * 32 && value <= 254 * 32 && lay_out(p, kArenaLeast);
     }
 
     // What the strips of `p` do, by Turns: a turn is some rows of one head, whose keys
@@ -354,30 +359,9 @@ namespace nn::plan {
         return most;
     }
 
-    // The cycles of `p`, its blocks chosen: the longer of the compute of a strip, which
-    // goes turn by turn at its slowest core's pace, and of bringing the keys.
-    inline double cycles_of(const Attention& p, const Rates& rates) {
-        const double wide = p.head + p.value;
-        const Dealt dealt = dealt_of(p);
-        // A score tile: its products, the exponential, what goes to L1 and back.
-        const double tile = (
-            rates.phases[p.fidelity == kLoFi ? kHiFi2 : p.fidelity] * (wide + 1) +
-            rates.tile + weight_cycles(p.weights, rates)
-        );
-        const double compute = (
-            double(dealt.rows) * p.keys * tile * seen_share(p.weights, p.rows, p.keys)
-        );
-        const double keys = p.keys * wide;  // tiles a turn reads
-        const double fed = p.strip > 1 ? keys * rates.feed : rates.alone;
-        const double data = (
-            dealt.all * keys * kBf16Tile / rates.dram + dealt.turns * fed
-        );
-        return rates.start + std::max(compute, data);
-    }
-
     // out [.., Sq, Dv] = softmax(scale q k^T) v of the same heads, bf16; lse, if given:
     // fp32 [.., Sq, 1], the logarithms of the sums of exponentials.
-    inline double plan_attention(
+    inline void plan_attention(
         const View& q,
         const View& k,
         const View& v,
@@ -387,8 +371,7 @@ namespace nn::plan {
         const Weighing& how,
         Fidelity fidelity,
         const Card& card,
-        std::vector<Command>& commands,
-        const Rates& rates = {}
+        std::vector<Command>& commands
     ) {
         Attention p{};
         Results results(card);
@@ -403,7 +386,7 @@ namespace nn::plan {
         const int64_t value = up(v.sizes[rank - 1], 32);
         const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
         p.weights = weights_of(how, scores, scale, card, commands, true);
-        p.runs = q.sizes[0] * q.sizes[1];
+        p.heads = q.sizes[0] * q.sizes[1];
         p.share = q.sizes[1] / k.sizes[1];
         p.rows = up(q.sizes[rank - 2], 32);
         p.keys = up(keys, 32);
@@ -429,31 +412,7 @@ namespace nn::plan {
                 ? -1
                 : static_cast<int32_t>(std::floor((most + 254) * (1 << 15)))
         );
-        p.grid_x = card.columns;
-        p.stages = p.lanes = 1;
-        const uint32_t high = card.cores / card.columns, total = p.runs * p.rows;
-        Attention best{};
-        double least = 1e30;
-        for (uint32_t strip = std::min(high, total); strip > 0; --strip) {
-            if (rates.strip != 0 && strip != rates.strip) {
-                continue;
-            }
-            Attention now = p;
-            now.strip = strip;
-            now.strips = std::min(high / strip * card.columns, up(total, strip));
-            if (
-                head > 255 || value > 254 ||
-                !best_blocks(now, up(up(total, now.strips), strip), card.arena)
-            ) {
-                continue;
-            }
-            const double cycles = cycles_of(now, rates);
-            if (cycles < least) {
-                least = cycles;
-                best = now;
-            }
-        }
-        if (least >= 1e30) {
+        if (head > 255 || value > 254 || !deal(p, card.cores, card.arena)) {
             throw std::runtime_error(
                 "attention: one query tile row of heads " + std::to_string(head * 32) +
                 " wide does not fit the arena of " + std::to_string(card.arena) +
@@ -462,9 +421,7 @@ namespace nn::plan {
         }
         Command command;
         command.kernel = Kernel::attention;
-        const uint32_t down = (best.strips - 1) / card.columns + 1;
-        const uint32_t last = down > 1 ? card.columns : best.strips;
-        command.cores = (down * best.strip - 1) * card.columns + last;
+        command.cores = uint32_t(p.lines) * p.across;
         command.reads = {p.q.address, p.k.address, p.v.address};
         if (p.weights.masked || p.weights.lengths) {
             command.reads.push_back(p.weights.mask.address);
@@ -473,25 +430,28 @@ namespace nn::plan {
         if (p.lse != 0) {
             command.writes.push_back(p.lse);
         }
-        command.exclusive = best.strip > 1;
-        command.block = bytes_of(best);
-        command.cuts = {[p = best](uint32_t rank, Patches& made) {
-            const AttentionSeat here(p, rank);
-            for (Turns turns(p, here); turns.next();) {
-                for (uint32_t i = 0; i < turns.count * p.value; ++i) {
-                    const uint32_t row = i / p.value;
-                    made.add(
-                        batch_page(p.out, turns.run) +
-                            int32_t(turns.first + row * p.strip) * p.out.row +
-                            int32_t(i - row * p.value) * p.out.column,
-                        1
-                    );
+        command.block = bytes_of(p);
+        command.cuts = {[p](uint32_t rank, Patches& made) {
+            const FlowSeat here(p, rank);
+            if (!here.in) {
+                return;
+            }
+            const FlowTree tree{p.across, here.at};
+            for (FlowRuns runs(p, here); runs.next();) {
+                for (uint32_t row = 0; row < runs.run.count; ++row) {
+                    for (uint32_t i = 0; tree.ends(row) && i < p.value; ++i) {
+                        made.add(
+                            batch_page(p.out, runs.run.head) +
+                                int32_t(runs.run.first + row) * p.out.row +
+                                int32_t(i) * p.out.column,
+                            1
+                        );
+                    }
                 }
             }
         }};
         commands.push_back(command);
         results.move(commands);
-        return least;
     }
 
     // Places in the arena, one after the other.

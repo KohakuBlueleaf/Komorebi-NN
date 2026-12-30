@@ -416,6 +416,102 @@ namespace nn::vec {
         });
     }
 
+    // `x` = 2^(x - 639), a floor under it; `y` and `z` are used.
+    template <uint32_t x, uint32_t y, uint32_t z>
+    [[gnu::always_inline]] inline void power_of() {
+        TTI_SFPNOP;  // the swap's first cycle reads x
+        TTI_SFPSWAP(0, x, kFloor, 1);
+        TTI_SFPSHFT(9, x, x, 5);
+        TTI_SFPSETEXP(127, x, y, 1);
+        TTI_SFPMUL(y, y, kZero, z, 0);
+        TTI_SFPMAD(z, kCube, kLinear, z, 0);
+        TTI_SFPMAD(z, y, L6, z, 0);
+        TTI_SFPSETEXP(0, z, x, 2);
+    }
+
+    // Tile 0 = the sum of tiles 0 and 1 at the smaller of their v, in tiles 2 and 3;
+    // tile 2 = that v.
+    inline void join() {
+        load_const(L6, kC0);
+        load_const(L7, kUnity);
+        each_band([] {
+            TTI_SFPLOAD(L1, 0, kStay, 128);
+            TTI_SFPLOAD(L2, 0, kStay, kState);
+            TTI_SFPMOV(0, L1, L3, 0);
+            TTI_SFPMOV(0, L2, L4, 0);
+            TTI_SFPSWAP(0, L3, L4, 1);  // L4 the smaller
+            TTI_SFPNOP;
+            TTI_SFPMAD(L4, kOne, L1, L1, 2);  // each v's way down to it
+            TTI_SFPMAD(L4, kOne, L2, L2, 2);
+            TTI_SFPMAD(L1, kOne, L7, L1, 0);
+            TTI_SFPMAD(L2, kOne, L7, L2, 0);
+            TTI_SFPSTORE(L4, 0, kStay, 128);
+            TTI_SFPSTORE(L4, 0, kStay, 128 + 16);
+            power_of<L1, L3, L5>();
+            power_of<L2, L3, L5>();
+#pragma GCC unroll 4
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
+                TT_SFPLOAD(L3, 0, kStay, at);
+                TT_SFPLOAD(L5, 0, kStay, 64 + at);
+                TTI_SFPMUL(L3, L1, kZero, L3, 0);
+                TTI_SFPMAD(L5, L2, L3, L3, 0);
+                TTI_SFPNOP;
+                TT_SFPSTORE(L3, 0, kStay, at);
+            }
+        });
+    }
+
+    // -1e30, in L5, at `at` in the lanes where `lane` + `more` is not negative.
+    template <uint32_t lane>
+    inline void hide_from(uint32_t at, int32_t more) {
+        load_bits(L4, static_cast<uint32_t>(more));
+        TTI_SFPMOV(0, lane, L2, 0);
+        TTI_SFPIADD(0, L4, L2, sfpi::SFPIADD_MOD1_CC_GTE0);
+        TT_SFPSTORE(L5, 0, kStay, at);
+        TTI_SFPENCC(3, 0, 0, 10);
+    }
+
+    // -1e30 in tile `tile`'s columns before `head`, from `tail` on (0: none), and with
+    // `later` past a row's own.
+    __attribute__((noinline)) inline void hide(
+        uint32_t tile, uint32_t head, uint32_t tail, bool later
+    ) {
+        constexpr uint32_t kLess = (
+            sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST | sfpi::SFPIADD_MOD1_CC_NONE
+        );
+        math::clear_dst_reg_addr();
+        {
+            const sfpi::vInt place = sfpi::vConstTileId;  // 16 row + column, even
+            sfpi::l_reg[sfpi::LRegs::LReg3] = place;
+        }
+        TTI_SFPSHFT(-4 & 0xFFF, L3, L6, 5);  // the lane's row of four
+        load_bits(L4, 15);
+        TTI_SFPAND(0, L4, L3, 0);       // its column
+        TTI_SFPIADD(0, L3, L6, kLess);  // L6 = column - row
+        TTI_SFPMOV(0, L3, L7, 0);
+        TTI_SFPIADD(0, kZero, L7, kLess);  // L7 = - column
+        load_const(L5, -1e30f);
+#pragma GCC unroll 1
+        for (uint32_t i = 0; i < 32; ++i) {
+            const uint32_t band = i >> 2, right = i >> 1 & 1, odd = i & 1;
+            const uint32_t row = (band & 3) * 4 + (band >> 2) * 16;
+            const uint32_t at = (
+                64 * tile + (band >> 2) * 32 + (band & 3) * 4 + right * 16 + odd * 2
+            );
+            const int32_t column = right * 16 + odd;
+            if (tail != 0) {
+                hide_from<L3>(at, column - int32_t(tail));
+            }
+            if (later) {
+                hide_from<L6>(at, column - int32_t(row) - 1);
+            }
+            if (head != 0) {
+                hide_from<L7>(at, int32_t(head) - 1 - column);
+            }
+        }
+    }
+
     // Tiles 0 .. tiles - 1 times `times` over tile 3, whose columns are all alike;
     // `masked`: 0 in rows that saw no key, their v in tile 2.
     inline void divide(uint32_t tiles, uint32_t times, bool masked) {

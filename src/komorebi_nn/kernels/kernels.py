@@ -164,7 +164,7 @@ class Kernels(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../attention/movers.hpp"
+            #include "../../attention/flow_movers.hpp"
             if (!nn::enter(movement, command)) {
                 return false;
             }
@@ -174,19 +174,19 @@ class Kernels(
                 return false;
             }
             const nn::Attention p = *reinterpret_cast<const nn::Attention*>(at);
-            return nn::bring_queries(
+            return nn::bring_keys(
                     movement,
                     p,
                     at,
                     get_write_ptr(arena),
-                    get_write_ptr(cells),
+                    get_write_ptr(flow) + command.a6 * nn::kFlowLine,
                     words,
                     ready_a
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
-                self.cells,
+                self.flow,
                 self.words,
                 self.ready_a,
                 self.left_a,
@@ -196,13 +196,14 @@ class Kernels(
         )
         km.cxx(
             """
-            #include "../../attention/compute.hpp"
+            #include "../../attention/attend.hpp"
             nn::make_attention(
                 compute,
                 rank,
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made, stepped}
+                {words, ready_a, ready_b, packed, summed, came, made, stepped,
+                 0, 0, 0, given}
             );
             """,
             takes=[
@@ -215,6 +216,7 @@ class Kernels(
                 self.summed,
                 self.came,
                 self.made,
+                self.given,
                 self.a_bf16,
                 self.b_bf16,
                 self.b_bfp8,
@@ -228,7 +230,7 @@ class Kernels(
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            #include "../../attention/movers.hpp"
+            #include "../../attention/flow_movers.hpp"
             if (!nn::enter(movement, command)) {
                 return false;
             }
@@ -239,19 +241,27 @@ class Kernels(
             const nn::Attention p = *reinterpret_cast<const nn::Attention*>(
                 reinterpret_cast<uint32_t>(block.words)
             );
-            return nn::cast_keys(
+            const uint32_t words = get_write_ptr(flow) + command.a6 * nn::kFlowLine;
+            if (!nn::bring_values(
                     movement,
                     p,
                     get_write_ptr(arena),
-                    get_write_ptr(cells),
+                    words,
                     ready_b,
+                    came,
+                    given,
                     made
-                ) && nn::leave(movement, left_a, left_b);
+                ) || !nn::leave(movement, left_a, left_b)) {
+                return false;
+            }
+            nn::clear_flow(words);
             """,
             takes=[
                 self.arena,
-                self.cells,
+                self.flow,
                 self.ready_b,
+                self.came,
+                self.given,
                 self.made,
                 self.left_a,
                 self.left_b,

@@ -450,7 +450,7 @@ namespace {
                 for (
                     uint32_t k = keys.first; k < keys.first + keys.count && k < end; ++k
                 ) {
-                    const uint32_t which = (step + k / NN_STEP) % p.states;
+                    const uint32_t which = (step + k / NN_AT_ONCE) % p.states;
                     ++cores_[core].states[place][i * p.states + which][k];
                 }
             }
@@ -559,8 +559,8 @@ int main(int count, char** given) {
                 p.lines,
                 p.across,
                 p.ring,
-                p.block,
-                p.held,
+                p.block_keys,
+                p.block_rows,
                 p.states
             );
             bool ring = false, runs = false, swept = false;

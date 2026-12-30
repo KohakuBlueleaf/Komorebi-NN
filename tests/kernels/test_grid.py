@@ -1,0 +1,110 @@
+"""Attentions of the real planner, run by the product's own movers and compute on a grid
+of cores over a stand-in for tt-metal: a thread for each of a core's five CPUs, reads
+and writes that land late, up to twenty calls in a row. Every CPU must end, and every
+number be what float64 makes of the inputs."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_threads import SHORT, VECTOR
+
+HERE = Path(__file__).resolve().parent
+KERNELS = HERE.parents[1] / "src" / "komorebi_nn" / "kernels"
+CPUS = {
+    "TRISC_UNPACK": "TRISC=0",
+    "TRISC_MATH": "TRISC=1",
+    "TRISC_PACK": "TRISC=2",
+    "BRISC": "BRISC",
+    "NCRISC": "NCRISC",
+}
+HEADERS = (
+    "cb_api",
+    "compute_kernel_api",
+    "matmul",
+    "pack",
+    "reconfig_data_format",
+    "tile_move_copy",
+    "experimental/matmul_custom",
+    "experimental/reg_api",
+)
+
+
+def build(folder, changed=None):
+    """The program and its libraries; `changed`: a file of attention/, text, other text."""
+    compiler = shutil.which("g++") or pytest.skip("no C++ compiler")
+    kernels = folder / "kernels"
+    shutil.copytree(KERNELS, kernels)
+    shutil.copy(HERE / "grid_vector.h", kernels / "attention" / "vector.hpp")
+    (kernels / "contract" / "vector.hpp").write_text(VECTOR)
+    (kernels / "map" / "short.hpp").write_text(SHORT)
+    if changed:
+        path = kernels / "attention" / changed[0]
+        text = path.read_text()
+        assert text.count(changed[1]) == 1
+        path.write_text(text.replace(*changed[1:]))
+    for name in HEADERS:
+        header = folder / "api" / "compute" / f"{name}.h"
+        header.parent.mkdir(parents=True, exist_ok=True)
+        header.write_text('#include "grid_metal.h"\n')
+    flags = [compiler, "-std=c++20", "-O2", "-w", "-fpermissive", "-pthread"]
+    flags += [f"-I{folder}", f"-I{kernels}", f"-I{HERE}", f"-I{KERNELS.parent}"]
+    made = [folder / "grid"]
+    jobs = [[*flags, HERE / "grid.cpp", "-ldl", "-o", made[0]]]
+    for cpu, (name, compiled) in enumerate(CPUS.items()):
+        made.append(folder / f"cpu{cpu}.so")
+        here = [f"-DCPU={cpu}", f"-D{name}", f"-DCOMPILE_FOR_{compiled}"]
+        # hidden, or g++ makes one variable of all CPUs' of a name
+        here += ["-shared", "-fPIC", "-Wl,-Bsymbolic", "-fvisibility=hidden"]
+        here += ["-fvisibility-inlines-hidden", HERE / "grid_cpu.cpp"]
+        jobs.append([*flags, *here, "-o", made[-1]])
+    running = [subprocess.Popen(job, stderr=subprocess.PIPE, text=True) for job in jobs]
+    said = [each.communicate()[1] for each in running]
+    assert not any(each.returncode for each in running), "".join(said)[:4000]
+    (folder / "copies").mkdir()
+    return [*made, folder / "copies"]
+
+
+def ran(made, trials):
+    done = subprocess.run([*made, str(trials)], capture_output=True, text=True)
+    if done.returncode == 77:
+        pytest.skip(done.stdout)
+    return done.returncode, "\n".join(done.stdout.splitlines()[-24:])
+
+
+def test_every_cpu_ends_and_every_number_is_right(tmp_path):
+    code, said = ran(build(tmp_path), 100)
+    assert code == 0, said
+
+
+@pytest.mark.parametrize(
+    "file, text, other",
+    [
+        # a block of keys is handed on before the core after has room for it
+        ("flow_movers.hpp", "words_.told(kFlowRoom) < passed_ + 1", "false"),
+        # its place is filled again while compute still reads it
+        (
+            "flow_movers.hpp",
+            "values_.given() - unread(ready_) - (before_ + at_.tokens())",
+            "0",
+        ),
+        # compute adds states that have not come
+        (
+            "flow_movers.hpp",
+            "words_.told(kFlowStates + round_) < seen_[round_] + 1",
+            "false",
+        ),
+        # the words of a command are left to the one that has them next
+        ("flow_movers.hpp", "l1_words(at)[i] = 0;", ""),
+        # the values meet powers that pack has not made
+        (
+            "attend.hpp",
+            "            if (!arrived(unit.item)) {\n                return false;",
+            "            if (false) {\n                return false;",
+        ),
+    ],
+)
+def test_it_sees_a_wait_that_is_missing(tmp_path, file, text, other):
+    code, said = ran(build(tmp_path, (file, text, other)), 100)
+    assert code == 1, said

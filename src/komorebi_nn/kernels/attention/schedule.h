@@ -16,8 +16,8 @@ typedef struct {
     uint16_t lines;             /* of cores, each with a run of rows: */
     uint8_t across;             /* cores of a line, each with a part of the keys */
     uint8_t ring;               /* lines that hand one head's keys round, at most */
-    uint8_t block;              /* key tiles that a core takes at once, at most, */
-    uint8_t held;               /* and rows of a head */
+    uint8_t block_keys;         /* key tiles that a core takes at once, at most, */
+    uint8_t block_rows;         /* and rows of a head */
     uint8_t states;             /* of a row on a core, worked in turn */
     uint8_t causal;             /* a row sees no key tile after its own */
 } nn_flow;
@@ -30,8 +30,8 @@ typedef struct {
     uint32_t causal, cores;
 } nn_shapes;
 
-/* ns, measured. A step takes up to NN_STEP key tiles of a row: */
-#define NN_STEP 3u
+/* ns, measured. A step takes up to NN_AT_ONCE key tiles of a row: */
+#define NN_AT_ONCE 3u
 #define NN_STEP_KEY 317u    /* the slowest unit's time for each of them, */
 #define NN_STEP_STATE 280u  /* and for the state */
 #define NN_STEP_WHOLE 2370u /* from its begin until its state can be used */
@@ -67,11 +67,14 @@ static inline uint32_t nn_pairs_before(const nn_flow* p, uint32_t row) {
 
 /* The first row of line `line`, counted through all heads: the lines have equal pairs,
  * but for a row. */
-static inline uint32_t nn_first_row(const nn_flow* p, uint32_t line) {
+__attribute__((noinline, unused)) static uint32_t nn_first_row(
+    const nn_flow* p, uint32_t line
+) {
     const uint32_t each = nn_pairs_before(p, p->rows);
-    const uint64_t pairs = (uint64_t)p->heads * each * line / p->lines;
-    const uint32_t head = (uint32_t)(pairs / each);
-    const uint32_t left = (uint32_t)(pairs - (uint64_t)head * each);
+    /* heads * each * line / lines, in words of 32 bits: whole heads, then of one */
+    const uint32_t lines = p->lines, all = p->heads * line;
+    const uint32_t head = all / lines, rest = all - head * lines;
+    const uint32_t left = each / lines * rest + each % lines * rest / lines;
     uint32_t low = 0, high = p->rows; /* the first with `left` pairs before it */
     while (low < high) {
         const uint32_t middle = (low + high) / 2u;
@@ -87,12 +90,12 @@ static inline uint32_t nn_first_row(const nn_flow* p, uint32_t line) {
 /* How often `keys` key tiles of a core go round a ring of `ring`, a block of each of
  * its cores at a time. */
 static inline uint32_t nn_sweeps(const nn_flow* p, uint32_t keys, uint32_t ring) {
-    return nn_up(keys, ring * p->block);
+    return nn_up(keys, ring * p->block_keys);
 }
 
 /* ns for `tiles` bf16 tiles from memory to `readers` cores, both movers reading: 15
  * GB/s a core, and 340 + readers for all, as far as 460. */
-static inline uint64_t nn_memory(uint64_t tiles, uint32_t readers) {
+static inline uint64_t nn_reading(uint64_t tiles, uint32_t readers) {
     const uint32_t rate = nn_least(nn_least(15u * readers, 340u + readers), 460u);
     return tiles * 2048u / rate;
 }
@@ -102,7 +105,7 @@ static inline uint64_t nn_memory(uint64_t tiles, uint32_t readers) {
 static inline uint64_t nn_work(
     uint32_t rows, uint32_t blocks, uint32_t keys, uint32_t states
 ) {
-    const uint32_t steps = nn_up(keys, NN_STEP);
+    const uint32_t steps = nn_up(keys, NN_AT_ONCE);
     const uint32_t unit = keys * NN_STEP_KEY + steps * NN_STEP_STATE; /* of a row */
     const uint32_t turn = nn_up(NN_STEP_WHOLE, rows * states) * steps;
     return (uint64_t)rows * blocks * nn_most(unit, turn);
@@ -135,7 +138,7 @@ static inline nn_times nn_time(const nn_shapes* s, const nn_flow* p) {
     const uint32_t blocks = ring * nn_sweeps(p, part, ring);
     t.work = nn_work(rows, blocks, nn_up(part, blocks), p->states);
     t.memory = (
-        nn_memory(
+        nn_reading(
             ((uint64_t)reads * s->keys + all) * (s->head + s->value), p->lines * p->across
         )
     );
@@ -163,11 +166,12 @@ static inline nn_flow nn_schedule(const nn_shapes* s) {
     p.keys = s->keys;
     p.share = s->share;
     p.causal = (uint8_t)s->causal;
-    p.block = (uint8_t)s->block;
-    p.held = (uint8_t)s->held;
+    p.block_keys = (uint8_t)s->block;
+    p.block_rows = (uint8_t)s->held;
     best = p;
     uint64_t least = ~0ull, memory = ~0ull;
-    const uint32_t all = s->heads * s->rows, most = nn_least(s->keys, s->cores);
+    const uint32_t all = s->heads * s->rows;
+    const uint32_t most = nn_least(nn_least(s->keys, s->cores), 64u);
     for (uint32_t across = 1; across <= most; ++across) {
         if (across > 1u && nn_up(s->keys, across) == nn_up(s->keys, across - 1u)) {
             continue; /* the fullest core has no fewer keys */
@@ -178,8 +182,8 @@ static inline nn_flow nn_schedule(const nn_shapes* s) {
         const uint32_t on = nn_most(1u, p.lines / s->heads * s->share);
         for (uint32_t ring = 1; ring <= nn_least(on, part); ++ring) {
             p.ring = (uint8_t)ring;
-            const uint32_t steps = nn_up(part, NN_STEP);
-            for (uint32_t states = 1; states <= nn_least(steps, 3u); ++states) {
+            const uint32_t steps = nn_up(part, NN_AT_ONCE);
+            for (uint32_t states = 1; states <= nn_least(steps, 2u); ++states) {
                 p.states = (uint8_t)states;
                 const nn_times t = nn_time(s, &p);
                 const uint64_t sum = nn_sum(&t);

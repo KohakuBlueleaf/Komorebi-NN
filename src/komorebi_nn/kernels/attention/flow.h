@@ -16,6 +16,22 @@ namespace nn {
     // A core may be in the eighth command after another's, and wakes it in words that
     // belong to a command: its number mod 8. The queue keeps no more of them open.
     constexpr uint32_t kFlowOpen = 8;
+    constexpr uint32_t kFlowRounds = 6;  // of a tree: 64 cores of a line at most
+    constexpr uint32_t kGiven = 2;       // tokens of states that wait to be sent
+
+    enum FlowWord : uint32_t {
+        kFlowCame,    // blocks of keys the core before has handed on
+        kFlowRoom,    // blocks the core after can take
+        kFlowStates,  // by round: runs' states that came
+        kFlowReady = kFlowStates + kFlowRounds,  // by round: runs the core can take
+        // of the core's own movers: blocks of keys read by A; blocks freed by B
+        kFlowOwn = kFlowReady + kFlowRounds,
+        kFlowFreed,
+        kFlowWords
+    };
+
+    constexpr uint32_t kFlowLine = 64;  // bytes of a command's words
+    static_assert(4 * kFlowWords <= kFlowLine);
 
     // A core's rows of one head, and the ring its part of the head's keys goes round
     // in.
@@ -56,7 +72,7 @@ namespace nn {
             p_(p), here_(here), next_(here.rows.first) {
         }
 
-        bool next() {
+        __attribute__((noinline)) bool next() {
             const uint32_t end = here_.rows.first + here_.rows.count;
             if (next_ == end) {
                 return false;
@@ -64,7 +80,7 @@ namespace nn {
             const uint32_t core = here_.line * p_.across + here_.at;
             const uint32_t head = next_ / p_.rows, row = next_ - head * p_.rows;
             const uint32_t left = nn_least(p_.rows - row, end - next_);
-            run = {head, row, nn_least(left, p_.held), 1, 0, 1, core, core};
+            run = {head, row, nn_least(left, p_.block_rows), 1, 0, 1, core, core};
             // later runs read their keys themselves: no ring waits for a core that is
             // busy with another head
             if (next_ == here_.rows.first) {
@@ -77,7 +93,7 @@ namespace nn {
 
     private:
         // The lines whose first row meets the keys of `head` follow one another.
-        void join_ring(uint32_t head) {
+        __attribute__((noinline)) void join_ring(uint32_t head) {
             uint32_t low = here_.line, high = here_.line + 1;
             while (low != 0 && begins(low - 1, head)) {
                 --low;

@@ -31,6 +31,7 @@ namespace nn {
         uint32_t stepped = 0;  // of an attention: pack's powers of one step are in L1
         uint32_t bias = 0, made_a = 0;  // a product's: then `made` is mover B's
         uint32_t plus = 0;
+        uint32_t given = 0;  // of an attention: states for other cores
     };
 
     constexpr uint32_t kDstTiles = 4;  // fp32, half of Dst

@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#include "../contract/movers.hpp"
+#include "../contract/pages.hpp"
 #include "attention.h"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)

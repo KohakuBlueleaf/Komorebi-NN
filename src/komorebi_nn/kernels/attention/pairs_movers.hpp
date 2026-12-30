@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "../contract/movers.hpp"
 #include "movers.hpp"
 #include "pairs.h"
 
