@@ -152,7 +152,9 @@ namespace nn::plan {
         command.writes = {parts[0].to};
         for (const PagePart& part : parts) {
             head.pages += part.pages;
-            command.reads.push_back(part.from);
+            if (part.first_from != kValuePage) {
+                command.reads.push_back(part.from);
+            }
         }
         head.batch = head.pages <= kFewPages * card.cores ? kFewBatch : kMostBatch;
         command.cores = std::min(card.cores, head.pages);

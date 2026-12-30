@@ -260,7 +260,8 @@ view in its `Input`. `into` names a map writing in place.
 | view | `alias` `as_strided` `diagonal` `expand` `permute` `select.int` `slice.Tensor` `split_with_sizes` `squeeze.dim` `squeeze.dims` `unsqueeze` `view` |
 | sizes only, no tensor | `sym_is_contiguous` `sym_numel` `sym_size.int` `sym_storage_offset` `sym_stride.int` |
 | move | `clone` `flip` (negative strides) `repeat` (strides of 0) |
-| write put | `constant_pad_nd` (over a fill) `select_scatter` `slice_scatter` |
+| pad | `constant_pad_nd` by whole tiles, of the types that a storage holds as they are |
+| write put | any other `constant_pad_nd` (over a fill) `select_scatter` `slice_scatter` |
 | write add | `col2im` |
 | concat | `cat` |
 | gather | `embedding` `gather` `index.Tensor` `index_select` `reflection_pad1d` `reflection_pad2d` `reflection_pad3d` `replication_pad2d` `replication_pad3d` |

@@ -294,6 +294,30 @@ namespace knn::host {
         }
     }
 
+    void HostDevice::pad(
+        const Operand& in, const Dims& before, double value, const Tensor& out
+    ) {
+        count("pad");
+        const int64_t w = width(out.dtype);
+        for (int c = 0; c < cards_; ++c) {
+            const Part to(out, cards_, c), from(in, c);
+            each<1>(to.shape, {to.strides}, [&](int64_t, auto at) {
+                to.put(to.first + at[0], value);
+            });
+            int64_t first = to.first;
+            for (int d = 0; d < before.size(); ++d) {
+                first += before[d] * to.strides[d];
+            }
+            each<2>(from.shape, {to.strides, from.strides}, [&](int64_t, auto at) {
+                std::memcpy(
+                    to.data + (first + at[0]) * w,
+                    from.data + (from.first + at[1]) * w,
+                    w
+                );
+            });
+        }
+    }
+
     namespace {
 
         int64_t checked(double index, int64_t n) {

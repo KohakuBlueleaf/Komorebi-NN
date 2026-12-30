@@ -3558,6 +3558,39 @@ namespace knn {
         return permuted(made, inverse(order));
     }
 
+    Tensor Bridge::pad(
+        const Input& in, const Dims& before, const Dims& shape, double value
+    ) {
+        const Dims& own = in.shape();
+        const int n = shape.size();
+        bool tiles = n >= 2 && own.count() != 0 && !read_by_row(in.dtype(), shape);
+        for (int d = n - 2; tiles && d < n; ++d) {
+            tiles = own[d] % 32 == 0 && before[d] % 32 == 0;
+        }
+        if (!tiles) {
+            return {};
+        }
+        View inner = View::whole(shape);
+        inner.sizes = own;
+        for (int d = 0; d < n; ++d) {
+            inner.offset += before[d] * inner.strides[d];
+        }
+        const Placement at = place_beside(shape, in.dtype(), inner, in);
+        if (
+            at.kind == Placement::kSplit ? shape[at.at] != own[at.at]
+                                         : at == kSame && parts(in)
+        ) {
+            return {};
+        }
+        const Operand from = operand(in, at, Call::write, 1);
+        const Tensor out = fresh(in.dtype(), shape, at);
+        ++counters_.calls;
+        with_room([&] {
+            device_->pad(from, before, value, out);
+        });
+        return out;
+    }
+
     Input Bridge::gather(const Input& in, int dim, const Input& index) {
         const auto seam = cards_ > 1 ? seam_of(in, cards_) : std::nullopt;
         if (seam && seam->dim != dim && index.shape().size() == in.shape().size()) {

@@ -45,6 +45,9 @@ namespace knn {
         void move(const Operand& in, const Tensor& out) override;
         void write(WriteOp op, const Operand& target, const Operand& value) override;
         void concat(Operands inputs, int dim, const Operand& out) override;
+        void pad(
+            const Operand& in, const Dims& before, double value, const Tensor& out
+        ) override;
         void gather(
             const Operand& in, const Operand& index, int dim, const Tensor& out
         ) override;

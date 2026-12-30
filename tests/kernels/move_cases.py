@@ -206,7 +206,7 @@ def whole_pages(rng, memory, dtype):
     counts = [int(rng.integers(1, 6)) for _ in range(rank)]
     shape = [n * u for n, u in zip(counts, unit, strict=True)]
     dim, kind = int(rng.integers(rank)), str(
-        rng.choice(["cat", "cut", "again", "turn"])
+        rng.choice(["cat", "cut", "again", "turn", "pad"])
     )
     if kind == "cat":
         parts, words = [], []
@@ -224,6 +224,16 @@ def whole_pages(rng, memory, dtype):
         )
     values = values_of(rng, dtype, shape)
     source = Tensor(memory, dtype, shape, tiles).store(values)
+    if kind == "pad" and tiles:
+        before, behind = rng.integers(0, 3, (2, rank)) * unit * (rng.random(rank) < 0.6)
+        value = values_of(rng, dtype, [1])
+        want = np.full(before + shape + behind, value[0])
+        want[tuple(map(slice, before, before + shape))] = values
+        out = Tensor(memory, dtype, want.shape, tiles)
+        words = source.words() + out.words() + [int(n) for n in before]
+        word = int(np.resize(value, 4 // value.itemsize).view(np.uint32)[0])
+        told = f"whole {dtype} {tiles:d} pad {shape} by {before} and {behind}"
+        return Case("nn_plan_pad", words, (word,), out, want, told)
     places = np.arange(values.size, dtype=np.int64).reshape(shape)
     if kind == "cut":
         for d in range(rank):
@@ -232,7 +242,7 @@ def whole_pages(rng, memory, dtype):
             cut = [slice(None)] * rank
             cut[d] = slice(first * unit[d], last * unit[d])
             places = places[tuple(cut)]
-    elif kind == "again":
+    elif kind in ("again", "pad"):
         places = np.expand_dims(places, dim)
         times = [1] * (rank + 1)
         times[dim] = int(rng.choice([2, 3, 4, 40]))

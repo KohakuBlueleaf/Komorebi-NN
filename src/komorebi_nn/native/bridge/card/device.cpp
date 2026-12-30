@@ -110,6 +110,24 @@ namespace knn {
             plan::plan_map(program, {}, {to}, {}, at, commands);
         }
 
+        // Four bytes of elements that are all `value`.
+        uint32_t word_of(DType type, double value) {
+            if (type == DType::i32) {
+                return static_cast<uint32_t>(static_cast<int64_t>(value));
+            }
+            if (type == DType::u8) {
+                return static_cast<uint8_t>(value) * 0x01010101u;
+            }
+            const auto bits = std::bit_cast<uint32_t>(static_cast<float>(value));
+            if (type == DType::fp32) {
+                return bits;
+            }
+            const uint32_t even = bits >> 16 & 1;
+            return (
+                std::isnan(value) ? 0x7FC07FC0u : ((bits + 0x7FFF + even) >> 16) * 0x10001u
+            );
+        }
+
     }  // namespace
 
     CardDevice::CardDevice(
@@ -677,6 +695,30 @@ namespace knn {
                     parts.push_back(see(in));
                 }
                 plan::plan_concat(parts, dim, see(out), at, commands);
+            });
+    }
+
+    void CardDevice::pad(
+        const Operand& in, const Dims& before, double value, const Tensor& out
+    ) {
+        const Operand whole(out, cards());
+        run("pad",
+            {out, in.base},
+            CallKey::of(before, value, in, out),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                const plan::View from = see(in), to = see(whole);
+                const std::vector<int64_t> place(before.begin(), before.end());
+                if (!plan::plan_pad(
+                        from, place, to, word_of(out.dtype, value), at, commands
+                    )) {
+                    fill(to, value, at, commands);
+                    plan::View inner = to;
+                    inner.sizes = from.sizes;
+                    for (size_t d = 0; d < place.size(); ++d) {
+                        inner.offset += place[d] * to.strides[d];
+                    }
+                    plan::plan_move(from.sizes, from, inner, at, commands);
+                }
             });
     }
 
