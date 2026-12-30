@@ -174,7 +174,7 @@ namespace knn {
 
         // `dims`: bit d set, dim d is reduced. keep: reduced dims stay with size 1.
         // argmax and argmin give i32, the others `dtype` (integers wrap).
-        Tensor reduce(
+        Input reduce(
             ReduceOp op,
             const Input& in,
             uint32_t dims,
@@ -631,14 +631,10 @@ namespace knn {
         );
         // For the sum of the cards' `terms`: Device::empty_sum(), as fresh().
         Tensor fresh_sum(const Tensor& terms, DType dtype);
-        // A new tensor that lies as `like` does, and is seen as it is; of its type, or
-        // of `to`.
-        Operand fresh_as(
-            const Input& like,
-            Placement at,
-            Call call,
-            int position,
-            std::optional<DType> to = {}
+        // A new tensor of `shape` that lies as `like` does: in rows or in tiles, and in
+        // the shape that stored_as() says.
+        Input fresh_as(
+            const Input& like, DType dtype, const Dims& shape, Placement at
         );
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double passes);

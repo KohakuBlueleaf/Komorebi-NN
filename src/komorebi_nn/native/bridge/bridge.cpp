@@ -560,49 +560,28 @@ namespace knn {
         });
     }
 
-    Operand Bridge::fresh_as(
-        const Input& like,
-        Placement at,
-        Call call,
-        int position,
-        std::optional<DType> to
+    Input Bridge::fresh_as(
+        const Input& like, DType dtype, const Dims& shape, Placement at
     ) {
-        const DType dtype = to.value_or(like.dtype());
-        const Dims& base = like.base.shape;
-        Placement there = at;
-        bool same = in_order(like.view, base);
-        if (same && at.kind == Placement::kSplit) {  // the base's dim that `at` splits
-            same = false;
-            const Dims steps = base.strides();
-            for (int i = 0; i < base.size() && !same; ++i) {
-                same = (
-                    base[i] == like.shape()[at.at] &&
-                    steps[i] == like.view.strides[at.at]
-                );
-                there = Placement::split(i);
+        // whole numbers always lie in rows: that says something of bytes alone
+        const bool rows = like.base.layout == Layout::row &&
+            (is_float(like.dtype()) || dtype == DType::u8);
+        Dims stored = stored_as(like, shape);
+        Placement there = normal(at);
+        if (there.kind == Placement::kSplit) {  // the stored dim that `at` splits
+            const Dims steps = stored.strides(), own = shape.strides();
+            int i = 0;
+            while (
+                i < stored.size() &&
+                !(stored[i] == shape[at.at] && steps[i] == own[at.at])
+            ) {
+                ++i;
             }
+            there = Placement::split(i < stored.size() ? i : at.at);
+            stored = i < stored.size() ? stored : shape;
         }
-        if (!same) {
-            return {fresh(dtype, like.shape(), at, in_rows(like)), cards_};
-        }
-        const bool rows = like.base.layout == Layout::row;
-        Input made{fresh(dtype, base, there, rows)};
-        made.view = like.view;
-        return operand(made, at, call, position);
+        return {fresh(dtype, stored, there, rows), View::whole(shape)};
     }
-
-    namespace {
-
-        // What fresh_as() made of `like`, as the caller gets it.
-        Input as_seen(const Operand& made, const Input& like) {
-            const bool same = (
-                made.base.shape == like.base.shape &&
-                in_order(like.view, like.base.shape)
-            );
-            return same ? Input(made.base, like.view) : Input(made.base);
-        }
-
-    }  // namespace
 
     std::vector<Tensor> Bridge::exchanged(
         std::span<const Tensor> in, Placement at, DType dtype
@@ -1434,7 +1413,6 @@ namespace knn {
             lead ? in_pixel_rows(*lead)
                  : !placed && !pairs && over_pixels(aligned, out_shape)
         );
-        const bool patches = cards_ == 1 && lead && by_patches(*lead);
         Dims order = (
             image
                 ? image_order(out_shape.size())
@@ -1442,6 +1420,12 @@ namespace knn {
                     ? order_of(lead->view)
                     : plain_order(out_shape.size())
         );
+        if (!lead && !image && !pairs && !placed) {  // a value a head: heads first
+            const Input* like = laying(aligned, out_shape, dtypes[0]);
+            for (size_t n = 0; like && n < aligned.size() && order == plain_order(order.size()); ++n) {
+                order = heads_first(*like, aligned[n].shape());
+            }
+        }
         bool turned = false;
         if (cards_ > 1 && !image && !placed && out_shape.size() > 2) {
             // A split that would leave a card's tiles part empty goes outermost, unless
@@ -1555,21 +1539,6 @@ namespace knn {
         // written after.
         std::vector<bool> after(results, false);
         const auto role = made_of(aligned);
-        // A result lies in rows where the floats of its shape do; bytes, where all do.
-        const auto rows = [&](DType dtype) {
-            if (aligned.empty()) {
-                return read_by_row(dtype, out_shape);
-            }
-            bool any = false, all = true;
-            for (const Input& in : aligned) {
-                const bool counts = is_float(in.dtype()) || dtype == DType::u8;
-                if (counts && in.shape() == out_shape) {
-                    any = true;
-                    all = all && in_rows(in);
-                }
-            }
-            return any && all;
-        };
         for (size_t k = 0; k < results; ++k) {
             if (!outputs[k] && given(k) && lies(into[k], cards_).at == at) {
                 outputs[k] = target(into[k]);
@@ -1586,15 +1555,12 @@ namespace knn {
                 made[k] = outputs[k].base;
             } else {
                 after[k] = given(k) && (!is_whole(into[k]) || stays(k));
-                made[k] = image && !given(k) ? fresh_image(dtypes[k], out_shape, at)
-                    : patches && !given(k)
-                    ? Input(
-                        fresh(
-                            dtypes[k], {out_shape[0], count_from(out_shape, 1)}, at
-                        ),
-                        View::whole(out_shape)
-                    )
-                    : Input(fresh(dtypes[k], out_shape, at, rows(dtypes[k])));
+                const DType dtype = dtypes[k];
+                const Input* like = lead ? lead : laying(aligned, out_shape, dtype);
+                const bool lines = aligned.empty() && read_by_row(dtype, out_shape);
+                made[k] = like  ? fresh_as(*like, dtype, out_shape, at)
+                        : image ? fresh_image(dtype, out_shape, at)
+                                : Input(fresh(dtype, out_shape, at, lines));
                 outputs[k] = located(made[k], at);
                 made[k].base.storage->role = role;
             }
@@ -1751,7 +1717,7 @@ namespace knn {
 
     // ---- reduce ----
 
-    Tensor Bridge::reduce(
+    Input Bridge::reduce(
         ReduceOp op,
         const Input& in,
         uint32_t dims,
@@ -1781,6 +1747,21 @@ namespace knn {
         }
         const Dims& shape = in.shape();
         const Dims out_shape = reduced(shape, dims, keep);
+        const Dims heads = heads_first(in, reduced(shape, dims, true));
+        if (!(heads == plain_order(shape.size()))) {
+            const Input seen = permuted(in, heads);
+            const uint32_t gone = permuted(dims, heads);
+            const Input made = permuted(
+                reduce(op, seen, gone, true, dtype, correction, open), inverse(heads)
+            );
+            View left{out_shape, out_shape, made.view.offset};
+            for (int i = 0, k = 0; i < shape.size(); ++i) {
+                if (keep || !(dims >> i & 1)) {
+                    left.strides[k++] = made.view.strides[i];
+                }
+            }
+            return {made.base, left};
+        }
         if (op == ReduceOp::argmax || op == ReduceOp::argmin) {
             dtype = DType::i32;
         }
@@ -2190,7 +2171,7 @@ namespace knn {
             );
         };
         const Operand by = affine(weight, 1), plus = affine(bias, 2);
-        const Operand y = fresh_as(x, at, call, 3, to);
+        const Input y = fresh_as(x, to, shape, at);
         // over the last dim the rows' statistics are kept 32 rows to a line, those of a
         // matrix from a line's beginning, as a tile row's are made
         const int rank = shape.size(), rows = rank - 2;
@@ -2220,13 +2201,13 @@ namespace knn {
             dims,
             center,
             eps,
-            y,
+            located(y, at),
             mean ? operand(mean, at, call, 4) : Operand{},
             rstd ? operand(rstd, at, call, 5) : Operand{},
             tail,
             ones
         );
-        return {as_seen(y, x), mean, rstd};
+        return {y, mean, rstd};
     }
 
     std::vector<Input> Bridge::whole(const Expr& expr, Inputs inputs) {
@@ -2493,16 +2474,24 @@ namespace knn {
                 ? in_line(weight, beside(weight.shape(), at), call, 4)
                 : read(weight, 4)
         };
-        const Operand dx = wanted[0] ? fresh_as(x, at, call, 5) : Operand{};
+        const Input dx = wanted[0] ? fresh_as(x, x.dtype(), shape, at) : Input{};
         Tensor dw = grad_out(wanted[1]), db = grad_out(wanted[2]);
         device_->normalize_backward(
-            from[0], from[1], from[2], from[3], from[4], dims, dx, dw, db
+            from[0],
+            from[1],
+            from[2],
+            from[3],
+            from[4],
+            dims,
+            dx ? located(dx, at) : Operand{},
+            dw,
+            db
         );
         if (terms) {
             dw = dw ? combined(dw, sums, open) : Tensor{};
             db = db ? combined(db, sums, open) : Tensor{};
         }
-        return {dx ? as_seen(dx, x) : Input{}, dw, db};
+        return {dx, dw, db};
     }
 
     // ---- contract ----
@@ -3490,43 +3479,6 @@ namespace knn {
         return to.base;
     }
 
-    namespace {
-
-        // The shape in which a concat of whole tiles is stored: the last dims that are
-        // one line of every part (heads and their width) are one of the result too.
-        // Else `shape`, whose matrices may be so small that they lie in rows.
-        Dims lines_of(
-            const std::vector<Input>& parts, int dim, const Dims& shape, Placement at
-        ) {
-            const int line = line_of(parts[0]), n = shape.size();
-            if (line == 0 || line >= n - 1) {
-                return shape;
-            }
-            int64_t wide = 1, behind = 1;
-            for (int d = line; d < n; ++d) {
-                wide *= shape[d];
-                behind *= d > dim ? shape[d] : 1;
-            }
-            for (const Input& in : parts) {
-                const int64_t size = in.shape()[dim];
-                const bool whole = (
-                    dim >= line ? size * behind % 32 == 0
-                                : dim < line - 1 || size % 32 == 0
-                );
-                if (line_of(in) != line || !whole) {
-                    return shape;
-                }
-            }
-            if (at.kind == Placement::kSplit && at.at >= line) {
-                return shape;
-            }
-            Dims lies(shape.begin(), shape.begin() + line);
-            lies.push_back(wide);
-            return lies;
-        }
-
-    }  // namespace
-
     Input Bridge::concat(Inputs inputs, int dim) {
         require(!inputs.empty(), "concat of no tensors");
         Dims shape = inputs[0].shape();
@@ -3591,13 +3543,7 @@ namespace knn {
                 operand(in, at, Call::concat, static_cast<int>(from.size()))
             );
         }
-        const bool rows = std::all_of(parts.begin(), parts.end(), in_rows);
-        const Dims lies = image ? shape : lines_of(parts, dim, shape, at);
-        Input made = image ? fresh_image(dtype, shape, at)
-                           : Input(fresh(dtype, lies, at, rows && lies == shape));
-        if (lies != shape) {
-            made.view = View::whole(shape);
-        }
+        const Input made = fresh_as(most, dtype, shape, at);
         const Operand out = located(made, at);
         with_room([&] {
             device_->concat(from, dim, out);

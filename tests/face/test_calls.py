@@ -155,6 +155,37 @@ def test_a_value_a_channel_spread_over_pixels_lies_as_images_do(close):
         close(spread(y) * other.to("tt"), spread(x) * other)
 
 
+@pytest.mark.parametrize(
+    "tokens, heads, width", [(64, 4, 64), (50, 3, 32), (32, 6, 50)]
+)
+def test_heads_that_lie_joined(close, tokens, heads, width):
+    """What a model does to them before attention: a norm of each head, half its width
+    turned, some of the heads or tokens, and back to lines."""
+    x = torch.randn(2, tokens, heads * width)
+    y = x.to("tt") * 1
+
+    def split(x):
+        return x.view(2, tokens, heads, width)
+
+    def normed(x):
+        return split(x) * split(x).pow(2).mean(-1, True).add(1e-6).rsqrt()
+
+    def turned(x):
+        a, b = normed(x).transpose(1, 2).chunk(2, -1)
+        return torch.cat([-b, a], -1) * 0.5 + normed(x).transpose(1, 2)
+
+    close(split(y).sum((1, 3)), split(x).sum((1, 3)))
+    close(split(y).amax(-1), split(x).amax(-1))
+    for f in (normed, turned, lambda x: normed(x).flatten(2) + x):
+        close(f(y), f(x))
+    for dim in (1, 2):
+        close(
+            torch.cat([split(y) * 2, split(y)[:, :, :1].expand_as(split(y))], dim),
+            torch.cat([split(x) * 2, split(x)[:, :, :1].expand_as(split(x))], dim),
+        )
+    close(split(y)[:, :, 1:].add(1).flatten(2), split(x)[:, :, 1:].add(1).flatten(2))
+
+
 @pytest.mark.parametrize("norm", ["batch", "group", "layer"])
 def test_norms_keep_the_weights_gradients_whole(norm):
     """With x in bf16 the gradients of fp32 weights are sums in fp32."""

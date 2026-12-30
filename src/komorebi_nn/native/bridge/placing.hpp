@@ -63,12 +63,12 @@ namespace knn {
     // round (steps below 0): which dim of the base each of its own is; else empty.
     std::optional<Dims> whole_axes(const Input& in);
     bool in_order(const View& view, const Dims& base);
-    // It reads the whole of a tensor in order, and not as matrices in tiles: what is
-    // made of it lies in rows too.
-    bool in_rows(const Input& in);
-    // The first of the last dims of `in` that are together one whole line of its base,
-    // which lies in tiles; else the rank.
-    int line_of(const Input& in);
+    // The shape in which a result of `shape`, in `like`'s order, is stored to lie as it:
+    // dims that are one dim of its base are one here too (pixels, heads and their width).
+    Dims stored_as(const Input& like, const Dims& shape);
+    // Heads before tokens, where what has the sizes `other` holds a value for a part of
+    // each line of `like` and that order reads it by whole tiles; else the plain order.
+    Dims heads_first(const Input& like, const Dims& other);
     // Whether values that no operand gives a layout lie in rows: bytes of less than a
     // tile's rows, for a mask of keys is read so.
     bool read_by_row(DType dtype, const Dims& shape);
@@ -83,6 +83,9 @@ namespace knn {
     // input that is not broadcast and not row-major; row-major without one (null).
     const Input* leading(std::span<const Input> inputs, const Dims& shape);
     Dims common_order(std::span<const Input> inputs, const Dims& shape);
+    // Without one, the full input that a result lies as: the first in tiles, else the
+    // first. Whole numbers always lie in rows: only a result of bytes follows them.
+    const Input* laying(std::span<const Input> inputs, const Dims& shape, DType dtype);
     Dims plain_order(int rank);
     // Channels last: 0, 2, .., 1.
     Dims image_order(int rank);

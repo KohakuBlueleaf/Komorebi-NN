@@ -151,7 +151,7 @@ namespace knn::face {
                 Map m(self.sizes());
                 truth = m.held(DType::u8, m(self) != 0);
             }
-            const Tensor r = (
+            const Input r = (
                 bridge().reduce(
                     any ? ReduceOp::max : ReduceOp::min, truth, dims, keep, DType::u8
                 )
@@ -339,7 +339,7 @@ namespace knn::face {
         ) {
             check_spread(self);
             const uint32_t dims = dim_bits(dim, self.dim());
-            const Tensor v = (
+            const Input v = (
                 bridge().reduce(
                     ReduceOp::var,
                     input(self),
@@ -445,7 +445,7 @@ namespace knn::face {
                 const T one[] = {self};
                 return out.copy_(norms_of(one, p).reshape(out.sizes()));
             }
-            Tensor r;
+            Input r;
             if (std::isinf(p)) {
                 Map m(self.sizes());
                 const Input a = m.held(DType::fp32, abs(size_of(m, self)));
