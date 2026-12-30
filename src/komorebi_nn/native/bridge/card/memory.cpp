@@ -69,23 +69,6 @@ namespace knn {
 
     // ---- tensors ----
 
-    Layout CardMemory::layout_of(DType dtype, const Dims& shape) const {
-        const int rank = shape.size();
-        // one row too: products and attention read tiles, and a decode is such calls
-        const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 0;
-        const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
-        if (block || !matrix || dtype == DType::i32) {  // an index is read by row
-            return block ? Layout::tile : Layout::row;
-        }
-        // many small matrices that would leave most of their tiles empty lie in rows
-        const auto pages = [&](Layout layout) {
-            const Tensor made{dtype, layout, Placement::same(), shape, nullptr};
-            return Pages(made, 1, 0).count();
-        };
-        const bool sparse = pages(Layout::tile) > 2 * pages(Layout::row) + 64;
-        return sparse ? Layout::row : Layout::tile;
-    }
-
     Tensor CardMemory::make(
         DType dtype, Layout layout, const Dims& shape, Placement placement
     ) {
@@ -105,8 +88,12 @@ namespace knn {
     Tensor CardMemory::empty(
         DType dtype, const Dims& shape, Placement placement, bool rows
     ) {
-        const Layout layout = rows ? Layout::row : layout_of(dtype, shape);
+        const Layout layout = rows ? Layout::row : layout_on_cards(dtype, shape);
         return make(dtype, layout, shape, placement);
+    }
+
+    Tensor CardMemory::empty_sum(const Tensor& terms, DType dtype) {
+        return make(dtype, terms.layout, terms.shape, Placement::same());
     }
 
     Tensor CardMemory::relabel(
@@ -404,6 +391,7 @@ namespace knn {
     }
 
     void CardMemory::exchange(std::span<const Tensor> in, std::span<const Tensor> out) {
+        require_same_shape(in, out);
         before_reading(in);
         Rounds made;
         for (size_t k = 0; k < in.size(); ++k) {
@@ -430,9 +418,7 @@ namespace knn {
             const bool whole = (
                 out.placement == Placement::same() && out.layout == in.layout
             );
-            const Tensor sum = (
-                whole ? out : make(out.dtype, in.layout, in.shape, Placement::same())
-            );
+            const Tensor sum = whole ? out : empty_sum(in, out.dtype);
             combine({&in, 1}, {&sum, 1});
             if (!whole) {
                 exchange_in(sum, out, made);
@@ -657,6 +643,7 @@ namespace knn {
     void CardMemory::combine(
         std::span<const Tensor> terms, std::span<const Tensor> sums
     ) {
+        require_same_pages(terms, sums, cards());
         before_reading(terms);
         count("exchange");
         std::vector<Tensor> small, results, from, to;

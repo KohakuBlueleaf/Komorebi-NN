@@ -2,10 +2,22 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include "bridge/tensor.hpp"
 
 namespace knn {
+
+    // The layout the cards give a new tensor, by its dtype and shape alone.
+    Layout layout_on_cards(DType dtype, const Dims& shape);
+
+    // Raises where a term and its sum do not lie in the same pages: combine() adds page
+    // by page, and would add other elements.
+    void require_same_pages(
+        std::span<const Tensor> terms, std::span<const Tensor> sums, int cards
+    );
+    // Raises where the shapes differ. An exchange goes by elements: layouts may differ.
+    void require_same_shape(std::span<const Tensor> in, std::span<const Tensor> out);
 
     // The part of a tensor on one card, as the pages it is stored in.
     class Pages {

@@ -1,3 +1,4 @@
+#include "bridge/card/pages.hpp"
 #include "bridge/host/host.hpp"
 
 namespace knn {
@@ -48,6 +49,12 @@ namespace knn::host {
             }
         }
 
+        // `t` in the layout a card would have it in.
+        Tensor as_on_cards(Tensor t) {
+            t.layout = static_cast<const HostStorage&>(*t.storage).on_cards;
+            return t;
+        }
+
     }  // namespace
 
     HostStorage::~HostStorage() {
@@ -58,7 +65,7 @@ namespace knn::host {
     }
 
     Tensor HostDevice::empty(
-        DType dtype, const Dims& shape, Placement placement, bool
+        DType dtype, const Dims& shape, Placement placement, bool rows
     ) {
         Tensor t{dtype, Layout::row, placement, shape, nullptr};
         std::vector<int64_t> bytes;
@@ -87,12 +94,18 @@ namespace knn::host {
         auto storage = std::make_shared<HostStorage>();
         storage->device = this;
         storage->counted = std::move(bytes);
+        storage->on_cards = rows ? Layout::row : layout_on_cards(dtype, shape);
         for (int c = 0; c < cards_; ++c) {
             // Never null, so that a part with no elements is still a part.
             storage->parts.emplace_back(t.local(cards_, c).count() * width(dtype) + 1);
         }
         t.storage = std::move(storage);
         return t;
+    }
+
+    Tensor HostDevice::empty_sum(const Tensor& terms, DType dtype) {
+        const bool rows = as_on_cards(terms).layout == Layout::row;
+        return empty(dtype, terms.shape, Placement::same(), rows);
     }
 
     void HostDevice::upload(const void* data, const Tensor& out) {
@@ -134,9 +147,23 @@ namespace knn::host {
     }
 
     void HostDevice::exchange(std::span<const Tensor> in, std::span<const Tensor> out) {
+        require_same_shape(in, out);
         for (size_t k = 0; k < in.size(); ++k) {
             exchange_one(in[k], out[k]);
         }
+    }
+
+    void HostDevice::combine(
+        std::span<const Tensor> terms, std::span<const Tensor> sums
+    ) {
+        // kept by element, these would add up right wherever a card has them
+        std::vector<Tensor> from, to;
+        for (size_t k = 0; k < terms.size(); ++k) {
+            from.push_back(as_on_cards(terms[k]));
+            to.push_back(as_on_cards(sums[k]));
+        }
+        require_same_pages(from, to, cards_);
+        exchange(terms, sums);
     }
 
     void HostDevice::exchange_one(const Tensor& in, const Tensor& out) {
