@@ -274,7 +274,9 @@ namespace nn {
                 );
             }
             if (at == kSumsWhole) {
-                send_line(core, sums, arena, cells);
+                if (!send_line(core, sums, arena, cells)) {
+                    return false;
+                }
                 continue;
             }
             write_slot(*reinterpret_cast<const Slot*>(at));

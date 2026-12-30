@@ -624,6 +624,8 @@ namespace knn {
         Tensor fresh(
             DType dtype, const Dims& shape, Placement placement, bool rows = false
         );
+        // For the sum of the cards' `terms`: Device::empty_sum(), as fresh().
+        Tensor fresh_sum(const Tensor& terms, DType dtype);
         // A new tensor that lies as `like` does, and is seen as it is; of its type, or
         // of `to`.
         Operand fresh_as(

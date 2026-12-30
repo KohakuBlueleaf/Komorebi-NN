@@ -10,13 +10,13 @@
 
 namespace nn {
 
+    // The core it went to, which is to be told once it has left.
     template <typename Core>
-    inline void send_tiles_part(
+    inline uint32_t send_tiles_part(
         Core& core,
         const TileFold& fold,
         const TileMade& made,
         uint32_t arena,
-        uint32_t cells,
         uint32_t rank,
         uint32_t size
     ) {
@@ -30,7 +30,7 @@ namespace nn {
             noc_async_write(made.data, core.core_noc(to, at), 64);
             noc_async_write(made.data + 64, core.core_noc(to, at + 1024), 64);
         }
-        count(core, to, cells, kParts);  // behind the part: both take the same way
+        return to;
     }
 
     template <typename Core>
@@ -54,18 +54,29 @@ namespace nn {
                 return core.flushed(km::kFlushAtomics, km::kStWriter);
             }
             const TileMade& made = *reinterpret_cast<const TileMade*>(at);
-            if (made.part) {
-                send_tiles_part(core, fold, made, arena, cells, rank, size);
+            const bool part = made.part != 0;
+            uint32_t to = 0;
+            if (part) {
+                to = send_tiles_part(core, fold, made, arena, rank, size);
             } else if (fold.paged) {
                 put_items(made.data, fold.y, made.unit, 0, kPageItems);
             } else {
                 write_lines(fold.y, fold.home, made.unit, 1, made.data);
             }
             NN_EVENT(kWritten, made.unit);
-            if (
-                !NN_TIMED(kWrites, core.flushed(km::kFlushSent, km::kStWriter)) ||
-                !give(core, freed, 1)
-            ) {
+            if (!NN_TIMED(
+                kWrites,
+                wake_when_sent(
+                    core,
+                    km::kStWriter,
+                    [&] {
+                        if (part) {
+                            count(core, to, cells, kParts);
+                        }
+                    }
+                )
+            ) ||
+                !give(core, freed, 1)) {
                 return false;
             }
         }

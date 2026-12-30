@@ -83,6 +83,15 @@ namespace nn {
             shares_(fold_, size) {
         }
 
+        // What was sent of a part has left: to those who join it.
+        void told(const FoldNote& note) {
+            if (note.part) {
+                each_joiner(note, [&](uint32_t to, uint32_t, uint32_t, uint32_t) {
+                    count(core_, to, cells_, kParts);
+                });
+            }
+        }
+
         void tell(FoldNote note) {
             if (note.part) {
                 part(note);
@@ -102,36 +111,39 @@ namespace nn {
         }
 
     private:
-        // To each core with a part of the bundle the lines it joins, in the place it
-        // keeps for this core.
-        void part(const FoldNote& note) {
-            const uint32_t fields = fields_of(fold_.op), all = shares_.lines;
+        // each(core, its first line, how many, this core among the bundle's) for the
+        // cores with a part of the bundle that join lines of it.
+        template <typename Each>
+        void each_joiner(const FoldNote& note, Each each) {
             uint32_t from = 0, count = 0;
             shares_.holders(note.first, from, count);
             for (uint32_t i = 0; i < count; ++i) {
                 const uint32_t first = shares_.line(i, count);
                 const uint32_t n = shares_.line(i + 1, count) - first;
-                if (n == 0) {
-                    continue;
+                if (n != 0) {
+                    each(from + i, first, n, rank_ - from);
                 }
-                const uint32_t to = (
-                    arena_ + kCameAt + shares_.side(from + i, note.first) * kCameBytes +
-                    (rank_ - from) * n * fields * kFoldLine
-                );
-                for (uint32_t field = 0; field < fields; ++field) {
-                    noc_async_write(
-                        note.data[0] + (field * all + first) * kFoldLine,
-                        core_.core_noc(from + i, to + field * n * kFoldLine),
-                        n * kFoldLine
-                    );
-                }
-                count_part(from + i);
             }
         }
 
-        // It comes after the lines: both take the same way.
-        void count_part(uint32_t to) {
-            count(core_, to, cells_, kParts);
+        // To each the lines it joins, in the place it keeps for this core.
+        void part(const FoldNote& note) {
+            const uint32_t fields = fields_of(fold_.op), all = shares_.lines;
+            each_joiner(
+                note, [&](uint32_t core, uint32_t first, uint32_t n, uint32_t place) {
+                    const uint32_t to = (
+                        arena_ + kCameAt + shares_.side(core, note.first) * kCameBytes +
+                        place * n * fields * kFoldLine
+                    );
+                    for (uint32_t field = 0; field < fields; ++field) {
+                        noc_async_write(
+                            note.data[0] + (field * all + first) * kFoldLine,
+                            core_.core_noc(core, to + field * n * kFoldLine),
+                            n * kFoldLine
+                        );
+                    }
+                }
+            );
         }
 
         Core& core_;
@@ -159,13 +171,14 @@ namespace nn {
         }
         FoldSender<Core> sender(core, arena, cells, rank, size);
         while (at != kEnd) {
-            const FoldNote& note = *reinterpret_cast<const FoldNote*>(at);
+            const FoldNote note = *reinterpret_cast<const FoldNote*>(at);
             sender.tell(note);
-            const uint32_t frees = note.frees;
-            if (!NN_TIMED(kWrites, core.flushed(km::kFlushSent, km::kStWriter))) {
+            if (!NN_TIMED(kWrites, wake_when_sent(core, km::kStWriter, [&] {
+                sender.told(note);
+            }))) {
                 return false;
             }
-            for (uint32_t i = 0; i < frees; ++i) {
+            for (uint32_t i = 0; i < note.frees; ++i) {
                 if (!give(core, freed, 1)) {
                     return false;
                 }

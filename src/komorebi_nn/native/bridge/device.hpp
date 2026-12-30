@@ -295,6 +295,9 @@ namespace knn {
         virtual Tensor empty(
             DType dtype, const Dims& shape, Placement placement, bool rows = false
         ) = 0;
+        // For the sum of `terms`, placed same: it lies in the same pages as they do,
+        // whatever the layout a new tensor of its shape would get. combine() needs it.
+        virtual Tensor empty_sum(const Tensor& terms, DType dtype) = 0;
         // Row-major host elements into every part of `out` (bfp8 / bfp4: from fp32).
         // `data` has been read when it returns.
         virtual void upload(const void* data, const Tensor& out) = 0;
@@ -310,13 +313,11 @@ namespace knn {
         ) = 0;
 
         // The same for many at once: the terms of terms[k], placed partial, into
-        // sums[k], placed same. All terms are of one dtype and one Combine, all sums of
-        // one dtype.
+        // sums[k], placed same, from empty_sum(): one that does not lie as its terms
+        // raises. All terms are of one dtype and one Combine, all sums of one dtype.
         virtual void combine(
             std::span<const Tensor> terms, std::span<const Tensor> sums
-        ) {
-            exchange(terms, sums);
-        }
+        ) = 0;
 
         // Waits for every call given so far. Raises nothing: failures stay on storages.
         virtual void wait() = 0;

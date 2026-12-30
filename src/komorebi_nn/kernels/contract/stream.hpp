@@ -164,7 +164,7 @@ namespace nn {
         }
 
         // Tells the maker of a place's next part that this core has freed it.
-        bool release() {
+        __attribute__((noinline)) bool release() {
             const uint32_t used = next_ - unread(tokens_);
             if (freed_ == used) {
                 return false;
@@ -178,7 +178,7 @@ namespace nn {
                 if (route_.group.count() == 1) {
                     *l1_words(word) = 1;
                 } else if (route_.stages == 0) {
-                    noc_semaphore_inc(casters_[later % route_.lanes] + word, 1);
+                    wake(casters_[later % route_.lanes] + word, 1);
                 } else {
                     count_at(core_, route_.maker(later), word);
                 }
