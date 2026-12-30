@@ -44,6 +44,9 @@ namespace {
         }
 
         void lines(uint32_t first, const uint32_t* words, uint32_t count) override {
+            if (first % KNQ_ENTRY_LINES != 0) {
+                throw std::runtime_error("an entry begins between two fours of lines");
+            }
             for (uint32_t part = 0; part < 4 * count; ++part) {
                 const uint32_t at = (part * 7 + turn_) % (4 * count);
                 const uint32_t from = std::gcd(7u, 4 * count) == 1 ? at : part;

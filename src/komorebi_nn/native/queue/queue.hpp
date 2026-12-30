@@ -57,7 +57,7 @@ namespace knn {
         // As the threads were told. Calls are given only once every thread says it
         // serves: until then its done word is 0, which can read as calls that are done.
         uint64_t first_call = 1;
-        uint32_t first_line = 1;
+        uint32_t first_line = KNQ_ENTRY_LINES;
         std::string log;  // the log file a card's failure names; empty: none
         // Called now and then while a wait goes on, the queue unlocked; what it
         // throws ends the wait.
@@ -153,7 +153,7 @@ namespace knn {
         // ones. The last one's number.
         uint64_t replay(
             const Recording& list,
-            std::span<const Tensor> outside,
+            std::span<const std::shared_ptr<Storage>> outside,
             std::span<const uint32_t> words = {}
         );
 
@@ -249,10 +249,33 @@ namespace knn {
 
         using Lock = std::unique_lock<std::mutex>;
 
+        // A tensor that a call names, whose holder outlives the giving.
+        struct Named {
+            CardStorage* storage;
+            DType dtype;
+            const Dims* shape;
+        };
+
+        // What the giving of calls needs room for, kept by each thread for the next.
+        struct Scratch {
+            std::vector<Named> reads, writes;
+            std::vector<uint64_t> numbers;
+            std::vector<std::vector<uint32_t>> blocks;
+            std::vector<std::optional<Command>> commands;
+        };
+
+        // A thread's Scratch, its own as long as this lives: a wait inside may run
+        // Python, which may give a call.
+        class Lent;
+        // The tensors among `from` that are there, into `named`.
+        static std::span<const Named> name_all(
+            std::span<const Tensor> from, std::vector<Named>& named
+        );
+
         uint64_t give(
             const char* name,
-            std::span<const Tensor> reads,
-            std::span<const Tensor> writes,
+            std::span<const Named> reads,
+            std::span<const Named> writes,
             std::span<const std::optional<Command>> commands,
             bool crosses,
             std::optional<Uses>& after,

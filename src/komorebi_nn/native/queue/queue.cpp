@@ -52,6 +52,12 @@ namespace knn {
             return std::string(name(dtype)) + shape.str();
         }
 
+        // The lines of an entry whose block has so many words.
+        constexpr uint32_t lines_of(uint32_t block) {
+            constexpr uint32_t kWords = KNQ_ENTRY_LINES * KNQ_PAYLOAD;
+            return (KNQ_E_BODY + block + kWords - 1) / kWords * KNQ_ENTRY_LINES;
+        }
+
         // Rank `rank` of `count`'s share of `items`, as the cores divide a transfer.
         uint64_t share(uint64_t items, uint64_t rank, uint64_t count) {
             return items / count + (rank < items % count);
@@ -75,6 +81,31 @@ namespace knn {
         queue_->release(*this);
     }
 
+    class Queue::Lent {
+    public:
+        Lent() : mine_(std::exchange(kept(), {})) {
+        }
+
+        ~Lent() {
+            kept() = std::move(mine_);
+        }
+
+        Lent(const Lent&) = delete;
+        Lent& operator=(const Lent&) = delete;
+
+        Scratch* operator->() {
+            return &mine_;
+        }
+
+    private:
+        static Scratch& kept() {
+            thread_local Scratch scratch;
+            return scratch;
+        }
+
+        Scratch mine_;
+    };
+
     Queue::Queue(QueueSpec spec) :
         status_(spec.status),
         banks_(spec.banks),
@@ -90,6 +121,9 @@ namespace knn {
         deadline_(spec.deadline) {
         if (spec.cards.empty() || spec.cards.size() > KNQ_CARDS) {
             throw Error("a queue is over 1 to 32 cards");
+        }
+        if (spec.first_line % KNQ_ENTRY_LINES != 0) {
+            throw Error("a queue's first line begins no entry");
         }
         for (auto& card : spec.cards) {
             cards_.emplace_back(std::move(card), spec.first_line);
@@ -228,6 +262,22 @@ namespace knn {
 
     // ---- calls ----
 
+    std::span<const Queue::Named> Queue::name_all(
+        std::span<const Tensor> from, std::vector<Named>& named
+    ) {
+        named.clear();
+        for (const Tensor& tensor : from) {
+            if (tensor) {
+                named.push_back({
+                    static_cast<CardStorage*>(tensor.storage.get()),
+                    tensor.dtype,
+                    &tensor.shape
+                });
+            }
+        }
+        return named;
+    }
+
     void Queue::require_alive() const {
         if (!lost_.empty()) {
             throw Error("the cards take no more calls: " + lost_);
@@ -244,9 +294,12 @@ namespace knn {
         std::span<const std::optional<Command>> commands,
         bool crosses
     ) {
+        Lent room;
+        const auto from = name_all(reads, room->reads);
+        const auto to = name_all(writes, room->writes);
         Lock lock(mutex_);
         std::optional<Uses> after;
-        return give(name, reads, writes, commands, crosses, after, lock);
+        return give(name, from, to, commands, crosses, after, lock);
     }
 
     uint64_t Queue::together(
@@ -256,10 +309,13 @@ namespace knn {
         std::span<const std::vector<std::optional<Command>>> calls,
         bool crosses
     ) {
+        Lent room;
+        const auto from = name_all(reads, room->reads);
+        const auto to = name_all(writes, room->writes);
         Lock lock(mutex_);
         std::optional<Uses> after;
         for (const auto& commands : calls) {
-            give(name, reads, writes, commands, crosses, after, lock);
+            give(name, from, to, commands, crosses, after, lock);
         }
         return next_ - 1;
     }
@@ -270,6 +326,9 @@ namespace knn {
         std::span<const Tensor> writes,
         std::span<const std::vector<std::optional<Command>>> calls
     ) {
+        Lent room;
+        const auto from = name_all(reads, room->reads);
+        const auto to = name_all(writes, room->writes);
         Lock lock(mutex_);
         // here for all of them: no later wait lets another thread's call in
         make_room(calls.size(), true, lock);
@@ -279,7 +338,7 @@ namespace knn {
             const uint64_t before = next_ - 1;
             std::optional<Uses> after = Uses{before, bits, several ? before : 0};
             const uint64_t number = (
-                give(name, reads, writes, commands, several, after, lock)
+                give(name, from, to, commands, several, after, lock)
             );
             barrier_ = {number, 1, several ? number : 0};
             bits = 1;
@@ -326,52 +385,48 @@ namespace knn {
 
     uint64_t Queue::replay(
         const Recording& list,
-        std::span<const Tensor> outside,
+        std::span<const std::shared_ptr<Storage>> outside,
         std::span<const uint32_t> words
     ) {
-        Tensor inner;  // all that lies inside
+        std::shared_ptr<CardStorage> inner;  // all that lies inside
         if (std::any_of(list.inside.begin(), list.inside.end(), [](uint64_t bytes) {
             return bytes != 0;
         })) {
-            inner.storage = allocate(list.inside);
+            inner = allocate(list.inside);
         }
-        const auto held = [&](uint32_t slot) -> const std::shared_ptr<Storage>& {
+        const auto held = [&](uint32_t slot) {
             const Recording::Slot& at = list.slots[slot];
             return (
                 at.inside()
-                    ? inner.storage
-                    : at.fixed
-                        ? at.fixed
-                        : outside[at.outside].storage
+                    ? inner.get()
+                    : static_cast<CardStorage*>(
+                          (at.fixed ? at.fixed : outside[at.outside]).get()
+                      )
             );
         };
         const auto part_of = [&](uint32_t slot, size_t card) {
-            const auto& storage = static_cast<const CardStorage&>(*held(slot));
             const Recording::Slot& at = list.slots[slot];
-            return storage.parts[card].address + (at.inside() ? at.offset[card] : 0);
+            const uint64_t inside = at.inside() ? at.offset[card] : 0;
+            return held(slot)->parts[card].address + inside;
         };
         const size_t cards = cards_.size();
-        std::vector<uint64_t> numbers(list.steps.size());
-        std::vector<std::vector<uint32_t>> blocks(cards);
-        std::vector<std::optional<Command>> commands(cards);
-        std::vector<Tensor> reads, writes;
+        Lent room;
+        auto& [reads, writes, numbers, blocks, commands] = *room.operator->();
+        numbers.resize(list.steps.size());
+        blocks.resize(cards);
+        commands.resize(cards);
         const auto name_all = [&](
-            const std::vector<Recording::Named>& from, std::vector<Tensor>& named
+            const std::vector<Recording::Named>& from, std::vector<Named>& named
         ) {
             named.clear();
             for (const Recording::Named& one : from) {
-                Tensor& tensor = named.emplace_back();
-                tensor.dtype = one.dtype;
-                tensor.shape = one.shape;
-                tensor.storage = held(one.slot);
+                named.push_back({held(one.slot), one.dtype, &one.shape});
             }
         };
         Lock lock(mutex_);
         notice(lock);
         // what the memory inside was used for before: its first calls wait for that
-        const Uses before = inner.storage
-            ? static_cast<CardStorage&>(*inner.storage).reads_
-            : Uses{};
+        const Uses before = inner ? inner->reads_ : Uses{};
         const char* const op = current_op();
         for (size_t i = 0; i < list.steps.size(); ++i) {
             const Recording::Step& step = list.steps[i];
@@ -402,14 +457,13 @@ namespace knn {
             }
             for (size_t k = 0; k < reads.size(); ++k) {
                 if (!list.slots[step.reads[k].slot].inside()) {
-                    after->merge(static_cast<CardStorage&>(*reads[k].storage).writes_);
+                    after->merge(reads[k].storage->writes_);
                 }
             }
             for (size_t k = 0; k < writes.size(); ++k) {
                 if (!list.slots[step.writes[k].slot].inside()) {
-                    const auto& to = static_cast<CardStorage&>(*writes[k].storage);
-                    after->merge(to.writes_);
-                    after->merge(to.reads_);
+                    after->merge(writes[k].storage->writes_);
+                    after->merge(writes[k].storage->reads_);
                 }
             }
             current_op() = step.op;
@@ -431,7 +485,7 @@ namespace knn {
             gate(lock);
             require_alive();
         } while (reap() && look && !explaining_ && explain(lock));
-        constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
+        constexpr uint32_t kMost = lines_of(KNQ_BLOCK_WORDS);
         const auto room = [&] {  // in the list, and for the calls' records
             const uint64_t taken = next_ - 1 - reaped_;
             uint32_t used = 0;
@@ -450,8 +504,8 @@ namespace knn {
 
     uint64_t Queue::give(
         const char* name,
-        std::span<const Tensor> reads,
-        std::span<const Tensor> writes,
+        std::span<const Named> reads,
+        std::span<const Named> writes,
         std::span<const std::optional<Command>> commands,
         bool crosses,
         std::optional<Uses>& after,
@@ -468,22 +522,15 @@ namespace knn {
         }
         make_room(1, !after, lock);  // the first of a group: the lock may be let go
         const uint64_t number = next_++;
-        const auto storage_of = [](const Tensor& tensor) {
-            return static_cast<CardStorage*>(tensor.storage.get());
-        };
         const bool first = !after;  // of those that go together
         if (first) {
             after = barrier_;
-            for (const Tensor& tensor : reads) {
-                if (tensor) {
-                    after->merge(storage_of(tensor)->writes_);
-                }
+            for (const Named& one : reads) {
+                after->merge(one.storage->writes_);
             }
-            for (const Tensor& tensor : writes) {
-                if (tensor) {
-                    after->merge(storage_of(tensor)->writes_);
-                    after->merge(storage_of(tensor)->reads_);
-                }
+            for (const Named& one : writes) {
+                after->merge(one.storage->writes_);
+                after->merge(one.storage->reads_);
             }
         }
         const bool over_cards = (
@@ -514,38 +561,23 @@ namespace knn {
         }
         open.reads.clear();
         open.writes.clear();
-        for (const Tensor& tensor : reads) {
-            if (tensor) {
-                storage_of(tensor)->reads_.add(number, crosses);
-                open.reads.push_back({
-                    storage_of(tensor)->fate_,
-                    tensor.dtype,
-                    tensor.shape
-                });
-            }
+        for (const Named& one : reads) {
+            one.storage->reads_.add(number, crosses);
+            open.reads.push_back({one.storage->fate_, one.dtype, *one.shape});
         }
-        for (const Tensor& tensor : writes) {
-            if (tensor) {  // it waits for all before it: later calls wait for it alone
-                if (first) {
-                    storage_of(tensor)->reads_ = {};
-                    storage_of(tensor)->writes_ = {};
-                }
-                storage_of(tensor)->writes_.add(number, crosses);
-                open.writes.push_back({
-                    storage_of(tensor)->fate_,
-                    tensor.dtype,
-                    tensor.shape
-                });
+        for (const Named& one : writes) {
+            if (first) {  // it waits for all before it: later calls wait for it alone
+                one.storage->reads_ = {};
+                one.storage->writes_ = {};
             }
+            one.storage->writes_.add(number, crosses);
+            open.writes.push_back({one.storage->fate_, one.dtype, *one.shape});
         }
         // the same lines on every card, so that one count says what is free
-        uint32_t lines = 1;
+        uint32_t lines = KNQ_ENTRY_LINES;
         for (const auto& command : commands) {
             if (command) {
-                const size_t words = KNQ_E_BODY + command->block.size();
-                lines = (
-                    std::max<uint32_t>(lines, (words + KNQ_PAYLOAD - 1) / KNQ_PAYLOAD)
-                );
+                lines = std::max(lines, lines_of(command->block.size()));
             }
         }
         for (size_t c = 0; c < cards_.size(); ++c) {
@@ -593,8 +625,8 @@ namespace knn {
         bool timed
     ) {
         Card& card = cards_[at];
-        std::array<uint32_t, 16 * (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 16>
-            words;
+        std::array<uint32_t, 16 * lines_of(KNQ_BLOCK_WORDS)> words;
+        std::fill_n(words.begin(), 16 * lines, 0u);
         const auto put = [&](uint32_t payload, uint32_t value) {
             words[payload / KNQ_PAYLOAD * 16 + KNQ_WORD(payload % KNQ_PAYLOAD)] = value;
         };
@@ -1071,9 +1103,12 @@ namespace knn {
         uint64_t span,
         Lock& lock
     ) {
+        Lent room;
+        const auto from = name_all(reads, room->reads);
+        const auto to = name_all(writes, room->writes);
         try {
             std::optional<Uses> after;
-            return give(name, reads, writes, commands, false, after, lock);
+            return give(name, from, to, commands, false, after, lock);
         } catch (...) {
             if (!lock.owns_lock()) {
                 lock.lock();

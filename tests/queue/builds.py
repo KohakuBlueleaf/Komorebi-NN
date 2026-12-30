@@ -76,5 +76,5 @@ def simulated(probe, library, folder, cards, seed, first=1, bank=1 << 17, limit=
         copies.append(str(copy))
     in_flight, channel = 32, 64 << 20
     return probe.simulated(
-        copies, bank, channel, in_flight, seed, first, first % (1 << 32), limit
+        copies, bank, channel, in_flight, seed, first, 4 * first % (1 << 32), limit
     )

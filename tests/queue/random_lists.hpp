@@ -58,7 +58,7 @@ namespace knn {
                     made[k] = empty(device_, shapes_[k]);
                     all.push_back(made[k]);
                 }
-                device_.queue().replay(list, all);
+                device_.queue().replay(list, storages(all));
                 const std::string wrong = compared(made, given(*host_, there));
                 if (!wrong.empty()) {
                     return "time " + std::to_string(time) + ": " + wrong;
@@ -98,11 +98,21 @@ namespace knn {
             }
             const uint64_t before = queue.last();
             try {
-                queue.replay(list, all);
+                queue.replay(list, storages(all));
             } catch (const OutOfMemory&) {
                 return queue.last() == before ? "" : "a part of a list was given";
             }
             return "a list was given where there is no room for it";
+        }
+
+        static std::vector<std::shared_ptr<Storage>> storages(
+            const std::vector<Tensor>& of
+        ) {
+            std::vector<std::shared_ptr<Storage>> all;
+            for (const Tensor& t : of) {
+                all.push_back(t.storage);
+            }
+            return all;
         }
 
         static const CardStorage& held(const Tensor& t) {

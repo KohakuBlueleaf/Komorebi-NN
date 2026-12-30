@@ -148,10 +148,13 @@ A call that has no kernel raises an error that names it. `mesh()`, `device()` an
 ## The list
 
 The list is 2048 lines of 64 bytes in the X280's local memory, written by the host through a
-write-combined window, 0.25 us a line. A line carries its number in each of its four 16-byte
-parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
-words of a kernel's descriptor (at most 256 words, which the cores read as the command's
-block; every word costs, so a descriptor's arrays go with the entries in use alone). A place is used again once its call is done; a host that is 2048 lines ahead waits.
+write-combined window. A line carries its number in each of its four 16-byte
+parts, so the thread sees when it is whole, in whatever order they come. An entry has 18 words and those
+of a kernel's descriptor (at most 256, which the cores read as the command's block), 12 to a line, filled
+up to a whole four of lines: the driver writes 256 bytes in one go, 0.16 us for the first and 0.07 for the next, while lines
+written one by one took 0.18 us each. Only an entry over the list's end is written in two calls. The thread
+reads the lines with words alone, and each costs it time, so a descriptor's arrays go with the entries in use alone.
+A place is used again once its call is done; a host that is 2048 lines ahead, 512 of the shortest entries, waits.
 Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
 then its done word is 0, which reads as "done" for numbers just below 2^32.
 

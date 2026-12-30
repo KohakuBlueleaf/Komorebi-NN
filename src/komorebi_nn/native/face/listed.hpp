@@ -85,16 +85,18 @@ namespace knn::face {
         }
 
     private:
+        using Storages = std::vector<std::shared_ptr<Storage>>;
+
         static constexpr size_t kNone = SIZE_MAX;  // of a tensor with no element
 
         // Gives the calls; each storage outside. None: no room, nothing done.
-        std::optional<std::vector<Tensor>> give(
+        std::optional<Storages> give(
             Given given, const Tensors& numbers, std::vector<Draw>& draws
         ) const;
         // The list's draws at this run.
         std::vector<Draw> drawn(Generator& generator, const Tensors& numbers) const;
         // The outputs over the memory they were given.
-        Tensors made(const std::vector<Tensor>& outside) const;
+        Tensors made(const Storages& outside) const;
         // Marks which tensors hold one memory after a run.
         void share_all(Given given, Given outputs) const;
 
