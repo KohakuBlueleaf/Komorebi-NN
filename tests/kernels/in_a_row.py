@@ -201,9 +201,12 @@ def running(draw):
 
 
 def best(draw):
-    """The same of a topk: its values, and what lies at its places."""
+    """The same of a topk of a few long lines or of many short ones: its values, and
+    what lies at its places."""
     shape = (draw.upto(9), draw.of(300, 3000) + draw.upto(1000))
     few = min(draw.of(1, 50, 200, 1100), shape[-1])
+    if draw.of(True, False):
+        shape, few = (draw.of(40, 600, 2000), 64 + draw.upto(600)), draw.of(1, 32, 50)
 
     def call(x):
         most, places = x.topk(few, -1)

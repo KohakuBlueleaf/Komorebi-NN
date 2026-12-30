@@ -29,8 +29,8 @@ class Local(
 ):
     """A handler for each family: `copy` any strided view, `blocks` pages made of others,
     `map` steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
-    over them, `scatter` updates by an index, `sort` runs or merges, `scan` and
-    `scan_tiles` running sums, `nonzero` places, `pool` the largest of windows."""
+    over them, `scatter` updates by an index, `sort` and `topk_tiles` orders,
+    `scan` and `scan_tiles` running sums, `nonzero` places, `pool` windows' largest."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -908,6 +908,55 @@ class Local(
                 return false;
             }
             return nn::write_scan_tiles(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def topk_tiles(self):
+        """One nn::TileBests, the command's block: the best of rows of tiles."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/best_tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_topk_tiles(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../sort/best_tiles_compute.hpp"
+            nn::topk_tiles(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/best_tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_topk_tiles(movement, get_write_ptr(arena), done, freed) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],

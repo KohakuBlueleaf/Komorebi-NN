@@ -1359,6 +1359,24 @@ order already. For the best 50 about 90 elements are left to sort, whether of 1,
 line that ascends; up to 300 where the best all lie in one group. The runs are then merged as those of a sort, a round of 9 us at k
 = 50. One core that takes the best k of all runs instead is quicker below k = 20 only.
 
+A topk of up to 64 of bf16 rows in whole tiles, 4,064 elements long at most, stays in tiles
+(`topk_tiles`: `sort/best_tiles.h`, planned by `plan/topk_tiles.hpp`), and the vector unit sorts. The
+unpacker turns each tile, so that a column of Dst is a row of the input and 32 rows are sorted at once, by the
+same comparisons whatever the values. A word is an integer: the value's 16 bits above, the place below, so equal
+values are taken in the order of their places. Dst keeps the best 32 or 64 of each row, sorted. A new tile's 32
+are sorted the other way round, the better of each pair stays, and merges put these in order. After a line's
+last tile the vector unit parts values from places and turns them back; the values are packed as tiles where the
+result lies in tiles, and the pack CPU lays the places out as dense rows. A line of tiles is one core's: few long
+lines are quicker the way above, and the plan compares the two times. NaNs of different bits come in the order
+of their bits.
+
+| One P150A, us of a topk 50 of bf16 rows, ours / TT-NN's | x 320 | x 1,280 |
+|---|---:|---:|
+| 32 rows | 22 / 125 | 59 / 334 |
+| 512 rows | 22 / 131 | 59 / 344 |
+| 2,048 rows | 23 / 144 | 61 / 338 |
+| 16,384 rows | 80 / 395 | 268 / 1,666 |
+
 What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over dense rows):
 
 | One P150A, us of a call in a row, ours / TT-NN's | 1 x 32,000 | 1 x 151,936 | 8 x 32,000 | 8 x 151,936 |

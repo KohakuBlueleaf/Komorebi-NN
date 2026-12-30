@@ -6,6 +6,7 @@
 
 #include "../sort/sort.h"
 #include "scatter.hpp"
+#include "topk_tiles.hpp"
 
 namespace nn::plan {
 
@@ -28,6 +29,11 @@ namespace nn::plan {
             lines *= from.sizes[i];
         }
         if (lines == 0 || keep == 0) {
+            return;
+        }
+        if (plan_topk_tiles(
+            from, descending, to, last_of(places, dim), card, commands
+        )) {
             return;
         }
         const auto paged = [](int64_t items) {
