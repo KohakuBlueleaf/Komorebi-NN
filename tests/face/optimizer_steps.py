@@ -34,6 +34,13 @@ SIZES = [(48, 40), (33, 70), (70,), (1,), (8, 3, 3, 3), (48, 40), (40, 48)]
 STEPS = 10
 
 
+class Stays(torch.Tensor):
+    """A tensor of the host that an optimizer does not bring to the weights' device."""
+
+    def to(self, *_, **__):
+        return self
+
+
 class Run:
     """The weights, their optimizer, and what may happen to them before a step."""
 
@@ -44,8 +51,7 @@ class Run:
         self.weights = [self.weight(size) for size in SIZES]
         make, how = KINDS[kind]
         self.optimizer = make(self.weights, fused=True, **how)
-        self.quiet, self.skips, self.kept = set(), False, []
-        self.scale = 2.0
+        self.quiet, self.skips, self.kept, self.left = set(), False, [], []
 
     def random(self, size):
         made = torch.randn(size, generator=self.numbers).to(self.dtype)
@@ -75,10 +81,8 @@ class Run:
         (y.square().mean() * 0.001).backward()
 
     def one_gradient(self):
-        """Two weights, one gradient. Not scaled: torch divides it in place, once for
-        each weight that has it, and tt leaves it as it is."""
+        """Two weights, one gradient: divided by the scale once for each of them."""
         self.weights[5].grad = self.weights[0].grad
-        self.scale = 1.0
 
     def states_of_one_memory(self):
         """States that are views of one tensor, as a flattening wrapper has them."""
@@ -94,9 +98,9 @@ class Run:
             self.set_state(5, name, state)
 
     def second_holder(self):
-        """A clone of a weight and of its state, which shares their memory until one is
-        written, is kept and must not change."""
-        some = [self.weights[1], *self.states(1)[0].values()]
+        """A clone of a weight, of its gradient and of its state, which shares their
+        memory until one is written, is kept and must not change."""
+        some = [self.weights[1], self.weights[1].grad, *self.states(1)[0].values()]
         self.kept += [t.detach().clone() for t in some]
 
     def weight_laid_anew(self):
@@ -137,7 +141,7 @@ class Run:
     # ---- a step ----
 
     def step(self, *happens):
-        self.quiet, self.skips, self.scale = set(), False, 2.0
+        self.quiet, self.skips = set(), False
         for w in self.weights:
             w.grad = self.random(w.shape)
         for name in happens:
@@ -145,17 +149,21 @@ class Run:
         for k in self.quiet:
             self.weights[k].grad = None
         if self.scaled:
-            at = {"device": self.device, "dtype": torch.float32}
-            self.optimizer.grad_scale = torch.full((), self.scale, **at)
-            self.optimizer.found_inf = torch.full((), float(self.skips), **at)
+            numbers = torch.tensor([2.0, float(self.skips)])
+            if self.scaled == "host":
+                numbers = numbers.as_subclass(Stays)
+            else:
+                numbers = numbers.to(self.device)
+            self.optimizer.grad_scale, self.optimizer.found_inf = numbers
         if self.scaled or not self.skips:
             self.optimizer.step()
+        self.left += [w.grad.clone() for w in self.weights if w.grad is not None]
 
     def seen(self):
-        """All weights, states and kept clones."""
+        """All weights, states and kept clones, and the gradients each step has left."""
         states = [s for w in self.weights for s in self.optimizer.state[w].values()]
         states = [s for s in states if torch.is_tensor(s)]
-        return [t.detach() for t in (*self.weights, *states, *self.kept)]
+        return [t.detach() for t in (*self.weights, *states, *self.kept, *self.left)]
 
 
 EVENTS = [
@@ -182,7 +190,7 @@ def plan_of(case):
 
 def run(kind, case, device, dtype=torch.float32, scaled=True):
     """What is left after the steps. scaled: as by a gradient scaler, whose numbers the
-    host reads."""
+    host reads; "host": from its own memory, for a card that gives nothing back."""
     ran = Run(kind, device, dtype, 1, scaled)
     for happens in plan_of(case):
         ran.step(*happens)

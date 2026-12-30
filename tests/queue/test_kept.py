@@ -40,10 +40,11 @@ STEPS = f"""
     import sys
     sys.path.insert(0, {FACE!r})
     from optimizer_steps import EVENTS, run
-    for dtype in (torch.float32, torch.bfloat16):
+    kinds = (torch.float32, "host"), (torch.bfloat16, "host"), (torch.float32, False)
+    for dtype, scaled in kinds:
         for case in (*EVENTS, *range(12)):
             def steps():
-                run("KIND", case, "tt", dtype, scaled=False)
+                run("KIND", case, "tt", dtype, scaled)
             blocks("off", steps)  # the programs are loaded
             right = blocks("off", steps)
             before = given()
