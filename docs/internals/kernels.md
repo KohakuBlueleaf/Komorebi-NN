@@ -776,36 +776,59 @@ attention or its gradients may have.
 
 ## An attention
 
-`nn::Attention` (`attention/attention.h`) is `out = softmax(scale q k^T) v` for many heads, bf16,
-in one command. The matrix of scores never leaves the registers.
+`nn::Attention` (`attention/attention.h`) is `out = softmax(scale q k^T) v` for many heads, bf16, in one command. The
+matrix of scores never leaves the registers.
 
-- **A query tile row stays on one core**, which meets all its keys, so the sum of the softmax
-  never crosses cores. The cores of a strip, a part of a grid column, are dealt rows of the same
-  heads; one of them at a time reads a block of up to 12 key tiles, k and v, and casts it down.
-- For three key tiles and a row: scores in fp32 registers, then their powers of two in place,
-  then P v and the sum of P added in fp32 in L1. The result is the one over the other.
-- The strip's height is the one an estimate takes least time for: the longer of the compute of a
-  strip, turn by turn at its slowest core's pace, and of bringing the keys, whose strip of one
-  core pays each turn's reads alone. Its constants are fitted to 36 shapes at every height;
-  `tests/kernels/attention_times.py` measures the table again.
-- A power is 2^(s - v). While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a
-  head and a block of keys, |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the
-  block is summed with no maxima and no v, the values' sum in fp32 while |v| < 2^49. A row that
-  sees no key has a sum of 0. |q|^2 and |k|^2 are the largest elements of each row tile times
-  itself turned, at HiFi2; the upper bits of the two are added, which bound log2 of their product
-  from above. An inf or a NaN in them fails the test. With fewer than 16 key tiles v is always
-  kept: the norms would cost as much as they save.
-- The first block of a turn that fails, and every block after it, keeps v, the row's largest score
-  so far. v moves only when a power would pass 2^16; what was summed is then rescaled.
-- The first block of keys is 3 key tiles, so compute starts before a whole block has landed.
-- The mantissa of a power is c0 + m (c1 + c3 m^2), within 9.6e-5 of it.
-- The matrix unit's products take the phases `numerics(fidelity=)` says, all four of them; the
-  rest is fp32 whatever it says. On SDXL's real q, k, v the error against float64 is 4e-2 at
-  LoFi, 4.2e-3 at HiFi2, 1.9e-3 at HiFi3 and HiFi4; a call takes within 10% of the same time.
-- Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the
-  heads is a view.
-- Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied
-  before and after. Every tile is cleared past its operand's end: its padding may be infinite.
+**How it is dealt** (`attention/flow.h`). The tile rows of the queries are counted through all heads.
+
+- A *line* of cores has a run of these rows, and each core of the line a part of their head's keys: one core has all
+  of them, or up to 64 share them. So one row of queries with many keys uses many cores too.
+- The lines that begin on one head hand its keys round in a *ring*: each core reads some of its part from DRAM, works
+  on it, and hands it on. A block is read once for the whole ring. Rows of a later head are met with keys that the
+  core reads itself, so no ring waits for a core that is busy with another head.
+- A core ends with a *state* a row: v, the sums of P V, the sum of P. The cores of a line join their states up trees,
+  row i's ending at core i, which divides and writes the result.
+- No core waits for all others and none is asked for each piece: a core goes on when what it needs has come. What it
+  waits for is counted in words of its own L1 (`FlowWord`), which other cores add to: blocks that came, room for the
+  next, states that came, runs that can be taken. Each of eight commands in a row has words of its own (`KNQ_A_FLOW`),
+  so a core may be in a later command than the one it hands a block to.
+- Data is told of once it has left (`wake_once_sent`, `common/wake.hpp`); room is told of at once, for nothing was
+  written.
+
+**How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call from its shape, the cores of a line and
+those of a ring: alone, and in a row, where cores read at different times and the memory's rate over all is the floor.
+`nn_schedule` takes the least of the one plus six times the other. The costs in it are ns of one core's work, fitted
+to measured calls. It is plain C: the planner, the cores and the host's tests use the same file.
+
+**What a core computes** (`attention/attend.hpp`).
+
+- A step is three key tiles and a row: scores in fp32 registers, then their powers of two in place, then P v and the
+  sum of P added in fp32 in L1. Two rows take turns: math makes the scores of one while pack has the vector unit for
+  the other's powers. The first step begins when its three tiles are there, not a whole block.
+- A power is 2^(s - v), its mantissa c0 + m (c1 + c3 m^2), within 9.6e-5 of it. v is the row's largest score so far;
+  it moves only when a power would pass 2^16, and what was summed is then rescaled.
+- *The short form.* While f |q| |k| <= 64 (f the scale times log2 e) for a core's rows of a head and a block of keys,
+  |f s| <= 64 by Cauchy-Schwarz, every power is in fp32 and v is 0: the block is summed with no maxima and no v. |q|^2
+  and |k|^2 are the largest elements of each row tile times itself turned, at HiFi2; the upper bits of the two are
+  added, which bound log2 of their product from above. An inf or a NaN in them fails the test. From the first block
+  that fails on, the run goes on in the full form, with v. With fewer than 16 key tiles it is always the full form:
+  the norms would cost as much as they save.
+- States whose v never moved are joined by adding their sums; others are first brought to the smaller power.
+- Only the rows of a tile that hold a query are worked on, in fours: one query costs an eighth of a tile's vector
+  work, but where the logarithms are kept, which the gradients read for all rows.
+- The matrix unit's products take the phases `numerics(fidelity=)` says; the rest is fp32 whatever it says.
+
+**The logarithm that is kept.** Where a gradient may be asked, the second result of
+`_scaled_dot_product_fused_attention_overrideable` is one fp32 a query: the logarithm of the row's sum of
+exponentials. With a mask that is added it is that of `scale q k^T + mask - m`, m the row's largest value of the mask:
+the kernel adds the mask less m, which changes no weight and keeps the digits of the scores. Add m for the logarithm
+of the sum as the formula has it. In a query that sees no key it is 1e30.
+
+**Heads, masks, dropout.**
+
+- Heads split from [B, S, H D] are read in place, and the result lies the same way: joining the heads is a view.
+- Heads that do not begin and end with tiles, those of 40 or 80 split from [B, S, H D], are copied before and after.
+  Every tile is cleared past its operand's end: its padding may be infinite.
 - Causal: a row's keys end at its diagonal tile, whose later keys get -1e30. The rest is not
   computed.
 - A mask becomes tiles first: bf16 of a bool one, fp32 of one that is added, less each row's
@@ -829,27 +852,28 @@ in one command. The matrix of scores never leaves the registers.
 - fp32, a mask of a row a query beside causal, a scale below 0.01 and heads too wide for a core (1,024 columns;
   512 run) are composed of matmul and softmax by the face (`Device::attends`).
 
-At HiFi2, a call in a row on one P150A: 2 x 10 heads x 4096 x 4096 x 64 takes 1.22 ms, 2 x 20
-heads x 1024 x 1024 0.23 ms; with keys of large norm (1 x 16384, 512 wide) every block keeps v.
+`python docs/measure/attention.py` on one P150A, bf16, HiFi2, heads 64 wide; the time by the host's clock of a call that
+is waited for, and of one among 24:
 
-Where the time of a block that keeps v goes (2 x 10 x 4096, pack's thread, each part's end
-synchronised, which keeps packing from running under the vector unit; cycles a tile of scores):
+| Heads x queries x keys | waited for, us | in a row, us |
+|---|---:|---:|
+| 10 x 1 x 128 | 24.2 | 11.6 |
+| 10 x 1 x 1024 | 35.2 | 16.6 |
+| 10 x 1 x 4096 | 56.2 | 27.2 |
+| 10 x 128 x 128 | 25.6 | 12.9 |
+| 10 x 256 x 256 | 36.4 | 18.0 |
+| 20 x 256 x 256 | 43.4 | 24.1 |
+| 10 x 512 x 512 | 55.0 | 30.4 |
+| 10 x 1024 x 77 | 36.5 | 17.4 |
+| 10 x 4096 x 77 | 70.7 | 40.4 |
+| 20 x 4096 x 77 | 111.6 | 70.9 |
+| 10 x 1024 x 1024 | 93.1 | 68.1 |
+| 10 x 4096 x 4096 | 671.9 | 600.8 |
 
-| part | cycles |
-|---|---:|
-| the powers, on the vector unit | 350 |
-| v: maxima of the lanes, then the rows' v | 210 |
-| P and the state packed | 170 |
-| the packer's format switched | 55 |
-| waiting for a free slot of `stepped` | 60 |
-| the loop between steps | 55 |
-| the sums added, and the rest | 110 |
+The rms error over the rms of the float64 result, normal inputs, is 5e-3 to 6e-3.
 
-Pack's thread fills first: it issues the vector unit's work and every pack, while math makes the
-next scores in the other half of Dst.
-
-Its three gradients, for g, are one command (`nn::AttentionBackward`, `attention/backward.h`), or two for long keys
-(`nn::LongBackward`, `attention/long.h`). The planner estimates both and takes the cheaper.
+**Its gradients.** The three, for g, are one command (`nn::AttentionBackward`, `attention/backward.h`), or two for
+long keys (`nn::LongBackward`, `attention/long.h`). The planner estimates both and takes the cheaper.
 
 - The forward keeps each row's l, the logarithm of its sum of exponentials, when a gradient may be
   asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
@@ -878,7 +902,7 @@ In one command:
 
 In two, whatever the number of keys, because a core holds sums of its own rows alone:
 
-- By queries, their tile rows are dealt to all cores as the forward's are, and blocks of keys are cast to them. A core
+- By queries, their tile rows are dealt to strips of cores, and blocks of keys are cast to them. A core
   adds D k, P k and r of its rows over all blocks, D without the scale. At the end dq = scale (D k - r P k): the same as
   D centred, without D being kept. Each row's l and m + r, the mean of g v^T under this P, go to scratch as a
   tile of the vector unit's own state.
@@ -1630,6 +1654,10 @@ takes: on a card a difference is a hang.
 `tests/kernels/test_flow.py` runs the waits of `attention/flow.h` for whole grids and several commands in a row, with
 writes and wakes that land late: how an attention's rows and keys are dealt to cores, and whom each wakes. The deal is
 that of `attention/schedule.h`, worked out from measured costs.
+`tests/kernels/test_grid.py` runs the attention kernel's own code for whole grids, a thread for each CPU of each core,
+with reads, writes and wakes that land late, and compares the results with float64. The grid is that of a second card,
+where a core's rank among all cards is not its rank on its own. Its second part takes waits out of the code one at a
+time, and each must show.
 
 **At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
 then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some
