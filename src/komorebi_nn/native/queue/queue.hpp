@@ -261,7 +261,7 @@ namespace knn {
         // Waits while another thread holds the queue.
         void gate(Lock& lock);
         // Waits until `calls` more fit in the list, whatever they are.
-        void make_room(size_t calls, Lock& lock);
+        void make_room(size_t calls, bool look, Lock& lock);
         void store(
             int card,
             uint32_t lines,
@@ -291,11 +291,13 @@ namespace knn {
 
         void require_alive() const;
         uint64_t arrived() const;  // every call up to it is done on every card
-        void reap();
+        // Settles what is done, up to a call given up that explain() has yet to ask
+        // about: then true.
+        bool reap();
         // The card that gave `call` up, or -1.
         int late_on(uint64_t call) const;
         // Whether the next call was given up and `waited` is asked about it now: the
-        // caller looks again. Until it is told, reap() leaves the call open.
+        // caller looks again.
         bool explain(Lock& lock);
         // `ended`'s answer for the first card whose run ended, the lock let go
         // meanwhile.
@@ -308,8 +310,8 @@ namespace knn {
         void lose(std::string why);
         void lose(std::string why, Lock& lock);  // and says it
         void say(const std::string& text, Lock& lock);
-        // Settles what is done, a call given up with it: a new call looks first, so
-        // that a loop which reads nothing is told too.
+        // reap() and explain(). A new call does both too (make_room's `look`), so that
+        // a loop which reads nothing is told.
         void notice(Lock& lock);
         // A timed call's times, once they are here.
         void read_times(uint64_t call, const Open& open);

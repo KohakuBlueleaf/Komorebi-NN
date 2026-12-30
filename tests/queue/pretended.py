@@ -20,7 +20,7 @@ STORE = ctypes.CFUNCTYPE(
     ctypes.POINTER(ctypes.c_uint32),
     ctypes.c_uint32,
 )
-KEPT, LATE, SAID = [], set(), []
+KEPT, LATE, SAID, ASKED = [], set(), [], []
 
 
 def open_pretended(memory=29 << 30, arena=None):
@@ -54,7 +54,11 @@ def open_pretended(memory=29 << 30, arena=None):
     place += [300_000, 32 << 10, columns, sum(1 << p for p in panels)]
     place += [arena or arena_bytes(1)]
     kernels = list(range(1, len(session.KERNELS) + 1))
-    quiet = lambda card, program: ""  # noqa: E731
+
+    def quiet(card, program):
+        return ""
+
+    ASKED.append(quiet)
     _C.open_cards(
         1 << 62,
         [place],

@@ -196,6 +196,25 @@ def test_a_script_is_planned(script):
     planned(script)
 
 
+def test_a_close_lets_go_of_the_session():
+    """What the queue asks holds the session: kept to the process's end, by a tensor
+    that stays, it would be reported as leaked."""
+    planned("""
+        import gc, weakref
+        import pretended
+        from komorebi_nn import _C
+        kept = torch.zeros(32, 32, device="tt") + 1
+        torch.tt.synchronize()
+        held = weakref.ref(pretended.ASKED.pop())
+        assert held() is not None
+        _C.close()
+        gc.collect()
+        assert held() is None
+        open_pretended()
+        torch.zeros(32, 32, device="tt") + 1
+    """)
+
+
 @pytest.mark.parametrize("optimizer", ["SGD", "AdamW"])
 def test_a_step_given_up_fails_its_weights(optimizer):
     """A gradient given up: its weights fail, written in place as they are; no more."""

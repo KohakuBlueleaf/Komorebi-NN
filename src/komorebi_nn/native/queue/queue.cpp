@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include "bridge/bridge.hpp"
@@ -244,7 +245,6 @@ namespace knn {
         bool crosses
     ) {
         Lock lock(mutex_);
-        notice(lock);
         std::optional<Uses> after;
         return give(name, reads, writes, commands, crosses, after, lock);
     }
@@ -257,7 +257,6 @@ namespace knn {
         bool crosses
     ) {
         Lock lock(mutex_);
-        notice(lock);
         std::optional<Uses> after;
         for (const auto& commands : calls) {
             give(name, reads, writes, commands, crosses, after, lock);
@@ -272,8 +271,8 @@ namespace knn {
         std::span<const std::vector<std::optional<Command>>> calls
     ) {
         Lock lock(mutex_);
-        notice(lock);
-        make_room(calls.size(), lock);  // no later wait lets another thread's call in
+        // here for all of them: no later wait lets another thread's call in
+        make_room(calls.size(), true, lock);
         const bool several = cards_.size() > 1;
         uint32_t bits = ~0u;
         for (const auto& commands : calls) {
@@ -427,10 +426,11 @@ namespace knn {
         return next_ - 1;
     }
 
-    void Queue::make_room(size_t calls, Lock& lock) {
-        gate(lock);
-        require_alive();
-        reap();
+    void Queue::make_room(size_t calls, bool look, Lock& lock) {
+        do {
+            gate(lock);
+            require_alive();
+        } while (reap() && look && !explaining_ && explain(lock));
         constexpr uint32_t kMost = (KNQ_E_BODY + KNQ_BLOCK_WORDS) / KNQ_PAYLOAD + 1;
         const auto room = [&] {  // in the list, and for the calls' records
             const uint64_t taken = next_ - 1 - reaped_;
@@ -466,7 +466,7 @@ namespace knn {
                 );
             }
         }
-        make_room(1, lock);
+        make_room(1, !after, lock);  // the first of a group: the lock may be let go
         const uint64_t number = next_++;
         const auto storage_of = [](const Tensor& tensor) {
             return static_cast<CardStorage*>(tensor.storage.get());
@@ -671,19 +671,20 @@ namespace knn {
         return done;
     }
 
-    void Queue::reap() {
+    bool Queue::reap() {
         if (closed_) {  // all are done, and the status page may be gone
-            return;
+            return false;
         }
         const uint64_t done = arrived();
         while (reaped_ < done) {
             const uint64_t next = reaped_ + 1;
             if (waited_ && explained_ != next && late_on(next) >= 0) {
-                return;
+                return true;
             }
             settle(reaped_ + 1);
             ++reaped_;
         }
+        return false;
     }
 
     int Queue::late_on(uint64_t call) const {
@@ -716,10 +717,11 @@ namespace knn {
         }
         explaining_ = true;
         const uint32_t program = open_[call % KNQ_LINES].programs.at(card);
+        const auto waited = waited_;  // close() lets go of its own meanwhile
         lock.unlock();
         std::string text;
         try {
-            text = waited_(card, program);
+            text = waited(card, program);
         } catch (...) {  // an interrupt
             lock.lock();
             explaining_ = false;
@@ -734,18 +736,16 @@ namespace knn {
     }
 
     void Queue::say(const std::string& text, Lock& lock) {
-        if (said_) {
+        if (const auto said = said_) {
             lock.unlock();
-            said_(text);
+            said(text);
             lock.lock();
         }
     }
 
     void Queue::notice(Lock& lock) {
-        reap();
-        while (!explaining_ && explain(lock)) {  // else another thread sees to it
-            reap();
-        }
+        while (reap() && !explaining_ && explain(lock)) {
+        }  // explaining_: another thread sees to it
     }
 
     std::string Queue::ended(Lock& lock) {
@@ -753,9 +753,10 @@ namespace knn {
         const std::vector<uint32_t> programs = (
             open_[(reaped_ + 1) % KNQ_LINES].programs
         );
+        const auto ended = ended_;
         lock.unlock();
         for (int c = 0; c < cards() && why.empty(); ++c) {
-            why = ended_(c, programs.at(c));
+            why = ended(c, programs.at(c));
             if (!why.empty()) {
                 why = "card " + std::to_string(c) + "'s run ended: " + why;
             }
@@ -1037,6 +1038,13 @@ namespace knn {
             }
             card.spec.port.reset();  // the card may close before the last storage goes
         }
+        // They hold the session, which a storage that stays would keep to the end.
+        const auto gone = std::tuple(
+            std::exchange(waited_, {}),
+            std::exchange(ended_, {}),
+            std::exchange(said_, {})
+        );
+        lock.unlock();
         if (interrupted) {
             std::rethrow_exception(interrupted);
         }
