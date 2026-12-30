@@ -310,6 +310,32 @@ namespace knn {
         return base[n - 2] % pixels == 0;
     }
 
+    bool over_pixels(std::span<const Input> inputs, const Dims& shape) {
+        const int rank = shape.size();
+        if (rank < 4 || shape[1] == 1 || shape.count() == shape[0] * shape[1]) {
+            return false;
+        }
+        const auto same = [&](const Input& in, int d) {
+            return in.view.sizes[d] == 1 || in.view.strides[d] == 0;
+        };
+        bool found = false;
+        for (const Input& in : inputs) {
+            if (!in || in.view.sizes.size() != rank) {
+                continue;
+            }
+            bool covers = true, pixels = true;
+            for (int d = 0; d < rank; ++d) {
+                covers = covers && (shape[d] == 1 || !same(in, d));
+                pixels = pixels && (d < 2 || same(in, d));
+            }
+            if (covers) {
+                return false;
+            }
+            found = found || (pixels && !same(in, 1) && in.view.strides[1] == 1);
+        }
+        return found;
+    }
+
     bool in_pixel_tiles(const Input& in) {
         const Dims &sizes = in.view.sizes, &steps = in.view.strides;
         const Dims& base = in.base.shape;

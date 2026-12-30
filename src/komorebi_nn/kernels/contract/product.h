@@ -97,11 +97,12 @@ namespace nn {
         uint16_t raw_rows;   // the most source tile rows held
         uint8_t raw_wide;    // and their most channel tiles
         uint8_t keeps_rows;  // for a group's next taps
-        // 1: a chunk of what is gathered comes as whole tiles of the source, to each
-        // core for itself, and compute makes its tiles by the table's patterns.
+        // A chunk of what is gathered is read as whole tiles of the source, and compute
+        // makes its tiles by the table's patterns: 1: each core for itself; 2: of a,
+        // the cores of a row in turns, each for all of them.
         uint8_t selects;
-        uint8_t tables;     // block rows whose parts of that table are in L1; of b
-                            // each chunk's part is at_table behind it
+        uint8_t tables;     // block rows whose parts of that table are in L1; 0: each
+                            // chunk's part is at_table behind its tiles
         uint32_t patterns;  // where in such a part they begin, in bytes
 
         // How chunks come: in parts of some tiles, line by line.
@@ -148,6 +149,16 @@ namespace nn {
 
     inline bool selects_b(const Product& p) {
         return p.selects && p.gather == kOfB;
+    }
+
+    // Source tiles of a chunk and the part of the table behind them, `tables` 0.
+    inline uint32_t raw_bytes(const Product& p) {
+        return p.at_table + p.table_pages * kTablePage;
+    }
+
+    // Whether the cores of a row select in turns.
+    inline bool takes_turns(const Product& p) {
+        return p.selects == 2;
     }
 
     // Of a word of the table that names a source tile row to read: its place in L1
@@ -203,14 +214,19 @@ namespace nn {
         uint32_t first, count, rank;  // grid column (or row) of the first
     };
 
+    // A place on the grid, or cores of a row of it.
+    inline uint8_t small(uint32_t cores) {
+        return static_cast<uint8_t>(cores);
+    }
+
     // Cores that hold the same chunks of an operand: across x down, evenly apart. One
     // of them casts to all on a NoC: two casters in one rectangle can lose a flit.
     struct Group {
-        uint32_t x, y;  // of the first
-        uint32_t step_x, step_y, across, down;
+        uint8_t x, y;  // of the first; short: it lies on pack's stack
+        uint8_t step_x, step_y, across, down;
 
         uint32_t count() const {
-            return across * down;
+            return uint32_t(across) * down;
         }
 
         // The core of the grid.
@@ -252,7 +268,7 @@ namespace nn {
         Band runs, rows, columns, channels;
         uint32_t row_band;
         Group a, b;              // a rectangle; its place in all rectangles of an area
-        uint32_t share, shares;  // among the cores that sum one band
+        uint16_t share, shares;  // among the cores that sum one band
         uint16_t first_group;    // of the channels, of a block's chunks
         uint16_t first_block;    // of columns, of a row of blocks
 
@@ -293,13 +309,13 @@ namespace nn {
             columns = band(p.columns >> p.pairs, column_bands(p), column_band);
             columns = {columns.first << p.pairs, columns.count << p.pairs};
             channels = band(p.channels, shares, share);
-            a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
-            if (selects_a(p)) {
-                a = {x, y, 1, 1, 1, 1};
+            a = {small(x - px), small(y - py), 1, 1, p.rect_x, p.rect_y};
+            if (selects_a(p) && !takes_turns(p)) {
+                a = {small(x), small(y), 1, 1, 1, 1};
             }
             b = {
-                x - ax % p.share_x * p.rect_x,
-                y - ay % p.share_y * p.rect_y,
+                small(x - ax % p.share_x * p.rect_x),
+                small(y - ay % p.share_y * p.rect_y),
                 p.rect_x,
                 p.rect_y,
                 p.share_x,
@@ -316,7 +332,8 @@ namespace nn {
         }
 
     private:
-        uint32_t first_, area_x_, area_y_;  // share 0's core; an area's sides
+        uint32_t first_;            // share 0's core
+        uint16_t area_x_, area_y_;  // an area's sides
     };
 
     // ProductBlock number `at` of a core: which run, and which tiles of the whole.
@@ -512,10 +529,15 @@ namespace nn {
         return {first, (columns.first + columns.count - 1) / p.fan - first + 1};
     }
 
-    // Part `row_block` of the table of a product that selects a, from the arena's start
-    // (its words: Copies::table_of_picks()).
-    inline uint32_t part_at(const Product& p, uint32_t row_block) {
-        return p.at_table + row_block % p.tables * p.table_pages * kTablePage;
+    // Where the part of the table is by which compute selects a chunk of block row
+    // `row_block` from the tiles at `from` (its words: Copies::table_of_picks()).
+    inline uint32_t part_at(
+        const Product& p, uint32_t arena, uint32_t from, uint32_t row_block
+    ) {
+        if (p.tables == 0) {
+            return from + p.at_table;
+        }
+        return arena + p.at_table + row_block % p.tables * p.table_pages * kTablePage;
     }
 
     constexpr uint32_t kPatternBytes = tile_bytes(kBfp4);

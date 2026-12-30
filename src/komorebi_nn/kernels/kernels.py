@@ -22,15 +22,17 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias; sums packed, whole (an
-    # attention's: a row's state, to be handed on), come; what is added; an
-    # attention's result (of its gradients, one of the two places for them); a product's
-    # results for mover A, for mover B.
+    # Tokens: parts of a, of b; a bias; sums packed, whole (an attention's: a row's
+    # state, to be handed on), come; a chunk that compute selected for its row (`words`
+    # says that its source tiles are here); what is added; an attention's result (of its
+    # gradients, one of the two places for them); a product's results for mover A, for
+    # mover B.
     ready_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 16, 4] = km.own(push="mover_b", raw=True)
     bias: km.L1[km.u32, 2, 4] = km.own(push="mover_b", raw=True)
     packed: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
     stepped: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
+    selected: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
     summed: km.L1[km.u32, 1, 4] = km.own(push="pack", raw=True)
     came: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
     plus: km.L1[km.u32, 1, 4] = km.own(push="mover_b", raw=True)
@@ -71,6 +73,7 @@ class Kernels(
                     get_write_ptr(arena),
                     get_write_ptr(cells),
                     words,
+                    selected,
                     ready_a,
                     results_a
                 ) && nn::leave(movement, left_a, left_b);
@@ -79,6 +82,7 @@ class Kernels(
                 self.arena,
                 self.cells,
                 self.words,
+                self.selected,
                 self.ready_a,
                 self.results_a,
                 self.left_a,
@@ -95,7 +99,7 @@ class Kernels(
             };
             static constexpr nn::Ready kReady{
                 words, ready_a, ready_b, packed, summed, came, results_b, 0,
-                bias, results_a, plus
+                bias, results_a, plus, selected
             };
             nn::make_product(
                 compute,
@@ -115,6 +119,7 @@ class Kernels(
                 self.summed,
                 self.came,
                 self.plus,
+                self.selected,
                 self.results_a,
                 self.results_b,
                 self.a_bf16,
