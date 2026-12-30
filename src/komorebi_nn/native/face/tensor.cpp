@@ -790,6 +790,31 @@ namespace knn::face {
         return elements(t);
     }
 
+    std::optional<Tensor> patches(const at::Tensor& w) {
+        const Input in = input(w);
+        TtStorage& st = storage_of(w);
+        if (by_patches(in)) {
+            return in.base;
+        }
+        const Dims shape = in.shape(), order = image_order(shape.size());
+        if (
+            st.plain || !fills(w) || st.dtype != w.scalar_type() ||
+            in.dtype() != held_as(w.scalar_type()) || bridge().parts(in)
+        ) {
+            return std::nullopt;
+        }
+        const Tensor made = bridge().empty(
+            in.dtype(), {shape[0], shape.count() / shape[0]}, Placement::same()
+        );
+        made.storage->role = in.base.storage->role.load();
+        const View whole = View::whole(permuted(shape, order));
+        const Input from = permuted(in, order);
+        const Tensor laid = bridge().write(WriteOp::put, made, whole, from);
+        st.base = permuted(of_patches(laid, shape), order_of(view_of(w)));
+        st.shared.reset();
+        return laid;
+    }
+
     Input place_of(const at::Tensor& t) {
         TtStorage& st = closed(t);
         ensure_base(t);
@@ -1035,26 +1060,29 @@ namespace knn::face {
         return expr_.draw(kind, how);
     }
 
-    Input Map::taps_for(const at::Tensor& dst) const {
+    Input Map::laid_for(const at::Tensor& dst) const {
         const TtStorage& st = storage_of(dst);
         const DType held = held_as(dst.scalar_type());
         if (
-            form_ != Form::taps || st.plain || !fills(dst) || is_blank(dst) ||
-            st.pending.defined() || st.dtype != dst.scalar_type()
+            (form_ != Form::taps && form_ != Form::patches) || st.plain ||
+            !fills(dst) || is_blank(dst) || st.pending.defined() ||
+            st.dtype != dst.scalar_type()
         ) {
             return {};
         }
         if (st.base) {
             const auto now = composed(st.base, view_of(dst));
-            if (now && (by_taps(*now) || bridge().parts(*now))) {
+            if (now && (by_taps(*now) || by_patches(*now) || bridge().parts(*now))) {
                 return {};
             }
         }
         const Dims order = taps_order(shape_.size());
-        const Placement at = Placement::same();
-        const Tensor made = bridge().empty(held, permuted(shape_, order), at);
+        const bool patches = form_ == Form::patches;
+        const Dims lies = patches ? Dims{shape_[0], shape_.count() / shape_[0]}
+                                  : permuted(shape_, order);
+        const Tensor made = bridge().empty(held, lies, Placement::same());
         made.storage->role = Storage::Role::weight;
-        return seen(made, order);
+        return patches ? of_patches(made, shape_) : seen(made, order);
     }
 
     void Map::whole(const at::Tensor& dst, Value v) {
@@ -1072,20 +1100,32 @@ namespace knn::face {
                 base.base.storage->role == Storage::Role::weight &&
                 !bridge().parts(base)
             );
-            const bool taps = std::any_of(
-                inputs_.begin(), inputs_.end(), [&](const Input& in) {
-                    return in.shape() == shape_ && by_taps(in);
-                }
-            );
+            const auto any = [&](bool (*lies)(const Input&)) {
+                return std::any_of(
+                    inputs_.begin(), inputs_.end(), [&](const Input& in) {
+                        return in.shape() == shape_ && lies(in);
+                    }
+                );
+            };
+            const bool taps = any(by_taps), patches = !taps && any(by_patches);
+            const auto now = composed(base, view_of(dst));
+            const bool follows = weight || (now && by_patches(*now));
             // a graph's list writes where the tensors it is given lie
-            if (weight && taps && Recorder::current() == nullptr) {
-                form_ = storage_of(dst).plain ? Form::plain : Form::taps;
+            if (follows && (taps || patches) && Recorder::current() == nullptr) {
+                form_ = (
+                    storage_of(dst).plain
+                        ? Form::plain
+                        : taps
+                            ? Form::taps
+                            : Form::patches
+                );
             }
         }
-        const Input taps = taps_for(dst);
+        const Input laid = laid_for(dst);
         if (form_ == Form::plain && fills(dst) && storage_of(dst).base) {
             const auto now = composed(storage_of(dst).base, view_of(dst));
-            apart = apart || (now && by_taps(*now));  // it is made new, as the first
+            // it is made new, as the first
+            apart = apart || (now && (by_taps(*now) || by_patches(*now)));
         }
         if (constant_of(dst) && fills(dst)) {  // its number is read already
             storage_of(dst).constant.reset();
@@ -1094,8 +1134,8 @@ namespace knn::face {
         }
         const bool fresh = apart || dst.numel() == 0 || (is_blank(dst) && fills(dst));
         expr_.output(stored(v, dst.scalar_type()));
-        const Input into = taps ? taps : fresh ? Input{} : place_of(dst);
-        targets_.push_back({dst, into, held_as(dst.scalar_type()), bool(taps)});
+        const Input into = laid ? laid : fresh ? Input{} : place_of(dst);
+        targets_.push_back({dst, into, held_as(dst.scalar_type()), bool(laid)});
     }
 
     void Map::to(const at::Tensor& dst, Value v) {

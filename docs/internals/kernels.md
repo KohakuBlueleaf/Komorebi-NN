@@ -171,7 +171,10 @@ gradients of a chunk are one, not six.
 Where no block fits a core, or there are fewer blocks than cores, two moves by blocks over tiles
 between them often do better (`through_tiles`): an image of 320 x 104 x 152 back from channels last
 is first cut into a matrix a line, 19 tiles making 20, then permuted; 190 us, by the walk 1,050.
-The walk takes the rest.
+The walk takes the rest, and it deals tiles, not blocks: where blocks are fewer than cores and each of
+its tiles is of few pieces, it is the faster one (`walk_time`, which counts the pieces with the
+kernel's own walk). The 16 patches of an image of 64 x 64 x 3 are one block, 72 us on one core, and 24
+tiles, 20 us on 24.
 
 A source may be read more than once: repeated elements (an image enlarged by nearest neighbours) and
 windows that overlap are loops as any other. A convolution's kernels, [O, I, 3, 3] in rows, become

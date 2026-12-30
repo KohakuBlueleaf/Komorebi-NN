@@ -65,7 +65,7 @@ view of it that has the asked shape.
 - The face asks `Device::runs` about `conv_input_grad`, and makes it of `conv` where there is no kernel
   (`face/convolution.cpp`): at a stride by the weight's phases, a `conv` with `Phases` and a `weigh` that shuffles its
   images into one; else the gradient, spread by the stride, under the weight with its channels exchanged and its
-  taps turned round. The gradients of a convolution over patches, whose windows do not overlap, are products.
+  taps turned round.
 - `conv_weight_grad`'s result lies [.., O, C], a matrix for each of the kernel's taps, and is seen as the weight is.
 - The weight itself comes to lie so, and its optimizer's state with it. A map that writes all of a weight in place, and
   reads a tensor that lies by taps, puts the result by taps (`Map::whole`): the first step of `AdamW`, `SGD`, the update
@@ -77,6 +77,17 @@ view of it that has the asked shape.
     (`TtStorage::plain`), as its state then does: a script that asks for such a view at each step would have it go to
     and fro.
   - Weights of 1 x 1, and those with one channel a group, lie in rows as before; so does one that you placed.
+- A convolution over patches (the kernel as large as the stride, no padding, no dilation, one group; 1 to 3 dims) is a
+  product: a move makes each patch a row [.., C] of the image's pixels, and a linear layer's product takes the rows,
+  the bias in it (`Patches` in `face/convolution.cpp`). Both gradients are products of the same rows.
+  - The weight then lies [O, .. C], one matrix in tiles, from its first forward on (`patches()`), and its gradient, its
+    optimizer's state and an average of it lie so too. A map over such tensors alone runs over their matrices. A weight
+    that lies in rows for good, for a view was taken of it, is multiplied as [O, C ..], and so are the patches.
+  - An image that lies by planes is laid channels last first: from planes a patch is gathered number by number.
+  - The convolution stays for patches of fewer than 16 pixels of 32 channels or more, whose tiles it takes whole,
+    and for patches whose runs of neighbours are odd and short (2 x 2 of 3 channels): there it is the faster one, or
+    as fast. The gradients are products there too.
+  - ViT-B/16 on 32 images takes 19.4 ms and not 24.5.
 - Everything else returns row-major order.
 
 ## Several cards

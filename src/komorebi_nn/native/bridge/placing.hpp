@@ -87,6 +87,10 @@ namespace knn {
     // 1; and whether `in` is all of a tensor that lies so, in tiles.
     Dims taps_order(int rank);
     bool by_taps(const Input& in);
+    // The weight of a convolution over patches by those, the matrix [O, .. C]: `t`, one
+    // of such, seen as [O, C, ..]; and whether `in` is all of one, in tiles.
+    Input of_patches(const Tensor& t, const Dims& shape);
+    bool by_patches(const Input& in);
     Dims inverse(const Dims& order);
 
     // Whether a view [N, C, ..] of elements lies as an image, its channels last: dims

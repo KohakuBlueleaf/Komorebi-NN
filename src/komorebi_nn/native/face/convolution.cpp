@@ -54,22 +54,163 @@ namespace knn::face {
             return all;
         }
 
-        // The order that takes [N, C, h, p, w, q] to [N, h, w, C, p, q].
-        std::vector<int64_t> by_patch(int64_t n) {
-            std::vector<int64_t> order{0};
-            for (int64_t i = 0; i < n; ++i) {
-                order.push_back(2 + 2 * i);
-            }
-            order.push_back(1);
-            for (int64_t i = 0; i < n; ++i) {
-                order.push_back(3 + 2 * i);
-            }
-            return order;
-        }
-
         // [N, C, ..] as [N, .., C].
         T channels_last(const T& t) {
             return t.movedim(1, -1);
+        }
+
+        // [N, C, ..] as rows of its channels, [N, pixels, C]; and back, of `sizes`.
+        T pixels(const T& t) {
+            return channels_last(t).reshape({t.size(0), -1, t.size(1)});
+        }
+
+        // x with its channels last in memory: from planes a patch is gathered number by
+        // number.
+        T by_pixels(const T& x) {
+            const Input in = input(pixels(x));
+            if (x.size(1) == 1 || in_order(in.view, in.base.shape)) {
+                return x;
+            }
+            auto sizes = channels_last(x).sizes().vec();
+            return (
+                make(Input(bridge().move(in)), x.scalar_type())
+                               .view(sizes)
+                .movedim(-1, 1)
+            );
+        }
+
+        // A convolution over patches as a product: a row of x is a patch, a row of the
+        // weight an output, both [.., C], or [C, ..] where the weight stays in rows.
+        class Patches {
+        public:
+            // Whether the product takes less time than the convolution, whose gathering
+            // costs most: with many taps, or where few channels fill part of a tile.
+            static bool pays(Ints w) {
+                const int64_t taps = c10::multiply_integers(w.slice(2));
+                const int64_t run = w[1] * w.back();
+                return (
+                    taps >= (w[1] < 32 ? 2 : 16) && (run > 8 || (run & (run - 1)) == 0)
+                );
+            }
+
+            explicit Patches(const T& w) : sizes_(w.sizes().vec()) {
+                const auto lies = pays(sizes_) ? patches(w) : std::nullopt;
+                const std::vector<int64_t> shape{w.size(0), w.numel() / w.size(0)};
+                last_ = lies.has_value();
+                matrix_ = last_ ? make(*lies, w.scalar_type()) : w.reshape(shape);
+            }
+
+            // [O, taps C]
+            const T& matrix() const {
+                return matrix_;
+            }
+
+            // The patches of x that `steps` of them along each dim cover.
+            T rows(const T& x, Ints steps) const {
+                std::vector<int64_t> apart{x.size(0), x.size(1)};
+                T covered = last_ ? by_pixels(x) : x;
+                for (size_t i = 0; i < steps.size(); ++i) {
+                    covered = covered.narrow(i + 2, 0, steps[i] * sizes_[i + 2]);
+                    apart.insert(apart.end(), {steps[i], sizes_[i + 2]});
+                }
+                return covered.reshape(apart)
+                    .permute(order(steps.size()))
+                    .reshape({x.size(0), -1, matrix_.size(1)});
+            }
+
+            // rows() back: the image that they cover.
+            T image(const T& rows, Ints steps) const {
+                const int64_t n = steps.size(), images = rows.size(0);
+                const auto to = order(n);
+                std::vector<int64_t> apart, back(to.size()), whole{images};
+                for (size_t i = 0; i < to.size(); ++i) {
+                    const int64_t d = to[i];
+                    back[d] = static_cast<int64_t>(i);
+                    apart.push_back(
+                        d == 0
+                            ? images
+                            : d == 1
+                                ? sizes_[1]
+                                : d % 2 == 0
+                                    ? steps[d / 2 - 1]
+                                    : sizes_[d / 2 + 1]
+                    );
+                }
+                for (int64_t i = 0; i < n; ++i) {
+                    whole.push_back(steps[i] * sizes_[i + 2]);
+                }
+                whole.insert(last_ ? whole.end() : whole.begin() + 1, sizes_[1]);
+                const T apart_all = rows.reshape(apart).permute(back);
+                if (!last_) {
+                    return apart_all.reshape(whole);
+                }
+                const T image = channels_last(apart_all).reshape(whole).movedim(-1, 1);
+                return make(input(image), image.scalar_type());
+            }
+
+            // A gradient of matrix() as one of the weight.
+            T weight(const T& dw) const {
+                if (!last_) {
+                    return dw.reshape(sizes_);
+                }
+                const Input lies = storage_of(dw).base;  // it may be open
+                const Input made = (
+                    lies.view == View::whole(lies.base.shape)
+                        ? lies
+                        : Input(bridge().move(input(dw)))
+                );
+                return make(of_patches(made.base, dims(sizes_)), dw.scalar_type());
+            }
+
+        private:
+            // From [N, C, h, p, w, q] to [N, h, w, p, q, C], or [N, h, w, C, p, q].
+            std::vector<int64_t> order(int64_t n) const {
+                std::vector<int64_t> to{0};
+                for (int64_t i = 0; i < n; ++i) {
+                    to.push_back(2 + 2 * i);
+                }
+                if (!last_) {
+                    to.push_back(1);
+                }
+                for (int64_t i = 0; i < n; ++i) {
+                    to.push_back(3 + 2 * i);
+                }
+                if (last_) {
+                    to.push_back(1);
+                }
+                return to;
+            }
+
+            std::vector<int64_t> sizes_;
+            T matrix_;
+            bool last_ = false;
+        };
+
+        // The convolution as that product, with a bias and `plus` in it.
+        T patch_product(
+            const T& x,
+            const T& w,
+            const OptTensor& bias,
+            const OptTensor& plus,
+            at::ScalarType dtype
+        ) {
+            std::vector<int64_t> sizes{x.size(0), w.size(0)};
+            for (int64_t i = 2; i < x.dim(); ++i) {
+                sizes.push_back(x.size(i) / w.size(i));
+            }
+            const Patches by(w);
+            const T rows = by.rows(x, Ints(sizes).slice(2)), to = by.matrix().t();
+            const Input more = given(plus) ? input(pixels(*plus)) : Input{};
+            const Input made = (
+                bridge().matmul(
+                    input(rows), input(to), input(bias), held_as(dtype), false, more
+                )
+            );
+            const T out = make(made, dtype);
+            std::vector<int64_t> lies{sizes[0]};
+            lies.insert(lies.end(), sizes.begin() + 2, sizes.end());
+            lies.push_back(sizes[1]);
+            return make(input(out.view(lies).movedim(-1, 1)), dtype);
         }
 
         // The gradient of `x_sizes` for a convolution's `grad`; a transposed one's
@@ -85,32 +226,20 @@ namespace knn::face {
             const int64_t n = w.dim() - 2, out = w.size(0), in = w.size(1) * groups;
             const bool one = c10::multiply_integers(w.sizes().slice(2)) == 1;
             if (!one && tiles(win, w.sizes(), groups)) {
-                std::vector<int64_t> apart{grad.size(0)}, back(2 * n + 2),
-                    whole{grad.size(0), in};
-                for (int64_t i = 0; i < n; ++i) {
-                    apart.push_back(grad.size(i + 2));
-                    whole.push_back(grad.size(i + 2) * w.size(i + 2));
-                }
-                apart.push_back(in);
-                for (int64_t i = 0; i < n; ++i) {
-                    apart.push_back(w.size(i + 2));
-                }
-                const auto order = by_patch(n);
-                for (size_t i = 0; i < order.size(); ++i) {
-                    back[order[i]] = static_cast<int64_t>(i);
-                }
-                const T rows = channels_last(grad).reshape({-1, out});
-                const T dx = at::mm(rows, w.reshape({out, -1}))
-                                 .reshape(apart)
-                                 .permute(back)
-                                 .reshape(whole)
-                                 .to(dtype);
+                const Patches by(w);
+                const T dx = (
+                    by.image(
+                        at::matmul(pixels(grad), by.matrix()),
+                        grad.sizes().slice(2)
+                    )
+                    .to(dtype)
+                );
                 if (dx.sizes() == x_sizes) {
                     return dx;
                 }
                 T all = at::zeros(x_sizes, dx.options()), covered = all;
                 for (int64_t i = 2; i < all.dim(); ++i) {
-                    covered = covered.narrow(i, 0, whole[i]);
+                    covered = covered.narrow(i, 0, dx.size(i));
                 }
                 covered.copy_(dx);
                 return all;
@@ -165,25 +294,18 @@ namespace knn::face {
             return product(spread, turned, {}, under, groups, dtype);
         }
 
-        // The gradient of a weight of `w_sizes` that takes patches of x: a product of
-        // `grad` and, for each of its pixels, the patch the weight met there.
+        // The gradient of a weight that takes patches of x: a product of `grad` and,
+        // for each of its pixels, the patch the weight met there.
         T patch_weight_grad(
-            const T& grad, const T& x, Ints w_sizes, at::ScalarType dtype
+            const T& grad, const T& x, const T& w, at::ScalarType dtype
         ) {
-            const int64_t n = x.dim() - 2, out = w_sizes[0], in = w_sizes[1];
-            T covered = x;
-            std::vector<int64_t> apart{x.size(0), in};
-            for (int64_t i = 0; i < n; ++i) {
-                const int64_t steps = grad.size(i + 2), window = w_sizes[i + 2];
-                covered = covered.narrow(i + 2, 0, steps * window);
-                apart.insert(apart.end(), {steps, window});
-            }
-            const T met = covered.reshape(apart).permute(by_patch(n));
-            const int64_t rows = grad.numel() / out;
-            const T sums = channels_last(grad).reshape({rows, 1, out}).permute({1, 2, 0});
-            const Input a = input(sums), b = input(met.reshape({1, rows, -1}));
-            const Input dw = bridge().matmul(a, b, {}, held_as(dtype), true);
-            return make(dw, dtype).reshape(w_sizes);
+            const Patches by(w);
+            const T rows = by.rows(x, grad.sizes().slice(2));
+            return by.weight(
+                std::get<1>(linear_gradients(
+                    rows, pixels(grad), by.matrix(), {false, true, false}, dtype
+                ))
+            );
         }
 
         // input_grad(), and a `bias`, as a convolution at stride 1 to several images
@@ -268,6 +390,9 @@ namespace knn::face {
         int64_t groups,
         at::ScalarType dtype
     ) {
+        if (tiles(win, w.sizes(), groups) && Patches::pays(w.sizes())) {
+            return composed_input_grad(grad, w, x_sizes, win, groups, dtype);
+        }
         if (const T dx = by_phases(grad, w, {}, x_sizes, win, groups, dtype);
             given(dx)) {
             return dx;
@@ -290,17 +415,17 @@ namespace knn::face {
         T weight_grad(
             const T& grad,
             const T& x,
-            Ints w_sizes,
+            const T& w,
             const Window& win,
             int64_t groups,
             at::ScalarType dtype
         ) {
             Bridge& b = bridge();
-            if (tiles(win, w_sizes, groups)) {
-                return patch_weight_grad(grad, x, w_sizes, dtype);
+            if (tiles(win, w.sizes(), groups)) {
+                return patch_weight_grad(grad, x, w, dtype);
             }
             const DType held = held_as(dtype);
-            const Dims sizes = dims(w_sizes);
+            const Dims sizes = dims(w.sizes());
             return (
                 make(
                     b.conv_weight_grad(
@@ -351,6 +476,11 @@ namespace knn::face {
             }
             if (c10::multiply_integers(sizes) == 0) {
                 return blank(sizes, dtype);
+            }
+            if (
+                !transposed && tiles(win, w.sizes(), groups) && Patches::pays(w.sizes())
+            ) {
+                return patch_product(x, w, bias, {}, dtype);
             }
             if (!transposed) {
                 return product(x, input(w), bias, win, groups, dtype);
@@ -403,7 +533,7 @@ namespace knn::face {
             }
             if (wanted[1]) {
                 const T &of = transposed ? x : grad, &with = transposed ? grad : x;
-                dw = weight_grad(of, with, w.sizes(), win, groups, made);
+                dw = weight_grad(of, with, w, win, groups, made);
             }
             if (wanted[2]) {
                 std::vector<int64_t> others{0};
@@ -467,6 +597,9 @@ namespace knn::face {
         const Window win = window(w, stride, padding, dilation);
         const auto made = type.value_or(x.scalar_type());
         const DType held = held_as(made);
+        if (tiles(win, w.sizes(), groups) && Patches::pays(w.sizes())) {
+            return patch_product(x, w, bias, plus, made);
+        }
         return (
             make(
                 bridge().conv(
