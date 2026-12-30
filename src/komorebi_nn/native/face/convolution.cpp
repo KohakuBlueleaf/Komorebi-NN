@@ -186,6 +186,78 @@ namespace knn::face {
             return make(dw, dtype).reshape(w_sizes);
         }
 
+        // input_grad(), and a `bias`, as a convolution at stride 1 to several images
+        // (Phases), these shuffled into one. Undefined: it goes another way.
+        T by_phases(
+            const T& grad,
+            const T& w,
+            const OptTensor& bias,
+            Ints x_sizes,
+            const Window& win,
+            int64_t groups,
+            at::ScalarType dtype
+        ) {
+            constexpr auto kHeld = at::kBFloat16;
+            const int n = static_cast<int>(w.dim()) - 2;
+            const int64_t in = w.size(0) / groups, out = w.size(1);
+            const int64_t joined = groups == 1 ? 1 : 32 / std::gcd(out, int64_t(32));
+            const bool whole = (
+                out * joined % 32 == 0 && groups % joined == 0 &&
+                (groups == 1 || (in * joined % 32 == 0 && n < 3))
+            );
+            bool spreads = false;
+            for (int d = 0; d < n; ++d) {
+                const bool one = win.stride[d] == 1;
+                spreads = spreads || !one;
+                if (!one && win.dilation[d] != 1 && w.size(d + 2) != 1) {
+                    return {};
+                }
+            }
+            const bool halves = (
+                grad.scalar_type() == kHeld && w.scalar_type() == kHeld &&
+                dtype == kHeld && (!given(bias) || bias->scalar_type() == kHeld)
+            );
+            if (!spreads || !whole || !halves) {
+                return {};
+            }
+            Phases by{groups / joined, joined, win.stride, {}};
+            Window under{{}, {}, {}, win.dilation};
+            Dims lies, first;
+            for (int d = 0; d < n; ++d) {
+                const int64_t s = win.stride[d], taps = w.size(d + 2);
+                const int64_t before = win.pad_low[d] / s, skip = win.pad_low[d] % s;
+                const int64_t size = (x_sizes[d + 2] - 1 + skip) / s + 1;
+                const int64_t reach = (
+                    s == 1 ? (taps - 1) * win.dilation[d] : (taps - 1) / s
+                );
+                under.stride.push_back(1);
+                under.pad_low.push_back(reach - before);
+                under.pad_high.push_back(size + before - grad.size(d + 2));
+                if (under.pad_low[d] < 0 || under.pad_high[d] < 0) {
+                    return {};
+                }
+                // without a bias the pixels that no tap reaches are zeros
+                by.count.push_back(given(bias) ? s : std::min(taps, s));
+                lies.push_back(size);
+                first.push_back(skip);
+            }
+            const Input all = shuffled(
+                [&] {
+                    return (
+                        bridge().conv(
+                            image(grad), input(w), input(bias), under, by, DType::bf16
+                        )
+                    );
+                },
+                lies,
+                dims(x_sizes),
+                first,
+                by,
+                out * joined
+            );
+            return all ? make(all, dtype) : T{};
+        }
+
     }  // namespace
 
     T input_grad(
@@ -196,6 +268,10 @@ namespace knn::face {
         int64_t groups,
         at::ScalarType dtype
     ) {
+        if (const T dx = by_phases(grad, w, {}, x_sizes, win, groups, dtype);
+            given(dx)) {
+            return dx;
+        }
         Bridge& b = bridge();
         if (!b.device().runs(Call::conv_input_grad)) {
             return composed_input_grad(grad, w, x_sizes, win, groups, dtype);
@@ -281,6 +357,10 @@ namespace knn::face {
             }
             if (!given(bias)) {
                 return input_grad(x, w, sizes, win, groups, dtype);
+            }
+            if (const T y = by_phases(x, w, bias, sizes, win, groups, dtype);
+                given(y)) {
+                return y;
             }
             const T y = input_grad(x, w, sizes, win, groups, at::kFloat);
             std::vector<int64_t> channel(x.dim(), 1);

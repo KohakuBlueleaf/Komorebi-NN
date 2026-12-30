@@ -32,6 +32,9 @@ namespace knn {
         uint32_t slot_of(const Tensor& tensor);
         // A table of a plan, there for as long as the list is.
         uint32_t slot_of_table(const Tensor& table);
+        // A value of the Bridge's own that no call writes: the list holds it.
+        void constant(const Tensor& tensor);
+        bool is_constant(const Tensor& tensor) const;
 
         // A copy kept beside what the calls are given (Bridge::kept): `base` without
         // its storage, which has the id `of`.
@@ -41,6 +44,7 @@ namespace knn {
             Placement at;
             Dims order;
             int bits;
+            Phases by;
         };
 
         void copied(
@@ -48,6 +52,7 @@ namespace knn {
             Placement at,
             const Dims& order,
             int bits,
+            const Phases& by,
             const Tensor& copy
         );
         // Those that the steps use.

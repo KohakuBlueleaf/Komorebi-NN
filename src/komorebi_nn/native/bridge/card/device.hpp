@@ -284,7 +284,8 @@ namespace knn {
             const Operand& out,
             const Operand& places,
             const nn::plan::Windows::Key& key,
-            const std::function<nn::plan::WindowTable()>& make
+            const std::function<nn::plan::WindowTable()>& make,
+            int64_t each = 0
         );
         // Fills the arenas of the cores `commands` take, once nothing else runs.
         void fill_arenas(const std::vector<std::optional<Command>>& commands);
@@ -301,7 +302,7 @@ namespace knn {
         std::atomic<int64_t> poisonable_{0};    // the commands since
         std::mutex products_lock_;
         std::map<std::vector<int64_t>, bool> ends_;  // ends_sooner(), by its arguments
-        std::vector<nn::plan::Products> products_;        // of each card
+        std::vector<nn::plan::Products> products_;   // of each card
         std::vector<nn::plan::Windows> windows_;
         std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address
     };

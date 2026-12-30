@@ -45,9 +45,11 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <tuple>
 #include <vector>
 
 #include "bridge/device.hpp"
@@ -276,6 +278,18 @@ namespace knn {
             DType dtype,
             const Input& plus = {}
         );
+        // The convolution that `by` makes of a transposed one's weight and bias.
+        Input conv(
+            const Input& x,
+            const Input& w,
+            const Input& bias,
+            const Window& window,
+            const Phases& by,
+            DType dtype
+        );
+        // bf16 x with its channels in another order: of each 32 * planes of them, those
+        // of a plane, that lie `planes` apart, side by side; or `back`.
+        Input dealt(const Input& x, int64_t planes, bool back);
         Input conv_input_grad(
             const Input& grad,
             const Input& w,
@@ -433,8 +447,13 @@ namespace knn {
         // In rows for lookups: made only where there is room, else it raises
         // OutOfMemory; dropped before the others.
         static constexpr int kLookedUp = -2;
+        // With `by` the copy is phased()'s, on every card.
         Tensor kept(
-            const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
+            const Tensor& base,
+            Placement at,
+            const Dims& order = {},
+            int bits = 0,
+            const Phases& by = {}
         );
 
         // `storage`, a weight, was looked up by an index: the next lookup reads a copy
@@ -517,6 +536,22 @@ namespace knn {
         // The same from the kept copy `across`, whose matrices are those turned: its
         // numbers are rounded already.
         Tensor turned(const Tensor& across, int64_t rows, int bits);
+        // The weight that `by` tells of, or a bias once for each phase; its lines and
+        // `bits` as laid()'s. `tiles`: of `given` with its taps first, laid already.
+        Tensor phased(const Operand& in, const Phases& by, int bits);
+        Tensor phased(
+            const Tensor& tiles, const Dims& given, const Phases& by, int bits
+        );
+        // Its kept copy, as conv() takes a weight or a bias.
+        Operand phases(const Input& in, const Phases& by, int bits);
+        // Writes part `at` of `from`, rounded to `bits` bits (0: not), to part `to`.
+        void put(
+            const Tensor& out,
+            const View& to,
+            const Tensor& from,
+            const View& at,
+            int bits
+        );
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.
         Operand new_like(
@@ -525,13 +560,32 @@ namespace knn {
         // A new tensor [B, S, H D] seen as heads [B, H, S, D], where q's lie so or D
         // is of whole tiles: joining them is a view. Null else, or where `at` splits.
         Input joined_heads(const Input& q, const Dims& shape, Placement at);
+        // conv(), of `w` as it is or by its phases.
+        Input conv(
+            const Input& x,
+            const Input& w,
+            const Input& bias,
+            const Window& window,
+            int64_t groups,
+            DType dtype,
+            const Input& plus,
+            const Phases& by
+        );
         // The copy kept beside `base` at a placement, its dims in `order` (empty: as
         // they are), rounded to `bits` (0: not); null when there is none.
         Tensor copy_of(
-            const Tensor& base, Placement at, const Dims& order = {}, int bits = 0
+            const Tensor& base,
+            Placement at,
+            const Dims& order = {},
+            int bits = 0,
+            const Phases& by = {}
         );
         void keep(
-            const Tensor& base, const Tensor& copy, const Dims& order, int bits = 0
+            const Tensor& base,
+            const Tensor& copy,
+            const Dims& order,
+            int bits = 0,
+            const Phases& by = {}
         );
         Tensor exchanged(const Tensor& in, Placement at, DType dtype);
         // Several that cross together.
@@ -632,6 +686,10 @@ namespace knn {
         std::mutex copies_lock_;
         std::vector<std::weak_ptr<Storage>> with_copies_;
         uint64_t clock_ = 0;
+
+        // The weights of dealt().
+        std::mutex dealing_lock_;
+        std::map<std::tuple<int, int64_t, int64_t, bool>, Tensor> dealing_;
 
         // What an open tensor holds: its terms, then their sum.
         struct Terms;

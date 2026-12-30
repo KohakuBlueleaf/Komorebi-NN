@@ -219,6 +219,25 @@ def pooling(draw):
     return f"{name} of {side} x {side}, step {step}", shape, [], call
 
 
+def shuffling(draw):
+    """The same of an image made of several, by a transposed convolution or not."""
+    side, size = draw.of(2, 2, 3, 4), [draw.of(draw.upto(40), 32) for _ in "hw"]
+    c, o, n = draw.of(32, 40, 64), draw.of(32, 64), draw.upto(3)
+    if draw.of(True, False, False):
+        shape = (n, o * side**2, *size)
+        return f"pixel_shuffle by {side}", shape, [], lambda x: F.pixel_shuffle(x, side)
+    kernel = draw.upto(5)
+    weights = [draw.normal(c, o, kernel, kernel) / (c * kernel**2) ** 0.5]
+    if draw.of(True, False):
+        weights.append(draw.normal(o))
+
+    def call(x, w, b=None):
+        return F.conv_transpose2d(x, w, b, side, 0, side - 1)
+
+    said = f"conv_transpose {kernel}x{kernel}/{side} to {o}"
+    return said, (n, c, *size), weights, call
+
+
 KINDS = {
     "product": product,
     "conv": convolution,
@@ -227,6 +246,7 @@ KINDS = {
     "reduction": reduction,
     "norm": normalisation,
     "pool": pooling,
+    "shuffle": shuffling,
 }
 
 

@@ -228,7 +228,7 @@ namespace knn::face {
                 Tensor base = copy.base;
                 base.storage = outside[copies_[k].of].storage;
                 outside[ids_.size() - copies_.size() + k] = (bridge().kept(
-                    base, copy.at, copy.order, copy.bits
+                    base, copy.at, copy.order, copy.bits, copy.by
                 ));
             }
             Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();

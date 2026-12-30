@@ -23,6 +23,8 @@ namespace nn::plan {
         int64_t in = 1, out = 1, taps = 1;
         std::vector<int32_t> from{0};
         std::vector<float> weight{1};
+        // Of so many places side by side each lies in another plane of the channels.
+        int64_t in_planes = 1, out_planes = 1;
 
         int32_t at(int64_t place, int64_t tap) const {
             return from[place * taps + tap];
@@ -64,6 +66,7 @@ namespace nn::plan {
         std::vector<std::vector<uint8_t>> patterns;
         uint32_t count = 0;               // of patterns
         uint32_t most = 0;                // tile rows of the image a result's rows hold
+        uint32_t fill = 0xFF80FF80;       // what a place takes from outside: -inf
         double sources = 0, moves = 0;    // of a result tile row: tiles brought; runs
         std::vector<uint32_t> run_sizes;  // runs of 1, 2, .. rows, of all rows
         bool fits = false;
@@ -80,16 +83,32 @@ namespace nn::plan {
         // `strides`, `before`, `dilation`: of a pooling, for the places; else empty.
         WindowMaker(const WindowAxes& axes, WindowWay way, const Window* pool) :
             axes_(axes), way_(way), pool_(pool) {
+            for (const bool out : {false, true}) {
+                const auto planes = [&](int d) {
+                    return out ? axes[d].out_planes : axes[d].in_planes;
+                };
+                const int64_t wide = (out ? axes[2].out : axes[2].in) / planes(2);
+                const int64_t count = planes(0) * planes(1) * planes(2);
+                const bool whole = count > 1 && wide % 32 == 0 && wide / 32 <= 0xFFFF;
+                (out ? out_ : in_) = WindowPlanes{
+                    uint16_t(count),
+                    uint16_t(planes(2)),
+                    uint16_t(whole ? wide / 32 : 1),
+                    0
+                };
+            }
         }
 
         WindowTable make() {
-            const int64_t pixels = axes_[0].out * axes_[1].out * axes_[2].out;
             const int64_t source = axes_[0].in * axes_[1].in * axes_[2].in;
+            const int64_t pixels = axes_[0].out * axes_[1].out * axes_[2].out;
             WindowTable all;
             all.p.way = way_;
             all.p.located = pool_ != nullptr;
-            all.p.rows = up(pixels, 32);
-            all.p.tall = up(source, 32);
+            all.p.from_planes = in_;
+            all.p.to_planes = out_;
+            all.p.rows = up(pixels / out_.count, 32) * out_.count;
+            all.p.tall = up(source / in_.count, 32) * in_.count;
             all.p.fill_page = kNoFill;
             all.p.from_step = all.p.to_step = 1;
             all.run_sizes.assign(17, 0);
@@ -99,7 +118,7 @@ namespace nn::plan {
                 pixels == 0 || source > INT32_MAX ||
                 (
                     way_ == kMoves
-                        ? taps > kMostMoved || !reaches()
+                        ? taps > kMostMoved || (all.p.located && !reaches())
                         : taps > kMostWeighed / pixels
                 ) ||
                 (pool_ && farthest() > 0xFFFF)
@@ -107,16 +126,17 @@ namespace nn::plan {
                 return all;
             }
             if (way_ == kMoves) {
-                std::tie(all.p.to_step, all.p.from_step) = steps(pixels);
+                all.fill = taps == 1 && !pool_ ? 0 : all.fill;
+                std::tie(all.p.to_step, all.p.from_step) = steps(all.p.rows);
             }
             std::map<std::vector<uint32_t>, uint32_t> known;
             for (int64_t row = 0; row < all.p.rows; ++row) {
                 std::vector<uint32_t> words;
                 WindowRow line{};
                 if (way_ == kWeighs) {
-                    weighs(row * 32, std::min(pixels, row * 32 + 32), line, words);
+                    weighs(row * 32, row * 32 + count_of(row), line, words);
                 } else {
-                    moves(row * 32, std::min(pixels, row * 32 + 32), line, words, all);
+                    moves(row * 32, row * 32 + count_of(row), line, words, all);
                 }
                 if (words.empty()) {
                     return all;
@@ -131,6 +151,7 @@ namespace nn::plan {
             uint32_t low = all.p.tall;
             for (size_t row = all.lines.size(); row-- > 0;) {
                 WindowRow& line = all.lines[row];
+                line.base = line.ahead == 0 ? low : line.base;  // it takes nothing
                 low = std::min(low, line.base);
                 line.low = low;
                 all.most = std::max(all.most, line.base + line.ahead - low);
@@ -202,14 +223,14 @@ namespace nn::plan {
 
         // The rows between a run's pixels in the result and in the image with which
         // the first tap takes the fewest runs, by some of the result's tile rows.
-        std::pair<uint8_t, uint8_t> steps(int64_t pixels) const {
+        std::pair<uint8_t, uint8_t> steps(int64_t rows) const {
             constexpr int64_t kLooked = 16;
-            const int64_t rows = up(pixels, 32), looked = std::min(rows, kLooked);
+            const int64_t looked = std::min(rows, kLooked);
             std::vector<std::vector<int64_t>> takes(looked);
             for (int64_t k = 0; k < looked; ++k) {
-                const int64_t first = k * rows / looked * 32;
-                for (int64_t i = first; i < std::min(pixels, first + 32); ++i) {
-                    takes[k].push_back(taken(place_of(i), 0, 0, 0));
+                const int64_t row = k * rows / looked;
+                for (int64_t i = 0; i < count_of(row); ++i) {
+                    takes[k].push_back(taken(place_of(row * 32 + i), 0, 0, 0));
                 }
             }
             std::pair<uint8_t, uint8_t> best{1, 1};
@@ -279,20 +300,45 @@ namespace nn::plan {
             return place;
         }
 
-        std::array<int64_t, 3> place_of(int64_t pixel) const {
-            const int64_t wide = axes_[2].out, high = axes_[1].out;
-            return {pixel / wide / high, pixel / wide % high, pixel % wide};
+        // The pixels of the result's tile row `row`.
+        int64_t count_of(int64_t row) const {
+            const int64_t pixels = axes_[0].out * axes_[1].out * axes_[2].out;
+            return std::min<int64_t>(32, pixels / out_.count - out_.at(row).row * 32);
         }
 
-        // The pixel of the image that a tap of `at` takes; -1: none.
+        // Of pixel `pixel` % 32 of tile row `pixel` / 32.
+        std::array<int64_t, 3> place_of(int64_t pixel) const {
+            const WindowPlanes::Row at = out_.at(pixel / 32);
+            std::array<int64_t, 3> place{};
+            int64_t rest = int64_t(at.row) * 32 + pixel % 32, plane = at.plane;
+            for (int d = 2; d >= 0; --d) {
+                const int64_t planes = axes_[d].out_planes;
+                const int64_t size = axes_[d].out / planes;
+                place[d] = rest % size * planes + plane % planes;
+                rest /= size;
+                plane /= planes;
+            }
+            return place;
+        }
+
+        // The pixel of the image, by its planes' tile rows, that a tap of `at` takes;
+        // -1: none.
         int64_t taken(
             const std::array<int64_t, 3>& at, int64_t a, int64_t b, int64_t c
         ) const {
-            const int64_t z = axes_[0].at(at[0], a), y = axes_[1].at(at[1], b);
-            const int64_t x = axes_[2].at(at[2], c);
-            return (
-                z < 0 || y < 0 || x < 0 ? -1 : (z * axes_[1].in + y) * axes_[2].in + x
-            );
+            const std::array<int64_t, 3> from{
+                axes_[0].at(at[0], a), axes_[1].at(at[1], b), axes_[2].at(at[2], c)
+            };
+            int64_t pixel = 0, plane = 0;
+            for (int d = 0; d < 3; ++d) {
+                if (from[d] < 0) {
+                    return -1;
+                }
+                const int64_t planes = axes_[d].in_planes;
+                pixel = pixel * (axes_[d].in / planes) + from[d] / planes;
+                plane = plane * planes + from[d] % planes;
+            }
+            return int64_t(in_.of(pixel / 32, plane)) * 32 + pixel % 32;
         }
 
         template <typename Each>
@@ -446,6 +492,7 @@ namespace nn::plan {
             if (edges) {
                 table.p.fill_page = 0;  // which one: lay()
             }
+            low = std::min(low, high);
             line.base = low;
             line.ahead = high - low;
             std::vector<uint16_t> halves(2);
@@ -634,6 +681,7 @@ namespace nn::plan {
         const WindowAxes& axes_;
         const WindowWay way_;
         const Window* const pool_;
+        WindowPlanes in_, out_;
         double sources_ = 0, runs_ = 0;
     };
 
@@ -678,7 +726,7 @@ namespace nn::plan {
             );
             if (table.p.fill_page != kNoFill) {
                 auto* fill = words.data() + table.p.fill_page * kWindowPage / 4;
-                std::fill_n(fill, kWindowPage / 4, 0xFF80FF80);
+                std::fill_n(fill, kWindowPage / 4, table.fill);
             }
             for (size_t i = 0; i < table.patterns.size(); ++i) {
                 std::memcpy(bytes + end + i * each, table.patterns[i].data(), each);
@@ -860,6 +908,7 @@ namespace nn::plan {
         const View& in,
         const View& out,
         const View* places,
+        int64_t each,  // channels of a plane that lie together; 0: all
         WindowTable& table,
         Windows& windows,
         const Card& card,
@@ -867,7 +916,9 @@ namespace nn::plan {
     ) {
         nn::Window p = table.p;
         p.images = in.sizes[0];
-        p.columns = up(in.sizes[1], 32);
+        const int64_t channels = in.sizes[1] / p.from_planes.count;
+        p.columns = up(channels, 32);
+        p.from_planes.each = p.to_planes.each = up(each ? each : channels, 32);
         p.inlined = p.rows <= kInlineRows;
         cut_window(p, table, table.count, card);
         windows.send(table);

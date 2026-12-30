@@ -1327,6 +1327,35 @@ for its sizes; without weights the pixels are moved as they are. What `holds()` 
 go the older ways: a product with a matrix a dimension, a gather, a convolution with ones, and the kernel below, which
 also takes the largest of images of fewer than 16 channels in dense rows.
 
+**An image of several.** A transposed convolution at stride s, and the gradient of a convolution's input, is a
+convolution at stride 1 to s x s images side by side in the channels, and these shuffled into one: pixel (y, x) of the
+result is pixel (y / s, x / s) of image (y % s, x % s). Phase p of a weight, its taps p, p + s, .., makes image p, with
+the taps turned round (`Phases` of the bridge). The bias is in that product, once a phase, so the result is rounded
+once. The shuffle is a table of moves as any other. `WindowPlanes` counts the tile rows of all the images as one
+image's, a line of pixels at a time, so ring, patterns and compute know nothing of them; only the movers turn a row's
+number into a page. An axis with `out_planes` goes the other way, from one image to several. A result's tile row that
+takes nothing, where no tap reaches, waits for no row of the image.
+
+Whole tiles are moved, so an image's channels must be whole tiles; the phases of a depthwise convolution are, once 32
+of its groups are taken as one with zeros between them. Other channel counts, fp32, and a stride that meets a dilation
+go the older way (`composed_input_grad`). The phases' weight is a kept copy, and with one group in each it is made of
+the one that a forward pass has laid, by moves of whole tiles: 30 to 55 us for the 3 x 3 weights of ResNet-18, at each
+training step.
+
+`pixel_shuffle` has its s x s images one channel apart, not side by side. A 1 x 1 convolution in groups of 32 s x s
+channels puts them in order, s x s products a tile (`Bridge::dealt`), then the same shuffle follows; `pixel_unshuffle`
+is both the other way round.
+
+us in a row on one card, before and after:
+
+| | 1 x 320 x 64 x 64 | 16 x 64 x 64 x 64 |
+| --- | --- | --- |
+| conv_transpose2d, 2 x 2 at stride 2, a bias | 2,021 -> 126 | 6,007 -> 324 |
+| the same, 3 x 3 | 518 -> 206 | 1,008 -> 423 |
+| the same, 4 x 4 | 600 -> 212 | 1,267 -> 419 |
+| pixel_shuffle by 2 | 1,737 -> 146 | 5,323 -> 411 |
+| the input's gradient of a 3 x 3 at stride 2 | 124 -> 81 | 189 -> 120 |
+
 ## Max pooling of rows
 
 `plan_pool` (`plan/pool.hpp`) takes one to three dimensions, the image and the results in

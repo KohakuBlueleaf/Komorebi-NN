@@ -115,6 +115,7 @@ namespace knn {
             int64_t offset;
             Dims shape, order;  // empty: the copy's dims are in the tensor's order
             int bits;           // its numbers are rounded to, or 0
+            Phases by;
             Tensor copy;
             uint64_t used;
         };
@@ -308,7 +309,7 @@ namespace knn {
     // ---- copies ----
 
     Tensor Bridge::copy_of(
-        const Tensor& base, Placement at, const Dims& order, int bits
+        const Tensor& base, Placement at, const Dims& order, int bits, const Phases& by
     ) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         if (base.storage->copies) {
@@ -316,7 +317,7 @@ namespace knn {
                 if (
                     c.copy.placement == at && c.offset == base.offset &&
                     c.shape == base.shape && c.order == order && c.bits == bits &&
-                    c.copy.dtype == base.dtype
+                    c.by == by && c.copy.dtype == base.dtype
                 ) {
                     c.used = ++clock_;
                     return c.copy;
@@ -326,19 +327,46 @@ namespace knn {
         return {};
     }
 
-    Tensor Bridge::kept(const Tensor& base, Placement at, const Dims& order, int bits) {
+    namespace {
+
+        // The dims of a weight [O, I, ..], its taps first.
+        Dims in_taps(int rank) {
+            Dims order;
+            for (int d = 2; d < rank; ++d) {
+                order.push_back(d);
+            }
+            order.push_back(0);
+            order.push_back(1);
+            return order;
+        }
+
+    }  // namespace
+
+    Tensor Bridge::kept(
+        const Tensor& base, Placement at, const Dims& order, int bits, const Phases& by
+    ) {
         if (order.empty() && base.placement == at && bits >= 0) {
             return base;
         }
         Recorder* const recorder = Recorder::current();
         // of what a graph is given: looked up again at each run, not made by its list
         const bool given = recorder != nullptr && recorder->is_given(base);
-        Tensor copy = copy_of(base, permuted(at, order), order, bits);
+        const bool constant = recorder != nullptr && recorder->is_constant(base);
+        Tensor copy = copy_of(base, permuted(at, order), order, bits, by);
         if (copy) {
             ++counters_.copies_used;
         } else {
-            const Recorder::Pause pause(given);
-            if (bits == kLookedUp) {
+            const Recorder::Pause pause(given || constant);
+            if (by.groups) {
+                if (order.size() > 1 && by.joined == 1) {
+                    // the weight as a convolution takes it, there after a forward
+                    const Dims taps = permuted(order, in_taps(order.size()));
+                    const Tensor tiles = kept(base, at, taps, bits);
+                    copy = phased(tiles, permuted(base.shape, order), by, bits);
+                } else {
+                    copy = phased(permuted(located(Input(base), at), order), by, bits);
+                }
+            } else if (bits == kLookedUp) {
                 copy = rows_of(kept(base, at));
             } else if (bits == kInRows) {
                 copy = in_line(Input(base), base.placement, Call::write, 0).base;
@@ -349,9 +377,9 @@ namespace knn {
                 const int last = across.size() - 1;
                 std::swap(across[last - 1], across[last]);
                 const bool one = Joined::in(bits).count == 1;
-                const Tensor other = (
-                    one ? copy_of(base, permuted(at, across), across, bits) : Tensor{}
-                );
+                const Tensor other =
+
+                    one ? copy_of(base, permuted(at, across), across, bits) : Tensor{};
                 copy = (
                     other
                         ? turned(
@@ -360,16 +388,22 @@ namespace knn {
                         : laid(permuted(located(Input(base), at), order), bits)
                 );
             }
-            keep(base, copy, order, bits);
+            keep(base, copy, order, bits, by);
         }
         if (given) {
-            recorder->copied(base, at, order, bits, copy);
+            recorder->copied(base, at, order, bits, by, copy);
+        } else if (constant) {
+            recorder->constant(copy);
         }
         return copy;
     }
 
     void Bridge::keep(
-        const Tensor& base, const Tensor& copy, const Dims& order, int bits
+        const Tensor& base,
+        const Tensor& copy,
+        const Dims& order,
+        int bits,
+        const Phases& by
     ) {
         std::lock_guard<std::mutex> hold(copies_lock_);
         auto& copies = base.storage->copies;
@@ -382,7 +416,15 @@ namespace knn {
             });
             with_copies_.push_back(base.storage);
         }
-        copies->list.push_back({base.offset, base.shape, order, bits, copy, ++clock_});
+        copies->list.push_back({
+            base.offset,
+            base.shape,
+            order,
+            bits,
+            by,
+            copy,
+            ++clock_
+        });
     }
 
     Tensor Bridge::rows_of(const Tensor& base) {
@@ -828,6 +870,161 @@ namespace knn {
         return out;
     }
 
+    void Bridge::put(
+        const Tensor& out, const View& to, const Tensor& from, const View& at, int bits
+    ) {
+        Expr e;
+        const Value v = e.input(from.dtype);
+        if (bits) {
+            // fp32 holds 24 bits: v (2^k + 1) keeps the first 24 - k of v's
+            const Value far = v * (std::ldexp(1.0, 24 - bits) + 1);
+            e.output(where(abs(v) < 1e30, far - (far - v), v));
+        } else {
+            e.output(v);
+        }
+        const Input onto(out, to), of(from, at);
+        map(e, {&of, 1}, {&from.dtype, 1}, nullptr, {&onto, 1});
+    }
+
+    namespace {
+
+        // The loops of one write: their sizes and steps, those of size 1 left out.
+        struct Loops {
+            View to, from;
+
+            void add(int64_t size, int64_t step, int64_t source) {
+                if (size != 1) {
+                    to.sizes.push_back(size);
+                    to.strides.push_back(step);
+                    from.sizes.push_back(size);
+                    from.strides.push_back(source);
+                }
+            }
+        };
+
+    }  // namespace
+
+    Tensor Bridge::phased(const Operand& in, const Phases& by, int bits) {
+        const Dims& given = in.shape;
+        if (given.size() > 1 && by.joined == 1) {
+            return (
+                phased(laid(permuted(in, in_taps(given.size())), bits), given, by, bits)
+            );
+        }
+        const Tensor whole = contiguous(in);
+        if (given.size() > 1) {
+            return phased(whole, given, by, bits);
+        }
+        const int64_t each = given[0] / by.groups, all = by.all();
+        const Tensor out = fresh(whole.dtype, {given[0] * all}, in.placement);
+        Loops loops;
+        loops.add(by.groups, all * each, each);
+        loops.add(all, each, 0);
+        loops.add(each, 1, 1);
+        put(out, loops.to, whole, loops.from, 0);
+        return out;
+    }
+
+    Tensor Bridge::phased(
+        const Tensor& tiles, const Dims& given, const Phases& by, int bits
+    ) {
+        const int spatial = given.size() - 2;
+        const int64_t all = by.all();
+        const bool whole = by.joined == 1;  // tiles as they are, turned or not
+        Dims from = tiles.shape.strides();
+        if (whole) {
+            from = permuted(from, inverse(in_taps(given.size())));
+        }
+        bits &= 0xFF;
+        const int outputs = bits ? spatial : spatial + 1;
+        const int inputs = 2 * spatial + 1 - outputs;
+        const Dims sizes = by.sizes(given);
+        Dims shape(sizes.begin() + 2, sizes.end());
+        shape.push_back(sizes[bits ? 0 : 1]);
+        shape.push_back(odd_tiles(sizes[bits ? 1 : 0]));
+        const Dims steps = shape.strides();
+        bool gaps = by.joined > 1;
+        for (int d = 0; d < spatial; ++d) {
+            gaps = gaps || given[d + 2] % by.stride[d] != 0;
+        }
+        const Tensor out = (
+            gaps
+                ? filled(tiles.dtype, shape, 0, tiles.placement)
+                : fresh(tiles.dtype, shape, tiles.placement)
+        );
+        const int64_t each = by.joined * given[1];  // channels of a phase and a group
+        const int64_t some = sizes[1] / by.joined;  // inputs of one of the weight's
+        // Of a dim's taps those that fill whole steps, and the last ones.
+        for (int part = 0; part < 1 << spatial; ++part) {
+            Loops loops;
+            bool none = false;
+            loops.add(by.groups, all * each * steps[outputs], sizes[1] * from[0]);
+            int64_t phase = all * each;
+            for (int d = 0; d < spatial; ++d) {
+                const int64_t s = by.stride[d], taps = given[d + 2], full = taps / s;
+                const bool rest = part >> d & 1;
+                const int64_t many = rest ? 1 : full, wide = rest ? taps % s : s;
+                none = none || many == 0 || wide == 0;
+                phase /= by.count[d];
+                // the taps are turned round: the step of tap s m + p is the last less m
+                const int64_t first = rest ? full : full - 1;
+                loops.to.offset += (sizes[d + 2] - 1 - first) * steps[d];
+                loops.from.offset += first * s * from[d + 2];
+                loops.add(many, steps[d], -s * from[d + 2]);
+                loops.add(wide, phase * steps[outputs], from[d + 2]);
+            }
+            if (none) {
+                continue;
+            }
+            loops.add(
+                by.joined,
+                given[1] * steps[outputs] + some * steps[inputs],
+                some * from[0]
+            );
+            loops.add(given[1], steps[outputs], from[1]);
+            loops.add(some, steps[inputs], from[0]);
+            if (whole) {
+                const Input onto(out, loops.to), of(tiles, loops.from);
+                with_room([&] {
+                    device_->write(
+                        WriteOp::put,
+                        located(onto, out.placement),
+                        located(of, out.placement)
+                    );
+                });
+            } else {
+                put(out, loops.to, tiles, loops.from, bits);
+            }
+        }
+        return out;
+    }
+
+    Operand Bridge::phases(const Input& in, const Phases& by, int bits) {
+        usable(in);
+        const std::optional<Dims> axes = whole_axes(in);
+        const auto& steps = in.view.strides;
+        const bool turned = std::any_of(steps.begin(), steps.end(), [](int64_t step) {
+            return step < 0;
+        });
+        const Tensor copy = (
+            axes && !turned
+                ? kept(in.base, kSame, *axes, bits, by)
+                : phased(located(in, kSame), by, bits)
+        );
+        if (in.shape().size() == 1) {
+            return located(Input(copy), kSame);
+        }
+        Dims order;
+        for (int d = 2; d < in.shape().size(); ++d) {
+            order.push_back(d);
+        }
+        order.push_back(bits & 0xFF ? 0 : 1);
+        order.push_back(bits & 0xFF ? 1 : 0);
+        const Dims sizes = by.sizes(in.shape());
+        const View view{permuted(sizes, order), copy.shape.strides(), 0};
+        return permuted(located(Input(copy, view), kSame), inverse(order));
+    }
+
     Tensor Bridge::laid(const Operand& in, int bits) {
         const Tensor whole = contiguous(in);
         if (bits == 0) {
@@ -850,18 +1047,8 @@ namespace knn {
                 ? filled(dtype, shape, 0, in.placement)
                 : fresh(dtype, shape, in.placement)
         );
-        Expr e;
-        const Value v = e.input(dtype);
-        if (bits) {
-            // fp32 holds 24 bits: v (2^k + 1) keeps the first 24 - k of v's
-            const Value far = v * (std::ldexp(1.0, 24 - bits) + 1);
-            e.output(where(abs(v) < 1e30, far - (far - v), v));
-        } else {
-            e.output(v);
-        }
         const auto write = [&](const View& to, const View& from) {
-            const Input onto(out, to), of(whole, from);
-            map(e, {&of, 1}, {&dtype, 1}, nullptr, {&onto, 1});
+            put(out, to, whole, from, bits);
         };
         const Dims steps = shape.strides(), given = in.shape.strides();
         if (joined.count == 1) {
@@ -2682,7 +2869,32 @@ namespace knn {
         DType dtype,
         const Input& plus
     ) {
-        const Dims &xs = x.shape(), &ws = w.shape();
+        return conv(x, w, bias, window, groups, dtype, plus, {});
+    }
+
+    Input Bridge::conv(
+        const Input& x,
+        const Input& w,
+        const Input& bias,
+        const Window& window,
+        const Phases& by,
+        DType dtype
+    ) {
+        return conv(x, w, bias, window, by.groups, dtype, {}, by);
+    }
+
+    Input Bridge::conv(
+        const Input& x,
+        const Input& w,
+        const Input& bias,
+        const Window& window,
+        int64_t groups,
+        DType dtype,
+        const Input& plus,
+        const Phases& by
+    ) {
+        const bool phased = by.groups != 0;
+        const Dims xs = x.shape(), ws = phased ? by.sizes(w.shape()) : w.shape();
         only_floats(x, w);
         require(
             xs.size() == ws.size() && xs.size() >= 3 && xs.size() <= 5,
@@ -2718,10 +2930,12 @@ namespace knn {
         // What lies beside the last channels in their tile may be a NaN, and fp32's
         // times 0 is one: only the matrix unit makes 0 of it.
         const bool joins = device_->joins_groups() && (halves || xs[1] % 32 == 0);
-        const Joined joined = joins ? Joined::of(groups, ws[1], ws[0] / groups)
-                                    : Joined{};
+        const Joined joined = joins && !phased
+            ? Joined::of(groups, ws[1], ws[0] / groups)
+            : Joined{};
         std::vector<Way> ways{{{s0, kSame, kSame, s0}, s0, share(xs[0])}};
-        if (groups == 1) {
+        if (phased) {  // the shuffle after it needs all phases on a card
+        } else if (groups == 1) {
             ways.push_back({{kSame, s0, s0, s1}, s1, share(ws[0])});
         } else if (groups % (cards_ * joined.count) == 0) {
             ways.push_back({{s1, s0, s0, s1}, s1, share(groups)});
@@ -2738,17 +2952,58 @@ namespace knn {
             groups == 1 || joined.count > 1 || ws[0] / groups % 32 == 0
         );
         const int bits = halves ? device_->weight_bits() : 0;
-        const Operand by = (
-            columns
-                ? weight(w, way.inputs[1], joined.with(bits))
-                : operand(w, way.inputs[1], Call::conv, 1)
+        const Operand taps = (
+            phased
+                ? phases(w, by, bits)
+                : columns
+                    ? weight(w, way.inputs[1], joined.with(bits))
+                    : operand(w, way.inputs[1], Call::conv, 1)
         );
-        const Operand line = operand(bias, way.inputs[2], Call::conv, 2);
+        const Operand line = (
+            phased && bias
+                ? phases(bias, by, 0)
+                : operand(bias, way.inputs[2], Call::conv, 2)
+        );
         const Operand more = plus ? image(plus, way.inputs[3], Call::conv, 3)
                                   : Operand{};
         const Operand out = new_image(dtype, shape, way.out);
-        device_->conv(from, by, line, more, window, out);
+        device_->conv(from, taps, line, more, window, out);
         return image_of(out);
+    }
+
+    Input Bridge::dealt(const Input& x, int64_t planes, bool back) {
+        const int64_t channels = x.shape()[1], wide = 32 * planes;
+        Dims taps{channels, wide};
+        Window window;
+        for (int d = 2; d < x.shape().size(); ++d) {
+            taps.push_back(1);
+            window.stride.push_back(1);
+            window.dilation.push_back(1);
+            window.pad_low.push_back(0);
+            window.pad_high.push_back(0);
+        }
+        Tensor weight;
+        {
+            const std::lock_guard<std::mutex> hold(dealing_lock_);
+            Tensor& one = dealing_[{taps.size(), channels, planes, back}];
+            if (!one) {
+                const Recorder::Pause pause;
+                std::vector<uint16_t> w(channels * wide, 0);
+                for (int64_t to = 0; to < channels; ++to) {
+                    const int64_t k = to % wide;
+                    const int64_t from = (
+                        back ? k % planes * 32 + k / planes : k % 32 * planes + k / 32
+                    );
+                    w[to * wide + from] = 0x3F80;  // 1
+                }
+                one = upload(w.data(), DType::bf16, taps, kSame);
+            }
+            weight = one;
+        }
+        if (Recorder* const recorder = Recorder::current()) {
+            recorder->constant(weight);
+        }
+        return conv(x, weight, {}, window, channels / wide, DType::bf16);
     }
 
     Input Bridge::conv_input_grad(
@@ -3065,22 +3320,30 @@ namespace knn {
         if (!device_->weighs(x.dtype(), how)) {
             return {};
         }
-        Dims shape{x.shape()[0], x.shape()[1]};
+        const int64_t given = how.planes(false), made = how.planes(true);
+        const int64_t channels = x.shape()[1] / given;
+        const bool planes = given * made > 1;
+        require(
+            !planes || (channels * given == x.shape()[1] && channels % 32 == 0),
+            "weigh: planes of channels are whole tiles"
+        );
+        Dims shape{x.shape()[0], channels * made};
         double taps = 1;
         for (const Weighing::Axis& axis : how.axes) {
-            shape.push_back(axis.out);
+            shape.push_back(axis.out / axis.out_planes);
             taps *= axis.taps;
         }
         if (shape.count() == 0) {
             return fresh(x.dtype(), shape, kSame);
         }
         const Placement n = Placement::split(0), c = Placement::split(1);
+        std::vector<Way> ways{{{n}, n, share(shape[0])}};
+        if (!planes) {
+            ways.push_back({{c}, c, share(shape[1])});
+        }
+        ways.push_back({{kSame}, kSame});
         const Placement at = choose(
-            {
-                {{n}, n, share(shape[0])},
-                {{c}, c, share(shape[1])},
-                {{kSame}, kSame}
-            },
+            ways,
             {&x, 1},
             seconds(
                 bytes_of(x.dtype(), x.shape().count() + shape.count()), taps

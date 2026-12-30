@@ -178,6 +178,86 @@ namespace knn::host {
         }
     }
 
+    // As the cards' kernel: bf16 alone.
+    bool HostDevice::weighs(DType dtype, const Weighing&) {
+        return dtype == DType::bf16;
+    }
+
+    void HostDevice::weigh(
+        const Operand& x_in, const Weighing& how, const Operand& out
+    ) {
+        count("weigh");
+        // Missing dims are one place that takes itself.
+        const Weighing::Axis one{1, 1, 1, {0}, {}};
+        std::array<const Weighing::Axis*, 3> axes{&one, &one, &one};
+        for (size_t d = 0; d < how.axes.size(); ++d) {
+            axes[3 - how.axes.size() + d] = &how.axes[d];
+        }
+        const auto& [a, b, c] = axes;
+        const int64_t planes = how.planes(false), made = how.planes(true);
+        const bool moved = how.axes[0].weight.empty();
+        for (int card = 0; card < cards_; ++card) {
+            const std::vector<double> x = read(x_in, card);
+            const Dims shape = out.local(card);
+            std::vector<double> y(shape.count(), 0);
+            const int64_t channels = shape[1] / made;
+            const int64_t each = how.each ? how.each : channels;
+            const auto size = [&](int d, bool result) {
+                return (
+                    result
+                        ? axes[d]->out / axes[d]->out_planes
+                        : axes[d]->in / axes[d]->in_planes
+                );
+            };
+            // The element of an image at channel `ch` of a plane.
+            const auto at = [&](
+                int64_t n, int64_t ch, std::array<int64_t, 3> place, bool result
+            ) {
+                int64_t plane = 0, pixel = 0, pixels = 1;
+                for (int d = 0; d < 3; ++d) {
+                    const int64_t side = (
+                        result ? axes[d]->out_planes : axes[d]->in_planes
+                    );
+                    plane = plane * side + place[d] % side;
+                    pixel = pixel * size(d, result) + place[d] / side;
+                    pixels *= size(d, result);
+                }
+                const int64_t count = result ? made : planes;
+                const int64_t channel = (ch / each * count + plane) * each + ch % each;
+                return (n * channels * count + channel) * pixels + pixel;
+            };
+            const auto weight = [](const Weighing::Axis& axis, int64_t i) {
+                return axis.weight.empty() ? 1.0 : axis.weight[i];
+            };
+            for (int64_t i = 0; i < a->out * b->out * c->out; ++i) {
+                const std::array<int64_t, 3> to{
+                    i / c->out / b->out, i / c->out % b->out, i % c->out
+                };
+                for (int64_t t = 0; t < a->taps * b->taps * c->taps; ++t) {
+                    const int64_t p = to[0] * a->taps + t / c->taps / b->taps;
+                    const int64_t q = to[1] * b->taps + t / c->taps % b->taps;
+                    const int64_t r = to[2] * c->taps + t % c->taps;
+                    const std::array<int64_t, 3> from{
+                        a->from[p], b->from[q], c->from[r]
+                    };
+                    if (from[0] < 0 || from[1] < 0 || from[2] < 0) {
+                        continue;
+                    }
+                    const double w = weight(*a, p) * weight(*b, q) * weight(*c, r);
+                    for (int64_t n = 0; n < shape[0] && w != 0; ++n) {
+                        for (int64_t ch = 0; ch < channels; ++ch) {
+                            const double v = x[at(n, ch, from, false)];
+                            double& sum = y[at(n, ch, to, true)];
+                            // moved as it is, a -0 too
+                            sum = moved ? v : sum + w * v;
+                        }
+                    }
+                }
+            }
+            store(out, card, y);
+        }
+    }
+
     void HostDevice::conv_input_grad(
         const Operand& grad,
         const Operand& w_in,

@@ -55,13 +55,18 @@ namespace nn {
         }
 
         void put(const ImagePages& to, uint32_t from, uint32_t bytes) {
-            const uint32_t first = group_ * p_.wide, row = rows_.local(row_);
+            const uint32_t first = group_ * p_.wide;
+            const WindowPlanes::Row at = p_.to_planes.at(rows_.local(row_));
             const uint32_t count = least_of(here_.columns - first, p_.wide);
             for (uint32_t c = 0; c < count; ++c) {
-                const uint32_t column = here_.column + first + c;
+                const uint32_t column = (
+                    p_.to_planes.column(at.plane, here_.column + first + c)
+                );
                 noc_async_write(
                     from + c * bytes,
-                    page_noc(to.address, to.page(rows_.image(), row, column), bytes, 0),
+                    page_noc(
+                        to.address, to.page(rows_.image(), at.row, column), bytes, 0
+                    ),
                     bytes
                 );
             }
@@ -241,11 +246,15 @@ namespace nn {
             const uint32_t image = next_ / p_.tall, row = next_ - image * p_.tall;
             uint32_t to = ring_ + next_ % p_.ring * line_;
             noc_async_read_set_trid(tag);
+            const WindowPlanes::Row at = p_.from_planes.at(row);
             for (uint32_t c = 0; c < here_.columns; ++c) {
+                const uint32_t column = (
+                    p_.from_planes.column(at.plane, here_.column + c)
+                );
                 noc_async_read(
                     page_noc(
                         p_.from.address,
-                        p_.from.page(image, row, here_.column + c),
+                        p_.from.page(image, at.row, column),
                         kWindowPage,
                         0
                     ),
@@ -281,7 +290,7 @@ namespace nn {
             for (; given_ < here_.end; ++given_) {
                 const WindowRow& row = gives_.at(given_);
                 const uint32_t until = gives_.tall() + row.base + row.ahead;
-                if (until > here_until_) {
+                if (row.ahead != 0 && until > here_until_) {  // 0: it takes nothing
                     return true;
                 }
                 // never one that waits for room: pack may wait for `drained` to be read

@@ -23,6 +23,47 @@ namespace nn {
         }
     };
 
+    // `count` images, planes, side by side in the channels of one, their tile rows
+    // counted as one's: `line` of a line of pixels, of each `side` planes in turn.
+    struct WindowPlanes {
+        uint16_t count, side, line;
+        uint16_t each;  // channel tiles of a plane that lie together
+
+        struct Row {
+            uint32_t row, plane;
+        };
+
+        Row at(uint32_t k) const {
+            if (count == 1) {
+                return {k, 0};
+            }
+            const uint32_t lines = uint32_t(line) * side;
+            const uint32_t whole = uint32_t(line) * count;
+            const uint32_t block = k / whole, in = k - block * whole;
+            const uint32_t outer = in / lines, near = in - outer * lines;
+            const uint32_t row = near / side;
+            return {block * line + row, outer * side + near - row * side};
+        }
+
+        // at()'s inverse.
+        uint32_t of(uint32_t row, uint32_t plane) const {
+            const uint32_t block = row / line, outer = plane / side;
+            return (
+                (block * count + outer * side) * line + (row - block * line) * side +
+                plane - outer * side
+            );
+        }
+
+        // The image's channel tile that is tile c of a plane.
+        uint32_t column(uint32_t plane, uint32_t c) const {
+            if (count == 1) {
+                return c;
+            }
+            const uint32_t group = c / each;
+            return (group * count + plane) * each + c - group * each;
+        }
+    };
+
     // Of each tile row of a result image: its pattern, the image's tile rows it takes,
     // `base` and `ahead` in all, and the first that it or a later one takes.
     struct WindowRow {
@@ -36,6 +77,7 @@ namespace nn {
     // The block; WindowRows follow it where `inlined`.
     struct Window {
         ImagePages from, values, places;
+        WindowPlanes from_planes, to_planes;
         uint32_t table;      // its pages: WindowRows, patterns, the tile of -inf
         uint32_t patterns;   // the page they begin at
         uint32_t fill_page;  // kNoFill: no tap lies outside the image
