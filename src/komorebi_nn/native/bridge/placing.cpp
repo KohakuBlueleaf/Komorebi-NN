@@ -460,18 +460,41 @@ namespace knn {
         return order;
     }
 
+    namespace {
+
+        // None of the dims of `shape` is broadcast in it.
+        bool full(const Input& in, const Dims& shape) {
+            bool all = in && in.view.sizes == shape;
+            for (int i = 0; all && i < shape.size(); ++i) {
+                all = shape[i] == 1 || in.view.strides[i] != 0;
+            }
+            return all;
+        }
+
+    }  // namespace
+
     const Input* leading(std::span<const Input> inputs, const Dims& shape) {
         const Dims plain = plain_order(shape.size());
         for (const Input& in : inputs) {
-            bool full = in && in.view.sizes == shape;
-            for (int i = 0; full && i < shape.size(); ++i) {
-                full = shape[i] == 1 || in.view.strides[i] != 0;
-            }
-            if (full && !(order_of(in.view) == plain)) {
+            if (full(in, shape) && !(order_of(in.view) == plain)) {
                 return &in;
             }
         }
         return nullptr;
+    }
+
+    const Input* laying(std::span<const Input> inputs, const Dims& shape, DType dtype) {
+        const Input* found = nullptr;
+        for (const Input& in : inputs) {
+            if (!full(in, shape) || !(is_float(in.dtype()) || dtype == DType::u8)) {
+                continue;
+            }
+            if (in.base.layout != Layout::row) {
+                return &in;
+            }
+            found = found ? found : &in;
+        }
+        return found;
     }
 
     Dims common_order(std::span<const Input> inputs, const Dims& shape) {
@@ -683,40 +706,59 @@ namespace knn {
         );
     }
 
-    bool in_rows(const Input& in) {
-        const Dims &sizes = in.view.sizes, &base = in.base.shape;
-        const int n = sizes.size(), m = base.size();
-        // whole tile rows go on from one matrix into the next, however high they are
-        const bool matrices = (
-            in.base.layout == Layout::tile && n > 1 && sizes[n - 1] == base[m - 1] &&
-            (
-                sizes[n - 2] == base[m - 2] ||
-                (sizes[n - 2] % 32 == 0 && base[m - 2] % 32 == 0)
-            )
-        );
-        return in_order(in.view, base) && !matrices;
+    Dims stored_as(const Input& like, const Dims& shape) {
+        const Dims &sizes = like.view.sizes, &steps = like.view.strides;
+        const Dims& base = like.base.shape;
+        if (sizes == shape && in_order(like.view, base)) {
+            int ones = 0;  // that the result does not have
+            while (base.size() - ones > shape.size() && base[ones] == 1) {
+                ++ones;
+            }
+            return Dims(base.begin() + ones, base.end());
+        }
+        const Dims rows = base.strides();
+        std::vector<int64_t> out;  // from the last
+        int64_t behind = 1;        // elements of `like` in one step of the dim before
+        for (int d = shape.size() - 1; d >= 0; --d) {
+            const bool joined = !out.empty() && (
+                sizes[d] == 1
+                    ? d > 0 && (shape[d] == 1 || out.size() == 1)
+                    : steps[d] == behind &&
+                        std::find(rows.begin(), rows.end(), behind) == rows.end()
+            );
+            if (joined) {
+                out.back() *= shape[d];
+            } else {
+                out.push_back(shape[d]);
+            }
+            behind = sizes[d] == 1 ? behind : steps[d] * sizes[d];
+        }
+        return Dims(out.rbegin(), out.rend());
     }
 
-    int line_of(const Input& in) {
-        const Dims &sizes = in.view.sizes, &steps = in.view.strides;
+    Dims heads_first(const Input& like, const Dims& other) {
+        const Dims &sizes = like.view.sizes, &steps = like.view.strides;
         const int n = sizes.size();
-        if (in.base.layout != Layout::tile || in.base.shape.size() < 2) {
-            return n;
+        const Dims plain = plain_order(n);
+        if (n < 3 || other.size() != n || other.back() != 1 || !like.base.shape.size()) {
+            return plain;
         }
-        int64_t line = 1;
-        for (int d = n - 1; d >= 0; --d) {
-            if (sizes[d] != 1 && steps[d] != line) {
-                return n;
-            }
-            line *= sizes[d];
-            if (line == in.base.shape.back()) {
-                // those of size 1 before it are of the line as well
-                for (; d > 0 && sizes[d - 1] == 1; --d) {
-                }
-                return in.view.offset % line == 0 ? d : n;
-            }
+        int first = n - 1;  // of the dims that are one line
+        int64_t line = sizes.back();
+        bool parts = false;
+        while (first > 1 && line < like.base.shape.back() && steps[first - 1] == line) {
+            line *= sizes[--first];
+            parts = parts || other[first] != 1;
         }
-        return n;
+        if (!parts) {
+            return plain;
+        }
+        Dims order = plain;
+        for (int k = first - 1; k < n - 2; ++k) {
+            order[k] = k + 1;
+        }
+        order[n - 2] = first - 1;
+        return whole_tiles(permuted(like, order)) ? order : plain;
     }
 
     bool read_by_row(DType dtype, const Dims& shape) {

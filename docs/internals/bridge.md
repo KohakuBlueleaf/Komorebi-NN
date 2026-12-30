@@ -49,13 +49,24 @@ keep something prepared by them.
 A result keeps the memory order of its operands. A call that does so returns an `Input`: a new dense tensor and the
 view of it that has the asked shape.
 
-- `map`, `cast` and `normalize` run in the order of what they write in place, else of their first full operand (none
-  of its dims broadcast) that is not row-major, else row-major; `concat` in that of its largest part. The result lies
-  in it.
-- Where the last dims of all parts of a `concat` are one line of their storages, as heads and their width are, and the
-  parts are whole tiles, they are one line of the result too (`lines_of`): whole pages move. Laid as it is seen it
-  would have matrices of heads x width, a few rows high, and so lie in rows. The gradient of
-  `qkv.view(b, n, 3, heads, d).unbind(2)` is such a call; what reads it reads the projection's tiles.
+- **A result lies as the largest input lies, unless the call itself makes it in another order.** It holds for `map`,
+  `cast`, `normalize` and its gradient, and `concat` (`Bridge::fresh_as`):
+  - in its order: what is written in place, else the first full operand (none of its dims broadcast) that is not
+    row-major, else row-major; for a `concat` its largest part;
+  - in rows or in tiles as it does, also where it is a part of a tensor in rows. Of several operands in row-major order
+    the first in tiles counts, then the first (`laying`);
+  - in its shape (`stored_as`): dims that go on in one dim of its storage are one dim of the result's too. So heads and
+    their width stay one line of a projection, the pixels of an image one column of rows, a weight by patches one matrix.
+    Over cards the split dim must be a dim of that shape, else the result is stored as it is seen.
+- Why it is right for what comes next: a call that leaves the order alone is mostly read together with, or in place of,
+  its input. Its tiles are then the same tiles, and the way back to the projection, or on to the next call, moves whole
+  pages or nothing. Laid as they are seen, heads of 16 x 128 are matrices that fill half a tile, and each side moves them.
+- The call makes another order where a value belongs to a part of a line, as one a head does: a `mean` over a head's
+  width, and `x * scale` after it. They run heads first (`heads_first`: [B, H, T, D] for [B, T, H, D]), where the heads
+  are whole tiles, and the result lies so, which is how attention reads it.
+- With no operand as large as the result nothing is there to follow: `over_pixels` below, else row-major in tiles.
+- Which card holds a result (`place_beside`), and the shape a storage gets when a view of it does not fit
+  (`laid_as`), are not of this rule: they ask where a value is, not in what order.
 - `conv`, `conv_input_grad` and `max_pool` make their images channels last: the matrix [N, H W, C], a row a pixel,
   seen as [N, C, H, W]. Its tiles are full whatever the width, and flattening the pixels for attention is a view.
   `map` and `concat` give an image in this form where the operand they follow has it. So does a `map` of [N, C] over

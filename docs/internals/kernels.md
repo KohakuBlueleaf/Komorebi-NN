@@ -367,8 +367,8 @@ many pages a core the batch stays 16: a column of cores whose writes are served 
 behind with fewer under way (16,384 x 1,280 gelu 241 us with 16, 400 with 4).
 
 A product of 64 x 256 rows by 256 is stored as 16,384 x 256 and seen as 64 x 256 x 256: where both heights are
-multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`; `in_rows` for the
-layout of what is made of them).
+multiples of 32 these are the same tiles in the same order, and count as such (`pages_from`),
+also for what is made of them (`stored_as`).
 
 A view whose tiles are whole pages of its storage, but not in a row, is read as it lies too,
 with a jump at each row of tiles and each matrix (`Jumps`, map/map_abi.h): a half of a `chunk`, a

@@ -266,6 +266,22 @@ namespace nn::plan {
         const bool place = how.op == ReduceOp::argmax || how.op == ReduceOp::argmin;
         const bool places = place || (outputs.size() > 1 && how.op != ReduceOp::var);
         const double count = how.count != 0 ? how.count : double(axes.in);
+        // one of the heads that share a tile row: its tiles are brought together first
+        const View& input = inputs.at(0);
+        const size_t rank = sizes.size();
+        if (
+            inputs.size() == 1 && input.store.tiles && how.dims == 1u << (rank - 1) &&
+            input.sizes == sizes && sizes.back() < input.store.width()
+        ) {
+            Store store{0, input.store.type, true, sizes};
+            store.address = scratch_of(store, card);
+            const View heads = View::whole(store);
+            if (jumped(input, heads)) {
+                plan_move(sizes, input, heads, card, commands);
+                plan_reduce(how, program, {heads}, sizes, outputs, card, commands);
+                return;
+            }
+        }
         if (!places) {  // which are numbered as the call has the dimensions
             if (const auto call = as_stored({how.dims, sizes, inputs, outputs})) {
                 Reduction as = how;
