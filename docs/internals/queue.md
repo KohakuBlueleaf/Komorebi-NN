@@ -114,7 +114,7 @@ without it (`face/kept.hpp`):
   share that. Only a call with the same words is given from what is kept.
 - Not kept are a call that writes a tensor which holds something, one that reads or writes the host's memory (a number
   on the host is a word), one across cards, one whose result is a view, and one below which autograd has a graph to
-  make.
+  make. The forwards and backwards of a training step are kept: autograd calls them with nothing left for it to do.
 - Random numbers are drawn anew at each call, in the generator's order.
 - `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked`
   makes each call both ways and raises where a bit differs: `tests/face/operators_on_cards.py` runs torch's samples of
