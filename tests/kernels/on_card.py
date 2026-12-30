@@ -11,10 +11,10 @@ import komorebi as km
 import numpy as np
 
 from komorebi_nn.kernels.local import Local
+from komorebi_nn.session import KERNELS
 
-HANDLERS = {0: Local.copy, 1: Local.blocks, 2: Local.map, 3: Local.reduce}
-HANDLERS[6] = Local.normalize
-HANDLERS[21] = Local.reduce_tiles
+NAMES = ("copy", "blocks", "map", "reduce", "normalize", "reduce_tiles")
+HANDLERS = {KERNELS.index(name): getattr(Local, name) for name in NAMES}
 
 
 def tell_base(kept):
