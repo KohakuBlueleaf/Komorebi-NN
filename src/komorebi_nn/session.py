@@ -267,6 +267,7 @@ class Cards:
         **session,
     ):
         self.queue, self.files, self.lanes, self.session = None, [], [], None
+        self.told = {}  # a card's last command whose cores' waits waited() told
         self.run = None
         self.like = {}  # a small tensor of each dtype, for described()
         if not mock.active():
@@ -494,8 +495,13 @@ class Cards:
     def waited(self, i, field):
         """Where the cores of card `i` waited in the command it gave up last, one of
         program `field`: for the error of its call."""
-        seen = stuck.late(self.run.island(i))
-        return stuck.told(seen[1], self._class_of(field)) if seen else ""
+        run = self.run.island(i)
+        seen = stuck.late(run)
+        if seen is None or self.told.get(i) == seen[0]:  # not looked at: no give-up
+            stuck.ending(run)
+            return ""
+        self.told[i] = seen[0]
+        return stuck.told(seen[1], self._class_of(field))
 
     def ended(self, i, field):
         """Why card `i`'s run has ended by itself, in a command of program `field` or

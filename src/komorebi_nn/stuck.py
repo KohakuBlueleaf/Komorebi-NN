@@ -1,8 +1,9 @@
 """Where the cores of a command that did not end wait, as words for its error."""
 
 import re
+import time
 
-from komorebi.errors import describe_core
+from komorebi.errors import KomorebiError, describe_core
 from komorebi.session import state
 
 ROLES = ("reader", "writer", "compute")
@@ -112,6 +113,14 @@ def late(run):
     return sequence, left
 
 
+def ending(run, seconds=2.0):
+    """Waits until the dispatcher of `run` has ended, which tells its last command late
+    just before."""
+    until = time.monotonic() + seconds
+    while not failed(run) and time.monotonic() < until:
+        time.sleep(0.01)
+
+
 def failed(run):
     """Whether the dispatcher of `run` (one card's) has ended by itself."""
     return not run.stopped and run.port.wait_ready(0.0) >= run.h[ENDED]
@@ -121,9 +130,12 @@ def after_stop(run, seen, built=None):
     """Why `run`, stopped since, had ended: its result, and where the cores waited that
     had not done its command: as read at the deadline (`seen`, late()'s), else as they
     left it."""
-    result = run.result()
+    try:
+        result = run.result()
+    except KomorebiError:  # the stop itself failed, before it read them
+        result = None
     if result is None:
-        return "its dispatcher ended, and what it left could not be read"
+        return "a command was not done, and what its cores left could not be read"
     if result["error"] != run.h["KMD_ERROR_DEADLINE"]:
         return f"{result['error_name']} in {result['where_name']}"
     slot, sequence = result["slot"], result["sequence"]

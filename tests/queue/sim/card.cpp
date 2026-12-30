@@ -238,7 +238,10 @@ namespace {
             program != 2 && job.command.a1 != 0
         );
         if (job.step == 0 && (deaf || (load && program != CALL_OWN && sim->stuck))) {
-            sim->failed = 1;  // no event comes, and no command runs any more
+            sim->failed = 1;   // no command runs any more
+            if (dice() % 2) {  // its last word, which the thread may not read
+                events.push_back({job.handle, KM_EVENT_TIMEOUT, 0, 0});
+            }
             return;
         }
         if (job.step == 0 && load) {

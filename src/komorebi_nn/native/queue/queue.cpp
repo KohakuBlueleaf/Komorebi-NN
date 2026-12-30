@@ -717,18 +717,28 @@ namespace knn {
         }
         explaining_ = true;
         const uint32_t program = open_[call % KNQ_LINES].programs.at(card);
-        const auto waited = waited_;  // close() lets go of its own meanwhile
+        const auto waited = waited_, ended = ended_;  // close() lets go of its own
         lock.unlock();
-        std::string text;
+        std::string text, why;
         try {
             text = waited(card, program);
-        } catch (...) {  // an interrupt
+            why = ended ? ended(card, program) : "";  // a load's end with the run
+        } catch (...) {                               // an interrupt
             lock.lock();
             explaining_ = false;
             throw;
         }
         lock.lock();
         explaining_ = false;
+        if (!why.empty()) {
+            const Open& open = open_[call % KNQ_LINES];
+            lose(
+                "card " + std::to_string(card) + "'s run ended: " + why +
+                    "; the oldest call not done is " + described(open),
+                lock
+            );
+            return true;
+        }
         explanation_ = std::move(text);
         explained_ = call;
         say(failure_of(call, open_[call % KNQ_LINES]) + log_, lock);

@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+from komorebi.errors import KomorebiError
+
 from komorebi_nn import session, stuck
 
 SWITCH = {"code": "deadline", "where": "programswitch", "slot": 3, "sequence": 9}
@@ -85,6 +87,31 @@ def test_another_error_is_named(monkeypatch):
     """Not a deadline: the dispatcher's own words."""
     why, _, _ = ended(monkeypatch, error=2, error_name="IDLE", where_name="serve")
     assert why == "IDLE in serve"
+
+
+def test_a_late_command_not_looked_at_is_the_runs_end(monkeypatch):
+    """The dispatcher reads the cores of what it gives up alone: what it read before is
+    another command's, and not told as this one's."""
+    asked = []
+    cards = SimpleNamespace(
+        run=SimpleNamespace(island=lambda i: "run"),
+        told={},
+        _class_of=lambda field: None,
+    )
+    monkeypatch.setattr(stuck, "late", lambda run: (9, [core(0, {"reader": "data"})]))
+    monkeypatch.setattr(stuck, "ending", asked.append)
+    assert "core 0: reader waits in data" in session.Cards.waited(cards, 0, 0)
+    assert session.Cards.waited(cards, 0, 0) == "" and asked == ["run"]
+
+
+def test_a_stop_that_failed_is_told(monkeypatch):
+    """The cores did not end: nothing was read, and the stop's own error is said."""
+
+    def nothing():
+        raise KomorebiError("valid only after run.stop() reads the cores")
+
+    run = SimpleNamespace(result=nothing)
+    assert "could not be read" in stuck.after_stop(run, None)
 
 
 def test_a_run_that_left_nothing_to_read_is_told(monkeypatch):

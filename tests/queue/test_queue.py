@@ -226,14 +226,16 @@ def test_a_loop_that_reads_nothing_is_told(made):
     assert good.failure() is None and len(queue.said()) == 1
 
 
-@pytest.mark.parametrize("cards", [1, 2])
+@pytest.mark.parametrize("cards, more", [(1, 0), (1, 10), (1, 20), (2, 0), (2, 10)])
 @pytest.mark.parametrize("load", [False, True])
-def test_a_run_that_ended_is_told_at_once(made, cards, load):
+def test_a_run_that_ended_is_told_at_once(made, cards, more, load):
     """A command its cores do not leave, or the load behind a class that left a buffer
     uneven, ends the dispatcher: no event comes, and the wait does not sit out its
     limit; the error names the class, whose own command was done."""
     probe, library, folder = made
-    queue = builds.simulated(probe, library, folder, cards, 90 + 2 * load + cards)
+    queue = builds.simulated(
+        probe, library, folder, cards, 100 + more + 2 * load + cards
+    )
     late = queue.empty(1, True)
     if load:
         queue.stuck()
@@ -241,6 +243,7 @@ def test_a_run_that_ended_is_told_at_once(made, cards, load):
     else:
         queue.hang(late, 1)
     began = time.monotonic()
+    # told late by the dispatcher or not: the run's end is what is said, once
     with pytest.raises(probe.Error, match="'s run ended: a load in program") as said:
         queue.synchronize()
     assert time.monotonic() - began < 3
