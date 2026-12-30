@@ -74,7 +74,12 @@ namespace knn {
         }
 
         plan::Window window_of(const Window& window) {
-            return {list(window.stride), list(window.pad_low), list(window.dilation)};
+            return {
+                list(window.stride),
+                list(window.pad_low),
+                list(window.dilation),
+                window.adjoint
+            };
         }
 
         std::vector<Tensor> given(std::initializer_list<Tensor> tensors) {
@@ -1597,9 +1602,17 @@ namespace knn {
     }
 
     void CardDevice::weigh(const Operand& x, const Weighing& how, const Operand& out) {
-        const bool done = windowed("weigh", x, out, {}, {how.id}, [&] {
-            return table_of(how);
-        }, how.each);
+        const bool done = windowed(
+            "weigh",
+            x,
+            out,
+            {},
+            {how.id},
+            [&] {
+                return table_of(how);
+            },
+            how.each
+        );
         if (!done) {
             throw std::runtime_error("weigh: a card's cores have less memory");
         }

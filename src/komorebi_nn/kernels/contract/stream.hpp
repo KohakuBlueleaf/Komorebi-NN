@@ -83,7 +83,7 @@ namespace nn {
         uint32_t lanes,
         uint32_t cells
     ) {
-        const Group group{x, strip.first, 0, 1, 1, strip.count};
+        const Group group{small(x), small(strip.first), 0, 1, 1, small(strip.count)};
         return {
             group,
             grid_x,

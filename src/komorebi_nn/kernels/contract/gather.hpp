@@ -70,6 +70,13 @@ namespace nn {
         uint32_t told_ = 0;  // the length the read's register holds
     };
 
+    constexpr uint32_t kStages = 2;  // the plan's most, and the pages of these tokens
+
+    // Tokens of a product whose cores select in turns.
+    struct SelectTokens {
+        uint32_t sources = 0, made = 0;  // a chunk's source tiles are here; it is made
+    };
+
     class Gather {
     public:
         static constexpr uint32_t kTilesAStep = 4;  // the mover looks up between them
@@ -81,7 +88,8 @@ namespace nn {
             const Seat& here,
             uint32_t arena,
             uint64_t self,
-            uint32_t lane
+            uint32_t lane,
+            const SelectTokens& tokens
         ) :
             p_(p),
             here_(here),
@@ -93,7 +101,8 @@ namespace nn {
             ),
             zero_(arena + p.at_zero + lane * kZeroBytes),
             self_(self),
-            line_(16u << item_shift(pages_.type)) {
+            line_(16u << item_shift(pages_.type)),
+            tokens_(tokens) {
             if (!p.gather || p.selects || lane >= p.hands) {
                 return;  // no hand of the plan: past the zeros the source rows begin
             }
@@ -102,9 +111,10 @@ namespace nn {
             }
         }
 
-        // Begins to make a whole chunk at `to`.
-        uint32_t begin(const Chunk& chunk, uint32_t to) {
-            to_ = to;
+        // Begins to make a whole chunk at `to`, or to read what compute makes stage
+        // `place` of.
+        uint32_t begin(const Chunk& chunk, uint32_t to, uint32_t place) {
+            to_ = takes_turns(p_) ? raw_ + place * raw_bytes(p_) : to;
             run_ = chunk.block.run;
             const bool of_b = p_.gather == kOfB;
             const Band& lines = of_b ? chunk.block.columns : chunk.block.rows;
@@ -129,12 +139,14 @@ namespace nn {
             }
             if (p_.selects) {
                 table_at_ = (
-                    of_b
-                        ? to + p_.at_table
-                        : table_ - p_.at_table + part_at(p_, chunk.block.row_block)
+                    part_at(p_, table_ - p_.at_table, to_, chunk.block.row_block)
                 );
             }
-            if (part == held_ && !selects_b(p_)) {
+            if (takes_turns(p_)) {
+                part = part * p_.pieces + piece_;
+                piece_ = 0;
+            }
+            if (part == held_ && (!p_.selects || p_.tables != 0)) {
                 start_rows();
             } else {
                 held_ = part;
@@ -166,7 +178,7 @@ namespace nn {
                     for (uint32_t i = 0; i < kRowsAStep && state_ == kRows; ++i) {
                         read_row();
                     }
-                    return !p_.selects || state_ == kRows;
+                    return !p_.selects || takes_turns(p_) || state_ == kRows;
                 case kRowsCome:
                     if (landed()) {
                         NN_SINCE(kReads, asked_);
@@ -174,10 +186,28 @@ namespace nn {
                     }
                     return true;
                 default:
+                    if (takes_turns(p_)) {  // a chunk of padding too, which reads none
+                        // Compute tells of a chunk before it takes its token out.
+                        if (unread(tokens_.sources) == kStages) {
+                            return true;
+                        }
+                        cb_push_back(tokens_.sources, 1);
+                    }
                     if (p_.selects) {
                         return false;  // compute makes them
                     }
                     return p_.gather == kOfB ? make_tiles<true>() : make_tiles<false>();
+            }
+        }
+
+        // Whether the oldest chunk under way is made, or its rows are here.
+        bool made() const {
+            return takes_turns(p_) ? unread(tokens_.made) != 0 : landed();
+        }
+
+        void finish() {
+            if (takes_turns(p_)) {
+                cb_pop_front(tokens_.made, 1);
             }
         }
 
@@ -315,6 +345,7 @@ namespace nn {
         const uint32_t table_, raw_, zero_;
         const uint64_t self_;
         const uint32_t line_;  // bytes of a row of a face
+        const SelectTokens tokens_;
         uint32_t held_ = ~0u;  // the part of the table that is in L1
         uint32_t table_at_ = table_;
         uint32_t to_ = 0, left_ = 0,

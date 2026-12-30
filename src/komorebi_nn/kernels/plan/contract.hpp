@@ -83,11 +83,16 @@ namespace nn::plan {
         // and a tap of a row of tiles, of which only some columns may be the block's.
         double run = 25, tap = 90;
         double clear = 678;  // a tile's padding made zero
+
         // Of what compute selects: a tile packed, and one source of it; up to four
-        // tiles side by side, and the least of one of their sources; a chunk. `picks`:
-        // the sources of a tile of the plan's, on average.
-        double pack = 40, pick = 36, some = 80, least = 90, selecting = 4000;
-        double picks = 0;
+        // tiles side by side, and the least of one of their sources; a chunk.
+        struct Select {
+            double pack, pick, some, least, chunk;
+        };
+
+        Select alone{40, 36, 80, 90, 4000};
+        Select in_turns{0, 32.5, 97, 65, 1700};  // from marks around it on the cores
+        double picks = 0;  // the sources of a tile of the plan's, on average
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 64, along = 70, over = 108, sent = 40;
         double link = 111;    // for each copy that a link of the grid passes on
@@ -136,12 +141,18 @@ namespace nn::plan {
 
     // The cores that take the same tiles of a.
     inline uint32_t cores_of_a(const Product& p) {
-        return selects_a(p) ? 1 : column_bands(p);
+        return selects_a(p) && !takes_turns(p) ? 1 : column_bands(p);
+    }
+
+    // Of a core's chunks of a the share that it selects, of those of its row.
+    inline double turns_of(const Product& p) {
+        const uint32_t chunks = chunks_of(p);
+        return double(up(chunks, cores_of_a(p))) / chunks;
     }
 
     // The bands of rows of a, each read once.
     inline double groups_of_a(const Product& p) {
-        const uint32_t alone = selects_a(p) ? column_bands(p) : 1;
+        const uint32_t alone = column_bands(p) / cores_of_a(p);
         return double(p.cells) * row_bands(p) * p.split_x * p.split_y * alone;
     }
 
@@ -221,7 +232,7 @@ namespace nn::plan {
         place(
             p.at_turned,
             !wide
-                ? (p.a.turned || selects_a(p) ? a : 0)
+                ? (p.a.turned || (selects_a(p) && !takes_turns(p)) ? a : 0)
                 : p.a.turned || p.a.type != kFp32
                     ? uint64_t(p.block_m) * inner * kSumBytes
                     : 0
@@ -244,13 +255,13 @@ namespace nn::plan {
                 p.stages_b
         );
         if (p.selects) {
-            const bool of_b = gathers_b(p);
+            const bool of_b = gathers_b(p), turns = takes_turns(p);
             const Copies::Picks& picks = (
-                copies->picks(of_b ? p.block_c : p.block_m, of_b ? p.fan : p.block_t)
+                copies->picks(
+                    of_b ? p.block_c : p.block_m, of_b ? p.fan : p.block_t, turns
+                )
             );
             const uint32_t wide = of_b ? copies->touched(p).most : p.block_c;
-            // Of b each chunk's part lies behind its tiles.
-            const uint32_t many = of_b ? 0 : std::min<uint32_t>(p.down, p.slots_a + 1);
             p.raw_rows = picks.rows;
             p.raw_wide = wide;
             p.patterns = up(picks.words, 16) * 64;
@@ -262,8 +273,13 @@ namespace nn::plan {
             }
             p.table_pages = pages;
             p.table_each = 1;
-            p.tables = many;
-            place(p.at_table, uint64_t(many) * pages * kTablePage);
+            // Of b, and in turns, each chunk's part lies behind its tiles.
+            p.tables = of_b || turns ? 0 : std::min<uint32_t>(p.down, p.slots_a + 1);
+            place(p.at_table, uint64_t(p.tables) * pages * kTablePage);
+            if (p.tables == 0) {
+                p.at_table = uint32_t(p.raw_rows) * p.raw_wide * tile_bytes(kBf16);
+            }
+            place(p.at_raw, turns ? uint64_t(raw_bytes(p)) * p.stages_a : 0);
         } else if (p.gather) {
             const uint32_t lines = gathers_b(p) ? p.block_c : p.block_m;
             const uint32_t taps = gathers_b(p) ? p.fan : p.block_t;
@@ -289,13 +305,12 @@ namespace nn::plan {
                     tile_bytes(gathers_b(p) ? p.b.type : p.a.type) * p.hands
             );
         }
-        const uint32_t source = uint32_t(p.raw_rows) * p.raw_wide * tile_bytes(kBf16);
-        p.chunk_a = selects_a(p) ? source : a;
-        p.chunk_b = b;
-        if (selects_b(p)) {
-            p.at_table = source;
-            p.chunk_b = source + p.table_pages * kTablePage;
-        }
+        p.chunk_a = (
+            selects_a(p) && !takes_turns(p)
+                ? uint32_t(p.raw_rows) * p.raw_wide * tile_bytes(kBf16)
+                : a
+        );
+        p.chunk_b = selects_b(p) ? raw_bytes(p) : b;
         place(p.at_a, uint64_t(p.chunk_a) * p.slots_a);
         place(p.at_b, uint64_t(p.chunk_b) * p.slots_b);
         return at <= arena;
@@ -311,10 +326,11 @@ namespace nn::plan {
     }
 
     // A tile that compute selects, of chunks of `channels` tiles of them.
-    inline double select_of(const Costs& costs, uint32_t channels) {
+    inline double select_of(const Product& p, const Costs& costs, uint32_t channels) {
+        const Costs::Select& at = takes_turns(p) ? costs.in_turns : costs.alone;
         const double wide = double(channels) / up(channels, 4);
-        const double source = std::max(costs.pick, costs.least / wide);
-        return costs.pack + costs.some / wide + costs.picks * source;
+        const double source = std::max(at.pick, at.least / wide);
+        return at.pack + at.some / wide + costs.picks * source;
     }
 
     // The cycles of a core's compute.
@@ -343,7 +359,16 @@ namespace nn::plan {
         if (p.a.turned) {
             cycles += (up(p.rows, row_bands(p)) * k * p.turns * p.across * costs.turn);
         }
-        if (p.selects) {
+        if (takes_turns(p)) {
+            const double tiles = up(p.rows, row_bands(p)) * k;
+            cycles += (
+                turns_of(p) *
+                (
+                    tiles * select_of(p, costs, p.block_c) +
+                    chunks_of(p) * costs.in_turns.chunk
+                )
+            );
+        } else if (p.selects) {
             const bool of_b = gathers_b(p);
             const double times = of_b && p.held_b ? 1.0 / p.down : 1.0;
             const double tiles = (
@@ -353,7 +378,8 @@ namespace nn::plan {
             );
             const uint32_t wide = of_b ? up(p.block_n, p.fan) : p.block_c;
             cycles += (
-                tiles * select_of(costs, wide) + chunks_of(p) * times * costs.selecting
+                tiles * select_of(p, costs, wide) +
+                chunks_of(p) * times * costs.alone.chunk
             );
         }
         if (p.biased && !p.joined) {
@@ -412,7 +438,8 @@ namespace nn::plan {
             );
         };
         const uint32_t cores = uint32_t(p.share_x) * p.share_y;
-        Sends sends{selects_a(p) ? 0 : cast(p.rect_x, p.rect_y), 0};
+        const bool alone = selects_a(p) && !takes_turns(p);
+        Sends sends{alone ? 0 : cast(p.rect_x, p.rect_y), 0};
         if (p.rect_x > 1 && p.rect_y > 1) {
             // To one core after another: the copies of all casters that stand side by
             // side pass the link behind the last of them.
@@ -471,13 +498,21 @@ namespace nn::plan {
         // that share none begin at channels of their own (Seat::first_group).
         const Hot& of(const Product& p) {
             const uint32_t many = p.cells * copies_of_b(p);
-            const auto [at, added] = known_.try_emplace({many, p.groups, p.block_c});
+            // In turns the shares of the channels are read side by side too.
+            const uint32_t shares = takes_turns(p) ? p.split_x * p.split_y : 1;
+            const auto [at, added] = known_.try_emplace({
+                many,
+                p.groups,
+                p.block_c,
+                shares
+            });
             if (added) {
                 std::vector<uint32_t> pages;
                 for (uint32_t i = 0; i < many; ++i) {
                     const uint32_t first = i * p.groups / many * p.block_c;
-                    for (uint32_t c = 0; c < p.block_c; ++c) {
-                        pages.push_back(first + c);
+                    for (uint32_t c = 0; c < p.block_c * shares; ++c) {
+                        const Band share = band(p.channels, shares, c / p.block_c);
+                        pages.push_back(share.first + first + c % p.block_c);
                     }
                 }
                 const uint32_t columns = gathers_b(p) ? p.columns / p.fan : p.columns;
@@ -491,7 +526,7 @@ namespace nn::plan {
 
     private:
         const uint32_t banks_;
-        std::map<std::array<uint32_t, 3>, Hot> known_;
+        std::map<std::array<uint32_t, 4>, Hot> known_;
     };
 
     // Bytes of the operands that all cores read, a bank's waits counted in.
@@ -541,6 +576,9 @@ namespace nn::plan {
                 (p.held_a ? p.turns : chunks_of(p)) * groups_of_a(p) *
                 (p.selects ? 1 : costs.gathered)
             );
+            if (takes_turns(p)) {  // each chunk its part of the table
+                a += p.table_pages * chunks_of(p) * groups_of_a(p);
+            }
             gathered = a;
         }
         return {
@@ -548,6 +586,42 @@ namespace nn::plan {
             b * tile_bytes(p.b.type) * (1 + (hot.b - 1) * costs.hot),
             gathered
         };
+    }
+
+    // The time of the products of cores that select in turns, from the command's start:
+    // `cast`: a tile's; `round`: the first chunks of all rows are read; `held`: compute
+    // waits as long for what is held; `compute`: the products and this core's turns.
+    inline double chain_in_turns(
+        const Product& p,
+        const Costs& costs,
+        double cast,
+        double round,
+        double held,
+        double compute
+    ) {
+        const double tiles = double(p.block_m) * p.block_t * p.block_c;
+        const double select = (
+            tiles * select_of(p, costs, p.block_c) + costs.in_turns.chunk
+        );
+        const double chunks = chunks_of(p);
+        const double row = cores_of_a(p);
+        const double used = compute / chunks;
+        // The network serves the rows near its start first. The last ones wait while
+        // those ask for more: for all, unless one cast of b, of a few places, serves
+        // them together.
+        const double all = std::ceil(chunks / row);
+        const double most = (
+            p.held_b || copies_of_b(p) > 1
+                ? all
+                : std::min(all, std::max(2.0, std::ceil(p.slots_b / row)))
+        );
+        const double load = std::min(1.0, round / (used * row));
+        const double waited = round * (1 + (most - 1) * load);
+        // A core selects `slots_a` chunks ahead of its products: a chunk is here a
+        // selection, a cast and a chunk's products after the one before those.
+        const double each = tiles * cast + select + used - turns_of(p) * select;
+        const double selected = each * (1 + (chunks - 1) / (p.slots_a + 1));
+        return std::max(waited, held) + std::max(tiles * cast + compute, selected);
     }
 
     // The time of `p`, its blocks and their feed chosen.
@@ -678,20 +752,17 @@ namespace nn::plan {
         );
 
         // Compute waits for the first chunks, and the last block's writes for it.
-        const double first = (
+        const double first = ((
+            (takes_turns(p)  // of each core of a row: all are read at once
+                 ? bytes_a * std::min(cores_of_a(p), chunks_of(p)) / chunks_of(p)
+                 : selects_a(p) ? bytes_a / chunks_of(p)
+                                : p.block_m * inner * size_a * groups_a) +
             (
-                (
-                    selects_a(p)
-                        ? bytes_a / chunks_of(p)
-                        : p.block_m * inner * size_a * groups_a
-                ) +
-                (
-                    selects_b(p)
-                        ? bytes_b * served(p, p.held_b) / chunks_of(p)
-                        : p.block_n * inner * size_b * groups_b
-                )
+                selects_b(p)
+                    ? bytes_b * served(p, p.held_b) / chunks_of(p)
+                    : p.block_n * inner * size_b * groups_b
             )
-        );
+        ));
         const double begins = std::max({
             std::min(first, bytes_a + bytes_b) / costs.dram,
             p.held_a ? costs.held * refill_a : 0,
@@ -704,18 +775,25 @@ namespace nn::plan {
         const double behind = (
             makes ? costs.behind * copies->runs() * (e.dram - writes) : 0
         );
+        const double chain = (
+            takes_turns(p)
+                ? chain_in_turns(
+                    p, costs, sends.a, first / costs.dram, begins, e.compute
+                )
+                : begins + e.compute
+        );
         // The movers go on from the start, compute once it has something to multiply.
-        const double together = beside({
-            begins + e.compute,
-            e.dram - writes,
-            noc_a,
-            noc_b,
-            e.movers + behind,
-            cast_a,
-            cast_b,
-            places_a,
-            places_b
-        });
+        const double together = beside(
+            {chain,
+             e.dram - writes,
+             noc_a,
+             noc_b,
+             e.movers + behind,
+             cast_a,
+             cast_b + (takes_turns(p) ? make_b / makers_b : 0),  // one mover does both
+             places_a,
+             places_b}
+        );
         e.cycles = costs.start + together + stalls + writes;
         return e;
     }
@@ -734,10 +812,12 @@ namespace nn::plan {
 
     constexpr uint32_t kMostInner = 128;  // tiles of a chunk along the channels and taps
 
+    constexpr uint32_t kMostPieces = 24;  // of one with some of the taps
+
     // The sizes of a chunk worth trying: all taps of some channel tiles, or some taps
-    // of one.
+    // of one, or where cores select in turns of a few.
     inline std::vector<std::pair<uint32_t, uint32_t>> chunk_sizes(
-        uint32_t taps, uint32_t channels
+        uint32_t taps, uint32_t channels, bool in_turns
     ) {
         std::vector<std::pair<uint32_t, uint32_t>> sizes;
         uint32_t last = 0;
@@ -752,6 +832,11 @@ namespace nn::plan {
             }
         }
         for (uint32_t parts = 1; taps > 1 && parts <= taps; parts += up(parts, 3)) {
+            for (uint32_t c = std::min(channels, 8u); in_turns && c > 1; --c) {
+                if (parts > 1 && up(taps, parts) * c <= kMostPieces) {
+                    sizes.push_back({up(taps, parts), c});
+                }
+            }
             if (parts > 1 || last == 0) {
                 sizes.push_back({up(taps, parts), 1});
             }
@@ -776,7 +861,7 @@ namespace nn::plan {
             uint8_t& parts,
             uint8_t& stages
         ) {
-            const bool whole = gathers && p.selects;  // no tiles of the operand's
+            const bool whole = gathers && p.selects && cores == 1;  // no tiles of it
             const uint32_t streamed = held ? p.turns : chunks;
             const bool alone = cores == 1;
             in_l1 = (
@@ -876,7 +961,9 @@ namespace nn::plan {
         const uint64_t inner = p.block_t * p.block_c, chunks = chunks_of(p);
         const bool one = p.groups * p.pieces == 1;
         const uint64_t a = (
-            selects_a(p) || (one && p.down == 1) ? 1 : std::min<uint64_t>(2, chunks)
+            (selects_a(p) && !takes_turns(p)) || (one && p.down == 1)
+                ? 1
+                : std::min<uint64_t>(2, chunks)
         );
         const uint64_t b = (
             selects_b(p) || (one && p.across == 1) ? 1 : std::min<uint64_t>(2, chunks)
@@ -1084,8 +1171,8 @@ namespace nn::plan {
             p.turns * chunks * costs.chunk +
             (
                 p.selects
-                    ? (gathers_b(p) ? floor.n * p.turns : floor.m) * c * p.taps *
-                        select_of(costs, 4)
+                    ? (gathers_b(p) ? floor.n * p.turns : floor.m / cores_of_a(p)) * c *
+                        p.taps * select_of(p, costs, 4)
                     : 0
             ) +
             sums *
@@ -1135,7 +1222,7 @@ namespace nn::plan {
                 copies->need(block_m, p.taps).read * k / p.taps * p.turns * down
             );
             read = each * groups_of_a(p);
-            make = each * costs.issue;
+            make = each * costs.issue / cores_of_a(p);
         } else if (p.gather) {
             const double groups = double(p.cells) * row_bands(p) * shares;
             read = (
@@ -1234,7 +1321,7 @@ namespace nn::plan {
             }
             return now.cycles < 1e30;
         };
-        for (const auto& [taps, channels] : chunk_sizes(p.taps, c)) {
+        for (const auto& [taps, channels] : chunk_sizes(p.taps, c, takes_turns(p))) {
             if (taps == p.taps && channels == c) {  // one operand is held, one streams
                 for (const uint32_t steps : cuts_of(m)) {
                     consider(steps, 1, taps, channels);
@@ -1244,7 +1331,7 @@ namespace nn::plan {
                 }
             }
         }
-        const auto sizes = chunk_sizes(p.taps, c);
+        const auto sizes = chunk_sizes(p.taps, c, takes_turns(p));
         const auto least = [&](uint32_t down, uint32_t across) {
             const uint32_t block_m = std::min(up(m, down), 255u);
             const uint32_t block_n = up(n >> p.pairs, across) << p.pairs;
@@ -1397,7 +1484,7 @@ namespace nn::plan {
             const double turns = up(p.runs, cells);
             if (
                 rows > p.rows || columns > p.columns >> p.pairs ||
-                shares > p.channels || turns > 65535
+                shares > p.channels || turns > 65535 || (takes_turns(p) && columns == 1)
             ) {
                 continue;
             }
@@ -1640,6 +1727,10 @@ namespace nn::plan {
         return true;
     }
 
+    // How much shorter the estimate in turns must be than the other ways': measured,
+    // where it was the shorter one the two were off by up to 1.24 against each other.
+    constexpr double kSurer = 1.25;
+
     // The products one card has planned, by all but their addresses: cores, blocks, and
     // the table of copies, which stays in the card's memory.
     class Products {
@@ -1664,9 +1755,13 @@ namespace nn::plan {
             made_.clear();
         }
 
-        // The plan of `p`, whose addresses are 0, for `source` where it is not null.
-        const Made& of(Product p, const RowSource* source, const Card& card) {
+        // The plan of `p`, whose addresses are 0, for `source` where it is not null;
+        // `turns`: the cores of a row may select in turns.
+        const Made& of(
+            Product p, const RowSource* source, const Card& card, bool turns = false
+        ) {
             std::vector<uint8_t> key = bytes_of(p);
+            key.push_back(turns);
             if (source) {
                 const auto add = [&](int64_t value) {
                     const auto* from = reinterpret_cast<const uint8_t*>(&value);
@@ -1727,6 +1822,18 @@ namespace nn::plan {
                     time = now;
                     p = other;
                 }
+                if (of_a && turns) {
+                    other = whole;
+                    other.selects = 2;
+                    const double less = std::min(time.cycles / kSurer, 1e30);
+                    const Estimate in_turns = (
+                        choose(other, cuts, card, costs, copies.get(), less)
+                    );
+                    if (in_turns.cycles < 1e30) {
+                        time = in_turns;
+                        p = other;
+                    }
+                }
             }
             if (time.cycles >= 1e30) {
                 throw std::runtime_error(
@@ -1756,7 +1863,8 @@ namespace nn::plan {
         Fidelity fidelity,
         const Card& card,
         Products& products,
-        std::vector<Command>& commands
+        std::vector<Command>& commands,
+        bool turns = false
     ) {
         p.gather = kNone;
         const bool of_b = p.fan != 0;
@@ -1797,7 +1905,9 @@ namespace nn::plan {
         const uint32_t gate = std::exchange(p.gate.address, 0);
         const uint32_t gate_bias = std::exchange(p.gate_bias.address, 0);
         const uint32_t total = std::exchange(p.total, 0);
-        const Products::Made& made = products.of(p, p.gather ? source : nullptr, card);
+        const Products::Made& made = (
+            products.of(p, p.gather ? source : nullptr, card, turns)
+        );
         p = made.product;
         for (int i = 0; i < 4; ++i) {
             parts[i]->address = addresses[i];
@@ -2318,6 +2428,7 @@ namespace nn::plan {
     // The window of a convolution, one value for each spatial dimension.
     struct Window {
         std::vector<int64_t> stride, before, dilation;
+        bool adjoint = false;  // of a gradient to x, or of a transposed convolution
     };
 
     // The rows of an image x [N, C, ..] that the taps of a `kernel` meet, by the pixels
@@ -2549,7 +2660,9 @@ namespace nn::plan {
             plan_move(from.sizes, from, to, card, commands);
         }
         const Estimate time = (
-            plan_product(p, &source, fidelity, card, products, commands)
+            plan_product(
+                p, &source, fidelity, card, products, commands, !window.adjoint
+            )
         );
         if (aside) {
             plan_move(apart.sizes, apart, lies, card, commands);

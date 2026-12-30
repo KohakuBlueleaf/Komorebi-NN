@@ -260,7 +260,7 @@ namespace nn {
                 case kSummed:
                     if (
                         unread(summed_) == 0 ||
-                        (number_ != 0 && cell(cells_, kEmptied) != here_.shares - 1)
+                        (number_ != 0 && cell(cells_, kEmptied) != here_.shares - 1u)
                     ) {
                         return false;
                     }
@@ -281,7 +281,7 @@ namespace nn {
                     state_ = kOthers;
                     return true;
                 case kOthers:
-                    if (cell(cells_, kArrived) != here_.shares - 1) {
+                    if (cell(cells_, kArrived) != here_.shares - 1u) {
                         return false;
                     }
                     set_cell(cells_, kArrived, 0);
