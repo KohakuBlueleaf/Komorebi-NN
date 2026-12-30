@@ -350,6 +350,74 @@ namespace nn {
             return packed();
         }
 
+        // The chunk's a: each tile a sum of patterns of zeros and ones times tiles of
+        // the source, at `from`, whose values this leaves as they are.
+        __attribute__((noinline)) bool select(const Chunk& chunk, uint32_t from) {
+            settle();
+            // Math reads the table's counts too: unpack, which alone waited for the
+            // chunk and has the arena's address, tells it where.
+            uint32_t table = arena_ + part_at(p_, chunk.block.row_block);
+            UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, table)));
+            MATH((table = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
+            invalidate_l1_cache();
+            const uint32_t left = formats_.b4, right = formats_.a[0];
+            const uint32_t patterns = table + p_.patterns;
+            const uint32_t channels = chunk.channels.count;
+            const uint32_t tiles = chunk.block.rows.count * chunk.taps.count;
+            const uint32_t line = channels * tile_bytes(kBf16);
+            const uint32_t* at = (reinterpret_cast<const uint32_t*>(uintptr_t(table)));
+#if !defined(TRISC_PACK)
+            at += at[chunk.piece];
+            at += 1 + *at;
+#endif
+            reconfig_data_format<SrcOrder::Reverse>(left, right);
+            pack_reconfig_data_format(right);
+            pack_reconfig_l1_acc(0);
+            write_at(right, arena_ + p_.at_turned);
+            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(right, 1)));
+            uint32_t shape = 0;
+            for (uint32_t tile = 0; tile < tiles; ++tile) {
+#if defined(TRISC_PACK)
+                const uint32_t count = 0;  // not pack's, which does not wait for them
+#else
+                const uint32_t count = *at++;
+#endif
+                for (uint32_t c = 0; c < channels; c += kDstTiles) {
+                    const uint32_t some = channels - c;
+                    const uint32_t wide = some < kDstTiles ? some : kDstTiles;
+                    if (wide != shape) {
+                        shape = wide;
+                        UNPACK((llk_unpack_AB_matmul_init(left, right, 0, wide, 1, 1)));
+                        MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
+                            left, right, 0, wide, 1
+                        )));
+                    }
+                    tile_regs_acquire();
+                    for (uint32_t k = 0; k < count; ++k) {
+                        UNPACK(({
+                            read_at(left, patterns + (at[k] >> 16) * kPatternBytes);
+                            read_at(
+                                right,
+                                from + (at[k] & 0xFFFF) * line + c * tile_bytes(kBf16)
+                            );
+                            llk_unpack_AB_matmul(left, right, 0, 0, wide, 1, 1);
+                        }));
+                        MATH((llk_math_matmul<MathFidelity::HiFi4, MM_THROTTLE>(
+                            0, wide, 1
+                        )));
+                    }
+                    tile_regs_commit();
+                    tile_regs_wait();
+                    for (uint32_t i = 0; i < wide; ++i) {
+                        pack_tile<true>(i, right, tile * channels + c + i);
+                    }
+                    tile_regs_release();
+                }
+                at += count;
+            }
+            return packed();
+        }
+
         // `count` tiles of buffer `in` as fp32 tiles at `to`, transposed or as they
         // are.
         bool widen(
@@ -548,8 +616,7 @@ namespace nn {
             const uint32_t each = uint32_t(p_.block_t) * p_.block_c;
             uint32_t a = (
                 arena_ + p_.at_a +
-                at / served(p_, p_.held_a) % p_.slots_a * p_.block_m * each *
-                    tile_bytes(p_.a.type)
+                at / served(p_, p_.held_a) % p_.slots_a * chunk_of_a(p_)
             );
             const uint32_t b = (
                 arena_ + p_.at_b +
@@ -570,6 +637,14 @@ namespace nn {
             }
             if (wide_sums) {
                 return multiply_wide(chunk, a, b, more);
+            }
+            if (p_.selects) {
+                if (
+                    !NN_TIMED(kChunkA, feed_a_.need(compute_, 1)) || !select(chunk, a)
+                ) {
+                    return false;
+                }
+                a = arena_ + p_.at_turned;
             }
             if (p_.a.turned) {
                 if (!turn(a, rows * inner)) {

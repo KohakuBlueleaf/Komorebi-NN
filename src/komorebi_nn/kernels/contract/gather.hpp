@@ -94,7 +94,7 @@ namespace nn {
             zero_(arena + p.at_zero + lane * kZeroBytes),
             self_(self),
             line_(16u << item_shift(pages_.type)) {
-            if (!p.gather || lane >= p.hands) {
+            if (!p.gather || p.selects || lane >= p.hands) {
                 return;  // no hand of the plan: past the zeros the source rows begin
             }
             for (uint32_t at = 0; at < kZeroBytes; at += 4) {
@@ -128,6 +128,9 @@ namespace nn {
                 part = here_.row_band * p_.down + chunk.block.row_block;
                 piece_ = chunk.piece;
             }
+            if (p_.selects) {
+                table_at_ = table_ - p_.at_table + part_at(p_, chunk.block.row_block);
+            }
             if (part == held_) {
                 start_rows();
             } else {
@@ -138,7 +141,7 @@ namespace nn {
                     room_.take(1);
                     noc_async_read_one_packet(
                         page_noc(p_.table, first + i, kTablePage, 0),
-                        table_ + i * kTablePage,
+                        table_at_ + i * kTablePage,
                         kTablePage
                     );
                 }
@@ -160,7 +163,7 @@ namespace nn {
                     for (uint32_t i = 0; i < kRowsAStep && state_ == kRows; ++i) {
                         read_row();
                     }
-                    return true;
+                    return !p_.selects || state_ == kRows;
                 case kRowsCome:
                     if (landed()) {
                         NN_SINCE(kReads, asked_);
@@ -168,6 +171,9 @@ namespace nn {
                     }
                     return true;
                 default:
+                    if (p_.selects) {
+                        return false;  // compute makes them
+                    }
                     return p_.gather == kOfB ? make_tiles<true>() : make_tiles<false>();
             }
         }
@@ -179,7 +185,7 @@ namespace nn {
     private:
         void start_rows() {
             // The table begins with where each piece's part does.
-            rows_at_ = table_ + *l1_words(table_ + piece_ * 4) * 4;
+            rows_at_ = table_at_ + *l1_words(table_at_ + piece_ * 4) * 4;
             sources_ = *l1_words(rows_at_);
             rows_at_ += 4;
             runs_ = rows_at_ + sources_ * 4;
@@ -205,6 +211,12 @@ namespace nn {
                     static_cast<int32_t>(channels_.first + c) * pages_.column
                 );
                 const uint64_t from = page_noc(pages_.address, page, 4 * face, 0);
+                if (p_.selects) {
+                    const uint32_t tile = place * channels_.count + c;
+                    room_.take(1);
+                    noc_async_read_one_packet(from, to_ + tile * 4 * face, 4 * face);
+                    continue;
+                }
                 const uint32_t near = plane(c, 0) + place * 2 * face;
                 const uint32_t far = plane(c, 1) + place * 2 * face;
                 // The other faces are of the same bank and length.
@@ -301,6 +313,7 @@ namespace nn {
         const uint64_t self_;
         const uint32_t line_;  // bytes of a row of a face
         uint32_t held_ = ~0u;  // the part of the table that is in L1
+        uint32_t table_at_ = table_;
         uint32_t to_ = 0, left_ = 0,
                  run_ = 0;  // where the next tile goes, tiles to make
         uint32_t piece_ = 0, rows_at_ = 0, sources_ = 0, source_ = 0, runs_ = 0;
