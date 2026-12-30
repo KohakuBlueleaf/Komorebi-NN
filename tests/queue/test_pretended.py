@@ -234,6 +234,44 @@ def planned(script):
     assert ran.returncode == 0, f"{ran.returncode}: {ran.stderr[-2000:]}"
 
 
+# A load of a program gives up where a buffer still holds a token of a map before it, so
+# a command that takes them goes before each. Loads come of a class of the user's own
+# alone, also in a compiled graph; a formula and a map with rare functions have none.
+LOADS = """
+    import komorebi_nn
+    from komorebi_nn import _C
+    from pretended import GIVEN
+    LOAD, SETTLE, CLEAR, OWN = 240, 101, 102, 103  # handlers; program 5 is the user's
+    words = ((5, 64, OWN, 4), (0, 128, CLEAR, SETTLE), [-1, -2])
+    def own(x):
+        return _C.own("own", [x], list(x.shape), x.dtype, [words])
+    def loads_in(call):
+        torch.tt.synchronize()
+        GIVEN.clear()
+        call()
+        torch.tt.synchronize()
+        at = [i for i, (handler, _) in enumerate(GIVEN) if handler == LOAD]
+        for one, back in zip(at[::2], at[1::2], strict=True):
+            turn = [(SETTLE, 0), (LOAD, 5), (OWN, 5), (LOAD, 0), (CLEAR, 0)]
+            assert GIVEN[one - 1 : back + 2] == turn, GIVEN
+        return len(at)
+    x = torch.zeros(64, 64, device="tt", dtype=torch.bfloat16) + 0
+    assert loads_in(lambda: own(-x) + 1) == 2
+    assert loads_in(lambda: own(own(x))) == 4
+    graph = torch.compile(lambda x: own((x * 2).tanh() + x) * x + 1, backend="tt")
+    for _ in range(3):  # traced, recorded, given again
+        assert loads_in(lambda: graph(x)) == 2
+    maps = torch.compile(lambda x: (x * 2).tanh().erfinv() * x + 1, backend="tt")
+    for _ in range(3):
+        assert loads_in(lambda: maps(x)) == 0
+    assert loads_in(lambda: x.erfinv().lgamma()) == 0
+"""
+
+
+def test_every_load_comes_after_what_is_owed():
+    planned(LOADS)
+
+
 SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_PATCHES]
 
 
