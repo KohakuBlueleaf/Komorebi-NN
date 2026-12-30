@@ -148,6 +148,8 @@ namespace km {
         return nullptr;
     }
 
+    constexpr uint32_t kFirstRank = 120;  // the cards before this one have these
+
     struct Args {
         uint32_t me, control;
     };
@@ -160,14 +162,16 @@ namespace km {
             return args_;
         }
 
+        // From a rank among the cores of all cards; this is the second card.
         uint32_t core_of(uint32_t rank) const {
-            if (rank >= mine->cores) {
-                fail("wakes a core that is not there");
-            }
-            return rank;
+            return rank - kFirstRank;
         }
 
+        // `core`: among this card's own, as args().me.
         uint64_t core_noc(uint32_t core, uint32_t address) const {
+            if (core >= mine->cores) {
+                fail("writes to a core that is not there");
+            }
             return address - base + grid::kL1 + uint64_t(core) * grid::kL1Bytes;
         }
 

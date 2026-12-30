@@ -93,6 +93,12 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
     [
         # a block of keys is handed on before the core after has room for it
         ("flow_movers.hpp", "words_.told(kFlowRoom) < passed_ + 1", "false"),
+        # a core's rank on its card is taken for one among the cores of all cards
+        (
+            "flow_movers.hpp",
+            "core_.core_noc(rank, address)",
+            "core_.core_noc(core_.core_of(rank), address)",
+        ),
         # its place is filled again while compute still reads it
         ("flow_movers.hpp", "used - before_ - at_.tokens()", "0"),
         # the core after is told of a block that has not left: it may hear of it first

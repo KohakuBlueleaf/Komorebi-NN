@@ -67,7 +67,7 @@ namespace nn {
         }
 
         uint64_t noc_of(uint32_t rank, uint32_t address) const {
-            return core_.core_noc(core_.core_of(rank), address);
+            return core_.core_noc(rank, address);
         }
 
     private:
