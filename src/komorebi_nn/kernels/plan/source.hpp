@@ -470,6 +470,18 @@ namespace nn::plan {
                     }
                 }
             }
+            // Tile rows of the same sources can take other rows of them, at an edge.
+            for (int n = 0; n < 2 && periods_[n] != 0; ++n) {
+                for (int64_t i = periods_[n]; i < tiles_; ++i) {
+                    const auto at = picked_.begin() + starts_[i * taps_];
+                    const auto end = picked_.begin() + starts_[(i + 1) * taps_];
+                    const size_t was = starts_[(i - periods_[n]) * taps_];
+                    repeats_[n][i] = (
+                        repeats_[n][i] && std::equal(at, end, picked_.begin() + was)
+                    );
+                }
+            }
+            places_.clear();
         }
 
         // `pattern` as a tile of bfp4: ones share the exponent of their row of a face.
