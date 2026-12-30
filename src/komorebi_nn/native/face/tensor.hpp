@@ -89,6 +89,8 @@ namespace knn::face {
     // its pairs, with a last dim of 2.
     Input input(const at::Tensor& t);
     Input elements(const at::Tensor& t);
+    // The elements of `in` in row-major order, in a storage that lies in `shape`.
+    Tensor laid_as(const Dims& shape, const Input& in);
     // input() of an image: one kept as a view of another tensor, as channels_last makes
     // them, is laid out once, not by every convolution that reads it.
     Input image(const at::Tensor& t);

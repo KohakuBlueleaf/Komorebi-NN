@@ -624,9 +624,12 @@ namespace knn::face {
                 }
                 sizes.push_back(repeats[i] * own[i]);
             }
-            return (
-                make(bridge().move(elements(t.expand(wide))), sizes, self.scalar_type())
-            );
+            const Input in = elements(t.expand(wide));
+            Dims shape = dims(sizes);
+            if (self.is_complex()) {
+                shape.push_back(2);
+            }
+            return make(laid_as(shape, in), sizes, self.scalar_type());
         }
 
         T roll(const T& self, Ints shifts, Ints rolled) {
