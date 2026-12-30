@@ -29,7 +29,7 @@ from komorebi.session.dispatch.left import DriverFile
 
 from komorebi_nn import stuck
 from komorebi_nn.kernels.kernels import kernels_for
-from komorebi_nn.kernels.local import arena_bytes
+from komorebi_nn.kernels.local import arena_bytes, with_rare_steps
 
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
@@ -93,6 +93,7 @@ def families(opened):
     kernels = kernels_for(len(getattr(opened, "cards", "1")))  # a km.Session has one
     # ordered: a core takes the queue's commands one after another by itself
     made = kernels(session=opened, form="runtime", ordered=True, log=opened.log)
+    made = with_rare_steps(made)
     return [made.slots(count=1, home=True, service="shared")]
 
 

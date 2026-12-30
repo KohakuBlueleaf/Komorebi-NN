@@ -345,6 +345,11 @@ const char* nn_message() {
     return message.c_str();
 }
 
+// Whether a step's code is the overlay's (codes.h).
+int nn_rare_step(uint32_t code) {
+    return nn::rare_step(code);
+}
+
 // Both plan the call in `words` and return how many commands it has; -1: refused.
 int nn_plan_move(const int64_t* words, uint32_t cores, uint32_t scratch) {
     const View from = view_of(words), to = view_of(words);
@@ -583,7 +588,9 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         if (static_cast<Kernel>(kernel) == Kernel::map) {
             std::memcpy(l1 + nn::kBlockAt, block, bytes);
             nn::MapReader<Core> reader(core, arena, {kWork, kFreed, kDrained});
-            fine = reader.run(rank, cores);
+            fine = reader.run(rank, cores, [] {
+                return true;
+            });
         } else {
             nn::Move move;
             std::memcpy(&move, block, sizeof(move));
