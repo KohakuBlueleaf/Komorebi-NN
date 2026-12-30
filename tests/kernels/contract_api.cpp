@@ -122,6 +122,7 @@ int nn_plan_matmul(
     int with_plus,
     int tail,
     int with_gate,
+    int with_total,
     int fidelity,
     uint32_t cores,
     uint32_t scratch
@@ -131,18 +132,30 @@ int nn_plan_matmul(
     const View plus = with_plus ? view_of(words) : View{};
     const View second = with_gate ? view_of(words) : View{};
     const View line = with_gate && with_bias ? view_of(words) : View{};
+    const View total = with_total ? view_of(words) : View{};
     const Gate gate{
         with_gate ? &second : nullptr, with_gate && with_bias ? &line : nullptr
     };
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return into_tiles(out.store, card, commands, [&](const Store& to) {
-            const View *row = with_bias ? &bias : nullptr;
-            const View *sum = with_plus ? &plus : nullptr;
+            const View* row = with_bias ? &bias : nullptr;
+            const View* sum = with_plus ? &plus : nullptr;
             const auto how = static_cast<nn::Fidelity>(fidelity);
             const auto end = static_cast<nn::Tail>(tail);
             return (
                 plan_matmul(
-                    a, b, row, sum, end, gate, to, how, card, products, commands
+                    a,
+                    b,
+                    row,
+                    sum,
+                    end,
+                    gate,
+                    to,
+                    with_total ? &total.store : nullptr,
+                    how,
+                    card,
+                    products,
+                    commands
                 )
             );
         });
@@ -172,11 +185,11 @@ int nn_plan_conv(
     };
     return planned_product(cores, scratch, [&](const Card& card, Products& products) {
         return into_tiles(out.store, card, commands, [&](const Store& to) {
-            const View *line = with_bias ? &bias : nullptr;
-            const View *sum = with_plus ? &plus : nullptr;
+            const View* line = with_bias ? &bias : nullptr;
+            const View* sum = with_plus ? &plus : nullptr;
             const auto of = static_cast<nn::Fidelity>(fidelity);
-            return plan_conv(
-                x, w, line, sum, how, sizes, to, of, card, products, commands
+            return (
+                plan_conv(x, w, line, sum, how, sizes, to, of, card, products, commands)
             );
         });
     });
@@ -291,6 +304,10 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             );
             rows.emplace_back(p, here, arena + walk * nn::kArenaLeast, kInL1, 0);
         }
+        const uint64_t ones = kInL1 + arena + p.at_bias;
+        if (p.totals) {
+            nn::make_ones(arena + p.at_bias, p.b);
+        }
         std::vector<bool> summed(nn::blocks_of(p));
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {
             const nn::Chunk chunk(p, here, at);
@@ -304,8 +321,10 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             }
             const uint32_t made_b = at / nn::served(p, p.held_b);
             nn::Gather* const gather = &rows[made_b % walks];
-            nn::Chunks left(p, of_a, p.gather == nn::kOfA ? gather : nullptr, true);
-            nn::Chunks right(p, of_b, p.gather == nn::kOfB ? gather : nullptr, false);
+            nn::Gather* const of_rows = p.gather == nn::kOfA ? gather : nullptr;
+            nn::Gather* const of_columns = p.gather == nn::kOfB ? gather : nullptr;
+            nn::Chunks left(p, of_a, of_rows, true, ones);
+            nn::Chunks right(p, of_b, of_columns, false, ones);
             std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
             // One chunk may serve many blocks.
             fill_all(left, at / nn::served(p, p.held_a), p.parts_a, to_a);
@@ -372,16 +391,20 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             const nn::Column at = nn::column_of(p, p.bias, p.gate_bias, run, j);
             const uint32_t bytes = nn::tile_bytes(p.bias.type);
             const bool line = p.biased == nn::kBiasLine;
-            const uint32_t from = nn::page_noc(
-                at.address,
-                line ? at.page / 32 : at.page,
-                bytes,
-                line ? at.page % 32 * (bytes / 32) : 0
+            const uint32_t from = (
+                nn::page_noc(
+                    at.address,
+                    line ? at.page / 32 : at.page,
+                    bytes,
+                    line ? at.page % 32 * (bytes / 32) : 0
+                )
             );
-            value += value_at(
-                image + from +
-                    ((line ? c : item_of(0, c)) << nn::item_shift(p.bias.type)),
-                p.bias.type
+            value += (
+                value_at(
+                    image + from +
+                        ((line ? c : item_of(0, c)) << nn::item_shift(p.bias.type)),
+                    p.bias.type
+                )
             );
         }
         return value;
@@ -407,6 +430,22 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         const uint32_t j = tile % p.columns >> p.pairs, i = tile / p.columns % p.rows;
         const uint32_t run = tile / p.columns / p.rows;
         const uint32_t size = 1u << nn::item_shift(p.out.type);
+        if (p.totals && j + 1 == p.columns) {
+            for (uint32_t r = 0; r < 32; ++r) {
+                const float result = sum_at(tile, r, 0);
+                uint32_t word;
+                std::memcpy(&word, &result, 4);
+                if (p.out.type == nn::kBf16) {
+                    word = (word + 0x7FFF + (word >> 16 & 1)) >> 16;
+                }
+                const uint32_t bytes = nn::tile_bytes(p.out.type);
+                const uint32_t in = (i % 32 * 32 + r) * size;
+                std::memcpy(
+                    image + nn::page_noc(p.total, i / 32, bytes, in), &word, size
+                );
+            }
+            continue;
+        }
         const uint32_t page = nn::result_page(p, run, i, j);
         uint8_t* const to = (
             image + nn::page_noc(p.out.address, page, nn::tile_bytes(p.out.type), 0)
@@ -415,12 +454,13 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             for (uint32_t c = 0; c < 32; ++c) {
                 double value = sum_at(tile, r, c);
                 if (p.adds) {
-                    value += value_at(
-                        image + nn::page_noc(
-                                    p.plus, page, nn::tile_bytes(p.plus_type), 0
-                                ) +
-                            (item_of(r, c) << nn::item_shift(p.plus_type)),
-                        p.plus_type
+                    value += (
+                        value_at(
+                            image +
+                                nn::page_noc(p.plus, page, nn::tile_bytes(p.plus_type), 0) +
+                                (item_of(r, c) << nn::item_shift(p.plus_type)),
+                            p.plus_type
+                        )
                     );
                 }
                 const float result = (

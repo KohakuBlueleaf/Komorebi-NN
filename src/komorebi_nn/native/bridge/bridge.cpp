@@ -2507,7 +2507,8 @@ namespace knn {
         const Input& plus,
         nn::Tail tail,
         const Input& gate,
-        const Input& gate_bias
+        const Input& gate_bias,
+        Tensor* totals
     ) {
         require(
             a_in.shape().size() >= 2 && b_in.shape().size() >= 2,
@@ -2642,6 +2643,7 @@ namespace knn {
             );
         }
         // Of a sum over places the order is nothing: each card takes those it has.
+        const bool sums = totals != nullptr && rank == 2 && !bias && !plus && !ended;
         const auto inner = seam || cards_ == 1 ? seam : seam_of(b, cards_);
         if (inner && (seam || inner->dim == br) && !bias && !plus && !ended) {
             const auto there = [&](const Input& in, int dim) {
@@ -2661,14 +2663,13 @@ namespace knn {
                 usable(b);
                 ++counters_.calls;
                 const Tensor part = fresh(DType::fp32, shape, Placement::partial());
-                device_->matmul(
-                    folded_inner(a, {col, inner->inner}, 0),
-                    folded_inner(b, {br, inner->inner}, 1),
-                    {},
-                    {},
-                    {},
-                    part
-                );
+                const Operand from_a = folded_inner(a, {col, inner->inner}, 0);
+                const Operand from_b = folded_inner(b, {br, inner->inner}, 1);
+                const Ending end = summing(from_a, from_b, part, sums);
+                device_->matmul(from_a, from_b, {}, {}, end, part);
+                if (end.totals) {
+                    *totals = combined(end.totals, dtype, open);
+                }
                 return combined(part, dtype, open);
             }
         }
@@ -2791,7 +2792,11 @@ namespace knn {
         const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
         if (way.out.kind == Placement::kPartial) {
             const Tensor part = fresh(DType::fp32, shape, way.out);
-            device_->matmul(from_a, from_b, {}, {}, {}, part);
+            const Ending end = summing(from_a, from_b, part, sums);
+            device_->matmul(from_a, from_b, {}, {}, end, part);
+            if (end.totals) {
+                *totals = combined(end.totals, dtype, open);
+            }
             return (
                 bias || plus || tail != nn::Tail::None
                     ? sum(combined(part, DType::fp32))
@@ -2801,13 +2806,32 @@ namespace knn {
         const Operand row_of = operand(bias, way.inputs[2], Call::matmul, 2);
         const Operand more = operand(plus, way.inputs[3], Call::matmul, 3);
         const Tensor out = fresh(dtype, shape, way.out);
-        const Ending end{
-            tail,
-            gate ? operand(gate, way.inputs[4], Call::matmul, 4) : Operand{},
-            gate_bias ? operand(gate_bias, way.inputs[5], Call::matmul, 5) : Operand{}
-        };
+        Ending end = summing(from_a, from_b, out, sums && way.inputs[0] == kSame);
+        end.tail = tail;
+        if (gate) {
+            end.gate = operand(gate, way.inputs[4], Call::matmul, 4);
+        }
+        if (gate_bias) {
+            end.gate_bias = operand(gate_bias, way.inputs[5], Call::matmul, 5);
+        }
         device_->matmul(from_a, from_b, row_of, more, end, out);
+        if (end.totals) {
+            *totals = end.totals;
+        }
         return out;
+    }
+
+    Ending Bridge::summing(
+        const Operand& a, const Operand& b, const Tensor& out, bool asked
+    ) {
+        Ending end;
+        if (asked && device_->totals_sooner(a, b, out.dtype)) {
+            const bool partial = out.placement.kind == Placement::kPartial;
+            end.totals = fresh(
+                out.dtype, {out.shape[0]}, partial ? out.placement : kSame
+            );
+        }
+        return end;
     }
 
     // A product takes the bits of an integer for a number's.
@@ -2821,7 +2845,7 @@ namespace knn {
     }
 
     Tensor Bridge::summed_matmul(
-        const Input& a, const Input& b, DType dtype, bool open
+        const Input& a, const Input& b, DType dtype, bool open, Tensor* totals
     ) {
         const Dims &as = a.shape(), &bs = b.shape();
         if (as.size() != 3 || bs.size() != 3 || as[0] != bs[0] || as[2] != bs[1]) {
@@ -2856,7 +2880,12 @@ namespace knn {
         const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
         const bool partial = way.out.kind == Placement::kPartial;
         const Tensor out = fresh(partial ? DType::fp32 : dtype, shape, way.out);
-        device_->matmul(from_a, from_b, {}, {}, {}, out);
+        const bool sums = totals != nullptr && (partial || way.inputs[0] == kSame);
+        const Ending end = summing(from_a, from_b, out, sums);
+        device_->matmul(from_a, from_b, {}, {}, end, out);
+        if (end.totals) {
+            *totals = partial ? combined(end.totals, dtype, open) : end.totals;
+        }
         return partial ? combined(out, dtype, open) : out;
     }
 

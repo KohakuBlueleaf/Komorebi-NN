@@ -167,6 +167,7 @@ class Case:
     def __init__(self, memory, rng, said):
         self.memory, self.rng, self.said = memory, rng, said
         self.commands, self.error = [], None
+        self.total = None  # where the sums of a's rows go too
 
     def tensor(self, dtype, shape, tiles=True):
         made = card.Tensor(self.memory, dtype, shape, tiles)
@@ -287,13 +288,24 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     said["tail"] = tail
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2
+    # The sums of a's rows beside a plain product of one matrix.
+    total_words = []
+    alone = not (words or more_words or gate_kind or tail or out_batch or right)
+    if (alone or (summed and not (words or more_words or tail))) and rng.random() < 0.6:
+        case.total = card.Tensor(memory, out_type, [m], False)
+        case.sums, case.sums_of = a.sum(-1), np.abs(a).sum(-1)
+        if summed:
+            case.sums, case.sums_of = case.sums.sum(0), case.sums_of.sum(0)
+        total_words = case.total.words()
+        said["total"] = True
     case.commands = memory.plan(
         "nn_plan_matmul",
-        [*a_words, *b_words, *out.words(), *words, *more_words],
+        [*a_words, *b_words, *out.words(), *words, *more_words, *total_words],
         int(bool(words)),
         int(bool(more_words) and not gate_kind),
         tail,
         int(bool(gate_kind)),
+        int(bool(total_words)),
         phases,
     )
     case.estimate = memory.estimate()
@@ -538,4 +550,13 @@ def errors(case):
     room = np.abs(case.want) * unit * 2 if case.out.dtype == "bf16" else 0
     over = np.maximum(miss - room, 0) / np.maximum(case.scale, 1e-30)
     over = np.where(np.isfinite(got), over, np.inf)
+    if case.total is not None:  # as near whatever the products' phases are
+        got = as_floats(case.total.load(), case.total.dtype)
+        miss = np.abs(got - case.sums)
+        bf16 = case.total.dtype == "bf16"
+        near = 2.0**-10 if case.said["dtype"] == "bf16" else 2.0**-16
+        allowed = np.abs(case.sums) * 2.0**-8 * bf16 + case.sums_of * near
+        if not (miss <= allowed).all():
+            print("sums of a's rows are off by", miss.max(), "of", case.sums_of.max())
+            return float("inf"), float("inf")
     return float(over.max(initial=0)), float(np.sqrt(np.mean(over**2)))

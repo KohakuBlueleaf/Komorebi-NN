@@ -36,6 +36,43 @@ namespace nn {
         }
     }
 
+    // Element [i, 0] of a tile, or [0, i].
+    inline uint32_t edge_item(uint32_t i, bool down) {
+        return down ? (i >> 4) * 512 + (i & 15) * 16 : (i >> 4) * 256 + (i & 15);
+    }
+
+    inline volatile tt_l1_ptr uint16_t* halves(uint32_t at) {
+        return reinterpret_cast<volatile tt_l1_ptr uint16_t*>(at);
+    }
+
+    // Copies element `from` of a tile over element `to`.
+    inline void copy_item(uint32_t tile, uint32_t item, uint32_t from, uint32_t to) {
+        if (item == 1) {
+            halves(tile)[to] = halves(tile)[from];
+        } else {
+            l1_words(tile)[to] = l1_words(tile)[from];
+        }
+    }
+
+    // What the CPU has written up to the word at `last` is in L1, for a NoC to read.
+    inline void stored_up_to(uint32_t last) {
+        invalidate_l1_cache();
+        static_cast<void>(*l1_words(last));
+    }
+
+    // A tile of b at `at` whose column 0 is ones; the others make nothing that is read.
+    inline void make_ones(uint32_t at, const Pages& b) {
+        for (uint32_t i = 0; i < 32; ++i) {
+            const uint32_t to = edge_item(i, !b.turned);
+            if (b.type == kBf16) {
+                halves(at)[to] = 0x3F80;
+            } else {
+                l1_words(at)[to] = 0x3F800000;
+            }
+        }
+        stored_up_to(at + (edge_item(31, !b.turned) << item_shift(b.type) & ~3u));
+    }
+
     // Transaction ids of a mover's reads: of the chunk at place 0 of a, of b, then
     // others.
     constexpr uint32_t kTagA = 1;
@@ -50,10 +87,12 @@ namespace nn {
     // own: a chunk's lines are rows of a, or columns of b.
     class Pager {
     public:
-        Pager(const Product& p, const Pages& pages, bool left) :
+        // `ones`: the NoC address of this core's tile of ones.
+        Pager(const Product& p, const Pages& pages, bool left, uint64_t ones) :
             p_(p),
             pages_(pages),
             left_(left),
+            ones_(ones),
             bytes_(tile_bytes(pages.type)),
             tag_(left ? kTagA : kTagB) {
         }
@@ -76,6 +115,9 @@ namespace nn {
                 some.count
             };
             parts_[place] = at_;
+            if (!left_ && has_totals(p_, lines)) {
+                begin_ones(some, (lines.count - 1) * inner);
+            }
             start_line();
             return some.count * bytes_;
         }
@@ -86,7 +128,7 @@ namespace nn {
                 return true;  // its counter holds no more (ReadRoom)
             }
             noc_async_read_set_trid(tag_ + place_);
-            bool more = true;
+            bool more = at_.left != 0;
             for (uint32_t i = 0; i < kSome && more; ++i) {
                 const uint32_t page = (
                     base_ +
@@ -135,6 +177,21 @@ namespace nn {
             uint32_t line, tap, channel, run, to, left;
         };
 
+        // Asks for all tiles of the part that are ones, from the chunk's tile `first`
+        // on: issue() is in the products' innermost loop, and has the others left.
+        void begin_ones(const Band& some, uint32_t first) {
+            const uint32_t end = some.first + some.count;
+            noc_async_read_set_trid(tag_ + place_);
+            for (
+                uint32_t at = some.first < first ? first : some.first; at < end; ++at
+            ) {
+                const uint32_t to = at_.to + (at - some.first) * bytes_;
+                noc_async_read_one_packet(ones_, to, bytes_);
+                --at_.left;
+            }
+            noc_async_read_set_trid(0);
+        }
+
         int32_t along() const {
             return left_ ? pages_.column : pages_.row;
         }
@@ -174,6 +231,7 @@ namespace nn {
         const Product& p_;
         const Pages& pages_;
         const bool left_;
+        const uint64_t ones_;
         const uint32_t bytes_, tag_;
         Part parts_[kMostSlots] = {}, at_ = {};
         uint32_t place_ = 0;

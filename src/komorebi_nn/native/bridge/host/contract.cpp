@@ -66,6 +66,16 @@ namespace knn::host {
                 }
             }
             store(out, cards_, c, y);
+            if (end.totals) {  // of all matrices of a
+                const Dims& as = a_in.local(c);
+                const int64_t m = as[as.size() - 2], k = as.back();
+                const std::vector<double> a = read(a_in, c);
+                std::vector<double> sums(m, 0);
+                for (size_t e = 0; e < a.size(); ++e) {
+                    sums[e / k % m] += a[e];
+                }
+                store(end.totals, cards_, c, sums);
+            }
         }
     }
 

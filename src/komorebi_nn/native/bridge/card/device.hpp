@@ -65,6 +65,7 @@ namespace knn {
             nn::Tail tail,
             int gates
         ) override;
+        bool totals_sooner(const Operand& a, const Operand& b, DType out) override;
         void conv(
             const Operand& x,
             const Operand& w,
@@ -276,6 +277,7 @@ namespace knn {
             const Tensor& out,
             const ProductPlanner& plan
         );
+        nn::plan::Card estimated() const;
         uint32_t keep(const std::vector<uint32_t>& words, int card);
         void forget(int card);
         bool windowed(
@@ -302,7 +304,8 @@ namespace knn {
         std::atomic<int64_t> poisonable_{0};    // the commands since
         std::mutex products_lock_;
         std::map<std::vector<int64_t>, bool> ends_;  // ends_sooner(), by its arguments
-        std::vector<nn::plan::Products> products_;   // of each card
+        std::map<std::vector<int64_t>, bool> totals_;  // and totals_sooner()
+        std::vector<nn::plan::Products> products_;     // of each card
         std::vector<nn::plan::Windows> windows_;
         std::vector<std::map<uint32_t, Tensor>> tables_;  // theirs, by bank address
     };

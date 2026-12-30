@@ -64,6 +64,22 @@ def product(draw):
     return f"matmul to {o}", (*lead, rows, c), [y], torch.matmul
 
 
+def linear_gradients(draw):
+    """The same of the gradients of a linear with a bias."""
+    rows, c, o = draw.upto(300), draw.upto(200), draw.upto(200)
+    lead = draw.of((), (2,), (40,))
+    weights = [draw.normal(o, c) / c**0.5, draw.normal(o)]
+
+    def call(x, w, b):
+        leaves = [t.detach().requires_grad_() for t in (x, w, b)]
+        out = F.linear(*leaves)
+        given = out.detach() / out.numel() ** 0.5
+        made = torch.autograd.grad(out, leaves, given)
+        return torch.cat([t.flatten() / t.abs().max().clamp(min=1e-3) for t in made])
+
+    return f"gradients of a linear to {o}", (*lead, rows, c), weights, call
+
+
 def convolution(draw):
     """The same of a 2-D convolution."""
     groups = draw.of(1, 1, 1, 2, 8, 40)
@@ -240,6 +256,7 @@ def shuffling(draw):
 
 KINDS = {
     "product": product,
+    "linear gradients": linear_gradients,
     "conv": convolution,
     "conv gradients": convolution_gradients,
     "attention": attention,

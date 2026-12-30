@@ -40,17 +40,17 @@ namespace nn::plan {
         uint32_t strip = 0;  // for measurements: the only strip height weighed; 0: all
     };
 
-    // What the parts of a product take, in a core's clock cycles: fitted to the measured
-    // times of some 1,400 plans of 81 products and convolutions.
+    // What the parts of a product take, in a core's clock cycles: fitted to the
+    // measured times of some 1,400 plans of 81 products and convolutions.
     struct Costs {
         double phases[4] = {32, 48, 64, 3600};  // a tile product, by Fidelity
         double chunk = 563;                     // the start of a chunk
-        double step = 85;        // the least of a subblock's products with one of k
-        double sum = 43;         // a tile of sums loaded and packed, a chunk
-        double packed = 107;     // a tile packed as the result at once
-        double turn = 90;        // a tile of a transposed in L1
-        double finish = 98;      // a tile of sums to its result
-        double begin = 64;       // a tile that a sum begins with, or that is added to it
+        double step = 85;     // the least of a subblock's products with one of k
+        double sum = 43;      // a tile of sums loaded and packed, a chunk
+        double packed = 107;  // a tile packed as the result at once
+        double turn = 90;     // a tile of a transposed in L1
+        double finish = 98;   // a tile of sums to its result
+        double begin = 64;    // a tile that a sum begins with, or that is added to it
         // A tile with its tail, by Tail: of pack, which drives the vector unit for it.
         double tails[4] = {0, 2000, 2150, 300};
         double early = 10800;    // from asking for what is added to a block to its use
@@ -63,13 +63,13 @@ namespace nn::plan {
         double gathered = 1.40;  // of a byte of a tile read by its faces
         double issue = 89;       // a page, by the mover that asks for it and casts it
         double wait = 7800;      // from a free place to its next part, beside its tiles
-        double held = 0.565;     // of a chunk that serves all blocks, before compute begins
-        double read = 667;       // a tile read by its faces
-        double copy = 37.4;      // a run of rows copied in L1
+        double held = 0.565;    // of a chunk that serves all blocks, before compute begins
+        double read = 667;   // a tile read by its faces
+        double copy = 37.4;  // a run of rows copied in L1
         // Of a gathered b, where a run serves few channels: the run beside its copies,
         // and a tap of a row of tiles, of which only some columns may be the block's.
         double run = 25, tap = 90;
-        double clear = 678;      // a tile's padding made zero
+        double clear = 678;  // a tile's padding made zero
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 64, along = 70, over = 108, sent = 40;
         double link = 111;    // for each copy that a link of the grid passes on
@@ -133,7 +133,7 @@ namespace nn::plan {
 
     // What all cores write, and read to add to it.
     inline double out_bytes(const Product& p) {
-        const uint32_t columns = p.columns >> p.pairs;
+        const uint32_t columns = stored_columns(p) >> p.pairs;
         return double(p.runs) * p.rows * columns * tile_bytes(p.out.type);
     }
 
@@ -178,7 +178,7 @@ namespace nn::plan {
         place(
             p.at_bias,
             uint64_t(biases) * (tile_bytes(p.bias.type) + (p.joined ? kRawBytes : 0)) +
-                (p.joined ? kOnesBytes : 0)
+                (p.joined ? kOnesBytes : 0) + (p.totals ? tile_bytes(p.b.type) : 0)
         );
         // What is added comes to this core's own place among the others' sums.
         place(
@@ -241,9 +241,7 @@ namespace nn::plan {
 
     // Tiles of sums of the fullest core, and the channel tiles of each.
     inline double sums_of(const Product& p) {
-        return (
-            double(up(p.rows, row_bands(p))) * columns_most(p) * p.turns
-        );
+        return (double(up(p.rows, row_bands(p))) * columns_most(p) * p.turns);
     }
 
     inline double inner_of(const Product& p) {
@@ -430,7 +428,7 @@ namespace nn::plan {
     ) {
         const double k = double(p.channels) * p.taps * p.runs;
         double a = p.rows * k * (p.held_a ? 1 : p.across), gathered = 0;
-        double b = p.columns * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
+        double b = stored_columns(p) * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
         if (gathers_b(p)) {  // each walk's rows once
             const uint32_t walks = walkers(p), shares = p.split_x * p.split_y;
             const uint32_t each = (
@@ -441,8 +439,8 @@ namespace nn::plan {
             );
             b = (
                 copies->need(std::min(each, p.channels), p.fan).read * walks *
-                copies->touched(p).mean * p.across * (p.held_b ? 1 : p.down) *
-                p.turns * groups * costs.gathered
+                copies->touched(p).mean * p.across * (p.held_b ? 1 : p.down) * p.turns *
+                groups * costs.gathered
             );
             gathered = b;
         } else if (p.gather) {
@@ -484,9 +482,7 @@ namespace nn::plan {
         const double a = (
             up(p.rows, row_bands(p)) * k * p.turns * (p.held_a ? 1 : p.across)
         );
-        const double b = (
-            columns_most(p) * k * p.turns * (p.held_b ? 1 : p.down)
-        );
+        const double b = (columns_most(p) * k * p.turns * (p.held_b ? 1 : p.down));
         const Reads reads = reads_of(p, costs, hot, copies, held_taps(p));
         const double bytes_a = reads.a, bytes_b = reads.b;
         const double out = out_bytes(p), plus = plus_bytes(p);
@@ -755,8 +751,8 @@ namespace nn::plan {
         p.held_b = one && p.across == 1 && p.down > 1;
     }
 
-    // Whether the sums and chunks of `p` alone, two at least of an operand that streams,
-    // are past `arena` bytes: no way to bring them fits.
+    // Whether the sums and chunks of `p` alone, two at least of an operand that
+    // streams, are past `arena` bytes: no way to bring them fits.
     inline bool too_large(const Product& p, uint32_t arena) {
         const uint64_t inner = p.block_t * p.block_c, chunks = chunks_of(p);
         const bool one = p.groups * p.pieces == 1;
@@ -898,7 +894,7 @@ namespace nn::plan {
         const double again_b = held && p.across == 1 ? 1 : p.down;
         const double reads = (
             (p.gather == kOfA ? 0 : p.rows * k * again_a * tile_bytes(p.a.type)) +
-            (gathers_b(p) ? 0 : p.columns * k * again_b * tile_bytes(p.b.type))
+            (gathers_b(p) ? 0 : stored_columns(p) * k * again_b * tile_bytes(p.b.type))
         );
         const double writes = out_bytes(p) / costs.dram;
         const double last = writes / blocks_of(p);
@@ -954,9 +950,7 @@ namespace nn::plan {
     };
 
     inline Floor floor_of(Product p, const Card& card, const Costs& costs) {
-        Floor floor{
-            double(up(p.rows, row_bands(p))), double(columns_most(p))
-        };
+        Floor floor{double(up(p.rows, row_bands(p))), double(columns_most(p))};
         const uint32_t shares = p.split_x * p.split_y, c = up(p.channels, shares);
         const double sums = floor.m * floor.n * p.turns;
         const double chunks = up(uint64_t(c) * p.taps, kMostInner);
@@ -964,8 +958,12 @@ namespace nn::plan {
         floor.compute = (
             sums * (double(c) * p.taps + p.joined) * costs.phases[p.fidelity] +
             p.turns * chunks * costs.chunk +
-            sums * (chunks > 1 ? (chunks - 1) * costs.sum + end
-                               : std::min(costs.packed, end)) +
+            sums *
+                (
+                    chunks > 1
+                        ? (chunks - 1) * costs.sum + end
+                        : std::min(costs.packed, end)
+                ) +
             (shares > 1 ? p.turns * costs.exchange + sums * costs.share : 0) +
             (p.adds ? sums / shares * costs.begin : 0)
         );
@@ -999,7 +997,7 @@ namespace nn::plan {
         const double a = floor.m * k * p.turns * across;
         const double b = floor.n * k * p.turns * down;
         double read = p.rows * whole * across, make = a * costs.issue;
-        double read_b = p.columns * whole * floor.copies_b * down, make_b = b;
+        double read_b = stored_columns(p) * whole * floor.copies_b * down, make_b = b;
         if (gathers_b(p)) {
             read_b = make_b = 0;
         } else if (p.gather) {
@@ -1009,21 +1007,24 @@ namespace nn::plan {
                 across * groups * costs.gathered
             );
             make = (
-                (read / groups * costs.read + a * 2 * copies->runs() * costs.copy +
-                 read * size_a / costs.dram * costs.serial) /
+                (
+                    read / groups * costs.read + a * 2 * copies->runs() * costs.copy +
+                    read * size_a / costs.dram * costs.serial
+                ) /
                 column_bands(p)
             );
         }
         const double bytes = (
             read * size_a + read_b * size_b + out_bytes(p) + plus_bytes(p)
         );
-        return costs.start + beside({
-            floor.compute,
-            bytes / costs.dram,
-            std::max(make, make_b * costs.issue) / 2,
-            a * size_a / 2048 * floor.sends_a / 2,
-            b * size_b / 2048 * floor.sends_b / 2
-        });
+        return costs.start +
+            beside({
+                floor.compute,
+                bytes / costs.dram,
+                std::max(make, make_b * costs.issue) / 2,
+                a * size_a / 2048 * floor.sends_a / 2,
+                b * size_b / 2048 * floor.sends_b / 2
+            });
     }
 
     // Into how many blocks a band of `most` lines is cut: some numbers, each a quarter
@@ -1103,8 +1104,10 @@ namespace nn::plan {
         const auto least = [&](uint32_t down, uint32_t across) {
             const uint32_t block_m = std::min(up(m, down), 255u);
             const uint32_t block_n = up(n >> p.pairs, across) << p.pairs;
-            return least_of(
-                p, floor, costs, copies, block_m, double(m) / block_m, up(n, block_n)
+            return (
+                least_of(
+                    p, floor, costs, copies, block_m, double(m) / block_m, up(n, block_n)
+                )
             );
         };
         for (uint32_t down = 1; down <= m; down += up(down, 4)) {
@@ -1232,6 +1235,7 @@ namespace nn::plan {
         Banks banks(card.banks);
         Product best = p;
         Estimate time;
+
         // The cuts, those that may be shortest first.
         struct Cut {
             double least;
@@ -1264,7 +1268,11 @@ namespace nn::plan {
             const Floor floor = floor_of(q, card, costs);
             const uint32_t block = std::min<uint32_t>(floor.m, 255);  // the highest
             const double down = floor.m / block;
-            all.push_back({least_of(q, floor, costs, copies, block, down, 1), floor, q});
+            all.push_back({
+                least_of(q, floor, costs, copies, block, down, 1),
+                floor,
+                q
+            });
         }
         std::sort(all.begin(), all.end(), [](const Cut& x, const Cut& y) {
             return x.least < y.least;
@@ -1617,6 +1625,7 @@ namespace nn::plan {
         const uint32_t plus = std::exchange(p.plus, 0);
         const uint32_t gate = std::exchange(p.gate.address, 0);
         const uint32_t gate_bias = std::exchange(p.gate_bias.address, 0);
+        const uint32_t total = std::exchange(p.total, 0);
         const Products::Made& made = products.of(p, p.gather ? source : nullptr, card);
         p = made.product;
         for (int i = 0; i < 4; ++i) {
@@ -1625,6 +1634,7 @@ namespace nn::plan {
         p.plus = plus;
         p.gate.address = gate;
         p.gate_bias.address = gate_bias;
+        p.total = total;
         Command command;
         command.kernel = Kernel::contract_product;
         // Cores 0 .. cores - 1 of the grid's rows; those outside every cell do nothing.
@@ -1650,6 +1660,9 @@ namespace nn::plan {
             }
         }
         command.writes = {p.out.address};
+        if (p.totals) {
+            command.writes.push_back(p.total);
+        }
         command.exclusive = p.cell_x * p.cell_y > 1;
         if (p.gather) {
             command.reads.push_back(p.table);
@@ -1661,7 +1674,9 @@ namespace nn::plan {
                 const ProductBlock block(p, here, i);
                 const Band own = results_of(p, block, here.shares, here.share);
                 for (uint32_t tile = own.first; tile < own.first + own.count; ++tile) {
-                    made.add(out_page(p, block, tile), 1);
+                    if (!is_total(p, block, tile)) {
+                        made.add(out_page(p, block, tile), 1);
+                    }
                 }
             }
         }};
@@ -1682,8 +1697,8 @@ namespace nn::plan {
         const int64_t count = bias.sizes[0], step = bias.strides[0];
         p.bias = {};
         if (
-            !bias.store.tiles && (step == 1 || count == 1) &&
-            bias.offset % 32 == 0 && (runs == 1 || each % 32 == 0)
+            !bias.store.tiles && (step == 1 || count == 1) && bias.offset % 32 == 0 &&
+            (runs == 1 || each % 32 == 0)
         ) {
             p.biased = kBiasLine;
             p.bias.address = bias.store.address;
@@ -1795,11 +1810,30 @@ namespace nn::plan {
         p.plus_type = in.type;
         if (!alike) {
             Store copy{0, in.type, true, out.shape};
-            p.plus = copy.address = (
-                card.scratch(pages_of(copy), kPageItems << item_shift(in.type))
+            p.plus = (
+                copy.address = (card.scratch(
+                    pages_of(copy), kPageItems << item_shift(in.type)
+                ))
             );
             plan_move(plus.sizes, plus, {copy, plus.sizes, strides, 0}, card, commands);
         }
+    }
+
+    // The sums of a's rows [m] too, beside a product of one matrix b that nothing else
+    // is added to: `total` is a dense line of the result's type.
+    inline void set_total(Product& p, const Store& total) {
+        if (
+            total.tiles || total.type != p.out.type || p.runs != 1 ||
+            p.rows != p.matrix || p.biased || p.adds || p.pairs || p.tail != Tail::None
+        ) {
+            throw std::invalid_argument(
+                "matmul: the sums of a's rows are a dense line of the result's type "
+                "beside a plain product of one matrix; sum a by itself"
+            );
+        }
+        p.totals = 1;
+        p.total = total.address;
+        p.columns += 1;
     }
 
     // Plans a product whose result is written to `out`: into tiles, which are moved
@@ -1830,6 +1864,7 @@ namespace nn::plan {
         const View* plus,
         Tail tail,
         const Store& out,
+        const Store* total,
         Fidelity fidelity,
         const Card& card,
         Products& products,
@@ -1872,13 +1907,16 @@ namespace nn::plan {
         if (plus) {
             set_plus(p, *plus, View::whole(out).strides, out, card, commands);
         }
+        if (total) {
+            set_total(p, *total);
+        }
         return plan_product(p, nullptr, fidelity, card, products, commands);
     }
 
     // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n] + plus [.., m, n], out in
-    // tiles, or `tail` of that; one matrix of several of a and b: their sum. `fidelity`:
-    // the phases where none is fp32. With a gate, a matrix as b is: (a b + bias)
-    // `tail`(a gate + its bias).
+    // tiles, or `tail` of that; one matrix of several of a and b: their sum.
+    // `fidelity`: the phases where none is fp32. With a gate, a matrix as b is: (a b +
+    // bias) `tail`(a gate + its bias). total (null: none) [m]: as set_total() says.
     inline Estimate plan_matmul(
         View a,
         View b,
@@ -1887,6 +1925,7 @@ namespace nn::plan {
         Tail tail,
         const Gate& gate,
         const Store& out,
+        const Store* total,
         Fidelity fidelity,
         const Card& card,
         Products& products,
@@ -1907,7 +1946,7 @@ namespace nn::plan {
         if (a.sizes.size() > rank) {
             return (
                 plan_summed(
-                    a, b, bias, plus, tail, out, fidelity, card, products, commands
+                    a, b, bias, plus, tail, out, total, fidelity, card, products, commands
                 )
             );
         }
@@ -1991,6 +2030,9 @@ namespace nn::plan {
         if (gate.b) {
             set_gate(p, gate, b, bias, card, commands);
         }
+        if (total) {
+            set_total(p, *total);
+        }
         return (
             plan_product(
                 p, rows ? &source : nullptr, fidelity, card, products, commands
@@ -2014,7 +2056,9 @@ namespace nn::plan {
         Card card,
         Products& products
     ) {
-        card.scratch = [](int64_t, uint32_t) { return uint32_t(0); };
+        card.scratch = [](int64_t, uint32_t) {
+            return uint32_t(0);
+        };
         const auto sized = [&](int64_t last) {
             std::vector<int64_t> sizes = rows;
             sizes.push_back(last);
@@ -2028,10 +2072,23 @@ namespace nn::plan {
             const Gate gate{pairs ? &b : nullptr, pairs ? line : nullptr};
             const Store to{0, out, true, sized(wide)};
             std::vector<Command> none;
-            return plan_matmul(
-                a, b, line, nullptr, end, gate, to, fidelity, card, products, none
-            )
-                .cycles;
+            return (
+                plan_matmul(
+                    a,
+                    b,
+                    line,
+                    nullptr,
+                    end,
+                    gate,
+                    to,
+                    nullptr,
+                    fidelity,
+                    card,
+                    products,
+                    none
+                )
+                .cycles
+            );
         };
         // What the map reads and writes, at six tenths of what the DRAM gives.
         double bytes = (gates ? 3 : 2) * double(n) * (1u << item_shift(out));
@@ -2039,10 +2096,52 @@ namespace nn::plan {
             bytes *= size;
         }
         const double apart = (
-            gates == 1 ? cycles(2 * n, Tail::None, false)
-                       : std::max(gates, 1) * cycles(n, Tail::None, false)
+            gates == 1
+                ? cycles(2 * n, Tail::None, false)
+                : std::max(gates, 1) * cycles(n, Tail::None, false)
         );
         return cycles(n, tail, gates != 0) < apart + bytes / (0.48 * Costs{}.dram);
+    }
+
+    // Whether the sums of the rows of a [m, k], columns of its storage, are sooner made
+    // beside the product by [k, n] than by a reduction of a.
+    inline bool totals_sooner(
+        int64_t m,
+        int64_t k,
+        int64_t n,
+        uint8_t type,
+        uint8_t out,
+        Fidelity fidelity,
+        Card card,
+        Products& products
+    ) {
+        card.scratch = [](int64_t, uint32_t) {
+            return uint32_t(0);
+        };
+        const View a{{0, type, true, {k, m}}, {m, k}, {1, m}, 0};
+        const View b = View::whole({0, type, true, {k, n}});
+        const Store to{0, out, true, {m, n}}, line{0, out, false, {m}};
+        const auto cycles = [&](const Store* total) {
+            std::vector<Command> none;
+            return plan_matmul(
+                a,
+                b,
+                nullptr,
+                nullptr,
+                Tail::None,
+                {},
+                to,
+                total,
+                fidelity,
+                card,
+                products,
+                none
+            ).cycles;
+        };
+        // Fitted to sums of 640 to 16,384 tiles: a command, and bytes read a cycle.
+        constexpr double kStart = 8000, kRead = 250;
+        const double bytes = double(up(m, 32)) * up(k, 32) * tile_bytes(type);
+        return cycles(&line) < cycles(nullptr) + kStart + bytes / kRead;
     }
 
     // The window of a convolution, one value for each spatial dimension.
@@ -2267,8 +2366,10 @@ namespace nn::plan {
             View from = lies, to = apart;
             from.store.type = to.store.type = p.plus_type;
             from.store.address = p.plus;
-            p.plus = to.store.address = (
-                card.scratch(pages_of(to.store), kPageItems << item_shift(p.plus_type))
+            p.plus = (
+                to.store.address = (card.scratch(
+                    pages_of(to.store), kPageItems << item_shift(p.plus_type)
+                ))
             );
             plan_move(from.sizes, from, to, card, commands);
         }

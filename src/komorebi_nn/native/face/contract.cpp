@@ -20,8 +20,15 @@ namespace knn::face {
             return at::view_as_real(t.resolve_conj()).select(-1, k);
         }
 
-        // out = a b + bias, for matrices of any leading dims.
-        void product(const T& a, const T& b, const OptTensor& bias, const T& out) {
+        // out = a b + bias, for matrices of any leading dims; `totals`: as the
+        // bridge's.
+        void product(
+            const T& a,
+            const T& b,
+            const OptTensor& bias,
+            const T& out,
+            Tensor* totals = nullptr
+        ) {
             TORCH_CHECK(
                 a.scalar_type() == b.scalar_type(),
                 "expected m1 and m2 to have the same dtype, but got: ",
@@ -64,7 +71,16 @@ namespace knn::face {
             settle(
                 out,
                 bridge().matmul(
-                    input(a), input(b), input(bias), held_as(out.scalar_type()), true
+                    input(a),
+                    input(b),
+                    input(bias),
+                    held_as(out.scalar_type()),
+                    true,
+                    {},
+                    nn::Tail::None,
+                    {},
+                    {},
+                    totals
                 )
             );
         }
@@ -266,12 +282,15 @@ namespace knn::face {
             if (wanted[0]) {
                 dx = face::linear(g, one.t(), {});
             }
+            // The bias' gradient, the sums of g, is made beside the weight's.
+            Tensor sums;
+            Tensor* const totals = wanted[2] && w.dim() == 2 ? &sums : nullptr;
             const T gs = matrices_of(g), xs = gs.defined() ? matrices_of(x) : T();
             if (wanted[1] && xs.defined()) {
                 dw = (
                     make(
                         bridge().summed_matmul(
-                            input(gs.mT()), input(xs), held_as(made), true
+                            input(gs.mT()), input(xs), held_as(made), true, totals
                         ),
                         made
                     )
@@ -280,9 +299,11 @@ namespace knn::face {
                 const T gt = g.reshape({n, one.size(0)}).t();
                 const T rows = x.reshape({n, one.size(1)});
                 dw = blank({one.size(0), one.size(1)}, made);
-                product(gt, rows, {}, dw);
+                product(gt, rows, {}, dw, totals);
             }
-            if (wanted[2]) {
+            if (sums) {
+                db = make(sums, made);
+            } else if (wanted[2]) {
                 std::vector<int64_t> all(g.dim() - 1);
                 std::iota(all.begin(), all.end(), 0);
                 db = (
@@ -1603,16 +1624,18 @@ namespace knn::face {
         std::optional<at::ScalarType> type
     ) {
         const auto made = type.value_or(a.scalar_type());
-        const Input out = bridge().matmul(
-            input(a),
-            input(b),
-            input(bias),
-            held_as(made),
-            false,
-            input(plus),
-            tail,
-            input(gate),
-            input(gate_bias)
+        const Input out = (
+            bridge().matmul(
+                input(a),
+                input(b),
+                input(bias),
+                held_as(made),
+                false,
+                input(plus),
+                tail,
+                input(gate),
+                input(gate_bias)
+            )
         );
         return make(out, made);
     }
