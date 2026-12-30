@@ -77,6 +77,12 @@ program of a load at once: as three programs, each with its own slots, they took
 A page is 1,024 elements in both layouts, and page p of a storage is in DRAM bank p % banks at
 bank address `address + p / banks * page_bytes`.
 
+Each NoC keeps to its own endpoint of a bank; do not move them. `page_noc` takes tt-metal's table, where NoC 0 and NoC 1
+reach a bank through different ones of its three endpoints: a Blackhole can hang when both send to one at a high rate
+(SYS-1419 in tt-metal's `tests/tt_metal/tt_metal/api/test_dram.cpp`). NoC 0's is also the one that the card's firmware
+reads through (`tt_metal/soc_descriptors/blackhole_140_arch.yaml`), and the host's DRAM barrier goes by NoC 0 through
+endpoint 0 of every bank, also while kernels run: in banks 0 and 4 to 7 that is the third one.
+
 - **tile**: the last two dimensions in 32 x 32 tiles, a page a tile, matrix after matrix. A tile
   is four 16 x 16 faces, row-major. A tensor of one dimension is one row. The padding of the
   last tiles has no defined value.
