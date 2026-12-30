@@ -1423,7 +1423,10 @@ namespace knn {
             );
             lead = nullptr;
         }
-        const bool image = lead && in_pixel_rows(*lead);
+        const bool image = (
+            lead ? in_pixel_rows(*lead)
+                 : !placed && !pairs && over_pixels(aligned, out_shape)
+        );
         const bool patches = cards_ == 1 && lead && by_patches(*lead);
         Dims order = (
             image
