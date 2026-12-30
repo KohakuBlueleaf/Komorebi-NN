@@ -8,9 +8,12 @@
 #include "../common/copy.hpp"
 #include "../common/registers.hpp"
 #include "../common/tokens.hpp"
-#include "gather.hpp"
 #include "tiles.h"
 #include "tiles_vector.hpp"
+
+#if defined(TRISC_PACK)
+#include <riscv_vector.h>
+#endif
 
 #if defined(COMPILE_FOR_TRISC)
 
@@ -21,14 +24,7 @@ namespace nn {
         static constexpr uint32_t kOne = 0x3F800000;  // fp32
 
     public:
-        TileCompute(const TileFold& fold, uint32_t arena) :
-            fold_(fold),
-            arena_(arena)
-#if defined(TRISC_PACK)
-            ,
-            totals_(plain(arena), arena + kTileLineAt)
-#endif
-        {
+        TileCompute(const TileFold& fold, uint32_t arena) : fold_(fold), arena_(arena) {
         }
 
         bool run(km::Compute& compute, const TileBatch& batch, uint32_t done) {
@@ -142,14 +138,6 @@ namespace nn {
 #endif
 
 #if defined(TRISC_PACK)
-        // The head of a group of finished values, which its totals only give a type.
-        static const FoldHead& plain(uint32_t arena) {
-            FoldHead& head = *reinterpret_cast<FoldHead*>(arena + kTileHeadAt);
-            head.op = kFoldMul;
-            head.key = kPlain;
-            return head;
-        }
-
         // The registers' page at `at`, there when this returns.
         void pack_sums(uint32_t at, bool wide) {
             _llk_packer_wait_for_math_done_();
@@ -172,6 +160,33 @@ namespace nn {
             __riscv_vse32_v_i32m4(reinterpret_cast<int32_t*>(to), first, 16);
             __riscv_vse32_v_i32m4(reinterpret_cast<int32_t*>(to + to_half), second, 16);
             settle_stores(to + to_half + 60);
+        }
+
+        // Such values as a line of results, or down the first column of a tile. They
+        // are products of the vector unit: none is subnormal, and a NaN has one form.
+        void give_line(uint32_t from, uint32_t step, uint32_t half, uint32_t to) {
+            const bool narrow = fold_.y.type == kBf16;
+            const bool down = fold_.home.to == kTileColumns;
+            const uint32_t next = (down ? 512 : 16) << (narrow ? 1 : 2);
+            const uint32_t apart = (down ? 16 : 1) << (narrow ? 1 : 2);
+#pragma GCC unroll 0
+            for (uint32_t i = 0; i < 2; ++i, from += half, to += next) {
+                const auto* const x = reinterpret_cast<const uint32_t*>(from);
+                const auto values = __riscv_vlse32_v_u32m4(x, step, 16);
+                if (narrow) {  // to nearest even
+                    __riscv_vsse16_v_u16m2(
+                        reinterpret_cast<uint16_t*>(to),
+                        apart,
+                        __riscv_vnclipu_wx_u16m2(values, 16, __RISCV_VXRM_RNE, 16),
+                        16
+                    );
+                } else {
+                    __riscv_vsse32_v_u32m4(
+                        reinterpret_cast<uint32_t*>(to), apart, values, 16
+                    );
+                }
+            }
+            settle_stores(to - next + 15 * apart);
         }
 
         // A unit's line of values that change no other.
@@ -199,24 +214,23 @@ namespace nn {
             } else {
                 const uint32_t page = arena_ + kTileStateAt;
                 pack_sums(page, true);
-                if (batch.flags & kOfParts || fold_.shape == kDown) {
-                    copy_line(page, 4, 1024, line, 64);
-                } else if (fold_.shape == kAcross) {
-                    copy_line(page, 64, 2048, line, 64);
-                } else {
+                uint32_t from = page, step = 4, half = 1024;
+                if (!(batch.flags & kOfParts) && fold_.shape == kAcross) {
+                    step = 64;
+                    half = 2048;
+                } else if (!(batch.flags & kOfParts) && fold_.shape != kDown) {
                     l1_words(line)[batch.lane] = *l1_words(page);
                     settle_stores(line + batch.lane * 4);
                     if (!(batch.flags & kUnitStops)) {
                         return true;
                     }
+                    from = line;
+                    half = 64;
                 }
                 if (part) {
-                    copy_line(line, 4, 64, to, own ? 1024 : 64);
+                    copy_line(from, step, half, to, own ? 1024 : 64);
                 } else {
-                    totals_.begin(32);
-                    totals_.result(
-                        kValue, fold_.y.type, to, fold_.home.to == kTileColumns
-                    );
+                    give_line(from, step, half, to);
                 }
             }
             if (own) {
@@ -236,7 +250,6 @@ namespace nn {
         uint32_t together_ = 0;  // batches in kNow
         bool merged_ = false;    // the group has some in kSums
 #elif defined(TRISC_PACK)
-        Totals totals_;      // whose values are the unit's line
         uint32_t made_ = 0;  // results and parts told to mover B
 #endif
     };

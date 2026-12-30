@@ -25,7 +25,8 @@ namespace nn {
             y_bytes_(p.y_bytes()),
             ragged_(p.width % 32),
             wide_(p.type != kBf16),
-            y_wide_(p.y_type != kBf16) {
+            y_wide_(p.y_type != kBf16),
+            stays_(p.stays()) {
 #if defined(TRISC_MATH)
             rows::set_steps();
             ckernel::tensix_sync();
@@ -44,7 +45,7 @@ namespace nn {
 
     protected:
         static constexpr DstSync kSync = DstSync::SyncFull;
-        static constexpr uint32_t kStateAt = 7;  // rows::kState
+        static constexpr uint32_t kStateAt = 7, kPartsAt = 4;  // rows::kState, kParts
 
         // Math has all registers: pack is done with those that hold y.
         void wait_registers() {
@@ -87,43 +88,32 @@ namespace nn {
             return row.data + (tile - p_.begin) * y_bytes_;
         }
 
-        // The state register of a core that shares its row told to the row's others,
-        // and waits until theirs are here.
+        // Register kPartsAt, whose head is this core's part of the row, told to the
+        // row's cores; then theirs are in it.
         template <typename Next>
         bool tell(km::Compute& compute, Next next, uint32_t drained) {
             MATH((_llk_math_dest_section_done_<kSync, true>()));
 #if defined(TRISC_PACK)
-            pack_state(arena_ + p_.at_sums + p_.member * 4096);
+            pack_register(kPartsAt, arena_ + p_.at_sums);
             if (!give(compute, drained, kShare)) {
                 return false;
             }
 #endif
-            return next();
-        }
-
-        // `body(first, count)` with the state registers of cores `first` and on of the
-        // row in registers 0 .. count - 1: in one order, so all get the same bits.
-        // `again`: they were there before, and still are if they are few.
-        template <typename Body>
-        void each_told(bool again, Body body) {
-            constexpr uint32_t kMost = kStateAt;
-            for (uint32_t first = 0; first < p_.parts; first += kMost) {
-                const uint32_t count = least(p_.parts - first, kMost);
-                wait_vectors();
-                for (uint32_t i = 0; i < count && !(again && p_.parts <= kMost); ++i) {
-                    UNPACK((bring(arena_ + p_.at_sums + (first + i) * 4096, true)));
-                    MATH((brought(i, true)));
-                }
-                MATH((_llk_math_eltwise_sfpu_start_(0)));
-                body(first, count);
+            if (!next()) {
+                return false;
             }
+            wait_vectors();
+            UNPACK((bring(arena_ + p_.at_sums + 4096, true)));
+            MATH((brought(kPartsAt, true)));
+            MATH((_llk_math_eltwise_sfpu_start_(0)));
+            return true;
         }
 
 #if defined(TRISC_PACK)
-        // The state register, made, to `at`.
-        void pack_state(uint32_t at) {
+        // Register `from`, made, to `at` as fp32.
+        void pack_register(uint32_t from, uint32_t at) {
             _llk_packer_wait_for_math_done_();
-            pack_page(kStateAt, at, true);
+            pack_page(from, at, true);
             _llk_pack_dest_section_done_<kSync, true, false>();
         }
 
@@ -180,6 +170,7 @@ namespace nn {
         const RowNorm& p_;
         const uint32_t arena_, bytes_, y_bytes_, ragged_;
         const bool wide_, y_wide_;  // 32 bits an element
+        const bool stays_;          // x's tiles are still in registers 0 .. 3
     };
 
     // `Rows`: what is done with each row.

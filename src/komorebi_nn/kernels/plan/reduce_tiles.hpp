@@ -24,10 +24,13 @@ namespace nn::plan {
     }
 
     // How many cores share a unit at most; 1: each has whole ones. The time of a call
-    // among others is estimated for both, in us as measured.
+    // is estimated for each number, in us: fitted to calls in a row and alone, units of
+    // 4 to 4,096 tiles, at most 0.5 us from the best of each.
     inline uint32_t team_of(const TileFold& p, const Card& card) {
-        constexpr double kStart = 5.3, kParts = 2.4;  // of a call; what parts add
-        constexpr double kEach = 0.16;                // a tile in the registers
+        constexpr double kEach = 0.14;  // a tile in the registers
+        // what parts add, and where the last of their tiles is not whole bands of them
+        // (its rest is left out by a mask); each core of a team
+        constexpr double kParts = 1.0, kUneven = 0.6, kCore = 0.008;
         // bytes from DRAM: all cores', and where each has its tiles from one bank
         constexpr double kRate = 389e3, kBank = 300e3;
         constexpr uint32_t kLeast = 2;  // tiles of a core that shares
@@ -36,21 +39,28 @@ namespace nn::plan {
         if (rest == 0) {
             return 1;
         }
-        uint32_t team = std::min((card.cores + rest - 1) / rest, tiles / kLeast);
-        team = p.shape == nn::kEach ? std::min(team, kMostPageParts) : team;
-        if (team < 2) {
-            return 1;
-        }
+        uint32_t teams = std::min((card.cores + rest - 1) / rest, tiles / kLeast);
+        teams = p.shape == nn::kEach ? std::min(teams, kMostPageParts) : teams;
         const uint32_t step = p.across > 1 ? 1 : p.down > 1 ? p.wide : p.matrix;
         const double all = double(units) * tiles;
         const double page = kPageItems << item_shift(p.type);
         const double rate = (step % card.banks == 0 ? kBank : kRate) / page;
         const double most = double(whole + 1) * tiles;
         const double busy = most * std::min(units, card.cores);  // as the busiest core
-        const double alone = std::max(kStart + kEach * most, (all + busy) / 2 / rate);
-        const double part = double(whole + 1.0 / team) * tiles;
-        const double shared = kStart + kParts + std::max(kEach * part, all / rate);
-        return shared < alone ? team : 1;
+        double least = std::max(kEach * most, (all + busy) / 2 / rate);
+        uint32_t best = 1;
+        for (uint32_t team = 2; team <= teams; ++team) {
+            const double part = double(whole + 1.0 / team) * tiles;
+            const double time = (
+                kParts + (team % 4 != 0 ? kUneven : 0) + kCore * team +
+                std::max(kEach * part, all / rate)
+            );
+            if (time < least) {
+                least = time;
+                best = team;
+            }
+        }
+        return best;
     }
 
     // Whether `reduce_tiles` can do it, and then its command. The rest of plan_reduce's

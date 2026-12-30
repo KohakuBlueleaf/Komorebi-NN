@@ -33,11 +33,12 @@ namespace nn::rows {
         );
     }
 
-    // `body` for the first band's place of each band, the counter at it.
+    // `body` for the first band's place of each of the first `bands`, the counter at
+    // it.
     template <typename Body>
-    [[gnu::always_inline]] inline void each_band(Body body) {
+    [[gnu::always_inline]] inline void each_band(uint32_t bands, Body body) {
 #pragma GCC unroll 0
-        for (uint32_t band = 0; band < 8; ++band) {
+        for (uint32_t band = 0; band < bands; ++band) {
             body();
             // one step that the compiler knows, or it takes the next band's load for
             // this one's and leaves it out
@@ -70,8 +71,8 @@ namespace nn::rows {
 
     // The sums at 0, the pivot the mean of 8 of the first tile's elements.
     template <bool half>
-    __attribute__((noinline)) void begin(bool centred) {
-        each_band([&]() __attribute__((always_inline)) {
+    __attribute__((noinline)) void begin(bool centred, uint32_t bands) {
+        each_band(bands, [&]() __attribute__((always_inline)) {
             vFloat pivot = 0.0f;
             if (centred) {
                 vInt bits = load_i(0);
@@ -121,11 +122,17 @@ namespace nn::rows {
 
     // Tiles 0 .. tiles - 1 into the sums.
     template <bool half>
-    __attribute__((noinline)) void add(uint32_t tiles) {
+    __attribute__((noinline)) void add(uint32_t tiles, uint32_t bands) {
         add_band<half, 0>(tiles);
+        if (bands == 1) {  // a row alone, a token's, is a case of its own
+            return;
+        }
         add_band<half, 4>(tiles);
         add_band<half, 8>(tiles);
         add_band<half, 12>(tiles);
+        if (bands <= 4) {
+            return;
+        }
         add_band<half, 32>(tiles);
         add_band<half, 36>(tiles);
         add_band<half, 40>(tiles);
@@ -169,47 +176,84 @@ namespace nn::rows {
         ckernel::math::clear_dst_reg_addr();
     }
 
-    // The sums of a row's cores, their state registers brought into 0 .. count - 1,
-    // added up in this one's; the pivot is the same in all.
-    template <uint32_t row>
-    [[gnu::always_inline]] inline void join_band(uint32_t count, bool begins) {
-        constexpr uint32_t at = kState * kTile + row;
-        if (begins) {
-            TTI_SFPMOV(0, p_sfpu::LCONST_0, 2, 0);
-            TTI_SFPMOV(0, p_sfpu::LCONST_0, 3, 0);
-        } else {
-            TTI_SFPLOAD(2, kFp32, ADDR_MOD_7, at + kSum);
-            TTI_SFPLOAD(3, kFp32, ADDR_MOD_7, at + kSquares);
-        }
+    // What a core tells the others of its row is two vectors, each with a value for
+    // each of the tile's 32 rows: that of row i of band b in row i of column b. Core
+    // m's are band m of register kParts, whose 16 are a page; what is made of them, of
+    // kJoined.
+    constexpr uint32_t kParts = kFactors, kJoined = kWeight;
+
+    constexpr uint32_t vector_of(uint32_t reg, uint32_t which) {  // for the library
+        return reg * kVectors + which;
+    }
+
+    // One value of each row, `from` in the state register, there the same in all
+    // columns, or (`sums`) their sum, to such a vector.
+    __attribute__((noinline)) void gather(
+        uint32_t from, uint32_t to, bool sums, uint32_t bands
+    ) {
+        vFloat all = 0.0f;
+        int32_t lane = 0;
+        each_band(bands, [&]() __attribute__((always_inline)) {
+            vFloat x = load_f(from);
+            if (sums) {
+                x = across(x);
+            }
+            const vInt column = vInt(sfpi::vConstTileId) & 14;
+            v_if(column == lane) {
+                all = x;
+            }
+            v_endif;
+            lane += 2;
+        });
+        store(to, all);
+    }
+
+    // Back: each row's value in its own column, 0 in the others, or in `all`.
+    __attribute__((noinline)) void spread(
+        uint32_t from, uint32_t to, bool all, uint32_t bands
+    ) {
+        const vFloat lanes = load_f(from);
+        int32_t lane = 0;
+        each_band(bands, [&]() __attribute__((always_inline)) {
+            vFloat x = 0.0f;
+            const vInt column = vInt(sfpi::vConstTileId) & 14;
+            v_if(column == lane) {
+                x = lanes;
+            }
+            v_endif;
+            if (all) {
+                x = across(x);
+            }
+            store(to, x);
+            lane += 2;
+        });
+    }
+
+    // The sums of the row's cores added up; the pivot is the same in all.
+    __attribute__((noinline)) void join(uint32_t parts) {
+        constexpr uint32_t from = kParts * kTile, to = kJoined * kTile;
+        TTI_SFPMOV(0, p_sfpu::LCONST_0, 2, 0);
+        TTI_SFPMOV(0, p_sfpu::LCONST_0, 3, 0);
         TTI_REPLAY(0, 4, 1, 1);
-        TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, row + kSum);
-        TTI_SFPLOAD(1, kFp32, kNextTile, row + kSquares);
+        TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, from);
+        TTI_SFPLOAD(1, kFp32, kNextBand, from + 2);
         TTI_SFPMAD(0, p_sfpu::LCONST_1, 2, 2, 0);
         TTI_SFPMAD(1, p_sfpu::LCONST_1, 3, 3, 0);
 #pragma GCC unroll 0
-        for (uint32_t i = 1; i < count; ++i) {
+        for (uint32_t i = 1; i < parts; ++i) {
             TTI_REPLAY(0, 4, 0, 0);
         }
         ckernel::math::clear_dst_reg_addr();
-        TTI_SFPSTORE(2, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at + kSum);
-        TTI_SFPSTORE(3, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at + kSquares);
-    }
-
-    __attribute__((noinline)) void join(uint32_t count, bool begins) {
-        join_band<0>(count, begins);
-        join_band<4>(count, begins);
-        join_band<8>(count, begins);
-        join_band<12>(count, begins);
-        join_band<32>(count, begins);
-        join_band<36>(count, begins);
-        join_band<40>(count, begins);
-        join_band<44>(count, begins);
+        TTI_SFPSTORE(2, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to);
+        TTI_SFPSTORE(3, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, to + 2);
     }
 
     // The sums made the statistics, and y = x times + plus.
-    __attribute__((noinline)) void end(bool centred, float over, float eps) {
+    __attribute__((noinline)) void end(
+        bool centred, float over, float eps, uint32_t bands
+    ) {
         lib::sqrt_init<false>();
-        each_band([&]() __attribute__((always_inline)) {
+        each_band(bands, [&]() __attribute__((always_inline)) {
             vFloat var = across(load_f(state(kSquares))) * over;
             if (centred) {
                 const vFloat away = across(load_f(state(kSum))) * over;
@@ -282,12 +326,12 @@ namespace nn::rows {
         }
     }
 
-    // The even and the odd columns of a tile's half from row `x` on, for all bands: y
+    // The even and the odd columns of a tile's half from row `x` on, for `bands`: y
     // in x's place, a bf16 as the packer takes it, rounded to nearest. L4 and L5 hold
     // the even ones' weight and bias, L6 and L7 the odd ones'. Neither waits for its
     // sums: the other's instruction is between.
     template <bool half, bool to_half>
-    [[gnu::always_inline]] inline void apply_columns(uint32_t x) {
+    [[gnu::always_inline]] inline void apply_columns(uint32_t x, uint32_t bands) {
         constexpr uint32_t length = 10 + 2 * half + 2 * to_half;
         constexpr uint32_t row = kState * kTile;
         constexpr uint32_t rounding = p_sfpu::LREG12;  // vConstIntPrgm0
@@ -313,8 +357,8 @@ namespace nn::rows {
         );
         TT_SFPSTORE(0, format, ADDR_MOD_7, x);
         TT_SFPSTORE(1, format, kNextBand, x + 2);
-#pragma GCC unroll 7
-        for (uint32_t band = 1; band < 8; ++band) {
+#pragma GCC unroll 0
+        for (uint32_t band = 1; band < bands; ++band) {
             if (band == 4) {
                 TTI_INCRWC(0, 8, 0, 0);
                 TTI_INCRWC(0, 8, 0, 0);
@@ -326,7 +370,9 @@ namespace nn::rows {
 
     // Tiles `first` .. `first + tiles - 1` made y.
     template <bool half, bool to_half>
-    __attribute__((noinline)) void apply(uint32_t first, uint32_t tiles) {
+    __attribute__((noinline)) void apply(
+        uint32_t first, uint32_t tiles, uint32_t bands
+    ) {
 #pragma GCC unroll 0
         for (uint32_t side = 2 * first; side < 2 * (first + tiles); ++side) {
             const uint32_t at = kFactors * kTile + side * 8;
@@ -334,7 +380,7 @@ namespace nn::rows {
             TT_SFPLOAD(5, kFp32, ADDR_MOD_7, at + 4);
             TT_SFPLOAD(6, kFp32, ADDR_MOD_7, at + 2);
             TT_SFPLOAD(7, kFp32, ADDR_MOD_7, at + 6);
-            apply_columns<half, to_half>((side >> 1) * kTile + (side & 1) * 16);
+            apply_columns<half, to_half>((side >> 1) * kTile + (side & 1) * 16, bands);
         }
     }
 

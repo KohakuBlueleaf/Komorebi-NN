@@ -24,8 +24,8 @@ namespace nn::rows {
     constexpr uint32_t kLeastPower = 0x4400;                    // 512 as a bf16
     constexpr uint32_t kPerLog = 12, kCube = 13, kLinear = 14;  // the constants' places
 
-    inline void begin_greatest() {
-        each_band([]() __attribute__((always_inline)) {
+    inline void begin_greatest(uint32_t bands = 8) {
+        each_band(bands, []() __attribute__((always_inline)) {
             store(state(kGreatest), vFloat(-std::numeric_limits<float>::infinity()));
             store(state(kTotal), vFloat(0.0f));
         });
@@ -66,11 +66,17 @@ namespace nn::rows {
 
     // Tiles 0 .. tiles - 1 into the lanes' greatest.
     template <bool half>
-    __attribute__((noinline)) void greatest(uint32_t tiles) {
+    __attribute__((noinline)) void greatest(uint32_t tiles, uint32_t bands) {
         greatest_band<half, 0>(tiles);
+        if (bands == 1) {
+            return;
+        }
         greatest_band<half, 4>(tiles);
         greatest_band<half, 8>(tiles);
         greatest_band<half, 12>(tiles);
+        if (bands <= 4) {
+            return;
+        }
         greatest_band<half, 32>(tiles);
         greatest_band<half, 36>(tiles);
         greatest_band<half, 40>(tiles);
@@ -80,8 +86,8 @@ namespace nn::rows {
     // The lanes' greatest made the rows' own, negative. `shared`: of a core's part of
     // them, which may be all -infinity where the row is not: a finite one then, against
     // which each of its powers is 0, and which is nothing against the others'.
-    __attribute__((noinline)) void end_greatest(bool shared) {
-        each_band([&]() __attribute__((always_inline)) {
+    __attribute__((noinline)) void end_greatest(bool shared, uint32_t bands) {
+        each_band(bands, [&]() __attribute__((always_inline)) {
             vFloat most = load_f(state(kGreatest));
             vFloat turned = sfpi::subvec_shflror1(most);
             most = sfpi::max(most, turned);
@@ -135,7 +141,9 @@ namespace nn::rows {
     // Tiles `first` .. `first + tiles - 1`, bf16, made exp(x - greatest) in fp32, to
     // 1e-4, and added to the rows' sums. An even and an odd vector of columns
     // together: neither waits for its own sums.
-    __attribute__((noinline)) void short_powers(uint32_t first, uint32_t tiles) {
+    __attribute__((noinline)) void short_powers(
+        uint32_t first, uint32_t tiles, uint32_t bands
+    ) {
         constexpr uint32_t row = kState * kTile, one = p_sfpu::LCONST_1;
         constexpr uint32_t fp32 = sfpi::SFPSTORE_MOD0_FMT_FP32, length = 31;
         load_const(4, kC0);
@@ -175,8 +183,8 @@ namespace nn::rows {
             TT_SFPSTORE(3, fp32, ADDR_MOD_7, x + 2);
             TTI_SFPMAD(3, one, 5, 5, 0);
             TTI_SFPSTORE(5, fp32, kNextBand, row + kTotal);
-#pragma GCC unroll 7
-            for (uint32_t band = 1; band < 8; ++band) {
+#pragma GCC unroll 0
+            for (uint32_t band = 1; band < bands; ++band) {
                 if (band == 4) {
                     TTI_INCRWC(0, 8, 0, 0);
                     TTI_INCRWC(0, 8, 0, 0);
@@ -225,27 +233,12 @@ namespace nn::rows {
         TTI_SFPMAD(3, 2, one, 3, 0);
     }
 
-    // `body`, `length` instructions of one band the last of which steps to the next,
-    // for each of the 8.
-    template <uint32_t length, typename Body>
-    [[gnu::always_inline]] inline void recorded_bands(Body body) {
-        TTI_REPLAY(0, length, 1, 1);
-        body();
-#pragma GCC unroll 7
-        for (uint32_t band = 1; band < 8; ++band) {
-            if (band == 4) {
-                TTI_INCRWC(0, 8, 0, 0);
-                TTI_INCRWC(0, 8, 0, 0);
-            }
-            TTI_REPLAY(0, length, 0, 0);
-        }
-        ckernel::math::clear_dst_reg_addr();
-    }
-
     // As short_powers, as exact as fp32 allows, of either type, one vector after the
     // other. `keep`: they take x's place.
     template <bool half, bool keep>
-    __attribute__((noinline)) void powers(uint32_t first, uint32_t tiles) {
+    __attribute__((noinline)) void powers(
+        uint32_t first, uint32_t tiles, uint32_t bands
+    ) {
         constexpr uint32_t row = kState * kTile, one = p_sfpu::LCONST_1;
         constexpr uint32_t fp32 = sfpi::SFPSTORE_MOD0_FMT_FP32;
         constexpr uint32_t length = 18 + half + keep;
@@ -270,8 +263,8 @@ namespace nn::rows {
                 TT_SFPSTORE(3, fp32, ADDR_MOD_7, x);
             }
             TTI_SFPSTORE(0, fp32, kNextBand, row + kTotal);
-#pragma GCC unroll 7
-            for (uint32_t band = 1; band < 8; ++band) {
+#pragma GCC unroll 0
+            for (uint32_t band = 1; band < bands; ++band) {
                 if (band == 4) {
                     TTI_INCRWC(0, 8, 0, 0);
                     TTI_INCRWC(0, 8, 0, 0);
@@ -282,77 +275,63 @@ namespace nn::rows {
         }
     }
 
-    // The least of the negatives in registers 0 .. count - 1, the row's cores', and of
-    // this one's; that of a NaN is below all.
-    __attribute__((noinline)) void join_greatest(uint32_t count) {
-        constexpr uint32_t at = kState * kTile + kGreatest;
-#pragma GCC unroll 0
-        for (uint32_t i = 0; i < count; ++i) {
-            recorded_bands<4>([&]() __attribute__((always_inline)) {
-                TT_SFPLOAD(0, kFp32, ADDR_MOD_7, i * kTile + kGreatest);
-                TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, at);
-                TTI_SFPSWAP(0, 0, 1, 1);
-                TTI_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_FP32, kNextBand, at);
-            });
-        }
-    }
-
-    // Their sums, each times e = exp(the row's greatest negative - the core's), added
-    // up; e of register `own`, if it is there, is this core's (kOwn).
-    __attribute__((noinline)) void join_powers(
-        uint32_t count, uint32_t own, bool begins
-    ) {
-        constexpr uint32_t row = kState * kTile, one = p_sfpu::LCONST_1;
+    // Of the parts of a row's cores (gather): the least of their negatives, below which
+    // is a NaN's; their sums, each times e = exp(that least - the core's own), added
+    // up; e of core `own`. To the first three vectors of kJoined.
+    __attribute__((noinline)) void join_powers(uint32_t parts, uint32_t own) {
+        constexpr uint32_t to = kJoined * kTile, one = p_sfpu::LCONST_1;
         constexpr uint32_t fp32 = sfpi::SFPSTORE_MOD0_FMT_FP32;
-        if (begins) {
-            each_band([]() __attribute__((always_inline)) {
-                store(state(kTotal), vFloat(0.0f));
-            });
+        const uint32_t from = kParts * kTile;
+        TTI_SFPLOAD(1, kFp32, ADDR_MOD_7, kParts * kTile);
+#pragma GCC unroll 0
+        for (uint32_t i = 1; i < parts; ++i) {
+            TT_SFPLOAD(0, kFp32, ADDR_MOD_7, from + 4 * i);
+            TTI_SFPSWAP(0, 0, 1, 1);
+            TTI_SFPNOP;  // it takes two, and the next load is for one of its registers
         }
+        TTI_SFPSTORE(1, fp32, ADDR_MOD_7, to);
+        TTI_SFPMOV(0, p_sfpu::LCONST_0, 2, 0);
+        TTI_SFPSTORE(2, fp32, ADDR_MOD_7, to + 2);
         exact_constants();
         load_power();
 #pragma GCC unroll 0
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t x = i * kTile;
-            const uint32_t to = i == own ? row + kOwn : x + kOwn;
-            recorded_bands<20>([&]() __attribute__((always_inline)) {
-                TT_SFPLOAD(3, kFp32, ADDR_MOD_7, x + kGreatest);
-                TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, row + kGreatest);
-                TTI_SFPMAD(3, p_sfpu::LCONST_neg1, 0, 0, 0);
-                power_of_0();
-                TT_SFPLOAD(2, kFp32, ADDR_MOD_7, x + kTotal);
-                TTI_SFPIADD(0, 1, 3, sfpi::SFPIADD_MOD1_CC_NONE);
-                TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, row + kTotal);
-                TTI_SFPMAD(3, 2, 0, 0, 0);
-                TT_SFPSTORE(3, fp32, ADDR_MOD_7, to);
-                TTI_SFPSTORE(0, fp32, kNextBand, row + kTotal);
-            });
+        for (uint32_t i = 0; i < parts; ++i) {
+            TT_SFPLOAD(3, kFp32, ADDR_MOD_7, from + 4 * i);
+            TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, to);
+            TTI_SFPMAD(3, p_sfpu::LCONST_neg1, 0, 0, 0);
+            power_of_0();
+            TT_SFPLOAD(2, kFp32, ADDR_MOD_7, from + 4 * i + 2);
+            TTI_SFPIADD(0, 1, 3, sfpi::SFPIADD_MOD1_CC_NONE);
+            TTI_SFPLOAD(0, kFp32, ADDR_MOD_7, to + 2);
+            TTI_SFPMAD(3, 2, 0, 0, 0);
+            TT_SFPSTORE(3, fp32, ADDR_MOD_7, i == own ? to + 4 : to + 6);
+            TTI_SFPSTORE(0, fp32, ADDR_MOD_7, to + 2);
         }
     }
 
     // The rows' sums made what is left to do. Where the greatest is not finite, the
     // row is NaN. `shared`: the sums are those of join_powers.
-    __attribute__((noinline)) void end_powers(bool log, bool shared) {
+    __attribute__((noinline)) void end_powers(bool log, bool shared, uint32_t bands) {
         log ? log_constants() : lib::sfpu_reciprocal_init<false>();
-        each_band([&]() __attribute__((always_inline)) {
+        each_band(bands, [&]() __attribute__((always_inline)) {
             store(state(kTotal), across(load_f(state(kTotal))));
         });
         if (log) {
-            each_band([]() __attribute__((always_inline)) {
+            each_band(bands, []() __attribute__((always_inline)) {
                 store(state(kFactor), -log_of(load_f(state(kTotal))));
             });
         } else {
-            each_band([]() __attribute__((always_inline)) {
+            each_band(bands, []() __attribute__((always_inline)) {
                 const vFloat total = load_f(state(kTotal));
                 store(state(kFactor), lib::sfpu_reciprocal_iter<2>(total));
             });
         }
         if (shared && !log) {
-            each_band([]() __attribute__((always_inline)) {
+            each_band(bands, []() __attribute__((always_inline)) {
                 store(state(kFactor), load_f(state(kFactor)) * load_f(state(kOwn)));
             });
         }
-        each_band([]() __attribute__((always_inline)) {
+        each_band(bands, []() __attribute__((always_inline)) {
             const vFloat most = load_f(state(kGreatest));
             store(state(kFactor), load_f(state(kFactor)) + (most - most));
         });
@@ -363,7 +342,9 @@ namespace nn::rows {
     // factor, or (`log`) x less the greatest less the sum's logarithm. `half`: y is a
     // bf16, rounded to nearest, and so is the x of a logarithm.
     template <bool half, bool log>
-    __attribute__((noinline)) void finish(uint32_t first, uint32_t tiles) {
+    __attribute__((noinline)) void finish(
+        uint32_t first, uint32_t tiles, uint32_t bands
+    ) {
         constexpr uint32_t row = kState * kTile, one = p_sfpu::LCONST_1;
         constexpr bool shifts = half && log;
         constexpr uint32_t length = 7 + 2 * half + 3 * log + 2 * shifts;
@@ -398,8 +379,8 @@ namespace nn::rows {
             }
             TT_SFPSTORE(0, format, ADDR_MOD_7, x);
             TT_SFPSTORE(1, format, kNextBand, x + 2);
-#pragma GCC unroll 7
-            for (uint32_t band = 1; band < 8; ++band) {
+#pragma GCC unroll 0
+            for (uint32_t band = 1; band < bands; ++band) {
                 if (band == 4) {
                     TTI_INCRWC(0, 8, 0, 0);
                     TTI_INCRWC(0, 8, 0, 0);
@@ -467,7 +448,7 @@ namespace nn::rows {
 
     // The lanes' sums made the rows' own, negative, and the constants of what follows.
     __attribute__((noinline)) void end_total(bool log, bool wide) {
-        each_band([]() __attribute__((always_inline)) {
+        each_band(8, []() __attribute__((always_inline)) {
             store(state(kFactor), -across(load_f(state(kTotal))));
         });
         if (!log) {
