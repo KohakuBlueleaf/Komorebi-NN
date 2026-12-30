@@ -266,13 +266,22 @@ namespace nn {
                     }
                     set_cell(cells_, kEmptied, 0);
                     send();
+                    state_ = kSent;
+                    return true;
+                case kSent:
+                    // A wake has a command buffer of its own, and can overtake a write.
+                    if (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
+                        return false;
+                    }
+                    for (uint32_t s = 0; s < here_.shares; ++s) {
+                        if (s != here_.share) {
+                            count(core_, here_.peer(p_, s), cells_, kArrived);
+                        }
+                    }
                     state_ = kOthers;
                     return true;
                 case kOthers:
-                    if (
-                        cell(cells_, kArrived) != here_.shares - 1 ||
-                        !ncrisc_noc_nonposted_writes_sent(noc_index)
-                    ) {
+                    if (cell(cells_, kArrived) != here_.shares - 1) {
                         return false;
                     }
                     set_cell(cells_, kArrived, 0);
@@ -329,11 +338,10 @@ namespace nn {
                         theirs.count * kSumBytes
                     );
                 }
-                count(core_, peer, cells_, kArrived);
             }
         }
 
-        enum State : uint32_t { kSummed, kOthers, kAdded };
+        enum State : uint32_t { kSummed, kSent, kOthers, kAdded };
 
         Core& core_;
         const Product& p_;
