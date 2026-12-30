@@ -100,6 +100,11 @@ tree named by `TT_METAL_HOME`.
 `tests/face` compares every operator in torch's own operator database, small networks and their training with the CPU, on
 one pretended card and on two. `KNN_ALL_SAMPLES=1` runs all of torch's samples.
 
+`tests/kernels/test_map.py` and `tests/kernels/test_move.py` are scripts of their own, which pytest does not collect:
+random maps and moves by the reader's own code, on the host in under half a minute each. Run both after a change of a
+map's or a move's kernel or plan: with the order in the reader broken on purpose, pytest passed and `test_map.py` had
+985 wrong.
+
 `tests/queue/pretended.py` opens a card that says at once that each call is done and computes nothing. The planner, the
 memory and the queue run over it as over a real card, at any size and in seconds, which the CPU's reference cannot show:
 it keeps no tiles and would take hours. It has no values, so it finds a crash, a missing kernel or a lack of memory, never
