@@ -1663,6 +1663,7 @@ namespace knn {
         with_room([&] {
             device_->write(WriteOp::put, out, from);
         });
+        out.base.storage->role = in.base.storage->role.load();  // placed: it stays so
         return image_of(out);
     }
 
@@ -1680,6 +1681,7 @@ namespace knn {
         if (made.layout != Layout::tile) {
             return {};
         }
+        made.storage->role = in.base.storage->role.load();
         ++counters_.calls;
         const Operand from = located(in, at);
         with_room([&] {

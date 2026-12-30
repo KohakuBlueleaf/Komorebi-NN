@@ -238,9 +238,11 @@ def test_a_batch_norm_crosses_once_each_way(cards, counted, close):
     y, expected = there(b), norm(a)
     _, counts = counted(lambda: there(b.detach()))
     assert counts["exchanges"] == (1 if cards > 1 else 0)
+    assert counts["exchanged_bytes"] < x.nbytes / 4  # the statistics, not the batch
     norm(a.detach())
     _, counts = counted(lambda: y.backward(h))
     assert counts["exchanges"] == (1 if cards > 1 else 0)
+    assert counts["exchanged_bytes"] < x.nbytes / 4
     expected.backward(g)
     close(y, expected, 1e-4, 1e-4)
     close(b.grad, a.grad, 1e-3, 1e-4)

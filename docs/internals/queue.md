@@ -321,7 +321,8 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 | what the cards add up, alone and several at once | `shared_in_torch.py`; `models_in_torch.py`, against one card |
 
 A new kernel gets a line in `split_in_torch.py`, and a row here. The host device runs the same scripts and finds what
-is wrong above the kernels, but it takes every tensor to lie in rows: images go other ways there than on the cards.
+is wrong above the kernels: a tensor is told to lie there as it would on a card, in tiles or in rows, so the calls take
+the same ways and the same tensors cross. What a kernel does with the pages is seen on the cards alone.
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
 in microseconds (`--account`):

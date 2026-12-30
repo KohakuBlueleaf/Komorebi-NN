@@ -100,6 +100,32 @@ namespace knn {
         return sparse ? Layout::row : Layout::tile;
     }
 
+    Tensor relabeled_on_cards(
+        const Tensor& in, const Dims& shape, Placement placement, int cards
+    ) {
+        Tensor out = in;
+        out.shape = shape;
+        out.placement = placement;
+        for (int c = 0; c < cards; ++c) {
+            const Dims was = in.local(cards, c), is = out.local(cards, c);
+            const int a = was.size(), b = is.size();
+            const bool same = (
+                was.count() == is.count() &&
+                (
+                    in.layout == Layout::row || was.count() == 0 ||
+                    (
+                        a > 1 && b > 1 && was[a - 1] == is[b - 1] &&
+                        was[a - 2] == is[b - 2]
+                    )
+                )
+            );
+            if (!same) {
+                return {};
+            }
+        }
+        return out;
+    }
+
     namespace {
 
         std::string lies(const Tensor& t, int64_t pages) {

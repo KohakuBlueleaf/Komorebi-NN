@@ -11,6 +11,12 @@ namespace knn {
     // The layout the cards give a new tensor, by its dtype and shape alone.
     Layout layout_on_cards(DType dtype, const Dims& shape);
 
+    // Device::relabel() of the cards: `in` as a tensor of another shape and placement;
+    // none where a card's pages would hold other elements.
+    Tensor relabeled_on_cards(
+        const Tensor& in, const Dims& shape, Placement placement, int cards
+    );
+
     // Raises where a term and its sum do not lie in the same pages: combine() adds page
     // by page, and would add other elements.
     void require_same_pages(

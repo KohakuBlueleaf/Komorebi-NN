@@ -49,12 +49,6 @@ namespace knn::host {
             }
         }
 
-        // `t` in the layout a card would have it in.
-        Tensor as_on_cards(Tensor t) {
-            t.layout = static_cast<const HostStorage&>(*t.storage).on_cards;
-            return t;
-        }
-
     }  // namespace
 
     HostStorage::~HostStorage() {
@@ -67,7 +61,10 @@ namespace knn::host {
     Tensor HostDevice::empty(
         DType dtype, const Dims& shape, Placement placement, bool rows
     ) {
-        Tensor t{dtype, Layout::row, placement, shape, nullptr};
+        // Kept by element, but told to lie as on a card: the bridge goes by that, and
+        // its calls and crossings are then those of the cards.
+        const Layout layout = rows ? Layout::row : layout_on_cards(dtype, shape);
+        Tensor t{dtype, layout, placement, shape, nullptr};
         std::vector<int64_t> bytes;
         {
             std::lock_guard<std::mutex> hold(lock_);
@@ -94,7 +91,6 @@ namespace knn::host {
         auto storage = std::make_shared<HostStorage>();
         storage->device = this;
         storage->counted = std::move(bytes);
-        storage->on_cards = rows ? Layout::row : layout_on_cards(dtype, shape);
         for (int c = 0; c < cards_; ++c) {
             // Never null, so that a part with no elements is still a part.
             storage->parts.emplace_back(t.local(cards_, c).count() * width(dtype) + 1);
@@ -104,7 +100,7 @@ namespace knn::host {
     }
 
     Tensor HostDevice::empty_sum(const Tensor& terms, DType dtype) {
-        const bool rows = as_on_cards(terms).layout == Layout::row;
+        const bool rows = terms.layout == Layout::row;
         return empty(dtype, terms.shape, Placement::same(), rows);
     }
 
@@ -156,13 +152,7 @@ namespace knn::host {
     void HostDevice::combine(
         std::span<const Tensor> terms, std::span<const Tensor> sums
     ) {
-        // kept by element, these would add up right wherever a card has them
-        std::vector<Tensor> from, to;
-        for (size_t k = 0; k < terms.size(); ++k) {
-            from.push_back(as_on_cards(terms[k]));
-            to.push_back(as_on_cards(sums[k]));
-        }
-        require_same_pages(from, to, cards_);
+        require_same_pages(terms, sums, cards_);
         exchange(terms, sums);
     }
 
@@ -215,10 +205,7 @@ namespace knn::host {
     Tensor HostDevice::relabel(
         const Tensor& in, const Dims& shape, Placement placement
     ) {
-        Tensor out = in;
-        out.shape = shape;
-        out.placement = placement;
-        return out;
+        return relabeled_on_cards(in, shape, placement, cards_);
     }
 
     std::vector<double> read(const Operand& o, int card) {

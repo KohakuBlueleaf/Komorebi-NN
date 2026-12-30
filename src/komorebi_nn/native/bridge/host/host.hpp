@@ -218,7 +218,6 @@ namespace knn::host {
         HostDevice* device;
         std::vector<std::vector<char>> parts;  // one a card
         std::vector<int64_t> counted;          // the bytes a card would use
-        Layout on_cards;                       // where a card would have the elements
 
         ~HostStorage() override;
     };

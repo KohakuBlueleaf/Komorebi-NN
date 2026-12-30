@@ -99,27 +99,7 @@ namespace knn {
     Tensor CardMemory::relabel(
         const Tensor& in, const Dims& shape, Placement placement
     ) {
-        Tensor out = in;
-        out.shape = shape;
-        out.placement = placement;
-        for (int c = 0; c < cards(); ++c) {
-            const Dims was = in.local(cards(), c), is = out.local(cards(), c);
-            const int a = was.size(), b = is.size();
-            const bool same = (
-                was.count() == is.count() &&
-                (
-                    in.layout == Layout::row || was.count() == 0 ||
-                    (
-                        a > 1 && b > 1 && was[a - 1] == is[b - 1] &&
-                        was[a - 2] == is[b - 2]
-                    )
-                )
-            );
-            if (!same) {
-                return {};
-            }
-        }
-        return out;
+        return relabeled_on_cards(in, shape, placement, cards());
     }
 
     void CardMemory::upload(const void* data, const Tensor& out) {
