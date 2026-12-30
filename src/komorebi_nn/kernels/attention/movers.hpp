@@ -77,16 +77,15 @@ namespace nn {
         }
     }
 
-    // Reads the mask's tiles of each turn's rows and each block of keys, for an
-    // attention or its gradients; the turn's rows lie `stride` apart.
-    template <typename Core, typename Shape, typename Turn>
+    // Reads the mask's tiles of the pairs of rows and keys that `Meets` goes through,
+    // for an attention or its gradients.
+    template <typename Core, typename Shape, typename Meets>
     class MaskBlocks {
     public:
         MaskBlocks(
             Core& core,
             const Shape& p,
-            const Turn& turns,
-            uint32_t stride,
+            const Meets& meets,
             uint32_t rest_keys,
             uint32_t rest_rows,
             uint32_t arena,
@@ -94,15 +93,13 @@ namespace nn {
         ) :
             p_(p),
             mask_(p.weights.mask),
-            turns_(turns),
-            stride_(stride),
+            meets_(meets),
             rest_keys_(rest_keys),
             rest_rows_(rest_rows),
             arena_(arena),
-            ready_(ready),
-            blocks_(key_blocks_of(p)) {
+            ready_(ready) {
             core.produce(ready);
-            more_ = p.weights.masked && turns_.next();
+            more_ = p.weights.masked && meets_.next();
         }
 
         bool done() const {
@@ -122,10 +119,9 @@ namespace nn {
                 }
                 reading_ = true;
                 at_ = 0;
-                keys_ = key_block(p_, block_);
-                rows_ = p_.weights.mask_rows(turns_.count);
+                rows_ = p_.weights.mask_rows(meets_.rows.count);
             }
-            const uint32_t pages = rows_ * keys_.count;
+            const uint32_t pages = rows_ * meets_.keys.count;
             if (at_ < pages) {
                 if (!has_room(kTagGather)) {
                     return true;
@@ -144,10 +140,7 @@ namespace nn {
             cb_push_back(ready_, 1);
             ++given_;
             reading_ = false;
-            if (++block_ == blocks_) {
-                block_ = 0;
-                more_ = turns_.next();
-            }
+            more_ = meets_.next();
             return true;
         }
 
@@ -157,11 +150,12 @@ namespace nn {
         }
 
         void read_tile(uint32_t at) {
-            const uint32_t row = at / keys_.count, key = at - row * keys_.count;
+            const HeadLines& keys = meets_.keys;
+            const uint32_t row = at / keys.count, key = at - row * keys.count;
             const uint32_t page = (
-                batch_page(mask_, turns_.run) +
-                static_cast<int32_t>(turns_.first + row * stride_) * mask_.row +
-                static_cast<int32_t>(keys_.first + key) * mask_.column
+                batch_page(mask_, meets_.run) +
+                static_cast<int32_t>(meets_.rows.at(row)) * mask_.row +
+                static_cast<int32_t>(keys.at(key)) * mask_.column
             );
             const uint32_t bytes = tile_bytes(mask_.type);
             noc_async_read_one_packet(
@@ -170,18 +164,17 @@ namespace nn {
         }
 
         void finish() {
-            const bool ends = keys_.first + keys_.count == p_.keys;
+            const HeadLines& keys = meets_.keys;
+            const bool ends = keys.count != 0 && keys.at(keys.count - 1) + 1 == p_.keys;
             const uint32_t rest = ends ? rest_keys_ : 0;
             for (uint32_t row = 0; row < rows_; ++row) {
-                const bool last = (
-                    mask_.row != 0 && turns_.first + row * stride_ + 1 == p_.rows
-                );
+                const bool last = mask_.row != 0 && meets_.rows.at(row) + 1 == p_.rows;
                 const uint32_t rows = last ? rest_rows_ : 0;
-                for (uint32_t key = 0; key < keys_.count; ++key) {
-                    const uint32_t past = key + 1 == keys_.count ? rest : 0;
+                for (uint32_t key = 0; key < keys.count; ++key) {
+                    const uint32_t past = key + 1 == keys.count ? rest : 0;
                     if (past != 0 || rows != 0) {
                         finish_mask(
-                            tile(row * keys_.count + key), mask_.type, past, rows
+                            tile(row * keys.count + key), mask_.type, past, rows
                         );
                     }
                 }
@@ -190,10 +183,9 @@ namespace nn {
 
         const Shape& p_;
         const HeadPages& mask_;
-        Turn turns_;
-        const uint32_t stride_, rest_keys_, rest_rows_, arena_, ready_, blocks_;
-        Band keys_{0, 0};
-        uint32_t rows_ = 0, block_ = 0, given_ = 0, at_ = 0;
+        Meets meets_;
+        const uint32_t rest_keys_, rest_rows_, arena_, ready_;
+        uint32_t rows_ = 0, given_ = 0, at_ = 0;
         bool more_ = false, reading_ = false;
     };
 
@@ -630,12 +622,12 @@ namespace nn {
             queries.ask();
             table.make();
         }
-        MaskBlocks<Core, Attention, Turns> masks(
-            core, p, Turns(p, here), p.strip, p.rest, 0, arena, words
+        MaskBlocks<Core, Attention, TurnBlocks> masks(
+            core, p, TurnBlocks(p, here), p.rest, 0, arena, words
         );
         RowSeen row;
-        RowMasks<Core, Attention, Turns> rows(
-            core, p, Turns(p, here), arena, words, row
+        RowMasks<Core, Attention, TurnBlocks> rows(
+            core, p, TurnBlocks(p, here), arena, table_at(p, 2), kNoTiles, words, row
         );
         KeyBlocks blocks(p, here, table);
         Maker<Core, KeyBlocks> maker(core, route, blocks, 1, total);

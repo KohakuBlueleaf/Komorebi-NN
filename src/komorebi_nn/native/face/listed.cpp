@@ -279,24 +279,7 @@ namespace knn::face {
         if (!fits(given)) {
             return std::nullopt;
         }
-        const std::vector<const at::Tensor*> from = pointers(given);
-        std::vector<Draw> draws;
-        const auto outside = give(from, numbers, draws);
-        if (!outside) {
-            return std::nullopt;
-        }
-        Tensors tells;
-        for (const Numbers& one : told_) {
-            tells.push_back(at::empty(one.sizes, at::kLong));
-            for (size_t k = 0; k < one.which.size(); ++k) {
-                const Draw& draw = draws[one.which[k].draw];
-                const uint64_t word = one.which[k].offset ? draw.offset : draw.seed;
-                tells.back().data_ptr<int64_t>()[k] = static_cast<int64_t>(word);
-            }
-        }
-        Tensors all = made(*outside);
-        share_all(from, pointers(all));
-        return std::pair(std::move(all), std::move(tells));
+        return run_new(pointers(given), numbers);
     }
 
     Listed::Tensors Listed::made(const std::vector<Tensor>& outside) const {
@@ -310,15 +293,26 @@ namespace knn::face {
         return all;
     }
 
-    std::optional<Listed::Tensors> Listed::run_new(Given given) const {
+    std::optional<std::pair<Listed::Tensors, Listed::Tensors>> Listed::run_new(
+        Given given, const Tensors& numbers
+    ) const {
         std::vector<Draw> draws;
-        const auto outside = give(given, {}, draws);
+        const auto outside = give(given, numbers, draws);
         if (!outside) {
             return std::nullopt;
         }
+        Tensors tells;
+        for (const Numbers& one : told_) {
+            tells.push_back(at::empty(one.sizes, at::kLong));
+            for (size_t k = 0; k < one.which.size(); ++k) {
+                const Draw& draw = draws[one.which[k].draw];
+                const uint64_t word = one.which[k].offset ? draw.offset : draw.seed;
+                tells.back().data_ptr<int64_t>()[k] = static_cast<int64_t>(word);
+            }
+        }
         Tensors all = made(*outside);
         share_all(given, pointers(all));
-        return all;
+        return std::pair(std::move(all), std::move(tells));
     }
 
     bool Listed::run_into(Given given, Given outputs) const {

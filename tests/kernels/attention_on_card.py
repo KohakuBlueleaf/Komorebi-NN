@@ -14,6 +14,7 @@ from komorebi_nn.kernels.kernels import Kernels
 from komorebi_nn.session import families
 
 HANDLERS = {5: Kernels.attention, 8: Kernels.attention_backward}  # plan.hpp's Kernel
+HANDLERS |= {24: Kernels.attention_long_backward}
 HANDLERS |= {0: Kernels.copy, 1: Kernels.blocks, 2: Kernels.map, 3: Kernels.reduce}
 
 

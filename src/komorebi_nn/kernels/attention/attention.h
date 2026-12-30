@@ -201,14 +201,6 @@ namespace nn {
         return keys * (uint32_t(p.head) + p.value);
     }
 
-    // Of an attention, or of its gradients.
-    template <typename Shape>
-    inline Band key_block(const Shape& p, uint32_t block) {
-        return ProductBlock::cut(
-            {0, p.keys}, false, block * p.block_keys, p.block_keys
-        );
-    }
-
     // An attention's first block is small: compute starts on it while the rest lands.
     // Of `keys` key tiles, counted from the first of them.
     inline Band key_block(const Attention& p, uint32_t block, uint32_t keys) {
@@ -220,16 +212,6 @@ namespace nn {
 
     inline Band key_block(const Attention& p, uint32_t block) {
         return key_block(p, block, p.keys);
-    }
-
-    // Blocks of keys of a turn.
-    template <typename Shape>
-    inline uint32_t key_blocks_of(const Shape& p) {
-        return (p.keys + p.block_keys - 1) / p.block_keys;
-    }
-
-    inline uint32_t key_blocks_of(const Attention& p) {
-        return p.blocks;
     }
 
     // Where the mask's tiles of block `number` of a core's lie, [rows][keys].
@@ -251,6 +233,31 @@ namespace nn {
         return p.at_masks + number % kMaskSlots * (mask_bytes(p) / kMaskSlots);
     }
 
+    // Some tile rows of a head, `step` apart.
+    struct HeadLines {
+        uint32_t first, count, step;
+
+        uint32_t at(uint32_t i) const {
+            return first + i * step;
+        }
+
+        // How many of them lie before tile row `end`.
+        uint32_t before(uint32_t end) const {
+            const uint32_t n = end > first ? (end - first + step - 1) / step : 0;
+            return n < count ? n : count;
+        }
+    };
+
+    // What an attention deals to its cores: tile rows of so many heads, so many of one
+    // at once.
+    struct Dealing {
+        uint32_t heads, rows, most;
+    };
+
+    inline Dealing dealing(const Attention& p) {
+        return {p.runs, p.rows, p.block_rows};
+    }
+
     // What core `core` of the grid does.
     struct AttentionSeat {
         bool in;
@@ -258,13 +265,15 @@ namespace nn {
         Strip strip;
         Band rows;  // of its strip, counted through all heads
 
-        AttentionSeat(const Attention& p, uint32_t core) {
+        template <typename Shape>
+        AttentionSeat(const Shape& p, uint32_t core) {
             x = core % p.grid_x;
             const uint32_t y = core / p.grid_x, down = y / p.strip;
             const uint32_t number = down * p.grid_x + x;
             strip = {down * p.strip, p.strip, y - down * p.strip};
             in = number < p.strips;
-            rows = in ? band(p.runs * p.rows, p.strips, number) : Band{0, 0};
+            const Dealing all = dealing(p);
+            rows = in ? band(all.heads * all.rows, p.strips, number) : Band{0, 0};
         }
     };
 
@@ -274,41 +283,78 @@ namespace nn {
         uint32_t run = 0;               // the head
         uint32_t first = 0, count = 0;  // this core's rows of it, `strip` apart
 
-        Turns(const Attention& p, const AttentionSeat& here) :
-            p_(p), here_(here), end_(here.rows.first + here.rows.count) {
-            next_ = here.rows.first;
+        template <typename Shape>
+        Turns(const Shape& p, const AttentionSeat& here) :
+            all_(dealing(p)),
+            cores_(p.strip),
+            rank_(here.strip.rank),
+            begin_(here.rows.first),
+            end_(here.rows.first + here.rows.count),
+            next_(begin_) {
         }
 
         bool next() {
             if (next_ == end_) {
                 return false;
             }
-            run = next_ / p_.rows;
-            const uint32_t row = next_ - run * p_.rows, cores = p_.strip;
-            uint32_t some = uint32_t(p_.block_rows) * cores;
-            some = some < p_.rows - row ? some : p_.rows - row;
+            run = next_ / all_.rows;
+            const uint32_t row = next_ - run * all_.rows;
+            uint32_t some = all_.most * cores_;
+            some = some < all_.rows - row ? some : all_.rows - row;
             some = some < end_ - next_ ? some : end_ - next_;
-            const uint32_t dealt = (next_ - here_.rows.first) % cores;
-            const uint32_t skip = (here_.strip.rank + cores - dealt) % cores;
+            const uint32_t dealt = (next_ - begin_) % cores_;
+            const uint32_t skip = (rank_ + cores_ - dealt) % cores_;
             first = row + skip;
-            count = some > skip ? (some - skip + cores - 1) / cores : 0;
+            count = some > skip ? (some - skip + cores_ - 1) / cores_ : 0;
             next_ += some;
             return true;
         }
 
+        HeadLines lines() const {
+            return {first, count, cores_};
+        }
+
     private:
-        const Attention& p_;
-        const AttentionSeat& here_;
+        const Dealing all_;
+        const uint32_t cores_, rank_, begin_, end_;
         uint32_t next_;
-        const uint32_t end_;
     };
 
-    inline uint32_t turns_of(const Attention& p, const AttentionSeat& here) {
+    template <typename Shape>
+    inline uint32_t turns_of(const Shape& p, const AttentionSeat& here) {
         uint32_t n = 0;
         for (Turns turns(p, here); turns.next(); ++n) {
             ;
         }
         return n;
     }
+
+    // An attention's turns' rows with each block of their keys, one after the other.
+    class TurnBlocks {
+    public:
+        uint32_t run = 0;
+        HeadLines rows{}, keys{};
+
+        TurnBlocks(const Attention& p, const AttentionSeat& here) :
+            p_(p), turns_(p, here) {
+        }
+
+        bool next() {
+            if (block_ == 0 && !turns_.next()) {
+                return false;
+            }
+            const Band some = key_block(p_, block_);
+            run = turns_.run;
+            rows = turns_.lines();
+            keys = {some.first, some.count, 1};
+            block_ = block_ + 1 == p_.blocks ? 0 : block_ + 1;
+            return true;
+        }
+
+    private:
+        const Attention& p_;
+        Turns turns_;
+        uint32_t block_ = 0;
+    };
 
 }  // namespace nn

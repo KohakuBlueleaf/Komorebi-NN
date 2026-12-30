@@ -29,7 +29,8 @@ namespace knn::face::kept {
     // call with something else in it is not `fine` and runs as it is:
     // - a tensor that it writes and that holds something, one of the host's (but for a
     //   number), one with nothing written or that holds terms of several cards;
-    // - a generator, a symbol, a list with other than tensors and numbers.
+    // - a generator, a size that is a symbol, a list with other than tensors and
+    // numbers.
     class Words {
     public:
         // The state of the calling thread that operators read, and `op`.
@@ -44,6 +45,9 @@ namespace knn::face::kept {
         void add(const c10::List<std::optional<at::Tensor>>& list);
         void add(std::string_view text);
         void add(c10::Device device);
+        void add(const c10::SymInt& size);
+        // A draw's seed or offset, another at every call: that it is there, not what.
+        void add_drawn(const at::Tensor& number);
 
         template <class T>
             requires std::is_integral_v<T> || std::is_enum_v<T>
@@ -103,6 +107,10 @@ namespace knn::face::kept {
             return {inputs_.data(), given_};
         }
 
+        const std::vector<at::Tensor>& drawn() const {
+            return drawn_;
+        }
+
         uint64_t hash() const;
 
     private:
@@ -118,6 +126,7 @@ namespace knn::face::kept {
 
         std::array<uint64_t, kMostWords> words_;
         std::array<const at::Tensor*, kMostInputs> inputs_;
+        std::vector<at::Tensor> drawn_;
         size_t count_ = 0, given_ = 0;
     };
 
@@ -140,6 +149,7 @@ namespace knn::face::kept {
     // or none, with nothing done: there is no room.
     bool give(const Call& call, const Words& words, const at::Tensor& output);
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words);
+    const std::vector<int64_t>& sizes_of(const Call& call);
 
     // Calls are held against the operator itself, which has just made `outputs`:
     // raises where one bit differs. used: the generator's place before it.
@@ -166,7 +176,10 @@ namespace knn::face::kept {
         Keeper& operator=(const Keeper&) = delete;
 
         // The operator has made `outputs`: keeps its commands, if they can be.
-        void done(const std::vector<at::Tensor>& outputs);
+        // sizes: those among the results.
+        void done(
+            const std::vector<at::Tensor>& outputs, std::vector<int64_t> sizes = {}
+        );
 
     private:
         const Words& words_;
@@ -195,29 +208,72 @@ namespace knn::face::kept {
             return {made};
         }
 
-        static at::Tensor of(std::vector<at::Tensor>&& made) {
+        static std::vector<int64_t> sizes(const at::Tensor&) {
+            return {};
+        }
+
+        static at::Tensor of(
+            std::vector<at::Tensor>&& made, const std::vector<int64_t>&
+        ) {
             return std::move(made[0]);
         }
     };
 
+    // Tensors and sizes; a size is told by the arguments, so it is kept as it was.
     template <class... T>
-        requires((std::is_same_v<T, at::Tensor> && ...))
+        requires(
+            ((std::is_same_v<T, at::Tensor> || std::is_same_v<T, c10::SymInt>) && ...)
+        )
     struct Results<std::tuple<T...>> {
         static constexpr bool kKept = true;
 
+        // A place for each result: of a size none.
         static std::vector<at::Tensor> list(const std::tuple<T...>& made) {
             return std::apply(
                 [](const T&... one) {
-                    return std::vector<at::Tensor>{one...};
+                    return std::vector<at::Tensor>{tensor(one)...};
                 },
                 made
             );
         }
 
-        static std::tuple<T...> of(std::vector<at::Tensor>&& made) {
-            return [&]<size_t... I>(std::index_sequence<I...>) {
-                return std::tuple<T...>(std::move(made[I])...);
-            }(std::index_sequence_for<T...>());
+        static at::Tensor tensor(const at::Tensor& t) {
+            return t;
+        }
+
+        static at::Tensor tensor(const c10::SymInt&) {
+            return {};
+        }
+
+        static std::vector<int64_t> sizes(const std::tuple<T...>& made) {
+            std::vector<int64_t> all;
+            const auto add = [&](const auto& one) {
+                if constexpr (!std::is_same_v<decltype(one), const at::Tensor&>) {
+                    all.push_back(one.expect_int());
+                }
+            };
+            std::apply(
+                [&](const T&... one) {
+                    (add(one), ...);
+                },
+                made
+            );
+            return all;
+        }
+
+        static std::tuple<T...> of(
+            std::vector<at::Tensor>&& made, const std::vector<int64_t>& sizes
+        ) {
+            size_t place = 0, size = 0;
+            const auto next = [&]<class One>(std::type_identity<One>) -> One {
+                if constexpr (std::is_same_v<One, c10::SymInt>) {
+                    ++place;
+                    return sizes[size++];
+                } else {
+                    return std::move(made[place++]);
+                }
+            };
+            return std::tuple<T...>{next(std::type_identity<T>())...};
         }
     };
 
@@ -228,8 +284,16 @@ namespace knn::face::kept {
         return count;
     }
 
+    // Which of an operator's arguments, by their places, are a draw's seed or offset.
+    template <size_t... At>
+    struct Drawn {
+        static constexpr bool has(size_t place) {
+            return ((place == At) || ...);
+        }
+    };
+
     // f(args...), or its commands given again.
-    template <class R, class... Args, class F>
+    template <class R, class Numbers, class... Args, class F>
     R called(const char* op, const F& f, Args&... args) {
         constexpr bool kInto = std::is_same_v<R, at::Tensor&>;
         constexpr size_t kOutputs = outputs_among<Args...>();
@@ -250,7 +314,16 @@ namespace knn::face::kept {
                 return f(args...);
             }
             Words words(&f);
-            (words.add(args), ...);
+            [&]<size_t... I>(std::index_sequence<I...>) {
+                const auto add = [&]<size_t At>(const auto& arg) {
+                    if constexpr (Numbers::has(At)) {
+                        words.add_drawn(arg);
+                    } else {
+                        words.add(arg);
+                    }
+                };
+                (add.template operator()<I>(args), ...);
+            }(std::index_sequence_for<Args...>());
             if (!words.fine) {
                 return f(args...);
             }
@@ -270,7 +343,7 @@ namespace knn::face::kept {
                         return const_cast<at::Tensor&>(*output);
                     }
                 } else if (auto made = give(*found.call, words)) {
-                    return Results<R>::of(std::move(*made));
+                    return Results<R>::of(std::move(*made), sizes_of(*found.call));
                 }
             }
             if (!found.keep && !(checked && found.call)) {
@@ -282,7 +355,11 @@ namespace knn::face::kept {
             }
             R made = f(args...);
             if (keeper) {
-                keeper->done(list(made));
+                if constexpr (kInto) {
+                    keeper->done(list(made));
+                } else {
+                    keeper->done(list(made), Results<R>::sizes(made));
+                }
                 found = checked ? find(words) : found;
             }
             if (checked && found.call) {

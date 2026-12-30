@@ -6,7 +6,6 @@
 
 #include "../contract/movers.hpp"
 #include "attention.h"
-#include "backward.h"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
@@ -329,31 +328,34 @@ namespace nn {
         }
     }
 
-    // Where the command's first key tile lies among its head's.
-    inline uint32_t first_key(const Attention&) {
-        return 0;
-    }
-
-    inline uint32_t first_key(const AttentionBackward& p) {
-        return p.key_first;
-    }
-
-    // A token a block of keys for compute, as MaskBlocks gives them; where the turn's
+    // A token a block of pairs for compute, as MaskBlocks gives them; where the head's
     // row is general, its tiles first: a line of them, and with causal a second of
-    // those on a query's diagonal.
-    template <typename Core, typename Shape, typename Turn>
+    // those on a query's diagonal. Else, where `turns` is given, the tiles that a pair
+    // may add (TurnKeys), each slot's at `turns`.
+    constexpr uint32_t kNoTiles = ~0u;
+
+    template <typename Core, typename Shape, typename Meets>
     class RowMasks {
     public:
+        // `buffer`: where the arena has room for a row.
         RowMasks(
             Core& core,
             const Shape& p,
-            const Turn& turns,
+            const Meets& meets,
             uint32_t arena,
+            uint32_t buffer,
+            uint32_t turns,
             uint32_t ready,
             RowSeen& seen
         ) :
-            p_(p), seen_(seen), arena_(arena), ready_(ready), turns_(turns) {
-            more_ = p.weights.lengths && turns_.next();
+            p_(p),
+            seen_(seen),
+            arena_(arena),
+            buffer_(buffer),
+            turns_(turns),
+            ready_(ready),
+            meets_(meets) {
+            more_ = p.weights.lengths && meets_.next();
             if (more_) {
                 core.produce(ready);
             }
@@ -370,47 +372,57 @@ namespace nn {
             if (!more_ || unread(ready_) == kMaskSlots) {
                 return false;
             }
-            see_row(rows_of(p_.weights), turns_.run, arena_ + row_buffer(p_), seen_);
+            see_row(rows_of(p_.weights), meets_.run, arena_ + buffer_, seen_);
             if (seen_.general) {
-                const Band keys = key_block(p_, block_);
-                const uint32_t slot = arena_ + mask_slot(p_, given_);
-                const uint32_t lines = p_.weights.causal ? 2 : 1;
-                for (uint32_t line = 0; line < lines; ++line) {
-                    for (uint32_t t = 0; t < keys.count; ++t) {
-                        general_tile(
-                            rows_of(p_.weights),
-                            seen_,
-                            (first_key(p_) + keys.first + t) * 32,
-                            slot + (line * keys.count + t) * 4096,
-                            line == 1
-                        );
-                    }
-                }
+                add_tiles();
+            } else if (turns_ != kNoTiles) {
+                hide_ends();
             }
             cb_push_back(ready_, 1);
             ++given_;
-            if (++block_ == key_blocks_of(p_)) {
-                block_ = 0;
-                more_ = turns_.next();
-            }
+            more_ = meets_.next();
             return true;
         }
 
     private:
-        // Mover A's buffer, past the two tables of an attention.
-        static uint32_t row_buffer(const Attention& p) {
-            return table_at(p, 2);
+        void add_tiles() {
+            const HeadLines& keys = meets_.keys;
+            const uint32_t slot = arena_ + mask_slot(p_, given_);
+            const uint32_t lines = p_.weights.causal ? 2 : 1;
+            for (uint32_t line = 0; line < lines; ++line) {
+                for (uint32_t t = 0; t < keys.count; ++t) {
+                    general_tile(
+                        rows_of(p_.weights),
+                        seen_,
+                        keys.at(t) * 32,
+                        slot + (line * keys.count + t) * 4096,
+                        line == 1
+                    );
+                }
+            }
         }
 
-        static uint32_t row_buffer(const AttentionBackward& p) {
-            return table_at(p, 0) + table_bytes(p);
+        // The slot's tiles, unless it holds them.
+        void hide_ends() {
+            const uint32_t slot = given_ % kMaskSlots;
+            const Range range = range_of_row(rows_of(p_.weights), seen_);
+            const uint32_t head = range.head ? seen_.first & 31 : 0;
+            const uint32_t tail = range.tail ? seen_.end & 31 : 0;
+            const uint32_t hides = head | tail << 8;
+            if (hides != filled_[slot]) {
+                filled_[slot] = hides;
+                fill_turn_tiles(
+                    arena_ + turns_ + slot * kTurnBytes, head, tail, p_.weights.causal
+                );
+            }
         }
 
         const Shape& p_;
         RowSeen& seen_;
-        const uint32_t arena_, ready_;
-        Turn turns_;
-        uint32_t block_ = 0, given_ = 0;
+        const uint32_t arena_, buffer_, turns_, ready_;
+        Meets meets_;
+        uint32_t given_ = 0;
+        uint32_t filled_[kMaskSlots] = {~0u, ~0u};  // what each slot's tiles hide
         bool more_ = false;
     };
 

@@ -227,9 +227,13 @@ tile. Within that tile the later keys get a score of -1e30, whose weight is zero
 computed. Any other mask is added to the scores while they are in the registers. Dropout draws its random numbers there
 too, and the backward pass draws the same ones again instead of keeping them.
 
-**Where it ends.** In the backward pass the sums for a head's keys must fit into a core. With 1,024 keys they do; 4,096
-are taken in ranges, a command for each, and the parts of the queries' gradient are added at the end. Float32 inputs, a
-mask of its own for each query beside a causal order, a mask that is itself trained and heads 1,024 numbers wide are made of ordinary calls.
+**Long keys take two commands backward.** In one, the sums for all keys of a head must fit into a core. With 512 keys
+they do. From about 600 on, for heads 64 wide, the pairs are gone over twice: once with the queries' rows shared out to
+the cores, for the queries' gradient, and once with the keys' rows, for the other two. A core then holds sums for its
+own rows only, so the number of keys has no limit but the card's memory.
+
+**Where it ends.** Float32 inputs, a mask of its own for each query beside a causal order, a mask that is itself trained
+and heads 1,024 numbers wide are made of ordinary calls.
 
 The other families are simpler, and most of torch is made of them:
 

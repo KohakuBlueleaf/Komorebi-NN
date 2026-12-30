@@ -8,34 +8,6 @@
 
 namespace nn::plan {
 
-    // A dense fp32 value a row as the kernel finds it: element first + matrix step +
-    // row; false: it lies otherwise.
-    inline bool rows_of(const View& view, uint32_t& first, uint32_t& step) {
-        const size_t rank = view.sizes.size();
-        if (view.store.tiles || view.store.type != kFp32) {
-            return false;
-        }
-        const int64_t rows = view.sizes[rank - 2];
-        if (rows != 1 && view.strides[rank - 2] != 1) {
-            return false;
-        }
-        int64_t next = 0, matrices = 1;
-        for (size_t i = rank - 2; i-- > 0;) {
-            if (view.sizes[i] == 1) {
-                continue;
-            }
-            if (matrices == 1) {
-                next = view.strides[i];
-            } else if (view.strides[i] != next * matrices) {
-                return false;
-            }
-            matrices *= view.sizes[i];
-        }
-        first = view.offset;
-        step = next;
-        return next >= 0;
-    }
-
     // Whether it planned dx, dweight and dbias (null: not asked) of g, y's gradient.
     inline bool plan_row_gradients(
         const View& g,
@@ -159,13 +131,7 @@ namespace nn::plan {
         const auto lines = [&](
             const View& view, uint32_t& address, uint32_t& first, uint32_t& step
         ) {
-            View made = view;
-            if (!rows_of(view, first, step)) {
-                made = in_lines(view, card);
-                plan_move(view.sizes, view, made, card, commands);
-                rows_of(made, first, step);
-            }
-            address = made.store.address;
+            address = rows_at(view, first, step, card, commands);
             command.reads.push_back(address);
         };
         if (mean != nullptr) {
