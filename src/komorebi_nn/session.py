@@ -105,10 +105,12 @@ def ports_file():
 
 
 def built_mark(count):
-    """The file that says everything a session over `count` cards loads is built: named
-    by what the builds are made from."""
+    """The file an opening of `count` cards leaves, named by what its builds are made
+    from and where that stands. For the line of a first use alone: what is built, only
+    the caches know, and a prebuild asks them by an opening."""
     tree = metal.metal_tree()
     digest = hashlib.sha256(remembered.code_digest().encode())
+    digest.update(f"{HERE} {Path(km.__file__).parent}".encode())  # in the parts' keys
     for folder in (Path(km.__file__).parents[1] / "komorebi_native", HERE):
         for file in sorted(folder.rglob("*")):
             if file.is_file() and file.suffix not in (".pyc", ".so"):
@@ -190,16 +192,6 @@ class Log:
             if not Path(f"/proc/{pid}").exists():
                 path.unlink(missing_ok=True)
                 shutil.rmtree(path.with_suffix(""), ignore_errors=True)
-
-    def l1_left(self):
-        """The bytes of a core's L1 that no buffer, slot or kernel takes, by the last
-        table in the newest file that has one; None without one."""
-        table = re.compile(r"^ +total +([\d,]+) B of ([\d,]+) B", re.M)
-        for path in self.files():
-            if rows := table.findall(path.read_text(errors="replace")):
-                taken, whole = (int(word.replace(",", "")) for word in rows[-1])
-                return whole - taken
-        return None
 
     @contextlib.contextmanager
     def metal_lines(self):
