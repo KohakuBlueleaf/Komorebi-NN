@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "../scan/scan.h"
+#include "scan_tiles.hpp"
 #include "scatter.hpp"
 
 namespace nn::plan {
@@ -23,7 +24,7 @@ namespace nn::plan {
         const View from = last_of(in, dim);
         Scan call{};
         call.count = out.store.count();
-        if (call.count == 0) {
+        if (call.count == 0 || plan_scan_tiles(op, in, dim, out, card, commands)) {
             return;
         }
         call.op = op;

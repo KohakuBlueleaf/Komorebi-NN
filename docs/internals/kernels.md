@@ -15,7 +15,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `plan/` | the planners: plain C++17 headers, no torch and no Komorebi types |
 | `move/` | strided copies: views, writes through views, concat, gather, layout changes |
 | `lookup/` | rows and elements that an index picks, into tiles |
-| `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills |
+| `map/` | programs of elementwise steps: arithmetic, functions, casts, comparisons, fills; `functions.hpp`: the rare ones |
 | `contract/` | matrix products and convolutions |
 | `attention/` | softmax(q k^T) v of many heads |
 | `exchange/` | pages of a tensor on any card into this one's |
@@ -35,6 +35,9 @@ program of a load at once: as three programs, each with its own slots, they took
   first. That costs 4 to 8 us on 32 to 120 cores; held, a call costs what it does with its code
   always there. A new family is an overlay unless a model's step changes to it at most of its
   calls.
+- An overlay need not be a handler. The functions a map seldom calls (`rare_step`, `map/codes.h`:
+  powers, inverse and hyperbolic trigonometry, `erf`, `erfinv`, `lgamma`, remainders, roundings,
+  shifts) are math's part alone (`with_rare_steps`, `local.py`), 22.9 KB in the same place.
 - One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
   (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
   is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
@@ -93,7 +96,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
   `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
-  `normalize_backward`, `normalize_groups`, `softmax` and `softmax_backward` by their own names);
+  `attention_long_backward`, `normalize_backward`, `normalize_groups`, `softmax` and `softmax_backward` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -303,7 +306,11 @@ as its values do, so the program turns none of its operands' orders into it. Flu
 image (1 x 4,608 x 24 x 128, bf16) takes 0.24 ms on one card, where the operators alone take 3.4.
 
 One build runs every program: math reads the steps from the block, page by page. A step is a
-loop over the 32 vectors of a tile, so reading it costs little beside running it. The
+loop over the 32 vectors of a tile, so reading it costs little beside running it. The code of a
+rare step is in an overlay: the planner marks such a program (`kRareCode`), mover A loads the
+overlay once compute has the block, and math calls it for that step alone, so a program may mix
+rare steps with any others. Which steps are rare was counted over some twenty models and training
+steps; `erfc` (GELU in fp32), `expm1` (a fused AdamW), `tanh`, `sin` and `cos` are not. The
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
 vector unit's replay buffer, which takes them at an instruction a cycle.
 
@@ -489,6 +496,43 @@ of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the 
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
 
+### Rows of an image that compute selects
+
+A tile of a convolution's a is 32 rows, each of some tile of the image. Where the taps' rows lie apart, at a stride
+above all, a mover makes it by up to 32 copies in L1 for each half of a line, and compute waits for it. The other way
+(`Product::selects`, `Multiplier::select`) leaves that to the matrix unit: `T = sum of P_s X_s`, X_s a tile of
+the image as it lies and P_s zeros and ones, a one where a row of T is a row of X_s.
+
+- The movers bring whole tiles only, to each core for itself: no chunk of a is cast, and each core has the
+  words of the table and the patterns P of its blocks (`Copies::table_of_picks`). The patterns are bfp4 tiles of 576
+  bytes; at a stride of 2 a few of them serve all tiles of a block.
+- P goes in SrcB, whose phases take the fewer bits, and X in SrcA, so at HiFi2 every value of the image arrives as it is.
+  The error against float64 is that of the other way.
+- An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched.
+- The planner estimates both ways and takes the shorter. Selecting costs compute's time, so wide images at a stride of 1,
+  where compute is what is waited for, go the older way. It is for bf16 on the matrix unit and one matrix of b.
+- Movers that make tiles of rows hold up b, which they bring too: at a stride of 2 the time is near the sum of their work
+  and the DRAM's. So the estimate adds a share of the DRAM's time for every copy a tile takes (`Costs::behind`), fitted
+  to which of its plans were the shortest for 68 convolutions.
+- It is a part of the product and not one loaded when it is needed: with the product around it such a part would be larger
+  than the largest there is, and take about 33 KB of every core for the 3 to 4 it takes so.
+
+Microseconds of a call in a row, bf16, HiFi2, with a bias, one P150A:
+
+| Convolution, images, side, inputs to outputs | Copies in L1 | As planned now |
+|---|---:|---:|
+| 3 x 3, stride 2, 16 of 64, 64 to 64 | 161 | 54 |
+| 3 x 3, stride 2, 16 of 128, 64 to 64 | 466 | 169 |
+| 3 x 3, stride 2, 1 of 64, 320 to 320 | 93 | 56 |
+| 3 x 3, stride 2, 1 of 256, 320 to 320 | 956 | 307 |
+| 3 x 3, stride 2, 2 of 128, 640 to 640 | 1,058 | 540 |
+| 3 x 3, stride 2, 1 of 32, 1,280 to 1,280 (copies) | 186 | 163 |
+| 3 x 3, stride 2, 1 of 64, 1,280 to 1,280 (copies) | 418 | 340 |
+| 7 x 7, stride 2, 32 of 224, 3 to 64 | 8,149 | 1,819 |
+| 3 x 3, stride 1, 16 of 64, 64 to 64 | 127 | 85 |
+| 3 x 3, stride 1, 128 of 32, 64 to 64 | 174 | 127 |
+| 3 x 3, stride 1, 1 of 64, 320 to 320 (copies) | 92 | 92 |
+
 ### The gradient of a convolution's weight
 
 `nn::plan::plan_conv_weight_grad`: for each tap t the matrix `G^T X_t`, of the result's gradient G and the image X
@@ -523,9 +567,9 @@ in the DRAM.
 | 1, 8, 1280, 3, 1 | 122 | 196 | 232 | 104 |
 | 1, 32, 1280, 3, 1 | 321 | 442 | 535 | 209 |
 | 16, 16, 64, 3, 1 | 44 | 44 | 82 | 28 |
-| 16, 64, 64, 3, 1 | 133 | 133 | 298 | 127 |
-| 1, 64, 320, 3, 2 | 90 | 94 | 220 | 92 |
-| 16, 64, 64, 3, 2 | 163 | 163 | 357 | 161 |
+| 16, 64, 64, 3, 1 | 133 | 133 | 298 | 87 |
+| 1, 64, 320, 3, 2 | 90 | 94 | 220 | 56 |
+| 16, 64, 64, 3, 2 | 163 | 163 | 357 | 54 |
 | 1, 64, 320, 1, 1 | 35 | 35 | 75 | 26 |
 | 1, 8, 1280, 1, 1 | 26 | 32 | 57 | 25 |
 
@@ -1329,7 +1373,33 @@ what its last line comes to there, 64 bytes a core; each core then joins those o
 before it, back to the line's start. Of equal maxima the last one's place counts, and a NaN
 stays.
 
-`tests/queue/scans_in_torch.py` compares them with float64 on the CPU, samples tokens from a
+A sum or a product of bf16 or fp32 along one of the last two dimensions, from whole tiles into
+whole tiles, does not leave them: `scan_tiles` (`scan/tiles.h`, planned by `plan/scan_tiles.hpp`,
+which `plan_scan` asks first).
+
+- A line of tiles, down a matrix or across it, is one core's. Mover A brings its tiles by four, and
+  what the line came to so far stays in the vector unit's registers from tile to tile.
+- The vector unit takes four rows of all 32 columns, turns the four vectors so that each is one row,
+  adds each row to the one before it, and turns them back. Every sum is made in fp32; a bf16 result
+  is rounded once, to nearest even. Along the rows a tile is turned before that and after it: a bf16
+  by the unpacker on its way in, everything else inside Dst.
+- As few cores work as the busiest one's share allows: 128 lines go to 64 cores by two, since of 120
+  cores the 8 with a second line would end alone.
+- A line is not dealt over cores. A tile takes 0.29 us down, and across 0.32 in bf16 and 0.46 in
+  fp32; over dense rows all cores share a line, and a call takes 50 us and 0.2 for each tile of the
+  tensor. The planner takes the quicker, the latter only for one or two lines of hundreds of tiles.
+
+One P150A, microseconds of a call in a row, bf16 and fp32:
+
+| Shape | Dim 0, bf16 | Dim 0, fp32 | Dim 1, bf16 | Dim 1, fp32 | Over dense rows, bf16, dim 0 and 1 |
+|---|---:|---:|---:|---:|---:|
+| 32 x 1,280 | 4.7 | 4.5 | 17.4 | 23.0 | 33, 80 |
+| 1,024 x 1,280 | 14.6 | 26.7 | 17.5 | 25.6 | 221, 237 |
+| 4,096 x 1,280 | 51.9 | 106.6 | 59.4 | 114.4 | |
+| 16,384 x 1,280 | 225.6 | 427.5 | 216.7 | 439.1 | 2,978, 2,746 |
+| 16,384 x 320 | 154.9 | 143.0 | 56.3 | 109.9 | 852, 725 |
+
+`tests/queue/scans_in_torch.py` compares them all with float64 on the CPU, samples tokens from a
 distribution, and prints what they cost.
 
 ## The places of what is not 0
@@ -1492,6 +1562,8 @@ it without asking).
 That check runs a core's movers one after the other, so it cannot see one write where another reads.
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
+`tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, and
+compares what unpack sends with what math takes: on a card a difference is a hang.
 
 **At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
 then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some
@@ -1511,6 +1583,9 @@ for bit the same (3,900 cases in 50 seconds). `--run nan SCRIPT` runs any script
 It is `komorebi_nn.poison(value)`: from then on a command fills the arena of the cores the next one
 takes, and a call's scratch storages are filled when they are made. `poison(value, only=n)` fills the arena
 before one command alone, which tells which one is at fault; where none is, it is the scratch.
+
+`tests/kernels/test_rare_steps.py` sees that each step of a map has its code in one place, always in
+memory or in the overlay: a step in neither would do nothing, and say nothing.
 
 `tests/kernels/test_kept_pages.py` looks at the plans of reductions element by element, on the host in
 eight seconds: pages kept for their next use must hold what each page they stand for holds, and every core that

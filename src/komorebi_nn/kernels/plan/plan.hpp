@@ -38,6 +38,7 @@ namespace nn::plan {
         lookup,
         window,
         reduce_tiles,
+        scan_tiles,
         attention_long_backward
     };
 

@@ -14,7 +14,7 @@ from komorebi.device import native
 HERE = Path(__file__).resolve().parent
 SOURCES = HERE.parents[1] / "src" / "komorebi_nn"
 NATIVE = Path(komorebi.__file__).parents[1] / "komorebi_native"
-COPIES = itertools.count()  # of a simulated card's library
+_copies = itertools.count()  # a name for each library: the earlier stay mapped
 
 
 def _newest():
@@ -67,12 +67,11 @@ def simulated_card(folder):
 
 def simulated(probe, library, folder, cards, seed, first=1, bank=1 << 17, limit=10.0):
     """probe.Calls over `cards` simulated cards of `bank` bytes in each of 8 banks, each
-    a copy of `library` (which holds its state) with a name of its own: a run that ended
-    may still have threads in its copies. Calls and lines are numbered from `first`.
+    a copy of `library` (which holds its state); calls and lines numbered from `first`.
     """
     copies = []
-    for card in range(cards):
-        copy = Path(folder) / f"card{next(COPIES)}.so"
+    for _ in range(cards):
+        copy = Path(folder) / f"card{next(_copies)}.so"
         shutil.copy(library, copy)
         copies.append(str(copy))
     in_flight, channel = 32, 64 << 20

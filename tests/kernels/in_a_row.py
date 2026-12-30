@@ -1,7 +1,7 @@
-"""Products, convolutions, attention, reductions, normalisations, pools on a card, each
-straight after others: every result must be, bit for bit, the one the call gives on an
-idle card, and that one near the CPU's. The plans' host checks run one mover at a time
-and miss such faults. Through the card queue; one again: --seed SEED --cases 1."""
+"""Products, convolutions, attention, reductions, running sums, norms, pools on a card,
+each straight after others: every result must be, bit for bit, the one the call gives on
+an idle card, and that one near the CPU's. The plans' host checks miss such faults.
+Through the card queue; one again: --seed SEED --cases 1."""
 
 import argparse
 import collections
@@ -183,6 +183,23 @@ def reduction(draw):
     return f"{name} over {dims}", shape, [], call
 
 
+def running(draw):
+    """The same of a running sum or product along either side of matrices."""
+    shape = (draw.upto(4), draw.upto(200) + 1, draw.upto(200) + 1)
+    dim = draw.of(1, 2)
+    if draw.of(False, True):
+        return f"cumsum along {dim}", shape, [], lambda x: x.cumsum(dim)
+    # x's signs on 2, 0.5, 2, ...: no dtype rounds them and no product leaves 1 and 2,
+    # but a factor left out or taken twice shows
+    sizes = torch.tensor([2.0, 0.5]).repeat(101)[: shape[dim]]
+    sizes = sizes[None, :, None] if dim == 1 else sizes[None, None]
+
+    def call(x, sizes):
+        return (x.sign() * sizes).cumprod(dim)
+
+    return f"cumprod along {dim}", shape, [sizes], call
+
+
 def normalisation(draw):
     """The same of a softmax, a layer norm, or a group norm of an image, alone or with
     the activation behind it in the same call."""
@@ -261,6 +278,7 @@ KINDS = {
     "conv gradients": convolution_gradients,
     "attention": attention,
     "reduction": reduction,
+    "running sum": running,
     "norm": normalisation,
     "pool": pooling,
     "shuffle": shuffling,
@@ -297,16 +315,21 @@ class Call:
         self.weights = [w.to(self.dtype) for w in weights]
         self.there = [x.to("tt") for x in self.inputs]
         self.held = [w.to("tt") for w in self.weights]
+        self.came = {}  # what each input was after `before`, as the card had it
 
     def on_cpu(self, which):
-        x = BEFORE[self.before](self.inputs[which].float())
-        return self.call(x.to(self.dtype).float(), *(w.float() for w in self.weights))
+        """After idle(): of the card's own operand, or a value near 0 that another
+        rounding of `before` gives the other sign counts against the call. Contiguous:
+        torch 2.15's CPU gradient of a 1 x 1 weight at stride 2 is wrong of others."""
+        x = self.came[which].contiguous()
+        return self.call(x.float(), *(w.float() for w in self.weights))
 
     def idle(self, which):
         x = BEFORE[self.before](self.there[which])
         komorebi_nn.synchronize()
         y = self.call(x, *self.held)
         komorebi_nn.synchronize()
+        self.came[which] = x.cpu()
         return y.cpu()
 
     def busy(self, which):

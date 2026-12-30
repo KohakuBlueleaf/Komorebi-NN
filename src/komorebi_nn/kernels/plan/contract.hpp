@@ -83,12 +83,20 @@ namespace nn::plan {
         // and a tap of a row of tiles, of which only some columns may be the block's.
         double run = 25, tap = 90;
         double clear = 678;  // a tile's padding made zero
+        // Of a that compute selects: a tile packed, and one source of it; up to four
+        // tiles side by side, and the least of one of their sources; a chunk. `picks`:
+        // the sources of a tile of the plan's, on average.
+        double pack = 40, pick = 36, some = 80, least = 90, selecting = 4000;
+        double picks = 0;
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 64, along = 70, over = 108, sent = 40;
         double link = 111;    // for each copy that a link of the grid passes on
         double hot = 0.4365;  // of the reads that wait in one bank
         // Of the DRAM's time, what a gather's makers wait beside `read`.
         double serial = 0.3;
+        // Of the DRAM's time for all operands, what makers of a's tiles hold up, for
+        // each copy that half a tile takes: the same movers bring b.
+        double behind = 0.01;
     };
 
     struct Estimate {
@@ -124,6 +132,17 @@ namespace nn::plan {
     // Bytes of a tile of what is added to the result.
     inline uint32_t added_bytes(const Product& p) {
         return p.adds ? tile_bytes(p.plus_type) : 0;
+    }
+
+    // The cores that take the same tiles of a.
+    inline uint32_t cores_of_a(const Product& p) {
+        return p.selects ? 1 : column_bands(p);
+    }
+
+    // The bands of rows of a, each read once.
+    inline double groups_of_a(const Product& p) {
+        const uint32_t alone = p.selects ? column_bands(p) : 1;
+        return double(p.cells) * row_bands(p) * p.split_x * p.split_y * alone;
     }
 
     inline bool gathers_b(const Product& p) {
@@ -202,7 +221,7 @@ namespace nn::plan {
         place(
             p.at_turned,
             !wide
-                ? (p.a.turned ? a : 0)
+                ? (p.a.turned || p.selects ? a : 0)
                 : p.a.turned || p.a.type != kFp32
                     ? uint64_t(p.block_m) * inner * kSumBytes
                     : 0
@@ -222,7 +241,22 @@ namespace nn::plan {
             stage(p.block_n, p.parts_b, line_b) * (gathers_b(p) ? p.hands : p.lanes_b) *
                 p.stages_b
         );
-        if (p.gather) {
+        if (p.selects) {
+            const Copies::Picks& picks = copies->picks(p.block_m, p.block_t);
+            const uint32_t many = std::min<uint32_t>(p.down, p.slots_a + 1);
+            p.raw_rows = picks.rows;
+            p.raw_wide = p.block_c;
+            p.patterns = up(picks.words, 16) * 64;
+            const uint32_t pages = (
+                up(p.patterns + uint64_t(picks.patterns) * kPatternBytes, kTablePage)
+            );
+            if (pages > 32 || picks.rows >= 1u << (32 - kRowBits)) {
+                return false;
+            }
+            p.table_pages = pages;
+            p.tables = many;
+            place(p.at_table, uint64_t(many) * pages * kTablePage);
+        } else if (p.gather) {
             const uint32_t lines = gathers_b(p) ? p.block_c : p.block_m;
             const uint32_t taps = gathers_b(p) ? p.fan : p.block_t;
             const Copies::Need need = copies->need(lines, taps);
@@ -247,7 +281,7 @@ namespace nn::plan {
                     tile_bytes(gathers_b(p) ? p.b.type : p.a.type) * p.hands
             );
         }
-        place(p.at_a, uint64_t(a) * p.slots_a);
+        place(p.at_a, uint64_t(chunk_of_a(p)) * p.slots_a);
         place(p.at_b, uint64_t(b) * p.slots_b);
         return at <= arena;
     }
@@ -259,6 +293,13 @@ namespace nn::plan {
 
     inline double inner_of(const Product& p) {
         return double(up(p.channels, p.split_x * p.split_y)) * p.taps;
+    }
+
+    // A tile of a that compute selects, of chunks of `channels` tiles of them.
+    inline double select_of(const Costs& costs, uint32_t channels) {
+        const double wide = double(channels) / up(channels, 4);
+        const double source = std::max(costs.pick, costs.least / wide);
+        return costs.pack + costs.some / wide + costs.picks * source;
     }
 
     // The cycles of a core's compute.
@@ -286,6 +327,12 @@ namespace nn::plan {
         );
         if (p.a.turned) {
             cycles += (up(p.rows, row_bands(p)) * k * p.turns * p.across * costs.turn);
+        }
+        if (p.selects) {
+            cycles += (
+                up(p.rows, row_bands(p)) * k * select_of(costs, p.block_c) +
+                chunks_of(p) * costs.selecting
+            );
         }
         if (p.biased && !p.joined) {
             cycles += sums * costs.begin;
@@ -343,7 +390,7 @@ namespace nn::plan {
             );
         };
         const uint32_t cores = uint32_t(p.share_x) * p.share_y;
-        Sends sends{cast(p.rect_x, p.rect_y), 0};
+        Sends sends{p.selects ? 0 : cast(p.rect_x, p.rect_y), 0};
         if (p.rect_x > 1 && p.rect_y > 1) {
             // To one core after another: the copies of all casters that stand side by
             // side pass the link behind the last of them.
@@ -457,12 +504,10 @@ namespace nn::plan {
             );
             gathered = b;
         } else if (p.gather) {
-            const double groups = (
-                double(p.cells) * row_bands(p) * p.split_x * p.split_y
-            );
             a = (
                 copies->need(p.block_m, held).read * p.block_c / p.pieces *
-                (p.held_a ? p.turns : chunks_of(p)) * groups * costs.gathered
+                (p.held_a ? p.turns : chunks_of(p)) * groups_of_a(p) *
+                (p.selects ? 1 : costs.gathered)
             );
             gathered = a;
         }
@@ -483,7 +528,7 @@ namespace nn::plan {
         Copies* copies
     ) {
         const double shares = p.split_x * p.split_y, cells = p.cells;
-        const double groups_a = cells * row_bands(p) * shares;
+        const double groups_a = groups_of_a(p);
         const double groups_b = cells * column_bands(p) * shares * copies_of_b(p);
         const double inner = double(p.block_t) * p.block_c, k = inner_of(p);
         const double size_a = tile_bytes(p.a.type), size_b = tile_bytes(p.b.type);
@@ -519,7 +564,7 @@ namespace nn::plan {
             gathers_b(p)
                 ? std::min(double(p.lanes_a), parts_a)
                 : std::min(
-                    (p.stages_a ? double(column_bands(p)) : 1.0) * p.hands, parts_a
+                    (p.stages_a ? double(cores_of_a(p)) : 1.0) * p.hands, parts_a
                 )
         );
         // Parts of a gathered b come in rounds, one of each maker; the last round may
@@ -540,7 +585,11 @@ namespace nn::plan {
             );
         };
         const double make_a = (
-            p.gather == kOfA ? gather(a, bytes_a, groups_a) : a * costs.issue
+            p.selects
+                ? reads.gathered / groups_a * costs.issue
+                : p.gather == kOfA
+                    ? gather(a, bytes_a, groups_a)
+                    : a * costs.issue
         );
         double make_b = b * costs.issue;
         if (gathers_b(p)) {
@@ -594,7 +643,11 @@ namespace nn::plan {
         // Compute waits for the first chunks, and the last block's writes for it.
         const double first = (
             (
-                p.block_m * inner * size_a * groups_a +
+                (
+                    p.selects
+                        ? bytes_a / chunks_of(p)
+                        : p.block_m * inner * size_a * groups_a
+                ) +
                 p.block_n * inner * size_b * groups_b
             )
         );
@@ -606,13 +659,17 @@ namespace nn::plan {
         });
         const double blocks = blocks_of(p), writes = out / costs.dram / blocks;
         const double stalls = p.in_place ? (blocks - 1) * writes : 0;
+        const bool makes = p.gather == kOfA && !p.selects;
+        const double behind = (
+            makes ? costs.behind * copies->runs() * (e.dram - writes) : 0
+        );
         // The movers go on from the start, compute once it has something to multiply.
         const double together = beside({
             begins + e.compute,
             e.dram - writes,
             noc_a,
             noc_b,
-            e.movers,
+            e.movers + behind,
             cast_a,
             cast_b,
             places_a,
@@ -678,6 +735,7 @@ namespace nn::plan {
             uint8_t& parts,
             uint8_t& stages
         ) {
+            const bool whole = gathers && p.selects;  // no tiles of the operand's
             const uint32_t streamed = held ? p.turns : chunks;
             const bool alone = cores == 1;
             in_l1 = (
@@ -695,10 +753,13 @@ namespace nn::plan {
                 gathers ? 1 : std::clamp(up(tiles, kPartTiles), 1u, kMostPlaces / in_l1)
             );
             stages = !gathers || alone ? 0 : streamed > cores * p.hands ? 2 : 1;
-            return part_tiles(tiles, parts) <= kMostTiles;
+            return whole || part_tiles(tiles, parts) <= kMostTiles;
         };
-        const uint32_t cores_a = column_bands(p), cores_b = row_bands(p);
-        p.keeps_rows = p.gather == kOfA && cores_a == 1 && p.hands == 1 && p.pieces > 1;
+        const uint32_t cores_a = cores_of_a(p), cores_b = row_bands(p);
+        p.keeps_rows = (
+            p.gather == kOfA && cores_a == 1 && p.hands == 1 && p.pieces > 1 &&
+            !p.selects
+        );
         return (
             one(
                 p.block_m,
@@ -728,7 +789,7 @@ namespace nn::plan {
     inline bool apart(const Product& p) {
         const bool single = p.rect_x > 1 && p.rect_y > 1;  // b is sent core by core
         const bool casts_b = !single && row_bands(p) > copies_of_b(p);
-        return p.lanes_a + p.lanes_b == 2 || !casts_b || column_bands(p) == 1;
+        return p.lanes_a + p.lanes_b == 2 || !casts_b || cores_of_a(p) == 1;
     }
 
     // The groups of an area's rectangles that may each read b for themselves. The cores
@@ -760,7 +821,7 @@ namespace nn::plan {
     // Whether one chunk of an operand serves all blocks of a run.
     inline void hold(Product& p) {
         const bool one = p.groups * p.pieces == 1;
-        p.held_a = one && p.down == 1 && p.across > 1 && !p.a.turned;
+        p.held_a = one && p.down == 1 && p.across > 1 && !p.a.turned && !p.selects;
         p.held_b = one && p.across == 1 && p.down > 1;
     }
 
@@ -769,7 +830,9 @@ namespace nn::plan {
     inline bool too_large(const Product& p, uint32_t arena) {
         const uint64_t inner = p.block_t * p.block_c, chunks = chunks_of(p);
         const bool one = p.groups * p.pieces == 1;
-        const uint64_t a = one && p.down == 1 ? 1 : std::min<uint64_t>(2, chunks);
+        const uint64_t a = (
+            p.selects || (one && p.down == 1) ? 1 : std::min<uint64_t>(2, chunks)
+        );
         const uint64_t b = one && p.across == 1 ? 1 : std::min<uint64_t>(2, chunks);
         return (
             (straight(p) ? 0 : uint64_t(p.block_m) * p.block_n * kSumBytes) +
@@ -848,6 +911,7 @@ namespace nn::plan {
             p.hands = lanes == (gathers_b(p) ? 3 : 2) || lanes == 4 ? 2 : 1;
             const uint32_t cores = gathers_b(p) ? row_bands(p) : column_bands(p);
             if (
+                (p.selects && p.hands == 2) ||
                 (lanes == 4 && (!p.gather || cores == 1)) ||
                 (lanes == 2 && gathers_b(p))
             ) {
@@ -971,6 +1035,7 @@ namespace nn::plan {
         floor.compute = (
             sums * (double(c) * p.taps + p.joined) * costs.phases[p.fidelity] +
             p.turns * chunks * costs.chunk +
+            (p.selects ? floor.m * c * p.taps * select_of(costs, 4) : 0) +
             sums *
                 (
                     chunks > 1
@@ -1013,6 +1078,12 @@ namespace nn::plan {
         double read_b = stored_columns(p) * whole * floor.copies_b * down, make_b = b;
         if (gathers_b(p)) {
             read_b = make_b = 0;
+        } else if (p.selects) {
+            const double each = (
+                copies->need(block_m, p.taps).read * k / p.taps * p.turns * down
+            );
+            read = each * groups_of_a(p);
+            make = each * costs.issue;
         } else if (p.gather) {
             const double groups = double(p.cells) * row_bands(p) * shares;
             read = (
@@ -1073,6 +1144,9 @@ namespace nn::plan {
             uint32_t down, uint32_t across, uint32_t taps, uint32_t channels
         ) {
             Product q = p;
+            if (p.selects && across > 1) {
+                return false;  // a's tiles would be made for each block of a row
+            }
             const uint32_t wide = up(n >> p.pairs, across) << p.pairs;
             if (up(m, down) > 255 || wide > 255 || channels > 255) {
                 return false;
@@ -1237,17 +1311,20 @@ namespace nn::plan {
         return cuts;
     }
 
-    // Fills the cores and blocks of `p`, whose whole is set, with the shortest form.
+    // Fills the cores and blocks of `p`, whose whole is set, with the shortest form;
+    // its cycles are 1e30 where none takes less than `most`.
     inline Estimate choose(
         Product& p,
         const CoreCuts& cuts,
         const Card& card,
         const Costs& costs,
-        Copies* copies
+        Copies* copies,
+        double most = 1e30
     ) {
         Banks banks(card.banks);
         Product best = p;
         Estimate time;
+        time.cycles = most;
 
         // The cuts, those that may be shortest first.
         struct Cut {
@@ -1303,8 +1380,10 @@ namespace nn::plan {
             }
         }
         p = best;
-        if (time.cycles < 1e30) {
+        if (time.cycles < most) {
             keep_result(p, card.arena, copies);
+        } else {
+            time.cycles = 1e30;
         }
         if (p.adds) {  // asked for sooner, it holds up the chunks
             p.ahead = std::min(costs.early * chunks_of(p) / time.compute, 255.0);
@@ -1569,7 +1648,27 @@ namespace nn::plan {
             if (cuts.empty()) {
                 cuts = core_cuts(card, {}, one);
             }
-            const Estimate time = choose(p, cuts, card, {}, copies.get());
+            const Product whole = p;
+            Estimate time = choose(p, cuts, card, {}, copies.get());
+            if (
+                p.gather == kOfA && p.runs == 1 && p.a.type == kBf16 && !p.a.turned &&
+                p.fidelity != kVector
+            ) {
+                // Measured, the other way's estimates fall shorter than this one's.
+                constexpr double kShorter = 0.9;
+                Costs costs;
+                costs.picks = copies->summed();
+                Product other = whole;
+                other.selects = 1;
+                const double most = std::min(time.cycles / kShorter, 1e30);
+                const Estimate now = (
+                    choose(other, cuts, card, costs, copies.get(), most)
+                );
+                if (now.cycles < 1e30) {
+                    time = now;
+                    p = other;
+                }
+            }
             if (time.cycles >= 1e30) {
                 throw std::runtime_error(
                     "product: no block of it fits the arena of " +

@@ -20,9 +20,10 @@ python -m komorebi_nn.prebuild
 ```
 
 It builds, on pretended cards, everything a session loads: for one card and, on a machine with two, for the two
-(`--cards 0` or `--cards 0,1` for one of these). Where that is done already it says so in a few seconds. `kmr prebuild
---cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first use of a card and
-ends the script there.
+(`--cards 0` or `--cards 0,1` for one of these). It opens them as a run does, about 15 s each, and says "built already"
+where nothing was left to build. Run it again after the environment was moved or copied: what is built belongs to its
+place. `kmr prebuild --cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first
+use of a card and ends the script there.
 
 A [kernel of your own](own_kernels.md) that is a formula has nothing to build. One that is a class is built at its first
 call, about 4 s of compiling. `build` takes that ahead, and under `kmr prebuild` off the card, when it stands before the
@@ -55,9 +56,10 @@ the log, or where `TT_METAL_LOGS_PATH` says.
 ## A kernel that does not end
 
 It is given up after 20 s, with a line on stderr at the next call: the operator, its shapes and where its cores waited.
-The run goes on, but the values of its result are undefined, and so are those of everything made from it, a tensor
-written in place included: after an optimizer's step with such a gradient the parameters are lost, and every later use
-of them raises. Load a checkpoint into new tensors, or start again. `torch.tt.synchronize()` raises it too, once.
+The cores are asked to leave it, and the run goes on where they do; that they do is tested on the host, not yet on a
+card. The values of its result are undefined, and so are those of everything made from it, a tensor written in place
+included: after an optimizer's step with such a gradient the parameters are lost, and every later use of them raises.
+Load a checkpoint into new tensors, or start again. `torch.tt.synchronize()` raises it too, once.
 
 When the cores do not leave the kernel, or the next kernels cannot be loaded, the run is over: a line says so, and every
 later call raises. A program that makes no call and waits for none is not told before its next one.

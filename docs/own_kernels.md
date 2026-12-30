@@ -137,12 +137,42 @@ the gradient works in a model that is not compiled.
 
 A class of Komorebi says which tiles a core reads, what it keeps in its memory and what it sends to others. Write one for
 what a formula cannot say, or to try an order of work of your own.
-[own_kernel_class.py](../examples/own_kernel_class.py) has the gate above as a class, twice as long;
-[Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
+[own_kernel_class.py](../examples/own_kernel_class.py) has the gate above as a class, twice as long.
+[From a formula to a class](own_classes.md) shows how to write one that is fast, with a recurrence and a gated product,
+and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
 
 ```python
 matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)
 ```
+
+A sum along a row reads the row's tiles together: a stream of `row=` tiles, and a tile function whose parameter is the
+whole row. `.col()` hands the sum, one value a row, back to every tile of it:
+
+```python
+class RowNorm(km.Program):
+    WIDE = km.constant()  # tiles of a row
+
+    @km.tile_function
+    def norm(row, columns, eps=1e-6):
+        mean = km.reduce_sum(row * row, exact=True) * (1 / columns)
+        return row * km.rsqrt(mean + eps).col()
+
+    @km.handler
+    def rows(self, x: km.Tensor, y: km.Tensor, count: int):
+        for r in range(self.rank * count // self.size, (self.rank + 1) * count // self.size):
+            out = km.Stream(y.tiles[r : r + 1, 0 : self.WIDE], write=True, block=self.WIDE)
+            for row in km.Stream(x.tiles[r : r + 1, 0 : self.WIDE], block=self.WIDE, row=self.WIDE):
+                out.push(self.norm(row, 32 * self.WIDE))
+
+norm = komorebi_nn.kernel(
+    RowNorm, y=lambda x: x.shape, WIDE=lambda x: x.shape[1] // 32, count=lambda x: x.shape[0] // 32
+)
+```
+
+A number the build knows, as `32 * self.WIDE` here, is an argument like a tile: it is written into the function's code.
+A core holds eight such rows of the input at once, so a row has at most 32 tiles or so. Of a wider row, or where there
+are fewer rows than cores, let several cores take a part each and add their sums up:
+`self.total.write(squares(row))`, then `km.all_reduce(self.total, group=cores)`.
 
 - `kernel` is told which tensor is the result, by a function that gives its shape, and the class's constants. `grad=` is a
   Python function, with the arguments a formula's has.
@@ -155,3 +185,7 @@ matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=l
   their tables lie in the cores' memory. The next one takes the place of the one not used for longest; when that is
   called again it is put back in 0.2 s, on two cards 0.5 s, and nothing is compiled.
 - On several cards each card computes the whole result from whole inputs, wherever those were.
+- Without a card it gives no numbers: `KOMOREBI_NN_DEVICE=host` runs the device's own operators and formulas, and a
+  class is refused there. What can be had before a card is taken: `kmr prebuild` compiles it, and a class that could not
+  run is refused with its line; and a tile function of it that works element by element gives its numbers as a formula,
+  `komorebi_nn.kernel(Gate.gated)`.
