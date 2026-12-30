@@ -68,6 +68,14 @@ namespace knn::face {
             kept::into(current_op(), words, writes, f);
         }
 
+        // As torch does it, a step by a gradient scaler leaves the gradient divided by the
+        // scale: the next weight that has the same one takes it as it is then.
+        void divided(std::vector<const T*>& writes, const T& grad, double by) {
+            if (by != 1) {
+                writes.push_back(&grad);
+            }
+        }
+
         // The words of a step count or learning rate: of the host's, where it is.
         const T& where_it_is(const T& t) {
             static const T none;
@@ -138,9 +146,10 @@ namespace knn::face {
                         root = m.f(made[1]);
                         keep = m.f(made[2]);
                     }
-                    Value p = m.f(params[k]), g = m.f(grads[k]);
-                    g = *by == 1 ? g : g * *by;
-                    g = maximize ? -g : g;
+                    Value p = m.f(params[k]);
+                    const Value whole = m.f(grads[k]);
+                    const Value left = *by == 1 ? whole : whole * *by;
+                    Value g = maximize ? -left : left;
                     if (decay != 0) {
                         if (decoupled) {
                             p = p * keep;
@@ -159,7 +168,15 @@ namespace knn::face {
                     }
                     m.to(means[k], mean);
                     m.to(squares[k], square);
+                    if (*by != 1 && !amsgrad) {
+                        m.to(grads[k], left);
+                    }
                     m.run();
+                    if (*by != 1 && amsgrad) {  // a map has four results at most
+                        Map last(grads[k].sizes());
+                        last.to(grads[k], last.f(grads[k]) * *by);
+                        last.run();
+                    }
                 };
                 const T none;
                 const T& top = amsgrad ? most[k] : none;
@@ -167,6 +184,7 @@ namespace knn::face {
                 if (amsgrad) {
                     writes.push_back(&top);
                 }
+                divided(writes, grads[k], *by);
                 step(
                     writes,
                     run,
@@ -291,9 +309,9 @@ namespace knn::face {
                 const auto run = [&] {
                     Map m(params[k].sizes());
                     const Value p = m.f(params[k]);
-                    Value g = m.f(grads[k]);
-                    g = *by == 1 ? g : g * *by;
-                    g = maximize ? -g : g;
+                    const Value whole = m.f(grads[k]);
+                    const Value left = *by == 1 ? whole : whole * *by;
+                    Value g = maximize ? -left : left;
                     g = decay ? g + p * decay : g;
                     Value kept = g;
                     if (momentum) {
@@ -306,6 +324,9 @@ namespace knn::face {
                     if (momentum) {
                         m.to(buffers[k], kept);
                     }
+                    if (*by != 1) {
+                        m.to(grads[k], left);
+                    }
                     m.run();
                 };
                 const T none;
@@ -314,6 +335,7 @@ namespace knn::face {
                 if (momentum) {
                     writes.push_back(&buffer);
                 }
+                divided(writes, grads[k], *by);
                 step(
                     writes,
                     run,
@@ -393,17 +415,22 @@ namespace knn::face {
                     );
                     Map m(params[k].sizes());
                     const Value p = m.f(params[k]);
-                    Value g = m.f(grads[k]);
-                    g = *by == 1 ? g : g * *by;
-                    g = maximize ? -g : g;
+                    const Value whole = m.f(grads[k]);
+                    const Value left = *by == 1 ? whole : whole * *by;
+                    Value g = maximize ? -left : left;
                     g = decay ? g + p * decay : g;
                     const Value sum = m.f(sums[k]) + g * g;
                     m.to(params[k], p - m.f(rate) * g / (sqrt(sum) + eps));
                     m.to(sums[k], sum);
+                    if (*by != 1) {
+                        m.to(grads[k], left);
+                    }
                     m.run();
                 };
+                std::vector<const T*> writes{&params[k], &sums[k]};
+                divided(writes, grads[k], *by);
                 step(
-                    {&params[k], &sums[k]},
+                    writes,
                     run,
                     params[k],
                     grads[k],
