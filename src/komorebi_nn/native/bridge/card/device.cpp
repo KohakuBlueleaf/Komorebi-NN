@@ -831,20 +831,31 @@ namespace knn {
             });
     }
 
+    // A card to plan for alone: it gives no memory.
+    plan::Card CardDevice::estimated() const {
+        const CardSpec& spec = queue_->spec(0);
+        return {
+            workers(0), queue_->banks(), {}, spec.columns, spec.panels, spec.core_arena
+        };
+    }
+
     bool CardDevice::ends_sooner(
         const Operand& a, int64_t n, DType out, bool biased, nn::Tail tail, int gates
     ) {
         const Dims& sizes = a.local(0);
         std::vector<int64_t> key(sizes.begin(), sizes.end());
-        for (const int64_t more : {
-                 n,
-                 int64_t(a.dtype()),
-                 int64_t(out),
-                 int64_t(biased),
-                 int64_t(tail),
-                 int64_t(gates),
-                 int64_t(phases())
-             }) {
+        for (
+            const int64_t more :
+            {
+                n,
+                int64_t(a.dtype()),
+                int64_t(out),
+                int64_t(biased),
+                int64_t(tail),
+                int64_t(gates),
+                int64_t(phases())
+            }
+        ) {
             key.push_back(more);
         }
         const std::lock_guard lock(products_lock_);
@@ -852,7 +863,6 @@ namespace knn {
         if (found != ends_.end()) {
             return found->second;
         }
-        const CardSpec& spec = queue_->spec(0);
         const bool sooner = plan::ends_sooner(
             {sizes.begin(), sizes.end() - 1},
             sizes.back(),
@@ -863,17 +873,37 @@ namespace knn {
             tail,
             gates,
             phases(),
-            {
-                workers(0),
-                queue_->banks(),
-                {},
-                spec.columns,
-                spec.panels,
-                spec.core_arena
-            },
+            estimated(),
             products_[0]
         );
         ends_.emplace(std::move(key), sooner);
+        return sooner;
+    }
+
+    bool CardDevice::totals_sooner(const Operand& a, const Operand& b, DType out) {
+        const Dims &as = a.local(0), &bs = b.local(0);
+        const int64_t m = as[as.size() - 2], n = bs.back(), k = as.count() / m;
+        const std::vector<int64_t> key{
+            m, k, n, int64_t(a.dtype()), int64_t(out), int64_t(phases())
+        };
+        const std::lock_guard lock(products_lock_);
+        const auto found = totals_.find(key);
+        if (found != totals_.end()) {
+            return found->second;
+        }
+        const bool sooner = (
+            plan::totals_sooner(
+                m,
+                k,
+                n,
+                static_cast<uint8_t>(a.dtype()),
+                static_cast<uint8_t>(out),
+                phases(),
+                estimated(),
+                products_[0]
+            )
+        );
+        totals_.emplace(key, sooner);
         return sooner;
     }
 
@@ -885,9 +915,10 @@ namespace knn {
         const Ending& end,
         const Tensor& out
     ) {
+        const Operand totals(end.totals, cards());
         product(
             "matmul",
-            {&a, &b, &bias, &plus, &end.gate, &end.gate_bias},
+            {&a, &b, &bias, &plus, &end.gate, &end.gate_bias, &totals},
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* row = bias.base ? &in[2] : nullptr;
@@ -896,8 +927,20 @@ namespace knn {
                     end.gate.base ? &in[4] : nullptr,
                     end.gate_bias.base ? &in[5] : nullptr
                 };
-                return plan::plan_matmul(
-                    in[0], in[1], row, sum, end.tail, gate, to, fidelity, at...
+                const plan::Store* line = totals.base ? &in[6].store : nullptr;
+                return (
+                    plan::plan_matmul(
+                        in[0],
+                        in[1],
+                        row,
+                        sum,
+                        end.tail,
+                        gate,
+                        to,
+                        line,
+                        fidelity,
+                        at...
+                    )
                 );
             }
         );

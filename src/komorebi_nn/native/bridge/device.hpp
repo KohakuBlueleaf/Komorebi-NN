@@ -138,10 +138,13 @@ namespace knn {
 
     // What a product's result is made before it is written: `tail` of it. With a
     // `gate`, a second [k, n] beside b, of its dtype, and `gate_bias` beside bias: what
-    // the first two make, times `tail` of what these make of the same a.
+    // the first two make, times `tail` of what these make of the same a. `totals`: a
+    // new tensor [m], beside a product that ends nothing: the sums of a's rows, those
+    // of bf16 within 2^-10 of the sum of their sizes.
     struct Ending {
         nn::Tail tail = nn::Tail::None;
         Operand gate{}, gate_bias{};
+        Tensor totals{};
     };
 
     // Which keys a query sees, and the scores' factor. `mask` (null: none) is broadcast
@@ -404,6 +407,7 @@ namespace knn {
             const Ending& end,
             const Tensor& out
         ) = 0;
+
         // Whether matmul() of a [.., m, k], as each card has it, and matrices [k, n]
         // ends its result sooner than a map after it would. `gates`: 0 without a gate,
         // else how many products make the two factors for the map.
@@ -417,6 +421,13 @@ namespace knn {
         ) {
             return true;
         }
+
+        // Whether matmul() makes the sums of a's rows sooner than reduce() would beside
+        // it: a and b as each card has them.
+        virtual bool totals_sooner(const Operand& a, const Operand& b, DType out) {
+            return true;
+        }
+
         // out [N, O, ..] of x [N, C, ..] and w [O, C / groups, ..]; bias (null): [O];
         // plus (null) as out. On each card the groups are x's channels there over w's
         // second size. out, like dx and max_pool's results, is a new tensor made

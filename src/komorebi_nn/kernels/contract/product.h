@@ -58,10 +58,11 @@ namespace nn {
         uint8_t gather;  // a Gathered
         uint8_t adds;    // 1: the result is a sum with `plus`, whose pages lie as out's
         uint8_t plus_type;
-        Tail tail;      // the result is this function of the sums
-        uint8_t pairs;  // 0 or 1
-        uint8_t ahead;  // chunks of b still to come when a block's `plus` is asked for
-        uint32_t plus;  // its address
+        Tail tail;       // the result is this function of the sums
+        uint8_t pairs;   // 0 or 1
+        uint8_t ahead;   // chunks of b still to come when a block's `plus` is asked for
+        uint32_t plus;   // its address
+        uint32_t total;  // with `totals`: where the sums of a's rows go, a dense line
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).
         // With `pairs` a column of the result is made of two of sums side by side, b's
@@ -121,6 +122,10 @@ namespace nn {
         // matrix unit reads seven bits of a number there, of one in SrcA all eight. b
         // holds transposes, and each tile of the result is turned at the end.
         uint8_t flipped;
+        // 1: b's last column is ones, which its makers have in L1 at at_bias, and so
+        // the result's is the sums of a's rows: not a column of `out`, the line at
+        // `total`.
+        uint8_t totals;
 
         // L1, in bytes from the arena's start.
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;
@@ -426,6 +431,16 @@ namespace nn {
         return (tiles + shares - 1) / shares;
     }
 
+    // Columns of b that lie in the DRAM, and of the result in `out`.
+    inline uint32_t stored_columns(const Product& p) {
+        return p.columns - p.totals;
+    }
+
+    // Whether the band's or the block's last column is that of ones.
+    inline bool has_totals(const Product& p, const Band& columns) {
+        return p.totals != 0 && columns.first + columns.count == p.columns;
+    }
+
     // Between two shares' places of a block's sums.
     inline uint32_t place_sums(const Product& p) {
         return place_tiles(p) << p.pairs;
@@ -513,6 +528,17 @@ namespace nn {
             j = channel;
         }
         return page + static_cast<int32_t>(j) * p.out.column;
+    }
+
+    // Whether tile `tile` of a block of the result holds sums of a's rows, and then
+    // which 32 elements of the line at `total` they are.
+    inline bool is_total(const Product& p, const ProductBlock& block, uint32_t tile) {
+        const uint32_t wide = block.columns.count;
+        return has_totals(p, block.columns) && (tile + 1) % wide == 0;
+    }
+
+    inline uint32_t total_place(const ProductBlock& block, uint32_t tile) {
+        return block.rows.first + tile / block.columns.count;
     }
 
     // The page of tile `tile` of a block of the result, its tiles row-major.

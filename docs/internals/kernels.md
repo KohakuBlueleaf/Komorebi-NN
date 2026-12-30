@@ -619,6 +619,40 @@ of one weight, "and a map" that and the map of both; "two products" makes them o
 The error against float64, of the result's root mean square: 0.0049 at HiFi2 for (a b1) gelu(a b2) of 1,024 x
 1,280 to 5,120, 0.0056 by a product and a map; 0.0017 and 0.0034 at HiFi4.
 
+### The gradients of a linear
+
+The weight's gradient is G^T X, and the bias' the sums of G's columns: G^T times ones. So the product makes both: b
+gets one more column, of ones (`Product::totals`), and nothing reads G a second time.
+
+- **The ones are not read from the DRAM.** Each core that makes parts of b's last column writes one tile of them in its L1
+  and copies it from there as often as the part has them (`Pager::begin_ones`), before the loop that asks for pages.
+  Nothing for them is in that loop: a test for each page made products of 1,280 channels 2 to 7 % slower.
+- **They are multiplied in one phase more** at HiFi2, where G is in SrcB: all of its eight bits count (below).
+- **The result's last column is no column of `out`**: a tile of it has 32 sums in its column 0, which a mover lines up and
+  writes as 32 elements of the bias' gradient, a dense line.
+- For bf16 the sums are within 2^-10 of the sum of the sizes at a few rows, 2^-17 at 16,384: the matrix unit lines up
+  the numbers it adds. A reduction's are exact to an fp32. The weight's gradient is 2^-7 to 2^-12 off at HiFi2.
+- Where the estimate says that a reduction is sooner done (`plan::totals_sooner`), the sums are one: fp32 operands of few
+  columns, whose products the vector unit makes.
+
+Microseconds among many in a row, one P150A, bf16, HiFi2 (`python docs/measure/linear_gradients.py`): the weight's
+gradient; the bias' with it, and as a reduction of its own; all three gradients, both ways; the forward.
+
+| Rows, inputs to outputs | Weight | And bias | By a reduction | All three | By a reduction | Forward |
+|---|---:|---:|---:|---:|---:|---:|
+| 32, 320 to 320 | 18 | 19 | 21 | 23 | 27 | 13 |
+| 256, 320 to 320 | 18 | 19 | 20 | 26 | 32 | 15 |
+| 1,024, 320 to 320 | 20 | 22 | 30 | 38 | 46 | 18 |
+| 16,384, 320 to 320 | 78 | 85 | 111 | 148 | 173 | 65 |
+| 32, 1,280 to 1,280 | 23 | 27 | 27 | 49 | 49 | 24 |
+| 256, 1,280 to 1,280 | 25 | 28 | 32 | 58 | 60 | 30 |
+| 2,048, 1,280 to 1,280 | 80 | 79 | 96 | 143 | 160 | 65 |
+| 16,384, 1,280 to 1,280 | 347 | 372 | 486 | 625 | 732 | 269 |
+| 64 x 256, 256 to 256 | 76 | 78 | 119 | 138 | 178 | 63 |
+| 64 x 256, 256 to 768 | 120 | 125 | 193 | 245 | 305 | 103 |
+| 64 x 256, 256 to 1,024 | 145 | 155 | 257 | 297 | 388 | 117 |
+| 64 x 256, 1,024 to 256 | 142 | 143 | 186 | 266 | 303 | 130 |
+
 ### Which operand loses a bit at HiFi2
 
 At HiFi2 the matrix unit reads all eight bits of a bf16 number in SrcA, and seven of one in SrcB; the
