@@ -70,6 +70,13 @@ namespace knn {
                     list(draw.steps)
                 });
             }
+            for (const Program::Changing& one : from.changing) {
+                const Draw pair{from.pairs[one.pair], 0};
+                const uint64_t bits = see.draw(pair, from.draws.size() + one.pair).seed;
+                to.changing.push_back({
+                    one.scalar, static_cast<uint32_t>(one.high ? bits >> 32 : bits)
+                });
+            }
             return to;
         }
 
@@ -438,6 +445,83 @@ namespace knn {
         }
     }
 
+    Tensor CardDevice::made_of(
+        const Tensor& from,
+        std::span<const uint64_t> key,
+        const std::function<Tensor()>& make
+    ) {
+        if (Recorder::current() != nullptr || !keeps_calls()) {
+            return make();
+        }
+        CallKey all = CallKey::of(from, from.offset, numerics::current().fidelity);
+        for (const uint64_t word : key) {
+            all.add(word);
+        }
+        std::shared_ptr<const KeptMaking> kept;
+        bool seen = false;
+        {
+            const std::lock_guard hold(makings_lock_);
+            if (makings_.size() >= kMostMakings) {
+                makings_.clear();
+            }
+            const auto [at, fresh] = makings_.try_emplace(all.words());
+            seen = !fresh;
+            kept = at->second;
+        }
+        if (!seen) {  // many come once
+            return make();
+        }
+        if (kept == nullptr) {
+            return keep_making(from, all, make);
+        }
+        if (kept->list.steps.empty()) {
+            return make();
+        }
+        Tensor made = kept->made;
+        made.storage = queue_->allocate(kept->bytes);
+        const std::shared_ptr<Storage> outside[] = {from.storage, made.storage};
+        queue_->replay(kept->list, outside, {});
+        return made;
+    }
+
+    Tensor CardDevice::keep_making(
+        const Tensor& from, const CallKey& key, const std::function<Tensor()>& make
+    ) {
+        Recorder recorder;
+        recorder.eager = true;
+        const auto& given = static_cast<const CardStorage&>(*from.storage);
+        recorder.know(given);
+        const Tensor made = [&] {
+            struct Ends {
+                ~Ends() {
+                    Recorder::current() = nullptr;
+                }
+            } const ends;
+            Recorder::current() = &recorder;
+            return make();
+        }();
+        auto kept = std::make_shared<KeptMaking>();
+        const auto& storage = static_cast<const CardStorage&>(*made.storage);
+        const bool keeps = (
+            recorder.broken().empty() && recorder.steps() != 0 &&
+            recorder.has_written(made) && !recorder.is_given(made) &&
+            recorder.copies().empty() && recorder.looked.empty() &&
+            recorder.drawn.empty()
+        );
+        if (keeps) {
+            const uint64_t outside[] = {given.id, storage.id};
+            kept->list = recorder.list(outside);
+            kept->made = made;
+            kept->made.storage.reset();
+            for (const auto& part : storage.parts) {
+                kept->bytes.push_back(part.bytes);
+            }
+        }
+        const std::lock_guard hold(makings_lock_);
+        makings_.insert_or_assign(key.words(), std::move(kept));
+        return made;
+    }
+
     void CardDevice::check_plan(
         const char* name,
         const Commands& fresh,
@@ -790,7 +874,7 @@ namespace knn {
                     steps, from, to, list(outputs[0].start(see.card)), at, commands
                 );
             },
-            program.draws
+            program.drawn()
         );
     }
 

@@ -98,7 +98,9 @@ namespace knn::face {
         TtStorage& st = storage_of(t);
         st.base = base;
         st.base.base.storage = std::move(storage);
-        st.owner = bridge_if_open();
+        if (st.owner.get() != which_is_open()) {
+            st.owner = bridge_if_open();
+        }
         st.dtype = element;
         st.everywhere = everywhere;
     }
@@ -316,9 +318,11 @@ namespace knn::face {
         return std::pair(std::move(all), std::move(tells));
     }
 
-    bool Listed::run_into(Given given, Given outputs, bool held) const {
+    bool Listed::run_into(
+        Given given, Given outputs, bool held, const Tensors& numbers
+    ) const {
         std::vector<Draw> draws;
-        const auto outside = give(given, {}, draws);
+        const auto outside = give(given, numbers, draws);
         if (!outside) {
             return false;
         }

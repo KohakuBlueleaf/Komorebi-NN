@@ -3,7 +3,6 @@
 // and the next one gets it with its own.
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -18,6 +17,7 @@
 
 #include "bridge/device.hpp"
 #include "bridge/expr.hpp"
+#include "bridge/seen_once.hpp"
 #include "bridge/tensor.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/plan.hpp"
@@ -210,7 +210,7 @@ namespace knn {
 
         std::mutex lock_;
         std::unordered_map<uint64_t, std::shared_ptr<const KeptPlan>> plans_;
-        std::array<uint64_t, kMost> seen_{};
+        SeenOnce seen_;
     };
 
 }  // namespace knn

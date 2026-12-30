@@ -111,6 +111,14 @@ namespace nn::plan {
         std::vector<bool> integer;     // the outputs' kinds
         std::vector<double> scalars;   // each of the kind of the step that uses it
         std::vector<Draw> draws;
+
+        // The fp32 bits of a scalar that is another at the next call by the same plan.
+        struct Changing {
+            uint8_t scalar;
+            uint32_t bits;
+        };
+
+        std::vector<Changing> changing;
     };
 
     // The code of an operation on f or i operands.
@@ -246,6 +254,10 @@ namespace nn::plan {
             const std::vector<uint8_t>& outputs
         ) :
             program_(program), to_(to), sizes_(sizes), first_(first) {
+            for (const Program::Changing& one : program.changing) {
+                changing_.push_back(static_cast<uint8_t>(scalars.size()));
+                scalars.push_back(one.bits);
+            }
             std::array<bool, kMapRegisters> short_f{};  // the register holds a bf16
             std::array<bool, kMapRegisters> bytes{};    // or an integer of 0 to 255
             for (const Step& step : program.steps) {
@@ -308,7 +320,7 @@ namespace nn::plan {
                             stays &&
                             (
                                 made[i] & kScalarBit
-                                    ? (scalars[made[i] & ~kScalarBit] & 0xFFFF) == 0
+                                    ? is_short(made[i] & ~kScalarBit)
                                     : short_f[made[i]]
                             )
                         );
@@ -351,9 +363,15 @@ namespace nn::plan {
 
     private:
         std::vector<uint8_t> constants_;  // the places of plain numbers in `scalars`
+        std::vector<uint8_t> changing_;   // and of the program's changing ones
+
+        // Whether the number there is a bf16, at the next call too.
+        bool is_short(uint8_t place) const {
+            return place >= changing_.size() && (scalars[place] & 0xFFFF) == 0;
+        }
 
         uint8_t scalar(uint32_t bits) {
-            // not a draw's, which are others at the next call by the same plan
+            // not a draw's or a changing one, others at the next call by the same plan
             for (const uint8_t i : constants_) {
                 if (scalars[i] == bits) {
                     return kScalarBit | i;
@@ -368,7 +386,13 @@ namespace nn::plan {
             if (!(given & kScalarBit)) {
                 return given;
             }
-            return scalar(bits_of(program_.scalars.at(given & ~kScalarBit), integer));
+            const uint8_t number = given & ~kScalarBit;
+            for (size_t i = 0; i < changing_.size(); ++i) {
+                if (program_.changing[i].scalar == number) {
+                    return kScalarBit | changing_[i];
+                }
+            }
+            return scalar(bits_of(program_.scalars.at(number), integer));
         }
 
         // The scalars of a draw, side by side: the number of the first.
@@ -475,7 +499,9 @@ namespace nn::plan {
                 if (r & kScalarBit) {
                     const double given = program_.scalars.at(r & ~kScalarBit);
                     const uint32_t bits = bits_of(given, program_.integer[i]);
-                    const uint8_t value = scalar(byte ? bits & 255 : bits);
+                    const uint8_t value = (
+                        byte ? scalar(bits & 255) : operand(r, program_.integer[i])
+                    );
                     r = free();
                     steps.push_back({half ? kRound16 : kCopy, r, value, 0, 0});
                 } else if (

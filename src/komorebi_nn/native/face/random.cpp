@@ -1,6 +1,8 @@
 // Random numbers: draws of the bridge, turned into torch's distributions.
 #include "face/random.hpp"
 
+#include <bit>
+
 #include <ATen/ExpandUtils.h>
 #include <ATen/ops/dropout_native.h>
 #include <torch/csrc/autograd/custom_function.h>
@@ -107,6 +109,25 @@ namespace knn::face {
             recorder->draws({draw, 0, a->second, b->second});
         }
         return draw;
+    }
+
+    Changing::Changing(std::initializer_list<double> values) {
+        std::vector<uint64_t> pairs((values.size() + 1) / 2);
+        size_t k = 0;
+        for (const double value : values) {
+            const uint64_t bits = std::bit_cast<uint32_t>(static_cast<float>(value));
+            pairs[k / 2] |= bits << (k % 2 * 32);
+            ++k;
+        }
+        for (const uint64_t pair : pairs) {
+            seeds_.push_back(at::empty({1}, at::kLong));
+            *seeds_.back().data_ptr<int64_t>() = static_cast<int64_t>(pair);
+        }
+    }
+
+    const at::Tensor& Changing::offset() {
+        static const at::Tensor none = at::zeros({1}, at::kLong);
+        return none;
     }
 
     Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen) {

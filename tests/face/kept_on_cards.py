@@ -6,6 +6,7 @@ made by their operators, to the bit, where something changes between two calls:
 torch's own samples of every operator are held against it by operators_on_cards.py with
 KOMOREBI_NN_KEPT_CALLS=checked, which gives each call both ways."""
 
+import itertools
 import sys
 import threading
 
@@ -167,6 +168,65 @@ def one_by_one():
     return seen
 
 
+def fused():
+    """Steps of all parameters in one call: at a rate of each step's own, which begins
+    as another number of the call does; a weight laid anew, one held by a second tensor,
+    two gradients in one memory, an infinite one."""
+    generator = torch.Generator().manual_seed(12)
+    sizes = [(64, 64), (33, 70), (70,), (1,), (8, 3, 3, 3), (64, 64)]
+    adam, sgd, adagrad = torch.optim.AdamW, torch.optim.SGD, torch.optim.Adagrad
+    kinds = (
+        (adam, 0.1, {"weight_decay": 0.1}),
+        (torch.optim.Adam, 0.9, {"amsgrad": True, "weight_decay": 0.1}),
+        (sgd, 0.9, {"momentum": 0.9, "nesterov": True}),
+        (sgd, 0.5, {"maximize": True}),
+        (adagrad, 0.1, {"lr_decay": 0.1}),
+        (adam, torch.tensor(0.1, device="tt"), {}),
+    )
+    seen = []
+    for (kind, rate, how), dtype in itertools.product(kinds, (torch.float32, BF16)):
+        weights = [torch.randn(s, generator=generator).to(dtype) for s in sizes]
+        weights = [nn.Parameter(w.to("tt")) for w in weights]
+        step_of = kind(weights, rate, fused=True, **how)
+        rates = torch.optim.lr_scheduler.ExponentialLR(step_of, 0.7)
+        for step in range(7):
+            for w, size in zip(weights, sizes, strict=True):
+                w.grad = torch.randn(size, generator=generator).to("tt", dtype)
+            weights[5].grad = weights[0].grad
+            if step == 3:
+                weights[1].data = weights[1].data.mT.clone().mT
+                second = weights[0].detach().clone()
+                weights[0].data = second
+            if step == 5:
+                weights[2].grad[3] = torch.inf
+            step_of.step()
+            rates.step()
+        seen += [*weights, second]
+        for w in weights:
+            seen += [s for s in step_of.state[w].values() if torch.is_tensor(s)]
+    return [x.nan_to_num(123.0) for x in seen]
+
+
+def cast():
+    """Casts of tensors that lie in every way, and the lists of norms."""
+    generator = torch.Generator().manual_seed(13)
+    x = torch.randn(4, 6, 40, 40, generator=generator).to("tt")
+    seen = []
+    for _ in range(4):
+        for t in (x, x.mT, x[1:, ::2], x.permute(0, 2, 3, 1), x[0, 0, 0], x[:, :1]):
+            t = t.detach().requires_grad_()
+            for how in (BF16, torch.float32, torch.int32, torch.bool):
+                y = t.to(how)
+                z = t.to(how, copy=True, memory_format=torch.contiguous_format)
+                seen += [y, z, torch.tensor(y.stride()), torch.tensor(z.stride())]
+            t.to(BF16).square().sum().backward()
+            seen += [t.grad, t.to("cpu", BF16)]
+        some = [x[k % 4, k % 6] for k in range(70)]
+        seen += [*torch._foreach_norm(some), *torch._foreach_norm(some, 1)]
+        x = x * 1.5
+    return seen
+
+
 def precision():
     """The same product at other numerics."""
     torch.manual_seed(3)
@@ -243,6 +303,7 @@ def threads():
 
 # Calls of a case given from the kept ones at least: all but the first two of a kind.
 LEAST = {"learned": 24, "normed": 48, "attended": 72, "into": 60, "one_by_one": 500}
+LEAST |= {"fused": 800, "cast": 300}
 
 
 def main():
@@ -255,6 +316,8 @@ def main():
         written,
         into,
         one_by_one,
+        fused,
+        cast,
         precision,
         results,
         scalars,

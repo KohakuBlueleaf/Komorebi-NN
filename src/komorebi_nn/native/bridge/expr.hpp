@@ -156,7 +156,20 @@ namespace knn {
         std::vector<Kind> output_kinds;
         std::vector<double> scalars;  // each of the kind of the step that uses it
         std::vector<Draw> draws;
+
+        // A scalar that is another at the next call: the lower or the higher half of
+        // pair `pair`, whose bits go as the seed of a draw after the program's own do.
+        struct Changing {
+            uint8_t scalar, pair;
+            bool high;
+        };
+
+        std::vector<Changing> changing;
+        std::vector<uint64_t> pairs;  // each of two fp32
         int inputs = 0, registers = 0;
+
+        // The draws, then the pairs as such.
+        std::vector<Draw> drawn() const;
     };
 
     class Expr;
@@ -179,6 +192,8 @@ namespace knn {
         Value draw(RandomKind kind, const Draw& how);
         // A constant for every element; an i outside the int32 range raises, naming it.
         Value scalar(double v, Kind kind = Kind::f);
+        // The same of an fp32 that is another at the next call, a half of `pair`.
+        Value changing(uint64_t pair, bool high);
 
         // The value `op` gives; raises when the operands' kinds do not suit it.
         Value apply(Op op, Value a, Value b = {}, Value c = {});
@@ -201,7 +216,7 @@ namespace knn {
             Op op;
             Kind kind;
             bool is_scalar = false;
-            int a = -1, b = -1, c = -1;
+            int a = -1, b = -1, c = -1;  // of a changing scalar: its pair, its half
             double value = 0;
         };
 
@@ -212,6 +227,7 @@ namespace knn {
         std::vector<Node> nodes_;
         std::vector<int> outputs_;
         std::vector<Draw> draws_;
+        std::vector<uint64_t> pairs_;
         int inputs_ = 0;
     };
 

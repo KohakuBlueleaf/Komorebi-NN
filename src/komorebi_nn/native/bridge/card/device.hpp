@@ -18,6 +18,7 @@
 #include "bridge/joined.hpp"
 #include "kernels/plan/contract.hpp"
 #include "kernels/plan/window.hpp"
+#include "queue/recording.hpp"
 
 namespace knn {
 
@@ -144,6 +145,12 @@ namespace knn {
 
         // Not while plans are checked or scratch is poisoned, both call by call; nor on
         // several cards, where a call also goes by its tensors' roles (Storage::Role).
+        Tensor made_of(
+            const Tensor& from,
+            std::span<const uint64_t> key,
+            const std::function<Tensor()>& make
+        ) override;
+
         bool keeps_calls() const override {
             return poison_ < 0 && !check_plans_ && cards() == 1;
         }
@@ -221,6 +228,10 @@ namespace knn {
             Operands inputs,
             Operands outputs,
             const std::optional<Fold>& fold = {}
+        );
+        // made_of() with its calls kept, if they can be.
+        Tensor keep_making(
+            const Tensor& from, const CallKey& key, const std::function<Tensor()>& make
         );
         // Adds a call given by `kept` to the thread's recorder. operands: with scratch.
         void record(
@@ -300,6 +311,18 @@ namespace knn {
         std::vector<uint32_t> kernels_;
         const bool check_plans_;  // KOMOREBI_NN_CHECK_PLANS: each against a new one
         KeptPlans plans_;
+
+        // What made_of() has made: its calls, and the tensor without its storage.
+        struct KeptMaking {
+            Recording list;  // outside: what it is made of, and it
+            Tensor made;
+            std::vector<uint64_t> bytes;
+        };
+
+        static constexpr size_t kMostMakings = 1024;
+        std::mutex makings_lock_;
+        // By their keys. Null: seen once; with no calls: they cannot be kept.
+        std::map<std::vector<uint64_t>, std::shared_ptr<const KeptMaking>> makings_;
         std::atomic<int64_t> poison_{-1};       // the word; negative: none
         std::atomic<int64_t> poison_only_{-1};  // the one command; negative: all
         std::atomic<int64_t> poisonable_{0};    // the commands since

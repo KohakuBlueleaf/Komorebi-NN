@@ -376,7 +376,7 @@ namespace knn::face {
 
         // The order-p norms of whole tensors of one dtype in one call, side by side; p
         // is 1, 2 or infinity.
-        T norms_of(std::span<const T> tensors, double p) {
+        T norms_of(at::TensorList tensors, double p) {
             std::vector<Input> in;
             for (const T& t : tensors) {
                 in.push_back(input(t));
@@ -403,6 +403,9 @@ namespace knn::face {
             );
         }
 
+        // In one place: a kept call is known by its function's.
+        constexpr auto kNormsOf = &norms_of;
+
         std::vector<T> foreach_norm(
             at::TensorList self, const at::Scalar& ord, std::optional<Type> dtype
         ) {
@@ -423,7 +426,11 @@ namespace knn::face {
                     for (size_t i = 0; i < n; ++i) {
                         some.push_back(self[places[k + i]]);
                     }
-                    const T all = norms_of(some, p);
+                    using List = const at::TensorList;
+                    List list = some;
+                    const T all = kept::called<T, kept::Drawn<>, List, const double>(
+                        "_foreach_norm", kNormsOf, list, p
+                    );
                     for (size_t i = 0; i < n; ++i) {
                         out[places[k + i]] = all.select(0, i);
                     }

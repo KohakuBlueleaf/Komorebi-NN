@@ -1,5 +1,10 @@
 // The fused optimizers: one call a parameter that writes it and its state in place.
+#include <cmath>
+#include <optional>
+
+#include "bridge/recorder.hpp"
 #include "face/op.hpp"
+#include "face/random.hpp"
 
 namespace knn::face {
     namespace {
@@ -17,9 +22,56 @@ namespace knn::face {
             return given(scale) ? 1 / scale->item<double>() : 1.0;
         }
 
-        // A step count or learning rate, on tt or on the host, as one element.
-        Value one(Map& m, const T& t) {
-            return t.is_cpu() ? m.f(t.item<double>()) : m.f(t.reshape({1}));
+        // The host's numbers of one step, others at the next one. In a graph's list,
+        // which knows none of them, they are as they are.
+        class Rates {
+        public:
+            explicit Rates(std::initializer_list<double> values) :
+                values_(values), changing_(values) {
+            }
+
+            Value operator()(Map& m, size_t k) const {
+                return listed_ ? m.f(values_[k]) : m.f(changing_, k);
+            }
+
+            // Number k, or the one element of `t` where that is on tt.
+            Value operator()(Map& m, size_t k, const T& t) const {
+                return t.is_cpu() ? (*this)(m, k) : m.f(t.reshape({1}));
+            }
+
+            const Changing& changing() const {
+                return changing_;
+            }
+
+        private:
+            std::vector<double> values_;
+            Changing changing_;
+            bool listed_ = Recorder::current() != nullptr;
+        };
+
+        double on_host(const T& t) {
+            return t.is_cpu() ? t.item<double>() : 0;
+        }
+
+        // f(): one parameter's step, as a call of its own that is kept. It writes
+        // `writes`, and depends on `with` alone, those among it.
+        template <class F, class... With>
+        void step(
+            const std::vector<const T*>& writes, const F& f, const With&... with
+        ) {
+            static const char which = 0;  // an address for each F
+            if (!kept::on()) {
+                return f();
+            }
+            kept::Words words(&which);
+            (words.add(with), ...);
+            kept::into(current_op(), words, writes, f);
+        }
+
+        // The words of a step count or learning rate: of the host's, where it is.
+        const T& where_it_is(const T& t) {
+            static const T none;
+            return t.is_cpu() ? none : t;
         }
 
         void adam(
@@ -44,51 +96,96 @@ namespace knn::face {
             if (!by) {
                 return;
             }
+            const double rate = on_host(lr);
+            std::optional<Rates> rates;
+            double count = 0;  // the steps that `rates` are of
             for (size_t k = 0; k < params.size(); ++k) {
                 if (params[k].numel() == 0) {
                     continue;
                 }
-                const bool shrink = decay != 0;
-                Map m(params[k].sizes());
-                Value step, root, keep;
-                if (steps[k].is_cpu() && lr.is_cpu()) {
-                    const double t = steps[k].item<double>(), rate = lr.item<double>();
-                    step = m.f(rate / (1 - std::pow(beta1, t)));
-                    root = m.f(1 / std::sqrt(1 - std::pow(beta2, t)));
-                    keep = m.f(1 - rate * decay);
-                } else {  // once, on the card: nothing is read back
-                    Map f(at::IntArrayRef{1});
-                    const Value t = one(f, steps[k]), rate = one(f, lr);
-                    const T a = f.make(at::kFloat, rate / -expm1(t * std::log(beta1)));
-                    const T b = f.make(at::kFloat, rsqrt(-expm1(t * std::log(beta2))));
-                    const T c = f.make(at::kFloat, 1.0 - rate * decay);
-                    f.run();
-                    step = m.f(a);
-                    root = m.f(b);
-                    keep = m.f(c);
+                const bool here = steps[k].is_cpu() && lr.is_cpu();
+                const double t = on_host(steps[k]);
+                if (!here) {
+                    rates = Rates{t, rate};
+                } else if (!rates || t != count) {
+                    count = t;
+                    rates = Rates{
+                        rate / (1 - std::pow(beta1, t)),
+                        1 / std::sqrt(1 - std::pow(beta2, t)),
+                        1 - rate * decay
+                    };
                 }
-                Value p = m.f(params[k]), g = m.f(grads[k]);
-                g = *by == 1 ? g : g * *by;
-                g = maximize ? -g : g;
-                if (shrink) {
-                    if (decoupled) {
-                        p = p * keep;
-                    } else {
-                        g = g + p * decay;
+                const auto run = [&] {
+                    Map m(params[k].sizes());
+                    Value step, root, keep;
+                    if (here) {
+                        step = (*rates)(m, 0);
+                        root = (*rates)(m, 1);
+                        keep = (*rates)(m, 2);
+                    } else {  // once, on the card: nothing is read back
+                        Map f(at::IntArrayRef{1});
+                        const Value t = (*rates)(f, 0, steps[k]);
+                        const Value rate = (*rates)(f, 1, lr);
+                        const Value a = rate / -expm1(t * std::log(beta1));
+                        const Value b = rsqrt(-expm1(t * std::log(beta2)));
+                        const T made[] = {
+                            f.make(at::kFloat, a),
+                            f.make(at::kFloat, b),
+                            f.make(at::kFloat, 1.0 - rate * decay)
+                        };
+                        f.run();
+                        step = m.f(made[0]);
+                        root = m.f(made[1]);
+                        keep = m.f(made[2]);
                     }
-                }
-                const Value a = m.f(means[k]), b = m.f(squares[k]);
-                const Value mean = a + (g - a) * (1 - beta1);
-                const Value square = b * beta2 + g * g * (1 - beta2);
-                const Value top = amsgrad ? max(m.f(most[k]), square) : square;
-                // the parameter first: its state lies as it does (Map::whole())
-                m.to(params[k], p - step * mean / (sqrt(top) * root + eps));
+                    Value p = m.f(params[k]), g = m.f(grads[k]);
+                    g = *by == 1 ? g : g * *by;
+                    g = maximize ? -g : g;
+                    if (decay != 0) {
+                        if (decoupled) {
+                            p = p * keep;
+                        } else {
+                            g = g + p * decay;
+                        }
+                    }
+                    const Value a = m.f(means[k]), b = m.f(squares[k]);
+                    const Value mean = a + (g - a) * (1 - beta1);
+                    const Value square = b * beta2 + g * g * (1 - beta2);
+                    const Value top = amsgrad ? max(m.f(most[k]), square) : square;
+                    // the parameter first: its state lies as it does (Map::whole())
+                    m.to(params[k], p - step * mean / (sqrt(top) * root + eps));
+                    if (amsgrad) {
+                        m.to(most[k], top);
+                    }
+                    m.to(means[k], mean);
+                    m.to(squares[k], square);
+                    m.run();
+                };
+                const T none;
+                const T& top = amsgrad ? most[k] : none;
+                std::vector<const T*> writes{&params[k], &means[k], &squares[k]};
                 if (amsgrad) {
-                    m.to(most[k], top);
+                    writes.push_back(&top);
                 }
-                m.to(means[k], mean);
-                m.to(squares[k], square);
-                m.run();
+                step(
+                    writes,
+                    run,
+                    params[k],
+                    grads[k],
+                    means[k],
+                    squares[k],
+                    top,
+                    where_it_is(steps[k]),
+                    where_it_is(lr),
+                    rates->changing(),
+                    beta1,
+                    beta2,
+                    decay,
+                    eps,
+                    *by,
+                    maximize,
+                    decoupled
+                );
             }
         }
 
@@ -186,26 +283,53 @@ namespace knn::face {
             if (!by) {
                 return;
             }
+            const Rates rates{on_host(lr)};
             for (size_t k = 0; k < params.size(); ++k) {
                 if (params[k].numel() == 0) {
                     continue;
                 }
-                Map m(params[k].sizes());
-                const Value p = m.f(params[k]);
-                Value g = m.f(grads[k]);
-                g = *by == 1 ? g : g * *by;
-                g = maximize ? -g : g;
-                g = decay ? g + p * decay : g;
-                Value kept = g;
+                const auto run = [&] {
+                    Map m(params[k].sizes());
+                    const Value p = m.f(params[k]);
+                    Value g = m.f(grads[k]);
+                    g = *by == 1 ? g : g * *by;
+                    g = maximize ? -g : g;
+                    g = decay ? g + p * decay : g;
+                    Value kept = g;
+                    if (momentum) {
+                        const Value before = first ? g : m.f(buffers[k]);
+                        kept = first ? g : before * momentum + g * (1 - dampening);
+                        g = nesterov ? g + kept * momentum : kept;
+                    }
+                    const Value rate = lr.is_cpu() ? rates(m, 0) : m.f(lr);
+                    m.to(params[k], p - g * rate);
+                    if (momentum) {
+                        m.to(buffers[k], kept);
+                    }
+                    m.run();
+                };
+                const T none;
+                const T& buffer = momentum ? buffers[k] : none;
+                std::vector<const T*> writes{&params[k]};
                 if (momentum) {
-                    kept = first ? g : m.f(buffers[k]) * momentum + g * (1 - dampening);
-                    g = nesterov ? g + kept * momentum : kept;
+                    writes.push_back(&buffer);
                 }
-                m.to(params[k], p - g * m.f(lr));
-                if (momentum) {
-                    m.to(buffers[k], kept);
-                }
-                m.run();
+                step(
+                    writes,
+                    run,
+                    params[k],
+                    grads[k],
+                    buffer,
+                    where_it_is(lr),
+                    rates.changing(),
+                    decay,
+                    momentum,
+                    dampening,
+                    *by,
+                    nesterov,
+                    maximize,
+                    first
+                );
             }
         }
 
@@ -260,22 +384,39 @@ namespace knn::face {
                 if (params[k].numel() == 0) {
                     continue;
                 }
-                Map f(at::IntArrayRef{1});
-                const T rate = (
-                    f.result(
-                        at::kFloat, one(f, lr) / ((one(f, steps[k]) - 1.0) * lr_decay + 1.0)
-                    )
+                const Rates rates{on_host(lr), on_host(steps[k])};
+                const auto run = [&] {
+                    Map f(at::IntArrayRef{1});
+                    const Value count = rates(f, 1, steps[k]) - 1.0;
+                    const T rate = f.result(
+                        at::kFloat, rates(f, 0, lr) / (count * lr_decay + 1.0)
+                    );
+                    Map m(params[k].sizes());
+                    const Value p = m.f(params[k]);
+                    Value g = m.f(grads[k]);
+                    g = *by == 1 ? g : g * *by;
+                    g = maximize ? -g : g;
+                    g = decay ? g + p * decay : g;
+                    const Value sum = m.f(sums[k]) + g * g;
+                    m.to(params[k], p - m.f(rate) * g / (sqrt(sum) + eps));
+                    m.to(sums[k], sum);
+                    m.run();
+                };
+                step(
+                    {&params[k], &sums[k]},
+                    run,
+                    params[k],
+                    grads[k],
+                    sums[k],
+                    where_it_is(steps[k]),
+                    where_it_is(lr),
+                    rates.changing(),
+                    lr_decay,
+                    decay,
+                    eps,
+                    *by,
+                    maximize
                 );
-                Map m(params[k].sizes());
-                const Value p = m.f(params[k]);
-                Value g = m.f(grads[k]);
-                g = *by == 1 ? g : g * *by;
-                g = maximize ? -g : g;
-                g = decay ? g + p * decay : g;
-                const Value sum = m.f(sums[k]) + g * g;
-                m.to(params[k], p - m.f(rate) * g / (sqrt(sum) + eps));
-                m.to(sums[k], sum);
-                m.run();
             }
         }
 

@@ -95,9 +95,12 @@ Scratch a planner asks for is a storage, freed with the call and used again only
   numbers is that storage's address, one that is the same is part of the plan, and with any other
   the plan is not kept.
 - The words that say which random numbers a draw has are found in the same way and set at each call;
-  the key has all else of the draw.
-- A plan is kept at a call's second time. Many calls have a number that is another at every step (an
-  optimizer's) and come once.
+  the key has all else of the draw. So are a map's changing numbers (`Program::changing`), an
+  optimizer's rate and corrections: two fp32 go as the seed of a draw. The planner chooses nothing
+  by their values.
+- A plan is kept at a call's second time: many come once. The hashes of those seen once lie in rows
+  of four (`bridge/seen_once.hpp`); with one place for each, two calls of a step that fell on one drove
+  each other out at every step.
 - Two operands that share a storage at different places may overlap, and no word of the key would
   say so: such a call is planned every time, and so is one whose plan could not be kept.
 - A planner may read one thing of the addresses themselves, whether two lie whole pages apart: a
@@ -120,8 +123,11 @@ without it (`face/kept.hpp`):
   whose result is a view, and one below which autograd has a graph to make. The forwards and backwards of a training
   step are kept: autograd calls them with nothing left for it to do. So are, while gradients are off, calls on weights
   that learn. Under a dispatch mode, which is to see what a call is made of, nothing is given from what is kept.
-  Nor is one with a type of argument or result that `Words::add` or `Results` does not take: the fused optimizers', a
-  list of tensors as the result.
+  Nor is one with a type of argument or result that `Words::add` or `Results` does not take, as a list of tensors for
+  the result.
+- A part of an operator can be a kept call of its own. The fused optimizers' is one parameter's step (`kept::into`),
+  which writes the parameter and its states, with the step's numbers as numbers of the host (`Changing`); a list of
+  norms is one call for each dtype.
 - Random numbers are drawn anew at each call, in the generator's order. An attention gives the seed and the offset of
   its dropout to its gradient as numbers of the host, others at every call: the key says that they are there, not what
   they are (`kept::Drawn` where the operator is registered), and the list sets them at each run.
@@ -130,6 +136,8 @@ without it (`face/kept.hpp`):
   every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
 - An operator that torch gives in two calls, a new tensor and then `out=` into it, is registered as one too
   (`face/whole.cpp`): its kept call makes the result itself.
+- A copy kept beside a weight, laid as a convolution takes it, is made anew after each step. How it is made is kept as
+  well, by how the weight lies (`Device::made_of`).
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of

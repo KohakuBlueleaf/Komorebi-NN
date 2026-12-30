@@ -71,7 +71,9 @@ namespace knn::face {
         // The same into `outputs`, with nothing written yet, for inputs that are known
         // to lie as they did; or into new ones. False or none: there is no room.
         // held: the outputs hold something, and are among the inputs.
-        bool run_into(Given given, Given outputs, bool held = false) const;
+        bool run_into(
+            Given given, Given outputs, bool held = false, const Tensors& numbers = {}
+        ) const;
         std::optional<std::pair<Tensors, Tensors>> run_new(
             Given given, const Tensors& numbers
         ) const;

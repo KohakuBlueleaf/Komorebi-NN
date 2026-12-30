@@ -383,13 +383,20 @@ namespace knn {
                 const Tensor other =
 
                     one ? copy_of(base, permuted(at, across), across, bits) : Tensor{};
-                copy = (
-                    other
-                        ? turned(
-                            other, base.shape[static_cast<int>(across[last])], bits
-                        )
-                        : laid(permuted(located(Input(base), at), order), bits)
-                );
+                // a weight is laid anew after each step of its optimizer
+                std::vector<uint64_t> key{other ? 1u : 0u, uint32_t(bits)};
+                key.insert(key.end(), {uint32_t(at.kind), uint32_t(at.at)});
+                key.insert(key.end(), order.begin(), order.end());
+                key.insert(key.end(), base.shape.begin(), base.shape.end());
+                copy = device_->made_of(other ? other : base, key, [&] {
+                    return (
+                        other
+                            ? turned(
+                                other, base.shape[static_cast<int>(across[last])], bits
+                            )
+                            : laid(permuted(located(Input(base), at), order), bits)
+                    );
+                });
             }
             keep(base, copy, order, bits, by);
         }

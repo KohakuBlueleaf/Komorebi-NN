@@ -14,6 +14,8 @@
 
 namespace knn::face {
 
+    class Changing;  // face/random.hpp
+
     // What a storage on tt holds. torch's strides count its elements in one order, that
     // of a CPU tensor; `base` says where they lie: read in row-major order, its view
     // gives them in that order. A convolution's result, channels last on the cards, is
@@ -49,6 +51,9 @@ namespace knn::face {
     // The open device; opened on first use by komorebi_nn.device.
     Bridge& bridge();
     std::shared_ptr<Bridge> bridge_if_open();
+    // Which one that is, without holding it: to be compared, for every call asks. What
+    // is told by it holds its device, so no other comes to lie there.
+    const Bridge* which_is_open();
     // Makes `device` the open one; raises when one is open already.
     void open_bridge(std::unique_ptr<Device> device, int64_t split_from);
     // Waits for every call, then closes the device.
@@ -175,6 +180,8 @@ namespace knn::face {
         Value number(const at::Scalar& s, at::ScalarType common);
         Value f(double v);
         Value i(double v);
+        // Number `k` of `some`: another at the next call, which the plan is kept for.
+        Value f(const Changing& some, size_t k);
         // The coordinate along `dim` (torch's numbering), an i.
         Value index(int64_t dim);
         // A random number for each element.

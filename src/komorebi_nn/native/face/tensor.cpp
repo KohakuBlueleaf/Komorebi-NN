@@ -1,5 +1,7 @@
 #include "face/tensor.hpp"
 
+#include <atomic>
+
 #include <ATen/native/Resize.h>
 #include <c10/core/CPUAllocator.h>
 #include <c10/core/CachingDeviceAllocator.h>
@@ -8,6 +10,7 @@
 
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
+#include "face/random.hpp"
 
 namespace knn::face {
     View view_of(const at::Tensor& t) {
@@ -40,6 +43,7 @@ namespace knn::face {
     namespace {
 
         std::shared_ptr<Bridge> g_bridge;
+        std::atomic<const Bridge*> g_open{nullptr};  // g_bridge.get()
         std::mutex g_lock;
 
         c10::Device tt() {
@@ -345,6 +349,10 @@ namespace knn::face {
         return g_bridge;
     }
 
+    const Bridge* which_is_open() {
+        return g_open.load(std::memory_order_acquire);
+    }
+
     void open_bridge(std::unique_ptr<Device> device, int64_t split_from) {
         std::lock_guard<std::mutex> hold(g_lock);
         TORCH_CHECK(
@@ -355,12 +363,14 @@ namespace knn::face {
             device->cards()
         );
         g_bridge = std::make_shared<Bridge>(std::move(device), split_from);
+        g_open = g_bridge.get();
     }
 
     void close_bridge() {
         std::shared_ptr<Bridge> last;
         std::lock_guard<std::mutex> hold(g_lock);
         last.swap(g_bridge);
+        g_open = nullptr;
         if (last) {
             last->device().close();
         }
@@ -510,7 +520,7 @@ namespace knn::face {
         TtStorage& st = *held;
         if (st.base) {
             TORCH_CHECK(
-                st.owner == bridge_if_open(),
+                st.owner.get() == which_is_open(),
                 "komorebi_nn: this tensor was on a device that has been closed; make "
                 "it "
                 "again on the open one"
@@ -1045,6 +1055,12 @@ namespace knn::face {
 
     Value Map::f(double v) {
         return expr_.scalar(v, Kind::f);
+    }
+
+    Value Map::f(const Changing& some, size_t k) {
+        const auto* const pair = some.seeds()[k / 2].data_ptr<int64_t>();
+        const auto* const none = Changing::offset().data_ptr<int64_t>();
+        return expr_.changing(told(pair, none).seed, k % 2 != 0);
     }
 
     Value Map::i(double v) {
