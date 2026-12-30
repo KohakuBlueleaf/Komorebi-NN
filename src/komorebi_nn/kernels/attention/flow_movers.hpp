@@ -56,6 +56,7 @@ namespace nn {
         uint32_t step = 0;           // of the run
         uint32_t number = 0;         // of all blocks
         uint32_t own = 0, came = 0;  // of its kind, this one counted
+        uint32_t needs = 0;          // blocks to be freed before its place is
         bool mine = false, first = false;
 
         BlockWalk(const Attention& p, const FlowSeat& here) :
@@ -76,6 +77,11 @@ namespace nn {
                 run = runs_.run;
                 step = 0;
             }
+            if (number != 0 && !run.kept) {
+                ++place_;
+                needs = begun_;
+                begun_ = number;
+            }
             mine = step % run.ring == 0;
             ++(mine ? own : came);
             keys = flow_block(here_, run, step);
@@ -92,13 +98,14 @@ namespace nn {
         }
 
         uint32_t slot() const {
-            return number % kKeySlots;
+            return place_ % kKeySlots;
         }
 
     private:
         const FlowSeat& here_;
         FlowRuns runs_;
         bool started_ = false;
+        uint32_t place_ = 0, begun_ = 0;  // where it lies; the first block there
     };
 
     // Brings the runs' queries and keys (`kValues` false), or their values, and tells
@@ -183,14 +190,11 @@ namespace nn {
                 }
                 return ask_queries();
             }
-            if (!at.mine) {
+            if (!at.mine || at.run.kept) {
                 next_block();
                 return true;
             }
-            if (
-                at_ == 0 && at.number >= kKeySlots &&
-                words_.told(kFlowFreed) < at.number - (kKeySlots - 1)
-            ) {
+            if (at_ == 0 && words_.told(kFlowFreed) < at.needs) {
                 return false;
             }
             const uint32_t wide = kValues ? p_.value : p_.head;
@@ -284,6 +288,7 @@ namespace nn {
                 }
                 finish_queries();
                 push();
+                NN_EVENT(kBegun, queries_told_);  // a run's queries are here
                 ++queries_told_;
                 queries_said_ = true;
                 return true;
@@ -317,7 +322,7 @@ namespace nn {
                 if (unread(ready_) >= kTokens) {
                     return false;
                 }
-                if (at.mine) {
+                if (at.mine && !at.run.kept) {
                     finish_step(step_, step_ + 1 == steps);
                 }
                 push();
@@ -327,6 +332,7 @@ namespace nn {
             if (at.mine && !kValues) {
                 words_.set(kFlowOwn, at.own);  // mover B may hand it on
             }
+            NN_EVENT(kLanded, at.number);
             if (at.step + 1 == at.run.ring * at.run.sweeps) {
                 ends_[ended_++ % kMostHeld] = given_;
             }
@@ -388,9 +394,8 @@ namespace nn {
                 clear_tile(at + tile * kBf16Tile, 1, p_.rest_head, false);
             }
             for (uint32_t i = 0; ends && i < p_.head; ++i) {
-                clear_tile(
-                    at + ((i + 1) * keys.count - 1) * kBf16Tile, 1, p_.rest, true
-                );
+                // scores no larger than a real key's; their values are 0
+                repeat_row(at + ((i + 1) * keys.count - 1) * kBf16Tile, p_.rest);
             }
         }
 
@@ -504,10 +509,11 @@ namespace nn {
     private:
         void pass() {
             const uint32_t from = arena_ + p_.at_k, each = slot_bytes(p_);
-            const uint32_t to = from + (at_.number + 1) % kKeySlots * each;
+            const uint32_t to = from + (at_.slot() + 1) % kKeySlots * each;
             const uint32_t bytes = (
                 at_.keys.count * (uint32_t(p_.head) + p_.value) * kBf16Tile
             );
+            NN_EVENT(kCast, at_.number);
             noc_async_write_set_trid(kTagPass);
             noc_async_write(
                 from + at_.slot() * each, words_.noc_of(at_.run.after, to), bytes
@@ -888,7 +894,6 @@ namespace nn {
             table.ask();
         }
         keys.begin();
-        fill_tile(arena + p.at_ones, 0x3F803F80, 0);  // while the first tiles come
         if (p.weights.lengths) {
             table.make();
         }

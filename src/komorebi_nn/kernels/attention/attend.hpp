@@ -25,14 +25,17 @@ namespace nn {
         bool run() {
             begin(p_.scale);
             uint32_t block = 0, turn = 0;
-            bool ok = true;
+            bool ok = make_constants();
             for (FlowRuns runs(p_, here_); ok && runs.next(); ++turn) {
                 ok = take_run(runs.run, turn);
                 const uint32_t steps = run_.ring * run_.sweeps;
                 for (uint32_t i = 0; ok && i < steps; ++i, ++block) {
                     ok = attend(flow_block(here_, run_, i), block);
                 }
-                ok = ok && join_states() && divide();
+                NN_EVENT(kLanded, turn);  // the run's keys are all met
+                ok = ok && join_states();
+                NN_EVENT(kCast, turn);  // its states are one
+                ok = ok && divide();
                 NN_EVENT(kEnds, turn);
             }
             ok = ok && arrived(issued_);
@@ -122,6 +125,26 @@ namespace nn {
             return true;
         }
 
+        // The tiles that every run uses.
+        __attribute__((noinline, noclone)) bool make_constants() {
+            tile_regs_acquire_math_clear();
+            tile_regs_commit();
+            tile_regs_wait();
+            pack_begin();
+            PACK((vec::constants(p_.rest)));
+            pack_end();
+            write_at(left_, arena_ + p_.at_ones);
+            pack_tile<true>(0, left_, 0);
+            pack_tile<true>(1, left_, 1);
+            if (p_.across > 1) {
+                pack_wide(true);
+                write_at(wide_, arena_ + p_.at_plain);
+                pack_tile<true>(2, wide_, 0);
+            }
+            tile_regs_release_math_clear();
+            return settled();
+        }
+
         // ---- a run ----
 
         // The run's queries are there, and the states of the run before have left.
@@ -142,8 +165,7 @@ namespace nn {
             );
             head_ = w_.head_number(run.head);
             range_ = {0, p_.keys, false, false, w_.masked != 0};
-            tail_ = w_.masked ? 0 : p_.rest;
-            hidden_head_ = 0;
+            hidden_head_ = tail_ = 0;
             if (w_.lengths) {
                 take_range(run.head);
             }
@@ -251,7 +273,9 @@ namespace nn {
             high_ = high_ < keys.count ? high_ : keys.count;
             first_ = keys.first;
             tiles_ = keys.count;
-            k_ = arena_ + p_.at_k + block % kKeySlots * slot_bytes(p_);
+            if (!run_.kept) {
+                k_ = arena_ + p_.at_k + places_++ % kKeySlots * slot_bytes(p_);
+            }
             masks_ = range_.general ? arena_ + mask_slot(p_, block) : 0;
             if (
                 (words_ && !compute_.wait_front(ready_.words, 1)) ||
@@ -385,10 +409,10 @@ namespace nn {
         bool step_of(Unit& unit, uint32_t at) {
             const uint32_t left = unit.end - at;
             const uint32_t n = left < kStep ? left : kStep;
-            if (
-                !need(ready_.a, keys_there_, nn_up(at + n, kStep)) ||
-                (steps_[unit.unit] != 0 && !arrived(unit.item)) || !score(unit, at, n)
-            ) {
+            if (!need(ready_.a, keys_there_, nn_up(at + n, kStep)) ||
+                // the short form has no state to wait for
+                (!short_ && steps_[unit.unit] != 0 && !arrived(unit.item)) ||
+                !score(unit, at, n)) {
                 return false;
             }
             if (short_) {
@@ -552,18 +576,21 @@ namespace nn {
             return true;
         }
 
-        // Whether step `step` moved the unit's v, from the state in L1, on all three
-        // CPUs.
-        __attribute__((noinline, noclone)) bool moved(uint32_t unit, uint32_t step) {
-            constexpr uint32_t kFlag = 257;  // the number of row 0, column 17
+        // What row 0, column 17 of a state tile in L1 holds, on all three CPUs: 0 or
+        // 1, whether its step moved v; kPlain in at_plain's.
+        __attribute__((noinline, noclone)) uint32_t flag_of(uint32_t tile) {
             uint32_t word = 0;
             UNPACK((invalidate_l1_cache()));
-            UNPACK((word = l1_words(state(unit, step))[kFlag]));
+            UNPACK((word = l1_words(tile)[257]));
             UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, word)));
             UNPACK((compute_.hand(ckernel::ThreadId::PackThreadId, word)));
             MATH((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
             PACK((word = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
-            return word != 0;
+            return word;
+        }
+
+        bool moved(uint32_t unit, uint32_t step) {
+            return flag_of(state(unit, step)) != 0;
         }
 
         // P of key tiles [at, at + keys) of the block times columns [first, first +
@@ -587,26 +614,24 @@ namespace nn {
                 read_at(right_, arena_ + p_.at_ones);
                 product_begin(false, 1, keys);
                 for (uint32_t i = 0; i < keys; ++i) {
-                    product(i, 0, values, false, 1, keys);
+                    const bool last = first_ + at + i + 1 == p_.keys;
+                    product(i, last && p_.rest != 0, values, false, 1, keys);
                 }
             }
         }
 
-        // The unit's sums += P [v, 1] of key tiles [at, end) of the block; `more`: they
-        // hold some already.
-        __attribute__((noinline, noclone)) bool sum_keys(
+        // The unit's sums += P [v, 1] of key tiles [at, end) of the block, whose values
+        // are there; `more`: they hold some already.
+        __attribute__((noinline, noclone)) void sum_keys(
             const Unit& unit, uint32_t at, uint32_t end, bool more
         ) {
-            if (!need(ready_.b, values_there_, nn_up(end, kStep))) {
-                return false;
-            }
             const uint32_t columns = p_.value + 1u;
             for (uint32_t j = 0; j < columns; j += kDstTiles) {
                 const uint32_t n = columns - j < kDstTiles ? columns - j : kDstTiles;
                 tile_regs_acquire_math_clear();
                 multiply(unit, at, end - at, j, n);
                 tile_regs_commit();
-                NN_TIMED(kWrites, tile_regs_wait());
+                tile_regs_wait();
                 pack_wide(true);
                 pack_adds(more);
                 write_at(wide_, sum(unit.unit, j));
@@ -615,7 +640,6 @@ namespace nn {
                 }
                 tile_regs_release_math_clear();
             }
-            return true;
         }
 
         // The unit's sums times 2^(v - v before), which step `step` moved.
@@ -654,9 +678,10 @@ namespace nn {
             for (uint32_t at = unit.begin; at < unit.end; at += stride, ++step) {
                 const bool moves = !short_ && step != 0 && moved(unit.unit, step);
                 if (from != to && (moves || at != to)) {
-                    if (!sum_keys(unit, from, to, more)) {
+                    if (!need(ready_.b, values_there_, nn_up(to, kStep))) {
                         return false;
                     }
+                    sum_keys(unit, from, to, more);
                     more = packed = true;
                     from = at;
                 }
@@ -671,7 +696,11 @@ namespace nn {
                 from = from == to ? at : from;
                 to = at + kStep < unit.end ? at + kStep : unit.end;
             }
-            return sum_keys(unit, from, to, more);
+            if (!need(ready_.b, values_there_, nn_up(to, kStep))) {
+                return false;
+            }
+            sum_keys(unit, from, to, more);
+            return true;
         }
 
         // ---- the end of a run ----
@@ -707,6 +736,29 @@ namespace nn {
             }
         }
 
+        // The same where neither has moved v: the sums alone.
+        __attribute__((noinline, noclone)) void join_plain(uint32_t to, uint32_t sums) {
+            const uint32_t columns = p_.value + 1u;
+            begin_wide();
+            for (uint32_t j = 0; j < columns; j += kDstTiles) {
+                const uint32_t n = columns - j < kDstTiles ? columns - j : kDstTiles;
+                tile_regs_acquire_math_clear();
+                for (uint32_t i = 0; i < n; ++i) {
+                    load_wide(sums + (j + i) * kSumBytes, i);
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+                pack_wide(true);
+                pack_adds(true);
+                write_at(wide_, sum(to, j));
+                for (uint32_t i = 0; i < n; ++i) {
+                    pack_tile<true>(i, wide_, i);
+                }
+                tile_regs_release_math_clear();
+            }
+            end_wide();
+        }
+
         // A unit that met no key: sums of 0, and no v.
         __attribute__((noinline, noclone)) void blank(uint32_t unit) {
             tile_regs_acquire_math_clear();
@@ -727,17 +779,19 @@ namespace nn {
         // other cores. In a round a core gives all it has to before it takes any.
         __attribute__((noinline, noclone)) bool join_states() {
             const uint32_t units = run_.count * p_.states;
+            const bool reads = range_.general || w_.lengths || p_.lse != 0;
+            bool plain = short_ && !reads;  // no row has a v of its own
             for (uint32_t i = 0; i < units; ++i) {
                 if (steps_[i] == 0) {
                     blank(i);
+                    plain = false;
                 }
             }
             if (!settled()) {
                 return false;
             }
             const bool joins = p_.states > 1 || p_.across > 1;
-            const bool reads = range_.general || w_.lengths || p_.lse != 0;
-            if ((joins || reads) && !take_up()) {
+            if (((joins && !plain) || reads) && !take_up()) {
                 return false;
             }
             if (!joins) {
@@ -745,8 +799,12 @@ namespace nn {
             }
             for (uint32_t which = 1; which < p_.states; ++which) {
                 for (uint32_t row = 0; row < run_.count; ++row) {
-                    const uint32_t from = row * p_.states + which;
-                    join(row * p_.states, last_state(from), sum(from, 0));
+                    const uint32_t to = row * p_.states, from = to + which;
+                    if (plain) {
+                        join_plain(to, sum(from, 0));
+                    } else {
+                        join(to, last_state(from), sum(from, 0));
+                    }
                 }
             }
             const FlowTree tree{p_.across, here_.at};
@@ -756,7 +814,9 @@ namespace nn {
                 }
                 for (uint32_t row = 0; row < run_.count; ++row) {
                     if (tree.gives(row, t)) {
-                        const uint32_t at = last_state(row * p_.states);
+                        const uint32_t at = (
+                            plain ? arena_ + p_.at_plain : last_state(row * p_.states)
+                        );
                         PACK((give(compute_, ready_.summed, at)));
                     }
                 }
@@ -768,9 +828,20 @@ namespace nn {
                     if (!come && !compute_.wait_front(ready_.came, 1)) {
                         return false;
                     }
-                    come = true;
                     const uint32_t from = arena_ + come_at(p_, t, row);
-                    join(row * p_.states, from, from + kSumBytes);
+                    // all of a core's rows are, or none
+                    if (!come && plain && flag_of(from) != kPlain) {
+                        plain = false;
+                        if (!take_up()) {
+                            return false;
+                        }
+                    }
+                    come = true;
+                    if (plain) {
+                        join_plain(row * p_.states, from + kSumBytes);
+                    } else {
+                        join(row * p_.states, from, from + kSumBytes);
+                    }
                 }
                 if (come) {
                     cb_pop_front(ready_.came, 1);
@@ -849,9 +920,11 @@ namespace nn {
         uint32_t hidden_head_ = 0, tail_ = 0;  // the first and last tile is hidden
         uint32_t turns_ = 0;                   // the state whose turn it is
         uint32_t k_ = 0, masks_ = 0;           // the block's keys
+        uint32_t places_ = 0;                  // that blocks have lain in
         uint32_t first_ = 0, tiles_ = 0;       // which they are
         uint32_t low_ = 0, high_ = 0;          // those of them that are seen
         uint32_t keys_there_ = 0, values_there_ = 0;  // tokens seen and not used up
+        static constexpr uint32_t kPlain = __builtin_bit_cast(uint32_t, 639.0f);
         static constexpr int32_t kNoBound = 1 << 28;  // above every short_limit
         bool short_ = false;                          // the block's form, no v
         uint32_t short_units_ = 0;            // units that have no state yet, only sums

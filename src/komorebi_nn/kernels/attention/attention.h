@@ -135,8 +135,10 @@ namespace nn {
         uint8_t slots_q;  // runs whose queries are held
 
         // L1, in bytes from the arena's start.
-        uint32_t at_q, at_k, at_ones, at_p, at_state, at_sum, at_out;
-        uint32_t at_come;  // states of other cores, by round and row
+        uint32_t at_q, at_k, at_p, at_state, at_sum, at_out;
+        uint32_t at_ones;   // the column of ones beside v; again, with the last tile's
+        uint32_t at_plain;  // the state of rows whose powers the short form made
+        uint32_t at_come;   // states of other cores, by round and row
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_table, at_row;   // with a raw mask: its heads' RowTable; its rows

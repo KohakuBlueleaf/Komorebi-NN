@@ -172,6 +172,33 @@ namespace nn::vec {
         TTI_SFPSTORE(L0, 0, kStay, 0);
     }
 
+    // Tile 0 = ones, tile 1 = ones in the rows before `rest`, tile 2 = kUnity.
+    __attribute__((noinline)) inline void constants(uint32_t rest) {
+        math::clear_dst_reg_addr();
+        {
+            const sfpi::vInt place = sfpi::vConstTileId;  // 16 row + column, even
+            sfpi::l_reg[sfpi::LRegs::LReg3] = place;
+        }
+        TTI_SFPSHFT(-4 & 0xFFF, L3, L6, 5);  // the lane's row of four
+        load_const(L5, 1.0f);
+        load_const(L7, kUnity);
+#pragma GCC unroll 1
+        for (uint32_t i = 0; i < 32; ++i) {
+            const uint32_t band = i >> 2, row = band * 4;
+            const uint32_t at = (
+                (band >> 2) * 32 + (band & 3) * 4 + (i >> 1 & 1) * 16 + (i & 1) * 2
+            );
+            TT_SFPSTORE(L5, 0, kStay, at);
+            TT_SFPSTORE(L5, 0, kStay, 64 + at);
+            TT_SFPSTORE(L7, 0, kStay, 128 + at);
+            load_bits(L4, row - rest);
+            TTI_SFPMOV(0, L6, L2, 0);
+            TTI_SFPIADD(0, L4, L2, sfpi::SFPIADD_MOD1_CC_GTE0);
+            TT_SFPSTORE(kZero, 0, kStay, 64 + at);
+            TTI_SFPENCC(3, 0, 0, 10);
+        }
+    }
+
     // Tile 1 = a state tile for rows whose sums, the same in every column, are in tile
     // 0: v at no shift, or 1e30 where the sum is 0; no lane moved.
     inline void state_of_sum() {

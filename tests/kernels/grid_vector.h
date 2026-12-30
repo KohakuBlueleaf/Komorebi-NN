@@ -123,6 +123,14 @@ namespace nn::vec {
         });
     }
 
+    inline void constants(uint32_t rest) {
+        for (uint32_t i = 0; i < 1024; ++i) {
+            grid::dst()[0][i] = 1;
+            grid::dst()[1][i] = i / 32 < rest;
+            grid::dst()[2][i] = kUnity;
+        }
+    }
+
     inline void state_of_sum() {
         rows([](uint32_t row) {
             grid::dst()[1][row] = grid::dst()[0][row] < 7.7e-34f ? 1e30f : kUnity;

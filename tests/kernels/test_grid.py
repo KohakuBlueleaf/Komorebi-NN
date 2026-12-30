@@ -107,6 +107,12 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
             "            if (!arrived(unit.item)) {\n                return false;",
             "            if (false) {\n                return false;",
         ),
+        # a kept block's place is filled while a run still has it
+        ("flow_movers.hpp", "words_.told(kFlowFreed) < at.needs", "false"),
+        # the keys past the last count
+        ("attend.hpp", "last && p_.rest != 0", "false"),
+        # states with a v of their own are added as if they had none
+        ("attend.hpp", "flag_of(from) != kPlain", "false"),
     ],
 )
 def test_it_sees_a_wait_that_is_missing(tmp_path, file, text, other):

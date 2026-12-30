@@ -165,6 +165,24 @@ namespace {
         {20, 128, 128}
     };
 
+    // Another cut of `p` for `cores` cores, any that its shapes allow; as it was where
+    // that does not fit.
+    void recut(Attention& p, uint32_t cores, std::mt19937& random) {
+        const Attention before = p;
+        const uint32_t all = p.heads * p.rows;
+        p.across = 1 + random() % std::min({p.keys, cores, 64u});
+        p.lines = std::min(cores / p.across, all);
+        const uint32_t on = std::max(1u, p.lines / p.heads * p.share);
+        p.ring = 1 + random() % std::min(on, 8u);
+        p.states = 1 + random() % 2;
+        p.block_keys = kStep * (1 + random() % kBlockSteps);
+        p.block_rows = 1 + random() % std::min(p.rows, kTurnRows);
+        p.slots_q = 1 + random() % 2;
+        if (!lay_out(p, grid::kArena / 4096 * 4096)) {
+            p = before;
+        }
+    }
+
     // A call of random shapes, or the one `usual`.
     Call made(std::mt19937& random, uint32_t cores, const uint32_t* usual) {
         const auto one_of = [&](std::initializer_list<uint32_t> of) {
@@ -204,6 +222,14 @@ namespace {
         const float size = one_of({1, 1, 3});
         fill(c.q, c.batch, size, random);
         fill(c.k, c.batch, size, random);
+        if (random() % 3 == 0) {  // one key's scores are large: a core of many has it
+            const uint32_t token = random() % c.keys;
+            for (uint32_t i = 0; i < c.width; ++i) {
+                uint8_t* const at = c.k.at(0, 0, token, i);
+                const uint32_t bits = std::bit_cast<uint32_t>(40 * read16(at));
+                std::memcpy(at, reinterpret_cast<const uint8_t*>(&bits) + 2, 2);
+            }
+        }
         fill(c.v, c.batch, 1, random);
         View mask;
         if (c.kind >= Call::kRow) {
@@ -264,6 +290,9 @@ namespace {
                 std::memcpy(&c.p, command.block.data(), sizeof(c.p));
                 c.cores = command.cores;
             }
+        }
+        if (usual == nullptr && random() % 3 != 0) {
+            recut(c.p, cores, random);
         }
         if (c.p.weights.masked) {  // what a map makes of the mask before
             const uint32_t wide = (c.keys + 31) / 32;

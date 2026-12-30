@@ -35,7 +35,7 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
     "broken, why",
     [
         # keys are handed on before the core after has a place for them
-        ("room", "a block of keys lands on one still in use"),
+        ("room", "in use"),
         # a core takes the states of a round before it gives its own
         ("order", "they wait for one another"),
         # states come for a run before those of the last are joined

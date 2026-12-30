@@ -39,26 +39,27 @@ namespace nn {
         uint32_t ring, place;         // cores of the ring, this one's place in it
         uint32_t sweeps;              // times that the ring goes round
         uint32_t before, after;       // the cores there; itself where it is alone
+        bool kept;  // its keys are the one block that the run before it had
     };
 
     struct FlowSeat {
         bool in;
-        uint32_t line, at;  // of its line
-        Band rows;          // of all heads'
-        Band keys;          // its part of a head's
+        Band rows;                            // of its line, counted through all heads
+        Band keys;                            // its part of a head's
+        uint16_t line, at;                    // of its line
+        uint16_t ring, place, before, after;  // of the first run
 
-        FlowSeat(const Flow& p, uint32_t core) :
-            in(core < uint32_t(p.lines) * p.across),
-            line(core / p.across),
-            at(core % p.across),
-            rows{0, 0},
-            keys{0, 0} {
-            if (in) {
-                rows.first = nn_first_row(&p, line);
-                rows.count = nn_first_row(&p, line + 1) - rows.first;
-                in = rows.count != 0;
-                keys = band(p.keys, p.across, at);
-            }
+        FlowSeat(const Flow& p, uint32_t core) {
+            const nn_seat s = nn_seat_of(&p, core);
+            in = s.rows != 0;
+            rows = {s.first_row, s.rows};
+            keys = {s.first_key, s.keys};
+            line = s.line;
+            at = s.at;
+            ring = s.ring;
+            place = s.place;
+            before = s.before;
+            after = s.after;
         }
     };
 
@@ -79,55 +80,27 @@ namespace nn {
             const uint32_t core = here_.line * p_.across + here_.at;
             const uint32_t head = next_ / p_.rows, row = next_ - head * p_.rows;
             const uint32_t left = nn_least(p_.rows - row, end - next_);
-            run = {head, row, nn_least(left, p_.block_rows), 1, 0, 1, core, core};
+            const bool same = (
+                run.ring * run.sweeps == 1 && run.head / p_.share == head / p_.share
+            );
+            run = {
+                head, row, nn_least(left, p_.block_rows), 1, 0, 1, core, core, false
+            };
             // later runs read their keys themselves: no ring waits for a core that is
             // busy with another head
             if (next_ == here_.rows.first) {
-                join_ring(head / p_.share);
+                run.ring = here_.ring;
+                run.place = here_.place;
+                run.before = here_.before;
+                run.after = here_.after;
             }
             run.sweeps = nn_sweeps(&p_, here_.keys.count, run.ring);
+            run.kept = same && run.ring * run.sweeps == 1;
             next_ += run.count;
             return true;
         }
 
     private:
-        // The lines whose first row meets the keys of `head` follow one another.
-        __attribute__((noinline)) void join_ring(uint32_t head) {
-            uint32_t low = here_.line, high = here_.line + 1;
-            while (low != 0 && begins(low - 1, head)) {
-                --low;
-            }
-            while (high != p_.lines && begins(high, head)) {
-                ++high;
-            }
-            const uint32_t lines = high - low, keys = here_.keys.count;
-            const uint32_t rings = nn_up(lines, nn_least(keys, p_.ring));
-            for (uint32_t i = 0; i < rings; ++i) {
-                const Band some = band(lines, rings, i);
-                const uint32_t first = low + some.first;
-                if (here_.line - first < some.count) {
-                    const uint32_t place = here_.line - first;
-                    run.ring = some.count;
-                    run.place = place;
-                    run.before = (
-                        (first + (place + some.count - 1) % some.count) * p_.across +
-                        here_.at
-                    );
-                    run.after = (
-                        (first + (place + 1) % some.count) * p_.across + here_.at
-                    );
-                }
-            }
-        }
-
-        bool begins(uint32_t line, uint32_t head) const {
-            const uint32_t first = nn_first_row(&p_, line);
-            return (
-                first / p_.rows / p_.share == head &&
-                first != nn_first_row(&p_, line + 1)
-            );
-        }
-
         const Flow& p_;
         const FlowSeat& here_;
         uint32_t next_;

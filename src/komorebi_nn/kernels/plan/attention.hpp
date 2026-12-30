@@ -246,7 +246,8 @@ namespace nn::plan {
         const uint64_t rows = p.block_rows, units = rows * p.states;
         const bool raw = p.weights.lengths;
         const uint64_t rounds = std::bit_width(uint32_t(p.across) - 1);
-        place(p.at_ones, kBf16Tile);
+        place(p.at_ones, 2 * kBf16Tile);
+        place(p.at_plain, p.across > 1 ? kSumBytes : 0);
         place(p.at_table, raw ? table_bytes(p) : 0);
         place(p.at_row, raw ? row_bytes(p.weights) : 0);
         place(p.at_p, 4 * uint64_t(p.block_keys) * kBf16Tile);
@@ -276,14 +277,14 @@ namespace nn::plan {
     }
 
     // Deals `p` for `cores` cores by the time a deal takes (attention/schedule.h), with
-    // the largest blocks that fit the arena; false: none do.
+    // blocks that fit the arena; false: none do.
     inline bool deal(Attention& p, uint32_t cores, uint32_t arena) {
-        for (uint32_t rows = std::min(p.rows, kTurnRows); rows > 0; --rows) {
-            const uint32_t most = kBlockSteps * kStep;
-            for (
-                uint32_t keys = std::min(up(p.keys, kStep) * kStep, most); keys > 0;
-                keys -= kStep
-            ) {
+        const uint32_t most = std::min(up(p.keys, kStep) * kStep, kBlockSteps * kStep);
+        uint64_t least = ~uint64_t{0};
+        Attention best = p;
+        for (uint32_t keys = most; keys > 0; keys -= kStep) {
+            uint32_t rows = std::min(p.rows, kTurnRows);
+            while (rows > 0) {
                 const nn_shapes shapes{
                     p.heads,
                     p.rows,
@@ -297,18 +298,23 @@ namespace nn::plan {
                     cores
                 };
                 static_cast<Flow&>(p) = nn_schedule(&shapes);
-                for (const uint32_t slots : {2u, 1u}) {
-                    p.slots_q = slots;
-                    if (lay_out(p, arena)) {
-                        return true;
+                const nn_times times = nn_time(&shapes, &p);
+                p.slots_q = 2;
+                if (!lay_out(p, arena)) {
+                    p.slots_q = 1;
+                }
+                if (lay_out(p, arena)) {
+                    if (nn_sum(&times) < least) {
+                        least = nn_sum(&times);
+                        best = p;
                     }
+                    break;
                 }
-                if (keys == 6 && rows > 4) {
-                    break;  // fewer rows rather than smaller blocks
-                }
+                rows = p.block_rows - 1;
             }
         }
-        return false;
+        p = best;
+        return least != ~uint64_t{0};
     }
 
     // Whether a query tile row of heads of these sizes fits a core, with any weights
@@ -408,7 +414,7 @@ namespace nn::plan {
         // Under 16 key tiles the norms cost as much as the short form saves: none of
         // it.
         p.short_limit = (
-            p.keys < 16
+            p.keys < NN_SHORT_KEYS
                 ? -1
                 : static_cast<int32_t>(std::floor((most + 254) * (1 << 15)))
         );
