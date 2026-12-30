@@ -192,6 +192,7 @@ namespace knn::host {
         const Operand& weight,
         const Operand& bias,
         uint32_t dims,
+        bool centred,
         double eps,
         const Operand& y,
         const Operand& mean,
@@ -210,7 +211,7 @@ namespace knn::host {
                 static_cast<double>(x.size()) / std::max<size_t>(1, groups)
             );
             std::vector<double> m(groups, 0), v(groups, 0);
-            if (mean) {
+            if (centred) {
                 each<1>(shape, {stat}, [&](int64_t e, auto at) {
                     m[at[0]] += x[e] / n;
                 });
@@ -233,7 +234,9 @@ namespace knn::host {
                 x[e] = ended(tail, x[e]);
             });
             store(y, c, x);
-            store(rstd, c, v);
+            if (rstd) {
+                store(rstd, c, v);
+            }
             if (mean) {
                 store(mean, c, m);
             }

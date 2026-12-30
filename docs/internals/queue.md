@@ -118,7 +118,8 @@ without it (`face/kept.hpp`):
   resizes it, and one after which a weight lies otherwise.
 - Not kept are a call that reads or writes the host's memory (a number on the host is a word), one across cards, one
   whose result is a view, and one below which autograd has a graph to make. The forwards and backwards of a training
-  step are kept: autograd calls them with nothing left for it to do.
+  step are kept: autograd calls them with nothing left for it to do. So are, while gradients are off, calls on weights
+  that learn. Under a dispatch mode, which is to see what a call is made of, nothing is given from what is kept.
   Nor is one with a type of argument or result that `Words::add` or `Results` does not take: the fused optimizers', a
   list of tensors as the result.
 - Random numbers are drawn anew at each call, in the generator's order. An attention gives the seed and the offset of

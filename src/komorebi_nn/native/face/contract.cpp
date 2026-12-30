@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <numeric>
 #include <c10/core/GradMode.h>
+#include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include "bridge/placing.hpp"
 #include "face/op.hpp"
@@ -358,7 +359,8 @@ namespace knn::face {
         }
 
         // y, mean and the variance in the place torch has 1 / std: only the backward
-        // below reads it. Without `center` the mean is 0 and none is given.
+        // below reads it. Without `center` the mean is 0 and none is given; not `keep`:
+        // y alone.
         Three normalized(
             const T& x,
             uint32_t over,
@@ -368,7 +370,8 @@ namespace knn::face {
             bool center = true,
             nn::Tail tail = nn::Tail::None,
             std::optional<at::ScalarType> type = {},
-            bool ones = false
+            bool ones = false,
+            bool keep = true
         ) {
             const auto float_type = at::kFloat, made = type.value_or(x.scalar_type());
             if (x.numel() == 0) {
@@ -392,11 +395,14 @@ namespace knn::face {
                     center,
                     tail,
                     held_as(made),
-                    ones
+                    ones,
+                    keep
                 )
             );
             return {
-                make(r.y, made), center ? statistic(r.mean) : T(), statistic(r.rstd)
+                make(r.y, made),
+                r.mean ? statistic(r.mean) : T(),
+                r.rstd ? statistic(r.rstd) : T()
             };
         }
 
@@ -530,12 +536,13 @@ namespace knn::face {
             const OptTensor& w,
             const OptTensor& b,
             double eps,
-            bool center = true
+            bool center = true,
+            bool keep = true
         ) {
             const Rows rows(x);
             const T& seen = rows.x();
-            const auto [y, mean, rstd] = (
-                normalized(seen, last(seen, 1), w, b, eps, center)
+            const auto [y, mean, rstd] = normalized(
+                seen, last(seen, 1), w, b, eps, center, nn::Tail::None, {}, false, keep
             );
             return {rows.back(y), rows.back(mean), rows.back(rstd)};
         }
@@ -565,15 +572,12 @@ namespace knn::face {
             return {rows.back(dx), dw, db};
         }
 
-        // torch's own form is a chain of calls; this one's gradient is the pair's.
-        T rms_norm(
-            const T& x, Ints shape, const OptTensor& w, std::optional<double> eps
-        ) {
-            return std::get<0>(at::_fused_rms_norm(x, shape, w, eps));
-        }
-
-        std::tuple<T, T> fused_rms_norm(
-            const T& x, Ints shape, const OptTensor& w, std::optional<double> eps
+        std::tuple<T, T> rms_norm_of(
+            const T& x,
+            Ints shape,
+            const OptTensor& w,
+            std::optional<double> eps,
+            bool keep
         ) {
             TORCH_CHECK(
                 x.dim() >= static_cast<int64_t>(shape.size()) &&
@@ -587,9 +591,53 @@ namespace knn::face {
             const auto [y, none, rstd] =
 
                 shape.size() == 1
-                ? over_rows(x, w, {}, least, false)
+                ? over_rows(x, w, {}, least, false, keep)
                 : normalized(x, last(x, shape.size()), w, {}, least, false);
             return {y, rstd};
+        }
+
+        std::tuple<T, T> fused_rms_norm(
+            const T& x, Ints shape, const OptTensor& w, std::optional<double> eps
+        ) {
+            return rms_norm_of(x, shape, w, eps, true);
+        }
+
+        // Whether a call written as others may be made as one: no gradient will read
+        // what those leave for it, and nothing looks at them, a trace, a mode or a
+        // transform of functions.
+        bool alone(std::initializer_list<const T*> inputs) {
+            const bool learns = (
+                at::GradMode::is_enabled() &&
+                !c10::impl::tls_local_dispatch_key_set().excluded_.has(
+                    c10::DispatchKey::AutogradFunctionality
+                )
+            );
+            return !c10::impl::TorchDispatchModeTLS::any_modes_set() &&
+                std::ranges::all_of(inputs, [&](const T* t) {
+                    return (
+                        !t->defined() ||
+                        (
+                            kept::is_real(*t) && !(learns && t->requires_grad()) &&
+                            !t->_fw_grad(0).defined()
+                        )
+                    );
+                });
+        }
+
+        const T& or_none(const OptTensor& t) {
+            static const T none;
+            return t ? *t : none;
+        }
+
+        // torch's own form is a chain of calls; this one's gradient is the pair's.
+        T rms_norm(
+            const T& x, Ints shape, const OptTensor& w, std::optional<double> eps
+        ) {
+            if (alone({&x, &or_none(w)})) {
+                const at::AutoDispatchBelowADInplaceOrView below;
+                return std::get<0>(rms_norm_of(x, shape, w, eps, false));
+            }
+            return std::get<0>(at::_fused_rms_norm(x, shape, w, eps));
         }
 
         std::tuple<T, T> fused_rms_norm_backward(
@@ -1041,8 +1089,19 @@ namespace knn::face {
         }
 
         Three layer_norm(
-            const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
+            const T& x,
+            Ints shape,
+            const OptTensor& w,
+            const OptTensor& b,
+            double eps,
+            bool keep
         ) {
+            TORCH_CHECK(
+                !shape.empty(),
+                "Expected normalized_shape to be at least 1-dimensional, i.e., "
+                "containing at least one element, but got normalized_shape = ",
+                shape
+            );
             TORCH_CHECK(
                 x.dim() >= static_cast<int64_t>(shape.size()) &&
                     x.sizes().slice(x.dim() - shape.size()) == shape,
@@ -1054,7 +1113,7 @@ namespace knn::face {
                 x.sizes()
             );
             if (shape.size() == 1) {
-                return over_rows(x, w, b, eps);
+                return over_rows(x, w, b, eps, true, keep);
             }
             return (
                 in_planes(x, shape.size())
@@ -1066,7 +1125,23 @@ namespace knn::face {
         Three native_layer_norm(
             const T& x, Ints shape, const OptTensor& w, const OptTensor& b, double eps
         ) {
-            return face::layer_norm(x, shape, w, b, eps);
+            return face::layer_norm(x, shape, w, b, eps, true);
+        }
+
+        T layer_norm_alone(
+            const T& x,
+            c10::SymIntArrayRef shape,
+            const OptTensor& w,
+            const OptTensor& b,
+            double eps,
+            bool
+        ) {
+            const auto sizes = c10::asIntArrayRefSlowOpt(shape);
+            if (sizes && alone({&x, &or_none(w), &or_none(b)})) {
+                const at::AutoDispatchBelowADInplaceOrView below;
+                return std::get<0>(face::layer_norm(x, *sizes, w, b, eps, false));
+            }
+            return at::native::layer_norm_symint(x, shape, w, b, eps, false);
         }
 
         Three native_layer_norm_backward(
@@ -1561,7 +1636,7 @@ namespace knn::face {
             std::optional<int64_t> type
         ) {
             const auto norm = [&](const T& t, const T& w, const T& b) {
-                return std::get<0>(face::layer_norm(t, {width}, w, b, eps));
+                return std::get<0>(face::layer_norm(t, {width}, w, b, eps, false));
             };
             const auto attend = [&](const T& t) {
                 return (
@@ -1764,6 +1839,7 @@ namespace knn::face {
     }
 
     KNN_COMPOSED(m) {
+        op(m, "layer_norm", &layer_norm_alone);
         op(m, "rms_norm", &rms_norm);
         op(m, "instance_norm", &instance_norm);
     }

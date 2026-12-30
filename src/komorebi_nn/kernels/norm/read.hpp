@@ -54,7 +54,8 @@ namespace nn {
             first_(rank - p.member),
             own_(p.rows_of(rank, size)),
             batches_(p.batches()),
-            writes_(p.writes()) {
+            writes_(p.writes()),
+            apart_(p.tells_values()) {
             core.produce(work);
             core.consume(freed);
             core.consume(drained);
@@ -63,6 +64,16 @@ namespace nn {
         }
 
         bool run() {
+            if (own_.count != 0) {  // before the wait is set up, which takes a while
+                begin_row();
+                begin_batch();
+                if (begun_ == batches_) {
+                    read_values();
+                }
+            }
+            if (!give(core_, work_, arena_)) {  // compute begins
+                return false;
+            }
             const bool done = core_.wait([&] {
                 return step();
             });
@@ -88,14 +99,22 @@ namespace nn {
                 }
                 cb_pop_front(drained_, 1);
             }
+            if (owes_) {
+                read_values();
+                if (unread(work_) != depth_ && valued((given_ - 1) / batches_)) {
+                    push(kTold);
+                    owes_ = false;
+                }
+                return false;
+            }
             if (given_ == own_.count * batches_) {
                 if (shares_) {
                     if (
                         unread(work_) != depth_ && valued(0) &&
-                        heard_all(cell_, p_.parts, p_.member)
+                        heard_all(cell_, p_.parts, 31)
                     ) {
                         *l1_words(cell_) = 0;
-                        push(kJoined);
+                        push(kTold);
                         shares_ = false;
                     }
                     read_values();
@@ -119,19 +138,18 @@ namespace nn {
             return false;
         }
 
-        // The core's sums to the others that have tiles of its row.
+        // The core's part to all that have tiles of its row, itself the last.
         void share() {
-            const uint32_t at = arena_ + p_.at_sums + p_.member * 4096;
+            const uint32_t at = arena_ + p_.at_sums;
+            const uint32_t place = at + 4096 + p_.member * kRowPartBytes;
             const auto each = [&](auto one) {
-                for (uint32_t i = 1, to = p_.member; i < p_.parts; ++i) {
+                for (uint32_t i = 0, to = p_.member; i < p_.parts; ++i) {
                     to = to + 1 == p_.parts ? 0 : to + 1;
                     one(first_ + to);
                 }
             };
             each([&](uint32_t to) {
-                // of the page the faces that hold the sums, the first and the third
-                noc_async_write(at, core_.core_noc(to, at), 1024);
-                noc_async_write(at + 2048, core_.core_noc(to, at + 2048), 1024);
+                noc_async_write(at, core_.core_noc(to, place), kRowPartBytes);
             });
             (void)wake_when_sent(core_, km::kStReader, [&] {
                 each([&](uint32_t to) {
@@ -140,7 +158,7 @@ namespace nn {
             });
         }
 
-        void begin_row() {
+        __attribute__((noinline)) void begin_row() {
             const uint32_t seat = rows_ % p_.held;
             *row_at(seat) = {
                 arena_ + p_.at_rows + seat * p_.row_bytes(), own_.first + rows_, seat, 0
@@ -191,7 +209,7 @@ namespace nn {
         }
 
         // Where a core is about to read a piece of x.
-        void begin_batch() {
+        __attribute__((noinline)) void begin_batch() {
             const NormRow& row = *row_at((rows_ - 1) % p_.held);
             const uint32_t i = begun_ - (rows_ - 1) * batches_;
             const uint32_t bytes = p_.page_bytes();
@@ -214,7 +232,7 @@ namespace nn {
             ++begun_;
         }
 
-        void read_values() {
+        __attribute__((noinline)) void read_values() {
             if (valued_ < (p_.each != 0 ? rows_ : rows_ != 0)) {
                 read_affine();
             }
@@ -271,7 +289,7 @@ namespace nn {
             }
             const uint32_t of = given_ / batches_;
             const bool ends = given_ + 1 == (of + 1) * batches_;
-            if (ends && !shares_ && !valued(of)) {
+            if (ends && !shares_ && !apart_ && !valued(of)) {
                 return;  // y comes next
             }
             NormRow* const row = row_at(of % p_.held);
@@ -282,6 +300,7 @@ namespace nn {
             }
             NN_EVENT(kLanded, given_);
             push(reinterpret_cast<uint32_t>(row));
+            owes_ = apart_;
             ++given_;
         }
 
@@ -301,7 +320,7 @@ namespace nn {
         }
 
         // A word to compute, where there is room for it.
-        void push(uint32_t word) {
+        __attribute__((noinline)) void push(uint32_t word) {
             *l1_words(get_write_ptr(work_)) = word;
             invalidate_l1_cache();
             cb_push_back(work_, 1);
@@ -325,6 +344,8 @@ namespace nn {
         const uint32_t cell_, first_;      // the others' word; the row's first core
         const Band own_;                   // rows
         const uint32_t batches_, writes_;  // of a row
+        const bool apart_;                 // compute is told of a row's values apart
+        bool owes_ = false;                // and that is still to be done
         bool ended_ = false;
         bool shares_;          // its sums are still to be joined with others'
         uint32_t valued_ = 0;  // rows whose values are asked for, or 1
@@ -350,9 +371,7 @@ namespace nn {
         if (block.bytes != sizeof(RowNorm)) {
             return false;
         }
-        for (uint32_t i = 0; i < sizeof(RowNorm) / 4; ++i) {
-            l1_words(arena)[i] = block.words[i];
-        }
+        copy_block(block.words, sizeof(RowNorm), arena);
         RowNorm& p = *reinterpret_cast<RowNorm*>(arena);
         if (p.parts > 1) {
             p.member = rank % p.parts;
@@ -362,9 +381,6 @@ namespace nn {
             if (p.member != 0) {
                 p.flags &= ~(kKeepMean | kKeepRstd);  // the first writes them
             }
-        }
-        if (!give(core, work, arena)) {
-            return false;
         }
         return (
             RowReader<Core>(core, p, arena, work, drained, freed, cells, rank, size)

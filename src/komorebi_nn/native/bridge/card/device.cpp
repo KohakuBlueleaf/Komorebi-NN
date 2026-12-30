@@ -1177,6 +1177,7 @@ namespace knn {
         const Operand& weight,
         const Operand& bias,
         uint32_t dims,
+        bool centred,
         double eps,
         const Operand& y,
         const Operand& mean,
@@ -1186,7 +1187,7 @@ namespace knn {
     ) {
         run("normalize",
             given({y.base, mean.base, rstd.base, x.base, weight.base, bias.base}),
-            CallKey::of(dims, eps, x, weight, bias, y, mean, rstd, tail, ones),
+            CallKey::of(dims, centred, eps, x, weight, bias, y, mean, rstd, tail, ones),
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 if (x.local(see.card).count() != 0) {
                     plan::plan_normalize(
@@ -1194,10 +1195,11 @@ namespace knn {
                         see.maybe(weight),
                         see.maybe(bias),
                         dims,
+                        centred,
                         eps,
                         see(y),
                         see.maybe(mean),
-                        see(rstd),
+                        see.maybe(rstd),
                         tail,
                         ones,
                         at,

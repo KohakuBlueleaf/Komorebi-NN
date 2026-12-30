@@ -1,7 +1,8 @@
 // Compute's part of a softmax over the last dimension of tiles. A tile row passes three
 // times: its rows' greatest as its tiles land; the exponentials of x less that, which
-// wait in L1 as fp32, and their sum; then each of them over the sum. A logarithm needs
-// no exponentials again: x less the greatest less the sum's logarithm.
+// wait in L1 as fp32, or few in the registers, and their sum; then each of them over
+// the sum. A logarithm needs no exponentials again: x less the greatest less the sum's
+// logarithm.
 #pragma once
 
 #include <stdint.h>
@@ -35,7 +36,7 @@ namespace nn {
                 }
                 add(row, p_.batch(row.row, i), i == 0, i == p_.whole_batches());
             }
-            MATH((rows::end_greatest(p_.parts > 1)));
+            MATH((rows::end_greatest(p_.parts > 1, p_.bands)));
             MATH((log || wide_ ? rows::exact_constants() : rows::short_constants()));
             each_pair([&](uint32_t first, uint32_t tiles) {
                 raise(row, first, tiles, log);
@@ -44,7 +45,7 @@ namespace nn {
             if (p_.parts > 1 && !share(compute, next, drained)) {
                 return false;
             }
-            MATH((rows::end_powers(log, p_.parts > 1)));
+            MATH((rows::end_powers(log, p_.parts > 1, p_.bands)));
             bool going = true;
             each_pair([&](uint32_t first, uint32_t tiles) {
                 divide(row, first, tiles, log);
@@ -64,15 +65,20 @@ namespace nn {
         __attribute__((noinline)) bool share(
             km::Compute& compute, Next next, uint32_t drained
         ) {
+#if defined(TRISC_MATH)
+            using namespace rows;
+            gather(state(kGreatest), vector_of(kParts, 0), false, p_.bands);
+            gather(state(kTotal), vector_of(kParts, 1), true, p_.bands);
+#endif
             if (!tell(compute, next, drained)) {
                 return false;
             }
-            each_told(false, [&](uint32_t, uint32_t count) {
-                MATH((rows::join_greatest(count)));
-            });
-            each_told(true, [&](uint32_t first, uint32_t count) {
-                MATH((rows::join_powers(count, p_.member - first, first == 0)));
-            });
+#if defined(TRISC_MATH)
+            join_powers(p_.parts, p_.member);
+            spread(vector_of(kJoined, 0), state(kGreatest), true, p_.bands);
+            spread(vector_of(kJoined, 1), state(kTotal), false, p_.bands);
+            spread(vector_of(kJoined, 2), state(kOwn), true, p_.bands);
+#endif
             return true;
         }
 
@@ -91,35 +97,37 @@ namespace nn {
 #if defined(TRISC_MATH)
             _llk_math_eltwise_sfpu_start_(0);
             if (begins) {
-                rows::begin_greatest();
+                rows::begin_greatest(p_.bands);
             }
             if (ragged) {
                 rows::shut(0, ragged_, none_);
             }
-            wide_ ? rows::greatest<false>(batch.count)
-                  : rows::greatest<true>(batch.count);
+            wide_ ? rows::greatest<false>(batch.count, p_.bands)
+                  : rows::greatest<true>(batch.count, p_.bands);
 #endif
         }
 
         // The exponentials of a pair of tiles: into the sums, and to L1.
         void raise(const NormRow& row, uint32_t first, uint32_t tiles, bool log) {
             const uint32_t at = first & 2;
-            tiles_in(row, first, tiles, at);
+            if (!stays_) {
+                tiles_in(row, first, tiles, at);
+            }
 #if defined(TRISC_MATH)
             _llk_math_eltwise_sfpu_start_(0);
             shut(first, tiles, at);
             if (log) {
-                wide_ ? rows::powers<false, false>(at, tiles)
-                      : rows::powers<true, false>(at, tiles);
+                wide_ ? rows::powers<false, false>(at, tiles, p_.bands)
+                      : rows::powers<true, false>(at, tiles, p_.bands);
             } else if (wide_) {
-                rows::powers<false, true>(at, tiles);
+                rows::powers<false, true>(at, tiles, p_.bands);
             } else {
-                rows::short_powers(at, tiles);
+                rows::short_powers(at, tiles, p_.bands);
             }
             _llk_math_dest_section_done_<kSync, true>();
 #elif defined(TRISC_PACK)
             _llk_packer_wait_for_math_done_();
-            for (uint32_t i = 0; i < tiles && !log; ++i) {
+            for (uint32_t i = 0; i < tiles && !log && !stays_; ++i) {
                 pack_page(at + i, power_at(first + i), true);
             }
             _llk_pack_dest_section_done_<kSync, true, false>();
@@ -128,7 +136,9 @@ namespace nn {
 
         void divide(const NormRow& row, uint32_t first, uint32_t tiles, bool log) {
             const uint32_t at = first & 2;
-            if (log) {
+            if (stays_) {
+                ;  // they are there
+            } else if (log) {
                 tiles_in(row, first, tiles, at);
             } else {
                 for (uint32_t i = 0; i < tiles; ++i) {
@@ -139,11 +149,11 @@ namespace nn {
 #if defined(TRISC_MATH)
             _llk_math_eltwise_sfpu_start_(0);
             if (log) {
-                wide_ ? rows::finish<false, true>(at, tiles)
-                      : rows::finish<true, true>(at, tiles);
+                wide_ ? rows::finish<false, true>(at, tiles, p_.bands)
+                      : rows::finish<true, true>(at, tiles, p_.bands);
             } else {
-                wide_ ? rows::finish<false, false>(at, tiles)
-                      : rows::finish<true, false>(at, tiles);
+                wide_ ? rows::finish<false, false>(at, tiles, p_.bands)
+                      : rows::finish<true, false>(at, tiles, p_.bands);
             }
             _llk_math_dest_section_done_<kSync, true>();
 #endif

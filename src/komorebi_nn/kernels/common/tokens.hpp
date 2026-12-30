@@ -64,6 +64,23 @@ namespace nn {
         );
     }
 
+    // A command's block of `bytes` to the arena: four words at a time, for each load
+    // takes a while and the next need not wait for it.
+    __attribute__((noinline)) inline void copy_block(
+        const volatile tt_l1_ptr uint32_t* words, uint32_t bytes, uint32_t arena
+    ) {
+        volatile tt_l1_ptr uint32_t* to = l1_words(arena);
+        for (const auto* const end = words + bytes / 4; words < end; words += 4) {
+            const uint32_t a = words[0], b = words[1], c = words[2], d = words[3];
+            to[0] = a;
+            to[1] = b;
+            to[2] = c;
+            to[3] = d;
+            to += 4;
+        }
+        invalidate_l1_cache();
+    }
+
     // `give` and `take` are one function for all kernels of a mover, and share one
     // wait: each holds its give-up, and what the compiler copies into its callers grows
     // with every one.
@@ -146,7 +163,9 @@ namespace nn {
 
     // Unpack's next token, told to math and pack: its word on all three; false: gave
     // up.
-    inline bool take(km::Compute& compute, uint32_t buffer, uint32_t& word) {
+    __attribute__((noinline)) inline bool take(
+        km::Compute& compute, uint32_t buffer, uint32_t& word
+    ) {
         NN_SPAN(kToken);
         if (!has_tokens<true>(compute, buffer)) {
             return false;

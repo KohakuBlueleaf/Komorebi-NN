@@ -77,6 +77,7 @@ namespace {
         uint32_t reading = 0;  // A's reads under way
         uint32_t leaving = 0, landing = 0;  // B's writes not sent, not landed
         bool parked[kRoles] = {};
+        bool loaded = false;  // mover A has begun nothing of ours since a load
     };
 
     struct Task {
@@ -286,6 +287,7 @@ namespace {
             bool out() const {
                 return (
                     broken("compute") ||
+                    (broken("met") && core->behind.bytes == 0) ||
                     core->finished[kCompute] >= core->finished[kMoverA]
                 );
             }
@@ -339,6 +341,7 @@ namespace {
                         ring->ends[0] = ring->ends[1] = 0;
                     }
                     std::fill_n(core.parked, kRoles, false);
+                    core.loaded = true;
                     ends(core, kMoverA, {&core.work, &core.ready});
                     continue;
                 }
@@ -380,11 +383,20 @@ namespace {
                 bool here = false;
                 if (broken("begins")) {  // takes nothing back before it must
                     at = room_beside(before, need, kArena);
-                    here = at != kNoRoom && need != kArena;
+                    here = (
+                        before.bytes == 0 ? of_drained.out()
+                                          : at != kNoRoom && need != kArena
+                    );
                     at = here ? at : 0;
                 } else {
+                    // a load is a command to compute too: out of it, all is free
+                    const bool out = of_drained.out();
                     here = way.room(need, kArena, at);
+                    if (core.loaded && out && !here) {
+                        wrong("a command after a load waits");
+                    }
                 }
+                core.loaded = false;
                 const uint32_t end = before.at + before.bytes;
                 if (broken("piece") && p.kind != kMeets && at != end && end < kArena) {
                     at = end;
@@ -625,9 +637,7 @@ namespace {
                     if (!abort_[n]) {
                         push(core.done, 0);
                     }
-                    // a command that meets: mover B comes long after its last look
-                    uint32_t turn = p.kind == kMeets ? 0 : random_() % 6;
-                    for (; turn != 0; --turn) {
+                    for (uint32_t turn = random_() % 6; turn != 0; --turn) {
                         co_await When{nullptr};  // unpack and math, in the block still
                         look(core, at - 1, n, 0, kBlock);
                     }
