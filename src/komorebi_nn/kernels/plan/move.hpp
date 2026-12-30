@@ -708,6 +708,55 @@ namespace nn::plan {
         return whole ? kPickPages : kPickRows;
     }
 
+    // Pages that a walk's core composes together, of so many it has.
+    inline uint32_t walk_line(const Move& move, uint64_t pages, uint32_t cores) {
+        constexpr uint64_t kAtOnce = 32;
+        return line_of(move, std::min((pages + cores - 1) / cores, kAtOnce));
+    }
+
+    // Cycles of a move by the walk, about, into tiles: it deals them one by one, where
+    // blocks are fewer than cores. What it waits for is mover A, piece after piece.
+    inline double walk_time(Move move, const Card& card) {
+        constexpr double kStart = 20000, kPiece = 560;
+        constexpr uint32_t kLooked = 4;  // tile columns and rows
+        const uint64_t pages = uint64_t(move.count_m) * move.count_tr * move.count_tc;
+        if (!move.to.tiles || pages > 32 * card.cores) {
+            return INFINITY;
+        }
+        const uint32_t cores = std::min<uint64_t>(card.cores, pages);
+        move.from.line = walk_line(move, pages, cores);
+        const Source source(move.from);
+        // of a tile's side, on average, the runs in a face and in a line of the source
+        const auto pieces = [&](
+            const Loop* loops, uint32_t count, int32_t at, uint32_t first, uint32_t all
+        ) {
+            uint32_t found = 0;
+            const uint32_t looked = std::min(all, kLooked);
+            for (uint32_t k = 0; k < looked; ++k) {
+                const int32_t low = (first + k * all / looked) * 32;
+                Axis axis(loops, count, at, move.from.at);
+                Run run;
+                for (bool any = axis.seek(low, low + 32) && axis.next(run); any;) {
+                    for (int32_t i = 0; i < run.n; ++found) {
+                        const int32_t in_face = (
+                            steps_inside(run.to + i * run.to_step, run.to_step, 16)
+                        );
+                        const Place from = plus(run.from, run.from_step, i);
+                        i += std::min(in_face, source.extent(from, run.from_step));
+                    }
+                    any = axis.next(run);
+                }
+            }
+            return double(found) / looked;
+        };
+        const Loop *rows = move.loops + move.loops_m, *columns = rows + move.loops_r;
+        const double each = (
+            pieces(rows, move.loops_r, move.to.at.r, move.first_tr, move.count_tr) *
+            pieces(columns, move.loops_c, move.to.at.c, move.first_tc, move.count_tc)
+        );
+        return kStart + (pages + cores - 1) / cores * each * kPiece;
+    }
+
     // `sizes` elements of `from` (through `pick`, for a gather) written to `to`.
     inline void plan_move(
         std::vector<int64_t> sizes,
@@ -745,13 +794,13 @@ namespace nn::plan {
         if (!pick.limit) {
             const std::optional<Blocks> blocks = BlockPlanner(move, card, whole).plan();
             const double least = blocks ? BlockPlanner::time(*blocks, card) : INFINITY;
-            const bool few = !blocks || blocks->count < card.cores;
-            if (
-                !whole && few && through_tiles(sizes, from, to, card, least, commands)
-            ) {
+            const bool few = !whole && (!blocks || blocks->count < card.cores);
+            const double walk = few && blocks ? walk_time(move, card) : INFINITY;
+            const double other = std::min(least, walk);
+            if (few && through_tiles(sizes, from, to, card, other, commands)) {
                 return;
             }
-            if (blocks) {
+            if (blocks && !(few && walk < least)) {
                 commands.push_back(command_of(*blocks, card));
                 return;
             }
@@ -773,8 +822,7 @@ namespace nn::plan {
         if (pages * cores > UINT32_MAX) {
             throw std::invalid_argument("a move of more than 2^32 / cores pages");
         }
-        constexpr uint64_t kAtOnce = 32;  // pages a core composes together
-        move.from.line = line_of(move, std::min((pages + cores - 1) / cores, kAtOnce));
+        move.from.line = walk_line(move, pages, cores);
         move.pick_way = pick_way(move);
         Command command;
         command.kernel = Kernel::move_copy;

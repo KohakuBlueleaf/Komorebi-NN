@@ -1313,6 +1313,45 @@ namespace knn {
             return none;
         }
 
+        // Weights by patches, and numbers: the matrices that they lie in, tile by tile.
+        const auto patches_all = [&](const Input& in) {
+            return in.shape() == out_shape && by_patches(in);
+        };
+        const bool matrices = program.draws.empty() &&
+            std::any_of(inputs.begin(), inputs.end(), patches_all) &&
+            std::all_of(inputs.begin(),
+                        inputs.end(),
+                        [&](const Input& in) {
+                            return in.shape().count() == 1 || patches_all(in);
+                        }) &&
+            std::all_of(into.begin(),
+                        into.end(),
+                        [&](const Input& to) {
+                            return !to || patches_all(to);
+                        }) &&
+            std::none_of(program.steps.begin(), program.steps.end(), [](const Step& s) {
+                return s.op == Op::index || s.op == Op::turn_pairs;
+            });
+        if (matrices) {
+            const auto matrix = [&](const Input& in) {
+                return !in ? in
+                    : in.shape().count() == 1
+                    ? Input(in.base, View{{1, 1}, {0, 0}, in.view.offset})
+                    : Input(in.base);
+            };
+            std::vector<Input> from, to;
+            std::transform(
+                inputs.begin(), inputs.end(), std::back_inserter(from), matrix
+            );
+            std::transform(into.begin(), into.end(), std::back_inserter(to), matrix);
+            const Dims lies{out_shape[0], count_from(out_shape, 1)};
+            std::vector<Input> made = map(expr, from, dtypes, &lies, to);
+            for (Input& in : made) {
+                in = of_patches(in.base, out_shape);
+            }
+            return made;
+        }
+
         std::vector<Input> aligned;
         for (const Input& in : inputs) {
             aligned.push_back(with_rank(usable(in), out_shape.size()));
@@ -1376,6 +1415,7 @@ namespace knn {
             lead = nullptr;
         }
         const bool image = lead && in_pixel_rows(*lead);
+        const bool patches = cards_ == 1 && lead && by_patches(*lead);
         Dims order = (
             image
                 ? image_order(out_shape.size())
@@ -1527,11 +1567,15 @@ namespace knn {
                 made[k] = outputs[k].base;
             } else {
                 after[k] = given(k) && (!is_whole(into[k]) || stays(k));
-                made[k] = (
-                    image && !given(k)
-                        ? fresh_image(dtypes[k], out_shape, at)
-                        : Input(fresh(dtypes[k], out_shape, at, rows(dtypes[k])))
-                );
+                made[k] = image && !given(k) ? fresh_image(dtypes[k], out_shape, at)
+                    : patches && !given(k)
+                    ? Input(
+                        fresh(
+                            dtypes[k], {out_shape[0], count_from(out_shape, 1)}, at
+                        ),
+                        View::whole(out_shape)
+                    )
+                    : Input(fresh(dtypes[k], out_shape, at, rows(dtypes[k])));
                 outputs[k] = located(made[k], at);
                 made[k].base.storage->role = role;
             }

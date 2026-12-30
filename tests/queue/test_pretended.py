@@ -67,6 +67,23 @@ WEIGHT_BY_TAPS = """
     step()
     assert given(rows) == 1  # and does for good
 """
+# The weight of a convolution over patches lies by those from its first forward on, and
+# its optimizer's state with it: each later step has as many calls as the one before.
+WEIGHT_BY_PATCHES = """
+    conv = torch.nn.Conv2d(3, 64, 16, 16, device="tt", dtype=torch.bfloat16)
+    optimizer = torch.optim.AdamW(conv.parameters())
+    x = torch.zeros(2, 3, 64, 64, device="tt", dtype=torch.bfloat16)
+    def step():
+        torch.tt.synchronize()
+        before = len(calls)
+        optimizer.zero_grad()
+        conv(x).float().sum().backward()
+        optimizer.step()
+        torch.tt.synchronize()
+        return len(calls) - before
+    steps = [step() for _ in range(4)]
+    assert steps[0] > steps[1] == steps[2] == steps[3], steps
+"""
 
 # ---- the models of the README and of examples/, at their sizes, without weights
 
@@ -179,7 +196,7 @@ def planned(script):
     assert ran.returncode == 0, f"{ran.returncode}: {ran.stderr[-2000:]}"
 
 
-SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS]
+SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_PATCHES]
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

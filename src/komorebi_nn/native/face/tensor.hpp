@@ -37,7 +37,7 @@ namespace knn::face {
         // constant has no place until something is written into it or reads it.
         std::optional<double> constant;
         // A view could not be taken of what its elements lay in, so they were laid in
-        // their own order; no write lays them by taps again (Map::whole()).
+        // their own order; nothing lays them by taps or patches again (Map::whole()).
         bool plain = false;
         // Its values are kept whole on every card (parameters).
         bool everywhere = everywhere_scope();
@@ -92,6 +92,9 @@ namespace knn::face {
     // input() of an image: one kept as a view of another tensor, as channels_last makes
     // them, is laid out once, not by every convolution that reads it.
     Input image(const at::Tensor& t);
+    // The weight [O, C, ..] of a convolution over patches as the matrix [O, .. C]: it
+    // lies so from then on. None: a view of it was taken that needs its rows.
+    std::optional<Tensor> patches(const at::Tensor& w);
     // `t` as something to write through; its storage gets a base when it has none.
     Input place_of(const at::Tensor& t);
     // Writes `value`, of t's sizes and dtype, through `t`; add: sums where t overlaps.
@@ -206,17 +209,17 @@ namespace knn::face {
             at::Tensor dst;
             Input into;  // null: dst's storage takes the result
             DType dtype;
-            bool anew = false;  // `into` is to be the storage's base, by taps
+            bool anew = false;  // `into` is to be the storage's base, by taps or patches
         };
 
         // What a result written over all of `dst` goes into, where the storage is to
-        // lie by taps; else null.
-        Input taps_for(const at::Tensor& dst) const;
+        // lie by taps or by patches; else null.
+        Input laid_for(const at::Tensor& dst) const;
 
         std::vector<Target> targets_;
         // The first tensor written is a weight: how all that are written whole will
         // lie.
-        enum class Form { any, taps, plain } form_ = Form::any;
+        enum class Form { any, taps, patches, plain } form_ = Form::any;
     };
 
     // A value as `dtype` stores it: an f, or an i wrapped to the dtype's width.

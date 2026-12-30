@@ -242,6 +242,22 @@ namespace knn {
         return lie.sizes == in.base.shape && in_order(lie, in.base.shape);
     }
 
+    Input of_patches(const Tensor& t, const Dims& shape) {
+        const Dims order = image_order(shape.size());
+        return permuted(Input(t, View::whole(permuted(shape, order))), inverse(order));
+    }
+
+    bool by_patches(const Input& in) {
+        const Dims& shape = in.view.sizes;
+        const int rank = shape.size();
+        if (rank < 3 || in.base.layout != Layout::tile || shape.count() == 0 ||
+            shape.count() == shape[0] * shape[1] ||
+            !(in.base.shape == Dims{shape[0], shape.count() / shape[0]})) {
+            return false;
+        }
+        return in_order(permuted(in, image_order(rank)).view, in.base.shape);
+    }
+
     bool channels_last(const View& view) {
         const Dims &shape = view.sizes, order = order_of(view);
         const int rank = shape.size();
