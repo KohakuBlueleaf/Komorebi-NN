@@ -29,8 +29,10 @@ namespace nn {
         kFlowWords
     };
 
-    constexpr uint32_t kFlowLine = 64;  // bytes of a command's words
-    static_assert(4 * kFlowWords <= kFlowLine);
+    // A command's words in L1, and behind them the core's nn_line.
+    constexpr uint32_t kFlowSeat = 64, kFlowLine = 128;
+    static_assert(4 * kFlowWords <= kFlowSeat);
+    static_assert(sizeof(nn_line) == 64);
 
     // A core's rows of one head, and the ring its part of the head's keys goes round
     // in.
@@ -42,26 +44,7 @@ namespace nn {
         bool kept;  // its keys are the one block that the run before it had
     };
 
-    struct FlowSeat {
-        bool in;
-        Band rows;                            // of its line, counted through all heads
-        Band keys;                            // its part of a head's
-        uint16_t line, at;                    // of its line
-        uint16_t ring, place, before, after;  // of the first run
-
-        FlowSeat(const Flow& p, uint32_t core) {
-            const nn_seat s = nn_seat_of(&p, core);
-            in = s.rows != 0;
-            rows = {s.first_row, s.rows};
-            keys = {s.first_key, s.keys};
-            line = s.line;
-            at = s.at;
-            ring = s.ring;
-            place = s.place;
-            before = s.before;
-            after = s.after;
-        }
-    };
+    using FlowSeat = nn_seat;
 
     // The runs of a core, one after the other; all cores of its line have the same.
     class FlowRuns {

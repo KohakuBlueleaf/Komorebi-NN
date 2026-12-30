@@ -63,7 +63,6 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         };
         if (!nn::make_attention(
             compute,
-            me,
             base,
             {{kA16, kOthers}, {kB16, kOthers}, kOthers, kOthers, kSums},
             ready

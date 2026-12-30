@@ -3,6 +3,7 @@
 // Mover B hands the blocks on, and the states up the trees, and writes the results.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "movers.hpp"
@@ -854,12 +855,42 @@ namespace nn {
         uint32_t ends_ = 0;  // rows before this one that end here
     };
 
+    constexpr uint32_t kSeatWords = sizeof(FlowSeat) / 4;
+    constexpr uint32_t kSeatMade = (kFlowSeat + offsetof(nn_line, made)) / 4;
+
+    // Writes the core's line, that it is there last. All of it volatile: the compiler
+    // may put other stores behind a volatile one.
+    inline void put_seat(uint32_t flow, const FlowSeat& here) {
+        const uint32_t* const from = reinterpret_cast<const uint32_t*>(&here);
+        for (uint32_t i = 0; i < kSeatWords; ++i) {
+            l1_words(flow + kFlowSeat)[i] = from[i];
+        }
+        l1_words(flow)[kSeatMade] = 1;
+    }
+
+    // The core's part of the command, once its line is there; false: gave up.
+    template <typename Core>
+    bool take_seat(Core& core, uint32_t flow, FlowSeat& here) {
+        if (!core.wait([&] {
+            invalidate_l1_cache();
+            return l1_words(flow)[kSeatMade] != 0;
+        })) {
+            return false;
+        }
+        uint32_t* const to = reinterpret_cast<uint32_t*>(&here);
+        for (uint32_t i = 0; i < kSeatWords; ++i) {
+            to[i] = l1_words(flow + kFlowSeat)[i];
+        }
+        return true;
+    }
+
     // A command's words, for the next that has them.
     inline void clear_flow(uint32_t at) {
         for (uint32_t i = 0; i < kFlowWords; ++i) {
             l1_words(at)[i] = 0;
         }
-        static_cast<void>(l1_words(at)[kFlowWords - 1]);
+        l1_words(at)[kSeatMade] = 0;
+        static_cast<void>(l1_words(at)[kSeatMade]);
     }
 
     // Mover A's part. `flow`: the L1 of the words of this command.
@@ -874,11 +905,17 @@ namespace nn {
         uint32_t ready
     ) {
         NN_PART();
-        const FlowSeat here(p, core.args().me);
-        if (!give(core, words, at)) {
+        NN_EVENT(kCame, 0);
+        put_seat(flow, nn_seat_of(&p, core.args().me));
+        NN_EVENT(kCame, 1);
+        FlowSeat here;
+        if (
+            !take_seat(core, flow, here) || !give(core, words, at) ||
+            !give(core, words, flow + kFlowSeat)
+        ) {
             return false;
         }
-        if (!here.in) {
+        if (here.rows.count == 0) {
             return core.wait([&] {
                 return unread(words) == 0;
             });
@@ -925,8 +962,11 @@ namespace nn {
         uint32_t made
     ) {
         NN_PART();
-        const FlowSeat here(p, core.args().me);
-        if (!here.in) {
+        FlowSeat here;
+        if (!take_seat(core, flow, here)) {
+            return false;
+        }
+        if (here.rows.count == 0) {
             return true;
         }
         FlowWords<Core> told(core, flow);

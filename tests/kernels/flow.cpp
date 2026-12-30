@@ -152,7 +152,7 @@ namespace {
         // The steps of core `core` in command `n`.
         void deal(uint32_t n, uint32_t core) {
             const Flow& p = commands_[n];
-            const FlowSeat here(p, core);
+            const FlowSeat here = nn_seat_of(&p, core);
             const uint32_t line = here.line * p.across, words = n % open_;
             Core& mine = cores_[core];
             uint32_t* const cells = mine.cells[words];
@@ -197,7 +197,7 @@ namespace {
             }
             // what other cores tell this one: all of it must have come at the end
             std::vector<uint32_t> told(kCells);
-            if (here.in) {
+            if (here.rows.count != 0) {
                 std::vector<FlowRun> runs;
                 for (FlowRuns of(p, here); of.next();) {
                     runs.push_back(of.run);
@@ -566,9 +566,9 @@ int main(int count, char** given) {
             );
             bool ring = false, runs = false, swept = false;
             for (uint32_t core = 0; core < uint32_t(p.lines) * p.across; ++core) {
-                const FlowSeat here(p, core);
+                const FlowSeat here = nn_seat_of(&p, core);
                 FlowRuns of(p, here);
-                if (here.in && of.next()) {
+                if (here.rows.count != 0 && of.next()) {
                     ring |= of.run.ring > 2;
                     swept |= of.run.ring > 1 && of.run.sweeps > 1;
                     runs |= of.next();

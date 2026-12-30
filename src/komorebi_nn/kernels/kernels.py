@@ -161,7 +161,6 @@ class Kernels(
     @km.handler
     def attention(self):
         """One nn::Attention, the command's block."""
-        rank = self.rank
         km.cxx(
             """
             #include "../../common/leave.hpp"
@@ -200,7 +199,6 @@ class Kernels(
             #include "../../attention/attend.hpp"
             nn::make_attention(
                 compute,
-                rank,
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
                 {words, ready_a, ready_b, packed, summed, came, made, stepped}
@@ -223,7 +221,6 @@ class Kernels(
                 self.factor_a,
                 self.factor_b,
                 self.sums,
-                rank,
             ],
         )
         km.cxx(

@@ -92,15 +92,16 @@ namespace nn {
         // ---- waits ----
 
         // Until `count` tokens from the front of `buffer` are there, of which `have`
-        // are known to be.
+        // are known to be. One wait for all: unpack tells math and pack of each, and
+        // its mailbox holds four, past which it stands still until they come to it.
         __attribute__((noinline, noclone)) bool need(
             uint32_t buffer, uint32_t& have, uint32_t count
         ) {
-            while (have < count) {
-                if (!NN_TIMED(kChunkB, compute_.wait_front<false>(buffer, have + 1))) {
+            if (have < count) {
+                if (!NN_TIMED(kChunkB, compute_.wait_front<false>(buffer, count))) {
                     return false;
                 }
-                ++have;
+                have = count;
             }
             return true;
         }
@@ -115,13 +116,15 @@ namespace nn {
         // Waits until pack has made the powers and state of item `item`, the items
         // numbered as they are issued.
         bool arrived(uint32_t item) {
-            while (landed_ < item) {
-                if (!NN_TIMED(kUnits, compute_.wait_front(ready_.stepped, 1))) {
-                    return false;
-                }
-                cb_pop_front(ready_.stepped, 1);
-                ++landed_;
+            if (landed_ >= item) {
+                return true;
             }
+            uint32_t there = 0;
+            if (!need(ready_.stepped, there, item - landed_)) {
+                return false;
+            }
+            use(ready_.stepped, there, there);
+            landed_ = item;
             return true;
         }
 
@@ -934,19 +937,21 @@ namespace nn {
     };
 
     __attribute__((noinline, noclone)) inline bool make_attention(
-        km::Compute& compute,
-        uint32_t core,
-        uint32_t arena,
-        const Formats& formats,
-        const Ready& ready
+        km::Compute& compute, uint32_t arena, const Formats& formats, const Ready& ready
     ) {
         NN_PART();
         Attention p;
         if (!copy_words(compute, ready.words, p)) {
             return false;
         }
-        const FlowSeat here(p, core);
-        return !here.in || Attender(compute, p, here, arena, formats, ready).run();
+        FlowSeat here;
+        if (!copy_words(compute, ready.words, here)) {
+            return false;
+        }
+        return (
+            here.rows.count == 0 ||
+            Attender(compute, p, here, arena, formats, ready).run()
+        );
     }
 
 }  // namespace nn

@@ -97,56 +97,72 @@ __attribute__((noinline, unused)) static uint32_t nn_first_row(
     return head * p->rows + low;
 }
 
+typedef struct {
+    uint32_t first, count;
+} nn_band;
+
 /* A core's part of a schedule: its line's rows, counted through all heads, its own part
  * of a head's keys, and the ring that the first of its rows' keys go round in. The
  * lines whose first rows meet the same keys follow one another, and rings are cut of
  * them. */
 typedef struct {
-    uint32_t first_row, rows; /* 0 rows: it has no part */
-    uint32_t first_key, keys;
+    nn_band rows; /* none: it has no part */
+    nn_band keys;
     uint16_t line, at;      /* of its line */
     uint16_t ring, place;   /* cores of the ring, this one's place in it */
     uint16_t before, after; /* the cores there; itself where it is alone */
 } nn_seat;
+
+/* It as it lies in the core's L1, one write long: there once `made` is not 0. */
+typedef struct {
+    nn_seat seat;
+    uint32_t spare[8];
+    uint32_t made;
+} nn_line;
 
 /* Where part `i` of `n` cut in `parts` begins, as `band` cuts. */
 static inline uint32_t nn_part(uint32_t n, uint32_t parts, uint32_t i) {
     return n * i / parts;
 }
 
-/* Whether line `line` begins with a row that meets head `keys` of keys. */
-static inline int nn_begins(const nn_flow* p, uint32_t line, uint32_t keys) {
-    const uint32_t first = nn_first_row(p, line);
-    return (first / p->rows / p->share == keys && first != nn_first_row(p, line + 1u));
-}
-
 __attribute__((noinline, unused)) static nn_seat nn_seat_of(
     const nn_flow* p, uint32_t core
 ) {
-    nn_seat s = {0, 0, 0, 0, 0, 0, 1, 0, (uint16_t)core, (uint16_t)core};
+    nn_seat s = {{0, 0}, {0, 0}, 0, 0, 1, 0, (uint16_t)core, (uint16_t)core};
     if (core >= (uint32_t)p->lines * p->across) {
         return s;
     }
     const uint32_t line = core / p->across, at = core - line * p->across;
+    const uint32_t end = nn_first_row(p, line + 1u);
     s.line = (uint16_t)line;
     s.at = (uint16_t)at;
-    s.first_row = nn_first_row(p, line);
-    s.rows = nn_first_row(p, line + 1u) - s.first_row;
-    s.first_key = nn_part(p->keys, p->across, at);
-    s.keys = nn_part(p->keys, p->across, at + 1u) - s.first_key;
-    if (s.rows == 0u || p->ring == 1u) {
+    s.rows.first = nn_first_row(p, line);
+    s.rows.count = end - s.rows.first;
+    s.keys.first = nn_part(p->keys, p->across, at);
+    s.keys.count = nn_part(p->keys, p->across, at + 1u) - s.keys.first;
+    if (s.rows.count == 0u || p->ring == 1u) {
         return s;
     }
-    const uint32_t keys = s.first_row / p->rows / p->share;
+    /* the rows that meet the same keys as its first, and the lines that begin there */
+    const uint32_t each = (uint32_t)p->share * p->rows;
+    const uint32_t from = s.rows.first / each * each, to = from + each;
     uint32_t low = line, high = line + 1u;
-    while (low != 0u && nn_begins(p, low - 1u, keys)) {
-        --low;
+    for (uint32_t row = s.rows.first; low != 0u; --low) {
+        const uint32_t before = nn_first_row(p, low - 1u);
+        if (before == row || before < from) {
+            break;
+        }
+        row = before;
     }
-    while (high != p->lines && nn_begins(p, high, keys)) {
-        ++high;
+    for (uint32_t row = end; high != p->lines && row < to; ++high) {
+        const uint32_t next = nn_first_row(p, high + 1u);
+        if (next == row) {
+            break;
+        }
+        row = next;
     }
     const uint32_t lines = high - low;
-    const uint32_t rings = nn_up(lines, nn_least(s.keys, p->ring));
+    const uint32_t rings = nn_up(lines, nn_least(s.keys.count, p->ring));
     uint32_t i = 0;
     while (low + nn_part(lines, rings, i + 1u) <= line) {
         ++i;

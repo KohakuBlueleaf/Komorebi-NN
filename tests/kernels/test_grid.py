@@ -90,8 +90,8 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
         # tokens asked for as one item: they may lie over the end of their ring
         (
             "attend.hpp",
-            "wait_front<false>(buffer, have + 1)",
-            "wait_front(buffer, have + 1)",
+            "wait_front<false>(buffer, count)",
+            "wait_front(buffer, count)",
         ),
         # compute adds states that have not come
         (
@@ -109,6 +109,14 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
         ),
         # a kept block's place is filled while a run still has it
         ("flow_movers.hpp", "words_.told(kFlowFreed) < at.needs", "false"),
+        # a core's line says that it is there before it is
+        (
+            "flow_movers.hpp",
+            "const uint32_t* const from = reinterpret_cast<const uint32_t*>(&here);",
+            "const uint32_t* const from = reinterpret_cast<const uint32_t*>(&here);\n"
+            "        l1_words(flow)[kSeatMade] = 1;\n"
+            "        std::this_thread::sleep_for(std::chrono::microseconds(50));",
+        ),
         # the keys past the last count
         ("attend.hpp", "last && p_.rest != 0", "false"),
         # states with a v of their own are added as if they had none

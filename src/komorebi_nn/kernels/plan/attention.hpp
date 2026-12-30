@@ -438,8 +438,8 @@ namespace nn::plan {
         }
         command.block = bytes_of(p);
         command.cuts = {[p](uint32_t rank, Patches& made) {
-            const FlowSeat here(p, rank);
-            if (!here.in) {
+            const FlowSeat here = nn_seat_of(&p, rank);
+            if (here.rows.count == 0) {
                 return;
             }
             const FlowTree tree{p.across, here.at};
