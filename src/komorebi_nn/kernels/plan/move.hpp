@@ -898,4 +898,49 @@ namespace nn::plan {
         plan_move(to.sizes, base, to, card, commands, pick);
     }
 
+    // A dense fp32 value a row as the kernel finds it: element first + matrix step +
+    // row; false: it lies otherwise.
+    inline bool rows_of(const View& view, uint32_t& first, uint32_t& step) {
+        const size_t rank = view.sizes.size();
+        if (view.store.tiles || view.store.type != kFp32) {
+            return false;
+        }
+        const int64_t rows = view.sizes[rank - 2];
+        if (rows != 1 && view.strides[rank - 2] != 1) {
+            return false;
+        }
+        int64_t next = 0, matrices = 1;
+        for (size_t i = rank - 2; i-- > 0;) {
+            if (view.sizes[i] == 1) {
+                continue;
+            }
+            if (matrices == 1) {
+                next = view.strides[i];
+            } else if (view.strides[i] != next * matrices) {
+                return false;
+            }
+            matrices *= view.sizes[i];
+        }
+        first = view.offset;
+        step = next;
+        return next >= 0;
+    }
+
+    // The address of such values, moved to lines first where they lie otherwise.
+    inline uint32_t rows_at(
+        const View& view,
+        uint32_t& first,
+        uint32_t& step,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        View made = view;
+        if (!rows_of(view, first, step)) {
+            made = in_lines(view, card);
+            plan_move(view.sizes, view, made, card, commands);
+            rows_of(made, first, step);
+        }
+        return made.store.address;
+    }
+
 }  // namespace nn::plan

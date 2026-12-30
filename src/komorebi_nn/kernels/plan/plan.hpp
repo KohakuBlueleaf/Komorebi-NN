@@ -37,7 +37,8 @@ namespace nn::plan {
         softmax_backward,
         lookup,
         window,
-        reduce_tiles
+        reduce_tiles,
+        attention_long_backward
     };
 
     // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`

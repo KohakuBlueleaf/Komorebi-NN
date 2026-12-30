@@ -31,12 +31,25 @@ namespace nn::plan {
         double dram = 210;     // bytes of keys and values a cycle, all banks together
         double feed = 200;     // a tile of keys and values along its strip
         double alone = 14000;  // a turn of a core with no strip to share its reads
-        // the gradients
-        double pair = 500;          // a pair of tiles, beside its products
-        double pair_dram = 300;     // bytes a cycle, all banks together
-        double exchange = 2500;     // a round of sums between cores
-        double share = 900;         // a tile of sums, from core to core
-        double pair_alone = 40000;  // a head of a core with no strip
+        // The gradients in one command, fitted to the times of 441 of them.
+        double pair_start = 24800;
+        double pair = 910;      // a pair of tiles, beside its products
+        double pair_row = 700;  // a tile row of queries, and each tile of its q
+        double pair_wide = 1400;
+        double exchange = 460;    // a round of sums between cores
+        double share = 700;       // a tile of sums, added at the strip and written
+        double pair_alone = 400;  // of a core with no strip
+        double pair_dram = 481;   // bytes a cycle, all banks together
+        // Those for long keys, a command by queries or by keys: 354 of them.
+        double long_start = 29000;
+        double long_turn = 600;
+        double long_pair = 550;
+        double long_sums = 2170;  // a block's sums: by queries of each row
+        double long_row = 1490;   // by queries: a tile of a row's q
+        double long_cast = 200;   // by keys: a row that comes, and each tile of it
+        double long_turned = 127;
+        double long_dram = 189;
+        double long_first = 365;  // of the first blocks, for which compute waits
         uint32_t strip = 0;  // for measurements: the only strip height weighed; 0: all
     };
 

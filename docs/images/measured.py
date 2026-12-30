@@ -636,19 +636,18 @@ PIXELS_APART = (3.1, 3.0, 0.8)
 # keys are tiles of a head; a strip is two cores, one under the other. SPOTS: where a
 # core of the gradient keeps what, bytes from the arena's start.
 ATTENTION = {"heads": 512, "rows": 8, "keys": 8, "strips": 60, "strip": 2, "words": 81}
-BACKWARD = {"cores": 120, "block": (6, 8)}
+BACKWARD = {"cores": 120, "block": (5, 8)}
 SPOTS = [
-    ("p", 276480), ("d", 374784), ("dq", 473088), ("sums", 522240), ("keys", 653312),
-    ("out", 784384),
+    ("rows", 74240), ("keys", 197120), ("p", 328192), ("d", 410112), ("turned", 492032),
+    ("dq", 532992), ("sums", 594432), ("out", 725504),
 ]  # fmt: skip
 # docs/measure/attention.py on one card, bf16: (batch x heads x queries x keys x width,
-# forward in one kernel, composed, the gradients in one kernel, composed), us. None: not
-# measured since 4,096 keys have a kernel.
+# forward in one kernel, composed, the gradients in one kernel or two, composed), us.
 ATTENTION_US = [
-    ("128 x 4 x 256 x 256 x 64", 359, 3173, 523, 3396),
-    ("2 x 20 x 1024 x 1024 x 64", 397, 3298, 2259, 3881),
-    ("2 x 10 x 4096 x 77 x 64", 130, 1236, 259, 1093),
-    ("2 x 10 x 4096 x 4096 x 64", 2422, 23965, None, 28569),
+    ("128 x 4 x 256 x 256 x 64", 308, 1569, 551, 2133),
+    ("2 x 20 x 1024 x 1024 x 64", 248, 1759, 794, 2428),
+    ("2 x 10 x 4096 x 77 x 64", 122, 403, 230, 595),
+    ("2 x 10 x 4096 x 4096 x 64", 1254, 14096, 4992, 17774),
 ]
 # docs/measure/families.py on one card, and an exchange (docs/internals/bridge.md), us.
 FAMILY_US = {

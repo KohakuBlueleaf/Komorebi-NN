@@ -780,45 +780,56 @@ synchronised, which keeps packing from running under the vector unit; cycles a t
 Pack's thread fills first: it issues the vector unit's work and every pack, while math makes the
 next scores in the other half of Dst.
 
-`nn::AttentionBackward` (`attention/backward.h`) is its three gradients in one command, for g:
+Its three gradients, for g, are one command (`nn::AttentionBackward`, `attention/backward.h`), or two for long keys
+(`nn::LongBackward`, `attention/long.h`). The planner estimates both and takes the cheaper.
 
 - The forward keeps each row's l, the logarithm of its sum of exponentials, when a gradient may be
   asked. So P = exp(scale q k^T - l) is made a tile at a time, without a second pass over the keys.
 - With m = g . out of each row, D = scale P (g v^T - m); dq = D k, dk = D^T q, dv = P^T g. P and D
-  are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32.
+  are kept in L1 for a block of pairs of tiles, bf16; the three sums are fp32 (`PairUnit`, `attention/pairs.hpp`).
 - Each row of D sums to 0 by mathematics, and what is left of one goes into dq along what the keys
-  share. Two things kept it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
-  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded. So where one
-  block holds all the keys, each row of D is centred, D - r P with r its sum, before D k and D^T q.
-- Where the keys take several blocks or commands, a pass comes first: the same command over all
-  keys with no sums of them, which adds each row's sum of D to its m and writes that mean of g v^T
-  under P, a line a tile row. The gradients' commands take it for m, in place of g . out. It takes
-  the gradients of long keys a third to a half longer. On a ViT-H/16's blocks 5, 16 and 31 at its
-  third step, dq against float64 is 0.20, 0.98, 2.4 without these, 0.011, 0.025, 0.039 with them
-  (the CPU in bf16: 0.013, 0.047, 0.092); in the last block of examples/language.py's model at
-  1,024 characters, 2.8 without the pass and 0.034 with it (the CPU: 0.30).
-- Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
-  cores). A core of a strip takes a band of a head's query rows; a block of keys is read by one
-  of them and cast to all. At a head's end each core of the strip is sent the others' parts of
-  the tiles of dk and dv it owns, four at a time, adds them to its own and writes them: nothing
-  of dk and dv goes through DRAM twice.
+  share. Two things keep it: HiFi2 takes 7 significant bits of a matmul's left operand, cut toward
+  0, so g is cut so where it lies and m and g v^T are of one g; and `out` is rounded. So each row of D is centred,
+  D - r P with r its sum. On a ViT-H/16's blocks 5, 16 and 31 at its third step, dq against float64 is 0.20, 0.98, 2.4
+  without these, 0.011, 0.025, 0.039 with them (the CPU in bf16: 0.013, 0.047, 0.092).
 - With dropout g v^T is taken over the kept weights, and dv = P^T g too; m needs nothing, as `out`
   holds it.
-- Where heads of q share a head of k, a strip takes them all in turn: their dk and dv are one sum.
-- The sums of dk and dv of the keys at hand fill at most half the arena. Longer keys are taken a
-  range a command, P from the same l and m, and a reduction adds the ranges' dq; 64 ranges at most.
 - Where both directions are asked and only one of them can be the kernel's, a call with dropout is
   composed in both: the two number the weights of shared heads differently.
 
-One P150A, bf16, HiFi3, normal inputs; rms error over the rms of the float64 result, of which
-rounding it to bf16 is 1.7e-3:
+In one command:
 
-| Batch x heads x queries x keys x width | us | rms | composed in bf16, us | rms |
-|---|---:|---:|---:|---:|
-| 2 x 10 x 4096 x 4096 x 64 | 2258 | 2.4e-3 | 52,699 | 4.5e-3 |
-| 2 x 20 x 1024 x 1024 x 64 | 390 | 2.4e-3 | 7,080 | 4.4e-3 |
-| 2 x 10 x 4096 x 77 x 64 | 116 | 2.2e-3 | 1,667 | 4.0e-3 |
-| 2 x 20 x 1024 x 77 x 64 | 78 | 2.2e-3 | 983 | 3.9e-3 |
+- Heads are dealt to strips of cores of a grid column (one core where there are as many heads as
+  cores). A core of a strip takes a band of a head's query rows; the head's keys are read by one
+  of them, cast to all and stay for all turns. D is centred before D k and D^T q.
+- At a head's end each core of the strip is sent the others' parts of
+  the tiles of dk and dv it owns, four at a time, adds them to its own and writes them: nothing
+  of dk and dv goes through DRAM twice.
+- Where heads of q share a head of k, a strip takes them all in turn: their dk and dv are one sum.
+- All keys of a head and their sums must fit a core: some 600 keys of heads 64 wide.
+
+In two, whatever the number of keys, because a core holds sums of its own rows alone:
+
+- By queries, their tile rows are dealt to all cores as the forward's are, and blocks of keys are cast to them. A core
+  adds D k, P k and r of its rows over all blocks, D without the scale. At the end dq = scale (D k - r P k): the same as
+  D centred, without D being kept. Each row's l and m + r, the mean of g v^T under this P, go to scratch as a
+  tile of the vector unit's own state.
+- By keys, their tile rows are dealt to all cores, and blocks of queries are cast to them with their g and those tiles.
+  P and D are made again, and a core adds dk = D^T q and dv = P^T g of its keys.
+- P is made twice. In return no sums go from core to core, and no command waits for the slowest of a few heads. One
+  head of 4,096 queries and keys, 64 wide, uses 72 cores.
+
+`python docs/measure/attention.py` on one P150A, bf16, HiFi2:
+
+| Batch x heads x queries x keys x width | commands | gradients, us | composed, us |
+|---|---:|---:|---:|
+| 128 x 4 x 256 x 256 x 64 | 1 | 552 | 2,136 |
+| 2 x 20 x 1024 x 1024 x 64 | 2 | 782 | 2,416 |
+| 2 x 10 x 4096 x 77 x 64 | 1 | 226 | 590 |
+| 2 x 10 x 4096 x 4096 x 64 | 2 | 4,957 | 17,726 |
+
+The rms error over the rms of the float64 result, normal inputs, is 8.7e-3 for dq and dk and 6.4e-3 for dv at HiFi2, at
+256 to 16,384 keys. Where all tokens are much alike, dq's is 2.7e-2 in one command and 1.0e-2 in two.
 
 ## A reduction
 

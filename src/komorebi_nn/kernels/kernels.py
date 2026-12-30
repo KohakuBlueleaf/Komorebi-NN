@@ -13,9 +13,10 @@ class Kernels(
 ):
     """Local's moves, maps and reductions; `product`: out = a b + bias, a's tiles whole
     pages or made of its rows; `attention`: softmax(q k^T) v; `attention_backward`: its
-    gradients; `normalize_backward`: a normalisation's; `normalize_groups`: one of groups
-    of columns, `normalize_groups_backward` its gradients; `window`: an image's pixels
-    weighed, or the largest of them; `send`: pages of a tensor to any card; `poison`:
+    gradients, `attention_long_backward` those of long keys; `normalize_backward`: a
+    normalisation's; `normalize_groups`: one of groups of columns,
+    `normalize_groups_backward` its gradients; `window`: an image's pixels weighed, or
+    the largest of them; `send`: pages of a tensor to any card; `poison`:
     the arena filled, to find what reads it unwritten; `clear`:
     runs once on every core after the load, before any other."""
 
@@ -359,6 +360,103 @@ class Kernels(
                 self.given,
                 self.summed,
                 self.came,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def attention_long_backward(self):
+        """One nn::LongBackward, the command's block."""
+        rank = self.rank
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../attention/long_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = reinterpret_cast<uint32_t>(block.words);
+            if (block.bytes != sizeof(nn::LongBackward)) {
+                return false;
+            }
+            const nn::LongBackward p = *reinterpret_cast<const nn::LongBackward*>(at);
+            return nn::bring_long_rows(
+                    movement,
+                    p,
+                    at,
+                    get_write_ptr(arena),
+                    words,
+                    ready_a
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.words,
+                self.ready_a,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../attention/long.hpp"
+            nn::make_long(
+                compute,
+                rank,
+                nn::address_of(arena),
+                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
+                {words, ready_a, ready_b, packed, 0, 0, made}
+            );
+            """,
+            takes=[
+                self.arena,
+                self.words,
+                self.ready_a,
+                self.ready_b,
+                self.packed,
+                self.made,
+                self.a_bf16,
+                self.b_bf16,
+                self.b_bfp8,
+                self.b_bfp4,
+                self.factor_a,
+                self.factor_b,
+                self.sums,
+                rank,
+            ],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../attention/long_movers.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            if (block.bytes != sizeof(nn::LongBackward)) {
+                return false;
+            }
+            const nn::LongBackward p = *reinterpret_cast<const nn::LongBackward*>(
+                reinterpret_cast<uint32_t>(block.words)
+            );
+            return nn::cast_long_blocks(
+                    movement,
+                    p,
+                    get_write_ptr(arena),
+                    get_write_ptr(cells),
+                    ready_b,
+                    made
+                ) && nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.cells,
+                self.ready_b,
+                self.made,
                 self.left_a,
                 self.left_b,
             ],

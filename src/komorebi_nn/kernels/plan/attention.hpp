@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -10,6 +11,7 @@
 
 #include "../attention/attention.h"
 #include "../attention/backward.h"
+#include "../attention/long.h"
 #include "contract.hpp"
 #include "map.hpp"
 #include "reduce.hpp"
@@ -327,15 +329,21 @@ namespace nn::plan {
         uint32_t all;          // turns of all strips
     };
 
-    inline Dealt dealt_of(const Attention& p) {
+    template <typename Shape>
+    inline Dealt dealt_of(const Shape& p) {
         Dealt most{};
-        const uint32_t total = p.runs * p.rows, each = p.block_rows * p.strip;
+        const Dealing deals = dealing(p);
+        const uint32_t total = deals.heads * deals.rows, each = deals.most * p.strip;
         for (uint32_t strip = 0; strip < p.strips; ++strip) {
             const Band rows = band(total, p.strips, strip);
             const uint32_t end = rows.first + rows.count;
             uint32_t turns = 0, core = 0;
             for (uint32_t at = rows.first; at < end; ++turns) {
-                const uint32_t some = std::min({each, p.rows - at % p.rows, end - at});
+                const uint32_t some = std::min({
+                    each,
+                    deals.rows - at % deals.rows,
+                    end - at
+                });
                 core += up(some, p.strip);
                 at += some;
             }
@@ -486,78 +494,76 @@ namespace nn::plan {
         return least;
     }
 
+    // Places in the arena, one after the other.
+    class Places {
+    public:
+        void operator()(uint32_t& where, uint64_t bytes) {
+            where = static_cast<uint32_t>(at_);
+            at_ += aligned(bytes);
+        }
+
+        // What both ways of the gradients have: `held` and `cast` bytes of a slot,
+        // `lines` tile rows of logarithms.
+        template <typename Shape>
+        void pairs(Shape& p, uint64_t held, uint64_t cast, uint64_t lines) {
+            Places& place = *this;
+            const uint64_t rows = p.block_rows, tiles = rows * p.block_keys * kBf16Tile;
+            place(p.at_mask, hiding_bytes(p));
+            place(p.at_table, p.weights.lengths ? table_bytes(p) : 0);
+            place(p.at_row, p.weights.lengths ? row_bytes(p.weights) : 0);
+            place(p.at_blank, 2 * kSumBytes);  // and a tile of -1
+            place(p.at_masks, mask_bytes(p));
+            place(p.at_lse, lines * kSumBytes);
+            place(p.at_lines, lines * 2 * kLineBytes);
+            place(p.at_state, lines != 0 ? rows * kSumBytes : 0);
+            place(p.at_held, p.slots_held * held);
+            place(p.at_cast, p.slots_cast * cast);
+            place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * cast : 0);
+            place(p.at_p, tiles);
+            place(p.at_d, tiles);
+        }
+
+        bool within(uint32_t arena) const {
+            return at_ <= arena;
+        }
+
+    private:
+        uint64_t at_ = 0;
+    };
+
     // Lays `p` out in the arena; false: it does not fit.
     inline bool lay_out(AttentionBackward& p, uint32_t arena) {
-        uint64_t at = 0;
-        const auto place = [&](uint32_t& where, uint64_t bytes) {
-            where = static_cast<uint32_t>(at);
-            at += aligned(bytes);
-        };
-        const uint64_t rows = p.block_rows, tiles = row_tiles(p), keys = key_tiles(p);
-        const uint64_t pairs = rows * p.block_keys * kBf16Tile;
-        const uint64_t block = p.block_keys * keys * kBf16Tile;
-        const uint64_t last = (p.weights.causal ? kLastKeys : 1) * kBf16Tile;
-        place(
-            p.at_mask,
-            p.weights.lengths
-                ? p.slots_rows * kTurnBytes + table_bytes(p) +
-                    uint64_t(row_bytes(p.weights))
-                : last
+        Places place;
+        const uint64_t rows = p.block_rows, sums = sum_tiles(p);
+        place.pairs(
+            p, rows * held_tiles(p) * kBf16Tile, sums * kBf16Tile, p.slots_held * rows
         );
-        place(p.at_blank, 2 * kSumBytes);  // and a tile of -1
-        place(p.at_masks, mask_bytes(p));
-        // the logarithms' tiles and, after a pass, the means' behind them
-        const uint64_t lines = p.pass == kGivenMeans ? 2 : 1;
-        place(p.at_lse, p.slots_rows * rows * kSumBytes * lines);
-        place(p.at_rows, p.slots_rows * rows * tiles * kBf16Tile);
-        place(p.at_turned, rows * keys * kBf16Tile);
-        place(p.at_state, rows * kSumBytes);
-        place(p.at_p, pairs);
-        place(p.at_d, pairs);
-        // dq, then r a row; the pass keeps only r, and no sums of keys
-        place(p.at_dq, rows * (p.pass == kMeansPass ? 1 : p.head + 1) * kSumBytes);
-        place(p.at_sums, p.pass == kMeansPass ? 0 : p.keys * keys * kSumBytes);
-        place(p.at_keys, p.slots_keys * block);
-        place(p.at_stage, p.strip > 1 ? p.stages * p.lanes * block : 0);
-        place(
-            p.at_came,
-            p.strip > 1 && p.pass != kMeansPass
-                ? uint64_t(p.strip) * p.chunk * kSumBytes
-                : 0
-        );
+        place(p.at_turned, rows * key_tiles(p) * kBf16Tile);
+        place(p.at_dq, rows * (p.head + 1) * kSumBytes);  // and r a row
+        place(p.at_sums, sums * kSumBytes);
+        place(p.at_came, p.strip > 1 ? uint64_t(p.strip) * p.chunk * kSumBytes : 0);
         place(p.at_out, uint64_t(p.places) * result_bytes(p));
-        place(p.at_lines, p.slots_rows * rows * kLineBytes * lines);
-        return at <= arena;
+        return place.within(arena);
     }
 
-    // The most pairs of tiles at once that fit, two slots worth twice as many; false:
-    // not one does.
+    // The most rows at once that fit, two slots worth twice as many; false: not one.
     inline bool best_blocks(AttentionBackward& p, uint32_t arena) {
+        if (p.keys > 255) {
+            return false;  // of a block
+        }
+        p.block_keys = p.keys;
         p.results = 16;
         p.chunk = 4;
         p.places = 1;
         AttentionBackward best = p;
         uint32_t most = 0;
-        // All keys in one block, where one command takes them, come before more pairs:
-        // else D's rows are centred by a pass, about a forward's work.
-        bool one = false;
         for (const uint32_t slots : {2u, 1u}) {
-            p.slots_rows = p.slots_keys = slots;
-            for (uint32_t keys = std::min(p.keys, 32u); keys > 0; keys /= 2) {
-                p.block_keys = keys;
-                p.blocks = up(p.keys, keys);
-                const bool alone = p.blocks == 1 && p.dq.type != kFp32;
-                const uint32_t share = up(p.rows, p.strip);
-                for (uint32_t rows = std::min(share, 8u); rows; --rows) {
-                    p.block_rows = rows;
-                    const bool more = (
-                        (alone && !one) || (alone == one && rows * keys * slots > most)
-                    );
-                    if (more && lay_out(p, arena)) {
-                        most = rows * keys * slots;
-                        best = p;
-                        one = alone;
-                    }
+            p.slots_held = p.slots_cast = slots;
+            for (uint32_t rows = std::min(up(p.rows, p.strip), 8u); rows; --rows) {
+                p.block_rows = rows;
+                if (rows * slots > most && lay_out(p, arena)) {
+                    most = rows * slots;
+                    best = p;
                 }
             }
         }
@@ -571,9 +577,26 @@ namespace nn::plan {
         return most != 0;
     }
 
+    inline bool lay_out(LongBackward& p, uint32_t arena) {
+        Places place;
+        const uint64_t held = p.by_keys ? p.block_keys : p.block_rows;
+        const uint64_t cast = p.by_keys ? p.block_rows : p.block_keys;
+        const uint64_t tiles = p.by_keys ? key_tiles(p) : 2 * p.head + 1;
+        place.pairs(
+            p,
+            held * held_tiles(p) * kBf16Tile,
+            cast * cast_bytes(p),
+            p.by_keys ? 0 : p.slots_held * held
+        );
+        place(p.at_turned, p.by_keys ? cast * key_tiles(p) * kBf16Tile : 0);
+        place(p.at_sums, held * tiles * kSumBytes);
+        place(p.at_out, result_bytes(p));
+        return place.within(arena);
+    }
+
     // One head's sizes: queries and keys, columns of q and k, of v.
     inline bool set_head(
-        AttentionBackward& p, int64_t rows, int64_t keys, int64_t head, int64_t value
+        PairWork& p, int64_t rows, int64_t keys, int64_t head, int64_t value
     ) {
         p.rows = up(rows, 32);
         p.keys = up(keys, 32);
@@ -586,64 +609,128 @@ namespace nn::plan {
         return head <= 64 * 32 && value <= 64 * 32;
     }
 
-    // The most ranges of keys, a command each, that a gradient is taken in.
-    constexpr uint32_t kKeyRanges = 64;
-
-    // The key tiles a command takes, so that their sums leave half the arena to the
-    // rest; 0: more than kKeyRanges commands.
-    inline uint32_t key_range(const AttentionBackward& p, uint32_t arena) {
-        const uint64_t each = uint64_t(key_tiles(p)) * kSumBytes;
-        const uint32_t most = std::max<uint64_t>(arena / 2 / each, 1);
-        const uint32_t ranges = up(p.keys, most);
-        return ranges <= kKeyRanges ? up(p.keys, ranges) : 0;
-    }
-
-    // Whether the gradients of heads of these sizes fit a core of any load, with any
-    // mask, and with the means of a pass before them.
-    inline bool fits_backward(int64_t rows, int64_t keys, int64_t head, int64_t value) {
-        AttentionBackward p{};
-        p.strip = p.share = p.stages = p.lanes = 1;
-        p.dk.type = p.dq.type = kFp32;
+    // Whether the gradients of heads of these widths fit a core of any load, with any
+    // mask and any number of queries and keys.
+    inline bool fits_backward(int64_t head, int64_t value) {
+        LongBackward p{};
+        p.strip = p.stages = p.lanes = p.strips = p.share = p.runs = 1;
         p.weights.causal = p.weights.masked = 1;
         p.weights.mask.type = kFp32;
         p.weights.mask.row = 1;
-        if (!set_head(p, rows, keys, head, value)) {
-            return false;
+        p.block_rows = p.block_keys = p.slots_held = p.slots_cast = 1;
+        bool fits = set_head(p, 32, 32, head, value);
+        for (const uint8_t by_keys : {0, 1}) {
+            p.by_keys = by_keys;
+            fits = fits && lay_out(p, kArenaLeast);
         }
-        p.keys = key_range(p, kArenaLeast);
-        p.pass = kGivenMeans;
-        return p.keys != 0 && best_blocks(p, kArenaLeast);
+        return fits;
     }
 
-    // fp32 pages in scratch for the terms of a sum: `terms` of `view`'s sizes, their
-    // batches of matrices in one loop.
-    inline HeadPages term_pages(
-        const View& view,
-        uint32_t terms,
-        std::vector<std::pair<View, View>>& sums,
-        const Card& card
+    // The cycles of a pair of tiles with so many products.
+    inline double pair_cycles(
+        const PairWork& p, double products, double beside, const Rates& rates
     ) {
-        std::vector<int64_t> sizes{terms};
-        sizes.insert(sizes.end(), view.sizes.begin(), view.sizes.end());
-        Store store{0, kFp32, true, sizes};
-        store.address = scratch_of(store, card);
-        sums.push_back({View::whole(store), view});
-        const size_t rank = view.sizes.size();
-        HeadPages pages{};
-        pages.address = store.address;
-        pages.type = kFp32;
-        pages.row = up(view.sizes[rank - 1], 32);
-        pages.column = 1;
-        pages.loops = 1;
-        pages.sizes[0] = terms * view.sizes[0] * view.sizes[1];
-        pages.steps[0] = pages.row * up(view.sizes[rank - 2], 32);
-        return pages;
+        return (
+            rates.phases[p.fidelity == kLoFi ? kHiFi2 : p.fidelity] * products +
+            beside + weight_cycles(p.weights, rates)
+        );
     }
 
-    // `pages` from key tile `key` on, a key tile's `step` pages from the one before.
-    inline HeadPages keys_on(HeadPages pages, uint32_t key, int32_t step) {
-        pages.first += static_cast<int32_t>(key) * step;
-        return pages;
+    // The pairs of a head at the last core of its strip, whose rows see the most keys.
+    inline double most_pairs(const AttentionBackward& p) {
+        double pairs = 0;
+        for (uint32_t end = p.strip; end < p.rows + p.strip; end += p.strip) {
+            pairs += p.weights.causal ? std::min({end, p.rows, p.keys}) : p.keys;
+        }
+        return pairs;
+    }
+
+    inline double cycles_of(const AttentionBackward& p, const Rates& rates) {
+        const uint32_t heads = p.runs / p.share, mine = up(heads, p.strips);
+        const double sums = sum_tiles(p);
+        const double rows = up(p.rows, p.strip);
+        const double share = p.strip > 1 ? rates.share : rates.pair_alone;
+        const double pair = pair_cycles(p, 3 * p.head + 2 * p.value, rates.pair, rates);
+        return (
+            rates.pair_start +
+            double(mine) * p.share *
+                (
+                    most_pairs(p) * pair +
+                    rows * (rates.pair_row + p.head * rates.pair_wide)
+                ) +
+            mine * (sum_rounds(p) * rates.exchange + sums * share) +
+            heads * sums * 2 * kBf16Tile / rates.pair_dram
+        );
+    }
+
+    inline double cycles_of(const LongBackward& p, const Rates& rates) {
+        const Dealt dealt = dealt_of(p);
+        const double cast = double(p.by_keys ? p.rows : p.keys) *
+            (p.by_keys ? p.share : 1);  // rows that a turn meets
+        const double blocks = double(dealt.turns) * turn_blocks(p);
+        const double tiles = key_tiles(p);
+        const double products = p.by_keys ? 2 * tiles : 3 * p.head + p.value + 1;
+        const double rows = (
+            p.by_keys
+                ? dealt.turns * cast * (rates.long_cast + tiles * rates.long_turned) +
+                    blocks * rates.long_sums
+                : dealt.rows *
+                    (turn_blocks(p) * rates.long_sums + p.head * rates.long_row)
+        );
+        const double compute = (
+            dealt.rows * cast * seen_share(p.weights, p.rows, p.keys) *
+                pair_cycles(p, products, rates.long_pair, rates) +
+            rows
+        );
+        // At the start every core that makes blocks asks for its first at once.
+        const double most = p.by_keys ? p.block_rows : p.block_keys;
+        const double first = p.strips * std::min<double>(p.strip, blocks) * most;
+        return (
+            rates.long_start + dealt.turns * rates.long_turn +
+            first * cast_bytes(p) / rates.long_first +
+            std::hypot(compute, dealt.all * cast * cast_bytes(p) / rates.long_dram)
+        );
+    }
+
+    // `p` cut for the least time by one of its sides; 1e30: it fits in no way.
+    inline double best_blocks(LongBackward& p, const Card& card, const Rates& rates) {
+        const Dealing all = dealing(p);
+        const uint32_t high = card.cores / card.columns, total = all.heads * all.rows;
+        const uint32_t cast = p.by_keys ? p.rows : p.keys;
+        LongBackward now = p;
+        double least = 1e30;
+        for (uint32_t strip = std::min(high, total); strip > 0; --strip) {
+            if (rates.strip != 0 && strip != rates.strip) {
+                continue;
+            }
+            now.strip = strip;
+            now.strips = std::min(high / strip * card.columns, up(total, strip));
+            const uint32_t mine = up(std::min(all.rows, up(total, now.strips)), strip);
+            for (uint32_t held = std::min(mine, 8u); held > 0; --held) {
+                for (uint32_t block = std::min(cast, 16u);; block = up(block, 2)) {
+                    now.block_rows = now.by_keys ? block : held;
+                    now.block_keys = now.by_keys ? held : block;
+                    bool fits = false;
+                    for (const uint32_t slots : {2u, 1u}) {
+                        now.slots_held = slots;
+                        now.slots_cast = 2;
+                        fits = fits || lay_out(now, card.arena);
+                        if (fits) {
+                            break;
+                        }
+                    }
+                    const double cycles = fits ? cycles_of(now, rates) : 1e30;
+                    if (cycles < least) {
+                        least = cycles;
+                        p = now;
+                    }
+                    if (block == 1) {
+                        break;
+                    }
+                }
+            }
+        }
+        return least;
     }
 
     // The gradients of plan_attention's q, k and v for that of out, g; lse as it gave.
@@ -664,223 +751,144 @@ namespace nn::plan {
         std::vector<Command>& commands,
         const Rates& rates = {}
     ) {
-        AttentionBackward p{};
+        PairWork work{};
         const size_t rank = q.sizes.size();
         const int64_t keys = k.sizes[rank - 2];
         const bool narrow = (
-            set_head(p, q.sizes[rank - 2], keys, q.sizes[rank - 1], v.sizes[rank - 1])
+            set_head(
+                work, q.sizes[rank - 2], keys, q.sizes[rank - 1], v.sizes[rank - 1]
+            )
         );
-        p.runs = q.sizes[0] * q.sizes[1];
-        p.share = q.sizes[1] / k.sizes[1];
+        const uint32_t runs = q.sizes[0] * q.sizes[1];
+        work.share = q.sizes[1] / k.sizes[1];
         const std::vector<int64_t> scores{q.sizes[0], q.sizes[1], q.sizes[2], keys};
-        p.weights = weights_of(how, scores, scale, card, commands, true);
-        p.fidelity = fidelity;
-        const float times = static_cast<float>(scale);
-        const float factor = static_cast<float>(scale * std::log2(std::exp(1.0)));
-        std::memcpy(&p.scale, &times, sizeof(times));
-        std::memcpy(&p.factor, &factor, sizeof(factor));
-
-        // Long heads' keys are taken a range a command.
-        const uint32_t all = p.keys, rest = p.rest_keys;
-        const uint32_t range = key_range(p, card.arena);
-        const uint32_t ranges = range != 0 ? up(all, range) : 1;
-        p.keys = range != 0 ? range : all;
-
-        // Heads of k are dealt to strips of cores; the strip is chosen by time: the
-        // pairs of the busiest core or the DRAM's bytes, and what the strip exchanges.
-        const uint32_t heads = p.runs / p.share;
-        p.grid_x = card.columns;
-        p.stages = p.lanes = 1;
-        const uint32_t high = card.cores / card.columns;
-        p.dk.type = kBf16;
-        p.dq.type = ranges > 1 ? kFp32 : kBf16;
-        const double pair = (
-            (
-                rates.phases[fidelity == kLoFi ? kHiFi2 : fidelity] *
-                    (3 * p.head + 2 * p.value) +
-                rates.pair + weight_cycles(p.weights, rates)
-            ) *
-            seen_share(p.weights, p.rows, p.keys)
-        );
-        // The strip whose estimate is least, with the blocks that fit at it.
-        double least = 1e30;
-        const auto cheapest = [&](const AttentionBackward& from) {
-            AttentionBackward best{};
-            least = 1e30;
-            for (uint32_t strip = std::min(high, from.rows); strip > 0; --strip) {
-                if (rates.strip != 0 && strip != rates.strip) {
-                    continue;
-                }
-                AttentionBackward now = from;
-                now.strip = strip;
-                now.strips = std::min(high / strip * card.columns, heads);
-                if (!narrow || range == 0 || !best_blocks(now, card.arena)) {
-                    continue;
-                }
-                const uint32_t mine = up(heads, now.strips);
-                const double reads = now.blocks == 1 ? 1 : now.share * head_turns(now);
-                const double sums = double(now.keys) * key_tiles(now);
-                const double compute = (
-                    double(mine) * now.share * up(now.rows, strip) * now.keys * pair
-                );
-                const double dram = (
-                    heads * sums * (reads + 1) * kBf16Tile / rates.pair_dram
-                );
-                const double exchange = (
-                    mine *
-                    (
-                        strip == 1
-                            ? rates.pair_alone
-                            : sum_rounds(now) * rates.exchange + sums * rates.share
-                    )
-                );
-                const bool pass = now.blocks > 1 || ranges > 1;
-                const double cycles = (
-                    (rates.start + std::max(compute, dram) + exchange) *
-                    (pass ? 1.4 : 1)  // the pass before them
-                );
-                if (cycles < least) {
-                    least = cycles;
-                    best = now;
-                }
-            }
-            return best;
+        work.weights = weights_of(how, scores, scale, card, commands, true);
+        work.fidelity = fidelity;
+        const auto word = [](double x) {
+            return std::bit_cast<uint32_t>(static_cast<float>(x));
         };
-        AttentionBackward best = cheapest(p);
-        // Keys in several blocks or commands: D's rows are centred by a pass first.
-        if (best.strip != 0 && (best.blocks > 1 || ranges > 1)) {
-            p.pass = kGivenMeans;
-            best = cheapest(p);
+        work.scale = word(scale);
+        work.factor = word(scale * std::log2(std::exp(1.0)));
+        work.grid_x = card.columns;
+        work.stages = work.lanes = 1;
+
+        // In one command: heads of k dealt to strips of cores, the strip and its blocks
+        // of the least estimate.
+        AttentionBackward once{};
+        double least = 1e30;
+        const uint32_t high = card.cores / card.columns, heads = runs / work.share;
+        for (uint32_t strip = std::min(high, work.rows); strip > 0; --strip) {
+            AttentionBackward now{};
+            static_cast<PairWork&>(now) = work;
+            now.runs = runs;
+            now.strip = strip;
+            now.strips = std::min(high / strip * card.columns, heads);
+            if (
+                !narrow || (rates.strip != 0 && strip != rates.strip) ||
+                !best_blocks(now, card.arena)
+            ) {
+                continue;
+            }
+            const double cycles = cycles_of(now, rates);
+            if (cycles < least) {
+                least = cycles;
+                once = now;
+            }
         }
-        if (best.strip == 0) {
+        // Or in two, by queries and by keys.
+        LongBackward sides[2]{};
+        double both = 0;
+        for (const uint8_t by_keys : {0, 1}) {
+            LongBackward& p = sides[by_keys];
+            static_cast<PairWork&>(p) = work;
+            p.runs = runs;
+            p.by_keys = by_keys;
+            p.scale = by_keys ? work.scale : word(1);
+            p.by_scale = work.scale;
+            both += narrow ? best_blocks(p, card, rates) : 1e30;
+        }
+        if (std::min(least, both) >= 1e30) {
             throw std::runtime_error(
-                "attention's gradient: a head of " + std::to_string(keys) +
-                " keys does not fit the arena of " + std::to_string(card.arena) +
+                "attention's gradient: heads " + std::to_string(q.sizes[rank - 1]) +
+                " wide of " + std::to_string(keys) + " keys do not fit the arena of " +
+                std::to_string(card.arena) +
                 " bytes; make it larger (arena_bytes, kernels/local.py)"
             );
         }
-        p = best;
 
         Results results(card);
-        p.g = heads_of(g, card, commands);
-        p.q = heads_of(q, card, commands);
-        const HeadPages whole_k = heads_of(k, card, commands);
-        const HeadPages whole_v = heads_of(v, card, commands);
-        p.out = heads_of(out, card, commands);
-        const View lines = in_lines(lse, card);
-        if (lines.store.address != lse.store.address) {
-            plan_move(lse.sizes, lse, lines, card, commands);
-        }
-        p.lse = lines.store.address;
-        std::vector<std::pair<View, View>> terms;  // the ranges of dq, and their sum
-        const HeadPages whole_dq = (
-            ranges > 1 ? term_pages(dq, ranges, terms, card) : results.place(dq)
-        );
-        const HeadPages whole_dk = results.place(dk), whole_dv = results.place(dv);
-        const HeadPages whole_mask = p.weights.mask;
+        PairPages pages{};
+        pages.g = heads_of(g, card, commands);
+        pages.q = heads_of(q, card, commands);
+        pages.k = heads_of(k, card, commands);
+        pages.v = heads_of(v, card, commands);
+        pages.out = heads_of(out, card, commands);
+        pages.lse = rows_at(lse, pages.lse_first, pages.lse_step, card, commands);
+        const HeadPages to_q = results.place(dq);
+        const HeadPages to_k = results.place(dk), to_v = results.place(dv);
 
         const auto add_command = [&](
-            const AttentionBackward& one,
+            Kernel kernel,
+            auto& p,
             std::vector<uint32_t> reads,
             std::vector<uint32_t> writes
         ) {
+            static_cast<PairPages&>(p) = pages;
             Command command;
-            command.kernel = Kernel::attention_backward;
-            const uint32_t down = (one.strips - 1) / card.columns + 1;
-            const uint32_t last = down > 1 ? card.columns : one.strips;
-            command.cores = (down * one.strip - 1) * card.columns + last;
-            command.exclusive = one.strip > 1;
-            if (one.weights.masked || one.weights.lengths) {
-                reads.push_back(one.weights.mask.address);
+            command.kernel = kernel;
+            const uint32_t down = (p.strips - 1) / card.columns + 1;
+            const uint32_t last = down > 1 ? card.columns : p.strips;
+            command.cores = (down * p.strip - 1) * card.columns + last;
+            command.exclusive = p.strip > 1;
+            for (const HeadPages& of : {p.g, p.q, p.k, p.v}) {
+                reads.push_back(of.address);
+            }
+            if (p.weights.masked || p.weights.lengths) {
+                reads.push_back(p.weights.mask.address);
             }
             command.reads = reads;
             command.writes = writes;
-            command.block = bytes_of(one);
+            command.block = bytes_of(p);
             commands.push_back(command);
         };
-
-        if (p.pass == kGivenMeans) {
-            // The pass: all keys, no sums of them, and D's scale 1 with m = g . out:
-            // each row's sum of D over all keys, added to m, is the mean of g v^T
-            // under P, which the gradients' commands read in place of `out`.
-            AttentionBackward one = p;
-            one.pass = kMeansPass;
-            one.keys = all;
-            one.key_first = 0;
-            one.rest_keys = rest;
-            const float unit = 1.0f;
-            std::memcpy(&one.scale, &unit, sizeof(unit));
-            one.k = whole_k;
-            one.v = whole_v;
-            if (!best_blocks(one, card.arena)) {
-                throw std::runtime_error("attention's gradient: the pass does not fit");
-            }
-            Store means{0, kFp32, false, {int64_t(p.runs) * p.rows * 32}};
-            means.address = scratch_of(means, card);
-            one.dq = HeadPages{};
-            one.dq.address = means.address;
+        // Near the turn the two commands' estimate is the less sure.
+        if (least <= 1.05 * both) {
+            once.dq = to_q;
+            once.dk = to_k;
+            once.dv = to_v;
             add_command(
-                one,
-                {
-                    one.g.address,
-                    one.q.address,
-                    one.k.address,
-                    one.v.address,
-                    one.out.address,
-                    one.lse
-                },
-                {means.address}
+                Kernel::attention_backward,
+                once,
+                {pages.out.address, pages.lse},
+                {to_q.address, to_k.address, to_v.address}
             );
-            p.out = HeadPages{};
-            p.out.address = means.address;
-        }
-
-        // Each command takes the range of keys after the one before.
-        for (uint32_t n = 0; n < ranges; ++n) {
-            AttentionBackward one = p;
-            one.key_first = n * range;
-            one.keys = std::min(p.keys, all - one.key_first);
-            one.rest_keys = n + 1 == ranges ? rest : 0;
-            const uint32_t first = one.key_first;
-            one.k = keys_on(whole_k, first, whole_k.row);
-            one.v = keys_on(whole_v, first, whole_v.row);
-            one.dk = keys_on(whole_dk, first, whole_dk.row);
-            one.dv = keys_on(whole_dv, first, whole_dv.row);
-            if (one.weights.masked) {
-                one.weights.mask = keys_on(whole_mask, first, whole_mask.column);
-            }
-            one.dq = whole_dq;
-            if (ranges > 1) {
-                one.dq.first += static_cast<int32_t>(n * p.runs) * one.dq.steps[0];
-            }
+        } else {
+            Store store{0, kFp32, true, {int64_t(runs), int64_t(work.rows) * 32, 32}};
+            store.address = scratch_of(store, card);
+            HeadPages states{};
+            states.address = store.address;
+            states.type = kFp32;
+            states.row = 1;
+            states.loops = 1;
+            states.sizes[0] = runs;
+            states.steps[0] = work.rows;
+            sides[0].states = sides[1].states = states;
+            sides[0].grads[0] = to_q;
+            sides[1].grads[0] = to_k;
+            sides[1].grads[1] = to_v;
+            const Kernel kernel = Kernel::attention_long_backward;
             add_command(
-                one,
-                {
-                    one.g.address,
-                    one.q.address,
-                    one.k.address,
-                    one.v.address,
-                    one.out.address,
-                    one.lse
-                },
-                {one.dq.address, one.dk.address, one.dv.address}
+                kernel,
+                sides[0],
+                {pages.out.address, pages.lse},
+                {to_q.address, states.address}
             );
-        }
-        for (const auto& [parts, view] : terms) {
-            Program same;
-            same.steps.push_back({Op::input, false, 0, 0});
-            same.outputs = {0};
-            same.integer = {false};
-            std::vector<int64_t> sizes = view.sizes, strides = view.strides;
-            sizes.insert(sizes.begin(), 1);
-            strides.insert(strides.begin(), 0);
-            const View sum{view.store, sizes, strides, view.offset};
-            plan_reduce(
-                {ReduceOp::sum, 1}, same, {parts}, parts.sizes, {sum}, card, commands
+            add_command(
+                kernel, sides[1], {states.address}, {to_k.address, to_v.address}
             );
         }
         results.move(commands);
-        return least;
+        return std::min(least, both);
     }
 
 }  // namespace nn::plan
