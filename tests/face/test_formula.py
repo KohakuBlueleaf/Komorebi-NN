@@ -224,3 +224,27 @@ def test_what_is_refused():
     ):
         with pytest.raises(error, match=words):
             call()
+
+
+class Gate(km.Program):
+    """A class whose tile function works element by element."""
+
+    @km.tile_function
+    def gated(h, g, scale=0.5):
+        return km.silu(h) * g * scale
+
+    @km.handler
+    def gate(self, h: km.Tensor, g: km.Tensor, y: km.Tensor):
+        mine = self.partition(y.pages)
+        out = km.Stream(y[mine], write=True)
+        for a, b in zip(km.Stream(h[mine]), km.Stream(g[mine])):
+            out.push(self.gated(a, b))
+
+
+def test_a_class_without_a_card(close):
+    """The refusal says what can be had there; its function alone gives its numbers."""
+    h, g = torch.randn(2, 64, 64)
+    of_the_class = knn.kernel(Gate, y=lambda h, g: h.shape)
+    with pytest.raises(RuntimeError, match="kmr prebuild .* with its line"):
+        of_the_class(h.to("tt"), g.to("tt"))
+    close(knn.kernel(Gate.gated)(h.to("tt"), g.to("tt")), right(h, g) * 0.5)

@@ -387,7 +387,13 @@ class Kernel:
             return self._cards
         device = importlib.import_module("komorebi_nn.device")  # not the function
         if device._open is None:
-            raise RuntimeError(f"{self!r} runs on a card: komorebi_nn has none open")
+            raise RuntimeError(
+                f"{self!r} runs on a card: komorebi_nn has none open. Without one, "
+                "`kmr prebuild --cards 0 SCRIPT` compiles it where its build() stands "
+                "before the first tensor on tt, and says what cannot run with its "
+                "line; numbers come of its element by element functions alone, each "
+                "as kernel(function)"
+            )
         if self._cards is not device._open:
             self._planned, self._cards = {}, device._open
         return self._cards

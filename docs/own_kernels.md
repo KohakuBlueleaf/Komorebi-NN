@@ -184,3 +184,7 @@ are fewer rows than cores, let several cores take a part each and add their sums
   their tables lie in the cores' memory. The next one takes the place of the one not used for longest; when that is
   called again it is put back in 0.2 s, on two cards 0.5 s, and nothing is compiled.
 - On several cards each card computes the whole result from whole inputs, wherever those were.
+- Without a card it gives no numbers: `KOMOREBI_NN_DEVICE=host` runs the device's own operators and formulas, and a
+  class is refused there. What can be had before a card is taken: `kmr prebuild` compiles it, and a class that could not
+  run is refused with its line; and a tile function of it that works element by element gives its numbers as a formula,
+  `komorebi_nn.kernel(Gate.gated)`.
