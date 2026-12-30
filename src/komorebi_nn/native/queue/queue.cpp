@@ -20,7 +20,8 @@ namespace knn {
 
         constexpr uint32_t kTransferCores = 16;
         constexpr uint64_t kTransferBytes = 16 << 20;  // of one call, at most
-        constexpr double kQuietSeconds = 0.25;           // before a wait asks whether a run ended
+        constexpr double kQuietSeconds = 0.25;  // before a wait asks whether a run ended
+        constexpr double kLookSeconds = 0.02;  // between a wait's looks at the cards
         constexpr double kWordSeconds = 5;  // a done push's last bytes on their way
 
         double seconds_since(Clock::time_point from) {
@@ -31,13 +32,15 @@ namespace knn {
             return *reinterpret_cast<const volatile uint32_t*>(at);
         }
 
-        // Spins, then yields, then sleeps, the longer a wait lasts.
+        // Spins, then yields, then sleeps, the longer a wait lasts. By the clock and not
+        // by turns: beside a thread that never sleeps a yield is a whole time slice, ms.
         class Pause {
         public:
             void operator()() {
-                if (++turns_ < 2000) {
+                const double waited = seconds_since(from_);
+                if (waited < 100e-6) {
                     __builtin_ia32_pause();
-                } else if (turns_ < 4000) {
+                } else if (waited < 1e-3) {
                     std::this_thread::yield();
                 } else {
                     std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -45,7 +48,7 @@ namespace knn {
             }
 
         private:
-            uint32_t turns_ = 0;
+            const Clock::time_point from_ = Clock::now();
         };
 
         std::string described(DType dtype, const Dims& shape) {
@@ -959,8 +962,9 @@ namespace knn {
         Pause pause;
         uint64_t seen = reaped_;
         auto since = Clock::now();
+        auto looked = since;
         double asked = 0;
-        for (uint32_t turn = 1; lost_.empty(); ++turn) {
+        while (lost_.empty()) {
             reap();
             if (explain(lock)) {
                 continue;
@@ -973,7 +977,8 @@ namespace knn {
                 since = Clock::now();
                 asked = 0;
             }
-            if (turn % 1024 == 0) {
+            if (seconds_since(looked) > kLookSeconds) {
+                looked = Clock::now();
                 if (waiting_) {
                     lock.unlock();
                     waiting_();

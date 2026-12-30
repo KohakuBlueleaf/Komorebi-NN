@@ -176,13 +176,14 @@ namespace knn {
         return add(n);
     }
 
-    Value Expr::changing(uint64_t pair, bool high) {
-        const auto at = std::find(pairs_.begin(), pairs_.end(), pair);
+    Value Expr::changing(const void* of, uint64_t pair, bool high) {
+        const auto at = std::find(pairs_of_.begin(), pairs_of_.end(), of);
         Node n{Op::input, Kind::f, true};
-        n.a = static_cast<int>(at - pairs_.begin());
+        n.a = static_cast<int>(at - pairs_of_.begin());
         n.b = high;
         n.value = std::bit_cast<float>(static_cast<uint32_t>(high ? pair >> 32 : pair));
-        if (at == pairs_.end()) {
+        if (at == pairs_of_.end()) {
+            pairs_of_.push_back(of);
             pairs_.push_back(pair);
         }
         return add(n);

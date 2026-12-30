@@ -312,6 +312,34 @@ def test_a_step_like_the_last_is_not_planned(optimizer):
     planned(STEADY.format(optimizer))
 
 
+# The step's numbers go as two pairs of fp32: here (0.5, 0) twice, by a second beta that
+# leaves nothing of its correction, and then two others.
+ALIKE = """
+    import pretended
+    from komorebi_nn import _C
+    one = torch.tensor(1.0)
+    p, g, m, v = (torch.zeros(32, 32, device="tt") + 1 for _ in range(4))
+    def blocks(mode):
+        _C.keep_calls(mode)
+        pretended.BLOCKS = []
+        for rate in (0.5, 0.5, 0.5, 0.25, 0.125):
+            torch._fused_adamw_(
+                [p], [g], [m], [v], [], [one], lr=rate, beta1=0.0, beta2=-1e100,
+                weight_decay=1.0, eps=1e-8, amsgrad=False, maximize=False,
+            )
+        torch.tt.synchronize()
+        return pretended.BLOCKS
+    blocks("off")  # the programs are loaded
+    right, seen = blocks("off"), blocks("on")
+    assert len(right) == 5 and len({tuple(b) for b in right}) == 3, right
+    assert seen == right, [(a, b) for a, b in zip(right, seen) if a != b][0]
+"""
+
+
+def test_numbers_that_are_equal_once_are_not_taken_for_one():
+    planned(ALIKE)
+
+
 def test_every_load_comes_after_what_is_owed():
     planned(LOADS)
 

@@ -2,6 +2,7 @@
 cards whose commands end in any order (sim/). They need a tt-metal tree, no card."""
 
 import ast
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -256,6 +257,25 @@ def test_a_run_that_ended_is_told_at_once(made, cards, more, load):
     for again in calls:
         with pytest.raises(probe.Error, match="'s run ended"):
             again()
+
+
+def test_a_run_that_ended_is_told_beside_busy_threads(made):
+    """The cards' threads never sleep: on one core with them, the thread that waits has
+    it back a whole time slice after each time that it gives it away."""
+    probe, library, folder = made
+    cores = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {min(cores)})
+    try:
+        for seed in range(3):  # in some the dispatcher has a last word, told at once
+            queue = builds.simulated(probe, library, folder, 2, 104 + seed)
+            queue.stuck()
+            queue.alone(queue.empty(1, True), 3)
+            began = time.monotonic()
+            with pytest.raises(probe.Error, match="'s run ended"):
+                queue.synchronize()
+            assert time.monotonic() - began < 2
+    finally:
+        os.sched_setaffinity(0, cores)
 
 
 def test_large_transfers_share_the_channel(made):
