@@ -289,7 +289,38 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` and `--only rows --part 1/2`, `2/2` take under a minute each |
 | `python tests/queue/shared_in_torch.py --cards 2` | what several cards add up: the gradients of the weights of every layer that has some, once and twice, and reductions over the split dimension, against the CPU |
 | `python tests/queue/models_in_torch.py --cards 2` | a language model, a ViT, a net with a group norm and a ResNet-18: every parameter's gradient from two cards against one card's |
+| `python tests/queue/split_in_torch.py` | every kind of call with its input split along each dimension in turn, results and gradients against the CPU, a single row and a split that leaves a card nothing among them |
+| `python tests/queue/attention_in_torch.py --cards 2 --part 1/2`, `2/2` | attention under masks and dropout, its output and gradients, against the CPU |
+| `python tests/queue/randoms_in_torch.py --cards 2` | random numbers against their definition, into tensors split along each dimension too |
+| `python tests/face/operators_on_cards.py run DIR --cards 2` | torch's own samples of every operator and their gradients against the CPU (`expect` first; before a release) |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
+
+**Which script holds a call over several cards.** That a script takes `--cards 2` says little: a small tensor
+stays whole on every card, and nothing is then tried across them. These split it, along the first dimension and along
+others, and hold the numbers against the CPU's. `operators_on_cards.py` has them all as well, at small sizes.
+
+| Call | Script |
+|---|---|
+| all of those below, results and gradients | `split_in_torch.py` |
+| maps, casts, fills | `maps_in_torch.py` |
+| copies, concatenations, writes to views | `moves_in_torch.py` |
+| reductions, norms of many tensors | `reductions_in_torch.py` (the first dimension), `shared_in_torch.py` |
+| the normalisations, softmax | `layouts_in_torch.py`, `norms_in_torch.py` (the first dimension) |
+| products and convolutions | `shared_in_torch.py` (the weights' gradients), `layouts_in_torch.py` (linear), `in_a_row.py` |
+| average pooling, resizing | `split_in_torch.py` alone |
+| attention | `attention_in_torch.py` |
+| max pooling | `pools_in_torch.py` |
+| scatters and index writes, the cross entropy | `scatters_in_torch.py` |
+| gathers, embeddings | `split_in_torch.py` alone |
+| running sums, products and extremes | `scans_in_torch.py` |
+| sort, topk | `sorts_in_torch.py` |
+| random numbers | `randoms_in_torch.py` |
+| `nonzero` and masks | `scans_in_torch.py`; it is gathered first, never split |
+| kernels of a user's own | `own_on_card.py`; their tensors are whole on every card |
+| what the cards add up, alone and several at once | `shared_in_torch.py`, `models_in_torch.py` |
+
+A new kernel gets a line in `split_in_torch.py`, and a row here. The host device runs the same scripts and finds what
+is wrong above the kernels, but it takes every tensor to lie in rows: images go other ways there than on the cards.
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
 in microseconds (`--account`):
