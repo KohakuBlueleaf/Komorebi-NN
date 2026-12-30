@@ -55,6 +55,8 @@ def test_every_command_ends_and_reads_what_was_written(ahead):
         ("overtakes", "read before it is written"),
         # compute's last token is not its last look at the block
         ("compute", "still in use"),
+        # nor is it where both movers have met at the command's end
+        ("met", "still in use"),
         # a kernel that takes all the arena does not wait for it
         ("meets", ""),
         # the program changes with no command before it that takes what is owed

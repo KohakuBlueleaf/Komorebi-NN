@@ -13,7 +13,7 @@ namespace nn {
 
     // Mover A's words from one command to the next, in the core's own L1.
     struct Behind {
-        uint32_t at, bytes;       // of the command before; 0 bytes: all is free
+        uint32_t at, bytes;       // of the command before; 0 bytes: both movers left it
         uint32_t freed, drained;  // tokens still to come, of it and of any before it
         uint32_t freed_in, drained_in;  // their buffers; not set after a load
     };
@@ -95,8 +95,12 @@ namespace nn {
             const uint32_t found = (
                 room_beside({words_.at, words_.bytes, 0, 0, 0, 0}, need, all)
             );
-            const bool free = words_.bytes == 0;  // the one before was met, or a load
-            const bool here = free || (found != kNoRoom && need != all);
+            // The movers met at the end of the one before, or a load: all is free, but
+            // for unpack and math, which may still be in its block.
+            const bool here = (
+                words_.bytes == 0 ? drained_.ring().out()
+                                  : found != kNoRoom && need != all
+            );
             at = here ? found : 0;
             return here;
         }
