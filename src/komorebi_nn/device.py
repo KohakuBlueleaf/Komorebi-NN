@@ -99,7 +99,8 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
             try:
                 *kernels, send = opened.kernels()
                 log = str(opened.log.path)  # a card's failure names it
-                _C.open_cards(split_from, *opened.queue, send, kernels, log)
+                told = opened.waited, opened.ended, session.said
+                _C.open_cards(split_from, *opened.queue, send, kernels, log, *told)
             except BaseException:
                 opened.close()
                 raise
@@ -168,7 +169,8 @@ def cards():
 
 
 def synchronize(device=None):
-    """Waits until every queued call is done."""
+    """Waits until every queued call is done. Raises for a call that did not end: once
+    it is given up, or the cards' run has ended."""
     _C.synchronize()
 
 

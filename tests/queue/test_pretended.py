@@ -23,6 +23,44 @@ TRAINING = """
     y[:, ::16].sum().backward()
     optimizer.step()
 """
+GIVEN_UP = """
+    from pretended import LATE, SAID
+    from torch import nn
+    layer, other = (nn.Linear(64, 64, device="tt") for _ in range(2))
+    optimizer = torch.optim.{}(layer.parameters(), lr=0.1)
+    x = torch.zeros(32, 64, device="tt")
+    for step in range(4):
+        layer(x).sum().backward()
+        if step == 2:  # the next call writes a gradient in place
+            LATE.add(calls[-1] + 1)
+            layer.weight.grad.mul_(2)
+        try:
+            optimizer.step()
+            optimizer.zero_grad()
+        except RuntimeError as error:
+            assert step == 2 and "given up" in str(error), error
+            break
+        assert step < 3, "the step after it went on"
+        if step == 2:
+            break
+    x + 1  # any call: no read, no wait
+    assert len(SAID) == 1 and "mul" in SAID[0] and "in 20 s and was given up" in SAID[0]
+    x + 1
+    for use in (lambda: layer(x), lambda: layer.weight + 1, layer.weight.cpu):
+        try:
+            use()
+        except RuntimeError as error:
+            assert "given up" in str(error), error
+        else:
+            raise AssertionError("a weight made of it was used")
+    other(x), layer.bias + 1  # not made of it
+    try:
+        torch.tt.synchronize()
+    except RuntimeError as error:
+        assert "given up" in str(error)
+    else:
+        raise AssertionError("synchronize() was quiet")
+"""
 ONE_ROW = """
     import torch.nn.functional as F
     def of(*shape):
@@ -202,6 +240,31 @@ SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_a_script_is_planned(script):
     planned(script)
+
+
+def test_a_close_lets_go_of_the_session():
+    """What the queue asks holds the session: kept to the process's end, by a tensor
+    that stays, it would be reported as leaked."""
+    planned("""
+        import gc, weakref
+        import pretended
+        from komorebi_nn import _C
+        kept = torch.zeros(32, 32, device="tt") + 1
+        torch.tt.synchronize()
+        held = weakref.ref(pretended.ASKED.pop())
+        assert held() is not None
+        _C.close()
+        gc.collect()
+        assert held() is None
+        open_pretended()
+        torch.zeros(32, 32, device="tt") + 1
+    """)
+
+
+@pytest.mark.parametrize("optimizer", ["SGD", "AdamW"])
+def test_a_step_given_up_fails_its_weights(optimizer):
+    """A gradient given up: its weights fail, written in place as they are; no more."""
+    planned(GIVEN_UP.format(optimizer))
 
 
 @pytest.mark.parametrize("name", ["SDXL", "FLUX", "QWEN", "VIT_HUGE"])
