@@ -1194,6 +1194,21 @@ namespace nn::plan {
         }
     }
 
+    // Bytes of a map's batches, whole 4096; 0 where it lists pieces to copy too, whose
+    // room lies at the arena's end. made: of its outputs' pages, one of each.
+    inline uint32_t batches_of(
+        const MapHead& head, const std::vector<MapInput>& reads, uint32_t made
+    ) {
+        uint32_t bytes = made;
+        for (const MapInput& read : reads) {
+            if (read.reading == kHeld || walked(read.reading)) {
+                return 0;
+            }
+            bytes += kPageItems << item_shift(read.type);
+        }
+        return (kBatches * head.batch * bytes + 4095) / 4096 * 4096;
+    }
+
     inline int64_t parts_of(int64_t count, int64_t part) {
         return (count + part - 1) / part;
     }
@@ -1506,6 +1521,7 @@ namespace nn::plan {
         command.cores = bands * std::min(card.cores / bands, each);
         MapHead head;
         std::memcpy(&head, command.block.data(), sizeof(head));
+        command.room = batches_of(head, feed.reads, page_bytes);
         for (const MapOutput& write : writes) {
             command.cuts.push_back([head, first = write.first, size = command.cores](
                 uint32_t rank, Patches& made

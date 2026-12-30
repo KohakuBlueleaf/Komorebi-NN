@@ -285,7 +285,12 @@ class _Planned:
             self.commands.append(
                 (
                     (load.program, load.words[0], int(made.handler), at + cores),
-                    (back.program, back.words[0], own.handlers["clear"]),
+                    (
+                        back.program,
+                        back.words[0],
+                        own.handlers["clear"],
+                        own.handlers["settle"],
+                    ),
                 )
             )
         self._calls = {}

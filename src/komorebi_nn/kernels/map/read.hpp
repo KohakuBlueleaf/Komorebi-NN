@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include <type_traits>
+
 #include "../common/compose.hpp"
 #include "../common/nn_abi.h"
 #include "../common/tokens.hpp"
@@ -80,12 +82,18 @@ namespace nn {
         bool listed_ = false;
     };
 
-    template <typename Core>
+    // Of a kernel that begins with every token its own and ends when all are taken.
+    struct NoWay {};
+
+    template <typename Core, typename Way = NoWay>
     class MapReader {
     public:
+        static constexpr bool kGoesAhead = !std::is_same_v<Way, NoWay>;
+
         // The block's words lie at `arena` + kBlockAt.
-        MapReader(Core& core, uint32_t arena, const MapTokens& tokens) :
+        MapReader(Core& core, uint32_t arena, const MapTokens& tokens, Way way = {}) :
             core_(core),
+            way_(way),
             arena_(arena),
             tokens_(tokens),
             block_(arena + kBlockAt),
@@ -114,6 +122,14 @@ namespace nn {
                 }
             }
             return finish();
+        }
+
+        // Leaves the command with its last batches still to be made and written: its
+        // room is `need` bytes at `place` of the arena.
+        void leave(uint32_t place, uint32_t need) {
+            // two commands' always fit
+            static_assert(2 * (kBatches * kMapOutputs + 1) <= 66);
+            way_.leave(place, need, out_ * block_.head->outputs + 1, 0);
         }
 
     protected:
@@ -166,6 +182,9 @@ namespace nn {
         bool finish() {
             if (!give(core_, tokens_.work, kEnd)) {
                 return false;
+            }
+            if constexpr (kGoesAhead) {
+                return lists_.finish();
             }
             for (; out_ != 0; --out_) {
                 if (!written()) {
@@ -424,6 +443,11 @@ namespace nn {
         // Waits until the oldest batch's outputs are written.
         bool written() {
             uint32_t word = 0;
+            if constexpr (kGoesAhead) {
+                if (!way_.settled() && !way_.told(false)) {
+                    return false;
+                }
+            }
             for (uint32_t i = 0; i < block_.head->outputs; ++i) {
                 if (!take(core_, tokens_.freed, word)) {
                     return false;
@@ -452,6 +476,7 @@ namespace nn {
         };
 
         Core& core_;
+        Way way_;
         const uint32_t arena_;
         const MapTokens tokens_;
         const Block block_;
@@ -471,23 +496,33 @@ namespace nn {
         return block.bytes != 0 && block.bytes <= kBlockBytes;
     }
 
-    // Mover A's part of `map`; `load`: MapReader::run's.
-    template <typename Core, typename Load>
+    // Mover A's part of `map`; `load`: MapReader::run's. batches: the bytes of its
+    // batches, behind which it needs nothing of the arena's `all`; 0: it needs all.
+    template <typename Core, typename Way, typename Load>
     __attribute__((noinline)) bool read_map(
         Core& core,
         const km::Block& block,
-        uint32_t arena,
+        uint32_t base,
+        uint32_t batches,
+        uint32_t all,
+        Way way,
         const MapTokens& tokens,
         uint32_t rank,
         uint32_t size,
         Load load
     ) {
         NN_PART();
-        if (!keep_block(block, arena)) {
+        const uint32_t need = batches == 0 ? all : kDataAt + batches;
+        uint32_t place = 0;
+        if (!way.claim(need, all, place) || !keep_block(block, base + place)) {
             return false;
         }
-        MapReader<Core> reader(core, arena, tokens);
-        return reader.run(rank, size, load);
+        MapReader<Core, Way> reader(core, base + place, tokens, way);
+        if (!reader.run(rank, size, load)) {
+            return false;
+        }
+        reader.leave(place, need);
+        return true;
     }
 
 }  // namespace nn

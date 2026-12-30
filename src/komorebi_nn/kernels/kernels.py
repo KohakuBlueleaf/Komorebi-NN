@@ -55,7 +55,7 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../contract/movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
@@ -165,7 +165,7 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/movers.hpp"
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const km::Block block = movement.block(command);
@@ -267,7 +267,7 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/backward_movers.hpp"
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const km::Block block = movement.block(command);
@@ -374,7 +374,7 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/long_movers.hpp"
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const km::Block block = movement.block(command);
@@ -473,7 +473,7 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../norm/grad_movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
@@ -532,7 +532,7 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../norm/group_movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
@@ -598,7 +598,7 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../norm/group_movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
@@ -664,7 +664,7 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../window/movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
@@ -734,6 +734,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../common/poison.hpp"
+            if (!nn::alone(movement, left_a)) {
+                return false;
+            }
             nn::fill_arena(get_write_ptr(arena), kFieldArenaPageBytes, command.a0);
             if (!movement.wait([&] {
                 return nn::at_first(results_a) && nn::at_first(results_b);
@@ -767,7 +770,9 @@ class Kernels(
             """
             #include "../../common/leave.hpp"
             #include "../../exchange/send.hpp"
-            return nn::send_pages(movement, command, get_write_ptr(arena), ready, freed) &&
+            const uint32_t at = get_write_ptr(arena);
+            return nn::alone(movement, left_a) &&
+                nn::send_pages(movement, command, at, ready, freed) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[self.arena, self.ready, self.freed, self.left_a, self.left_b],

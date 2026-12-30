@@ -64,9 +64,20 @@ namespace nn {
         );
     }
 
-    // `give` and `take` are one function for all kernels of a mover: each holds a wait
-    // and its give-up, and what the compiler copies into its callers grows with every
-    // one.
+    // `give` and `take` are one function for all kernels of a mover, and share one
+    // wait: each holds its give-up, and what the compiler copies into its callers grows
+    // with every one.
+
+    // Waits until a buffer holds `least` to `most` tokens; false: gave up.
+    template <typename Core>
+    __attribute__((noinline)) bool holds(
+        Core& core, uint32_t buffer, uint32_t least, uint32_t most
+    ) {
+        return core.wait([&] {
+            const uint32_t there = unread(buffer);
+            return there >= least && there <= most;
+        });
+    }
 
     // This CPU pushes a token, one word; false: gave up.
     template <typename Core>
@@ -74,9 +85,7 @@ namespace nn {
         core.produce(buffer);
         const uint32_t pages = get_local_cb_interface(buffer).fifo_num_pages;
         NN_SPAN(kRoom);
-        if (!core.wait([&] {
-            return unread(buffer) < pages;
-        })) {
+        if (!holds(core, buffer, 0, pages - 1)) {
             return false;
         }
         *l1_words(get_write_ptr(buffer)) = word;
@@ -90,9 +99,7 @@ namespace nn {
     inline bool await(Core& core, uint32_t buffer, uint32_t count) {
         core.consume(buffer);
         NN_SPAN(kToken);
-        return core.wait([&] {
-            return unread(buffer) >= count;
-        });
+        return holds(core, buffer, count, ~0u);
     }
 
     // The next token's word, taken out of the buffer; false: gave up.
