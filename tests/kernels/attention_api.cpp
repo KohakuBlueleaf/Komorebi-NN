@@ -117,6 +117,11 @@ int nn_strip(int i) {
         std::memcpy(&p, command.block.data(), sizeof(p));
         return p.strip;
     }
+    if (command.kernel == Kernel::attention_long_backward) {
+        nn::LongBackward p;
+        std::memcpy(&p, command.block.data(), sizeof(p));
+        return p.strip;
+    }
     return 0;
 }
 }

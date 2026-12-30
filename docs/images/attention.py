@@ -270,7 +270,7 @@ def panel_backward(s, y):
     for k in range(rows):
         s.rect(gx - 44, gy + k * side, 34, side - 2, c[Q][1], c[Q][0], rx=2)
     s.text(gx - 50, gy + high / 2 - 4, "q, g", 12, c[Q][0], True, anchor="end")
-    s.text(gx - 50, gy + high / 2 + 12, "6 rows", 11.5, c["mute"], anchor="end")
+    s.text(gx - 50, gy + high / 2 + 12, f"{rows} rows", 11.5, c["mute"], anchor="end")
     for k in range(keys):
         s.rect(gx + k * side, gy - 32, side - 2, 24, c[KV][1], c[KV][0], rx=2)
     s.text(gx, gy - 40, "k, v: 8 key tiles", 12, c[KV][0], True)
@@ -316,10 +316,15 @@ def panel_backward(s, y):
         S,
         lines(
             KERNEL + "backward.hpp",
-            ("ok = weigh() && settled();", True, "P and D", "a block of pairs"),
+            (
+                "ok = weigh() && settled() && center();",
+                True,
+                "P and D",
+                "a block of pairs",
+            ),
             None,
-            ("    add_rows(i != 0);", False, "dq"),
-            ("    add_keys(!turns.begins || w_.causal);", False, "dk, dv"),
+            ("    add_rows();", False, "dq"),
+            ("    add_keys(!turns.begins || clears, p_.keys);", False, "dk, dv"),
         ),
         limit=END,
     )
@@ -329,8 +334,10 @@ def panel_backward(s, y):
     whole = spots[-1][1] + 16 * 2048
     scale = (END - LEFT) / whole
     names = {
-        "p": (S, "P, bf16", "6 x 8 tiles"),
-        "d": (S, "D, bf16", "6 x 8 tiles"),
+        "rows": (Q, "q and g", "two turns"),
+        "p": (S, "P, bf16", "5 x 8 tiles"),
+        "d": (S, "D, bf16", "5 x 8 tiles"),
+        "turned": (Q, "", ""),
         "dq": ("b", "dq", "fp32"),
         "sums": ("b", "dk, dv, fp32", "8 keys x 4"),
         "keys": (KV, "k and v", "two blocks"),
@@ -338,17 +345,7 @@ def panel_backward(s, y):
     }
     s.rect(LEFT, top, spots[0][1] * scale - 1.5, 40, c[Q][1], c[Q][0], rx=3)
     middle = LEFT + spots[0][1] * scale / 2
-    s.text(
-        middle, top + 17, "q, g, out, l of the rows", 12, None, True, anchor="middle"
-    )
-    s.text(
-        middle,
-        top + 33,
-        "two turns of 6 rows, and q, g turned",
-        11.5,
-        c["mute"],
-        anchor="middle",
-    )
+    s.text(middle, top + 17, "l, m", 12, None, True, anchor="middle")
     ends = [at for _, at in spots[1:]] + [whole]
     for (name, at), after in zip(spots, ends, strict=True):
         hue, title, size = names[name]
@@ -367,8 +364,8 @@ def panel_backward(s, y):
     s.text(
         LEFT,
         top + 76,
-        "With fewer heads than cores a head's rows are shared out, and a reduction adds"
-        " what each core has for dk and dv.",
+        "With fewer heads than cores a head's rows are shared out, and those cores add up"
+        " dk and dv. Long keys take two commands.",
         12,
         c["mute"],
     )
@@ -395,11 +392,6 @@ def panel_times(s, y):
         if k == 0:
             s.text(LEFT, ry + 35, "examples/diffusion.py", 12, c["mute"])
         for (x, _), one, more in zip(columns, times[::2], times[1::2], strict=True):
-            if one is None:
-                s.text(x, ry + 17, "in ranges of keys: not measured yet", 12, c["mute"])
-                s.rect(x, ry + 25, room, 17, c["g"][1], rx=2)
-                s.text(x + room + 8, ry + 38, micro(more), 12, c["mute"])
-                continue
             part = max(room * one / more, 1.5)
             s.rect(x, ry + 4, part, 17, c[S][0], rx=2)
             s.text(x + part + 8, ry + 17, micro(one), 12, c[S][0], True)

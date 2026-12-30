@@ -17,7 +17,10 @@ namespace knn::face::kept {
     struct Call {
         std::vector<uint64_t> words;
         std::unique_ptr<const Listed> list;  // null: it cannot be kept
-        std::vector<bool> defined;           // which results are tensors
+        // Each result: one of the list's, a number of a draw, or no tensor.
+        enum class Kind : uint8_t { none, listed, drawn };
+        std::vector<Kind> results;
+        std::vector<int64_t> sizes;  // those among the results
     };
 
     namespace {
@@ -218,6 +221,21 @@ namespace knn::face::kept {
         put(static_cast<uint64_t>(device.type()) << 32 | uint32_t(device.index()));
     }
 
+    void Words::add(const c10::SymInt& size) {
+        const auto known = size.maybe_as_int();
+        fine = fine && known.has_value();
+        put(known.value_or(0));
+    }
+
+    void Words::add_drawn(const at::Tensor& number) {
+        if (!number.defined() || !number.is_cpu()) {
+            return add(number);
+        }
+        fine = fine && number.scalar_type() == at::kLong && number.numel() == 1;
+        put(4);
+        drawn_.push_back(number);
+    }
+
     uint64_t Words::hash() const {
         uint64_t made = count_;
         for (const uint64_t word : words()) {
@@ -268,17 +286,28 @@ namespace knn::face::kept {
     }
 
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words) {
-        auto made = call.list->run_new(words.inputs());
+        auto made = call.list->run_new(words.inputs(), words.drawn());
         if (!made) {
             return std::nullopt;
         }
         ++store().given;
+        auto& [listed, drawn] = *made;
         std::vector<at::Tensor> all;
-        size_t next = 0;
-        for (const bool defined : call.defined) {
-            all.push_back(defined ? std::move((*made)[next++]) : at::Tensor());
+        size_t next = 0, number = 0;
+        for (const Call::Kind kind : call.results) {
+            all.push_back(
+                kind == Call::Kind::listed
+                    ? std::move(listed[next++])
+                    : kind == Call::Kind::drawn
+                        ? std::move(drawn[number++])
+                        : at::Tensor()
+            );
         }
         return all;
+    }
+
+    const std::vector<int64_t>& sizes_of(const Call& call) {
+        return call.sizes;
     }
 
     uint64_t numbers_used() {
@@ -367,6 +396,10 @@ namespace knn::face::kept {
                 recorder_->know(static_cast<const CardStorage&>(*base.storage));
             }
         }
+        for (const at::Tensor& number : words.drawn()) {
+            const int place = static_cast<int>(recorder_->known.size());
+            recorder_->known.emplace(number.data_ptr<int64_t>(), place);
+        }
         Recorder::current() = recorder_.get();
     }
 
@@ -381,16 +414,35 @@ namespace knn::face::kept {
         ++store().refused;
     }
 
-    void Keeper::done(const std::vector<at::Tensor>& outputs) {
+    void Keeper::done(
+        const std::vector<at::Tensor>& outputs, std::vector<int64_t> sizes
+    ) {
         Recorder::current() = nullptr;
         const std::unique_ptr<Recorder> recorder = std::move(recorder_);
         auto call = std::make_shared<Call>();
         call->words.assign(words_.words().begin(), words_.words().end());
         bool keeps = recorder->broken().empty() && recorder->steps() != 0;
+        call->sizes = std::move(sizes);
         std::vector<Note> notes;
+        std::vector<at::Tensor> drawn;
         for (const at::Tensor& t : outputs) {
-            call->defined.push_back(t.defined());
+            if (keeps && t.defined() && t.is_cpu()) {  // a draw's seed or offset
+                call->results.push_back(Call::Kind::drawn);
+                keeps = (
+                    t.scalar_type() == at::kLong && t.numel() == 1 &&
+                    recorder->told.contains(t.data_ptr<int64_t>())
+                );
+                drawn.push_back(t);
+                continue;
+            }
+            call->results.push_back(
+                t.defined() ? Call::Kind::listed : Call::Kind::none
+            );
             if (!keeps || !t.defined()) {
+                continue;
+            }
+            if (t.numel() == 0 && is_new(t)) {  // it holds nothing: one of many
+                notes.push_back(Note::of(t));
                 continue;
             }
             keeps = t.is_privateuseone();
@@ -412,11 +464,10 @@ namespace knn::face::kept {
             }
         }
         if (keeps) {
-            call->list = std::make_unique<const Listed>(
-                *recorder,
-                std::move(inputs_),
-                std::move(notes),
-                std::vector<at::Tensor>{}
+            call->list = (
+                std::make_unique<const Listed>(
+                    *recorder, std::move(inputs_), std::move(notes), drawn
+                )
             );
         }
         ++(keeps ? store().kept : store().refused);

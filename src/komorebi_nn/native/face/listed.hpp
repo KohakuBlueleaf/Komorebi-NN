@@ -69,7 +69,9 @@ namespace knn::face {
         // The same into `outputs`, with nothing written yet, for inputs that are known
         // to lie as they did; or into new ones. False or none: there is no room.
         bool run_into(Given given, Given outputs) const;
-        std::optional<Tensors> run_new(Given given) const;
+        std::optional<std::pair<Tensors, Tensors>> run_new(
+            Given given, const Tensors& numbers
+        ) const;
 
         size_t steps() const {
             return list_.steps.size();

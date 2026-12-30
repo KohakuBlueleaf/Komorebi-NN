@@ -5,6 +5,7 @@
 //     g++ -std=c++20 -O2 docs/measure/plans.cpp -o plans && ./plans
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
 #include "../../src/komorebi_nn/kernels/plan/attention.hpp"
@@ -83,17 +84,19 @@ int main() {
             const AttentionBackward p = block_of<AttentionBackward>(command);
             std::printf(
                 "BACKWARD = {'commands': %zu, 'cores': %u, 'heads': %u, "
-                "'block': (%u, %u),\n    'memory': [('p', %u), ('d', %u), ('dq', %u), "
-                "('dk, dv', %u), ('keys', %u), ('out', %u)]}\n",
+                "'block': (%u, %u),\n    'memory': [('rows', %u), ('keys', %u), "
+                "('p', %u), ('d', %u), ('turned', %u), ('dq', %u), "
+                "('sums', %u), ('out', %u)]}\n",
                 commands.size(), command.cores, p.runs, p.block_rows, p.block_keys,
-                p.at_p, p.at_d, p.at_dq, p.at_sums, p.at_keys, p.at_out
+                p.at_held, p.at_cast, p.at_p, p.at_d, p.at_turned, p.at_dq, p.at_sums,
+                p.at_out
             );
         }
     }
     commands.clear();
     const View x = View::whole(store(kBf16, {kImages, kTokens, kWidth}));
     const View rstd = View::whole(store(kFp32, {kImages, kTokens, 1}));
-    if (plan_rows(x, nullptr, nullptr, 1e-6, x, nullptr, rstd, card, commands)) {
+    if (plan_rows(x, nullptr, nullptr, false, 1e-6, x, nullptr, rstd, card, commands)) {
         const RowNorm p = block_of<RowNorm>(commands.at(0));
         std::printf(
             "NORM = {'cores': %u, 'rows': %u, 'wide': %u, 'held': %u}\n",
@@ -101,12 +104,16 @@ int main() {
         );
     }
     // one call of each other family (docs/measure/families.py)
-    const char* names[] = {"copy",      "blocks",  "map",     "reduce",   "product",
-                           "attention", "normalize", "scatter", "backward", "sort"};
+    const std::map<Kernel, const char*> names{
+        {Kernel::move_copy, "copy"}, {Kernel::move_blocks, "blocks"},
+        {Kernel::map, "map"},        {Kernel::reduce, "reduce"},
+        {Kernel::scatter, "scatter"}, {Kernel::sort, "sort"},
+        {Kernel::reduce_tiles, "reduce_tiles"}
+    };
     const auto told = [&](const char* name) {
         std::printf("%s = [", name);
         for (const Command& command : commands) {
-            const char* kernel = names[int(command.kernel)];
+            const char* kernel = names.at(command.kernel);
             std::printf("('%s', %u), ", kernel, command.cores);
         }
         std::printf("]\n");

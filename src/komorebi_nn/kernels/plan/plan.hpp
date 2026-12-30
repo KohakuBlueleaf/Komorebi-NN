@@ -39,7 +39,8 @@ namespace nn::plan {
         window,
         reduce_tiles,
         scan_tiles,
-        topk_tiles
+        topk_tiles,
+        attention_long_backward
     };
 
     // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`

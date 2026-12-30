@@ -620,29 +620,31 @@ namespace nn::vec {
         }
     }
 
-    // Tile 2 = the state's m, tile 1's, less tile 0, -r in every column of a row: the
-    // pass's mean of g v^T under P, m + r.
-    inline void means() {
+    // Tile 0 = scale (tile 0 + tile 1 times tile 2), whose columns are all alike.
+    inline void add_shares(uint32_t scale) {
+        load_bits(L6, scale);
         each_band([] {
-            TTI_SFPLOAD(L7, 0, kStay, 64 + 2);
+            TTI_SFPLOAD(L7, 0, kStay, 128);
 #pragma GCC unroll 4
             for (uint32_t i = 0; i < 4; ++i) {
                 const uint32_t at = (i >> 1) * 16 + (i & 1) * 2;
                 TT_SFPLOAD(L0, 0, kStay, at);
-                TTI_SFPMOV(0, L0, L1, 1);  // r
-                TTI_SFPMAD(L7, kOne, L1, L2, 0);
+                TT_SFPLOAD(L1, 0, kStay, 64 + at);
+                TTI_SFPMAD(L1, L7, L0, L0, 0);
+                TTI_SFPMUL(L0, L6, kZero, L0, 0);
                 TTI_SFPNOP;
-                TT_SFPSTORE(L2, 0, kStay, 128 + at);
+                TT_SFPSTORE(L0, 0, kStay, at);
             }
         });
     }
 
-    // The state's m = tile 1's largest of a row: a mean in its first column, among
-    // -1e30s.
-    inline void take_means() {
+    // The state's m less tile 0, whose columns are all alike.
+    inline void move_mean() {
         each_band([] {
-            TTI_SFPLOAD(L0, 0, kStay, 64);
-            row_maximum();
+            TTI_SFPLOAD(L0, 0, kStay, kState + 2);
+            TTI_SFPLOAD(L1, 0, kStay, 0);
+            TTI_SFPMAD(L0, kOne, L1, L0, 2);
+            TTI_SFPNOP;
             TTI_SFPSTORE(L0, 0, kStay, kState + 2);
         });
     }

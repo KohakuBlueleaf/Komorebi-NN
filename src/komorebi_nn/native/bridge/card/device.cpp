@@ -1331,9 +1331,7 @@ namespace knn {
     bool CardDevice::attends_backward(
         DType dtype, const Dims& q, const Dims& v, bool plain
     ) const {
-        return (
-            attends(dtype, q, v, plain) && plan::fits_backward(q[0], v[0], q[1], v[1])
-        );
+        return (attends(dtype, q, v, plain) && plan::fits_backward(q[1], v[1]));
     }
 
     nn::Fidelity CardDevice::attention_phases() {
