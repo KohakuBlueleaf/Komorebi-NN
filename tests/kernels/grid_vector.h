@@ -142,9 +142,10 @@ namespace nn::vec {
         largest_ = 0;
     }
 
-    inline void largest() {
-        for (uint32_t i = 0; i < 1024; ++i) {
-            largest_ = std::max(largest_, std::fabs(grid::dst()[0][i]));
+    template <uint32_t tiles>
+    void largest() {
+        for (uint32_t i = 0; i < 1024 * tiles; ++i) {
+            largest_ = std::max(largest_, grid::dst()[i / 1024][i % 1024]);
         }
     }
 

@@ -131,22 +131,26 @@ namespace nn::vec {
         });
     }
 
-    // The largest magnitude of each lane over the elements of tile 0, kept in L6 over
-    // calls: a NaN of either sign stays the largest.
+    // The largest of each lane over tiles 0 .. tiles - 1, kept in L6 over calls.
     inline void clear_largest() {
         TTI_SFPMOV(0, kZero, L6, 0);
     }
 
+    template <uint32_t tiles>
     inline void largest() {
+        TTI_SFPMOV(0, L6, L0, 0);
         each_band([] {
-#pragma GCC unroll 4
-            for (uint32_t i = 0; i < 4; ++i) {
-                TT_SFPLOAD(L0, 0, kStay, (i >> 1) * 16 + (i & 1) * 2);
-                TTI_SFPSETSGN(0, 0, 0, 1);  // the sign off
-                TTI_SFPSWAP(0, L6, L0, 1);  // L6 the larger
+            constexpr uint32_t offsets[4] = {0, 2, 16, 18};
+#pragma GCC unroll 12
+            for (uint32_t i = 0; i < 4 * tiles; ++i) {
+                TT_SFPLOADMACRO(
+                    (2 << 2) | (1 + (i & 1)), 0, kStay, 64 * (i / 4) + offsets[i % 4]
+                );
                 TTI_SFPNOP;
             }
+            TTI_SFPNOP;
         });
+        TTI_SFPMOV(0, L0, L6, 0);
     }
 
     // L0 = the largest of its eight lanes of a row, in all of them.

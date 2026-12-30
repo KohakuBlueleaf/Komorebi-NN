@@ -14,7 +14,8 @@ namespace nn {
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
     constexpr uint32_t kBlockSteps = 4;            // of a block of keys, at most
     constexpr uint32_t kStates = kBlockSteps + 1;  // a row's that are kept
-    constexpr uint32_t kTurnRows = 13;             // of a turn
+    constexpr uint32_t kNorms = 4;  // the rows' of a run, and of three steps of keys
+    constexpr uint32_t kTurnRows = 13;  // of a turn
 
     // Pages of a batch of heads: two loops at most, so that a command's words stay few.
     struct HeadPages {
@@ -142,7 +143,7 @@ namespace nn {
         uint32_t at_lse, at_line;
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_table, at_row;   // with a raw mask: its heads' RowTable; its rows
-        uint32_t at_norm;            // a tile the largest norm of rows is read from
+        uint32_t at_norm;  // kNorms tiles: the norms of rows, of steps of keys
         // The short form takes a block of keys while the bits of the largest |q row|^2
         // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
         int32_t short_limit;

@@ -261,7 +261,7 @@ namespace nn::plan {
         place(p.at_k, kKeySlots * uint64_t(slot_bytes(p)));
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
-        place(p.at_norm, kSumBytes);
+        place(p.at_norm, kNorms * kBf16Tile);
         return at <= arena;
     }
 
