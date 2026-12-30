@@ -301,10 +301,11 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 
 | Call | Script |
 |---|---|
-| all of those below, results and gradients | `split_in_torch.py` |
+| all of those below but random numbers and a user's kernels, results and gradients | `split_in_torch.py` |
 | maps, casts, fills | `maps_in_torch.py` |
 | copies, concatenations, writes to views | `moves_in_torch.py` |
-| reductions, norms of many tensors | `reductions_in_torch.py` (the first dimension), `shared_in_torch.py` |
+| reductions | `reductions_in_torch.py` (the first dimension), `shared_in_torch.py` |
+| norms of many tensors | `split_in_torch.py` alone |
 | the normalisations, softmax | `layouts_in_torch.py`, `norms_in_torch.py` (the first dimension) |
 | products and convolutions | `shared_in_torch.py` (the weights' gradients), `layouts_in_torch.py` (linear), `in_a_row.py` |
 | average pooling, resizing | `split_in_torch.py` alone |
@@ -317,7 +318,7 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 | random numbers | `randoms_in_torch.py` |
 | `nonzero` and masks | `scans_in_torch.py`; it is gathered first, never split |
 | kernels of a user's own | `own_on_card.py`; their tensors are whole on every card |
-| what the cards add up, alone and several at once | `shared_in_torch.py`, `models_in_torch.py` |
+| what the cards add up, alone and several at once | `shared_in_torch.py`; `models_in_torch.py`, against one card |
 
 A new kernel gets a line in `split_in_torch.py`, and a row here. The host device runs the same scripts and finds what
 is wrong above the kernels, but it takes every tensor to lie in rows: images go other ways there than on the cards.
