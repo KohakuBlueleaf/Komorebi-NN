@@ -57,20 +57,20 @@ replaces both sets. A freed range of memory keeps the sets of the storages that 
 and a new storage starts with them (rule 3): nothing waits when memory is freed or taken.
 For rule 2 the entry names the other cards, and the thread reads their word of the status page.
 
-**Who waits.** The thread gives a card's commands to the dispatcher in the order of their calls,
-and every core takes them one after another by itself (Komorebi's `ordered=True`). A call of
-one card is *chained*: the thread gives it at once, and its cores wait before they read, cast or
-write (`nn::enter`). The queue writes into the command which of the card's commands before it
-those are, as distances: bit *d* for the *d*-th before it. A core reads from the first core of its
-row whether every core has left that command, its writes acknowledged. A command whose cores
-write into one another's memory (`exclusive`) waits so for all before it. A command that one of
-these has itself waited for is not asked for again (`Queue::before`). What is done on another card
-(rule 2) no core sees: for that the thread waits, and with it what comes after, while the cores
-still wait for this card's commands by themselves. So does it for a transfer, and for a program
-of one's own (`Queue::alone`), which waits for every call. A call that has no command on a card
-is looked through there: who waits for it waits for what it waited for; if that is another card,
-the thread waits until the call is done. Nobody can wait in a ring: a core waits only for commands before its own, and
-the oldest one can always go on.
+**Who waits.** The thread gives a card's commands to the dispatcher in the order of their calls, and
+every core takes them one after another by itself (Komorebi's `ordered=True`). A call of one card is
+*chained*: the thread gives it at once, and its cores wait before they read, cast or write
+(`nn::wait_before`); what is the core's own they prepare before that. The queue writes into the
+command which of the card's commands before it those are, as distances: bit *d* for the *d*-th
+before it. A core reads from the first core of its row whether every core has left that command, its
+writes acknowledged. A command whose cores write into one another's memory (`exclusive`) waits so
+for all before it. A command that one of these has itself waited for is not asked for again
+(`Queue::before`). What is done on another card (rule 2) no core sees: for that the thread waits,
+and with it what comes after, while the cores still wait for this card's commands by themselves. So
+does it for a transfer, and for a program of one's own (`Queue::alone`), which waits for every call.
+A call that has no command on a card is looked through there: who waits for it waits for what it
+waited for; if that is another card, the thread waits until the call is done. Nobody can wait in a
+ring: a core waits only for commands before its own, and the oldest one can always go on.
 
 `tests/queue/test_queue.py` runs the thread's own code on simulated cards that end commands in
 any order, each reading its inputs at one moment and writing its output in two later ones.

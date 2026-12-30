@@ -10,7 +10,14 @@
 namespace nn {
 
     // Until every core has left the commands before this one that it needs
-    // (KNQ_A_BEFORE): neither mover reads an operand, casts or writes earlier.
+    // (KNQ_A_BEFORE): neither mover reads an operand, casts or writes earlier, nor looks
+    // at a word that other cores write.
+    // What needs none of them goes before it, for that wait hides it: mover A takes its
+    // room (alone(), or a Way's claim()), and then the core's own room and tokens are
+    // this command's: its block and tables, the addresses it will read, compute's
+    // set-up. A word that others count up is cleared where the last count has come, at
+    // the command's end: at its begin another core may have counted already.
+    // tests/kernels/ahead.cpp has this order.
     template <typename Core>
     inline bool wait_before(Core& core, const km_command_t& command) {
         NN_SPAN_OF(kTaken, command.sequence);
@@ -104,11 +111,6 @@ namespace nn {
             core.consume(freed);
             core.consume(drained);
         }
-
-        // The first line of mover A in a kernel that goes ahead; claim() comes next.
-        static bool enter(Core& core, const km_command_t& command) {
-            return wait_before(core, command);
-        }
     };
 
     // Mover A has the whole arena and every token buffer for itself: what a kernel
@@ -144,7 +146,7 @@ namespace nn {
     // Mover A's, in a kernel that does not go ahead.
     template <typename Core>
     inline bool enter(Core& core, const km_command_t& command, uint32_t left_a) {
-        return wait_before(core, command) && nn::alone(core, left_a);
+        return nn::alone(core, left_a) && wait_before(core, command);
     }
 #endif
 

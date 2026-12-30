@@ -172,8 +172,12 @@ namespace nn {
     public:
         using Rounds<Core, Way>::Rounds;
 
-        // The part of core `rank` of `size`; false: it gave up.
-        bool run(const MapHead& head, bool odd, uint32_t rank, uint32_t size) {
+        // The part of core `rank` of `size`, its first read after before(); false: it
+        // gave up.
+        template <typename Before>
+        bool run(
+            const MapHead& head, bool odd, uint32_t rank, uint32_t size, Before before
+        ) {
             const PagePart* part = reinterpret_cast<const PagePart*>(&head + 1);
             const MapShare share = share_of(head, rank, size);
             const uint32_t bytes = head.made;
@@ -188,6 +192,9 @@ namespace nn {
                 to.begin(part->target, part->first_to, page);
             };
             begin(at);
+            if (!before()) {
+                return false;
+            }
             uint32_t rest = part->pages - at;
             for (uint32_t left = share.count; left != 0;) {
                 const uint32_t turn = this->turn_;
@@ -288,19 +295,25 @@ namespace nn {
         }
 
         // The outputs' pages that core `rank` of `size` makes. `load` brings the code
-        // of rare steps; compute waits for it once it has the block. False: it gave up.
-        template <typename Load>
-        bool run(uint32_t rank, uint32_t size, Load load) {
+        // of rare steps; compute waits for it once it has the block. before() lets the
+        // first read be asked for. False: it gave up.
+        template <typename Load, typename Before>
+        bool run(uint32_t rank, uint32_t size, Load load, Before before) {
             const MapHead& head = *block_.head;
-            if (
-                !prepare() || !give(core_, tokens_.work, arena_ + kBlockAt | kWorkBlock)
-            ) {
+            prepare();
+            if (!give(core_, tokens_.work, arena_ + kBlockAt | kWorkBlock)) {
                 return false;
             }
             if ((head.asks & kRareCode) && !load()) {
                 return false;
             }
             const MapShare share = share_of(head, rank, size);
+            if (!before()) {
+                return false;
+            }
+            if (holds_) {
+                ask_held();
+            }
             for (uint32_t i = 0; i < share.runs; ++i) {
                 const uint32_t first = share.first + i * share.step;
                 if (!make(first, first + share.count)) {
@@ -404,15 +417,9 @@ namespace nn {
             return reinterpret_cast<Move*>(arena_ + kMovesAt)[input];
         }
 
-        // The composed inputs' moves written out, the held elements asked for.
-        bool prepare() {
-            const MapHead& head = *block_.head;
-            const uint8_t* at = block_.sources;
-            // the kept pages lie behind the batches, their numbers before them
-            kept_ = reinterpret_cast<Kept*>(arena_ + kDataAt + kBatches * areas_.end);
-            uint32_t room = reinterpret_cast<uint32_t>(kept_ + kMostKept);
-            uint32_t slots = 0;
-            for (uint32_t i = 0; i < head.inputs; ++i) {
+        // The elements that serve all pages.
+        __attribute__((noinline)) void ask_held() {
+            for (uint32_t i = 0; i < block_.head->inputs; ++i) {
                 const MapInput& input = block_.inputs[i];
                 if (input.reading == kHeld) {
                     const uint32_t shift = item_shift(input.type);
@@ -424,8 +431,21 @@ namespace nn {
                         held_at(i),
                         64
                     );
-                    holds_ = true;
                 }
+            }
+        }
+
+        // The composed inputs' moves written out.
+        void prepare() {
+            const MapHead& head = *block_.head;
+            const uint8_t* at = block_.sources;
+            // the kept pages lie behind the batches, their numbers before them
+            kept_ = reinterpret_cast<Kept*>(arena_ + kDataAt + kBatches * areas_.end);
+            uint32_t room = reinterpret_cast<uint32_t>(kept_ + kMostKept);
+            uint32_t slots = 0;
+            for (uint32_t i = 0; i < head.inputs; ++i) {
+                const MapInput& input = block_.inputs[i];
+                holds_ |= input.reading == kHeld;
                 if (!walked(input.reading)) {
                     continue;
                 }
@@ -464,7 +484,6 @@ namespace nn {
             for (uint32_t i = 0; i < slots; ++i) {
                 kept_[i] = {~0u, 0};
             }
-            return true;
         }
 
         // Pages [first, first + count) of every input, from page `at` of the batch on.
@@ -668,8 +687,9 @@ namespace nn {
     }
 
     // Mover A's part of `map`. batches: its bytes of the arena's `all`, 0: it needs
-    // all; as_they_are: the block is of PageParts; odd: PageMover's.
-    template <typename Core, typename Way, typename Load>
+    // all; as_they_are: the block is of PageParts; odd: PageMover's. before(): waits for
+    // the commands whose pages this one reads or writes over (common/leave.hpp).
+    template <typename Core, typename Way, typename Load, typename Before>
     __attribute__((noinline)) bool read_map(
         Core& core,
         const km::Block& block,
@@ -682,7 +702,8 @@ namespace nn {
         bool odd,
         uint32_t rank,
         uint32_t size,
-        Load load
+        Load load,
+        Before before
     ) {
         NN_PART();
         const uint32_t need = batches == 0 ? all : kDataAt + batches;
@@ -697,7 +718,7 @@ namespace nn {
                     const_cast<const uint32_t*>(block.words)
                 )
             );
-            if (!mover.run(head, odd, rank, size)) {
+            if (!mover.run(head, odd, rank, size, before)) {
                 return false;
             }
             mover.leave(place, need);
@@ -707,7 +728,7 @@ namespace nn {
             return false;
         }
         MapReader<Core, Way> reader(core, base + place, tokens, way);
-        if (!reader.run(rank, size, load)) {
+        if (!reader.run(rank, size, load, before)) {
             return false;
         }
         reader.leave(place, need);

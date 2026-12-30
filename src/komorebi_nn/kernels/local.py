@@ -347,9 +347,6 @@ class Local(
             #include "../../common/leave.hpp"
             #include "../../map/read.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::Way<km::Movement>::enter(movement, command)) {
-                return false;
-            }
             const uint32_t at = get_write_ptr(arena), all = nn::kArenaLeast;
             km::Reader& core = movement;
             const nn::Way way(movement, left_a, freed, drained);
@@ -359,6 +356,9 @@ class Local(
             const auto load = [&] {
                 return km::overlay_members_held(control, number) ||
                     km::Overlay(movement, NN_RARE_STEPS).load();
+            };
+            const auto before = [&] {
+                return nn::wait_before(movement, command);
             };
             const nn::MapTokens tokens{work, freed, drained, ready};
             const uint32_t batches = command.a0;
@@ -375,7 +375,8 @@ class Local(
                 command.sequence % 2 != 0,
                 rank,
                 size,
-                load
+                load,
+                before
             );
             """,
             takes=[

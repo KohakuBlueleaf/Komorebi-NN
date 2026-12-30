@@ -45,6 +45,7 @@ namespace {
     std::vector<std::array<int64_t, 5>> may;
     uint32_t arena_at = 0;
     uint64_t strays = 0;
+    bool may_read = true;  // whether a map's before() has let it read
 
     // Counts an access of the image's bytes from `at` on that is no storage's, or
     // whose other end is not in the arena.
@@ -107,6 +108,7 @@ namespace nn {
 
 inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
     look(from, to, bytes, false);
+    strays += !may_read;
     std::memcpy(reinterpret_cast<void*>(uintptr_t(to)), image + from, bytes);
 }
 
@@ -610,9 +612,17 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
         if (static_cast<Kernel>(kernel) == Kernel::map) {
             std::memcpy(l1 + nn::kBlockAt, block, bytes);
             nn::MapReader<Core> reader(core, arena, {kWork, kFreed, kDrained});
-            fine = reader.run(rank, cores, [] {
-                return true;
-            });
+            may_read = false;
+            fine = reader.run(
+                rank,
+                cores,
+                [] {
+                    return true;
+                },
+                [] {
+                    return may_read = true;
+                }
+            );
         } else {
             nn::Move move;
             std::memcpy(&move, block, sizeof(move));

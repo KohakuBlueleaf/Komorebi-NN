@@ -59,6 +59,14 @@ program of a load at once: as three programs, each with its own slots, they took
   (`common/ahead.h`, which `tests/kernels/ahead.cpp` runs off the card). Every other handler
   settles that first: `nn::enter(core, command, left_a)`; on mover A the form without `left_a`
   does not compile.
+- A command that waits for others (queue.md) waits as late as it can. Its block, its room in the
+  arena, compute's set-up and the addresses it will read are the core's own, so mover A does
+  those first and calls `nn::wait_before` in front of its first read of an operand: in `map`
+  from inside `read_map`, elsewhere at the end of `nn::enter`, so that a handler may take
+  `nn::alone`, prepare, and call `nn::wait_before` itself. Behind the wait stay the operands,
+  everything written to another core or to DRAM, and every word that other cores write. Such a
+  word is cleared at a command's end, not at its begin: the others may have counted by then.
+  `ahead.cpp` runs this order too, with cores that write into one another's arena.
 - A program is loaded only when every buffer is even, so the handler `settle` comes before the
   load of a class of the user's own, the one place where a program changes in a session.
 - Each handler's part of a mover is a function of its own that is not inlined: together their
