@@ -17,7 +17,6 @@ namespace nn {
     // belong to a command: its number mod 8. The queue keeps no more of them open.
     constexpr uint32_t kFlowOpen = 8;
     constexpr uint32_t kFlowRounds = 6;  // of a tree: 64 cores of a line at most
-    constexpr uint32_t kGiven = 2;       // tokens of states that wait to be sent
 
     enum FlowWord : uint32_t {
         kFlowCame,    // blocks of keys the core before has handed on

@@ -36,7 +36,7 @@ namespace grid {
         kStepped,
         kCame,
         kMade,
-        kGivenOn,
+        kSummed,
         kLeftA,
         kLeftB,
         kTokens,  // from here on a format alone
@@ -46,7 +46,7 @@ namespace grid {
         kOthers
     };
 
-    constexpr uint32_t kPages[kTokens] = {2, 16, 16, 2, 16, 1, 1, 2, 1, 1};
+    constexpr uint32_t kPages[kTokens] = {2, 16, 16, 2, 16, 1, 1, 1, 1, 1};
 
     // A transfer of a mover: when it lands it is counted off its id.
     struct Transfer {

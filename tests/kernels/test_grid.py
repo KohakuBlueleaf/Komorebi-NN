@@ -1,7 +1,7 @@
 """Attentions of the real planner, run by the product's own movers and compute on a grid
 of cores over a stand-in for tt-metal: a thread for each of a core's five CPUs, reads
-and writes that land late, up to twenty calls in a row. Every CPU must end, and every
-number be what float64 makes of the inputs."""
+and writes that land late, up to twenty calls in a row, the shapes models use first.
+Every CPU must end, and every number be what float64 makes of the inputs."""
 
 import shutil
 import subprocess
@@ -32,7 +32,7 @@ HEADERS = (
 
 
 def build(folder, changed=None):
-    """The program and its libraries; `changed`: a file of attention/, text, other text."""
+    """The program and its libraries; `changed`: (attention/ file, text, other text)."""
     compiler = shutil.which("g++") or pytest.skip("no C++ compiler")
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
@@ -74,7 +74,7 @@ def ran(made, trials):
 
 
 def test_every_cpu_ends_and_every_number_is_right(tmp_path):
-    code, said = ran(build(tmp_path), 100)
+    code, said = ran(build(tmp_path), 40)
     assert code == 0, said
 
 
@@ -84,10 +84,14 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
         # a block of keys is handed on before the core after has room for it
         ("flow_movers.hpp", "words_.told(kFlowRoom) < passed_ + 1", "false"),
         # its place is filled again while compute still reads it
+        ("flow_movers.hpp", "used - before_ - at_.tokens()", "0"),
+        # the core after is told of a block that has not left: it may hear of it first
+        ("flow_movers.hpp", "noc_index, kTagPass\n                )) {", "0, 0)) {"),
+        # tokens asked for as one item: they may lie over the end of their ring
         (
-            "flow_movers.hpp",
-            "values_.given() - unread(ready_) - (before_ + at_.tokens())",
-            "0",
+            "attend.hpp",
+            "wait_front<false>(buffer, have + 1)",
+            "wait_front(buffer, have + 1)",
         ),
         # compute adds states that have not come
         (

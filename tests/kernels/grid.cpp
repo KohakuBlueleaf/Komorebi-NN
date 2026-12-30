@@ -25,7 +25,7 @@ namespace {
     using CpuRuns = void (*)(
         grid::Core*, grid::Card*, uint32_t, uint32_t, const uint32_t*, uint32_t
     );
-    constexpr uint32_t kMost = 24, kBankBytes = 64 << 20;  // cores
+    constexpr uint32_t kMost = 120, kBankBytes = 64 << 20;  // cores
     CpuRuns g_cpus[kMost][5];
     grid::Card g_card;
     uint32_t g_next = 4096;
@@ -153,7 +153,20 @@ namespace {
         }
     }
 
-    Call made(std::mt19937& random, uint32_t cores) {
+    // Calls that models make, on a whole grid: heads, queries, keys. The first trials.
+    constexpr uint32_t kUsual[][3] = {
+        {1, 1, 4096},
+        {10, 1, 4096},
+        {10, 1, 1024},
+        {10, 1024, 77},
+        {10, 4096, 77},
+        {10, 512, 512},
+        {20, 256, 256},
+        {20, 128, 128}
+    };
+
+    // A call of random shapes, or the one `usual`.
+    Call made(std::mt19937& random, uint32_t cores, const uint32_t* usual) {
         const auto one_of = [&](std::initializer_list<uint32_t> of) {
             return of.begin()[random() % of.size()];
         };
@@ -162,11 +175,19 @@ namespace {
         c.share = one_of({1, 1, 1, 2});
         c.heads = c.share * one_of({1, 2, 3, 5});
         c.queries = one_of({1, 1, 7, 32, 64, 77, 130, 200});
-        c.keys = one_of({1, 20, 32, 77, 96, 128, 300, 512, 700});
+        c.keys = one_of({1, 20, 32, 77, 96, 128, 300, 512, 700, 1024, 4096});
         c.width = one_of({32, 64, 40});
         c.value = one_of({32, 64, 64, 96});
         c.kind = Call::Kind(random() % Call::kKinds);
         c.with_lse = random() % 2;
+        if (usual != nullptr) {
+            c.batch = c.share = 1;
+            c.heads = usual[0];
+            c.queries = usual[1];
+            c.keys = usual[2];
+            c.width = c.value = 64;
+            c.kind = Call::kPlain;
+        }
         c.scale = 1 / std::sqrt(double(c.width));
         const auto heads = [&](uint32_t tokens, uint32_t many, uint32_t width) {
             std::vector<int64_t> shape{c.batch, tokens, int64_t(many) * width};
@@ -324,7 +345,8 @@ namespace {
         );
     }
 
-    // Lets the cores' transfers land: reads in any order, writes in their own.
+    // Lets the cores' transfers land: reads in any order, writes in their own; a wake
+    // has a command buffer of its own and may overtake the writes given before it.
     void land(
         grid::Core* cores, uint32_t count, std::atomic<bool>& over, uint32_t seed
     ) {
@@ -346,9 +368,8 @@ namespace {
                     if (list.empty()) {
                         continue;
                     }
-                    const size_t at = (
-                        read ? random() % std::min<size_t>(8, list.size()) : 0
-                    );
+                    size_t at = random() % std::min<size_t>(8, list.size());
+                    at = read || list[at].bytes == 0 ? at : 0;
                     const grid::Transfer now = list[at];
                     if (now.bytes == 0) {
                         reinterpret_cast<std::atomic<uint32_t>*>(place(now.to))
@@ -422,11 +443,15 @@ int main(int count, char** given) {
     for (int trial = 0; trial < trials; ++trial) {
         std::mt19937 random(first + trial);
         g_next = 4096;
-        const uint32_t cores = 1 + random() % kMost;
+        const uint32_t at = first + trial;
+        const uint32_t* usual = at < std::size(kUsual) ? kUsual[at] : nullptr;
+        const uint32_t cores = (
+            usual != nullptr || random() % 4 == 0 ? kMost : 1 + random() % 24
+        );
         std::vector<Call> all;
         const uint32_t many = random() % 4 == 0 ? 9 + random() % 12 : 1 + random() % 4;
         for (uint32_t n = many; n != 0; --n) {
-            all.push_back(made(random, cores));
+            all.push_back(made(random, cores, usual));
             const Call& c = all.back();
             // Told first: a CPU that fails ends the program.
             std::printf(

@@ -49,7 +49,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         }
 #else
         if (!nn::bring_values(
-            movement, p, base, words, kReadyB, kCame, kGivenOn, kMade
+            movement, p, base, words, kReadyB, kCame, kSummed, kMade
         ) ||
             !nn::leave(movement, kLeftA, kLeftB)) {
             fail("gave up");
@@ -59,9 +59,8 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
 #else
         km::Compute compute;
         nn::Ready ready{
-            kWords, kReadyA, kReadyB, kPacked, kOthers, kCame, kMade, kStepped
+            kWords, kReadyA, kReadyB, kPacked, kSummed, kCame, kMade, kStepped
         };
-        ready.given = kGivenOn;
         if (!nn::make_attention(
             compute,
             me,

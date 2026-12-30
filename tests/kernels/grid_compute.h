@@ -122,10 +122,14 @@ namespace km {
             return word;
         }
 
+        // As on a card, an item's pages must lie in one piece; a token is no item.
         template <bool item = true>
         bool wait_front(uint32_t buffer, uint32_t pages) const {
             if (CPU != 0) {
                 return handed(0) != 0;
+            }
+            if (item) {
+                fits(interfaces[buffer].fifo_rd_ptr, buffer, pages);
             }
             wait_for(
                 [&] {
@@ -140,6 +144,7 @@ namespace km {
 
         bool reserve_back(uint32_t buffer, uint32_t pages) const {
             if (CPU == 2) {
+                fits(interfaces[buffer].fifo_wr_ptr, buffer, pages);
                 wait_for(
                     [&] {
                         const uint32_t held = (
@@ -151,6 +156,13 @@ namespace km {
                 );
             }
             return true;
+        }
+
+    private:
+        static void fits(uint32_t at, uint32_t buffer, uint32_t pages) {
+            if (at + pages * grid::kRingPage > interfaces[buffer].fifo_limit) {
+                fail("asks for pages that do not lie in one piece");
+            }
         }
     };
 }  // namespace km

@@ -465,17 +465,23 @@ namespace nn {
                     pass();
                 }
                 sent_ = true;
+                told_ = !at_.goes_on();
                 return true;
             }
-            if (static_cast<int32_t>(
-                values_.given() - unread(ready_) - (before_ + at_.tokens())
-            ) < 0 ||
-                (
-                    at_.goes_on() &&
-                    !ncrisc_noc_nonposted_write_with_transaction_id_sent(
-                        noc_index, kTagPass
-                    )
+            if (!told_) {
+                // a wake has a command buffer of its own: once the block has left, or
+                // it could be there first
+                if (!ncrisc_noc_nonposted_write_with_transaction_id_sent(
+                    noc_index, kTagPass
                 )) {
+                    return false;
+                }
+                words_.wake(run.after, kFlowCame);
+                told_ = true;
+                return true;
+            }
+            const uint32_t used = values_.given() - unread(ready_);
+            if (static_cast<int32_t>(used - before_ - at_.tokens()) < 0) {
                 return false;
             }
             before_ += at_.tokens();
@@ -507,7 +513,6 @@ namespace nn {
                 from + at_.slot() * each, words_.noc_of(at_.run.after, to), bytes
             );
             noc_async_write_set_trid(0);
-            words_.wake(at_.run.after, kFlowCame);
             ++passed_;
         }
 
@@ -516,7 +521,8 @@ namespace nn {
         const Values& values_;
         const uint32_t arena_, ready_;
         BlockWalk at_;
-        bool going_, sent_ = false;
+        bool going_;
+        bool sent_ = false, told_ = false;  // the block, and the core after of it
         uint32_t passed_ = 0;
         uint32_t before_ = 0;  // tokens of the blocks before this one
     };

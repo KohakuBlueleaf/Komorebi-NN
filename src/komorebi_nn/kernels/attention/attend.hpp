@@ -94,7 +94,7 @@ namespace nn {
             uint32_t buffer, uint32_t& have, uint32_t count
         ) {
             while (have < count) {
-                if (!NN_TIMED(kChunkB, compute_.wait_front(buffer, have + 1))) {
+                if (!NN_TIMED(kChunkB, compute_.wait_front<false>(buffer, have + 1))) {
                     return false;
                 }
                 ++have;
@@ -132,7 +132,7 @@ namespace nn {
                 return false;
             }
             use(ready_.a, keys_there_, 1);
-            if (p_.across > 1 && !compute_.reserve_back(ready_.given, kGiven)) {
+            if (p_.across > 1 && !compute_.reserve_back(ready_.summed, 1)) {
                 return false;
             }
             run_ = run;
@@ -757,7 +757,7 @@ namespace nn {
                 for (uint32_t row = 0; row < run_.count; ++row) {
                     if (tree.gives(row, t)) {
                         const uint32_t at = last_state(row * p_.states);
-                        PACK((give(compute_, ready_.given, at)));
+                        PACK((give(compute_, ready_.summed, at)));
                     }
                 }
                 bool come = false;

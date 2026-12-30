@@ -22,7 +22,8 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias; sums packed, whole, come; what is added; an
+    # Tokens: parts of a, of b; a bias; sums packed, whole (an
+    # attention's: a row's state, to be handed on), come; what is added; an
     # attention's result (of its gradients, one of the two places for them); a product's
     # results for mover A, for mover B.
     ready_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
@@ -202,8 +203,7 @@ class Kernels(
                 rank,
                 nn::address_of(arena),
                 {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made, stepped,
-                 0, 0, 0, given}
+                {words, ready_a, ready_b, packed, summed, came, made, stepped}
             );
             """,
             takes=[
@@ -216,7 +216,6 @@ class Kernels(
                 self.summed,
                 self.came,
                 self.made,
-                self.given,
                 self.a_bf16,
                 self.b_bf16,
                 self.b_bfp8,
@@ -249,7 +248,7 @@ class Kernels(
                     words,
                     ready_b,
                     came,
-                    given,
+                    summed,
                     made
                 ) || !nn::leave(movement, left_a, left_b)) {
                 return false;
@@ -261,7 +260,7 @@ class Kernels(
                 self.flow,
                 self.ready_b,
                 self.came,
-                self.given,
+                self.summed,
                 self.made,
                 self.left_a,
                 self.left_b,
