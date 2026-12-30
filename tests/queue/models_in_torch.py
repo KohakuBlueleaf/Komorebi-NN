@@ -45,8 +45,16 @@ MODELS = {  # what makes it, whether it reads text, and whether under autocast
 }
 
 
-def gradients(name, batch):
-    """The loss of a model, always the same one, and its gradients by name."""
+def batches():
+    """Images and text, each with its labels: always the same."""
+    torch.manual_seed(0)
+    text = torch.randint(0, LETTERS, (64, CONTEXT + 1))
+    images = torch.rand(128, 3, 32, 32), torch.randint(0, 10, (128,))
+    return images, (text[:, :-1], text[:, 1:])
+
+
+def backward(name, batch):
+    """A model, always the same one, after one backward pass, and its loss."""
     make, reads, autocast = MODELS[name]
     torch.manual_seed(1)
     model = make().to("tt")
@@ -55,16 +63,19 @@ def gradients(name, batch):
         y = model(x).float()
         loss = F.cross_entropy(y.flatten(0, -2), labels.flatten())
     loss.backward()
+    return model, loss
+
+
+def gradients(name, batch):
+    """The loss of a model and its gradients by name."""
+    model, loss = backward(name, batch)
     found = {n: p.grad.float().cpu().numpy() for n, p in model.named_parameters()}
     return loss.item(), found
 
 
 def on(cards, names):
     """gradients() of the models on so many cards."""
-    torch.manual_seed(0)
-    text = torch.randint(0, LETTERS, (64, CONTEXT + 1))
-    images = torch.rand(128, 3, 32, 32), torch.randint(0, 10, (128,))
-    batch = images, (text[:, :-1], text[:, 1:])
+    batch = batches()
     komorebi_nn.mesh(range(cards))
     try:
         return {name: gradients(name, batch) for name in names}
