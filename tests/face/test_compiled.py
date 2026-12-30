@@ -223,5 +223,10 @@ def test_a_check_fails_what_reads_the_value():
     ours, good = torch.compile(call), torch.tensor([1, 3], device="tt")
     for a, b in zip(call(good), ours(good), strict=True):
         assert torch.equal(a, b)
-    with pytest.raises(RuntimeError, match="outside a dim of size 1"):
-        ours(good * 2)[0].cpu()
+    try:
+        ours(good.cpu() * 2)
+    except RuntimeError:
+        with pytest.raises(RuntimeError, match="outside a dim of size 1"):
+            ours(good * 2)[0].cpu()
+    else:  # torch 2.10 and 2.11 leave the check out of what they compile, on any device
+        assert torch.equal(ours(good * 2)[0].cpu(), ours(good.cpu() * 2)[0])
