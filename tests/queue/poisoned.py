@@ -369,6 +369,19 @@ def sorts(draw):
     return what, [values(sizes, dtype)], lambda x: [x.topk(few, d, largest).values]
 
 
+def long_topks(draw):
+    """Lines of several runs, most of whose elements a core leaves unsorted."""
+    sizes = [draw.randint(1, 9), draw.randint(1500, 60000)]
+    few = draw.choice((1, 50, 200, 1000))
+    x = values(sizes, draw.choice((F32, BF16)))
+
+    def call(x):  # places of equal values may differ: what lies there
+        most, places = x.topk(few)
+        return [most, x.gather(-1, places)]
+
+    return f"topk {sizes}, {few}", [x], call
+
+
 def scans(draw):
     sizes, dtype = shape(draw, draw.choice((1, 2, 3)), 1 << 16), floats(draw)
     d, kind = draw.randrange(len(sizes)), draw.choice(("cumsum", "cummax", "logcumsum"))
@@ -492,6 +505,7 @@ FAMILIES = {
     "norm": norms,
     "scatter": scatters,
     "sort": sorts,
+    "long topk": long_topks,
     "scan": scans,
     "tile scan": tile_scans,
     "nonzero": places,

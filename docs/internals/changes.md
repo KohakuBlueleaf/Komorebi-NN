@@ -77,6 +77,8 @@ over: the tinygrad device, the command line tools.
   forward; for the antialiased and some nearest ones the CPU's own (torch 2.15) is then not that of its forward.
 - The mean and deviation that `native_layer_norm` and its like return beside the result are float32 for bfloat16 too.
 - Equal values may come in another order from `topk`, `kthvalue`, `mode` and an unstable `sort`.
+- A running sum adds in fp32, where the CPU's adds in float64: that of 151,936 probabilities, which ends at 1, is up
+  to 2.4e-4 away from the exact one, and the CPU's 6e-8.
 - NaN and inf in a bf16 matmul, convolution or attention: the matrix unit has neither and takes
   them for numbers near 2^128. Of the elements torch has as NaN or inf about half come out as inf
   and the others as finite numbers, mostly above 1e37; in attention, with a NaN among the keys, half

@@ -14,7 +14,8 @@
 namespace nn {
 
 #if defined(TRISC_PACK)
-    constexpr uint32_t kFewItems = 24;  // sorted by insertion
+    constexpr uint32_t kLeastItems = 12;  // fewer are sorted by insertion
+    constexpr uint32_t kFewItems = 24;    // a digit: so few are sorted by their ranks
 
     inline bool real(uint8_t type) {
         return type == kBf16 || type == kFp32;
@@ -120,7 +121,8 @@ namespace nn {
         uint32_t *keys, *places;
     };
 
-    inline void sort_few(const Pairs& x, uint32_t n) {
+    // x in order, in place.
+    inline void insert_all(const Pairs& x, uint32_t n) {
         for (uint32_t i = 1; i < n; ++i) {
             const uint32_t key = x.keys[i], place = x.places[i];
             uint32_t j = i;
@@ -130,6 +132,35 @@ namespace nn {
             }
             x.keys[j] = key;
             x.places[j] = place;
+        }
+    }
+
+    // x to y in order: each key goes behind all that are less and the equal ones before
+    // it, which vectors count.
+    __attribute__((noinline)) void sort_few(
+        const Pairs& x, const Pairs& y, uint32_t n
+    ) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t key = x.keys[i];
+            uint32_t rank = 0;
+            for (uint32_t j = 0; j < i;) {
+                const size_t vl = __riscv_vsetvl_e32m4(i - j);
+                const Lanes some = __riscv_vle32_v_u32m4(x.keys + j, vl);
+                rank += (
+                    __riscv_vcpop_m_b8(__riscv_vmsleu_vx_u32m4_b8(some, key, vl), vl)
+                );
+                j += vl;
+            }
+            for (uint32_t j = i + 1; j < n;) {
+                const size_t vl = __riscv_vsetvl_e32m4(n - j);
+                const Lanes some = __riscv_vle32_v_u32m4(x.keys + j, vl);
+                rank += (
+                    __riscv_vcpop_m_b8(__riscv_vmsltu_vx_u32m4_b8(some, key, vl), vl)
+                );
+                j += vl;
+            }
+            y.keys[rank] = key;
+            y.places[rank] = x.places[i];
         }
     }
 
@@ -185,33 +216,186 @@ namespace nn {
         return true;
     }
 
+    // The least key that `k` of `n` reach; a key has `bits` bits.
+    inline uint32_t reached_by(
+        const uint32_t* keys, uint32_t n, uint32_t k, uint32_t bits
+    ) {
+        uint32_t least_key = 0;
+        for (uint32_t bit = bits; bit-- != 0;) {
+            const uint32_t below = least_key | ((1u << bit) - 1);
+            uint32_t found = 0;
+            for (uint32_t i = 0; i < n;) {
+                const size_t vl = __riscv_vsetvl_e32m4(n - i);
+                const Lanes x = __riscv_vle32_v_u32m4(keys + i, vl);
+                found += (
+                    __riscv_vcpop_m_b8(__riscv_vmsleu_vx_u32m4_b8(x, below, vl), vl)
+                );
+                i += vl;
+            }
+            if (found < k) {
+                least_key |= 1u << bit;
+            }
+        }
+        return least_key;
+    }
+
+    constexpr uint32_t kAbreast = 64;  // keys that the bound's groups take in turn
+
+    // Sets of kAbreast groups that a bound for the first `keep` of n is made of; 0:
+    // too few elements a group for it to leave many out.
+    inline uint32_t bound_sets(uint32_t n, uint32_t keep) {
+        const uint32_t sets = (keep + keep / 4 + kAbreast - 1) / kAbreast;
+        return n >= 4 * sets * kAbreast ? sets : 0;
+    }
+
+    // A key that at least `keep` of the n reach: the keep-th of the groups' least ones,
+    // which it leaves in `least_keys`.
+    __attribute__((noinline)) uint32_t bound_of(
+        const uint32_t* keys,
+        uint32_t n,
+        uint32_t keep,
+        uint32_t sets,
+        uint32_t bits,
+        uint32_t* least_keys
+    ) {
+        constexpr size_t vl = 16;
+        for (uint32_t set = 0; set < sets; ++set) {
+            const uint32_t* from = keys + set * kAbreast;
+            uint32_t* const to = least_keys + set * kAbreast;
+            Lanes a = __riscv_vle32_v_u32m4(from, vl);
+            Lanes b = __riscv_vle32_v_u32m4(from + 16, vl);
+            Lanes c = __riscv_vle32_v_u32m4(from + 32, vl);
+            Lanes d = __riscv_vle32_v_u32m4(from + 48, vl);
+            for (from += sets * kAbreast; from + kAbreast <= keys + n;) {
+                a = __riscv_vminu_vv_u32m4(a, __riscv_vle32_v_u32m4(from, vl), vl);
+                b = __riscv_vminu_vv_u32m4(b, __riscv_vle32_v_u32m4(from + 16, vl), vl);
+                c = __riscv_vminu_vv_u32m4(c, __riscv_vle32_v_u32m4(from + 32, vl), vl);
+                d = __riscv_vminu_vv_u32m4(d, __riscv_vle32_v_u32m4(from + 48, vl), vl);
+                from += sets * kAbreast;
+            }
+            __riscv_vse32_v_u32m4(to, a, vl);
+            __riscv_vse32_v_u32m4(to + 16, b, vl);
+            __riscv_vse32_v_u32m4(to + 32, c, vl);
+            __riscv_vse32_v_u32m4(to + 48, d, vl);
+        }
+        return reached_by(least_keys, sets * kAbreast, keep, bits);
+    }
+
+    // The keys before a bound with their places, and the places of the first ones equal
+    // to it, in order.
+    struct Bests {
+        const Pairs to;         // where they go; they may come from there
+        uint32_t* const equal;  // places
+        const uint32_t bound, keep;
+        uint32_t before = 0, equals = 0;
+
+        // The places of the keys are `first` and those after it.
+        __attribute__((noinline)) void take(
+            const uint32_t* keys, uint32_t first, uint32_t n
+        ) {
+            for (uint32_t i = 0; i < n;) {
+                const size_t vl = __riscv_vsetvl_e32m4(n - i);
+                const Lanes x = __riscv_vle32_v_u32m4(keys + i, vl);
+                const auto reach = __riscv_vmsleu_vx_u32m4_b8(x, bound, vl);
+                const uint32_t some = __riscv_vcpop_m_b8(reach, vl);
+                if (some != 0) {
+                    const Lanes at = (
+                        __riscv_vadd_vx_u32m4(__riscv_vid_v_u32m4(vl), first + i, vl)
+                    );
+                    const auto less = __riscv_vmsltu_vx_u32m4_b8(x, bound, vl);
+                    const uint32_t some_less = __riscv_vcpop_m_b8(less, vl);
+                    put(to.keys + before, x, less, some_less, vl);
+                    put(to.places + before, at, less, some_less, vl);
+                    before += some_less;
+                    if (some != some_less && equals < keep) {
+                        const auto same = __riscv_vmandn_mm_b8(reach, less, vl);
+                        put(equal + equals, at, same, some - some_less, vl);
+                        equals += some - some_less;
+                    }
+                }
+                i += vl;
+            }
+        }
+
+        // The equal ones behind the `before` others, sorted in `x`, up to `keep`.
+        void end(const Pairs& x) const {
+            for (uint32_t i = before, j = 0; i < keep; ++i, ++j) {
+                x.keys[i] = bound;
+                x.places[i] = equal[j];
+            }
+        }
+
+    private:
+        static void put(
+            uint32_t* to, const Lanes& x, const vbool8_t& which, uint32_t n, size_t vl
+        ) {
+            __riscv_vse32_v_u32m4(to, __riscv_vcompress_vm_u32m4(x, which, vl), n);
+        }
+    };
+
+    // x sorted, by way of y: where it is then.
+    inline Pairs sort_pairs(Pairs x, Pairs y, uint32_t n, uint32_t digits) {
+        if (n < kLeastItems) {
+            insert_all(x, n);
+            return x;
+        }
+        if (n <= kFewItems * digits) {
+            sort_few(x, y, n);
+            return y;
+        }
+        for (uint32_t d = 0; d < digits; ++d) {
+            if (sort_digit(x, y, n, 8 * d)) {
+                const Pairs was = x;
+                x = y;
+                y = was;
+            }
+        }
+        return x;
+    }
+
+    inline uint32_t digits_of(uint8_t type) {
+        return type == kU8 ? 1 : type == kBf16 ? 2 : 4;
+    }
+
+    // Pack's work: two sets of a run's keys and places.
+    inline Pairs work_of(uint32_t arena, uint32_t which) {
+        uint32_t* const at = reinterpret_cast<uint32_t*>(arena + kSortWorkAt);
+        return {at + 2 * which * kRunItems, at + (2 * which + 1) * kRunItems};
+    }
+
+    // Room for the places of `keep` equal ones and a vector more: the end of what is
+    // written, which is far shorter wherever a bound is made.
+    inline uint32_t* equals_of(const Pairs& out, uint32_t keep) {
+        return out.places + kRunItems - keep - 16;
+    }
+
     // The lines of a run or a group, sorted, their first `keep` side by side in `out`.
     inline void sort_lines(
         const Sort& call, const SortTask& task, uint32_t arena, const Pairs& out
     ) {
-        uint32_t* const work = reinterpret_cast<uint32_t*>(arena + kSortWorkAt);
-        const uint32_t digits = call.type == kU8 ? 1 : call.type == kBf16 ? 2 : 4;
+        const Pairs x = work_of(arena, 0), y = work_of(arena, 1);
+        const uint32_t digits = digits_of(call.type);
         const uint32_t n = task.count > 1 ? call.n : task.na;
         const uint32_t keep = least(n, call.keep), item = item_shift(call.type);
+        const uint32_t sets = bound_sets(n, keep);
         for (uint32_t line = 0; line < task.count; ++line) {
-            Pairs x{work, work + kRunItems};
-            Pairs y{work + 2 * kRunItems, work + 3 * kRunItems};
             const uint32_t from = task.a + (line * n << item);
             to_keys(from, x.keys, n, call.type, call.descending);
-            count_up(x.places, task.b, n);
-            if (n <= kFewItems) {
-                sort_few(x, n);
+            Pairs sorted = x;
+            if (sets != 0) {
+                const uint32_t bound = (
+                    bound_of(x.keys, n, keep, sets, 8 * digits, y.keys)
+                );
+                Bests bests{x, equals_of(out, keep), bound, keep};
+                bests.take(x.keys, task.b, n);
+                sorted = sort_pairs(x, y, bests.before, digits);
+                bests.end(sorted);
             } else {
-                for (uint32_t d = 0; d < digits; ++d) {
-                    if (sort_digit(x, y, n, 8 * d)) {
-                        const Pairs was = x;
-                        x = y;
-                        y = was;
-                    }
-                }
+                count_up(x.places, task.b, n);
+                sorted = sort_pairs(x, y, n, digits);
             }
-            copy_words(x.keys, out.keys + line * call.stride, keep);
-            copy_words(x.places, out.places + line * call.stride, keep);
+            copy_words(sorted.keys, out.keys + line * call.stride, keep);
+            copy_words(sorted.places, out.places + line * call.stride, keep);
         }
     }
 
