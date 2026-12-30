@@ -63,7 +63,8 @@ view of it that has the asked shape.
   `attends_backward` about each call, and makes what the device does not take of `matmul` and `softmax`
   (`face/attention.cpp`).
 - The face asks `Device::runs` about `conv_input_grad`, and makes it of `conv` where there is no kernel
-  (`face/convolution.cpp`): the gradient, spread by the stride, under the weight with its channels exchanged and its
+  (`face/convolution.cpp`): at a stride by the weight's phases, a `conv` with `Phases` and a `weigh` that shuffles its
+  images into one; else the gradient, spread by the stride, under the weight with its channels exchanged and its
   taps turned round. The gradients of a convolution over patches, whose windows do not overlap, are products.
 - `conv_weight_grad`'s result lies [.., O, C], a matrix for each of the kernel's taps, and is seen as the weight is.
 - The weight itself comes to lie so, and its optimizer's state with it. A map that writes all of a weight in place, and
@@ -238,7 +239,8 @@ view in its `Input`. `into` names a map writing in place.
 | weigh without weights in bf16, else gather | `upsample_nearest2d.vec` |
 | matmul with weights made by map | `_fft_r2c` `_fft_c2r` |
 | map and reduce | `_cdist_forward` `_pdist_forward` |
-| conv, conv_input_grad, conv_weight_grad | `convolution` `convolution_backward` |
+| conv, conv_input_grad, conv_weight_grad; at a stride conv by phases and weigh | `convolution` `convolution_backward` |
+| conv and weigh in bf16 with whole tiles of channels, else a view | `pixel_shuffle` `pixel_unshuffle` |
 | weigh in bf16, else conv with a weight of ones | `avg_pool1d` `avg_pool2d` `avg_pool3d` |
 | weigh in bf16, else conv_input_grad with a weight of ones | `avg_pool2d_backward` |
 | max_pool; scatter add | `max_pool1d` `max_pool2d` `max_pool3d` without places where no gradient needs them, `max_pool2d_with_indices` `max_pool3d_with_indices`; `max_pool2d_with_indices_backward` |

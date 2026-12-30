@@ -122,6 +122,29 @@ namespace knn {
         Dims stride, pad_low, pad_high, dilation;
     };
 
+    // A transposed convolution's weight [I, O / groups, ..] as one at stride 1 to
+    // `stride` images a dim: taps p, p + stride, .. make the pixels p, p + stride, ..
+    struct Phases {
+        int64_t groups = 0;  // of that convolution; 0: the weight is taken as it is
+        int64_t joined = 1;  // of the weight's own in each, with zeros between them
+        Dims stride, count;  // count: the phases made; those left out have no tap
+
+        int64_t all() const {
+            return count.count();
+        }
+
+        // The sizes [outputs, inputs, ..] of that convolution's weight.
+        Dims sizes(const Dims& weight) const {
+            Dims v{groups * all() * joined * weight[1], weight[0] / groups};
+            for (int d = 2; d < weight.size(); ++d) {
+                v.push_back((weight[d] + stride[d - 2] - 1) / stride[d - 2]);
+            }
+            return v;
+        }
+
+        bool operator==(const Phases&) const = default;
+    };
+
     // What a resizing or an average takes of an image, one Axis a spatial dim, whose
     // weights are multiplied; without weights it is the elements as they are, a tap
     // each. `id`: another for another.
@@ -130,10 +153,22 @@ namespace knn {
             int64_t in = 0, out = 0, taps = 0;
             std::vector<int32_t> from;  // [out, taps]: a place of in; -1: none
             std::vector<float> weight;
+            // Of so many places side by side each lies in a plane of its own, `each`
+            // channels in turn; the planes count with the last dim's the fastest.
+            int64_t in_planes = 1, out_planes = 1;
         };
 
         int64_t id = 0;
         std::vector<Axis> axes;
+        int64_t each = 0;  // 0: a plane's channels lie together
+
+        int64_t planes(bool out) const {
+            int64_t all = 1;
+            for (const Axis& axis : axes) {
+                all *= out ? axis.out_planes : axis.in_planes;
+            }
+            return all;
+        }
     };
 
     // What a product's result is made before it is written: `tail` of it. With a

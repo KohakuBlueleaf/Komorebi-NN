@@ -401,6 +401,33 @@ def resizings(draw):
     return f"interpolate {sizes} {how}", [x], lambda x: with_gradients(call, x)
 
 
+def shuffles(draw):
+    """An image made of several: a transposed convolution, pixel_shuffle and back."""
+    side = draw.choice((2, 2, 3, 4))
+    size = shape(draw, 2, sizes=(1, 7, 16, 32, 50))
+    if draw.random() < 0.3:
+        x = values([2, 32 * draw.choice((1, 2)) * side**2, *size], BF16)
+
+        def there_and_back(x):
+            y = F.pixel_shuffle(x, side)
+            return [y, F.pixel_unshuffle(y * 1, side)]
+
+        return f"pixel_shuffle {list(x.shape)} by {side}", [x], there_and_back
+    groups, k = draw.choice((1, 1, 2, 32)), draw.randint(1, 5)
+    inner, outer = (1, 1) if groups == 32 else (draw.choice((32, 40)), 32)
+    x = values([2, inner * groups, *size], BF16)
+    w = values([inner * groups, outer, k, k], BF16)
+    bias = [values([outer * groups], BF16)] * draw.choice((0, 1))
+    more = draw.randint(max(0, side - k), side - 1) if k < side else 0
+
+    def call(x, w, *bias):
+        return F.conv_transpose2d(x, w, *(bias or [None]), side, 0, more, groups)
+
+    what = f"conv_transpose2d {list(x.shape)} {list(w.shape)} stride {side} + {more}"
+    given = [x, w, *bias]
+    return what + f" groups {groups}", given, lambda *all: with_gradients(call, *all)
+
+
 def updates(draw):
     """An optimizer's step: maps written in place, many at once."""
     model = nn.Linear(*shape(draw, 2, sizes=SIZES[3:]))
@@ -434,6 +461,7 @@ FAMILIES = {
     "nonzero": places,
     "pool": pools,
     "resize": resizings,
+    "shuffle": shuffles,
     "optimizer": updates,
 }
 

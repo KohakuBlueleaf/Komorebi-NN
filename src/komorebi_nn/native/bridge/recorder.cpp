@@ -39,11 +39,21 @@ namespace knn {
         return slot;
     }
 
+    void Recorder::constant(const Tensor& tensor) {
+        slot_of_table(tensor);
+    }
+
+    bool Recorder::is_constant(const Tensor& tensor) const {
+        const auto at = slot_.find(static_cast<const CardStorage&>(*tensor.storage).id);
+        return at != slot_.end() && slots_[at->second].fixed != nullptr;
+    }
+
     void Recorder::copied(
         const Tensor& base,
         Placement at,
         const Dims& order,
         int bits,
+        const Phases& by,
         const Tensor& copy
     ) {
         const auto& to = static_cast<const CardStorage&>(*copy.storage);
@@ -52,7 +62,7 @@ namespace knn {
         }
         know(to);
         const uint64_t of = static_cast<const CardStorage&>(*base.storage).id;
-        copies_.push_back({to.id, of, base, at, order, bits});
+        copies_.push_back({to.id, of, base, at, order, bits, by});
         copies_.back().base.storage.reset();
     }
 
@@ -118,6 +128,9 @@ namespace knn {
         const auto at = slot_.find(static_cast<const CardStorage&>(*tensor.storage).id);
         if (at == slot_.end() || given_.contains(at->second)) {
             return at != slot_.end();
+        }
+        if (slots_[at->second].fixed != nullptr) {
+            return true;
         }
         return std::any_of(steps_.begin(), steps_.end(), [&](const auto& step) {
             return std::any_of(

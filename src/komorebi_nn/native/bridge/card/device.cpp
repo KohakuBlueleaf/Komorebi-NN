@@ -1485,7 +1485,8 @@ namespace knn {
         const Operand& out,
         const Operand& places,
         const plan::Windows::Key& key,
-        const std::function<plan::WindowTable()>& make
+        const std::function<plan::WindowTable()>& make,
+        int64_t each
     ) {
         constexpr size_t kMostWindows = 256;
         const std::lock_guard lock(products_lock_);  // until the call holds the table
@@ -1511,6 +1512,7 @@ namespace knn {
                     see(x),
                     see(out),
                     places.base ? &to : nullptr,
+                    each,
                     windows.of(key, make),
                     windows,
                     at,
@@ -1527,7 +1529,9 @@ namespace knn {
             const bool as_they_are = how.axes[0].weight.empty();
             for (size_t d = 0; d < how.axes.size(); ++d) {
                 const Weighing::Axis& a = how.axes[d];
-                axes[missing + d] = {a.in, a.out, a.taps, a.from, a.weight};
+                axes[missing + d] = {
+                    a.in, a.out, a.taps, a.from, a.weight, a.in_planes, a.out_planes
+                };
             }
             const auto way = as_they_are ? nn::kMoves : nn::kWeighs;
             return plan::WindowMaker(axes, way, nullptr).make();
@@ -1548,7 +1552,7 @@ namespace knn {
     void CardDevice::weigh(const Operand& x, const Weighing& how, const Operand& out) {
         const bool done = windowed("weigh", x, out, {}, {how.id}, [&] {
             return table_of(how);
-        });
+        }, how.each);
         if (!done) {
             throw std::runtime_error("weigh: a card's cores have less memory");
         }

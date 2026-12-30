@@ -8,6 +8,8 @@
 #include <numeric>
 
 #include <ATen/ExpandUtils.h>
+#include <ATen/ops/pixel_shuffle_compositeexplicitautogradnonfunctional_dispatch.h>
+#include <ATen/ops/pixel_unshuffle_compositeexplicitautogradnonfunctional_dispatch.h>
 
 #include "bridge/placing.hpp"
 #include "face/convolution.hpp"
@@ -40,11 +42,20 @@ namespace knn::face {
         // ---- what each place takes ----
 
         // Kinds of lists, the first of a key.
-        enum Taken : int64_t { kAverages, kAdaptive, kResized, kNearest };
+        enum Taken : int64_t {
+            kAverages,
+            kAdaptive,
+            kResized,
+            kNearest,
+            kShuffled,
+            kUnshuffled
+        };
 
         // What `make` lists, once a key: the calls of a model ask for the same again.
-        std::shared_ptr<const Weighing> kept(
-            const Sizes& key, const std::function<std::vector<Weighing::Axis>()>& make
+        std::shared_ptr<const Weighing> weighing(
+            const Sizes& key,
+            const std::function<std::vector<Weighing::Axis>()>& make,
+            int64_t each = 0
         ) {
             constexpr size_t kMost = 1024;
             static std::mutex lock;
@@ -58,7 +69,7 @@ namespace knn::face {
             if (made.size() >= kMost) {
                 made.clear();
             }
-            const auto how = std::make_shared<Weighing>(Weighing{++last, make()});
+            const auto how = std::make_shared<Weighing>(Weighing{++last, make(), each});
             made.emplace(key, how);
             return how;
         }
@@ -105,7 +116,9 @@ namespace knn::face {
             ) {
                 return false;
             }
-            const Input made = (bridge().weigh(input(batched(x, n)), *kept(key, make)));
+            const Input made = (
+                bridge().weigh(input(batched(x, n)), *weighing(key, make))
+            );
             if (!made) {
                 return false;
             }
@@ -1326,6 +1339,75 @@ namespace knn::face {
                 .contiguous();
         }
 
+        // ---- an image of several, and back ----
+
+        // Whether the image of `channels` channels, and `side`^2 with as many each,
+        // are made of one another by the device: whole tiles, bf16.
+        bool shuffles(const T& x, int64_t channels, int64_t side) {
+            return (
+                x.scalar_type() == at::kBFloat16 && (x.dim() == 3 || x.dim() == 4) &&
+                x.numel() != 0 && side > 1 && side < 256 && channels % 32 == 0
+            );
+        }
+
+        T pixel_shuffle(const T& x, int64_t side) {
+            const int64_t all = side * side;
+            if (
+                side > 0 && x.dim() >= 3 && x.size(-3) % all == 0 &&
+                shuffles(x, x.size(-3) / all, side)
+            ) {
+                const T whole = batched(x, 2);
+                const int64_t high = whole.size(2), wide = whole.size(3);
+                const Input made = shuffled(
+                    [&] {
+                        return bridge().dealt(input(whole), all, false);
+                    },
+                    {high, wide},
+                    {whole.size(0), whole.size(1) / all, high * side, wide * side},
+                    {0, 0},
+                    {1, 1, {side, side}, {side, side}},
+                    32
+                );
+                if (made) {
+                    const T y = face::make(made, x.scalar_type());
+                    return x.dim() == 3 ? y.squeeze(0) : y;
+                }
+            }
+            return at::compositeexplicitautogradnonfunctional::pixel_shuffle(x, side);
+        }
+
+        T pixel_unshuffle(const T& x, int64_t side) {
+            if (
+                side > 0 && x.dim() >= 3 && x.size(-1) % side == 0 &&
+                x.size(-2) % side == 0 && shuffles(x, x.size(-3), side)
+            ) {
+                const T whole = batched(x, 2);
+                const auto how = weighing(
+                    {kUnshuffled, whole.size(2), whole.size(3), side},
+                    [&] {
+                        std::vector<Weighing::Axis> axes;
+                        for (const int64_t size : {whole.size(2), whole.size(3)}) {
+                            Weighing::Axis axis{size, size, 1, {}, {}, 1, side};
+                            axis.from.resize(size);
+                            std::iota(axis.from.begin(), axis.from.end(), 0);
+                            axes.push_back(std::move(axis));
+                        }
+                        return axes;
+                    },
+                    32
+                );
+                if (const Input dealt = bridge().weigh(input(whole), *how)) {
+                    const T y = (
+                        face::make(
+                            bridge().dealt(dealt, side * side, true), x.scalar_type()
+                        )
+                    );
+                    return x.dim() == 3 ? y.squeeze(0) : y;
+                }
+            }
+            return at::compositeexplicitautogradnonfunctional::pixel_unshuffle(x, side);
+        }
+
         // ---- sampling at a grid ----
 
         // One coordinate in elements, brought inside as the padding mode asks.
@@ -1397,6 +1479,43 @@ namespace knn::face {
         }
 
     }  // namespace
+
+    Input shuffled(
+        const std::function<Input()>& made,
+        const Dims& lies,
+        const Dims& sizes,
+        const Dims& first,
+        const Phases& by,
+        int64_t each
+    ) {
+        const int n = first.size();
+        Sizes key{kShuffled, each};
+        for (int d = 0; d < n; ++d) {
+            const int64_t s = by.stride[d], count = by.count[d];
+            key.insert(key.end(), {lies[d], sizes[d + 2], first[d], s, count});
+        }
+        const auto how = weighing(
+            key,
+            [&] {
+                std::vector<Weighing::Axis> axes;
+                for (int d = 0; d < n; ++d) {
+                    const int64_t count = by.count[d], s = by.stride[d];
+                    Weighing::Axis axis{
+                        lies[d] * count, sizes[d + 2], 1, {}, {}, count
+                    };
+                    for (int64_t j = first[d]; j < first[d] + axis.out; ++j) {
+                        const bool there = j % s < count;
+                        axis.from.push_back(there ? j / s * count + j % s : -1);
+                    }
+                    axes.push_back(std::move(axis));
+                }
+                return axes;
+            },
+            each
+        );
+        Bridge& b = bridge();
+        return b.device().weighs(DType::bf16, *how) ? b.weigh(made(), *how) : Input{};
+    }
 
     KNN_OPS(m) {
         op(m, "avg_pool2d.out", &avg_pool_out<2>);
@@ -1501,6 +1620,8 @@ namespace knn::face {
         op(m, "col2im.out", &col2im_out);
         op_new(m, "col2im", &col2im_out);
         op(m, "channel_shuffle", &channel_shuffle);
+        op(m, "pixel_shuffle", &pixel_shuffle);
+        op(m, "pixel_unshuffle", &pixel_unshuffle);
     }
 
     KNN_COMPOSED(m) {

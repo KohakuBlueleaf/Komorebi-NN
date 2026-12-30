@@ -1,6 +1,8 @@
 // What pooling takes of the convolutions.
 #pragma once
 
+#include <functional>
+
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -14,6 +16,17 @@ namespace knn::face {
         const Window& win,
         int64_t groups,
         at::ScalarType dtype
+    );
+
+    // One image of those of `made`, `lies` large: pixel i is j / stride of image
+    // j % stride, j = i + first, or 0. Null, and `made` not asked: not on this device.
+    Input shuffled(
+        const std::function<Input()>& made,
+        const Dims& lies,
+        const Dims& sizes,
+        const Dims& first,
+        const Phases& by,
+        int64_t each
     );
 
 }  // namespace knn::face
