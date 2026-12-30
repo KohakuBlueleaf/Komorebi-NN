@@ -37,8 +37,10 @@ class Attention(nn.Module):
 
 
 def images():
-    """A small network over images: skips, norms of both kinds, both ways of scaling."""
-    down = nn.Sequential(nn.Conv2d(4, 32, 3, 2, 1), nn.BatchNorm2d(32), nn.SiLU())
+    """A small network over images: skips, norms of both kinds, both ways of scaling.
+    No bias before the batch norm: its gradient is zero but for rounding."""
+    first = nn.Conv2d(4, 32, 3, 2, 1, bias=False)
+    down = nn.Sequential(first, nn.BatchNorm2d(32), nn.SiLU())
     up = nn.Sequential(
         nn.Upsample(scale_factor=2), nn.Conv2d(32, 8, 3, 1, 1), nn.GroupNorm(2, 8)
     )
