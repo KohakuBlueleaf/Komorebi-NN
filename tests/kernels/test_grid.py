@@ -104,8 +104,8 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
         # tokens asked for as one item: they may lie over the end of their ring
         (
             "attend.hpp",
-            "wait_front<false>(buffer, count)",
-            "wait_front(buffer, count)",
+            "has_tokens<true>(compute_, buffer, count)",
+            "has_tokens(compute_, buffer, count)",
         ),
         # compute adds states that have not come
         (

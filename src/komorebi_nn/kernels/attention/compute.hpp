@@ -103,9 +103,15 @@ namespace nn {
 
         void pack_wide(bool wide) {
             if (wide != packs_wide_) {
-                pack_reconfig_data_format(wide ? left_ : wide_, wide ? wide_ : left_);
-                packs_wide_ = wide;
+                turn_pack();
             }
+        }
+
+        __attribute__((noinline, noclone)) void turn_pack() {
+            packs_wide_ = !packs_wide_;
+            pack_reconfig_data_format(
+                packs_wide_ ? left_ : wide_, packs_wide_ ? wide_ : left_
+            );
         }
 
         void pack_adds(bool adds) {
@@ -138,6 +144,13 @@ namespace nn {
             matmul_block_no_mop_fidelity<phases>(
                 left_, right_, a, b, to, turned, across, 1, inner
             );
+        }
+
+        // One for all products: it is far longer than a call.
+        __attribute__((noinline, noclone)) void begin_common(
+            bool turned, uint32_t across, uint32_t inner
+        ) {
+            begin_at<MathFidelity::HiFi2>(turned, across, inner);
         }
 
         __attribute__((noinline, noclone)) void begin_other(
@@ -176,7 +189,7 @@ namespace nn {
                 return;
             }
 #endif
-            begin_at<MathFidelity::HiFi2>(turned, across, inner);
+            begin_common(turned, across, inner);
         }
 
         void product(
@@ -244,12 +257,12 @@ namespace nn {
         }
 
         // Tells unpack that pack has written what it reads next.
-        bool settled() {
-            if (!compute_.reserve_back(ready_.packed, 1)) {
+        __attribute__((noinline, noclone)) bool settled() {
+            if (!has_room(compute_, ready_.packed)) {
                 return false;
             }
             cb_push_back(ready_.packed, 1);
-            if (!compute_.wait_front(ready_.packed, 1)) {
+            if (!has_tokens(compute_, ready_.packed)) {
                 return false;
             }
             cb_pop_front(ready_.packed, 1);

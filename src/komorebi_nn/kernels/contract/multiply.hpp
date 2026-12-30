@@ -79,7 +79,7 @@ namespace nn {
     private:
         bool wait(km::Compute& compute, uint32_t parts) {
             seen_ = parts;
-            return compute.wait_front<false>(buffer_, parts);
+            return has_tokens<true>(compute, buffer_, parts);
         }
 
         const uint32_t buffer_, parts_, each_;
@@ -164,7 +164,7 @@ namespace nn {
             }
             if (
                 plus && number % serves == 0 &&
-                !NN_TIMED(kToken, compute_.wait_front(ready_.bias, 1))
+                !NN_TIMED(kToken, has_tokens(compute_, ready_.bias))
             ) {
                 return false;
             }
@@ -222,7 +222,7 @@ namespace nn {
         bool room(bool by_a) {
             const uint32_t buffer = by_a ? ready_.made_a : ready_.made;
             const uint32_t tokens = kMadeTokens / places(by_a);
-            return NN_TIMED(kRoom, compute_.reserve_back(buffer, tokens));
+            return NN_TIMED(kRoom, has_room(compute_, buffer, tokens));
         }
 
         bool give_out(bool by_a) {
@@ -233,7 +233,7 @@ namespace nn {
         }
 
         bool pushed(uint32_t buffer) {
-            if (!compute_.reserve_back(buffer, 1)) {
+            if (!has_room(compute_, buffer)) {
                 return false;
             }
             cb_push_back(buffer, 1);
@@ -243,7 +243,7 @@ namespace nn {
         // Tells unpack that pack has written what it reads next.
         bool packed() {
             NN_SPAN(kUnits);
-            if (!pushed(ready_.packed) || !compute_.wait_front(ready_.packed, 1)) {
+            if (!pushed(ready_.packed) || !has_tokens(compute_, ready_.packed)) {
                 return false;
             }
             cb_pop_front(ready_.packed, 1);
@@ -252,7 +252,7 @@ namespace nn {
 
         // Copies `count` tiles from `from` of buffer `in` to `to` of `out`, transposed
         // or as they are.
-        void copy(
+        __attribute__((noinline, noclone)) void copy(
             uint32_t in,
             uint32_t from,
             uint32_t out,
@@ -781,7 +781,7 @@ namespace nn {
             }
             const Band own = sums_of(p_, block, here_.shares, here_.share);
             if (shared) {
-                if (!NN_TIMED(kToken, compute_.wait_front(ready_.came, 1))) {
+                if (!NN_TIMED(kToken, has_tokens(compute_, ready_.came))) {
                     return false;
                 }
                 reconfig_data_format_srca(formats_.sums);
@@ -789,7 +789,7 @@ namespace nn {
                 add(own);
             }
             if (p_.adds) {
-                if (!NN_TIMED(kToken, compute_.wait_front(ready_.plus, 1))) {
+                if (!NN_TIMED(kToken, has_tokens(compute_, ready_.plus))) {
                     return false;
                 }
                 add_plus(own);
@@ -893,7 +893,7 @@ namespace nn {
     inline bool copy_words(km::Compute& compute, uint32_t buffer, Words&... words) {
         constexpr uint32_t count = sizeof...(Words);
         uint32_t at[count] = {};
-        if (!compute.wait_front(buffer, 1)) {
+        if (!has_tokens(compute, buffer)) {
             return false;
         }
         UNPACK((invalidate_l1_cache()));

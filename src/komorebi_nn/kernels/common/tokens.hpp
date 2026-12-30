@@ -125,11 +125,30 @@ namespace nn {
 
 namespace nn {
 
+    // Compute's two waits, one function each for all kernels: a wait and its give-up
+    // are 900 bytes, which the compiler would copy into every caller.
+
+    // Until `buffer` has room for `count` tokens; false: gave up.
+    __attribute__((noinline)) inline bool has_room(
+        km::Compute& compute, uint32_t buffer, uint32_t count = 1
+    ) {
+        return compute.reserve_back(buffer, count);
+    }
+
+    // Until `count` tokens are there, known to all three CPUs; `apart`: they may lie on
+    // both sides of the ring's end. False: gave up.
+    template <bool apart = false>
+    __attribute__((noinline)) bool has_tokens(
+        km::Compute& compute, uint32_t buffer, uint32_t count = 1
+    ) {
+        return compute.wait_front<!apart>(buffer, count);
+    }
+
     // Unpack's next token, told to math and pack: its word on all three; false: gave
     // up.
     inline bool take(km::Compute& compute, uint32_t buffer, uint32_t& word) {
         NN_SPAN(kToken);
-        if (!compute.wait_front<false>(buffer, 1)) {
+        if (!has_tokens<true>(compute, buffer)) {
             return false;
         }
         UNPACK(({
@@ -150,7 +169,7 @@ namespace nn {
     // Pack pushes a token, one word; false: gave up.
     inline bool give(km::Compute& compute, uint32_t buffer, uint32_t word) {
         NN_SPAN(kRoom);
-        if (!compute.reserve_back(buffer, 1)) {
+        if (!has_room(compute, buffer)) {
             return false;
         }
         *l1_words(get_local_cb_interface(buffer).fifo_wr_ptr << cb_addr_shift) = word;

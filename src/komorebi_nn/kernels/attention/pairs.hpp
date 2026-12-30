@@ -37,7 +37,7 @@ namespace nn {
 
         // The token buffers, as compute_ waits for and fills them.
         __attribute__((noipa)) bool push(uint32_t buffer) {
-            if (!compute_.reserve_back(buffer, 1)) {
+            if (!has_room(compute_, buffer)) {
                 return false;
             }
             cb_push_back(buffer, 1);
@@ -45,7 +45,7 @@ namespace nn {
         }
 
         __attribute__((noipa)) bool wait(uint32_t buffer) {
-            return compute_.wait_front(buffer, 1);
+            return has_tokens(compute_, buffer);
         }
 
         __attribute__((noipa)) void pop(uint32_t buffer) {

@@ -108,7 +108,7 @@ namespace nn {
             uint32_t buffer, uint32_t& have, uint32_t count
         ) {
             if (have < count) {
-                if (!NN_TIMED(kChunkB, compute_.wait_front<false>(buffer, count))) {
+                if (!NN_TIMED(kChunkB, has_tokens<true>(compute_, buffer, count))) {
                     return false;
                 }
                 have = count;
@@ -116,7 +116,9 @@ namespace nn {
             return true;
         }
 
-        void use(uint32_t buffer, uint32_t& have, uint32_t count) {
+        __attribute__((noinline, noclone)) void use(
+            uint32_t buffer, uint32_t& have, uint32_t count
+        ) {
             for (uint32_t i = 0; i < count; ++i) {
                 cb_pop_front(buffer, 1);
             }
@@ -126,9 +128,10 @@ namespace nn {
         // Waits until pack has made the powers and state of item `item`, the items
         // numbered as they are issued.
         bool arrived(uint32_t item) {
-            if (landed_ >= item) {
-                return true;
-            }
+            return landed_ >= item || arrive(item);
+        }
+
+        __attribute__((noinline, noclone)) bool arrive(uint32_t item) {
             uint32_t there = 0;
             if (!need(ready_.stepped, there, item - landed_)) {
                 return false;
@@ -167,7 +170,7 @@ namespace nn {
                 return false;
             }
             use(ready_.a, keys_there_, 1);
-            if (p_.across > 1 && !compute_.reserve_back(ready_.summed, 1)) {
+            if (p_.across > 1 && !has_room(compute_, ready_.summed)) {
                 return false;
             }
             run_ = run;
@@ -235,7 +238,7 @@ namespace nn {
                 tile_regs_acquire_math_clear();
                 read_at(left_, at);
                 read_at(right_, at);
-                begin_at<MathFidelity::HiFi2>(true, 1, head);
+                begin_common(true, 1, head);
                 for (uint32_t h = 0; h < head; ++h) {
                     product_at<MathFidelity::HiFi2>(
                         h * stride, h * stride, 0, true, 1, head
@@ -300,7 +303,7 @@ namespace nn {
             }
             masks_ = range_.general ? arena_ + mask_slot(p_, block) : 0;
             if (
-                (words_ && !compute_.wait_front(ready_.words, 1)) ||
+                (words_ && !has_tokens(compute_, ready_.words)) ||
                 (low_ < high_ && !attend_seen(tokens)) ||
                 !need(ready_.a, keys_there_, tokens) ||
                 !need(ready_.b, values_there_, tokens)
@@ -514,7 +517,7 @@ namespace nn {
             }
             tile_regs_commit();
 
-            if (!NN_TIMED(kRoom, compute_.reserve_back(ready_.stepped, 1))) {
+            if (!NN_TIMED(kRoom, has_room(compute_, ready_.stepped))) {
                 return false;
             }
             NN_TIMED(kWrites, tile_regs_wait());
@@ -829,7 +832,7 @@ namespace nn {
                     if (!tree.takes(row, t)) {
                         continue;
                     }
-                    if (!come && !compute_.wait_front(ready_.came, 1)) {
+                    if (!come && !has_tokens(compute_, ready_.came)) {
                         return false;
                     }
                     const uint32_t from = arena_ + come_at(p_, t, row);
@@ -857,7 +860,7 @@ namespace nn {
         // The run's results that end here: each row's sums of P V over that of P.
         __attribute__((noinline, noclone)) bool divide() {
             const FlowTree tree{p_.across, here_.at};
-            if (!compute_.reserve_back(ready_.made, 1)) {
+            if (!has_room(compute_, ready_.made)) {
                 return false;  // the last run's result is written
             }
             pack_wide(false);

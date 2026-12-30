@@ -89,13 +89,20 @@ class Kernels(
         km.cxx(
             """
             #include "../../contract/multiply.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, summed, came, results_b, 0,
+                bias, results_a, plus
+            };
             nn::make_product(
                 compute,
                 rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, results_b, 0,
-                 bias, results_a, plus}
+                kFormats,
+                kReady
             );
             """,
             takes=[
@@ -197,11 +204,18 @@ class Kernels(
         km.cxx(
             """
             #include "../../attention/attend.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, summed, came, made, stepped
+            };
             nn::make_attention(
                 compute,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made, stepped}
+                kFormats,
+                kReady
             );
             """,
             takes=[
@@ -303,12 +317,19 @@ class Kernels(
         km.cxx(
             """
             #include "../../attention/backward.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, summed, came, made
+            };
             nn::make_backward(
                 compute,
                 rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, summed, came, made},
+                kFormats,
+                kReady,
                 given
             );
             """,
@@ -410,12 +431,19 @@ class Kernels(
         km.cxx(
             """
             #include "../../attention/long.hpp"
+            // not on the stack, of which pack has little to spare
+            static constexpr nn::Formats kFormats{
+                {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
+            };
+            static constexpr nn::Ready kReady{
+                words, ready_a, ready_b, packed, 0, 0, made
+            };
             nn::make_long(
                 compute,
                 rank,
                 nn::address_of(arena),
-                {{a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums},
-                {words, ready_a, ready_b, packed, 0, 0, made}
+                kFormats,
+                kReady
             );
             """,
             takes=[
