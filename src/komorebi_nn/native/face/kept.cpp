@@ -104,8 +104,12 @@ namespace knn::face::kept {
         }
         // below autograd, or with nothing for it to do: else its graph is the call's
         // too
-        constexpr auto kAutograd = c10::DispatchKey::AutogradPrivateUse1;
-        const bool below = c10::impl::tls_is_dispatch_key_excluded(kAutograd);
+        // (torch excludes autograd as a whole there, not one device's)
+        const bool below = (
+            c10::impl::tls_local_dispatch_key_set().excluded_.has(
+                c10::DispatchKey::AutogradFunctionality
+            )
+        );
         if (!is_real(t) || (learns && !below) || given_ == kMostInputs) {
             fine = false;
             return;

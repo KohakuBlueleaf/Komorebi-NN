@@ -61,6 +61,18 @@ def training():
     return [*seen, *net.parameters(), torch.rand(7, device="tt")]
 
 
+def learned():
+    """A linear with a bias and without: its forward and its backward are both kept."""
+    torch.manual_seed(8)
+    x, w, g = (torch.randn(64, 64, device="tt", dtype=BF16) for _ in range(3))
+    b, seen = torch.randn(64, device="tt", dtype=BF16), []
+    for bias in ((), (b,)):
+        leaves = [t.detach().requires_grad_() for t in (x, w, *bias)]
+        for _ in range(4):
+            seen += torch.autograd.grad(F.linear(*leaves), leaves, g)
+    return seen
+
+
 def written():
     """A weight and its rows written between products that keep a copy of it."""
     torch.manual_seed(2)
@@ -148,9 +160,22 @@ def threads():
     return seen
 
 
+# Calls of a case given from the kept ones at least: all but the first two of a kind.
+LEAST = {"learned": 24}
+
+
 def main():
     wrong = 0
-    for case in (training, written, precision, results, scalars, looked_up, threads):
+    for case in (
+        training,
+        learned,
+        written,
+        precision,
+        results,
+        scalars,
+        looked_up,
+        threads,
+    ):
         seen, count = {}, {}
         for mode in ("off", "on", "checked"):
             before = _C.keep_calls(mode)
@@ -164,7 +189,7 @@ def main():
             for mode in ("on", "checked")
             for a, b in zip(seen["off"], seen[mode], strict=True)
         )
-        fine = same and count["off"] == 0 and count["on"] > 0
+        fine = same and count["off"] == 0 and count["on"] >= LEAST.get(case.__name__, 1)
         wrong += not fine
         print(
             f"{case.__name__}: {'same' if fine else 'WRONG'}, given {count}", flush=True
