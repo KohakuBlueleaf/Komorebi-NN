@@ -64,15 +64,15 @@ class Gate(km.Program):
 
 
 class RowNorm(km.Program):
-    """y = x / sqrt(mean(x^2) + 1e-6) over rows of 1,024."""
+    """y = x / sqrt(mean(x^2) + 1e-6) over the rows of x."""
 
-    WIDE = km.constant(32)  # tiles of a row
+    WIDE = km.constant()  # tiles of a row
 
     @km.tile_function
-    def norm(row):
+    def norm(row, columns, eps=1e-6):
         """A row of tiles; it takes the whole Dst register, the others here half."""
-        mean = km.reduce_sum(row * row, exact=True) * (1.0 / 1024)
-        return row * km.rsqrt(mean + 1e-6).col()
+        mean = km.reduce_sum(row * row, exact=True) * (1 / columns)
+        return row * km.rsqrt(mean + eps).col()
 
     @km.handler
     def rows(self, x: km.Tensor, y: km.Tensor, count: int):
@@ -83,7 +83,7 @@ class RowNorm(km.Program):
             out = km.Stream(results, write=True, block=self.WIDE)
             tiles = x.tiles[r : r + 1, 0 : self.WIDE]
             for row in km.Stream(tiles, block=self.WIDE, row=self.WIDE):
-                out.push(self.norm(row))
+                out.push(self.norm(row, 32 * self.WIDE))
 
 
 matmul = komorebi_nn.kernel(

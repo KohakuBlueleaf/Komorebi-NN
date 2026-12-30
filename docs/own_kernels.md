@@ -149,21 +149,26 @@ whole row. `.col()` hands the sum, one value a row, back to every tile of it:
 
 ```python
 class RowNorm(km.Program):
-    WIDE = km.constant(32)  # tiles of a row: 1,024 numbers
+    WIDE = km.constant()  # tiles of a row
 
     @km.tile_function
-    def norm(row):
-        mean = km.reduce_sum(row * row, exact=True) * (1.0 / 1024)
-        return row * km.rsqrt(mean + 1e-6).col()
+    def norm(row, columns, eps=1e-6):
+        mean = km.reduce_sum(row * row, exact=True) * (1 / columns)
+        return row * km.rsqrt(mean + eps).col()
 
     @km.handler
     def rows(self, x: km.Tensor, y: km.Tensor, count: int):
         for r in range(self.rank * count // self.size, (self.rank + 1) * count // self.size):
             out = km.Stream(y.tiles[r : r + 1, 0 : self.WIDE], write=True, block=self.WIDE)
             for row in km.Stream(x.tiles[r : r + 1, 0 : self.WIDE], block=self.WIDE, row=self.WIDE):
-                out.push(self.norm(row))
+                out.push(self.norm(row, 32 * self.WIDE))
+
+norm = komorebi_nn.kernel(
+    RowNorm, y=lambda x: x.shape, WIDE=lambda x: x.shape[1] // 32, count=lambda x: x.shape[0] // 32
+)
 ```
 
+A number the build knows, as `32 * self.WIDE` here, is an argument like a tile: it is written into the function's code.
 A core holds eight such rows of the input at once, so a row has at most 32 tiles or so. Of a wider row, or where there
 are fewer rows than cores, let several cores take a part each and add their sums up:
 `self.total.write(squares(row))`, then `km.all_reduce(self.total, group=cores)`.
