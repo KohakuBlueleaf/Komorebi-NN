@@ -1,6 +1,6 @@
-"""The waits of an attention's flow, run off the card for whole grids of cores, with
-writes and wakes that land late: everybody ends, and every row meets every key it sees
-once. On a card a circle of waits is a hang."""
+"""The waits of an attention's flow, run off the card for whole grids of cores and
+several commands in a row, with writes and wakes that land late: everybody ends, and
+every row meets every key it sees once. On a card a circle of waits is a hang."""
 
 import shutil
 import subprocess
@@ -40,6 +40,8 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
         ("order", "they wait for one another"),
         # states come for a run before those of the last are joined
         ("ready", "a state lands on one not yet joined"),
+        # words that do not say which command they are of
+        ("words", "a core leaves with a word still to come, or too many"),
     ],
 )
 def test_it_sees_what_would_go_wrong_on_a_card(flow, broken, why):

@@ -1587,8 +1587,9 @@ That check runs a core's movers one after the other, so it cannot see one write 
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
 `tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, and
 compares what unpack sends with what math takes: on a card a difference is a hang.
-`tests/kernels/test_flow.py` runs the waits of `attention/flow.h` for whole grids, with writes and wakes that land late:
-how an attention's rows and keys are dealt to cores, and whom each wakes. No kernel uses that header yet.
+`tests/kernels/test_flow.py` runs the waits of `attention/flow.h` for whole grids and several commands in a row, with
+writes and wakes that land late: how an attention's rows and keys are dealt to cores, and whom each wakes. The deal is
+that of `attention/schedule.h`, worked out from measured costs. No kernel uses the two headers yet.
 
 **At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
 then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some

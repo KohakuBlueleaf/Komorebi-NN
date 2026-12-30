@@ -7,52 +7,22 @@
 #include <stdint.h>
 
 #include "../contract/product.h"
+#include "schedule.h"
 
 namespace nn {
 
-    struct Flow {
-        uint32_t heads, rows, keys;  // tile rows of one head's queries and keys
-        uint16_t lines, across;      // cores: lines * across
-        uint8_t ring;                // lines of a ring, at most
-        uint8_t causal;              // a row sees no key tile after its own
+    using Flow = nn_flow;
 
-        uint32_t seen(uint32_t row) const {
-            return causal && row < keys ? row + 1 : keys;
-        }
-
-        // Pairs of a row and a key it sees, in a head's rows before `row`.
-        uint32_t pairs_before(uint32_t row) const {
-            if (!causal) {
-                return row * keys;
-            }
-            const uint32_t rising = row < keys ? row : keys;
-            return rising * (rising + 1) / 2 + (row - rising) * keys;
-        }
-
-        // The first row of line `line`: the lines have equal pairs, but for a row.
-        uint32_t first_row(uint32_t line) const {
-            const uint32_t head_pairs = pairs_before(rows);
-            const uint64_t pairs = uint64_t(heads) * head_pairs * line / lines;
-            const uint32_t head = pairs / head_pairs;
-            const uint32_t left = pairs % head_pairs;
-            uint32_t low = 0, high = rows;  // the first with `left` pairs before it
-            while (low < high) {
-                const uint32_t middle = (low + high) / 2;
-                if (pairs_before(middle) < left) {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            return head * rows + low;
-        }
-    };
+    // A core may be in the eighth command after another's, and wakes it in words that
+    // belong to a command: its number mod 8. The queue keeps no more of them open.
+    constexpr uint32_t kFlowOpen = 8;
 
     // A core's rows of one head, and the ring its part of the head's keys goes round
     // in.
     struct FlowRun {
         uint32_t head, first, count;  // tile rows of the head
         uint32_t ring, place;         // cores of the ring, this one's place in it
+        uint32_t sweeps;              // times that the ring goes round
         uint32_t before, after;       // the cores there; itself where it is alone
     };
 
@@ -69,8 +39,8 @@ namespace nn {
             rows{0, 0},
             keys{0, 0} {
             if (in) {
-                rows.first = p.first_row(line);
-                rows.count = p.first_row(line + 1) - rows.first;
+                rows.first = nn_first_row(&p, line);
+                rows.count = nn_first_row(&p, line + 1) - rows.first;
                 in = rows.count != 0;
                 keys = band(p.keys, p.across, at);
             }
@@ -93,19 +63,20 @@ namespace nn {
             }
             const uint32_t core = here_.line * p_.across + here_.at;
             const uint32_t head = next_ / p_.rows, row = next_ - head * p_.rows;
-            const uint32_t left = p_.rows - row, mine = end - next_;
-            run = {head, row, left < mine ? left : mine, 1, 0, core, core};
+            const uint32_t left = nn_least(p_.rows - row, end - next_);
+            run = {head, row, nn_least(left, p_.held), 1, 0, 1, core, core};
             // later runs read their keys themselves: no ring waits for a core that is
             // busy with another head
             if (next_ == here_.rows.first) {
-                join_ring(head);
+                join_ring(head / p_.share);
             }
+            run.sweeps = nn_sweeps(&p_, here_.keys.count, run.ring);
             next_ += run.count;
             return true;
         }
 
     private:
-        // The lines whose first row is of `head` follow one another.
+        // The lines whose first row meets the keys of `head` follow one another.
         void join_ring(uint32_t head) {
             uint32_t low = here_.line, high = here_.line + 1;
             while (low != 0 && begins(low - 1, head)) {
@@ -115,8 +86,7 @@ namespace nn {
                 ++high;
             }
             const uint32_t lines = high - low, keys = here_.keys.count;
-            const uint32_t most = keys < p_.ring ? keys : p_.ring;
-            const uint32_t rings = (lines + most - 1) / most;
+            const uint32_t rings = nn_up(lines, nn_least(keys, p_.ring));
             for (uint32_t i = 0; i < rings; ++i) {
                 const Band some = band(lines, rings, i);
                 const uint32_t first = low + some.first;
@@ -136,8 +106,11 @@ namespace nn {
         }
 
         bool begins(uint32_t line, uint32_t head) const {
-            const uint32_t first = p_.first_row(line);
-            return first / p_.rows == head && first != p_.first_row(line + 1);
+            const uint32_t first = nn_first_row(&p_, line);
+            return (
+                first / p_.rows / p_.share == head &&
+                first != nn_first_row(&p_, line + 1)
+            );
         }
 
         const Flow& p_;
@@ -145,10 +118,14 @@ namespace nn {
         uint32_t next_;
     };
 
-    // The keys a core works at step `step` of a run: its own, then those handed on.
+    // The keys a core works at step `step` of a run: at the first of each sweep some of
+    // its own, then those handed on.
     inline Band flow_block(const FlowSeat& here, const FlowRun& run, uint32_t step) {
-        const uint32_t from = (run.place + run.ring - step) % run.ring;
-        const Band part = band(here.keys.count, run.ring, from);
+        const uint32_t sweep = step / run.ring, back = step % run.ring;
+        const uint32_t from = (run.place + run.ring - back) % run.ring;
+        const Band part = (
+            band(here.keys.count, run.ring * run.sweeps, sweep * run.ring + from)
+        );
         return {here.keys.first + part.first, part.count};
     }
 
