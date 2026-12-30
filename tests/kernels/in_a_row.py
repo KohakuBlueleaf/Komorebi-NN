@@ -1,7 +1,7 @@
-"""Products, convolutions, attention, reductions, running sums, norms, pools on a card,
-each straight after others: every result must be, bit for bit, the one the call gives on
-an idle card, and that one near the CPU's. The plans' host checks miss such faults.
-Through the card queue; one again: --seed SEED --cases 1."""
+"""Products, convolutions, attention, reductions, running sums, topks, norms, pools on a
+card, each straight after others: every result must be, bit for bit, the one the call
+gives on an idle card, and that one near the CPU's. The plans' host checks miss such
+faults. Through the card queue; one again: --seed SEED --cases 1."""
 
 import argparse
 import collections
@@ -200,6 +200,18 @@ def running(draw):
     return f"cumprod along {dim}", shape, [sizes], call
 
 
+def best(draw):
+    """The same of a topk: its values, and what lies at its places."""
+    shape = (draw.upto(9), draw.of(300, 3000) + draw.upto(1000))
+    few = min(draw.of(1, 50, 200, 1100), shape[-1])
+
+    def call(x):
+        most, places = x.topk(few, -1)
+        return torch.cat([most, x.gather(-1, places)])
+
+    return f"topk {few}", shape, [], call
+
+
 def normalisation(draw):
     """The same of a softmax, a layer norm, or a group norm of an image, alone or with
     the activation behind it in the same call."""
@@ -279,6 +291,7 @@ KINDS = {
     "attention": attention,
     "reduction": reduction,
     "running sum": running,
+    "topk": best,
     "norm": normalisation,
     "pool": pooling,
     "shuffle": shuffling,

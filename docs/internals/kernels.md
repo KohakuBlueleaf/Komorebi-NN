@@ -1343,12 +1343,32 @@ order as an unsigned number is the order asked for: descending turns every bit, 
 is the largest. A key travels with its element's place.
 
 A core sorts a run of a line, at most 24576 elements, on its pack CPU, digit by digit of 8
-bits from the lowest: four passes for 32 bits, two for a bf16, one for a u8. Short lines go
+bits from the lowest: four passes for 32 bits, two for a bf16, one for a u8. Up to 24 elements
+a pass are quicker sorted by their ranks: vectors count how many keys go before each. Short lines go
 several to a core. While a line has several runs, a command merges them two and two: each
 core makes a range of output pages, finds where the range begins in both runs by a search
 through their banks, and then for each page a search in L1 says how many keys come from
 which. Every run and every merge is cut at the elements asked for. Equal keys keep their
 order throughout: digits are placed in order, and a merge takes the first run's first.
+
+A topk leaves most elements out before it sorts. Of a run of 256 elements or more, and about five times
+those asked for, the pack CPU takes the best of each of 64 groups (more for more than 51 elements), the elements
+dealt to them in turn, and of these the k-th best: k elements reach that bound. A pass over the run
+keeps what is better than it, and apart from these the places of the first k that equal it, which are in
+order already. For the best 50 about 90 elements are left to sort, whether of 1,024 or of 11,264; 49 of a
+line that ascends; up to 300 where the best all lie in one group. The runs are then merged as those of a sort, a round of 9 us at k
+= 50. One core that takes the best k of all runs instead is quicker below k = 20 only.
+
+What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over dense rows):
+
+| One P150A, us of a call in a row, ours / TT-NN's | 1 x 32,000 | 1 x 151,936 | 8 x 32,000 | 8 x 151,936 |
+|---|---:|---:|---:|---:|
+| topk 50, bf16 | 86 / 167 | 115 / 701 | 120 / 184 | 212 / 721 |
+| topk 50, fp32 | 105 / 9,212 | 131 / 43,568 | 130 / 9,235 | 209 / 43,598 |
+| sort, descending, bf16 | 319 / 3,163 | 748 / 64,098 | 783 / 3,161 | 2,146 / 64,103 |
+| sort, descending, fp32 | 388 / 7,701 | 890 / 71,910 | 926 / 7,698 | 2,844 / 71,937 |
+| cumsum, bf16 | 35 / 416 | 74 / 1,956 | 87 / 415 | 261 / 1,957 |
+| cumsum, fp32 | 30 / 30,490 | 62 / 144,603 | 72 / 30,951 | 214 / 146,975 |
 
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.
