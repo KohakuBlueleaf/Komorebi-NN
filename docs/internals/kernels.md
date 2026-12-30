@@ -505,7 +505,7 @@ the image as it lies and P_s zeros and ones, a one where a row of T is a row of 
 - The planner estimates both ways and takes the shorter. Selecting costs compute's time, so wide images at a stride of 1,
   where compute is what is waited for, go the older way. It is for bf16 on the matrix unit and one matrix of b.
 - It is a part of the product and not one loaded when it is needed: with the product around it such a part would be larger
-  than the largest there is, and take about 33 KB of every core for the 4 to 5 it takes so.
+  than the largest there is, and take about 33 KB of every core for the 3 to 4 it takes so.
 
 Microseconds of a call in a row, bf16, HiFi2, with a bias, one P150A:
 

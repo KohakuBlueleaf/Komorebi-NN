@@ -370,11 +370,9 @@ namespace nn {
             at += at[chunk.piece];
             at += 1 + *at;
 #endif
-            reconfig_data_format<SrcOrder::Reverse>(left, right);
-            pack_reconfig_data_format(right);
+            set_formats(left, right, right);
             pack_reconfig_l1_acc(0);
             write_at(right, arena_ + p_.at_turned);
-            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(right, 1)));
             uint32_t shape = 0;
             for (uint32_t tile = 0; tile < tiles; ++tile) {
 #if defined(TRISC_PACK)
@@ -387,10 +385,7 @@ namespace nn {
                     const uint32_t wide = some < kDstTiles ? some : kDstTiles;
                     if (wide != shape) {
                         shape = wide;
-                        UNPACK((llk_unpack_AB_matmul_init(left, right, 0, wide, 1, 1)));
-                        MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
-                            left, right, 0, wide, 1
-                        )));
+                        set_units(left, right, 2, 0, wide, 1, 1);
                     }
                     tile_regs_acquire();
                     for (uint32_t k = 0; k < count; ++k) {
@@ -496,24 +491,50 @@ namespace nn {
                 return;
             }
             shape_ = shape;
-            const uint32_t transpose = p_.flipped || p_.b.turned;
-            UNPACK(
-                (llk_unpack_AB_matmul_init(in0_, in1_, transpose, wide, high, inner))
-            );
-            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(in1_, inner)));
+            const uint32_t turned = p_.flipped || p_.b.turned;
+            uint32_t phases = p_.fidelity != kHiFi4 ? 3 : 4;
             if (p_.fidelity == kHiFi2 && !all) {
+                phases = 2;
+            }
+            uint32_t left = in0_, right = in1_;
+            MATH((left = a_, right = b_));
+            set_units(left, right, phases, turned, wide, high, inner);
+        }
+
+        // For products of buffer `left`, in SrcB, and `right`, in SrcA, whose next line
+        // is `inner` tiles on.
+        __attribute__((noinline, noclone)) static void set_units(
+            uint32_t left,
+            uint32_t right,
+            uint32_t phases,
+            uint32_t turned,
+            uint32_t wide,
+            uint32_t high,
+            uint32_t inner
+        ) {
+            UNPACK((llk_unpack_AB_matmul_init(left, right, turned, wide, high, inner)));
+            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(right, inner)));
+            if (phases == 2) {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
-                    a_, b_, transpose, wide, high
+                    left, right, turned, wide, high
                 )));
-            } else if (p_.fidelity != kHiFi4) {
+            } else if (phases == 3) {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi3, MM_THROTTLE>(
-                    a_, b_, transpose, wide, high
+                    left, right, turned, wide, high
                 )));
             } else {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi4, MM_THROTTLE>(
-                    a_, b_, transpose, wide, high
+                    left, right, turned, wide, high
                 )));
             }
+        }
+
+        // The formats of these, packed to buffer `out`.
+        __attribute__((noinline, noclone)) static void set_formats(
+            uint32_t left, uint32_t right, uint32_t out
+        ) {
+            reconfig_data_format<SrcOrder::Reverse>(left, right);
+            pack_reconfig_data_format(out);
         }
 
         // The units are set for something else next.
@@ -662,8 +683,7 @@ namespace nn {
                     : arena_ + p_.at_sum
             );
             if (shape_ == 0) {
-                reconfig_data_format<SrcOrder::Reverse>(in0_, in1_);
-                pack_reconfig_data_format(out);
+                set_formats(in0_, in1_, out);
             }
             pack_reconfig_l1_acc(more);
             const uint32_t high = p_.sub_m, wide = p_.sub_n;
