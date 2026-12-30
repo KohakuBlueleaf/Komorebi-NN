@@ -76,9 +76,14 @@ namespace nn {
     ) {
         const uint32_t lane_a = mover ^ p.swapped;
         const uint32_t hand = p.gather == kOfB ? 1 - lane_a : lane_a;
-        Gather rows(p, here, arena, core.core_noc(core.args().me, 0), hand);
-        Chunks chunks_a(p, here, p.gather == kOfA ? &rows : nullptr, true);
-        Chunks chunks_b(p, here, p.gather == kOfB ? &rows : nullptr, false);
+        const uint64_t self = core.core_noc(core.args().me, 0);
+        const uint64_t ones = self + arena + p.at_bias;
+        if (has_totals(p, here.columns)) {
+            make_ones(arena + p.at_bias, p.b);
+        }
+        Gather rows(p, here, arena, self, hand);
+        Chunks chunks_a(p, here, p.gather == kOfA ? &rows : nullptr, true, ones);
+        Chunks chunks_b(p, here, p.gather == kOfB ? &rows : nullptr, false, ones);
         Maker<Core, Chunks> maker_b(core, b, chunks_b, 1 - lane_a, parts_of(p, false));
         Maker<Core, Chunks> maker_a(core, a, chunks_a, lane_a, parts_of(p, true));
         return run_all(core, rest..., maker_b, maker_a);

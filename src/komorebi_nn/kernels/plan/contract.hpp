@@ -149,7 +149,7 @@ namespace nn::plan {
 
     // What all cores write, and read to add to it.
     inline double out_bytes(const Product& p) {
-        const uint32_t columns = p.columns >> p.pairs;
+        const uint32_t columns = stored_columns(p) >> p.pairs;
         return double(p.runs) * p.rows * columns * tile_bytes(p.out.type);
     }
 
@@ -194,7 +194,7 @@ namespace nn::plan {
         place(
             p.at_bias,
             uint64_t(biases) * (tile_bytes(p.bias.type) + (p.joined ? kRawBytes : 0)) +
-                (p.joined ? kOnesBytes : 0)
+                (p.joined ? kOnesBytes : 0) + (p.totals ? tile_bytes(p.b.type) : 0)
         );
         // What is added comes to this core's own place among the others' sums.
         place(
@@ -472,7 +472,7 @@ namespace nn::plan {
     ) {
         const double k = double(p.channels) * p.taps * p.runs;
         double a = p.rows * k * (p.held_a ? 1 : p.across), gathered = 0;
-        double b = p.columns * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
+        double b = stored_columns(p) * k * copies_of_b(p) * (p.held_b ? 1 : p.down);
         if (gathers_b(p)) {  // each walk's rows once
             const uint32_t walks = walkers(p), shares = p.split_x * p.split_y;
             const uint32_t each = (
@@ -951,7 +951,7 @@ namespace nn::plan {
         const double again_b = held && p.across == 1 ? 1 : p.down;
         const double reads = (
             (p.gather == kOfA ? 0 : p.rows * k * again_a * tile_bytes(p.a.type)) +
-            (gathers_b(p) ? 0 : p.columns * k * again_b * tile_bytes(p.b.type))
+            (gathers_b(p) ? 0 : stored_columns(p) * k * again_b * tile_bytes(p.b.type))
         );
         const double writes = out_bytes(p) / costs.dram;
         const double last = writes / blocks_of(p);
@@ -1055,7 +1055,7 @@ namespace nn::plan {
         const double a = floor.m * k * p.turns * across;
         const double b = floor.n * k * p.turns * down;
         double read = p.rows * whole * across, make = a * costs.issue;
-        double read_b = p.columns * whole * floor.copies_b * down, make_b = b;
+        double read_b = stored_columns(p) * whole * floor.copies_b * down, make_b = b;
         if (gathers_b(p)) {
             read_b = make_b = 0;
         } else if (p.selects) {
@@ -1718,6 +1718,7 @@ namespace nn::plan {
         const uint32_t plus = std::exchange(p.plus, 0);
         const uint32_t gate = std::exchange(p.gate.address, 0);
         const uint32_t gate_bias = std::exchange(p.gate_bias.address, 0);
+        const uint32_t total = std::exchange(p.total, 0);
         const Products::Made& made = products.of(p, p.gather ? source : nullptr, card);
         p = made.product;
         for (int i = 0; i < 4; ++i) {
@@ -1726,6 +1727,7 @@ namespace nn::plan {
         p.plus = plus;
         p.gate.address = gate;
         p.gate_bias.address = gate_bias;
+        p.total = total;
         Command command;
         command.kernel = Kernel::contract_product;
         // Cores 0 .. cores - 1 of the grid's rows; those outside every cell do nothing.
@@ -1751,6 +1753,9 @@ namespace nn::plan {
             }
         }
         command.writes = {p.out.address};
+        if (p.totals) {
+            command.writes.push_back(p.total);
+        }
         command.exclusive = p.cell_x * p.cell_y > 1;
         if (p.gather) {
             command.reads.push_back(p.table);
@@ -1762,7 +1767,9 @@ namespace nn::plan {
                 const ProductBlock block(p, here, i);
                 const Band own = results_of(p, block, here.shares, here.share);
                 for (uint32_t tile = own.first; tile < own.first + own.count; ++tile) {
-                    made.add(out_page(p, block, tile), 1);
+                    if (!is_total(p, block, tile)) {
+                        made.add(out_page(p, block, tile), 1);
+                    }
                 }
             }
         }};
@@ -1905,6 +1912,23 @@ namespace nn::plan {
         }
     }
 
+    // The sums of a's rows [m] too, beside a product of one matrix b that nothing else
+    // is added to: `total` is a dense line of the result's type.
+    inline void set_total(Product& p, const Store& total) {
+        if (
+            total.tiles || total.type != p.out.type || p.runs != 1 ||
+            p.rows != p.matrix || p.biased || p.adds || p.pairs || p.tail != Tail::None
+        ) {
+            throw std::invalid_argument(
+                "matmul: the sums of a's rows are a dense line of the result's type "
+                "beside a plain product of one matrix; sum a by itself"
+            );
+        }
+        p.totals = 1;
+        p.total = total.address;
+        p.columns += 1;
+    }
+
     // Plans a product whose result is written to `out`: into tiles, which are moved
     // where `out` lies in dense rows (a tensor of one row does).
     template <typename Plan>
@@ -1933,6 +1957,7 @@ namespace nn::plan {
         const View* plus,
         Tail tail,
         const Store& out,
+        const Store* total,
         Fidelity fidelity,
         const Card& card,
         Products& products,
@@ -1975,13 +2000,16 @@ namespace nn::plan {
         if (plus) {
             set_plus(p, *plus, View::whole(out).strides, out, card, commands);
         }
+        if (total) {
+            set_total(p, *total);
+        }
         return plan_product(p, nullptr, fidelity, card, products, commands);
     }
 
     // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n] + plus [.., m, n], out in
     // tiles, or `tail` of that; one matrix of several of a and b: their sum.
     // `fidelity`: the phases where none is fp32. With a gate, a matrix as b is: (a b +
-    // bias) `tail`(a gate + its bias).
+    // bias) `tail`(a gate + its bias). total (null: none) [m]: as set_total() says.
     inline Estimate plan_matmul(
         View a,
         View b,
@@ -1990,6 +2018,7 @@ namespace nn::plan {
         Tail tail,
         const Gate& gate,
         const Store& out,
+        const Store* total,
         Fidelity fidelity,
         const Card& card,
         Products& products,
@@ -2010,7 +2039,7 @@ namespace nn::plan {
         if (a.sizes.size() > rank) {
             return (
                 plan_summed(
-                    a, b, bias, plus, tail, out, fidelity, card, products, commands
+                    a, b, bias, plus, tail, out, total, fidelity, card, products, commands
                 )
             );
         }
@@ -2094,6 +2123,9 @@ namespace nn::plan {
         if (gate.b) {
             set_gate(p, gate, b, bias, card, commands);
         }
+        if (total) {
+            set_total(p, *total);
+        }
         return (
             plan_product(
                 p, rows ? &source : nullptr, fidelity, card, products, commands
@@ -2135,9 +2167,20 @@ namespace nn::plan {
             std::vector<Command> none;
             return (
                 plan_matmul(
-                    a, b, line, nullptr, end, gate, to, fidelity, card, products, none
+                    a,
+                    b,
+                    line,
+                    nullptr,
+                    end,
+                    gate,
+                    to,
+                    nullptr,
+                    fidelity,
+                    card,
+                    products,
+                    none
                 )
-                    .cycles
+                .cycles
             );
         };
         // What the map reads and writes, at six tenths of what the DRAM gives.
@@ -2151,6 +2194,47 @@ namespace nn::plan {
                 : std::max(gates, 1) * cycles(n, Tail::None, false)
         );
         return cycles(n, tail, gates != 0) < apart + bytes / (0.48 * Costs{}.dram);
+    }
+
+    // Whether the sums of the rows of a [m, k], columns of its storage, are sooner made
+    // beside the product by [k, n] than by a reduction of a.
+    inline bool totals_sooner(
+        int64_t m,
+        int64_t k,
+        int64_t n,
+        uint8_t type,
+        uint8_t out,
+        Fidelity fidelity,
+        Card card,
+        Products& products
+    ) {
+        card.scratch = [](int64_t, uint32_t) {
+            return uint32_t(0);
+        };
+        const View a{{0, type, true, {k, m}}, {m, k}, {1, m}, 0};
+        const View b = View::whole({0, type, true, {k, n}});
+        const Store to{0, out, true, {m, n}}, line{0, out, false, {m}};
+        const auto cycles = [&](const Store* total) {
+            std::vector<Command> none;
+            return plan_matmul(
+                a,
+                b,
+                nullptr,
+                nullptr,
+                Tail::None,
+                {},
+                to,
+                total,
+                fidelity,
+                card,
+                products,
+                none
+            ).cycles;
+        };
+        // Fitted to sums of 640 to 16,384 tiles: a command, and bytes read a cycle.
+        constexpr double kStart = 8000, kRead = 250;
+        const double bytes = double(up(m, 32)) * up(k, 32) * tile_bytes(type);
+        return cycles(&line) < cycles(nullptr) + kStart + bytes / kRead;
     }
 
     // The window of a convolution, one value for each spatial dimension.

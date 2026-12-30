@@ -156,6 +156,25 @@ def products(draw):
     )
 
 
+def linear_gradients(draw):
+    """Of a linear with a bias or without, some under autocast."""
+    dtype, rows, c, o = floats(draw), *shape(draw, 3, 1 << 20)
+    x = values([*draw.choice(([], [2], [40])), rows, c], dtype)
+    leaves = [x, values([o, c], dtype), *draw.choice(([], [values([o], dtype)]))]
+    low = dtype == F32 and draw.random() < 0.5
+
+    def call(*leaves):
+        with torch.autocast("tt", BF16, enabled=low):
+            return F.linear(*leaves)
+
+    said = f"linear {list(x.shape)} to {o}, {len(leaves) - 1} weights"
+    return (
+        f"{said}{', autocast to bfloat16' * low}",
+        leaves,
+        lambda *leaves: with_gradients(call, *leaves),
+    )
+
+
 def convolutions(draw):
     dtype, channels, out = floats(draw), *shape(draw, 2, sizes=(1, 3, 16, 32, 40, 64))
     high, wide = shape(draw, 2, sizes=(7, 8, 15, 16, 32, 33))
@@ -451,6 +470,7 @@ FAMILIES = {
     "map": maps,
     "reduce": reductions,
     "product": products,
+    "linear gradients": linear_gradients,
     "convolution": convolutions,
     "conv gradients": convolution_gradients,
     "attention": attentions,

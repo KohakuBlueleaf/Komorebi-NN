@@ -370,11 +370,9 @@ namespace nn {
             at += at[chunk.piece];
             at += 1 + *at;
 #endif
-            reconfig_data_format<SrcOrder::Reverse>(left, right);
-            pack_reconfig_data_format(right);
+            set_formats(left, right, right);
             pack_reconfig_l1_acc(0);
             write_at(right, arena_ + p_.at_turned);
-            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(right, 1)));
             uint32_t shape = 0;
             for (uint32_t tile = 0; tile < tiles; ++tile) {
 #if defined(TRISC_PACK)
@@ -387,10 +385,7 @@ namespace nn {
                     const uint32_t wide = some < kDstTiles ? some : kDstTiles;
                     if (wide != shape) {
                         shape = wide;
-                        UNPACK((llk_unpack_AB_matmul_init(left, right, 0, wide, 1, 1)));
-                        MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
-                            left, right, 0, wide, 1
-                        )));
+                        set_units(left, right, 2, 0, wide, 1, 1);
                     }
                     tile_regs_acquire();
                     for (uint32_t k = 0; k < count; ++k) {
@@ -489,31 +484,57 @@ namespace nn {
 
         // The units set for subblocks of `high` lines of what SrcB takes and `wide` of
         // SrcA's, where they are not. b's tiles lie as a's do, a line's channels side
-        // by side: the next line is `inner` tiles on.
-        void start(uint32_t wide, uint32_t high, uint32_t inner) {
-            const uint32_t shape = inner << 16 | high << 8 | wide;
+        // by side: the next line is `inner` tiles on. `all`: with all bits of SrcB.
+        void start(uint32_t wide, uint32_t high, uint32_t inner, bool all) {
+            const uint32_t shape = inner << 16 | high << 8 | uint32_t(all) << 7 | wide;
             if (shape == shape_) {
                 return;
             }
             shape_ = shape;
-            const uint32_t transpose = p_.flipped || p_.b.turned;
-            UNPACK(
-                (llk_unpack_AB_matmul_init(in0_, in1_, transpose, wide, high, inner))
-            );
-            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(in1_, inner)));
-            if (p_.fidelity == kHiFi2) {
+            const uint32_t turned = p_.flipped || p_.b.turned;
+            uint32_t phases = p_.fidelity != kHiFi4 ? 3 : 4;
+            if (p_.fidelity == kHiFi2 && !all) {
+                phases = 2;
+            }
+            uint32_t left = in0_, right = in1_;
+            MATH((left = a_, right = b_));
+            set_units(left, right, phases, turned, wide, high, inner);
+        }
+
+        // For products of buffer `left`, in SrcB, and `right`, in SrcA, whose next line
+        // is `inner` tiles on.
+        __attribute__((noinline, noclone)) static void set_units(
+            uint32_t left,
+            uint32_t right,
+            uint32_t phases,
+            uint32_t turned,
+            uint32_t wide,
+            uint32_t high,
+            uint32_t inner
+        ) {
+            UNPACK((llk_unpack_AB_matmul_init(left, right, turned, wide, high, inner)));
+            UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(right, inner)));
+            if (phases == 2) {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
-                    a_, b_, transpose, wide, high
+                    left, right, turned, wide, high
                 )));
-            } else if (p_.fidelity == kHiFi3) {
+            } else if (phases == 3) {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi3, MM_THROTTLE>(
-                    a_, b_, transpose, wide, high
+                    left, right, turned, wide, high
                 )));
             } else {
                 MATH((llk_math_matmul_init<MathFidelity::HiFi4, MM_THROTTLE>(
-                    a_, b_, transpose, wide, high
+                    left, right, turned, wide, high
                 )));
             }
+        }
+
+        // The formats of these, packed to buffer `out`.
+        __attribute__((noinline, noclone)) static void set_formats(
+            uint32_t left, uint32_t right, uint32_t out
+        ) {
+            reconfig_data_format<SrcOrder::Reverse>(left, right);
+            pack_reconfig_data_format(out);
         }
 
         // The units are set for something else next.
@@ -545,25 +566,26 @@ namespace nn {
             MATH((llk_math_matmul<MathFidelity::HiFi4, MM_THROTTLE>(0, wide, high)));
         }
 
-        // The subblocks of rows [m0, m1) and columns [n0, n1), all of one shape, of
-        // `columns` in all; `plus`: and the bias. False: gave up.
-        bool part(
+        // The chunk's subblocks of `rows` and columns `some`, all of one shape; `plus`:
+        // and the bias; `all`: as start() says. False: gave up.
+        __attribute__((noinline)) bool part(
+            const Chunk& chunk,
             const Band& rows,
             const Band& some,
             uint32_t high,
             uint32_t wide,
-            uint32_t columns,
-            uint32_t inner,
-            uint32_t out,
-            bool plus
+            bool plus,
+            bool all
         ) {
             if (rows.count == 0 || some.count == 0) {
                 return true;
             }
+            const uint32_t columns = chunk.block.columns.count, inner = chunk.inner();
+            const uint32_t out = straight_ ? out_ : formats_.sums;
             const bool flipped = p_.flipped;
             const uint32_t pairs = straight_ ? p_.pairs : 0;  // of sums, one result
             const uint32_t across = flipped ? high : wide, down = flipped ? wide : high;
-            start(across, down, inner);
+            start(across, down, inner, all);
             for (uint32_t m = rows.first; m < rows.first + rows.count; m += high) {
                 if (!NN_TIMED(kChunkA, feed_a_.need(compute_, (m + high) * inner))) {
                     return false;
@@ -580,9 +602,10 @@ namespace nn {
                     }
                     const uint32_t left = (flipped ? n : m) * inner;
                     const uint32_t right = (flipped ? m : n) * inner;
+                    const uint32_t in0 = in0_, in1 = in1_;  // read once from L1
                     for (uint32_t k = 0; k < inner; ++k) {
                         UNPACK((llk_unpack_AB_matmul(
-                            in0_, in1_, left + k, right + k, across, down, inner
+                            in0, in1, left + k, right + k, across, down, inner
                         )));
                         MATH((llk_math_matmul<MathFidelity::HiFi4, MM_THROTTLE>(
                             0, across, down
@@ -660,21 +683,33 @@ namespace nn {
                     : arena_ + p_.at_sum
             );
             if (shape_ == 0) {
-                reconfig_data_format<SrcOrder::Reverse>(in0_, in1_);
-                pack_reconfig_data_format(out);
+                set_formats(in0_, in1_, out);
             }
             pack_reconfig_l1_acc(more);
             const uint32_t high = p_.sub_m, wide = p_.sub_n;
-            const uint32_t m = rows - rows % high, n = columns - columns % wide;
-            const Band top{0, m}, bottom{m, rows - m}, left{0, n},
-                right{n, columns - n};
-            const uint32_t low = rows - m, thin = columns - n;
-            return (
-                part(top, left, high, wide, columns, inner, out, plus) &&
-                part(top, right, high, thin, columns, inner, out, plus) &&
-                part(bottom, left, low, wide, columns, inner, out, plus) &&
-                part(bottom, right, low, thin, columns, inner, out, plus)
-            );
+            // A column of ones comes last, its sums with all bits of a.
+            const uint32_t last = has_totals(p_, chunk.block.columns);
+            const uint32_t many = columns - last;
+            const uint32_t m = rows - rows % high, n = many - many % wide;
+            for (uint32_t i = 0; i < 4 + 2 * last; ++i) {
+                const bool bottom = i < 4 ? i >> 1 : i & 1, ones = i >= 4;
+                const Band down = bottom ? Band{m, rows - m} : Band{0, m};
+                const Band across = ones ? Band{many, 1}
+                    : i & 1              ? Band{n, many - n}
+                                         : Band{0, n};
+                if (!part(
+                    chunk,
+                    down,
+                    across,
+                    bottom ? rows - m : high,
+                    i & 1 || ones ? across.count : wide,
+                    plus,
+                    ones
+                )) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // Adds the sums the group's other cores sent for this core's share.

@@ -176,12 +176,22 @@ looks there when the command is done: the call fails as soon as it is done, and 
 of its result raises, naming the operator, the index and the size. A gather and a scatter alone
 are looked after (`KNQ_INDEXED`).
 
-Some failures are the card's. Then `lost()` says why, every open call's results
-carry it, and every later call raises it:
+A command has 20 s (`session.Cards(deadline=)`). At their end the dispatcher reads where each of its
+cores waits, and asks them to leave. When they do, the call is given up and the queue goes on: the
+error names the operator, the cores and what they waited for, and for a class of the user's the line of
+the class (`stuck.py`). The queue sees it at its next call or wait, whichever thread's, and says it on stderr
+then, once a call; `synchronize()` raises it, once, as soon as the call is given up, and so does a
+read of its result or of anything made from it; neither waits for the calls behind it. A failure is a storage's:
+a call that reads one fails what it writes, a tensor written in place too, and it stays until the storage goes.
 
+Some failures are the card's. Then `lost()` says why, every open call's results
+carry it, and every later call raises it, `synchronize()` too:
+
+- the dispatcher ended by itself: a kernel did not leave its command, or the load of a program did not
+  end, which is given 20 s like any command. No event tells the thread, so a wait asks for the
+  dispatcher's state four times a second once no call was done for a quarter of one. The cards are stopped
+  then, the cores' last waits read and written into the log;
 - no call was done for twice the deadline and 10 s;
-- a kernel hangs without looking at its stop word while another command waits on the same
-  cores (Komorebi resets a core only when no other command is on it);
 - the thread met a line or an event that cannot be.
 
 Every wait of the host ends in one of these ways or with the calls done.

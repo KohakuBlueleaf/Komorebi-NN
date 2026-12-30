@@ -365,7 +365,7 @@ def main():
         if probe is None:
             return
         *kernels, send = opened.kernels()
-        calls = probe.on_cards(*opened.queue, send, kernels if own else [])
+        calls = probe.on_cards(*opened.queue[:3], send, kernels if own else [])
         stack.callback(calls.close)
         calls.cores = [1, 2, 7, 32, 118]
         print(f"open after {time.perf_counter() - start:.1f} s", flush=True)

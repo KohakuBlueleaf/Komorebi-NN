@@ -16,10 +16,12 @@ namespace nn {
     // code is in a core once.
     class Chunks {
     public:
-        Chunks(const Product& p, const Seat& here, Gather* rows, bool left) :
+        Chunks(
+            const Product& p, const Seat& here, Gather* rows, bool left, uint64_t ones
+        ) :
             p_(p),
             here_(here),
-            pages_(p, left ? p.a : p.b, left),
+            pages_(p, left ? p.a : p.b, left, ones),
             rows_(rows),
             left_(left),
             tile_(tile_bytes((left ? p.a : p.b).type)),

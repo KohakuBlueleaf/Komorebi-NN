@@ -46,10 +46,21 @@ run, set it for the prebuild too.
 ## Logs
 
 What the build and tt-metal report, the kernel and L1 tables and tt-metal's log lines, goes to
-`komorebi-nn-card<N>.log` in Komorebi's cache, written anew by each process; a card that does not open prints the file's
-path. Komorebi's own examples print their report; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set,
-tt-metal's lines go there instead. tt-metal's reports, which it would write into a folder `generated` where the script
-runs, go to `komorebi-nn-card<N>/` beside the log, or where `TT_METAL_LOGS_PATH` says.
+`komorebi-nn-card<N>.pid<PID>.log` in Komorebi's cache, a file for each process, of which the last eight stay. The
+errors of a card that does not open and of a kernel that does not end name the file. Komorebi's own examples print their
+report; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set, tt-metal's lines go there instead. tt-metal's
+reports, which it would write into a folder `generated` where the script runs, go to a folder of the same name beside
+the log, or where `TT_METAL_LOGS_PATH` says.
+
+## A kernel that does not end
+
+It is given up after 20 s, with a line on stderr at the next call: the operator, its shapes and where its cores waited.
+The run goes on, but the values of its result are undefined, and so are those of everything made from it, a tensor
+written in place included: after an optimizer's step with such a gradient the parameters are lost, and every later use
+of them raises. Load a checkpoint into new tensors, or start again. `torch.tt.synchronize()` raises it too, once.
+
+When the cores do not leave the kernel, or the next kernels cannot be loaded, the run is over: a line says so, and every
+later call raises. A program that makes no call and waits for none is not told before its next one.
 
 ## An RMS norm written out
 

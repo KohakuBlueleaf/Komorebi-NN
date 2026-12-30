@@ -251,6 +251,8 @@ namespace knn {
         // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
         // before the result is rounded. With a `tail`, that function of it all;
         // with a gate, as b a matrix [k, n], (a b + bias) tail(a gate + gate_bias).
+        // `totals`, of matrices and nothing else: set to the sums of a's rows [m] where
+        // the product makes them on its way, else left as it is.
         Input matmul(
             const Input& a,
             const Input& b,
@@ -260,12 +262,17 @@ namespace knn {
             const Input& plus = {},
             nn::Tail tail = nn::Tail::None,
             const Input& gate = {},
-            const Input& gate_bias = {}
+            const Input& gate_bias = {},
+            Tensor* totals = nullptr
         );
         // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
         // copied to lie dense after the one before it.
         Tensor summed_matmul(
-            const Input& a, const Input& b, DType dtype, bool open = false
+            const Input& a,
+            const Input& b,
+            DType dtype,
+            bool open = false,
+            Tensor* totals = nullptr
         );
         // 1 to 3 spatial dims; shapes as in Device::conv(); plus as matmul's.
         // conv_input_grad is also the transposed convolution.
@@ -420,6 +427,10 @@ namespace knn {
 
         void wait() {
             device_->wait();
+        }
+
+        void synchronize() {
+            device_->synchronize();
         }
 
         void hold(bool on) {
@@ -666,6 +677,11 @@ namespace knn {
             const Input& weight,
             Placement at,
             std::array<bool, 3> wanted
+        );
+        // The end of a product a b into `out`: with the sums of a's rows where they are
+        // `asked` for and sooner made so.
+        Ending summing(
+            const Operand& a, const Operand& b, const Tensor& out, bool asked
         );
         // A partial result combined and rounded to `dtype`; or left open as such a one.
         Tensor combined(const Tensor& partial, DType dtype, bool open = false);

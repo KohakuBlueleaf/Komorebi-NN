@@ -79,9 +79,9 @@ namespace nn {
                     invalidate_l1_cache();
                     if (state_ == kCleaned) {
                         for (uint32_t row = 0; row < 32; ++row) {
-                            halves(ones_)[first_of(row, true)] = 0x3F80;
+                            halves(ones_)[edge_item(row, true)] = 0x3F80;
                             if (p_.flipped) {
-                                halves(ones_)[first_of(row, true) + 1] = 0x3F80;
+                                halves(ones_)[edge_item(row, true) + 1] = 0x3F80;
                             }
                         }
                         state_ = kRead;
@@ -108,23 +108,13 @@ namespace nn {
 #endif
 
     private:
-        static volatile tt_l1_ptr uint16_t* halves(uint32_t at) {
-            return reinterpret_cast<volatile tt_l1_ptr uint16_t*>(at);
-        }
-
-        // Element [i, 0] of a tile, or [0, i].
-        static uint32_t first_of(uint32_t i, bool down) {
-            return down ? (i >> 4) * 512 + (i & 15) * 16 : (i >> 4) * 256 + (i & 15);
-        }
-
         // Zeros in the tile of ones and the bias' tiles: a piece, copied to the others.
         void clean() {
             const uint32_t end = raw_, piece = 512;
             for (uint32_t i = 0; i < piece; i += 4) {
                 *l1_words(ones_ + i) = 0;
             }
-            invalidate_l1_cache();
-            static_cast<void>(*l1_words(ones_ + piece - 4));  // the stores are in L1
+            stored_up_to(ones_ + piece - 4);
             noc_async_read_set_trid(kTagBias);
             ReadRoom room(kTagBias);
             for (uint32_t to = ones_ + piece; to < end; to += piece) {
@@ -148,8 +138,10 @@ namespace nn {
             const uint32_t bytes = tile_bytes(p_.bias.type);
             noc_async_read_set_trid(kTagBias);
             for (uint32_t j = 0; j < block_.columns.count; ++j) {
-                const auto [address, page] = column_of(
-                    p_, p_.bias, p_.gate_bias, block_.run, block_.columns.first + j
+                const auto [address, page] = (
+                    column_of(
+                        p_, p_.bias, p_.gate_bias, block_.run, block_.columns.first + j
+                    )
                 );
                 const uint32_t to = p_.joined ? raw(j) : tile(j);
                 if (p_.biased == kBiasLine) {
@@ -179,7 +171,7 @@ namespace nn {
                 }
                 const uint32_t to = tile(j), from = raw(j);
                 for (uint32_t i = 0; i < 32; ++i) {
-                    const uint32_t at = first_of(i, p_.b.turned);
+                    const uint32_t at = edge_item(i, p_.b.turned);
                     const uint32_t value = halves(from)[i + (lies || i < 16 ? 0 : 16)];
                     if (p_.flipped) {
                         const uint32_t last = last_bit(value);
@@ -427,15 +419,17 @@ namespace nn {
 #endif
 
     private:
-        // Up to which tile the block's may be asked for: as many of them as have come of
-        // its chunks of b but the last `ahead`. All cores' at once hold up the chunks.
+        // Up to which tile the block's may be asked for: as many of them as have come
+        // of its chunks of b but the last `ahead`. All cores' at once hold up the
+        // chunks.
         uint32_t allowed() const {
             const uint32_t chunks = p_.groups * p_.pieces;
             if (p_.held_b || chunks <= p_.ahead) {
                 return end_;
             }
             const uint32_t before = number_ * chunks * p_.parts_b;
-            const uint32_t all = (chunks - p_.ahead) * p_.parts_b, came = chunks_.came();
+            const uint32_t all = (chunks - p_.ahead) * p_.parts_b;
+            const uint32_t came = chunks_.came();
             const uint32_t some = came < before ? 0 : std::min(came - before, all);
             const uint32_t first = end_ - own_;
             return first + own_ * some / all;
@@ -574,6 +568,10 @@ namespace nn {
             for (
                 uint32_t n = 0; n < kSome && tile_ < end_; ++n, ++tile_, from_ += bytes
             ) {
+                if (p_.totals != 0 && is_total(p_, block_, tile_)) {
+                    write_total();
+                    continue;
+                }
                 const uint32_t page = out_page(p_, block_, tile_);
                 noc_async_write_one_packet_with_trid(
                     from_, page_noc(p_.out.address, page, bytes, 0), bytes, kTagResults
@@ -581,6 +579,24 @@ namespace nn {
             }
             noc_async_write_set_trid(0);
             return tile_ < end_;
+        }
+
+        // The tile holds sums of a's rows in its column 0: lined up, they are 32
+        // elements of the line they go to.
+        __attribute__((noinline)) void write_total() const {
+            const uint32_t item = item_shift(p_.out.type), bytes = 32u << item;
+            invalidate_l1_cache();
+            for (uint32_t i = 1; i < 32; ++i) {
+                copy_item(from_, item, edge_item(i, true), i);
+            }
+            stored_up_to(from_ + bytes - 4);
+            const uint32_t place = total_place(block_, tile_);
+            noc_async_write_one_packet_with_trid(
+                from_,
+                page_noc(p_.total, place / 32, 32 * bytes, place % 32 * bytes),
+                bytes,
+                kTagResults
+            );
         }
 
         // The block's result is on its way: its place is free.
