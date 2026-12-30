@@ -352,6 +352,9 @@ namespace knn {
         // of what a graph is given: looked up again at each run, not made by its list
         const bool given = recorder != nullptr && recorder->is_given(base);
         const bool constant = recorder != nullptr && recorder->is_constant(base);
+        if (given && recorder->has_written(base)) {  // a list has its copies first
+            Recorder::breaks("a copy of what the calls have written");
+        }
         Tensor copy = copy_of(base, permuted(at, order), order, bits, by);
         if (copy) {
             ++counters_.copies_used;

@@ -105,6 +105,48 @@ def written():
     return seen
 
 
+def into():
+    """Tensors that hold something, written by copy_, out= and in place: alone, while a
+    clone shares their memory, through views, over themselves, in other dtypes."""
+    torch.manual_seed(10)
+    x, y = (torch.randn(64, 64, device="tt", dtype=BF16) for _ in range(2))
+    wide, high = torch.randn(32, 320, device="tt"), torch.zeros(320, 32, device="tt")
+    out, whole = torch.zeros_like(x), torch.zeros(64, 64, device="tt", dtype=torch.int)
+    seen = []
+    for step in range(8):
+        torch.mul(x, y, out=out)
+        seen.append(out.cpu() if step % 2 else out.clone())  # shared or not next time
+        torch.add(x, y, out=x if step % 3 == 2 else out)
+        high.copy_(wide.t())
+        wide[:, 32:192] = wide[:, :160]
+        wide[1:] = wide[:-1]
+        seen += [out.cpu(), high.clone(), wide.cpu(), F.linear(x, y)]
+        y.mul_(0.9)  # and the copy of it that the product kept
+        x.copy_(x.t())
+        whole.copy_(x * 100)
+        x.view(-1)[100:3000] = y.view(-1)[7:2907]
+        out.t().copy_(x)
+        seen += [F.linear(x, y), x.cpu(), whole.cpu(), out.cpu()]
+        seen += [x.uniform_().cpu(), y.normal_().clone(), y.clamp_(-1, 1).cpu()]
+    return [*seen, torch.rand(7, device="tt")]
+
+
+def one_by_one():
+    """Optimizers that write a tensor after the other, a convolution's weight too."""
+    torch.manual_seed(11)
+    seen = []
+    for kind, how in ((torch.optim.Adam, {}), (torch.optim.SGD, {"momentum": 0.9})):
+        net = Net().to("tt")
+        step_of = kind(net.parameters(), 1e-2, foreach=False, **how)
+        for _ in range(5):
+            x = torch.randn(4, 3, 16, 16, device="tt")
+            net(x).square().mean().backward()
+            step_of.step()
+            step_of.zero_grad()
+        seen += net.parameters()
+    return seen
+
+
 def precision():
     """The same product at other numerics."""
     torch.manual_seed(3)
@@ -180,7 +222,7 @@ def threads():
 
 
 # Calls of a case given from the kept ones at least: all but the first two of a kind.
-LEAST = {"learned": 24, "attended": 72}
+LEAST = {"learned": 24, "attended": 72, "into": 60, "one_by_one": 500}
 
 
 def main():
@@ -190,6 +232,8 @@ def main():
         learned,
         attended,
         written,
+        into,
+        one_by_one,
         precision,
         results,
         scalars,

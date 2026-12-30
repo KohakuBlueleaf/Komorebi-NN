@@ -1,5 +1,6 @@
 #include "face/kept.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -52,15 +53,6 @@ namespace knn::face::kept {
         Store& store() {
             static Store made;
             return made;
-        }
-
-        // Whether `t` holds something of ours: a trace's tensors only say that they do.
-        bool is_real(const at::Tensor& t) {
-            return (
-                t.is_privateuseone() &&
-                !t.unsafeGetTensorImpl()->is_python_dispatch() && t.has_storage() &&
-                t.storage().data_ptr().get_context() != nullptr
-            );
         }
 
         void put_away(std::shared_ptr<Call> call, uint64_t hash) {
@@ -178,6 +170,20 @@ namespace knn::face::kept {
         inputs_[given_++] = &t;
     }
 
+    void Words::add_held(const at::Tensor& output) {
+        if (!fine) {
+            return;
+        }
+        const TtStorage& st = storage_of(output);
+        uint64_t views = 0;
+        for (size_t k = 0; k < given_; ++k) {
+            views |= uint64_t{inputs_[k]->is_alias_of(output)} << k;
+        }
+        const auto role = static_cast<uint64_t>(st.base.base.storage->role.load());
+        put(5 | uint64_t{st.shared.use_count() > 1} << 8 | uint64_t{st.plain} << 9 |
+            role << 16 | views << 32);
+    }
+
     void Words::add(const at::Scalar& s) {
         put(static_cast<uint64_t>(s.type()));
         if (s.isIntegral(true)) {
@@ -254,6 +260,13 @@ namespace knn::face::kept {
         return open != nullptr && open->device().keeps_calls();
     }
 
+    bool is_real(const at::Tensor& t) {
+        return (
+            t.is_privateuseone() && !t.unsafeGetTensorImpl()->is_python_dispatch() &&
+            t.has_storage() && t.storage().data_ptr().get_context() != nullptr
+        );
+    }
+
     bool is_new(const at::Tensor& t) {
         return is_real(t) && is_blank(t) && (t.numel() == 0 || fills(t));
     }
@@ -278,9 +291,11 @@ namespace knn::face::kept {
         return {nullptr, std::exchange(seen, hash) == hash || checks()};
     }
 
-    bool give(const Call& call, const Words& words, const at::Tensor& output) {
+    bool give(
+        const Call& call, const Words& words, const at::Tensor& output, bool held
+    ) {
         const at::Tensor* const outputs[] = {&output};
-        const bool done = call.list->run_into(words.inputs(), outputs);
+        const bool done = call.list->run_into(words.inputs(), outputs, held);
         store().given += done;
         return done;
     }
@@ -360,6 +375,86 @@ namespace knn::face::kept {
         }
     }
 
+    namespace {
+
+        // All that `base` lies in, as it is held.
+        std::vector<std::byte> values_of(const Input& base) {
+            const auto bytes = bytes_of(base.dtype(), base.shape().count());
+            std::vector<std::byte> values(static_cast<size_t>(bytes));
+            bridge().download(base, values.data());
+            return values;
+        }
+
+    }  // namespace
+
+    Held::Held(const at::Tensor& output) :
+        was_(storage_of(output)), shared_(was_.shared) {
+        was_.shared.reset();  // held here it would be shared once more
+        values_ = values_of(was_.base);
+    }
+
+    bool Held::fill(const Input& base, const std::vector<std::byte>& values) {
+        Bridge& b = bridge();
+        const Tensor from = b.upload(
+            values.data(), base.dtype(), base.shape(), base.base.placement
+        );
+        return (
+            b.write(WriteOp::put, base.base, base.view, from).storage ==
+            base.base.storage
+        );
+    }
+
+    void Held::check(
+        const char* op,
+        const Call& call,
+        const Words& words,
+        const at::Tensor& output,
+        uint64_t used
+    ) const {
+        TtStorage& st = storage_of(output);
+        const Note made = Note::of(output);
+        const std::vector<std::byte> right = values_of(st.base);
+        std::vector<at::Tensor> inputs;
+        for (const at::Tensor* const t : words.inputs()) {
+            inputs.push_back(*t);
+        }
+        const TtStorage after = st;
+        st = was_;
+        st.shared = shared_.lock();
+        const bool in_place = after.base.base.storage == was_.base.base.storage;
+        if (
+            !call.list->fits(inputs) ||
+            (in_place && !fill(was_.base, values_))
+        ) {
+            st = after;
+            if (in_place) {
+                fill(st.base, right);
+            }
+            ++store().unchecked;
+            return;
+        }
+        auto* const generator = default_generator().unsafeGetGeneratorImpl();
+        const uint64_t drawn = generator->get_offset();
+        generator->set_offset(used);
+        const bool again = give(call, words, output, true);
+        const bool alike = !again || generator->get_offset() == drawn;
+        generator->set_offset(drawn);
+        if (!again) {  // no room for it
+            st = after;
+            if (in_place) {
+                fill(st.base, right);
+            }
+            return;
+        }
+        if (!alike || !made.fits(output) || values_of(st.base) != right) {
+            throw Error(
+                std::string(op) +
+                ": the call given from the kept ones does not leave in its output "
+                "what the operator does"
+            );
+        }
+    }
+
     std::string set_mode(const std::string& mode) {
         if (mode != "on" && mode != "off" && mode != "checked") {
             throw std::invalid_argument("keep_calls: \"on\", \"off\" or \"checked\"");
@@ -388,13 +483,18 @@ namespace knn::face::kept {
 
     // ---- keeping one ----
 
-    Keeper::Keeper(const Words& words) :
-        words_(words), recorder_(std::make_unique<Recorder>()) {
+    Keeper::Keeper(const Words& words, const at::Tensor* held) :
+        words_(words), held_(held), recorder_(std::make_unique<Recorder>()) {
+        recorder_->eager = true;
         for (const at::Tensor* const t : words.inputs()) {
             inputs_.push_back(Note::of(*t));
             if (const Tensor& base = storage_of(*t).base.base; base) {
                 recorder_->know(static_cast<const CardStorage&>(*base.storage));
             }
+        }
+        if (held != nullptr) {
+            const Tensor& base = storage_of(*held).base.base;
+            recorder_->writes_to(static_cast<const CardStorage&>(*base.storage));
         }
         for (const at::Tensor& number : words.drawn()) {
             const int place = static_cast<int>(recorder_->known.size());
@@ -456,8 +556,17 @@ namespace knn::face::kept {
                 return &other != &t && other.defined() && other.is_alias_of(t);
             };
             keeps = keeps && std::none_of(outputs.begin(), outputs.end(), seen);
+            if (held_ != nullptr) {  // of the sizes it had: a list does not resize it
+                const auto at = std::ranges::find(words_.inputs(), held_);
+                const Note& was = inputs_[at - words_.inputs().begin()];
+                keeps = (
+                    keeps && t.is_same(*held_) && was.seen(t) &&
+                    was.offset == t.storage_offset() &&
+                    was.nbytes == t.storage().nbytes()
+                );
+            }
             for (const at::Tensor* const from : words_.inputs()) {
-                keeps = keeps && !from->is_alias_of(t);
+                keeps = keeps && (held_ != nullptr || !from->is_alias_of(t));
             }
             if (keeps) {
                 notes.push_back(Note::of(t));

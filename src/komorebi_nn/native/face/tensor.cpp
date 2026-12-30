@@ -1110,8 +1110,15 @@ namespace knn::face {
             const bool taps = any(by_taps), patches = !taps && any(by_patches);
             const auto now = composed(base, view_of(dst));
             const bool follows = weight || (now && by_patches(*now));
+            const Recorder* const recorder = Recorder::current();
+            if (follows && (taps || patches) && recorder && recorder->eager) {
+                const bool lies = now && (by_taps(*now) || by_patches(*now));
+                if (!lies || storage_of(dst).plain) {
+                    Recorder::breaks("an output that its inputs lay anew");
+                }
+            }
             // a graph's list writes where the tensors it is given lie
-            if (follows && (taps || patches) && Recorder::current() == nullptr) {
+            if (follows && (taps || patches) && recorder == nullptr) {
                 form_ = (
                     storage_of(dst).plain
                         ? Form::plain

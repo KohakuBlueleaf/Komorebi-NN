@@ -8,8 +8,10 @@
 
 namespace nn {
 
-    // The first line of both movers' parts: neither reads, casts or writes before every
-    // core has left the commands before this one that it needs (KNQ_A_BEFORE).
+    // The first line of both movers' parts but for the read of the command's block,
+    // which lies in words that this mover alone writes: neither reads an operand, casts
+    // or writes before every core has left the commands before this one that it needs
+    // (KNQ_A_BEFORE).
     template <typename Core>
     inline bool enter(Core& core, const km_command_t& command) {
         NN_SPAN_OF(kTaken, command.sequence);

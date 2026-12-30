@@ -129,21 +129,40 @@ namespace knn {
         if (at == slot_.end() || given_.contains(at->second)) {
             return at != slot_.end();
         }
-        if (slots_[at->second].fixed != nullptr) {
-            return true;
-        }
-        return std::any_of(steps_.begin(), steps_.end(), [&](const auto& step) {
-            return std::any_of(
-                step.writes.begin(), step.writes.end(), [&](const auto& one) {
-                    return one.slot == at->second;
-                }
-            );
-        });
+        return slots_[at->second].fixed != nullptr || is_written(at->second);
     }
 
     bool Recorder::is_given(const Tensor& tensor) const {
         const auto at = slot_.find(static_cast<const CardStorage&>(*tensor.storage).id);
         return at != slot_.end() && given_.contains(at->second);
+    }
+
+    void Recorder::writes_to(const CardStorage& storage) {
+        know(storage);
+        outputs_.insert(slot_.at(storage.id));
+    }
+
+    bool Recorder::may_write(const Tensor& tensor) const {
+        const auto at = slot_.find(static_cast<const CardStorage&>(*tensor.storage).id);
+        return (
+            at == slot_.end() || !given_.contains(at->second) ||
+            outputs_.contains(at->second)
+        );
+    }
+
+    bool Recorder::has_written(const Tensor& tensor) const {
+        const auto at = slot_.find(static_cast<const CardStorage&>(*tensor.storage).id);
+        return at != slot_.end() && is_written(at->second);
+    }
+
+    bool Recorder::is_written(uint32_t slot) const {
+        return std::any_of(steps_.begin(), steps_.end(), [&](const auto& step) {
+            return std::any_of(
+                step.writes.begin(), step.writes.end(), [&](const auto& one) {
+                    return one.slot == slot;
+                }
+            );
+        });
     }
 
     void Recorder::add(Recording::Step step) {
