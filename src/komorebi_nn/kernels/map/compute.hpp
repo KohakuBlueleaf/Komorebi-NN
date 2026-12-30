@@ -4,10 +4,13 @@
 
 #include <stdint.h>
 
+#include <type_traits>
+
 #include "../common/copy.hpp"
 #include "../common/registers.hpp"
 #include "../common/tokens.hpp"
 #include "arena.hpp"
+#include "functions.hpp"
 #include "ops.hpp"
 #include "spread.hpp"
 
@@ -23,9 +26,15 @@ namespace nn {
     class MapCompute : public Registers<kSync, true> {
     public:
         static constexpr bool kJoins = false;  // work of the kind kWorkJoin
+        static constexpr bool kAllSteps = !kBasic;
 
         MapCompute(const Block& block, uint32_t held) :
             block_(block), areas_(block), held_(held) {
+        }
+
+        // The overlay of rare steps, loaded, for a program that has one.
+        void take_rare(km::Overlay<km::Compute>& code) {
+            rare_ = &code;
         }
 
         void run(const Batch& batch) {
@@ -112,8 +121,13 @@ namespace nn {
                 }
                 if constexpr (kBasic) {
                     run_basic(*step, block_.scalars);
-                } else {
+                } else if (rare_ == nullptr || !rare_step(step->code)) {
                     run_step(*step, block_.scalars, place);
+                } else {
+                    if (step->code == kDrawNormal) {
+                        run_step(*step, block_.scalars, place);
+                    }
+                    rare_->call(RareStep{*step, block_.scalars});
                 }
             }
             if (!vectors) {
@@ -164,14 +178,29 @@ namespace nn {
         const Block block_;
         const Areas areas_;
         const uint32_t held_;  // the pages of the held inputs
+        km::Overlay<km::Compute>* rare_ = nullptr;
     };
 
-    // The work after the block, to its end; `Pages` is a MapCompute or a FoldCompute.
+    // The work after the block, to its end; `Pages` is a MapCompute or a FoldCompute,
+    // `rare` the overlay of a map's rare steps (0: none is asked for).
     template <typename Pages>
     __attribute__((noinline)) void run_batches(
-        km::Compute& compute, uint32_t at, const MapTokens& tokens, uint32_t done
+        km::Compute& compute,
+        uint32_t at,
+        const MapTokens& tokens,
+        uint32_t done,
+        uint32_t rare
     ) {
         Pages map(Block(at), at - kBlockAt + kHeldAt);
+        km::Overlay code(compute, rare);
+        if constexpr (Pages::kAllSteps) {
+            if (reinterpret_cast<const MapHead*>(at)->asks & kRareCode) {
+                if (!code.load()) {
+                    return;
+                }
+                map.take_rare(code);
+            }
+        }
         for (;;) {
             uint32_t word = 0;
             if (!take(compute, tokens.work, word) || word == kEnd) {
@@ -213,12 +242,18 @@ namespace nn {
         PACK((give(compute, done, kEnd)));
     }
 
-    // `Full`, `Half`: the work with the registers as one bank and as two.
+    // `Full`, `Half`: the work with the registers as one bank and as two, which is the
+    // same work for unpack.
     template <typename Full, typename Half>
     inline void run_block(
-        km::Compute& compute, const MapTokens& tokens, uint32_t done
+        km::Compute& compute, const MapTokens& tokens, uint32_t done, uint32_t rare = 0
     ) {
         NN_PART();
+#if defined(TRISC_UNPACK)
+        constexpr bool kOneWay = true;
+#else
+        constexpr bool kOneWay = std::is_same_v<Full, Half>;
+#endif
         for (;;) {
             uint32_t word = 0;
             if (!take(compute, tokens.work, word)) {
@@ -227,10 +262,11 @@ namespace nn {
             if ((word & 3) == kWorkBlock) {
                 const uint32_t at = word & ~3u;
                 invalidate_l1_cache();
-                if (reinterpret_cast<const MapHead*>(at)->full) {
-                    run_batches<Full>(compute, at, tokens, done);
+                const uint8_t asks = reinterpret_cast<const MapHead*>(at)->asks;
+                if (kOneWay || (asks & kOneBank)) {
+                    run_batches<Full>(compute, at, tokens, done, rare);
                 } else {
-                    run_batches<Half>(compute, at, tokens, done);
+                    run_batches<Half>(compute, at, tokens, done, rare);
                 }
                 return;
             }

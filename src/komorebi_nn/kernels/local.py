@@ -2,13 +2,25 @@
 reductions. One class, for they share a core's memory. The planners (plan/) pick the
 handler and fill its block; no size, dtype or operation is known here."""
 
+from pathlib import Path
+
 import komorebi as km
+
+RARE_STEPS = Path(__file__).with_name("map") / "functions.cpp"
 
 
 def arena_bytes(cards):
     """Bytes of a core's arena in a load over so many cards: several leave less of L1,
     for the runtime's kernels between them. kArenaLeast (common/nn_abi.h) at least."""
     return 819200 if cards == 1 else 802816
+
+
+def with_rare_steps(program):
+    """`program`, a Local, with the code of a map's rare steps as an overlay: compute's
+    part alone, which `map` loads and calls. Its number comes after the handlers'."""
+    number = max(each.number for each in program.overlays.values()) + 1
+    program.defines["NN_RARE_STEPS"] = str(number)
+    return program.overlay("rare_steps", {"compute": RARE_STEPS}, number)
 
 
 class Local(
@@ -260,7 +272,15 @@ class Local(
             const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
-            return nn::read_map(core, block, at, {work, freed, drained}, rank, size) &&
+            // Without a part for this mover a load() looks at all five again: 1 us.
+            const uint32_t control = movement.args().control;
+            const uint32_t number = NN_RARE_STEPS + KM_OVERLAY_SHIFT;
+            const auto load = [&] {
+                return km::overlay_members_held(control, number) ||
+                    km::Overlay(movement, NN_RARE_STEPS).load();
+            };
+            const nn::MapTokens tokens{work, freed, drained};
+            return nn::read_map(core, block, at, tokens, rank, size, load) &&
                 nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -282,7 +302,7 @@ class Local(
             nn::run_block<
                 MapCompute<ckernel::DstSync::SyncFull>,
                 MapCompute<ckernel::DstSync::SyncHalf>>(
-                compute, {work, 0, drained}, done
+                compute, {work, 0, drained}, done, NN_RARE_STEPS
             );
             """,
             takes=[self.work, self.done, self.drained],

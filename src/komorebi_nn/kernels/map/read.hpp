@@ -93,12 +93,17 @@ namespace nn {
             lists_(core, arena, kMapRoom, tokens.work, tokens.drained) {
         }
 
-        // The outputs' pages that core `rank` of `size` makes.
-        bool run(uint32_t rank, uint32_t size) {
+        // The outputs' pages that core `rank` of `size` makes. `load` brings the code
+        // of rare steps; compute waits for it once it has the block. False: it gave up.
+        template <typename Load>
+        bool run(uint32_t rank, uint32_t size, Load load) {
             const MapHead& head = *block_.head;
             if (
                 !prepare() || !give(core_, tokens_.work, arena_ + kBlockAt | kWorkBlock)
             ) {
+                return false;
+            }
+            if ((head.asks & kRareCode) && !load()) {
                 return false;
             }
             const MapShare share = share_of(head, rank, size);
@@ -466,22 +471,23 @@ namespace nn {
         return block.bytes != 0 && block.bytes <= kBlockBytes;
     }
 
-    // Mover A's part of `map`.
-    template <typename Core>
+    // Mover A's part of `map`; `load`: MapReader::run's.
+    template <typename Core, typename Load>
     __attribute__((noinline)) bool read_map(
         Core& core,
         const km::Block& block,
         uint32_t arena,
         const MapTokens& tokens,
         uint32_t rank,
-        uint32_t size
+        uint32_t size,
+        Load load
     ) {
         NN_PART();
         if (!keep_block(block, arena)) {
             return false;
         }
         MapReader<Core> reader(core, arena, tokens);
-        return reader.run(rank, size);
+        return reader.run(rank, size, load);
     }
 
 }  // namespace nn
