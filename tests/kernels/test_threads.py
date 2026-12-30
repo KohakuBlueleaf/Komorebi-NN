@@ -93,6 +93,9 @@ def test_the_three_cpus_do_the_same_steps(tmp_path):
         ("table = compute_.handed(ckernel::ThreadId::UnpackThreadId)", "0"),
         # and the table is read before the chunk it comes with is waited for
         ("!NN_TIMED(kChunkA, feed_a_.need(compute_, 1)) ||", "false ||"),
+        ("!NN_TIMED(kChunkB, feed_b_.need(compute_, 1)) ||", "false ||"),
+        # b's table looked for where its source tiles are
+        ("? from + p_.at_table", "? from"),
     ],
 )
 def test_it_sees_what_hangs_a_card(tmp_path, text, other):

@@ -104,7 +104,6 @@ namespace nn {
 
     class TileScanCompute : public Registers<DstSync::SyncHalf> {
         static constexpr DstSync kSync = DstSync::SyncHalf;
-        static constexpr uint32_t kHalf = static_cast<uint32_t>(DataFormat::Float16_b);
 
     public:
         explicit TileScanCompute(const TileScan& scan) :
@@ -118,24 +117,13 @@ namespace nn {
         {
 #if defined(TRISC_UNPACK)
             if (!wide_in_) {
-                _llk_unpack_reconfig_data_format_srca_impl_<
-                    true,
-                    p_dim_stride_target::FACE_ROW_MAJOR>(
-                        kHalf, kHalf, page_words(false)
-                    );
-                _llk_unpack_A_init_<
-                    BroadcastType::NONE,
-                    false,
-                    EltwiseBinaryReuseDestType::NONE,
-                    false>(
-                        across_, across_, ckernel::DEFAULT_TENSOR_SHAPE, kHalf, kHalf
-                    );
+                unpack_halves_init(across_);
             }
 #elif defined(TRISC_MATH)
-            math::_configure_preserve_zero_flag_state_();  // NaN and -0 pass as they
-                                                           // are
-            if (!wide_in_) {
-                _llk_math_reconfig_data_format_srca_<true>(kHalf);
+            if (wide_in_) {
+                math::_configure_preserve_zero_flag_state_();  // NaN and -0 pass
+            } else {
+                copy_halves_init();
             }
             if (across_) {
                 halves_ ? _llk_math_transpose_dest_init_<true, false>()
@@ -155,11 +143,7 @@ namespace nn {
                 if (wide_in_) {
                     bring(at, true);
                 } else {  // turned on the way, if at all
-                    _llk_unpack_A_<
-                        BroadcastType::NONE,
-                        false,
-                        EltwiseBinaryReuseDestType::NONE,
-                        false>((at >> 4) - 1, kHalf, kHalf);
+                    unpack_halves(at);
                 }
             }
             // a turn in Dst goes by way of SrcA and SrcB, which it waits for
@@ -210,25 +194,6 @@ namespace nn {
 
     private:
 #if defined(TRISC_MATH)
-        // SrcA's faces, bf16, to register `to` as fp32.
-        static void copy_halves(uint32_t to) {
-            math::set_dst_write_addr<
-                DstTileShape::Tile32x32,
-                UnpackDestination::SrcRegs>(to);
-            TTI_SETRWC(p_setrwc::CLR_NONE, 0, 0, 0, 0, p_setrwc::SET_ABD_F);
-            copy_face<0>();
-            copy_face<16>();
-            copy_face<32>();
-            copy_face<48>();
-        }
-
-        template <uint32_t to>
-        [[gnu::always_inline]] static void copy_face() {
-            TTI_MOVA2D(p_mov::DEST_NORM, 0, ADDR_MOD_7, p_mova2d::MOV_8_ROWS, to);
-            TTI_MOVA2D(p_mov::DEST_NORM, 8, ADDR_MOD_7, p_mova2d::MOV_8_ROWS, to + 8);
-            TTI_SETRWC(p_setrwc::CLR_AB, 0, 0, 0, 0, p_setrwc::SET_AB);
-        }
-
         void turn(uint32_t count) {
             for (uint32_t i = 0; i < count; ++i) {
                 halves_ ? _llk_math_transpose_dest_<true, false>(i)

@@ -37,21 +37,22 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         km_command_t command;
         const auto& p = *reinterpret_cast<const nn::Attention*>(uintptr_t(blocks[n]));
         const uint32_t words = base + kFlow + n % nn::kFlowOpen * nn::kFlowLine;
-        if (!nn::enter(movement, command)) {
-            fail("does not enter");
-        }
 #if CPU == 3
         if (
+            !nn::enter(movement, command, kLeftA) ||
             !nn::bring_keys(movement, p, blocks[n], base, words, kWords, kReadyA) ||
             !nn::leave(movement, kLeftA, kLeftB)
         ) {
             fail("gave up");
         }
 #else
-        if (!nn::bring_values(
-            movement, p, base, words, kReadyB, kCame, kSummed, kMade
-        ) ||
-            !nn::leave(movement, kLeftA, kLeftB)) {
+        if (
+            !nn::enter(movement, command) ||
+            !nn::bring_values(
+                movement, p, base, words, kReadyB, kCame, kSummed, kMade
+            ) ||
+            !nn::leave(movement, kLeftA, kLeftB)
+        ) {
             fail("gave up");
         }
         nn::clear_flow(words);

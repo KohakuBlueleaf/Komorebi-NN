@@ -83,6 +83,88 @@ namespace knn {
 
     }  // namespace
 
+    Layout layout_on_cards(DType dtype, const Dims& shape) {
+        const int rank = shape.size();
+        // one row too: products and attention read tiles, and a decode is such calls
+        const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 0;
+        const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
+        if (block || !matrix || dtype == DType::i32) {  // an index is read by row
+            return block ? Layout::tile : Layout::row;
+        }
+        // many small matrices that would leave most of their tiles empty lie in rows
+        const auto pages = [&](Layout layout) {
+            const Tensor made{dtype, layout, Placement::same(), shape, nullptr};
+            return Pages(made, 1, 0).count();
+        };
+        const bool sparse = pages(Layout::tile) > 2 * pages(Layout::row) + 64;
+        return sparse ? Layout::row : Layout::tile;
+    }
+
+    Tensor relabeled_on_cards(
+        const Tensor& in, const Dims& shape, Placement placement, int cards
+    ) {
+        Tensor out = in;
+        out.shape = shape;
+        out.placement = placement;
+        for (int c = 0; c < cards; ++c) {
+            const Dims was = in.local(cards, c), is = out.local(cards, c);
+            const int a = was.size(), b = is.size();
+            const bool same = (
+                was.count() == is.count() &&
+                (
+                    in.layout == Layout::row || was.count() == 0 ||
+                    (
+                        a > 1 && b > 1 && was[a - 1] == is[b - 1] &&
+                        was[a - 2] == is[b - 2]
+                    )
+                )
+            );
+            if (!same) {
+                return {};
+            }
+        }
+        return out;
+    }
+
+    namespace {
+
+        std::string lies(const Tensor& t, int64_t pages) {
+            const char* const layout = t.layout == Layout::tile ? "tiles" : "rows";
+            return (
+                t.shape.str() + " in " + layout + ", " + std::to_string(pages) +
+                " pages a card"
+            );
+        }
+
+    }  // namespace
+
+    void require_same_pages(
+        std::span<const Tensor> terms, std::span<const Tensor> sums, int cards
+    ) {
+        for (size_t k = 0; k < terms.size(); ++k) {
+            const Tensor &term = terms[k], &sum = sums[k];
+            const int64_t from = Pages(term, cards, 0).count();
+            const int64_t to = Pages(sum, cards, 0).count();
+            if (term.layout != sum.layout || from != to) {
+                throw Error(
+                    "the cards' terms and their sum lie in different pages: " +
+                    lies(term, from) + ", and " + lies(sum, to)
+                );
+            }
+        }
+    }
+
+    void require_same_shape(std::span<const Tensor> in, std::span<const Tensor> out) {
+        for (size_t k = 0; k < in.size(); ++k) {
+            if (!(in[k].shape == out[k].shape)) {
+                throw Error(
+                    "an exchange keeps the shape: " + in[k].shape.str() + " to " +
+                    out[k].shape.str()
+                );
+            }
+        }
+    }
+
     Pages::Pages(const Tensor& tensor, int cards, int card) :
         dtype_(tensor.dtype), layout_(tensor.layout) {
         const Dims part = tensor.local(cards, card);

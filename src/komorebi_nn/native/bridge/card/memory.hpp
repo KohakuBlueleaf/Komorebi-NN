@@ -35,6 +35,7 @@ namespace knn {
         Tensor empty(
             DType dtype, const Dims& shape, Placement placement, bool rows
         ) override;
+        Tensor empty_sum(const Tensor& terms, DType dtype) override;
         void upload(const void* data, const Tensor& out) override;
         void download(const Tensor& in, void* data) override;
         void exchange(std::span<const Tensor> in, std::span<const Tensor> out) override;
@@ -58,8 +59,6 @@ namespace knn {
         std::vector<std::pair<std::string, int64_t>> counts() const override;
 
     protected:
-        // The layout of a new tensor, by its dtype and shape alone.
-        virtual Layout layout_of(DType dtype, const Dims& shape) const;
         // A new tensor in a layout given.
         Tensor make(DType dtype, Layout layout, const Dims& shape, Placement placement);
 

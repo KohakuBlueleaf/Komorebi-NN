@@ -19,7 +19,6 @@ namespace nn {
         const Pages& pages = left ? p.a : p.b;
         const uint32_t lines = left ? p.block_m : p.block_n;
         const uint32_t parts = left ? p.parts_a : p.parts_b;
-        const uint32_t line = p.block_t * p.block_c * tile_bytes(pages.type);
         const uint32_t lanes = left ? p.lanes_a : p.lanes_b;
         return {
             left ? here.a : here.b,
@@ -27,7 +26,7 @@ namespace nn {
             p.panels,
             arena + (left ? p.at_a : p.at_b),
             left ? p.slots_a : p.slots_b,
-            left ? chunk_of_a(p) : lines * line,
+            left ? p.chunk_a : p.chunk_b,
             parts,
             part_tiles(lines * p.block_t * p.block_c, parts) * tile_bytes(pages.type),
             arena + (left ? p.stage_a : p.stage_b),

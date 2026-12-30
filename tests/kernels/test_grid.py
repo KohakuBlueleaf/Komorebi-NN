@@ -96,7 +96,11 @@ def test_every_cpu_ends_and_every_number_is_right(tmp_path):
         # its place is filled again while compute still reads it
         ("flow_movers.hpp", "used - before_ - at_.tokens()", "0"),
         # the core after is told of a block that has not left: it may hear of it first
-        ("flow_movers.hpp", "noc_index, kTagPass\n                )) {", "0, 0)) {"),
+        (
+            "flow_movers.hpp",
+            "told_ = words_.tell_data(run.after, kFlowCame);",
+            "told_ = (words_.tell_room(run.after, kFlowCame), true);",
+        ),
         # tokens asked for as one item: they may lie over the end of their ring
         (
             "attend.hpp",

@@ -46,9 +46,11 @@ namespace knn::host {
         }
 
         Tensor empty(DType, const Dims&, Placement, bool = false) override;
+        Tensor empty_sum(const Tensor& terms, DType dtype) override;
         void upload(const void*, const Tensor&) override;
         void download(const Tensor&, void*) override;
         void exchange(std::span<const Tensor>, std::span<const Tensor>) override;
+        void combine(std::span<const Tensor>, std::span<const Tensor>) override;
 
         void wait() override {
         }

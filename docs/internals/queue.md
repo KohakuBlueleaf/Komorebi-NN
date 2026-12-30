@@ -112,9 +112,13 @@ without it (`face/kept.hpp`):
 - What a call depends on is written out as words: the operator, the numerics and the other state of the thread that
   operators read, every number, and of each tensor its sizes, strides and type, how its storage lies and which others
   share that. Only a call with the same words is given from what is kept.
-- Not kept are a call that writes a tensor which holds something, one that reads or writes the host's memory (a number
-  on the host is a word), one across cards, one whose result is a view, and one below which autograd has a graph to
-  make. The forwards and backwards of a training step are kept: autograd calls them with nothing left for it to do.
+- A call may write a tensor that holds something (`copy_`, `out=`, in place). Its words then also say whether another
+  tensor shares that memory, which inputs are views of it, and how a weight lies (`Words::add_held`). Its list writes in
+  place or makes new memory, as the operator did, and drops the copies kept beside what it writes. Not kept are one that
+  resizes it, and one after which a weight lies otherwise.
+- Not kept are a call that reads or writes the host's memory (a number on the host is a word), one across cards, one
+  whose result is a view, and one below which autograd has a graph to make. The forwards and backwards of a training
+  step are kept: autograd calls them with nothing left for it to do.
   Nor is one with a type of argument or result that `Words::add` or `Results` does not take: the fused optimizers', a
   list of tensors as the result.
 - Random numbers are drawn anew at each call, in the generator's order. An attention gives the seed and the offset of
@@ -123,6 +127,8 @@ without it (`face/kept.hpp`):
 - `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked`
   makes each call both ways and raises where a bit differs: `tests/face/operators_on_cards.py` runs torch's samples of
   every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
+- An operator that torch gives in two calls, a new tensor and then `out=` into it, is registered as one too
+  (`face/whole.cpp`): its kept call makes the result itself.
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of
@@ -142,10 +148,13 @@ A call that has no kernel raises an error that names it. `mesh()`, `device()` an
 ## The list
 
 The list is 2048 lines of 64 bytes in the X280's local memory, written by the host through a
-write-combined window, 0.25 us a line. A line carries its number in each of its four 16-byte
-parts, so the thread sees when it is whole. An entry is two lines, and one more for each 12
-words of a kernel's descriptor (at most 256 words, which the cores read as the command's
-block; every word costs, so a descriptor's arrays go with the entries in use alone). A place is used again once its call is done; a host that is 2048 lines ahead waits.
+write-combined window. A line carries its number in each of its four 16-byte
+parts, so the thread sees when it is whole, in whatever order they come. An entry has 18 words and those
+of a kernel's descriptor (at most 256, which the cores read as the command's block), 12 to a line, filled
+up to a whole four of lines: the driver writes 256 bytes in one go, 0.16 us for the first and 0.07 for the next, while lines
+written one by one took 0.18 us each. Only an entry over the list's end is written in two calls. The thread
+reads the lines with words alone, and each costs it time, so a descriptor's arrays go with the entries in use alone.
+A place is used again once its call is done; a host that is 2048 lines ahead, 512 of the shortest entries, waits.
 Numbers wrap at 2^32. The host gives calls only once every card's thread says it serves: until
 then its done word is 0, which reads as "done" for numbers just below 2^32.
 
@@ -277,8 +286,43 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
-| `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU |
+| `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` and `--only rows --part 1/2`, `2/2` take under a minute each |
+| `python tests/queue/shared_in_torch.py --cards 2` | what several cards add up: the gradients of the weights of every layer that has some, once and twice, and reductions over the split dimension, against the CPU |
+| `python tests/queue/models_in_torch.py --cards 2` | a language model, a ViT, a net with a group norm and a ResNet-18: every parameter's gradient from two cards against one card's |
+| `python tests/queue/split_in_torch.py` | every kind of call with its input split along each dimension in turn, results and gradients against the CPU, a single row and a split that leaves a card nothing among them |
+| `python tests/queue/attention_in_torch.py --cards 2 --part 1/2`, `2/2` | attention under masks and dropout, its output and gradients, against the CPU |
+| `python tests/queue/randoms_in_torch.py --cards 2` | random numbers against their definition, into tensors split along each dimension too |
+| `python tests/face/operators_on_cards.py run DIR --cards 2` | torch's own samples of every operator and their gradients against the CPU (`expect` first; before a release) |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
+
+**Which script holds a call over several cards.** That a script takes `--cards 2` says little: a small tensor
+stays whole on every card, and nothing is then tried across them. These split it, along the first dimension and along
+others, and hold the numbers against the CPU's. `operators_on_cards.py` has them all as well, at small sizes.
+
+| Call | Script |
+|---|---|
+| all of those below but random numbers and a user's kernels, results and gradients | `split_in_torch.py` |
+| maps, casts, fills | `maps_in_torch.py` |
+| copies, concatenations, writes to views | `moves_in_torch.py` |
+| reductions | `reductions_in_torch.py` (the first dimension), `shared_in_torch.py` |
+| norms of many tensors | `split_in_torch.py` alone |
+| the normalisations, softmax | `layouts_in_torch.py`, `norms_in_torch.py` (the first dimension) |
+| products and convolutions | `shared_in_torch.py` (the weights' gradients), `layouts_in_torch.py` (linear), `in_a_row.py` |
+| average pooling, resizing | `split_in_torch.py` alone |
+| attention | `attention_in_torch.py` |
+| max pooling | `pools_in_torch.py` |
+| scatters and index writes, the cross entropy | `scatters_in_torch.py` |
+| gathers, embeddings | `split_in_torch.py` alone |
+| running sums, products and extremes | `scans_in_torch.py` |
+| sort, topk | `sorts_in_torch.py` |
+| random numbers | `randoms_in_torch.py` |
+| `nonzero` and masks | `scans_in_torch.py`; it is gathered first, never split |
+| kernels of a user's own | `own_on_card.py`; their tensors are whole on every card |
+| what the cards add up, alone and several at once | `shared_in_torch.py`; `models_in_torch.py`, against one card |
+
+A new kernel gets a line in `split_in_torch.py`, and a row here. The host device runs the same scripts and finds what
+is wrong above the kernels: a tensor is told to lie there as it would on a card, in tiles or in rows, so the calls take
+the same ways and the same tensors cross. What a kernel does with the pages is seen on the cards alone.
 
 A call that waits for the one before it and does nothing, on one core of a Blackhole P150A, medians
 in microseconds (`--account`):

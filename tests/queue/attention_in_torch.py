@@ -148,8 +148,8 @@ SHARED = [
 
 
 def shared_part(shape, kind, dice):
-    """The largest of the gradients' differences from float64, as in main(): where m
-    = g . out is of another g than g v^T, D's rows do not sum to 0 and what is left
+    """The differences of the output and the gradients from float64, as in main(): where
+    m = g . out is of another g than g v^T, D's rows do not sum to 0 and what is left
     goes into dq along the keys' common part."""
     batch, heads, rows, keys = shape
 
@@ -175,10 +175,10 @@ def shared_part(shape, kind, dice):
     host = [x.double().requires_grad_() for x in (q, k, v)]
     scores = host[0] @ host[1].mT / 8
     out = scores.masked_fill(~held, -torch.inf).softmax(-1) @ host[2]
-    want = torch.autograd.grad(out, host, grad.double())
+    want = [out.detach(), *torch.autograd.grad(out, host, grad.double())]
     q, k, v, grad = (x.contiguous().to("tt") for x in (q, k, v, grad))
     on = None if mask is None else mask.to("tt")
-    made = run((q, k, v), grad, on, causal, 0.0, 0)[1:]
+    made = run((q, k, v), grad, on, causal, 0.0, 0)
     return [
         float((a.cpu().double() - b).norm() / b.norm().clamp(min=1e-30))
         for a, b in zip(made, want, strict=True)
@@ -188,15 +188,23 @@ def shared_part(shape, kind, dice):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dropouts", nargs="+", type=float, default=[0.0, 0.1, 0.5])
+    p.add_argument("--cards", type=int, default=1)
+    p.add_argument("--part", default="1/1", help="I/N: every Nth case from the Ith on")
     args = p.parse_args()
-    wrong, count = 0, 0
+    first, step = (int(n) for n in args.part.split("/"))
+    komorebi_nn.mesh(range(args.cards), split_from=16)
+    wrong, cases = 0, 0
     most = MOST[komorebi_nn.current_numerics().fidelity]
     # by the kernel, and composed, which a mask with causal gets
     for mask in (None, torch.ones(64, 64, dtype=torch.bool, device="tt")):
         if not drops_alike(mask):
             wrong += 1
             print(f"mask {mask is not None}: the gradient drops other weights")
-    for shape, kind, share in itertools.product(SHAPES, MASKS, args.dropouts):
+    drawn = itertools.product(SHAPES, MASKS, args.dropouts)
+    for count, (shape, kind, share) in enumerate(drawn):
+        if count % step != first - 1:
+            continue
+        cases += 1
         batch, heads, rows, keys, deep, value = shape[:6]
         shared = shape[6] if len(shape) > 6 else heads
         dice = torch.Generator().manual_seed(count)
@@ -234,18 +242,20 @@ def main():
         off = 0
         if keys <= 128:
             off = int(((made[0].cpu() != 0) != (want[0].bfloat16() != 0)).sum())
-        count += 1
         if off or not max(far) < most:
             wrong += 1
             print(f"{shape} {kind} {share}: away {far}, weights not alike {off}")
-    for shape, kind in SHARED:
+    for count, (shape, kind) in enumerate(SHARED):
+        if count % step != first - 1:
+            continue
         far = shared_part(shape, kind, torch.Generator().manual_seed(count))
-        count += 1
+        cases += 1
         if not max(far) < most:
             wrong += 1
             print(f"shared part {shape} {kind}: away {far}")
     fallbacks = komorebi_nn.fallback_counts() or "no fallback"
-    print(f"{count + 2} cases, {wrong} wrong; {fallbacks}")
+    print(f"{cases + 2} cases, {wrong} wrong; {fallbacks}")
+    komorebi_nn.close()
     raise SystemExit(bool(wrong))
 
 

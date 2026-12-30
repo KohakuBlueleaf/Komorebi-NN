@@ -1,3 +1,4 @@
+#include "bridge/card/pages.hpp"
 #include "bridge/host/host.hpp"
 
 namespace knn {
@@ -58,9 +59,12 @@ namespace knn::host {
     }
 
     Tensor HostDevice::empty(
-        DType dtype, const Dims& shape, Placement placement, bool
+        DType dtype, const Dims& shape, Placement placement, bool rows
     ) {
-        Tensor t{dtype, Layout::row, placement, shape, nullptr};
+        // Kept by element, but told to lie as on a card: the bridge goes by that, and
+        // its calls and crossings are then those of the cards.
+        const Layout layout = rows ? Layout::row : layout_on_cards(dtype, shape);
+        Tensor t{dtype, layout, placement, shape, nullptr};
         std::vector<int64_t> bytes;
         {
             std::lock_guard<std::mutex> hold(lock_);
@@ -93,6 +97,11 @@ namespace knn::host {
         }
         t.storage = std::move(storage);
         return t;
+    }
+
+    Tensor HostDevice::empty_sum(const Tensor& terms, DType dtype) {
+        const bool rows = terms.layout == Layout::row;
+        return empty(dtype, terms.shape, Placement::same(), rows);
     }
 
     void HostDevice::upload(const void* data, const Tensor& out) {
@@ -134,9 +143,17 @@ namespace knn::host {
     }
 
     void HostDevice::exchange(std::span<const Tensor> in, std::span<const Tensor> out) {
+        require_same_shape(in, out);
         for (size_t k = 0; k < in.size(); ++k) {
             exchange_one(in[k], out[k]);
         }
+    }
+
+    void HostDevice::combine(
+        std::span<const Tensor> terms, std::span<const Tensor> sums
+    ) {
+        require_same_pages(terms, sums, cards_);
+        exchange(terms, sums);
     }
 
     void HostDevice::exchange_one(const Tensor& in, const Tensor& out) {
@@ -188,10 +205,7 @@ namespace knn::host {
     Tensor HostDevice::relabel(
         const Tensor& in, const Dims& shape, Placement placement
     ) {
-        Tensor out = in;
-        out.shape = shape;
-        out.placement = placement;
-        return out;
+        return relabeled_on_cards(in, shape, placement, cards_);
     }
 
     std::vector<double> read(const Operand& o, int card) {

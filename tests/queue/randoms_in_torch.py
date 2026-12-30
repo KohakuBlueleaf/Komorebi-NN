@@ -79,6 +79,15 @@ def views():
         (6, 64),
         lambda **k: torch.zeros(6 * 64, device="tt", **k).view(6, 64),
     )
+    for shape in ((6, 33, 40), (5, 1, 77)) if komorebi_nn.cards() > 1 else ():
+        for dim in range(3):
+            yield (
+                f"split over {dim}",
+                shape,
+                lambda dim=dim, shape=shape, **k: komorebi_nn.shard(
+                    torch.empty(shape, device="tt", **k), dim
+                ),
+            )
 
 
 SHAPES = (

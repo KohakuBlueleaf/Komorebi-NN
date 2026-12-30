@@ -29,8 +29,8 @@ class Local(
 ):
     """A handler for each family: `copy` any strided view, `blocks` pages made of others,
     `map` steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
-    over them, `scatter` updates by an index, `sort` runs or merges, `scan` and
-    `scan_tiles` running sums, `nonzero` places, `pool` the largest of windows."""
+    over them, `scatter` updates by an index, `sort` and `topk_tiles` orders,
+    `scan` and `scan_tiles` running sums, `nonzero` places, `pool` windows' largest."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -55,7 +55,7 @@ class Local(
         """The words other cores write set to zero, after every load."""
         km.cxx(
             """
-            #include "../../common/tokens.hpp"
+            #include "../../common/leave.hpp"
             #include "../../contract/cells.hpp"
             #include "../../scatter/scatter.h"
             static_assert(nn::kCells * nn::kCellBytes <= kFieldCellsPageBytes);
@@ -71,8 +71,21 @@ class Local(
                 noc_async_read(get_noc_addr(MEM_ZEROS_BASE), to + at, MEM_ZEROS_SIZE);
             }
             noc_async_read_barrier();
+            nn::begin_alone(left_a);
             """,
-            takes=[self.cells, self.mail, self.flow],
+            takes=[self.cells, self.mail, self.flow, self.left_a],
+            on="mover_a",
+        )
+
+    @km.handler
+    def settle(self):
+        """Takes what a command before still owes: a load needs every buffer even."""
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            return nn::alone(movement, left_a);
+            """,
+            takes=[self.left_a],
             on="mover_a",
         )
 
@@ -85,10 +98,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../move/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
             const nn::MoveTokens tokens{work, done, freed, drained};
@@ -141,12 +154,13 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../lookup/movers.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             return nn::read_lookup(
                        movement,
-                       movement.block(command),
+                       block,
                        get_write_ptr(arena),
                        work,
                        drained,
@@ -179,12 +193,13 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../lookup/movers.hpp"
+            const km::Block block = movement.block(command);
             if (!nn::enter(movement, command)) {
                 return false;
             }
             return nn::write_lookup(
                        movement,
-                       movement.block(command),
+                       block,
                        get_write_ptr(arena),
                        done,
                        freed,
@@ -204,10 +219,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../move/blocks.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             const nn::BlockTokens tokens{work, ready, drained, freed};
             return nn::read_blocks(
@@ -238,10 +253,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../move/blocks.hpp"
+            const km::Block block = movement.block(command);
             if (!nn::enter(movement, command)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::write_blocks(
                     movement, block, at, ready, done, freed, rank, size
@@ -269,12 +284,13 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../map/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::Way<km::Movement>::enter(movement, command)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
-            const uint32_t at = get_write_ptr(arena);
+            const uint32_t at = get_write_ptr(arena), all = nn::kArenaLeast;
             km::Reader& core = movement;
+            const nn::Way way(movement, left_a, freed, drained);
             // Without a part for this mover a load() looks at all five again: 1 us.
             const uint32_t control = movement.args().control;
             const uint32_t number = NN_RARE_STEPS + KM_OVERLAY_SHIFT;
@@ -283,8 +299,9 @@ class Local(
                     km::Overlay(movement, NN_RARE_STEPS).load();
             };
             const nn::MapTokens tokens{work, freed, drained};
-            return nn::read_map(core, block, at, tokens, rank, size, load) &&
-                nn::leave(movement, left_a, left_b);
+            return nn::read_map(
+                core, block, at, command.a0, all, way, tokens, rank, size, load
+            );
             """,
             takes=[
                 self.arena,
@@ -294,7 +311,6 @@ class Local(
                 rank,
                 size,
                 self.left_a,
-                self.left_b,
             ],
             on="mover_a",
         )
@@ -317,12 +333,11 @@ class Local(
             if (!nn::enter(movement, command)) {
                 return false;
             }
-            if (!nn::write_slots(movement, done, freed)) {
-                return false;
-            }
-            return nn::leave(movement, left_a, left_b);
+            // the last token: this mover is out of the command's room
+            return nn::write_slots(movement, done, freed) &&
+                nn::give(movement, freed, 1);
             """,
-            takes=[self.done, self.freed, self.left_a, self.left_b],
+            takes=[self.done, self.freed],
             on="mover_b",
         )
 
@@ -336,10 +351,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../reduce/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             km::Reader& core = movement;
             const nn::MapTokens tokens{work, freed, drained};
@@ -402,10 +417,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../reduce/tiles_read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::read_tiles(
                     movement, block, at, words, work, freed, rank, size
@@ -463,10 +478,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::read_rows(
                     movement, block, at, work, drained, freed, rank, size, words
@@ -517,10 +532,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena), words = get_write_ptr(cells);
             return nn::read_rows(
                     movement, block, at, work, drained, freed, rank, size, words
@@ -571,10 +586,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../norm/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_rows(
                     movement, block, at, work, drained, freed, rank, size
@@ -623,12 +638,13 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../scatter/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             return nn::send_scatter(
                        movement,
-                       movement.block(command),
+                       block,
                        command.sequence,
                        movement.args().me - rank,
                        get_write_ptr(arena),
@@ -661,12 +677,13 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../scatter/write.hpp"
+            const km::Block block = movement.block(command);
             if (!nn::enter(movement, command)) {
                 return false;
             }
             return nn::own_scatter(
                        movement,
-                       movement.block(command),
+                       block,
                        command.sequence,
                        movement.args().me - rank,
                        get_write_ptr(arena),
@@ -700,12 +717,13 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../scatter/image_read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             return nn::read_image(
                        movement,
-                       movement.block(command),
+                       block,
                        get_write_ptr(arena),
                        work,
                        drained,
@@ -737,10 +755,10 @@ class Local(
             #include "../../common/leave.hpp"
             #include "../../norm/sums.hpp"
             #include "../../scatter/image.h"
+            const km::Block block = movement.block(command);
             if (!nn::enter(movement, command)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             if (block.bytes != sizeof(nn::ScatterImage)) {
                 return false;
             }
@@ -776,10 +794,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../sort/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_sort(movement, block, at, work, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);
@@ -827,10 +845,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../scan/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_scan(movement, block, at, work, drained, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);
@@ -879,10 +897,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../scan/tiles_move.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_scan_tiles(movement, block, at, work, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);
@@ -920,6 +938,55 @@ class Local(
         )
 
     @km.handler(overlay=True)
+    def topk_tiles(self):
+        """One nn::TileBests, the command's block: the best of rows of tiles."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/best_tiles_move.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_topk_tiles(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../sort/best_tiles_compute.hpp"
+            nn::topk_tiles(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../sort/best_tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_topk_tiles(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
     def nonzero(self):
         """One nn::Nonzero, the command's block."""
         rank = self.rank
@@ -928,10 +995,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../nonzero/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_nonzero(movement, block, at, work, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);
@@ -979,10 +1046,10 @@ class Local(
             """
             #include "../../common/leave.hpp"
             #include "../../pool/read.hpp"
-            if (!nn::enter(movement, command)) {
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
-            const km::Block block = movement.block(command);
             const uint32_t at = get_write_ptr(arena);
             return nn::read_pool(movement, block, at, work, drained, freed, rank, size) &&
                 nn::leave(movement, left_a, left_b);

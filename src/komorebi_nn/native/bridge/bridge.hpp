@@ -471,6 +471,8 @@ namespace knn {
         // in rows. Once written, or dropped for room, it takes so many first.
         static constexpr int kLookupsAfter = 32;
         void looked_up(const std::shared_ptr<Storage>& storage);
+        // Drops the copies of a storage that is about to be written.
+        void written(const Tensor& t);
 
     private:
         const Input& usable(const Input& in) const;
@@ -603,8 +605,6 @@ namespace knn {
         std::vector<Tensor> exchanged(
             std::span<const Tensor> in, Placement at, DType dtype
         );
-        // Drops the copies of a storage that is about to be written.
-        void written(const Tensor& t);
         // A copy of `base` in rows. OutOfMemory: other copies stay.
         Tensor rows_of(const Tensor& base);
         // `from`, the table of a lookup, or its copy in rows.
@@ -624,6 +624,8 @@ namespace knn {
         Tensor fresh(
             DType dtype, const Dims& shape, Placement placement, bool rows = false
         );
+        // For the sum of the cards' `terms`: Device::empty_sum(), as fresh().
+        Tensor fresh_sum(const Tensor& terms, DType dtype);
         // A new tensor that lies as `like` does, and is seen as it is; of its type, or
         // of `to`.
         Operand fresh_as(

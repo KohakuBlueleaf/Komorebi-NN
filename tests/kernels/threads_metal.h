@@ -13,8 +13,9 @@
 struct Shared {
     std::atomic<uint32_t> pushed[32], popped[32];
     std::atomic<uint32_t> mail[3][3][4], sent[3][3], read[3][3];
-    void (*arrives)(uint32_t);  // chunk `n` of a and its part of the table come
-    uint32_t chunk_parts;
+    // Chunk `n` of a (0) or b, and its part of the table, come.
+    void (*arrives)(int, uint32_t);
+    uint32_t chunk_parts[2], seed;
     std::vector<uint32_t> did[3];  // by CPU: the products and copies, in order
     std::vector<uint32_t> regs[3];
 };
@@ -46,6 +47,15 @@ struct Interface {
 inline Shared* shared;
 inline Interface interfaces[32];
 inline uint32_t units = 0;  // what the units are set for: wide << 8 | high
+inline uint32_t dice = 0;
+
+// Now and then this CPU is late: a circle of waits shows in some orders only.
+inline void dawdle() {
+    dice = dice * 1664525 + 1013904223;
+    if (dice >> 28 == 0) {
+        usleep(dice >> 20 & 127);
+    }
+}
 
 [[noreturn]] inline void fail(const char* why) {
     const char* names[] = {"unpack", "math", "pack"};
@@ -63,6 +73,7 @@ inline void does(std::vector<uint32_t>& list, uint32_t what) {
 
 template <class Ready>
 void wait_for(Ready ready, const char* why) {
+    dawdle();
     for (int i = 0; !ready(); ++i) {
         if (i > 600000) {
             fail(why);  // half a minute
@@ -182,10 +193,11 @@ namespace km {
             if (CPU != 0) {
                 return handed(0) != 0;
             }
-            if (buffer == kReadyA) {
+            if (buffer == kReadyA || buffer == kReadyB) {
                 const uint32_t parts = shared->popped[buffer];
+                const int of_b = buffer == kReadyB;
                 usleep(200);  // the others, if they do not wait for it, are first
-                shared->arrives(parts / shared->chunk_parts);
+                shared->arrives(of_b, parts / shared->chunk_parts[of_b]);
             } else if (buffer == kPacked || buffer == kSummed) {
                 wait_for(
                     [&] {

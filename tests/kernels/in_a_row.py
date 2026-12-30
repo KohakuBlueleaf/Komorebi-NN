@@ -1,7 +1,8 @@
-"""Products, convolutions, attention, reductions, running sums, topks, norms, pools on a
-card, each straight after others: every result must be, bit for bit, the one the call
-gives on an idle card, and that one near the CPU's. The plans' host checks miss such
-faults. Through the card queue; one again: --seed SEED --cases 1."""
+"""Products, convolutions, attention, reductions, running sums, topks, norms, pools and
+calls that write what they read on a card, each straight after others: every result must
+be, bit for bit, the one the call gives on an idle card, and that one near the CPU's.
+The plans' host checks miss such faults. Through the card queue; one again: --seed SEED
+--cases 1."""
 
 import argparse
 import collections
@@ -201,9 +202,12 @@ def running(draw):
 
 
 def best(draw):
-    """The same of a topk: its values, and what lies at its places."""
+    """The same of a topk of a few long lines or of many short ones: its values, and
+    what lies at its places."""
     shape = (draw.upto(9), draw.of(300, 3000) + draw.upto(1000))
     few = min(draw.of(1, 50, 200, 1100), shape[-1])
+    if draw.of(True, False):
+        shape, few = (draw.of(40, 600, 2000), 64 + draw.upto(600)), draw.of(1, 32, 50)
 
     def call(x):
         most, places = x.topk(few, -1)
@@ -283,6 +287,35 @@ def shuffling(draw):
     return said, (n, c, *size), weights, call
 
 
+def into(draw):
+    """The same of calls that write a tensor they read, or a part of it: moved over
+    itself, turned, or a map's out=. Each result is as if all was read first."""
+    name = draw.of("down", "up", "across", "turned", "own", "half")
+    rows = 2 * draw.upto(100)
+    shape = (rows, rows if name == "turned" else draw.upto(200) + 1)
+    by, half = draw.upto(min(shape) - 1), rows // 2
+
+    def call(x, y):
+        x = x * 1  # its own: the input is looked at afterwards
+        for _ in range(3):
+            of = x.clone() if x.device.type == "cpu" else x
+            if name == "down":
+                x[by:] = of[:-by]
+            elif name == "up":
+                x[:-by] = of[by:]
+            elif name == "across":
+                x[:, by:] = of[:, :-by]
+            elif name == "turned":
+                x.copy_(of.t())
+            elif name == "own":
+                torch.mul(x, y, out=x)
+            else:
+                torch.add(x[:half], x[half:], out=x[:half])
+        return x
+
+    return f"{name} by {by} into itself", shape, [draw.normal(*shape)], call
+
+
 KINDS = {
     "product": product,
     "linear gradients": linear_gradients,
@@ -295,6 +328,7 @@ KINDS = {
     "norm": normalisation,
     "pool": pooling,
     "shuffle": shuffling,
+    "into": into,
 }
 
 

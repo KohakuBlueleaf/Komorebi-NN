@@ -342,14 +342,14 @@ def stored(shape, layout):
     }[layout]
 
 
-def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
-    """A convolution of 1 to 3 dimensions with a random window, layout and groups."""
-    dims = dims or int(rng.integers(1, 4))
-    most = most or {1: 200, 2: 40, 3: 14}[dims]
-    dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
+def draw_window(rng, dims, most):
+    """A window over an image of up to `most` a side, each dimension's drawn alone: the
+    sizes before and after, kernel, stride, dilation, padding. One in three is wide."""
+    wide = rng.random() < 1 / 3
     draw = lambda low, high: [int(v) for v in rng.integers(low, high, dims)]
-    kernel, stride, dilation = draw(1, 4), draw(1, 4), draw(1, 3)
-    before = draw(0, 3)
+    kernel = draw(1, {1: 12, 2: 8, 3: 5}[dims] if wide else 4)
+    stride, dilation = draw(1, 6 if wide else 4), draw(1, 6 if wide else 3)
+    before = draw(0, 6 if wide else 3)
     size = [
         max(int(s), (t - 1) * d + 1 - 2 * p)
         for s, t, d, p in zip(draw(1, most), kernel, dilation, before, strict=True)
@@ -358,7 +358,16 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         (n + 2 * p - (t - 1) * d - 1) // s + 1
         for n, t, s, d, p in zip(size, kernel, stride, dilation, before, strict=True)
     ]
-    groups = int(rng.choice([1, 1, 1, 2, 3]))
+    return size, out_size, kernel, stride, dilation, before
+
+
+def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
+    """A convolution of 1 to 3 dimensions with a random window, layout and groups."""
+    dims = dims or int(rng.integers(1, 4))
+    most = most or {1: 200, 2: 40, 3: 14}[dims]
+    dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
+    size, out_size, kernel, stride, dilation, before = draw_window(rng, dims, most)
+    groups = int(rng.choice([1, 1, 1, 2, 3, 8, 40]))
     each, wide = (
         int(rng.choice([1, 3, 32, 64, *rng.integers(1, 70, 4)])) for _ in "co"
     )
@@ -451,17 +460,7 @@ def draw_conv_weight_grad(memory, rng, dims=None, dtype=None, most=None, phases=
     dims = dims or int(rng.integers(1, 4))
     most = most or {1: 200, 2: 40, 3: 14}[dims]
     dtype = dtype or ("fp32" if rng.random() < 0.3 else "bf16")
-    draw = lambda low, high: [int(v) for v in rng.integers(low, high, dims)]
-    kernel, stride, dilation = draw(1, 4), draw(1, 4), draw(1, 3)
-    before = draw(0, 3)
-    size = [
-        max(int(s), (t - 1) * d + 1 - 2 * p)
-        for s, t, d, p in zip(draw(1, most), kernel, dilation, before, strict=True)
-    ]
-    out_size = [
-        (n + 2 * p - (t - 1) * d - 1) // s + 1
-        for n, t, s, d, p in zip(size, kernel, stride, dilation, before, strict=True)
-    ]
+    size, out_size, kernel, stride, dilation, before = draw_window(rng, dims, most)
     groups = int(rng.choice([1, 1, 1, 2, 3, 32, 70]))
     widest = 70 if groups < 32 else 3
     each, wide = (

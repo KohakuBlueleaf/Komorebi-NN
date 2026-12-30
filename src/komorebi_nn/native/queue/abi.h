@@ -13,6 +13,9 @@
  * 12 all hold its number; the other 12 are its payload. */
 #define KNQ_LINES 2048u /* a power of two; no more calls than this are open */
 #define KNQ_LINE_BYTES 64u
+/* An entry has a multiple of so many lines and begins at such a number: the driver
+ * writes 256 bytes in one go, and what is left over in many. The END has one line. */
+#define KNQ_ENTRY_LINES 4u
 #define KNQ_LIST_BYTES (KNQ_LINES * KNQ_LINE_BYTES)
 #define KNQ_PAYLOAD 12u
 #define KNQ_WORD(p) ((p) + (p) / 3u + 1u) /* payload word p's place in its line */

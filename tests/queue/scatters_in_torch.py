@@ -62,8 +62,9 @@ def case(rng):
             return x.scatter_reduce(dim, a, s, how, include_self=own)
 
         return f"scatter_reduce {how} {own} {told}", reduce, (x, at, src)
-    at, src = torch.randint(0, shape[dim], (many,), generator=rng), drawn(
-        rng, whole, dtype
+    at, src = (
+        torch.randint(0, shape[dim], (many,), generator=rng),
+        drawn(rng, whole, dtype),
     )
     if kind == 2:
         return f"index_add {told}", lambda x, a, s: x.index_add(dim, a, s), (x, at, src)
@@ -88,6 +89,20 @@ def once(tensors):
     return [t.double() if t.is_floating_point() else t for t in tensors]
 
 
+def placed(tensors, number):
+    """The tensors on tt. On several cards the one written to is split along one of its
+    dims, another one from case to case, or left whole; so is what is written, where it
+    has that dim."""
+    there = [t.to("tt") for t in tensors]
+    dim = number % (tensors[0].dim() + 1) - 1
+    if komorebi_nn.cards() == 1 or dim < 0:
+        return there
+    return [
+        komorebi_nn.shard(t, dim) if t.is_floating_point() and t.dim() > dim else t
+        for t in there
+    ]
+
+
 def cross_entropy(shape, dtype, **how):
     x, t = torch.randn(shape) * 3, torch.randint(0, shape[1], (shape[0], *shape[2:]))
     if "ignore_index" in how:
@@ -105,8 +120,9 @@ def cross_entropy(shape, dtype, **how):
 def times():
     d = torch.bfloat16
     words = torch.randint(0, 50000, (32768,)).to("tt")
-    rows, table = torch.randn(32768, 1024).to("tt", d), torch.zeros(50000, 1024).to(
-        "tt", d
+    rows, table = (
+        torch.randn(32768, 1024).to("tt", d),
+        torch.zeros(50000, 1024).to("tt", d),
     )
     x = torch.randn(4096, 32000).to("tt", d)
     t = torch.randint(0, 32000, (4096,)).to("tt")
@@ -161,14 +177,14 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--no-times", action="store_true", help="as for a prebuild")
     args = parser.parse_args()
-    komorebi_nn.mesh(range(args.cards))
+    komorebi_nn.mesh(range(args.cards), split_from=16)
     wrong = 0
     for i in range(args.cases):
         rng = torch.Generator().manual_seed(args.seed * 100000 + i)
         told, run, given = case(rng)
         right = run(*once(given))
         try:
-            got = run(*(v.to("tt") for v in given)).cpu()
+            got = run(*placed(given, i)).cpu()
             part = off(
                 got, right.to(torch.float32) if got.is_floating_point() else right
             )

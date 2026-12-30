@@ -3,6 +3,7 @@ and what depends on none of its inputs. transformers builds the mask of a causal
 so, from the positions alone, once a call and in floats once a layer."""
 
 import contextlib
+import inspect
 
 import torch
 from torch import fx
@@ -146,15 +147,26 @@ def _for_real():
         yield
 
 
+def _shared(graph):
+    """`graph` with calls that stand twice in it as one. A backward graph's own calls
+    stay: what a forward made would be kept for them."""
+    from torch._functorch.compile_utils import fx_graph_cse  # noqa: PLC0415
+
+    def side(node):
+        return node.meta.get("partitioner_tag")
+
+    if "extra_node_key" in inspect.signature(fx_graph_cse).parameters:
+        return fx_graph_cse(graph, extra_node_key=side)
+    # torch 2.10 and 2.11 cannot tell the two apart: then a graph of both stays as it is
+    if len({side(node) for node in graph.nodes if node.op == "call_function"}) > 1:
+        return graph
+    return fx_graph_cse(graph)
+
+
 def make_once(module):
     """Calls that stand twice in the graph of `module` are one, and what depends on none
     of its inputs is made here and kept by it."""
-    from torch._functorch.compile_utils import fx_graph_cse  # noqa: PLC0415
-
-    # a backward graph's own calls stay: what a forward made would be kept for them
-    graph = fx_graph_cse(
-        module.graph, extra_node_key=lambda node: node.meta.get("partitioner_tag")
-    )
+    graph = _shared(module.graph)
     with _for_real():
         _without_masks(graph)
         graph.eliminate_dead_code()

@@ -18,6 +18,25 @@ namespace nn {
     // mover B's, of writes: results, blocks of keys, states
     constexpr uint32_t kTagOut = 11, kTagPass = 12, kTagState = 13;
 
+    // Asks, under transaction id `tag`, for zeros in a bf16 tile's rows from `first`
+    // on: a face's are one piece, read from the zeros that the runtime keeps in each
+    // L1.
+    inline void ask_zero_rows(uint32_t at, uint32_t first, uint32_t tag) {
+        static_assert(MEM_ZEROS_SIZE >= 512);  // a face
+        noc_async_read_set_trid(tag);
+        for (uint32_t face = (first >> 4) * 2; face < 4; ++face) {
+            const uint32_t begin = (face >> 1) * 16;
+            const uint32_t before = first <= begin ? 0 : (first - begin) * 32;  // bytes
+            while (noc_available_transactions(noc_index, tag) == 0) {
+                ;
+            }
+            noc_async_read_one_packet(
+                get_noc_addr(MEM_ZEROS_BASE), at + face * 512 + before, 512 - before
+            );
+        }
+        noc_async_read_set_trid(0);
+    }
+
     // The words cores wake one another with, those of this command.
     template <typename Core>
     class FlowWords {
@@ -35,8 +54,16 @@ namespace nn {
             l1_words(at_)[word] = count;
         }
 
-        void wake(uint32_t rank, uint32_t word) {
-            noc_semaphore_inc(noc_of(rank, at_ + 4 * word), 1);
+        // Tells core `rank` of room here: of nothing that this mover wrote.
+        void tell_room(uint32_t rank, uint32_t word) {
+            wake(noc_of(rank, at_ + 4 * word), 1);
+        }
+
+        // Tells it of data, once that has left; false: not yet.
+        bool tell_data(uint32_t rank, uint32_t word) {
+            return wake_once_sent([&] {
+                wake(noc_of(rank, at_ + 4 * word), 1);
+            });
         }
 
         uint64_t noc_of(uint32_t rank, uint32_t address) const {
@@ -450,7 +477,7 @@ namespace nn {
             at_(p, here),
             going_(at_.next()) {
             if (going_ && at_.run.ring > 1) {  // this core is here: a slot is free
-                words_.wake(at_.run.before, kFlowRoom);
+                words_.tell_room(at_.run.before, kFlowRoom);
             }
         }
 
@@ -486,16 +513,8 @@ namespace nn {
                 return true;
             }
             if (!told_) {
-                // a wake has a command buffer of its own: once the block has left, or
-                // it could be there first
-                if (!ncrisc_noc_nonposted_write_with_transaction_id_sent(
-                    noc_index, kTagPass
-                )) {
-                    return false;
-                }
-                words_.wake(run.after, kFlowCame);
-                told_ = true;
-                return true;
+                told_ = words_.tell_data(run.after, kFlowCame);
+                return told_;
             }
             const uint32_t used = values_.given() - unread(ready_);
             if (static_cast<int32_t>(used - before_ - at_.tokens()) < 0) {
@@ -505,7 +524,7 @@ namespace nn {
             words_.set(kFlowFreed, at_.number + 1);
             const uint32_t after = at_.step + kKeySlots;
             if (after < run.ring * run.sweeps && after % run.ring != 0) {
-                words_.wake(run.before, kFlowRoom);
+                words_.tell_room(run.before, kFlowRoom);
             }
             sent_ = false;
             going_ = at_.next();
@@ -675,7 +694,9 @@ namespace nn {
             }
             if (row_ == runs_.run.count) {
                 if (any_) {
-                    words_.wake(to, kFlowStates + round_);
+                    if (!words_.tell_data(to, kFlowStates + round_)) {
+                        return false;
+                    }
                     ++given_to_[round_];
                 }
                 any_ = false;
@@ -791,7 +812,7 @@ namespace nn {
         void make_room() {
             for (uint32_t t = 0; going_ && t < tree_.rounds(); ++t) {
                 if (gives_any(p_, runs_.run, t, tree_.from(t))) {
-                    words_.wake(line_ + tree_.from(t), kFlowReady + t);
+                    words_.tell_room(line_ + tree_.from(t), kFlowReady + t);
                 }
             }
         }

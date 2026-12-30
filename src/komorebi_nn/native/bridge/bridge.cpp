@@ -352,6 +352,9 @@ namespace knn {
         // of what a graph is given: looked up again at each run, not made by its list
         const bool given = recorder != nullptr && recorder->is_given(base);
         const bool constant = recorder != nullptr && recorder->is_constant(base);
+        if (given && recorder->has_written(base)) {  // a list has its copies first
+            Recorder::breaks("a copy of what the calls have written");
+        }
         Tensor copy = copy_of(base, permuted(at, order), order, bits, by);
         if (copy) {
             ++counters_.copies_used;
@@ -544,6 +547,12 @@ namespace knn {
         });
     }
 
+    Tensor Bridge::fresh_sum(const Tensor& terms, DType dtype) {
+        return with_room([&] {
+            return device_->empty_sum(terms, dtype);
+        });
+    }
+
     Operand Bridge::fresh_as(
         const Input& like,
         Placement at,
@@ -647,7 +656,7 @@ namespace knn {
             for (const auto& one : left) {
                 if (one->dtype == dtype) {
                     terms.push_back(one->terms);
-                    sums.push_back(fresh(dtype, one->terms.shape, kSame));
+                    sums.push_back(fresh_sum(one->terms, dtype));
                     counters_.exchanged_bytes += (
                         bytes_of(one->terms.dtype, one->terms.count())
                     );
@@ -1654,6 +1663,7 @@ namespace knn {
         with_room([&] {
             device_->write(WriteOp::put, out, from);
         });
+        out.base.storage->role = in.base.storage->role.load();  // placed: it stays so
         return image_of(out);
     }
 
@@ -1671,6 +1681,7 @@ namespace knn {
         if (made.layout != Layout::tile) {
             return {};
         }
+        made.storage->role = in.base.storage->role.load();
         ++counters_.calls;
         const Operand from = located(in, at);
         with_room([&] {
@@ -2302,7 +2313,7 @@ namespace knn {
         std::vector<Tensor> terms, sums;
         for (int k = 0; k < 1 + level; ++k) {
             terms.push_back(fresh(f, stats, Placement::partial()));
-            sums.push_back(fresh(f, stats, kSame));
+            sums.push_back(fresh_sum(terms.back(), f));
         }
         device_->normalize_backward(
             read(grad, 0),

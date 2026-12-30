@@ -3,6 +3,7 @@
 
 #define NUM_DRAM_BANKS 8
 #define KM_BLOCK_BANK_SHIFT 28
+#define KM_CONTROL_LIVE 0
 constexpr uint32_t noc_index = CPU == 3 ? 0 : 1;
 
 struct km_command_t {
@@ -107,6 +108,15 @@ inline bool ncrisc_noc_read_with_transaction_id_flushed(uint32_t, uint32_t id) {
     return my_noc().reading[id] == 0;
 }
 
+inline bool ncrisc_noc_nonposted_writes_sent(uint32_t) {
+    for (const auto& count : my_noc().writing) {
+        if (count != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline bool ncrisc_noc_nonposted_write_with_transaction_id_sent(uint32_t, uint32_t id) {
     return my_noc().writing[id] == 0;
 }
@@ -128,15 +138,23 @@ inline void noc_async_write_barrier() {
 
 namespace km {
     constexpr uint32_t kFlushReads = 1, kFlushWrites = 2, kFlushAtomics = 4;
-    constexpr uint32_t kStReader = 0, kStWriter = 1;
+    constexpr uint32_t kFlushSent = 8, kStReader = 0, kStWriter = 1;
+    // Of commands left open, which an attention never does: names alone.
+    constexpr uint32_t kRoleReader = 0, kRoleWriter = 1, kRoleUnpack = 2, kRolePack = 3;
+    constexpr uint32_t kProducerWriter = 0, kProducerPack = 1, kLvFinished = 0;
+
+    inline volatile uint32_t* ends(uint32_t, uint32_t, uint32_t) {
+        fail("asks for the end of a command left open");
+        return nullptr;
+    }
 
     struct Args {
-        uint32_t me;
+        uint32_t me, control;
     };
 
     class Movement {
     public:
-        const Args args_{::me};
+        const Args args_{::me, 0};
 
         const Args& args() const {
             return args_;
@@ -151,6 +169,10 @@ namespace km {
 
         uint64_t core_noc(uint32_t core, uint32_t address) const {
             return address - base + grid::kL1 + uint64_t(core) * grid::kL1Bytes;
+        }
+
+        volatile uint32_t* control(uint32_t) const {
+            return nullptr;
         }
 
         void produce(uint32_t) const {

@@ -34,7 +34,7 @@ from komorebi_nn.kernels.local import arena_bytes, with_rare_steps
 HERE = Path(__file__).resolve().parent
 CLUSTER = 1  # the X280 cluster whose thread runs the list
 THREAD = HERE / "native" / "queue" / "thread" / "queue.c"
-FIRST = 1  # the first call and the first line
+FIRST = 1  # the first call
 LAYOUT = thread.layout()
 # the handler of each nn::plan::Kernel (kernels/plan/plan.hpp), in its order: a new
 # family is its handlers in kernels.py, here and in that list
@@ -63,6 +63,7 @@ KERNELS = [
     "window",
     "reduce_tiles",
     "scan_tiles",
+    "topk_tiles",
     "attention_long_backward",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
@@ -393,7 +394,7 @@ class Cards:
                     tile,
                     i | in_flight << 8,
                     FIRST,
-                    FIRST,
+                    WORDS["KNQ_ENTRY_LINES"],  # the first line
                     base & 0xFFFFFFFF,
                     base >> 32,
                     gone - LAYOUT["KMX_LIM_ARGS"],

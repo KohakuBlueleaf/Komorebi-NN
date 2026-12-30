@@ -100,8 +100,8 @@ namespace {
         });
     }
 
-    // A chunk's a at `to`, as compute makes it of the source tiles at `raw`; false: the
-    // table names a place past them.
+    // A chunk's tiles of what is gathered at `to`, as compute makes them of the source
+    // tiles at `raw`; false: the table names a place past them.
     bool select(
         const nn::Product& p,
         const nn::Chunk& chunk,
@@ -112,15 +112,22 @@ namespace {
         const auto at = [](uint32_t place) {
             return reinterpret_cast<uint8_t*>(uintptr_t(place));
         };
-        const uint32_t part = arena + nn::part_at(p, chunk.block.row_block);
+        const bool of_b = nn::selects_b(p);
+        const uint32_t part = (
+            of_b ? raw + p.at_table : arena + nn::part_at(p, chunk.block.row_block)
+        );
         const auto* word = reinterpret_cast<const uint32_t*>(at(part));
         word += word[chunk.piece];
         const uint32_t held = *word;
         word += 1 + held;
-        const uint32_t wide = chunk.channels.count;
-        const uint32_t tiles = chunk.block.rows.count * chunk.taps.count;
-        for (uint32_t tile = 0; tile < tiles; ++tile) {
-            auto* const made = reinterpret_cast<uint16_t*>(at(to + tile * wide * 2048));
+        const nn::Band& columns = chunk.block.columns;
+        const nn::Band all = of_b ? nn::channels_of(p, columns) : chunk.channels;
+        const uint32_t wide = all.count;
+        const uint32_t taps = of_b ? p.fan : chunk.taps.count;
+        const uint32_t lines = of_b ? chunk.channels.count : chunk.block.rows.count;
+        std::vector<uint16_t> line(wide * 1024);
+        for (uint32_t tile = 0; tile < lines * taps; ++tile) {
+            uint16_t* const made = line.data();
             std::memset(made, 0, wide * 2048);
             for (uint32_t count = *word++; count != 0; --count, ++word) {
                 const uint32_t place = *word & 0xFFFF;
@@ -148,6 +155,18 @@ namespace {
                         );
                     }
                 }
+            }
+            for (uint32_t c = 0; c < wide; ++c) {  // of b's columns only the block's
+                const uint32_t column = (all.first + c) * taps + tile % taps;
+                if (of_b && column - columns.first >= columns.count) {
+                    continue;
+                }
+                const uint32_t place = (
+                    of_b
+                        ? (column - columns.first) * lines + tile / taps
+                        : tile * wide + c
+                );
+                std::memcpy(at(to + place * 2048), made + c * 1024, 2048);
             }
         }
         return true;
@@ -359,7 +378,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         for (uint32_t at = 0; at < nn::chunks_of(p); ++at) {
             const nn::Chunk chunk(p, here, at);
             // Any core of a group reads a chunk for it, by its own seat.
-            const uint32_t to_b = arena + p.at_b;
+            uint32_t to_b = arena + p.at_b;
             uint32_t to_a = arena + p.at_a;
             const uint32_t x = at % here.a.count(), y = at % here.b.count();
             const nn::Seat of_a(p, here.a.core(x, p.grid_x));
@@ -376,7 +395,7 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             std::memset(l1 + p.at_a, 0x7F, p.at_a < p.at_b ? p.at_b - p.at_a : 0);
             // One chunk may serve many blocks.
             fill_all(left, at / nn::served(p, p.held_a), p.parts_a, to_a);
-            if (p.selects) {
+            if (nn::selects_a(p)) {
                 to_a = arena + p.at_turned;
                 if (!chunk.empty() && !select(p, chunk, arena, arena + p.at_a, to_a)) {
                     return 1 + core;
@@ -386,6 +405,12 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             std::swap(under_way[nn::kTagGather], open[made_b % walks]);
             fill_all(right, made_b, p.parts_b, to_b);
             std::swap(under_way[nn::kTagGather], open[made_b % walks]);
+            if (nn::selects_b(p)) {
+                to_b = arena + p.at_turned_b;
+                if (!chunk.empty() && !select(p, chunk, arena, arena + p.at_b, to_b)) {
+                    return 1 + core;
+                }
+            }
             if (chunk.empty()) {
                 continue;
             }
@@ -420,6 +445,13 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                                     p.rest != 0 && x >= p.rest &&
                                     (c_tile + 1) % p.each == 0
                                 ) {
+                                    const double* const row = &b[x * 32];
+                                    if (nn::selects_b(p) &&
+                                        std::any_of(row, row + 32, [](double v) {
+                                            return v != 0;
+                                        })) {
+                                        return 1 + core;  // it is not cleared then
+                                    }
                                     continue;  // compute masks it, or b is zero there
                                 }
                                 for (uint32_t c = 0; c < 32; ++c) {

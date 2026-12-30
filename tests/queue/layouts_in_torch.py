@@ -157,7 +157,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cards", type=int, default=1)
     parser.add_argument("--only", choices=("images", "rows"))
+    parser.add_argument(
+        "--part",
+        default="1/1",
+        help="I/N: every Nth shape and type of each kind from the Ith on",
+    )
     options = parser.parse_args()
+    first, step = (int(n) for n in options.part.split("/"))
+    if not 1 <= first <= step:
+        parser.error("--part takes I/N with I from 1 to N")
     komorebi_nn.mesh(range(options.cards), split_from=16)
     torch.manual_seed(5)
     parts = {
@@ -168,7 +176,8 @@ def main():
     for part, (shapes, lies, calls, channels) in parts.items():
         if options.only not in (None, part):
             continue
-        for shape, dtype in itertools.product(shapes, (torch.bfloat16, torch.float32)):
+        inputs = itertools.product(shapes, (torch.bfloat16, torch.float32))
+        for shape, dtype in itertools.islice(inputs, first - 1, None, step):
             most = 3e-2 if dtype == torch.bfloat16 else 2e-5
             for name, x in lies(shape, dtype):
                 for what, (of_x, beside) in itertools.product(calls, ASKED):

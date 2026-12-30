@@ -6,6 +6,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 
+#include <algorithm>
 #include <cstring>
 #include <llrt/tt_cluster.hpp>
 #include <stdexcept>
@@ -38,12 +39,15 @@ namespace {
     // The queue's KnqStore (abi.h): lines into a card's list.
     void store(void* window, uint32_t first, const uint32_t* words, uint32_t count) {
         auto& to = *static_cast<tt::umd::IoWindow*>(window);
-        for (uint32_t line = 0; line < count; ++line) {
-            to.write_block(
-                (first + line) % KNQ_LINES * KNQ_LINE_BYTES,
-                words + 16 * line,
-                KNQ_LINE_BYTES
-            );
+        // One call up to the list's end: each has the driver make a system call. In any
+        // order, for every 16 bytes carry their line's number.
+        while (count != 0) {
+            const uint32_t place = first % KNQ_LINES;
+            const uint32_t some = std::min(count, KNQ_LINES - place);
+            to.write_block(place * KNQ_LINE_BYTES, words, some * KNQ_LINE_BYTES);
+            first += some;
+            words += 16 * some;
+            count -= some;
         }
         _mm_sfence();
     }

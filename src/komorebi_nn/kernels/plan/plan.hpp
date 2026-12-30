@@ -39,6 +39,7 @@ namespace nn::plan {
         window,
         reduce_tiles,
         scan_tiles,
+        topk_tiles,
         attention_long_backward
     };
 
@@ -107,6 +108,9 @@ namespace nn::plan {
         std::vector<Cut> cuts;   // of writes[i], where there are so many
         bool exclusive = false;  // its cores wait for one another: none other on them
         bool indexed = false;    // it can meet an index outside its dim and tells it
+        // Bytes of a core's arena, whole 4096, of a kernel that lets the next command
+        // begin beside it (map: of its batches alone); 0: it takes all.
+        uint32_t room = 0;
     };
 
     // A storage and how its shape's elements lie in it.

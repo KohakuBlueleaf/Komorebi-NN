@@ -29,6 +29,8 @@ namespace knn::face {
         uint64_t id = 0;  // of that; 0: there is no element and no storage
         std::vector<uint64_t> bytes;
         bool everywhere = false;
+        bool plain = false;  // TtStorage::plain, and what `base` lay in was
+        Storage::Role role = Storage::Role::data;
 
         static Note of(const at::Tensor& t);
 
@@ -68,7 +70,8 @@ namespace knn::face {
         ) const;
         // The same into `outputs`, with nothing written yet, for inputs that are known
         // to lie as they did; or into new ones. False or none: there is no room.
-        bool run_into(Given given, Given outputs) const;
+        // held: the outputs hold something, and are among the inputs.
+        bool run_into(Given given, Given outputs, bool held = false) const;
         std::optional<std::pair<Tensors, Tensors>> run_new(
             Given given, const Tensors& numbers
         ) const;
@@ -82,16 +85,18 @@ namespace knn::face {
         }
 
     private:
+        using Storages = std::vector<std::shared_ptr<Storage>>;
+
         static constexpr size_t kNone = SIZE_MAX;  // of a tensor with no element
 
         // Gives the calls; each storage outside. None: no room, nothing done.
-        std::optional<std::vector<Tensor>> give(
+        std::optional<Storages> give(
             Given given, const Tensors& numbers, std::vector<Draw>& draws
         ) const;
         // The list's draws at this run.
         std::vector<Draw> drawn(Generator& generator, const Tensors& numbers) const;
         // The outputs over the memory they were given.
-        Tensors made(const std::vector<Tensor>& outside) const;
+        Tensors made(const Storages& outside) const;
         // Marks which tensors hold one memory after a run.
         void share_all(Given given, Given outputs) const;
 

@@ -21,6 +21,7 @@ STORE = ctypes.CFUNCTYPE(
     ctypes.c_uint32,
 )
 KEPT, LATE, SAID, ASKED = [], set(), [], []
+GIVEN = []  # of each command: its handler, its program
 
 
 def open_pretended(memory=29 << 30, arena=None):
@@ -41,6 +42,8 @@ def open_pretended(memory=29 << 30, arena=None):
             kind, number = words[16 * line + 1], words[16 * line + 2]
             left = max((kind >> 8 & 0xFF) - 1, 0)
             calls.append(number)
+            header = words[16 * line + 6]
+            GIVEN.append((header & 0xFF, header >> 24))
             if number in LATE:
                 record = channel[RECORDS + number % 2048 * 16 :][:8].view(np.uint32)
                 record[:] = number, 2  # KNQ_LATE

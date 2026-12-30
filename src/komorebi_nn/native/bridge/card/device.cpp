@@ -250,6 +250,7 @@ namespace knn {
         command.indexed = from.indexed;
         static_assert(nn::kFlowOpen == KNQ_FLOWS);
         command.flows = from.kernel == plan::Kernel::attention;
+        command.args[0] = from.room;
         command.chained = true;
         command.block = block;
         return command;
@@ -399,7 +400,7 @@ namespace knn {
                     if (!written && k < given && !recorder.knows(t)) {
                         Recorder::breaks("a value from outside the graph");
                     }
-                    if (written && recorder.is_given(t)) {
+                    if (written && !recorder.may_write(t)) {
                         Recorder::breaks("a call that writes what the graph is given");
                     }
                     named.push_back({recorder.slot_of(t), t.dtype, t.shape});
@@ -442,7 +443,7 @@ namespace knn {
         const bool same = (
             i < fresh.size() && fresh[i].kernel == kept.kernel &&
             fresh[i].cores == kept.cores && fresh[i].exclusive == kept.exclusive &&
-            fresh[i].indexed == kept.indexed &&
+            fresh[i].indexed == kept.indexed && fresh[i].room == kept.room &&
             fresh[i].block.size() == block.size_bytes() &&
             std::memcmp(fresh[i].block.data(), block.data(), block.size_bytes()) == 0
         );
@@ -1078,7 +1079,7 @@ namespace knn {
         count("own");
         std::vector<Tensor> tensors(inputs.begin(), inputs.end());
         tensors.push_back(out);
-        std::vector<std::vector<std::optional<Command>>> calls(4);
+        std::vector<std::vector<std::optional<Command>>> calls(5);
         for (int c = 0; c < cards(); ++c) {
             const OwnCall& call = each[c];
             const auto load_of = [&](const OwnCall::Loaded& program) {
@@ -1102,14 +1103,19 @@ namespace knn {
                             : static_cast<uint32_t>(given)
                     );
             }
-            Command clear;
-            clear.handler = call.clear;
-            clear.program = call.device.field;
-            clear.cores = workers(c);
-            calls[0].push_back(load_of(call.own));
-            calls[1].push_back(run);
-            calls[2].push_back(load_of(call.device));
-            calls[3].push_back(clear);
+            const auto device = [&](uint32_t handler) {
+                Command command;
+                command.handler = handler;
+                command.program = call.device.field;
+                command.cores = workers(c);
+                return command;
+            };
+            // a load gives up where a buffer still holds a token
+            calls[0].push_back(device(call.settle));
+            calls[1].push_back(load_of(call.own));
+            calls[2].push_back(run);
+            calls[3].push_back(load_of(call.device));
+            calls[4].push_back(device(call.clear));
         }
         Recorder::breaks("a class of one's own");
         before_reading(inputs);

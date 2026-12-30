@@ -41,7 +41,7 @@ program of a load at once: as three programs, each with its own slots, they took
 - One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
   (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
   is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
-  the arena too: no command runs beside another on a core.
+  the arena too: no command runs beside another on a core, but beside a map (below).
 - One set of tokens, declared once: a token has one CPU that gives and one that takes, for
   each keeps its own pointer into the buffer. A new handler takes those that fit, and adds one
   only for a new pair.
@@ -52,6 +52,15 @@ program of a load at once: as three programs, each with its own slots, they took
   to that: a CPU whose part returns begins the next command. So the last line of both movers'
   parts is `nn::leave` (`common/leave.hpp`), which joins them. Mover B writes compute's last
   pages, so compute is done by then.
+- `map` does not join: mover A leaves once its last batch is given, and the next command begins
+  while those pages are made and written. The planner says how much of the arena a map takes
+  (`Command::room`; 0 where it holds an element or walks a view: all of it), the next map's
+  pages lie beside them, and mover A keeps in a few words of its own what is still owed
+  (`common/ahead.h`, which `tests/kernels/ahead.cpp` runs off the card). Every other handler
+  settles that first: `nn::enter(core, command, left_a)`; on mover A the form without `left_a`
+  does not compile.
+- A program is loaded only when every buffer is even, so the handler `settle` comes before the
+  load of a class of the user's own, the one place where a program changes in a session.
 - Each handler's part of a mover is a function of its own that is not inlined: together their
   frames would not fit the CPU's stack.
 
@@ -65,7 +74,7 @@ bank address `address + p / banks * page_bytes`.
   last tiles has no defined value.
 - **row**: dense. Element l of the row-major order is element l % 1024 of page l / 1024.
 
-A new float or bool tensor of two dimensions and more lies in tiles (`CardMemory::layout_of`), one of a single row too, for
+A new float or bool tensor of two dimensions and more lies in tiles (`layout_on_cards`), one of a single row too, for
 products, attention and the norms read tiles; not where its last dimension is 1, nor where tiles would take more than
 twice the pages and 64: 128 x 1 x 1,152 and a vocabulary's logits of one place are dense. 32-bit integers (an index is read by row) and vectors are dense.
 A map's bytes are dense where all its operands of their shape are, and bytes that no operand gives a layout (from the
@@ -508,7 +517,10 @@ the image as it lies and P_s zeros and ones, a one where a row of T is a row of 
   bytes; at a stride of 2 a few of them serve all tiles of a block.
 - P goes in SrcB, whose phases take the fewer bits, and X in SrcA, so at HiFi2 every value of the image arrives as it is.
   The error against float64 is that of the other way.
-- An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched.
+- An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched. Seen on a
+  card with products of bf16 at HiFi2, HiFi3 and HiFi4, the zeros in the first factor and in the second: rows of zeros
+  times inf, -inf and NaN gave 0, and with a single one among the zeros they gave the number it meets, 2. One times inf
+  is inf there, and one times NaN is inf too, not NaN.
 - The planner estimates both ways and takes the shorter. Selecting costs compute's time, so wide images at a stride of 1,
   where compute is what is waited for, go the older way. It is for bf16 on the matrix unit and one matrix of b.
 - Movers that make tiles of rows hold up b, which they bring too: at a stride of 2 the time is near the sum of their work
@@ -548,7 +560,16 @@ is and compute turns them. The tiles of X are b, and here b is the operand the m
 - A run of rows may go on from one source tile row into the next. In a walk the next one need not lie behind it, for it
   takes the place of a row that is done with; the table then cuts the run.
 - With a stride of 1 a side of a tile takes two or three copies in L1, with a stride of 2 one for each of its 32
-  rows, and the makers are what the command waits for.
+  rows, and the makers are what the command waits for. So here too compute may select the rows
+  ("Rows of an image that compute selects"): a tile of b is the tile that the forward's a has for that tap. Each core
+  brings the source tiles of its chunk and, behind them in the same place of L1, the chunk's own part of the table, so no
+  part is written over while math reads it. A chunk that serves all blocks is selected once.
+- Images whose pixels do not fill their last tile leave anything in G's other rows. Where the movers make b, the caster
+  makes those rows zero, about 800 cycles a tile, and all cores wait for it. Where compute selects, b's rows that would
+  meet them are zeros, and the matrix unit makes 0 of zero times anything: G comes as it lies. For 128 images of 4 x 4
+  and 512 channels that is 239 us and not 359.
+- The estimates of the older way fall short by a third or so. Compute selects where its own is less than 1.25 times the
+  other: over 84 shapes, 50 of them drawn at random, 1 % longer on average than the shorter of the two.
 - The result is a matrix [O, C] for each tap, in tiles. Groups of few channels are computed as one, as in the forward
   (`groups_as_one`); of the result only each group's own part is taken, so this holds for fp32 too.
 - `Gather::make_tiles` is compiled once for each operand. Its inner loop is most of a stride 2: one loop for both,
@@ -561,17 +582,17 @@ in the DRAM.
 
 | Images, side, channels, kernel, stride | Weight | In float32 | All three | Forward |
 |---|---:|---:|---:|---:|
-| 1, 16, 320, 3, 1 | 37 | 40 | 69 | 26 |
-| 1, 64, 320, 3, 1 | 112 | 118 | 215 | 90 |
-| 1, 256, 320, 3, 1 | 993 | 997 | 2,146 | 1,072 |
-| 1, 8, 1280, 3, 1 | 122 | 196 | 232 | 104 |
-| 1, 32, 1280, 3, 1 | 321 | 442 | 535 | 209 |
-| 16, 16, 64, 3, 1 | 44 | 44 | 82 | 28 |
-| 16, 64, 64, 3, 1 | 133 | 133 | 298 | 87 |
-| 1, 64, 320, 3, 2 | 90 | 94 | 220 | 56 |
-| 16, 64, 64, 3, 2 | 163 | 163 | 357 | 54 |
+| 1, 16, 320, 3, 1 | 30 | 34 | 61 | 26 |
+| 1, 64, 320, 3, 1 | 113 | 117 | 215 | 91 |
+| 1, 256, 320, 3, 1 | 990 | 988 | 2,142 | 1,082 |
+| 1, 8, 1280, 3, 1 | 105 | 197 | 211 | 99 |
+| 1, 32, 1280, 3, 1 | 239 | 291 | 444 | 201 |
+| 16, 16, 64, 3, 1 | 29 | 29 | 67 | 27 |
+| 16, 64, 64, 3, 1 | 133 | 133 | 259 | 85 |
+| 1, 64, 320, 3, 2 | 68 | 72 | 156 | 47 |
+| 16, 64, 64, 3, 2 | 75 | 76 | 210 | 53 |
 | 1, 64, 320, 1, 1 | 35 | 35 | 75 | 26 |
-| 1, 8, 1280, 1, 1 | 26 | 32 | 57 | 25 |
+| 1, 8, 1280, 1, 1 | 29 | 32 | 59 | 25 |
 
 ### A product that adds a tensor
 
@@ -1370,6 +1391,24 @@ order already. For the best 50 about 90 elements are left to sort, whether of 1,
 line that ascends; up to 300 where the best all lie in one group. The runs are then merged as those of a sort, a round of 9 us at k
 = 50. One core that takes the best k of all runs instead is quicker below k = 20 only.
 
+A topk of up to 64 of bf16 rows in whole tiles, 4,064 elements long at most, stays in tiles
+(`topk_tiles`: `sort/best_tiles.h`, planned by `plan/topk_tiles.hpp`), and the vector unit sorts. The
+unpacker turns each tile, so that a column of Dst is a row of the input and 32 rows are sorted at once, by the
+same comparisons whatever the values. A word is an integer: the value's 16 bits above, the place below, so equal
+values are taken in the order of their places. Dst keeps the best 32 or 64 of each row, sorted. A new tile's 32
+are sorted the other way round, the better of each pair stays, and merges put these in order. After a line's
+last tile the vector unit parts values from places and turns them back; the values are packed as tiles where the
+result lies in tiles, and the pack CPU lays the places out as dense rows. A line of tiles is one core's: few long
+lines are quicker the way above, and the plan compares the two times. NaNs of different bits come in the order
+of their bits.
+
+| One P150A, us of a topk 50 of bf16 rows, ours / TT-NN's | x 320 | x 1,280 |
+|---|---:|---:|
+| 32 rows | 22 / 125 | 59 / 334 |
+| 512 rows | 22 / 131 | 59 / 344 |
+| 2,048 rows | 23 / 144 | 61 / 338 |
+| 16,384 rows | 80 / 395 | 268 / 1,666 |
+
 What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over dense rows):
 
 | One P150A, us of a call in a row, ours / TT-NN's | 1 x 32,000 | 1 x 151,936 | 8 x 32,000 | 8 x 151,936 |
@@ -1585,11 +1624,12 @@ it without asking).
 That check runs a core's movers one after the other, so it cannot see one write where another reads.
 `tests/kernels/in_a_row.py` can: on a card, small products, convolutions and attentions straight after other
 commands, every result bit for bit the one of an idle card (24,000 calls in 50 seconds).
-`tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, and
-compares what unpack sends with what math takes: on a card a difference is a hang.
+`tests/kernels/test_threads.py` runs the product's compute code as it is, a thread for each of a core's three CPUs, each
+late now and then at random, for convolutions and their weights' gradients, and compares what unpack sends with what math
+takes: on a card a difference is a hang.
 `tests/kernels/test_flow.py` runs the waits of `attention/flow.h` for whole grids and several commands in a row, with
 writes and wakes that land late: how an attention's rows and keys are dealt to cores, and whom each wakes. The deal is
-that of `attention/schedule.h`, worked out from measured costs. No kernel uses the two headers yet.
+that of `attention/schedule.h`, worked out from measured costs.
 
 **At most 255 reads under way of one transaction id.** The hardware's counter of an id goes round to 0 at 256, and
 then says that all have landed. A product of an input whose rows lie turned asked for a thousand under one id, and some

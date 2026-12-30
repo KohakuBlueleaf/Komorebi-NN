@@ -51,6 +51,8 @@ namespace knn::face {
             note.bytes.push_back(part.bytes);
         }
         note.base.base.storage.reset();
+        note.plain = st.plain;
+        note.role = held.role;
         return note;
     }
 
@@ -194,15 +196,15 @@ namespace knn::face {
         return draws;
     }
 
-    std::optional<std::vector<Tensor>> Listed::give(
+    std::optional<Listed::Storages> Listed::give(
         Given given, const Tensors& numbers, std::vector<Draw>& draws
     ) const {
-        std::vector<Tensor> outside(ids_.size());
+        Storages outside(ids_.size());
         for (size_t k = 0; k < given.size(); ++k) {
             if (place_[k] == kNone) {
                 continue;
             }
-            auto& storage = outside[place_[k]].storage;
+            auto& storage = outside[place_[k]];
             const auto& held = storage_of(*given[k]).base.base.storage;
             if (storage != nullptr && storage != held) {
                 return std::nullopt;  // one storage then, two now
@@ -226,17 +228,18 @@ namespace knn::face {
             for (size_t k = 0; k < copies_.size(); ++k) {
                 const Recorder::Copy& copy = copies_[k].copy;
                 Tensor base = copy.base;
-                base.storage = outside[copies_[k].of].storage;
-                outside[ids_.size() - copies_.size() + k] = (bridge().kept(
+                base.storage = outside[copies_[k].of];
+                const Tensor made = bridge().kept(
                     base, copy.at, copy.order, copy.bits, copy.by
-                ));
+                );
+                outside[ids_.size() - copies_.size() + k] = made.storage;
             }
             Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
             for (size_t k = 0; k < outputs_.size(); ++k) {
                 if (place_[inputs_.size() + k] == kNone) {
                     continue;
                 }
-                auto& storage = outside[place_[inputs_.size() + k]].storage;
+                auto& storage = outside[place_[inputs_.size() + k]];
                 if (storage == nullptr) {
                     storage = queue.allocate(outputs_[k].bytes);
                 }
@@ -249,7 +252,7 @@ namespace knn::face {
             return std::nullopt;
         }
         for (const auto& [k, rows] : looked_) {
-            bridge().looked_up(outside[place_[k]].storage);
+            bridge().looked_up(outside[place_[k]]);
         }
         return outside;
     }
@@ -266,7 +269,7 @@ namespace knn::face {
             if (at == kNone) {
                 continue;
             }
-            if (holds[at] != nullptr) {
+            if (holds[at] != nullptr && !holds[at]->is_alias_of(*outputs[k])) {
                 share(storage_of(*holds[at]), storage_of(*outputs[k]));
             }
             holds[at] = outputs[k];
@@ -282,13 +285,11 @@ namespace knn::face {
         return run_new(pointers(given), numbers);
     }
 
-    Listed::Tensors Listed::made(const std::vector<Tensor>& outside) const {
+    Listed::Tensors Listed::made(const Storages& outside) const {
         Tensors all;
         for (size_t k = 0; k < outputs_.size(); ++k) {
             const size_t at = place_[inputs_.size() + k];
-            all.push_back(
-                outputs_[k].over(at == kNone ? nullptr : outside[at].storage)
-            );
+            all.push_back(outputs_[k].over(at == kNone ? nullptr : outside[at]));
         }
         return all;
     }
@@ -315,7 +316,7 @@ namespace knn::face {
         return std::pair(std::move(all), std::move(tells));
     }
 
-    bool Listed::run_into(Given given, Given outputs) const {
+    bool Listed::run_into(Given given, Given outputs, bool held) const {
         std::vector<Draw> draws;
         const auto outside = give(given, {}, draws);
         if (!outside) {
@@ -323,9 +324,21 @@ namespace knn::face {
         }
         for (size_t k = 0; k < outputs_.size(); ++k) {
             const size_t at = place_[inputs_.size() + k];
-            outputs_[k].lay(
-                *outputs[k], at == kNone ? nullptr : (*outside)[at].storage
-            );
+            const auto storage = at == kNone ? nullptr : (*outside)[at];
+            if (held) {
+                TtStorage& st = storage_of(*outputs[k]);
+                if (st.base.base.storage == storage) {
+                    bridge().written(st.base.base);
+                } else {  // the list's, or another input's: share_all() marks it
+                    const auto given_too = place_.begin() + inputs_.size();
+                    if (std::find(place_.begin(), given_too, at) == given_too) {
+                        storage->role = outputs_[k].role;
+                    }
+                    st.shared.reset();
+                }
+                st.plain = outputs_[k].plain;
+            }
+            outputs_[k].lay(*outputs[k], storage);
         }
         share_all(given, outputs);
         return true;

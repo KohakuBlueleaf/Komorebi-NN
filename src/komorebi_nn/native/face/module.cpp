@@ -718,7 +718,7 @@ namespace knn::face {
         // a class of the user's own in Komorebi: komorebi_nn/own.py
         using OwnWords = std::tuple<
             std::array<uint32_t, 4>,
-            std::array<uint32_t, 3>,
+            std::array<uint32_t, 4>,
             std::vector<int64_t>>;
         m.def(
             "own",
@@ -738,6 +738,7 @@ namespace knn::face {
                         own[2],
                         own[3],
                         device[2],
+                        device[3],
                         std::move(arguments),
                     });
                 }

@@ -382,6 +382,22 @@ def long_topks(draw):
     return f"topk {sizes}, {few}", [x], call
 
 
+def tile_topks(draw):
+    """The few best of short bf16 rows in tiles, some of whose last tiles are partly
+    padding."""
+    lead = draw.choice(([], [2], [3]))
+    sizes = [*lead, 32 * draw.randint(1, 40), draw.choice((40, 320, 333, 1280, 2000))]
+    few, largest = draw.choice((1, 10, 32, 33, 50, 64)), draw.random() < 0.5
+    few = min(few, sizes[-1] - 1)
+    x = values(sizes, BF16)
+
+    def call(x):  # places of equal values may differ: what lies there
+        most, places = x.topk(few, -1, largest)
+        return [most, x.gather(-1, places)]
+
+    return f"topk {sizes}, {few} {'largest' if largest else 'least'}", [x], call
+
+
 def scans(draw):
     sizes, dtype = shape(draw, draw.choice((1, 2, 3)), 1 << 16), floats(draw)
     d, kind = draw.randrange(len(sizes)), draw.choice(("cumsum", "cummax", "logcumsum"))
@@ -506,6 +522,7 @@ FAMILIES = {
     "scatter": scatters,
     "sort": sorts,
     "long topk": long_topks,
+    "tile topk": tile_topks,
     "scan": scans,
     "tile scan": tile_scans,
     "nonzero": places,

@@ -7,6 +7,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
 ) {
     shared = all;
     units = 0;
+    dice = all->seed * 3 + CPU;
     for (Interface& each : interfaces) {
         each = {};
     }
