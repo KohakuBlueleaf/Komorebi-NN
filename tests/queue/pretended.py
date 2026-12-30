@@ -1,6 +1,7 @@
 """A card that says at once that every call is done and computes nothing: the planner,
 the memory and the queue run as over a real one, at any size, in milliseconds. Nothing
-can be read back. open_pretended() before the first use of "tt"."""
+can be read back. open_pretended() before the first use of "tt". A call whose number is
+added to LATE is given up instead; SAID: what the queue said of it."""
 
 import ctypes
 import mmap
@@ -10,7 +11,8 @@ import numpy as np
 from komorebi_nn import _C, session
 from komorebi_nn.kernels.local import arena_bytes
 
-CHANNEL, STATUS, STATE = 1 << 30, 1 << 20, 512  # queue/abi.h
+CHANNEL, STATUS, STATE = 1 << 30, 1 << 20, 512
+RECORDS = STATUS + 4096  # queue/abi.h
 STORE = ctypes.CFUNCTYPE(
     None,
     ctypes.c_void_p,
@@ -18,7 +20,7 @@ STORE = ctypes.CFUNCTYPE(
     ctypes.POINTER(ctypes.c_uint32),
     ctypes.c_uint32,
 )
-KEPT = []
+KEPT, LATE, SAID = [], set(), []
 
 
 def open_pretended(memory=29 << 30, arena=None):
@@ -39,6 +41,9 @@ def open_pretended(memory=29 << 30, arena=None):
             kind, number = words[16 * line + 1], words[16 * line + 2]
             left = max((kind >> 8 & 0xFF) - 1, 0)
             calls.append(number)
+            if number in LATE:
+                record = channel[RECORDS + number % 2048 * 16 :][:8].view(np.uint32)
+                record[:] = number, 2  # KNQ_LATE
             done[0] = number
 
     kept = STORE(store)
@@ -51,6 +56,16 @@ def open_pretended(memory=29 << 30, arena=None):
     kernels = list(range(1, len(session.KERNELS) + 1))
     quiet = lambda card, program: ""  # noqa: E731
     _C.open_cards(
-        1 << 62, [place], 8, 30.0, len(kernels) + 1, kernels, "none", quiet, quiet
+        1 << 62,
+        [place],
+        8,
+        50.0,
+        20.0,
+        len(kernels) + 1,
+        kernels,
+        "none",
+        quiet,
+        quiet,
+        SAID.append,
     )
     return calls

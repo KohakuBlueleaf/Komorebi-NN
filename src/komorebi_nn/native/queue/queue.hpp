@@ -53,6 +53,7 @@ namespace knn {
         // seconds without any call done, with calls given, after which the cards are
         // taken as lost: above twice the run's command deadline
         double limit = 60;
+        double deadline = 0;  // a command's, for the error of one given up; 0: not told
         // As the threads were told. Calls are given only once every thread says it
         // serves: until then its done word is 0, which can read as calls that are done.
         uint64_t first_call = 1;
@@ -61,10 +62,12 @@ namespace knn {
         // Called now and then while a wait goes on, the queue unlocked; what it
         // throws ends the wait.
         std::function<void()> waiting;
-        // Asked with the queue unlocked, of a card and the program of its call: where
-        // the cores of a call given up waited; why the card's run ended, empty: it
-        // runs.
+        // Asked with the queue unlocked, of a card and its call's program: where the
+        // cores of a call given up waited; why the card's run ended, empty: it runs.
         std::function<std::string(int, uint32_t)> waited, ended;
+        // Given, with the queue unlocked, each call given up as soon as the queue sees
+        // it, and why the cards are lost: for the user to read before any error.
+        std::function<void(const std::string&)> said;
     };
 
     // What one card runs for a call: a handler of a program on `cores` of its cores.
@@ -297,11 +300,17 @@ namespace knn {
         // `ended`'s answer for the first card whose run ended, the lock let go
         // meanwhile.
         std::string ended(Lock& lock);
-        const char* oldest() const;  // the oldest open call's name
+        static std::string described(const Open& open);  // its operator and shapes
+        std::string oldest() const;                      // the oldest open call
         void settle(uint64_t call);
         void pass_on(uint64_t call);
         static void fail(const Open& open, const std::string& failure);
         void lose(std::string why);
+        void lose(std::string why, Lock& lock);  // and says it
+        void say(const std::string& text, Lock& lock);
+        // Settles what is done, a call given up with it: a new call looks first, so
+        // that a loop which reads nothing is told too.
+        void notice(Lock& lock);
         // A timed call's times, once they are here.
         void read_times(uint64_t call, const Open& open);
         std::string failure_of(uint64_t call, const Open& open) const;
@@ -337,6 +346,8 @@ namespace knn {
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty
         std::function<void()> waiting_;
         std::function<std::string(int, uint32_t)> waited_, ended_;
+        std::function<void(const std::string&)> said_;
+        double deadline_;
         bool explaining_ = false;
         uint64_t explained_ = 0;   // the call that `explanation_` is of
         std::string explanation_;  // what its cores waited for

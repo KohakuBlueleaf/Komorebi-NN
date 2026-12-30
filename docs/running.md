@@ -52,6 +52,16 @@ report; Komorebi-NN keeps it in that file. When `TT_LOGGER_FILE` is set, tt-meta
 reports, which it would write into a folder `generated` where the script runs, go to a folder of the same name beside
 the log, or where `TT_METAL_LOGS_PATH` says.
 
+## A kernel that does not end
+
+It is given up after 20 s, with a line on stderr at the next call: the operator, its shapes and where its cores waited.
+The run goes on, but the values of its result are undefined, and so are those of everything made from it, a tensor
+written in place included: after an optimizer's step with such a gradient the parameters are lost, and every later use
+of them raises. Load a checkpoint into new tensors, or start again. `torch.tt.synchronize()` raises it too, once.
+
+When the cores do not leave the kernel, or the next kernels cannot be loaded, the run is over: a line says so, and every
+later call raises. A program that makes no call and waits for none is not told before its next one.
+
 ## An RMS norm written out
 
 Many models write their RMS norm in single steps, transformers' `LlamaRMSNorm` among them. In eager each step is a call

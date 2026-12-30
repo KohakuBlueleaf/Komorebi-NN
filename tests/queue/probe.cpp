@@ -11,6 +11,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <random>
 #include <thread>
@@ -71,6 +72,8 @@ namespace {
         std::vector<SimCard> cards;
         std::vector<std::thread> threads;
         volatile uint32_t stop = 0;
+        std::mutex saying;
+        std::vector<std::string> said;  // by the queue, of calls given up
 
         uint8_t* room(size_t bytes) {
             auto& at = memory.emplace_back(bytes + 4096);
@@ -393,6 +396,10 @@ namespace {
                     : std::string()
             );
         };
+        spec.said = [at = sim.get()](const std::string& text) {
+            const std::lock_guard lock(at->saying);
+            at->said.push_back(text);
+        };
         spec.banks = 8;
         spec.first_call = first_call;
         spec.first_line = first_line;
@@ -523,6 +530,12 @@ NB_MODULE(probe, m) {
                 for (SimCard& card : c.sim->cards) {
                     card.stuck = 1;
                 }
+            }
+        ).def(
+            "said",
+            [](Calls& c) {
+                const std::lock_guard lock(c.sim->saying);
+                return c.sim->said;
             }
         ).def(
             "lost",

@@ -179,8 +179,10 @@ are looked after (`KNQ_INDEXED`).
 A command has 20 s (`session.Cards(deadline=)`). At their end the dispatcher reads where each of its
 cores waits, and asks them to leave. When they do, the call is given up and the queue goes on: the
 error names the operator, the cores and what they waited for, and for a class of the user's the line of
-the class (`stuck.py`). `synchronize()` raises it, once, as soon as the call is given up, and so does a
-read of its result or of anything made from it; neither waits for the calls behind it.
+the class (`stuck.py`). The queue sees it at its next call or wait, whichever thread's, and says it on stderr
+then, once a call; `synchronize()` raises it, once, as soon as the call is given up, and so does a
+read of its result or of anything made from it; neither waits for the calls behind it. A failure is a storage's:
+a call that reads one fails what it writes, a tensor written in place too, and it stays until the storage goes.
 
 Some failures are the card's. Then `lost()` says why, every open call's results
 carry it, and every later call raises it, `synchronize()` too:

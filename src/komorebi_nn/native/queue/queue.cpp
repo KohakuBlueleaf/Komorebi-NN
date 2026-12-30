@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -83,7 +84,9 @@ namespace knn {
         log_(spec.log.empty() ? "" : "; the log: " + spec.log),
         waiting_(std::move(spec.waiting)),
         waited_(std::move(spec.waited)),
-        ended_(std::move(spec.ended)) {
+        ended_(std::move(spec.ended)),
+        said_(std::move(spec.said)),
+        deadline_(spec.deadline) {
         if (spec.cards.empty() || spec.cards.size() > KNQ_CARDS) {
             throw Error("a queue is over 1 to 32 cards");
         }
@@ -241,6 +244,7 @@ namespace knn {
         bool crosses
     ) {
         Lock lock(mutex_);
+        notice(lock);
         std::optional<Uses> after;
         return give(name, reads, writes, commands, crosses, after, lock);
     }
@@ -253,6 +257,7 @@ namespace knn {
         bool crosses
     ) {
         Lock lock(mutex_);
+        notice(lock);
         std::optional<Uses> after;
         for (const auto& commands : calls) {
             give(name, reads, writes, commands, crosses, after, lock);
@@ -267,6 +272,7 @@ namespace knn {
         std::span<const std::vector<std::optional<Command>>> calls
     ) {
         Lock lock(mutex_);
+        notice(lock);
         make_room(calls.size(), lock);  // no later wait lets another thread's call in
         const bool several = cards_.size() > 1;
         uint32_t bits = ~0u;
@@ -362,6 +368,7 @@ namespace knn {
             }
         };
         Lock lock(mutex_);
+        notice(lock);
         // what the memory inside was used for before: its first calls wait for that
         const Uses before = inner.storage
             ? static_cast<CardStorage&>(*inner.storage).reads_
@@ -722,7 +729,23 @@ namespace knn {
         explaining_ = false;
         explanation_ = std::move(text);
         explained_ = call;
+        say(failure_of(call, open_[call % KNQ_LINES]) + log_, lock);
         return true;
+    }
+
+    void Queue::say(const std::string& text, Lock& lock) {
+        if (said_) {
+            lock.unlock();
+            said_(text);
+            lock.lock();
+        }
+    }
+
+    void Queue::notice(Lock& lock) {
+        reap();
+        while (!explaining_ && explain(lock)) {  // else another thread sees to it
+            reap();
+        }
     }
 
     std::string Queue::ended(Lock& lock) {
@@ -741,9 +764,23 @@ namespace knn {
         return why;
     }
 
-    const char* Queue::oldest() const {
-        const Open& open = open_[(reaped_ + 1) % KNQ_LINES];
-        return open.op != nullptr ? open.op : open.name;
+    std::string Queue::oldest() const {
+        return described(open_[(reaped_ + 1) % KNQ_LINES]);
+    }
+
+    std::string Queue::described(const Open& open) {
+        std::string text = open.op != nullptr ? open.op : open.name;
+        text += "(";
+        for (size_t i = 0; i < open.reads.size(); ++i) {
+            text += i ? ", " : "";
+            text += knn::described(open.reads[i].dtype, open.reads[i].shape);
+        }
+        text += ") -> ";
+        for (size_t i = 0; i < open.writes.size(); ++i) {
+            text += i ? ", " : "";
+            text += knn::described(open.writes[i].dtype, open.writes[i].shape);
+        }
+        return text;
     }
 
     // A call is done on every card: its error, or one of what it read, is its results'.
@@ -813,17 +850,7 @@ namespace knn {
             if (what == 0 || load(record) != low) {
                 continue;
             }
-            std::string text = open.op != nullptr ? open.op : open.name;
-            text += "(";
-            for (size_t i = 0; i < open.reads.size(); ++i) {
-                text += i ? ", " : "";
-                text += described(open.reads[i].dtype, open.reads[i].shape);
-            }
-            text += ") -> ";
-            for (size_t i = 0; i < open.writes.size(); ++i) {
-                text += i ? ", " : "";
-                text += described(open.writes[i].dtype, open.writes[i].shape);
-            }
+            std::string text = described(open);
             text += " failed on card " + std::to_string(c) + " in " + open.name + ": ";
             const std::string detail = std::to_string(what >> 8);
             const std::string word = std::to_string(load(record + 8));
@@ -833,7 +860,13 @@ namespace knn {
                         text + "the card refused the command (reason " + detail + ")"
                     );
                 case KNQ_LATE:
-                    text += "it was not done by its deadline and was given up";
+                    text += "it was not done ";
+                    text += (
+                        deadline_ > 0
+                            ? "in " + std::to_string(std::lround(deadline_)) + " s"
+                            : "by its deadline"
+                    );
+                    text += " and was given up";
                     if (explained_ == call && !explanation_.empty()) {
                         text += ": " + explanation_;
                     }
@@ -858,6 +891,11 @@ namespace knn {
             fail(open_[call % KNQ_LINES], lost_);
         }
         reaped_ = next_ - 1;
+    }
+
+    void Queue::lose(std::string why, Lock& lock) {
+        lose(std::move(why));
+        say(std::string(lost_), lock);
     }
 
     template <class Ready>
@@ -891,8 +929,9 @@ namespace knn {
                     if (said == KNQ_STATE_BROKEN) {
                         lose(
                             "card " + std::to_string(c) + "'s queue stopped (cause " +
-                            std::to_string(load(state + 4)) + ", word " +
-                            std::to_string(load(state + 8)) + ")"
+                                std::to_string(load(state + 4)) + ", word " +
+                                std::to_string(load(state + 8)) + ")",
+                            lock
                         );
                         return;
                     }
@@ -900,7 +939,8 @@ namespace knn {
                     if (said == KNQ_STATE_ENDED && !closed_) {
                         lose(
                             "card " + std::to_string(c) +
-                            "'s queue ended: its run was stopped"
+                                "'s queue ended: its run was stopped",
+                            lock
                         );
                         return;
                     }
@@ -912,7 +952,7 @@ namespace knn {
                         return;
                     }
                     if (!why.empty()) {
-                        lose(why + "; the oldest call not done is " + first);
+                        lose(why + "; the oldest call not done is " + first, lock);
                         return;
                     }
                     asked = seconds_since(since);
@@ -920,8 +960,9 @@ namespace knn {
                 if (seconds_since(since) > limit_) {
                     lose(
                         std::string("no call was done for ") +
-                        std::to_string(static_cast<int>(limit_)) +
-                        " s; the oldest is " + oldest()
+                            std::to_string(static_cast<int>(limit_)) +
+                            " s; the oldest is " + oldest(),
+                        lock
                     );
                     return;
                 }
@@ -939,9 +980,7 @@ namespace knn {
 
     bool Queue::done(uint64_t call) {
         Lock lock(mutex_);
-        do {
-            reap();
-        } while (explain(lock));
+        notice(lock);
         return reaped_ >= call;
     }
 

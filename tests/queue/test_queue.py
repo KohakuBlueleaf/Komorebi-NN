@@ -202,6 +202,30 @@ def test_a_synchronize_raises_a_call_given_up_once(made):
     assert good.failure() is None and queue.lost() == ""
 
 
+def test_a_loop_that_reads_nothing_is_told(made):
+    """The next call says it, once, with no wait; what was made of the result fails, a
+    tensor written in place and what is made of that too, and nothing else does."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 95)
+    late, weight, after, last, good = (queue.empty(1, True) for _ in range(5))
+    queue.fill(weight, 1)
+    queue.hang(late, 0)
+    queue.add(weight, weight, late)  # an optimizer's step
+    until = time.monotonic() + 30
+    while not queue.said():
+        assert time.monotonic() < until
+        queue.fill(good, 1)
+        time.sleep(0.01)
+    assert "hang() -> " in queue.said()[0] and "given up" in queue.said()[0]
+    queue.add(after, weight, good)
+    queue.add(after, after, good)
+    queue.add(last, after, good)
+    queue.wait(queue.last())
+    for tensor in (weight, after, last):
+        assert tensor.failure() == late.failure() == queue.said()[0]
+    assert good.failure() is None and len(queue.said()) == 1
+
+
 @pytest.mark.parametrize("cards", [1, 2])
 @pytest.mark.parametrize("load", [False, True])
 def test_a_run_that_ended_is_told_at_once(made, cards, load):
@@ -224,6 +248,7 @@ def test_a_run_that_ended_is_told_at_once(made, cards, load):
     assert f"the oldest call not done is {oldest}" in str(said.value)
     if load:  # not the device's, which was to come back
         assert f"in program {probe.OWN};" in str(said.value)
+    assert len(queue.said()) == 1 and "'s run ended" in queue.said()[0]
     calls = queue.synchronize, lambda: queue.fill(late, 0), lambda: queue.hold(True)
     for again in calls:
         with pytest.raises(probe.Error, match="'s run ended"):

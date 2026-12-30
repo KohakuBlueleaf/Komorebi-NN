@@ -99,7 +99,7 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
             try:
                 *kernels, send = opened.kernels()
                 log = str(opened.log.path)  # a card's failure names it
-                told = opened.waited, opened.ended
+                told = opened.waited, opened.ended, session.said
                 _C.open_cards(split_from, *opened.queue, send, kernels, log, *told)
             except BaseException:
                 opened.close()

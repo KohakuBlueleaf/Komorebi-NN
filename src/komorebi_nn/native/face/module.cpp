@@ -406,17 +406,19 @@ namespace knn::face {
                 const std::vector<std::array<uint64_t, kPlaces>>& places,
                 uint32_t banks,
                 double limit,
+                double deadline,
                 uint32_t send,
                 std::vector<uint32_t> kernels,
                 const std::string& log,
                 py::function waited,
-                py::function ended
+                py::function ended,
+                py::function said
             ) {
                 auto spec = queue_spec(places, banks, limit);
                 spec.log = log;
-                // Any thread's wait asks them; what they raise is their answer.
-                const auto asked = [](py::function& given) {
-                    std::shared_ptr<py::function> held(
+                spec.deadline = deadline;
+                const auto held_by = [](py::function& given) {
+                    return std::shared_ptr<py::function>(
                         new py::function(std::move(given)), [](py::function* old) {
                             if (Py_IsInitialized()) {  // else the process ends
                                 const py::gil_scoped_acquire gil;
@@ -424,7 +426,10 @@ namespace knn::face {
                             }
                         }
                     );
-                    return [held](int card, uint32_t program) -> std::string {
+                };
+                // Any thread's wait asks them; what they raise is their answer.
+                const auto asked = [&](py::function& given) {
+                    return [held = held_by(given)](int card, uint32_t program) -> std::string {
                         const py::gil_scoped_acquire gil;
                         try {
                             return (*held)(card, program).cast<std::string>();
@@ -438,6 +443,16 @@ namespace knn::face {
                 };
                 spec.waited = asked(waited);
                 spec.ended = asked(ended);
+                spec.said = [held = held_by(said)](const std::string& text) {
+                    const py::gil_scoped_acquire gil;
+                    try {
+                        (*held)(text);
+                    } catch (py::error_already_set& error) {
+                        if (!error.matches(PyExc_Exception)) {  // an interrupt
+                            throw;
+                        }  // else: stderr is closed, and the error comes all the same
+                    }
+                };
                 // Python runs a signal's handler between bytecodes only: a wait of
                 // the main thread's lets it run, and what it raises ends the wait.
                 spec.waiting = [] {

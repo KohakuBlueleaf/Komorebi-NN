@@ -405,7 +405,7 @@ class Cards:
             places.append(self._place(i, channel, bank))
         self.run.send()
         self._serving(status, count)
-        self.queue = (places, banks, 2 * deadline + 10.0)
+        self.queue = (places, banks, 2 * deadline + 10.0, deadline)
 
     def _placed(self):
         """What is loaded: the program as one that others may take the place of on the
