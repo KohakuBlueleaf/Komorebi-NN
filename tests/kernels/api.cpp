@@ -509,6 +509,11 @@ int nn_command(int i, uint32_t* out, uint8_t* block) {
     return command.block.size();
 }
 
+// Bytes of a core's arena that command i needs; 0: all.
+uint32_t nn_room(int i) {
+    return commands[i].room;
+}
+
 // The storages the last plan's commands may touch, five words each; how many.
 int nn_areas(int64_t* out) {
     std::memcpy(out, areas.data(), areas.size() * sizeof(areas[0]));

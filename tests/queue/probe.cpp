@@ -452,13 +452,28 @@ namespace {
             );
             sim->threads.emplace_back(run, &sim->cards[c]);
         }
+        // the moves' kernels, those of program 2, by plan.hpp's Kernel; 0: none
+        using Kernel = nn::plan::Kernel;
+        std::vector<uint32_t> kernels(static_cast<size_t>(Kernel::move_uneven) + 1);
+        for (
+            const Kernel one :
+            {
+                Kernel::move_copy,
+                Kernel::move_blocks,
+                Kernel::move_pages,
+                Kernel::move_uneven
+            }
+        ) {
+            const auto at = static_cast<uint32_t>(one);
+            kernels[at] = (at + 1) | 2 << 8;
+        }
         return {
             sim,
             std::make_shared<Queue>(std::move(spec)),
             0,
             1 | 1 << 8,  // a send: handler 1 of program 1
             {1},
-            {1 | 2 << 8, 2 | 2 << 8},
+            kernels,
             0,
             true
         };

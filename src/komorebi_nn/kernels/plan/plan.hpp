@@ -40,8 +40,12 @@ namespace nn::plan {
         reduce_tiles,
         scan_tiles,
         topk_tiles,
-        attention_long_backward
+        attention_long_backward,
+        move_pages,  // the map's movers alone
+        move_uneven  // blocks, by tables
     };
+
+    constexpr uint32_t kCoresAtMost = 256;  // of a card: a share is pages * a rank
 
     // Pages of a storage: `rows` runs of `wide` pages side by side, each run `step`
     // pages after the one before.

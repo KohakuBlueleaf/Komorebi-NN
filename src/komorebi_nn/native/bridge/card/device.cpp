@@ -256,6 +256,7 @@ namespace knn {
         static_assert(nn::kFlowOpen == KNQ_FLOWS);
         command.flows = from.kernel == plan::Kernel::attention;
         command.args[0] = from.room;
+        command.args[1] = from.kernel == plan::Kernel::move_pages;
         command.chained = true;
         command.block = block;
         return command;
@@ -689,7 +690,7 @@ namespace knn {
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 // a card that has the moves' kernels alone walks the index
                 const bool all = (
-                    kernels_.size() > static_cast<size_t>(plan::Kernel::lookup)
+                    kernels_.at(static_cast<size_t>(plan::Kernel::lookup)) != 0
                 );
                 const auto plan = all ? plan::plan_lookup : plan::plan_gather;
                 plan(see(in), dim, see(index), see(whole), at, commands);

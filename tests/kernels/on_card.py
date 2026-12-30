@@ -13,8 +13,17 @@ import numpy as np
 from komorebi_nn.kernels.local import Local, with_rare_steps
 from komorebi_nn.session import KERNELS
 
-NAMES = ("copy", "blocks", "map", "reduce", "normalize", "reduce_tiles")
-HANDLERS = {KERNELS.index(name): getattr(Local, name) for name in NAMES}
+NAMES = (
+    "copy",
+    "blocks",
+    "uneven_blocks",
+    "map",
+    "reduce",
+    "normalize",
+    "reduce_tiles",
+)
+HANDLERS = {n: getattr(Local, k) for n, k in enumerate(KERNELS) if k in NAMES}
+PAGES = 26  # nn::plan::Kernel::move_pages, which the device tells `map` of by args[1]
 
 
 def tell_base(kept):
@@ -51,7 +60,7 @@ def main():
         run.wait(run.submit(Local.clear))  # as a session does
         marks.append(("run", time.time()))
         try:
-            for call, (kernel, cores, size), block in zip(
+            for call, (kernel, cores, size, room), block in zip(
                 calls, sizes, blocks, strict=True
             ):
                 best = None
@@ -60,7 +69,8 @@ def main():
                         break
                     handler = HANDLERS[kernel]
                     words = block[:size].tobytes()
-                    handle = run.submit(handler, (0, int(cores)), block=words)
+                    group, args = (0, int(cores)), (int(room), int(kernel == PAGES))
+                    handle = run.submit(handler, group, args, block=words)
                     event = run.wait(handle, timeout=5.0)
                     if event.kind != "done":
                         failed[int(call)] = f"{handler.name}: {event}"

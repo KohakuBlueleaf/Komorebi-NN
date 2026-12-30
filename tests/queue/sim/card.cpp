@@ -36,6 +36,17 @@ extern "C" const char* nn_run_blocks(
     uint32_t size,
     uint64_t* totals
 );
+extern "C" const char* nn_run_pages(
+    uint8_t* bytes,
+    uint32_t from,
+    uint32_t bank_count,
+    const int64_t* more,
+    int area_count,
+    uint32_t count,
+    const uint32_t* about,
+    const uint8_t* blocks,
+    uint64_t* totals
+);
 
 namespace {
     struct Job {
@@ -87,9 +98,17 @@ namespace {
             uint8_t* const dram = sim->dram[sim->card];
             const uint8_t* const block = blocks + c.a7;
             const uint32_t cores = c.group >> 16;
-            if (handler == 2) {  // by blocks
-                uint64_t totals[8];
-                nn_blocks_banks(sim->bank_bytes);
+            // plan.hpp's Kernel + 1: move_blocks and move_uneven, move_pages
+            uint64_t totals[8];
+            nn_blocks_banks(sim->bank_bytes);
+            if (handler == 27) {
+                const uint32_t about[3] = {cores, c.a0, c.a8};
+                job.late = (
+                    nn_run_pages(
+                        dram, 0, sim->banks, nullptr, 0, 1, about, block, totals
+                    ) != nullptr
+                );
+            } else if (handler == 2 || handler == 28) {
                 job.late = (
                     nn_run_blocks(
                         dram, 0, sim->banks, nullptr, 0, cores, block, c.a8, totals

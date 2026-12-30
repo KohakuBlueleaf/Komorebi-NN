@@ -35,6 +35,7 @@ namespace nn {
     // The buffers of a map's tokens.
     struct MapTokens {
         uint32_t work, freed, drained;
+        uint32_t ready = 0;  // from mover to mover: slots of pages that lie as read
     };
 
     // What a token of the buffer `work` is, in its low bits.
@@ -50,9 +51,7 @@ namespace nn {
     constexpr uint32_t kBlockAt = kBatchesAt + kBatches * sizeof(Batch);
     constexpr uint32_t kMovesAt = kBlockAt + kBlockBytes;
     // 64 bytes for each input of one element: those that hold it
-    constexpr uint32_t kHeldAt = (
-        (kMovesAt + kMapInputs * sizeof(Move) + 63) / 64 * 64
-    );
+    constexpr uint32_t kHeldAt = (kMovesAt + kMapInputs * sizeof(Move) + 63) / 64 * 64;
     constexpr uint32_t kDataAt = (kHeldAt + kMapInputs * 64 + 4095) / 4096 * 4096;
     // of a reduction: the chunk's and the totals' pages; this core's parts of the two
     // bundles it shares; those that came from others; the notes and a line's fields
@@ -77,6 +76,11 @@ namespace nn {
     };
     constexpr uint32_t kMapBytes = kMapRoom.end();
 
+    // of pages that go as they are: each batch's slots, where a map has its moves
+    constexpr uint32_t kPageSlotsAt = (kMovesAt + 15) / 16 * 16;
+    constexpr uint32_t kPageSlotBytes = kMostBatch * sizeof(Slot);
+
+    static_assert(kPageSlotsAt + kBatches * kPageSlotBytes <= kDataAt);
     static_assert(kMapBytes <= kArenaLeast);
     static_assert(kLineAt + 1024 <= kMapRunsAt);
 

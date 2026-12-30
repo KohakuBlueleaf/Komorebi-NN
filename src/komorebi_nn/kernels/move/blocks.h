@@ -18,14 +18,8 @@ namespace nn {
     constexpr uint32_t kMostOffsets = 2048;
 
     // What makes a block's target pages of its source pages: runs of elements copied,
-    // tiles turned, one after the other through a stage, or nothing: they are the same.
-    enum BlockWay : uint8_t {
-        kCopyRuns,
-        kTurnTiles,
-        kTurnThenCopy,
-        kCopyThenTurn,
-        kWholePages
-    };
+    // tiles turned, or one after the other through a stage.
+    enum BlockWay : uint8_t { kCopyRuns, kTurnTiles, kTurnThenCopy, kCopyThenTurn };
 
     enum BlockAxis : uint8_t { kAxisM, kAxisR, kAxisC };
 

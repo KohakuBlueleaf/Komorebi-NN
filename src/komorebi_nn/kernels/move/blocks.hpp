@@ -88,7 +88,7 @@ namespace nn {
 
     // The buffers of a command's tokens.
     struct BlockTokens {
-        uint32_t work, ready, drained, freed;
+        uint32_t work, drained, freed;
     };
 
     // Lays a command's packed block out as the Blocks at `arena`; false: it is not one.
@@ -111,8 +111,8 @@ namespace nn {
         return block.bytes != 0 && taken == block.bytes;
     }
 
-    // Mover A's part. A block's number in this core + 1 goes to compute, whole pages'
-    // to mover B (`ready`), once it is here and a place for what it makes is free.
+    // Mover A's part. A block's number in this core + 1 goes to compute, once it is
+    // here and a place for what it makes is free.
     template <typename Core>
     __attribute__((noinline)) bool read_blocks(
         Core& core,
@@ -135,8 +135,6 @@ namespace nn {
         if (!give(core, tokens.work, arena)) {
             return false;
         }
-        const bool whole = p.way == kWholePages;
-        const uint32_t next = whole ? tokens.ready : tokens.work;
         core.consume(tokens.drained);
         core.consume(tokens.freed);
         const BlockShare share(p, rank, size);
@@ -190,7 +188,6 @@ namespace nn {
                 cb_pop_front(tokens.freed, 1);
                 ++written;
             }
-            read = whole ? written : read;
             if (
                 given < asked && given - written < p.to.rings &&
                 ncrisc_noc_read_with_transaction_id_flushed(
@@ -198,7 +195,7 @@ namespace nn {
                 )
             ) {
                 ++given;
-                return give(core, next, given);
+                return give(core, tokens.work, given);
             }
             if (asked < share.count && has_room()) {
                 const uint32_t tag = 1 + asked % s.rings;
@@ -219,7 +216,7 @@ namespace nn {
             }
         }
         noc_async_read_set_trid(0);
-        return give(core, next, kEnd);
+        return give(core, tokens.work, kEnd);
     }
 
     // Mover B's part. Of a packed block it reads what mover A laid out, which is there
@@ -229,7 +226,6 @@ namespace nn {
         Core& core,
         const km::Block& block,
         uint32_t arena,
-        uint32_t ready,
         uint32_t done,
         uint32_t freed,
         uint32_t rank,
@@ -237,7 +233,7 @@ namespace nn {
     ) {
         const bool all = block.bytes == sizeof(Blocks);
         const auto begun = [&] {
-            return unread(ready) != 0 || unread(done) != 0;
+            return unread(done) != 0;
         };
         if (!all && !core.wait(begun)) {
             return false;
@@ -250,9 +246,8 @@ namespace nn {
         );
         const BlockSide& s = p.to;
         const BlockShare share(p, rank, size);
-        const uint32_t made = p.way == kWholePages ? ready : done;
         for (uint32_t word = 0;;) {
-            if (!take(core, made, word)) {
+            if (!take(core, done, word)) {
                 return false;
             }
             if (word == kEnd) {

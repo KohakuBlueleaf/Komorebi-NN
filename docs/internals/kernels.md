@@ -103,8 +103,8 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 `from`, `to` and `index` are `View`s of `Store`s. A plan adds commands to the list. Each gives
 
-- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`, `map` `map`,
-  `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
+- `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`,
+  `move_uneven` `uneven_blocks`, `map` and `move_pages` `map`, `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
   `attention_long_backward`, `normalize_backward`, `normalize_groups`, `softmax` and `softmax_backward` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
@@ -174,11 +174,28 @@ moves up to 15 % faster and was wrong: the value an atomic returns can be lost o
   tables of places made once a command (35 to 60 us). Where the neighbours of one side are the
   other's column, unpack, math and pack turn whole tiles first (`kTurnThenCopy`) or last
   (`kCopyThenTurn`): the unpacker transposes a tile in about 40 cycles, the CPU in 5,000.
-- Mover B writes the block's pages. Whole pages that only change places go from mover A to
-  mover B with no compute between (`kWholePages`).
+- Mover B writes the block's pages.
 
-A concat's inputs that are alike but for their place are parts of one command (`add_part`): six
-gradients of a chunk are one, not six.
+The tables are an overlay of their own (`uneven_blocks`), for few moves need them and they are 4 KB
+of the pack CPU's code. In turns with another overlay such a move costs 8 to 10 us more, at any size.
+
+Whole pages that only change places (heads split, a slice, `split`, `cat`, `repeat` by whole tiles)
+are no blocks: they are a way of the map's movers (`Kernel::move_pages`, `plan/pages.hpp`,
+`PageMover` in `map/read.hpp`), with no compute between.
+
+- The block is a list of parts, each a run of pages of one source and one target, and how both go
+  through their storages (`Jumps`, as an input of a map that is read as it lies). Three steps beyond
+  a run are what a kernel goes through; a move of more goes by blocks.
+- A core has an even share of all parts' pages, in batches of 16 or 4 pages. Mover A starts a
+  batch's reads under a transaction id of the batch and hands its places on at once; mover B waits
+  for that id's reads itself, and writes.
+- A page that a batch needs several times is read once: one tile repeated to 5,120 is about three
+  reads a core of its bank.
+- The next command begins while the last batches are still written, as a map's does (`Way`), so a
+  small move in a row of others takes about 2.7 us.
+
+A concat's inputs that are alike but for their place are parts of one command (`add_part`, and of
+whole pages `join_pages`): six gradients of a chunk are one, not six.
 
 Where no block fits a core, or there are fewer blocks than cores, two moves by blocks over tiles
 between them often do better (`through_tiles`): an image of 320 x 104 x 152 back from channels last
@@ -198,7 +215,8 @@ stride), the core reads them too, under the same tag as the block's source, and 
 copy has no short blocks, so this is done only where every block is full; a page that two blocks
 would share is given to one.
 
-`tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks on the host, in
+`tests/kernels/movers.cpp` runs the movers' code of all cores of a move by blocks, or of several
+moves of whole pages in a row, on the host, in
 random order, and holds every read, write and add against the call's storages, the plan's places
 in L1 and the shared word.
 
