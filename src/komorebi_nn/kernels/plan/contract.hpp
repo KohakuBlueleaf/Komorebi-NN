@@ -812,7 +812,7 @@ namespace nn::plan {
 
     constexpr uint32_t kMostInner = 128;  // tiles of a chunk along the channels and taps
 
-    constexpr uint32_t kMostPieces = 24;  // of one with some of the taps
+    constexpr uint32_t kMostTapPieces = 24;  // of one with some of the taps
 
     // The sizes of a chunk worth trying: all taps of some channel tiles, or some taps
     // of one, or where cores select in turns of a few.
@@ -833,7 +833,7 @@ namespace nn::plan {
         }
         for (uint32_t parts = 1; taps > 1 && parts <= taps; parts += up(parts, 3)) {
             for (uint32_t c = std::min(channels, 8u); in_turns && c > 1; --c) {
-                if (parts > 1 && up(taps, parts) * c <= kMostPieces) {
+                if (parts > 1 && up(taps, parts) * c <= kMostTapPieces) {
                     sizes.push_back({up(taps, parts), c});
                 }
             }
