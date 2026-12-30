@@ -78,6 +78,7 @@ namespace {
         // the tokens it had given mover A by then
         std::vector<Zone> rooms;
         uint32_t ended[kCpus] = {}, ends[kCpus][2] = {};
+        uint32_t passed = 0;  // commands whose reads mover A may begin with
         nn::Behind behind{};
     };
 
@@ -382,6 +383,7 @@ void read_whole(const Access& access) {
     counts.read_bytes += bytes;
     if (
         sound(access, 64) && dram(access, false) != nullptr &&
+        check(here->passed == here->ended[0] + 1, "a read before before()") &&
         check(here->rooms.back().holds(to, bytes), "a read out of its command's room")
     ) {
         std::memset(l1(to), 0xA5, bytes);
@@ -598,6 +600,7 @@ namespace {
         std::fill_n(tile.ended, kCpus, 0);
         std::fill_n(&tile.ends[0][0], kCpus * 2, 0);
         tile.behind = {};
+        tile.passed = 0;
     }
 
     // A buffer that mover A drains, as Ahead asks for it (common/leave.hpp's Told).
@@ -872,6 +875,15 @@ const char* nn_run_pages(
                     one[0],
                     [] {
                         return false;
+                    },
+                    [&] {  // now and then all cores must have left the ones before
+                        const uint32_t number = tile.ended[0];
+                        tile.passed = number + 1;
+                        return number % 3 != 0 || core.wait([&] {
+                            return std::all_of(tiles, tiles + most, [&](const Tile& one) {
+                                return one.ended[2] >= number;
+                            });
+                        });
                     }
                 );
             });

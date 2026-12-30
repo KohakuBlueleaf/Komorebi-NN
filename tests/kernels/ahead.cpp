@@ -26,12 +26,19 @@ namespace {
     constexpr uint32_t kArena = 64;   // units of the arena
     constexpr uint32_t kSlots = 6;    // of a command: pages in L1 at once
     constexpr uint32_t kNone = ~0u;
+    constexpr uint32_t kCastAt = 1 + 2 * kSlots, kCastSlots = 2;  // of casts, in a core
 
     // ahead: as common/ahead.h has it. whole: that, and compute has no part in it.
     // meets: a kernel not changed; its movers end together and it takes all the arena.
+    // casts: such a one whose cores write into one another's arena, in a ring: it waits
+    // for every command before it.
     // change: the runtime changes the program, which needs every buffer even. served:
     // the runtime's too, a copy from or to the host: it touches no buffer of ours.
-    enum Kind : uint32_t { kAhead, kWhole, kMeets, kChange, kServed };
+    enum Kind : uint32_t { kAhead, kWhole, kMeets, kCasts, kChange, kServed };
+
+    constexpr bool takes_all(Kind kind) {
+        return kind == kMeets || kind == kCasts;
+    }
 
     struct Command {
         Kind kind;
@@ -64,7 +71,7 @@ namespace {
         uint32_t command = kNone, page = 0, what = 0;
     };
 
-    enum What : uint32_t { kBlock = 1, kSource, kMade };
+    enum What : uint32_t { kBlock = 1, kSource, kMade, kCast };
 
     struct Core {
         Ring job_c{1}, job_b{1}, work{8}, ready{8}, done{8}, freed{12}, drained{4},
@@ -75,6 +82,8 @@ namespace {
         std::vector<bool> told;             // commands left everywhere, as known here
         std::vector<std::function<void()>> flying[kRoles];
         uint32_t reading = 0;  // A's reads under way
+        uint32_t casting = 0;  // A's writes to other cores under way
+        uint32_t came = 0, emptied = 0;  // words that others count up; 0 between commands
         uint32_t leaving = 0, landing = 0;  // B's writes not sent, not landed
         bool parked[kRoles] = {};
         bool loaded = false;  // mover A has begun nothing of ours since a load
@@ -349,6 +358,10 @@ namespace {
                     ends(core, kMoverA, {&core.work, &core.ready});
                     continue;
                 }
+                // now and then a core is late: others may have begun long before it
+                for (uint32_t turn = random_() % 8 == 0 ? 60 : 0; turn != 0; --turn) {
+                    co_await When{nullptr};
+                }
                 const Side of_drained{this, &core, &core.drained, kCompute};
                 Ahead<NoWait, Side> way(
                     none, core.behind, {this, &core, &core.freed, kMoverB}, of_drained
@@ -372,14 +385,8 @@ namespace {
                     core.finished[kCompute] < core.finished[kMoverA]
                 );
                 bool fine = true;
-                for (const uint32_t m : p.after) {
-                    co_await until(n, [&core, m] {
-                        return bool(core.told[m]);
-                    });
-                    fine &= !abort_[n];
-                }
                 uint32_t at = 0;
-                const uint32_t need = p.kind == kMeets ? kArena : p.need;
+                const uint32_t need = takes_all(p.kind) ? kArena : p.need;
                 bool here = false;
                 if (broken("begins")) {  // takes nothing back before it must
                     at = room_beside(before, need, kArena);
@@ -398,10 +405,10 @@ namespace {
                 }
                 core.loaded = false;
                 const uint32_t end = before.at + before.bytes;
-                if (broken("piece") && p.kind != kMeets && at != end && end < kArena) {
+                if (broken("piece") && !takes_all(p.kind) && at != end && end < kArena) {
                     at = end;
                 } else if (
-                    !here && !broken(p.kind == kMeets ? "meets" : "room")
+                    !here && !broken(takes_all(p.kind) ? "meets" : "room")
                 ) {
                     ++counts_.waited;
                     co_await until(n, over);
@@ -429,6 +436,21 @@ namespace {
                 }
                 if (fine) {
                     push(core.ready, at + 1);
+                }
+                if (broken("clears")) {  // a word of others', which may count already
+                    core.came = 0;
+                }
+                // All above is in the core's own L1: it needs no other core. What the
+                // commands before write is read, and other cores are written to, once
+                // those have left.
+                for (const uint32_t m : p.after) {
+                    const bool early = (
+                        broken("early") || (broken("casts") && m != p.from)
+                    );
+                    co_await until(n, [&core, m, early] {
+                        return early || core.told[m];
+                    });
+                    fine &= !abort_[n];
                 }
                 const bool whole = p.kind == kWhole;
                 Ring& given = whole ? core.ready : core.work;
@@ -481,6 +503,48 @@ namespace {
                     push(given, i + kArena + 1);
                     ++out;
                     unread += !whole;
+                    if (p.kind != kCasts || p.cores == 1) {
+                        continue;
+                    }
+                    // a page to the core after, once that has emptied its place, and
+                    // behind the one before
+                    co_await until(n, [&core, i] {
+                        return i < core.emptied + kCastSlots && core.casting == 0;
+                    });
+                    Core& after = cores_[p.first + (c - p.first + 1) % p.cores];
+                    Core& before = cores_[p.first + (c - p.first + p.cores - 1) % p.cores];
+                    const uint32_t place = kCastAt + i % kCastSlots;
+                    ++core.casting;
+                    core.flying[kMoverA].push_back([=, this, &core, &after] {
+                        put(after, place, {n, i, kCast});
+                        core.flying[kMoverA].push_back([&core, &after] {
+                            ++after.came;
+                            --core.casting;
+                        });
+                    });
+                    co_await until(n, [&core, i] {
+                        return core.came > i;
+                    });
+                    if (!(fine = !abort_[n])) {
+                        break;
+                    }
+                    look(core, place, n, i, kCast);
+                    if (i + kCastSlots < p.pages) {  // the core before waits for it
+                        ++core.casting;
+                        core.flying[kMoverA].push_back([&core, &before] {
+                            ++before.emptied;
+                            --core.casting;
+                        });
+                    }
+                }
+                if (fine && p.kind == kCasts && p.cores > 1) {
+                    // all that others count for this command has come, and is taken back
+                    // here: at a command's begin they may count already
+                    core.came -= p.pages;
+                    core.emptied = 0;
+                    co_await When{[&core] {
+                        return core.casting == 0;
+                    }};
                 }
                 if (fine) {
                     co_await until(n, [&given] {
@@ -490,7 +554,7 @@ namespace {
                 }
                 if (fine) {
                     push(given, 0);
-                    if (p.kind == kMeets) {  // all of it, then mover B
+                    if (takes_all(p.kind)) {  // all of it, then mover B
                         co_await until(n, [&] {
                             out -= out != 0 && next(core.freed);
                             unread -= unread != 0 && next(core.drained);
@@ -733,7 +797,7 @@ namespace {
                     }
                     push(core.freed, 1);
                 }
-                if (fine && p.kind == kMeets) {
+                if (fine && takes_all(p.kind)) {
                     push(core.left_b, n);
                     co_await until(n, [&core] {
                         return core.left_a.unread() != 0;
@@ -817,7 +881,7 @@ int main(int count, char** given) {
             Command p{};
             constexpr Kind kKinds[] = {
                 kAhead, kAhead, kAhead, kAhead, kAhead, kWhole, kWhole, kWhole, kMeets,
-                kChange, kServed
+                kCasts, kCasts, kChange, kServed
             };
             p.kind = kKinds[random() % std::size(kKinds)];
             p.cores = up_to(cores);
@@ -857,6 +921,11 @@ int main(int count, char** given) {
                     p.from = from;
                     p.after.push_back(from);
                     p.spoilt = commands[from].spoilt;
+                }
+            }
+            if (p.kind == kCasts) {
+                for (uint32_t m = 0; m < n; ++m) {
+                    p.after.push_back(m);
                 }
             }
             const bool few = round % 5 == 0 && random() % 6 == 0;

@@ -51,6 +51,12 @@ def test_every_command_ends_and_reads_what_was_written(ahead):
         ("fits", "they wait for one another"),
         # a page's room is free before the page has left it
         ("sent", "still in use"),
+        # a page is read before the commands that it waits for are left
+        ("early", "read before it is written"),
+        # a core writes to others that have not left the commands before
+        ("casts", ""),
+        # a word that others count up is cleared at the command's begin
+        ("clears", "they wait for one another"),
         # the word that a command is over comes before what it wrote
         ("overtakes", "read before it is written"),
         # compute's last token is not its last look at the block

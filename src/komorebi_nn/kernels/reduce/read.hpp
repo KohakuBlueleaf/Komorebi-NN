@@ -25,14 +25,11 @@ namespace nn {
 
         // The part of core `rank` of `size`; `cells`: the words other cores write.
         bool run(uint32_t cells, uint32_t rank, uint32_t size) {
-            if (
-                !this->prepare() ||
-                !give(
-                    this->core_,
-                    this->tokens_.work,
-                    this->arena_ + kBlockAt | kWorkBlock
-                )
-            ) {
+            this->prepare();
+            this->ask_held();
+            if (!give(
+                this->core_, this->tokens_.work, this->arena_ + kBlockAt | kWorkBlock
+            )) {
                 return false;
             }
             const FoldShares shares(fold_, size);

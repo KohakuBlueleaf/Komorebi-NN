@@ -366,7 +366,9 @@ def test_lists_given_again_equal_the_host_reference(made, cards, first):
 def test_every_mover_waits_for_the_calls_before():
     """A handler whose movers do not both begin with nn::enter and end with nn::leave
     reads before its operands are written, seldom. Where mover A goes ahead it says so
-    (nn::Way); in every other it waits for what one that did so owes."""
+    (nn::Way) and hands its wait to the reader, which calls it before its first read
+    (tests/kernels/api.cpp and movers.cpp see to that); in every other it waits for what
+    one that did so owes."""
     folder = Path(__file__).resolve().parents[2] / "src/komorebi_nn/kernels"
     apart = {"clear", "settle", "poison", "send"}  # they read no storage, or wait
     ahead = {"map"}
@@ -384,8 +386,11 @@ def test_every_mover_waits_for_the_calls_before():
                     continue
                 source = call.args[0].value
                 goes_ahead = made.name in ahead and on == "mover_a"
-                enters = "nn::Way<km::Movement>::enter(" if goes_ahead else "nn::enter("
-                assert enters in source, (made.name, on)
+                if goes_ahead:
+                    assert "return nn::wait_before(movement, command);" in source
+                    assert "load,\n                before\n" in source, made.name
+                else:
+                    assert "nn::enter(" in source, (made.name, on)
                 if made.name in ahead:
                     assert ("nn::Way" in source) == (on == "mover_a"), (made.name, on)
                     assert "nn::leave(" not in source, (made.name, on)
