@@ -1,7 +1,7 @@
-"""Products, convolutions, attention, reductions, normalisations, pools on a card, each
-straight after others: every result must be, bit for bit, the one the call gives on an
-idle card, and that one near the CPU's. The plans' host checks run one mover at a time
-and miss such faults. Through the card queue; one again: --seed SEED --cases 1."""
+"""Products, convolutions, attention, reductions, running sums, norms, pools on a card,
+each straight after others: every result must be, bit for bit, the one the call gives on
+an idle card, and that one near the CPU's. The plans' host checks miss such faults.
+Through the card queue; one again: --seed SEED --cases 1."""
 
 import argparse
 import collections
@@ -183,6 +183,13 @@ def reduction(draw):
     return f"{name} over {dims}", shape, [], call
 
 
+def running(draw):
+    """The same of a running sum along either side of matrices."""
+    shape = (draw.upto(4), draw.upto(200) + 1, draw.upto(200) + 1)
+    dim = draw.of(1, 2)
+    return f"running sum along {dim}", shape, [], lambda x: x.cumsum(dim)
+
+
 def normalisation(draw):
     """The same of a softmax, a layer norm, or a group norm of an image, alone or with
     the activation behind it in the same call."""
@@ -261,6 +268,7 @@ KINDS = {
     "conv gradients": convolution_gradients,
     "attention": attention,
     "reduction": reduction,
+    "running sum": running,
     "norm": normalisation,
     "pool": pooling,
     "shuffle": shuffling,

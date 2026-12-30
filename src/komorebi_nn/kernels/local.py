@@ -27,12 +27,10 @@ class Local(
     km.Program,
     compute={"enable_trisc2_rvv": "if_present", "fp32_dest_acc_en": True},
 ):
-    """A handler for each family: `copy` any strided view, `blocks` pages made of a few
-    others, `map` steps on elements, `reduce` their values gathered, `reduce_tiles`
-    those of tiles as they lie, `normalize` rows of tiles, `softmax` over them,
-    `scatter` updates by an index, `sort` runs or merges, `scan` running sums, `nonzero`
-    places, `pool` the largest of windows.
-    """
+    """A handler for each family: `copy` any strided view, `blocks` pages made of others,
+    `map` steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
+    over them, `scatter` updates by an index, `sort` runs or merges, `scan` and
+    `scan_tiles` running sums, `nonzero` places, `pool` the largest of windows."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -864,6 +862,55 @@ class Local(
             return nn::leave(movement, left_a, left_b);
             """,
             takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def scan_tiles(self):
+        """One nn::TileScan, the command's block: running sums of tiles as they lie."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scan/tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            const km::Block block = movement.block(command);
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_scan_tiles(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../scan/tiles_compute.hpp"
+            nn::scan_tiles(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../scan/tiles_move.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            return nn::write_scan_tiles(movement, get_write_ptr(arena), done, freed) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.arena, self.done, self.freed, self.left_a, self.left_b],
             on="mover_b",
         )
 

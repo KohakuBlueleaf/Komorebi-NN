@@ -1357,7 +1357,33 @@ what its last line comes to there, 64 bytes a core; each core then joins those o
 before it, back to the line's start. Of equal maxima the last one's place counts, and a NaN
 stays.
 
-`tests/queue/scans_in_torch.py` compares them with float64 on the CPU, samples tokens from a
+A sum or a product of bf16 or fp32 along one of the last two dimensions, from whole tiles into
+whole tiles, does not leave them: `scan_tiles` (`scan/tiles.h`, planned by `plan/scan_tiles.hpp`,
+which `plan_scan` asks first).
+
+- A line of tiles, down a matrix or across it, is one core's. Mover A brings its tiles by four, and
+  what the line came to so far stays in the vector unit's registers from tile to tile.
+- The vector unit takes four rows of all 32 columns, turns the four vectors so that each is one row,
+  adds each row to the one before it, and turns them back. Every sum is made in fp32; a bf16 result
+  is rounded once, to nearest even. Along the rows a tile is turned before that and after it: a bf16
+  by the unpacker on its way in, everything else inside Dst.
+- As few cores work as the busiest one's share allows: 128 lines go to 64 cores by two, since of 120
+  cores the 8 with a second line would end alone.
+- A line is not dealt over cores. A tile takes 0.29 us down, and across 0.32 in bf16 and 0.46 in
+  fp32; over dense rows all cores share a line, and a call takes 50 us and 0.2 for each tile of the
+  tensor. The planner takes the quicker, the latter only for one or two lines of hundreds of tiles.
+
+One P150A, microseconds of a call in a row, bf16 and fp32:
+
+| Shape | Dim 0, bf16 | Dim 0, fp32 | Dim 1, bf16 | Dim 1, fp32 | Over dense rows, bf16, dim 0 and 1 |
+|---|---:|---:|---:|---:|---:|
+| 32 x 1,280 | 4.7 | 4.5 | 17.4 | 23.0 | 33, 80 |
+| 1,024 x 1,280 | 14.6 | 26.7 | 17.5 | 25.6 | 221, 237 |
+| 4,096 x 1,280 | 51.9 | 106.6 | 59.4 | 114.4 | |
+| 16,384 x 1,280 | 225.6 | 427.5 | 216.7 | 439.1 | 2,978, 2,746 |
+| 16,384 x 320 | 154.9 | 143.0 | 56.3 | 109.9 | 852, 725 |
+
+`tests/queue/scans_in_torch.py` compares them all with float64 on the CPU, samples tokens from a
 distribution, and prints what they cost.
 
 ## The places of what is not 0
