@@ -105,5 +105,9 @@ memory and the queue run over it as over a real card, at any size and in seconds
 it keeps no tiles and would take hours. It has no values, so it finds a crash, a missing kernel or a lack of memory, never
 a wrong number; `test_pretended.py` plans SDXL, Flux, Qwen3 and a ViT-H with it, forward and training.
 
+`tests/queue/same_commands.py` writes down every command that four whole models give such a card and compares two trees:
+run it before a change of a planner is committed. A change that should not touch a plan differs in none; a constant
+that hid another of the same name once changed 13 commands of a kernel nobody had meant.
+
 Before a release every sample runs on the cards themselves, on one and on two: `tests/face/operators_on_cards.py` says
 how, in parts of under two minutes, and lists what is wrong, what a card refuses and what ran on the CPU instead.
