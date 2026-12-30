@@ -296,6 +296,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
 | `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` and `--only rows --part 1/2`, `2/2` take under a minute each |
+| `python tests/queue/chains_in_torch.py --cards 2` | random programs of a few operators on tensors with many sides of 1, complex ones too, each result used by the next, with kept calls off and on, against the CPU |
 | `python tests/queue/shared_in_torch.py --cards 2` | what several cards add up: the gradients of the weights of every layer that has some, once and twice, and reductions over the split dimension, against the CPU |
 | `python tests/queue/models_in_torch.py --cards 2` | a language model, a ViT, a net with a group norm and a ResNet-18: every parameter's gradient from two cards against one card's |
 | `python tests/queue/split_in_torch.py` | every kind of call with its input split along each dimension in turn, results and gradients against the CPU, a single row and a split that leaves a card nothing among them |

@@ -1038,10 +1038,12 @@ namespace knn::face {
         }
         Input part = elements(t);
         const int last = part.view.sizes.size() - 1;
+        // not side by side where the storage lies in another order, as an image's does
+        const int64_t apart = part.view.strides[last];
         part.view.sizes.erase(last);
         part.view.strides.erase(last);
         const Value re = read(part);
-        part.view.offset += 1;
+        part.view.offset += apart;
         return {re, read(part)};
     }
 

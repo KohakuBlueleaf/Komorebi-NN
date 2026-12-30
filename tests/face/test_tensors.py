@@ -7,6 +7,7 @@ import sys
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 DTYPES = [
     torch.float32,
@@ -305,3 +306,30 @@ def test_bits_and_complex(close):
     close(t.real, z.real)
     close(torch.view_as_real(t * t.conj()), torch.view_as_real(z * z.conj()))
     close(torch.fft.ifft(torch.fft.fft(t)), z)
+
+
+def test_the_parts_of_a_complex_tensor_need_not_lie_side_by_side(close):
+    """An image is stored a pixel a row, whatever its shape in torch: with pairs as its
+    last dim all first parts of a pixel's channels come before the second ones."""
+
+    def image(x, w):
+        return torch.view_as_complex(F.conv2d(x, w, padding=(1, 0)).contiguous())
+
+    def turned(x, w):
+        pairs = torch.stack([w, w * 2]).movedim(0, -1)
+        return torch.view_as_complex(pairs.contiguous())
+
+    def spread(x, w):
+        value = x[:, :, :1, 0]
+        return torch.complex(value, value * 3)
+
+    x, w = torch.randn(2, 3, 8, 6), torch.randn(5, 3, 3, 5)
+    for make in (image, turned, spread):
+        z, t = make(x, w), make(x.to("tt"), w.to("tt"))
+        close(t, z)
+        close(t * 2, z * 2)
+        close(t.abs(), z.abs())
+        close(t * t.conj() + t, z * z.conj() + z)
+    parts = torch.complex(x, -x), torch.complex(w, w * 2)
+    pixel = [p[..., :3, :5] for p in parts]
+    close(F.conv2d(*(p.to("tt") for p in pixel)), F.conv2d(*pixel))
