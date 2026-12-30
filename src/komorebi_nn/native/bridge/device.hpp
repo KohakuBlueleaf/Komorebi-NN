@@ -120,6 +120,7 @@ namespace knn {
     // pad_low and pad_high are the elements added before and after the dim.
     struct Window {
         Dims stride, pad_low, pad_high, dilation;
+        bool adjoint = false;  // of a gradient to x, or of a transposed convolution
     };
 
     // A transposed convolution's weight [I, O / groups, ..] as one at stride 1 to

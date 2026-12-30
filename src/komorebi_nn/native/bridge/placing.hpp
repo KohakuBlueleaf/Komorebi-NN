@@ -103,6 +103,10 @@ namespace knn {
     // Whether an operand is an image stored so: a row of its base is a pixel. What a
     // call makes in its order is then stored as pixel_rows too.
     bool in_pixel_rows(const Input& in);
+    // Whether what a map makes of `inputs` alone is an image to store so: one of them has
+    // a value a channel for all pixels, as the gradient of a mean over them has, and none
+    // is as large as the result, whose order that would be.
+    bool over_pixels(std::span<const Input> inputs, const Dims& shape);
     // Whether whole matrices of its base in tiles are the images of a view [N, C, ..],
     // one after the other, a row a pixel: a normalisation over columns takes these.
     bool in_pixel_tiles(const Input& in);

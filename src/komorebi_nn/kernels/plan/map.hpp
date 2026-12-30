@@ -1201,10 +1201,12 @@ namespace nn::plan {
     ) {
         uint32_t bytes = made;
         for (const MapInput& read : reads) {
-            if (read.reading == kHeld || walked(read.reading)) {
+            if (walked(read.reading)) {
                 return 0;
             }
-            bytes += kPageItems << item_shift(read.type);
+            if (read.reading != kHeld) {
+                bytes += kPageItems << item_shift(read.type);
+            }
         }
         return (kBatches * head.batch * bytes + 4095) / 4096 * 4096;
     }

@@ -1,6 +1,6 @@
-"""The product's compute code as it is, a thread for each of a core's three CPUs, over a
-stand-in for tt-metal: unpack must send what math takes, step for step. On a card a
-difference is a hang."""
+"""The product's code as it is, a thread for each of the five CPUs of every core of a
+small machine, over a stand-in for tt-metal and a NoC that takes its time: it must end,
+each time with the same tiles. On a card what this finds is a hang."""
 
 import shutil
 import subprocess
@@ -35,17 +35,21 @@ namespace nn {
 
 
 def build(folder, changed=None):
-    """The program and its libraries; `changed`: (text, other text) of multiply."""
+    """The program and its libraries; `changed`: (file of contract/, text, other)."""
     compiler = shutil.which("g++") or pytest.skip("no C++ compiler")
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
     (kernels / "contract" / "vector.hpp").write_text(VECTOR)
     (kernels / "map" / "short.hpp").write_text(SHORT)
+    watch = kernels / "common" / "watch.hpp"
+    text, silent = watch.read_text(), "#define NN_EVENT(which, number)\n"
+    assert text.count(silent) == 1
+    watch.write_text(text.replace(silent, silent[:-1] + " event(#which, number)\n"))
     if changed:
-        path = kernels / "contract" / "multiply.hpp"
+        path = kernels / "contract" / changed[0]
         text = path.read_text()
-        assert text.count(changed[0]) == 1
-        path.write_text(text.replace(*changed))
+        assert text.count(changed[1]) == 1
+        path.write_text(text.replace(*changed[1:]))
     for name in (
         "cb_api.h",
         "compute_kernel_api.h",
@@ -61,9 +65,14 @@ def build(folder, changed=None):
     flags += [f"-I{Path(komorebi.__file__).parents[1]}"]
     made = [folder / "threads"]
     jobs = [[*flags, HERE / "threads.cpp", "-ldl", "-o", made[0]]]
-    for cpu, name in enumerate(("UNPACK", "MATH", "PACK")):
+    for cpu, name in enumerate(("UNPACK", "MATH", "PACK", "BRISC", "NCRISC")):
         made.append(folder / f"{name.lower()}.so")
-        here = [f"-DCPU={cpu}", f"-DTRISC_{name}", f"-DCOMPILE_FOR_TRISC={cpu}"]
+        here = [f"-DCPU={cpu}"]
+        here += (
+            [f"-DTRISC_{name}", f"-DCOMPILE_FOR_TRISC={cpu}"]
+            if cpu < 3
+            else [f"-DCOMPILE_FOR_{name}"]
+        )
         # hidden, or g++ makes one variable of the three CPUs' of a name
         here += ["-shared", "-fPIC", "-Wl,-Bsymbolic", "-fvisibility=hidden"]
         here += ["-fvisibility-inlines-hidden", HERE / "threads_cpu.cpp"]
@@ -81,23 +90,58 @@ def ran(made):
     return done.returncode, "\n".join(done.stdout.splitlines()[-2:])
 
 
-def test_the_three_cpus_do_the_same_steps(tmp_path):
+def test_a_command_ends_and_its_tiles_are_right(tmp_path):
     code, said = ran(build(tmp_path))
     assert code == 0, said
 
 
+MAKES = """            bool goes = false;
+            while (this->landed_ != this->own_ && land()) {"""
+WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuing_) {
+                this->core_.wait([&] {
+                    return this->may_begin();
+                });
+            }
+"""
+
+
 @pytest.mark.parametrize(
-    "text, other",
+    "file, text, other",
     [
         # math goes by an address that only unpack and pack know
-        ("table = compute_.handed(ckernel::ThreadId::UnpackThreadId)", "0"),
-        # and the table is read before the chunk it comes with is waited for
-        ("!NN_TIMED(kChunkA, feed_a_.need(compute_, 1)) ||", "false ||"),
-        ("!NN_TIMED(kChunkB, feed_b_.need(compute_, 1)) ||", "false ||"),
-        # b's table looked for where its source tiles are
-        ("? from + p_.at_table", "? from"),
+        ("multiply.hpp", "= compute_.handed(ckernel::ThreadId::UnpackThreadId)", "= 0"),
+        # the table looked for where the source tiles are
+        (
+            "multiply.hpp",
+            "uint32_t table = part_at(p_, arena_, from, chunk.block.row_block);",
+            "uint32_t table = from;",
+        ),
+        # a mover waits for a place while the stage it asks for is in its hand
+        ("stream.hpp", MAKES, WAITS + MAKES),
+        # a chunk selected when its own products are to begin already
+        (
+            "multiply.hpp",
+            "!select_until(at + p_.slots_a)",
+            "at != 0 && !select_until(at - 1)",
+        ),
+        # compute has fewer stages than the mover that hands them on
+        ("multiply.hpp", "next_ / cores % p_.stages_a", "0"),
+        # a chunk that reads nothing, all of it padding, is not told of
+        (
+            "gather.hpp",
+            "if (takes_turns(p_)) {  //",
+            "if (takes_turns(p_) && sources_) {  //",
+        ),
+        # a command that begins before all cores have left the one before it
+        ("../common/leave.hpp", "left != 0; left &= left - 1", "false;"),
+        # mover A does not take what a map that it left early still owes
+        (
+            "../common/ahead.h",
+            "if (!room(need, all, at) && !told(true)) {",
+            "if (false) {",
+        ),
     ],
 )
-def test_it_sees_what_hangs_a_card(tmp_path, text, other):
-    code, said = ran(build(tmp_path, (text, other)))
+def test_it_sees_what_hangs_a_card(tmp_path, file, text, other):
+    code, said = ran(build(tmp_path, (file, text, other)))
     assert code == 1, said

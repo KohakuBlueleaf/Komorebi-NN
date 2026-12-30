@@ -54,8 +54,10 @@ view of it that has the asked shape.
   in it.
 - `conv`, `conv_input_grad` and `max_pool` make their images channels last: the matrix [N, H W, C], a row a pixel,
   seen as [N, C, H, W]. Its tiles are full whatever the width, and flattening the pixels for attention is a view.
-  `map` and `concat` give an image in this form where the operand they follow has it, and a tensor torch marks
-  `channels_last` is stored so from its upload. Over cards an image is split by N or by C.
+  `map` and `concat` give an image in this form where the operand they follow has it. So does a `map` of [N, C] over
+  all pixels, the gradient of a mean, where no operand is as large as the result (`over_pixels`): the branches' gradients
+  are added to it in place, and would each be turned into its order. A tensor torch marks `channels_last` is stored so
+  from its upload. Over cards an image is split by N or by C.
 - A device always takes images channels last; `Device::takes` is asked about any other, and what it does not take is
   moved to channels last.
 - `attention`'s output lies as q does, and its gradients as q, k and v do, where `Device::takes` allows that order

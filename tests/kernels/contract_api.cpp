@@ -40,6 +40,13 @@ namespace nn {
 inline void invalidate_l1_cache() {
 }
 
+// One after the other: each token is there as soon as it is asked for.
+inline void cb_push_back(uint32_t, uint32_t) {
+}
+
+inline void cb_pop_front(uint32_t, uint32_t) {
+}
+
 #include "../../src/komorebi_nn/kernels/contract/chunks.hpp"
 
 namespace {
@@ -113,11 +120,9 @@ namespace {
             return reinterpret_cast<uint8_t*>(uintptr_t(place));
         };
         const bool of_b = nn::selects_b(p);
-        const uint32_t part = (
-            of_b ? raw + p.at_table : arena + nn::part_at(p, chunk.block.row_block)
-        );
+        const uint32_t part = nn::part_at(p, arena, raw, chunk.block.row_block);
         const auto* word = reinterpret_cast<const uint32_t*>(at(part));
-        word += word[chunk.piece];
+        word += word[nn::takes_turns(p) ? 0 : chunk.piece];
         const uint32_t held = *word;
         word += 1 + held;
         const nn::Band& columns = chunk.block.columns;
@@ -374,7 +379,9 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             std::memset(
                 l1 + walk * size_t(nn::kArenaLeast) + p.at_raw, 0x7F, raw_bytes
             );
-            rows.emplace_back(p, here, arena + walk * nn::kArenaLeast, kInL1, 0);
+            rows.emplace_back(
+                p, here, arena + walk * nn::kArenaLeast, kInL1, 0, nn::SelectTokens{}
+            );
         }
         const uint64_t ones = kInL1 + arena + p.at_bias;
         if (p.totals) {
@@ -402,8 +409,10 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
             // One chunk may serve many blocks.
             fill_all(left, at / nn::served(p, p.held_a), p.parts_a, to_a);
             if (nn::selects_a(p)) {
-                to_a = arena + p.at_turned;
-                if (!chunk.empty() && !select(p, chunk, arena, arena + p.at_a, to_a)) {
+                const bool turns = nn::takes_turns(p);  // from the maker's L1 to all
+                const uint32_t from = arena + (turns ? p.at_raw : p.at_a);
+                to_a = arena + (turns ? p.at_a : p.at_turned);
+                if (!chunk.empty() && !select(p, chunk, arena, from, to_a)) {
                     return 1 + core;
                 }
             }

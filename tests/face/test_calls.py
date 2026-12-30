@@ -131,6 +131,30 @@ def test_indexed_writes_into_channels_last(dtype, close):
     close(torch.cat([y, y], 1), torch.cat([x, x], 1))
 
 
+def test_a_value_a_channel_spread_over_pixels_lies_as_images_do(close):
+    """As the gradient of a mean over them is, to which the branches of residual blocks
+    are added in place: in another order each addition would turn an image."""
+    x = torch.randn(4, 40)
+    y = x.to("tt")
+
+    def spread(x):
+        return x[:, :, None, None].expand(4, 40, 8, 6) / 48
+
+    def pixels(image):
+        return image.permute(0, 2, 3, 1).reshape(-1, 40)
+
+    lies = pixels(spread(y))
+    before = knn.counters()
+    out = torch.cat([lies, lies])
+    after = knn.counters()
+    assert after["calls"] - before["calls"] == 1  # of whole rows, each a pixel's
+    close(out, torch.cat([pixels(spread(x))] * 2))
+    f = torch.randn(4, 40, 8, 6)
+    close(spread(y).add_(f.to("tt")), spread(x) + f)
+    for other in (torch.randn(4, 1, 8, 6), torch.randn(1, 40, 1, 1), f):
+        close(spread(y) * other.to("tt"), spread(x) * other)
+
+
 @pytest.mark.parametrize("norm", ["batch", "group", "layer"])
 def test_norms_keep_the_weights_gradients_whole(norm):
     """With x in bf16 the gradients of fp32 weights are sums in fp32."""

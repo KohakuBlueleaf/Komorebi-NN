@@ -31,6 +31,7 @@ namespace nn {
         uint32_t stepped = 0;  // of an attention: pack's powers of one step are in L1
         uint32_t bias = 0, made_a = 0;  // a product's: then `made` is mover B's
         uint32_t plus = 0;
+        uint32_t selected = 0;  // and then `words` tells of source tiles
     };
 
     constexpr uint32_t kDstTiles = 4;  // fp32, half of Dst
@@ -82,8 +83,8 @@ namespace nn {
             return compute.wait_front<false>(buffer_, parts);
         }
 
-        const uint32_t buffer_, parts_, each_;
-        uint32_t seen_ = 0;
+        const uint16_t buffer_, parts_, each_;  // short: pack's stack is all but full
+        uint16_t seen_ = 0;
     };
 
     class Multiplier {
@@ -92,6 +93,7 @@ namespace nn {
             km::Compute& compute,
             const Product& p,
             const Seat& here,
+            uint32_t core,
             uint32_t arena,
             const Formats& formats,
             const Ready& ready
@@ -121,6 +123,9 @@ namespace nn {
                 p.groups * p.pieces == 1 && here.shares == 1 && p.fidelity != kVector &&
                 !p.flipped && !p.adds && (!p.biased || p.joined)
             );
+            while (takes_turns(p) && here.a.core(next_, p.grid_x) != core) {
+                ++next_;
+            }
         }
 
         bool run() {
@@ -179,6 +184,9 @@ namespace nn {
                 start_with_bias(block);
             }
             for (uint32_t at = number * chunks; at < (number + 1) * chunks; ++at) {
+                if (takes_turns(p_) && !select_until(at + p_.slots_a)) {
+                    return false;
+                }
                 const Chunk chunk(p_, here_, at);
                 if (!chunk.empty()) {
                     NN_EVENT(kStarts, at);
@@ -350,16 +358,17 @@ namespace nn {
             return packed();
         }
 
-        // The chunk's tiles of what is gathered: each a sum of patterns of zeros and
-        // ones times tiles of the source at `from`, whose values stay as they are.
-        __attribute__((noinline)) bool select(const Chunk& chunk, uint32_t from) {
+        // The chunk's tiles of what is gathered, at `made`: each a sum of patterns of
+        // zeros and ones times tiles of the source at `from`, whose values stay as they
+        // are.
+        __attribute__((noinline)) bool select(
+            const Chunk& chunk, uint32_t from, uint32_t made
+        ) {
             settle();
             const bool of_b = p_.gather == kOfB;
             // Math reads the table's counts too, and has no buffer's address, so not
             // the arena's either: unpack tells it where.
-            uint32_t table = (
-                of_b ? from + p_.at_table : arena_ + part_at(p_, chunk.block.row_block)
-            );
+            uint32_t table = part_at(p_, arena_, from, chunk.block.row_block);
             UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, table)));
             MATH((table = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
             invalidate_l1_cache();
@@ -372,12 +381,12 @@ namespace nn {
             const uint32_t line = held.count * tile_bytes(kBf16);
             const uint32_t* at = (reinterpret_cast<const uint32_t*>(uintptr_t(table)));
 #if !defined(TRISC_PACK)
-            at += at[chunk.piece];
+            at += at[takes_turns(p_) ? 0 : chunk.piece];
             at += 1 + *at;
 #endif
             set_formats(left, right, right);
             pack_reconfig_l1_acc(0);
-            write_at(right, arena_ + (of_b ? p_.at_turned_b : p_.at_turned));
+            write_at(right, made);
             uint32_t shape = 0;
             for (uint32_t tile = 0; tile < lines * taps; ++tile) {
 #if defined(TRISC_PACK)
@@ -426,6 +435,31 @@ namespace nn {
                 at += count;
             }
             return packed();
+        }
+
+        // Makes this core's chunks of a up to number `last`, for its whole row. The
+        // plan alone says when, or the three CPUs could differ; `slots_a` ahead of the
+        // products no core waits for one that waits for it.
+        bool select_until(uint32_t last) {
+            const uint32_t cores = here_.a.count();
+            for (; next_ <= last && next_ < chunks_of(p_); next_ += cores) {
+                const Chunk chunk(p_, here_, next_);
+                if (chunk.block.rows.count * chunk.inner() == 0) {
+                    continue;
+                }
+                const uint32_t stage = next_ / cores % p_.stages_a;
+                const uint32_t from = arena_ + p_.at_raw + stage * raw_bytes(p_);
+                const uint32_t made = arena_ + p_.stage_a + stage * p_.chunk_a;
+                // `words` tells of source tiles, `selected` of the chunk.
+                if (
+                    !NN_TIMED(kToken, compute_.wait_front<false>(ready_.words, 1)) ||
+                    !select(chunk, from, made) || !pushed(ready_.selected)
+                ) {
+                    return false;
+                }
+                cb_pop_front(ready_.words, 1);
+            }
+            return true;
         }
 
         // `count` tiles of buffer `in` as fp32 tiles at `to`, transposed or as they
@@ -670,23 +704,29 @@ namespace nn {
             if (wide_sums) {
                 return multiply_wide(chunk, a, b, more);
             }
-            if (selects_a(p_)) {
+            if (selects_a(p_) && !takes_turns(p_)) {
+                const uint32_t made = arena_ + p_.at_turned;
                 if (
-                    !NN_TIMED(kChunkA, feed_a_.need(compute_, 1)) || !select(chunk, a)
+                    !NN_TIMED(kChunkA, feed_a_.need(compute_, 1)) ||
+                    !select(chunk, a, made)
                 ) {
                     return false;
                 }
-                a = arena_ + p_.at_turned;
+                a = made;
             }
             if (selects_b(p_)) {
                 // One chunk may serve many blocks, and is selected for the first.
+                const uint32_t made = arena_ + p_.at_turned_b;
                 if (
                     at % served(p_, p_.held_b) == 0 &&
-                    (!NN_TIMED(kChunkB, feed_b_.need(compute_, 1)) || !select(chunk, b))
+                    (
+                        !NN_TIMED(kChunkB, feed_b_.need(compute_, 1)) ||
+                        !select(chunk, b, made)
+                    )
                 ) {
                     return false;
                 }
-                b = arena_ + p_.at_turned_b;
+                b = made;
             }
             if (p_.a.turned) {
                 if (!turn(a, rows * inner)) {
@@ -771,7 +811,7 @@ namespace nn {
 
         // The block's sums are whole: with the others' for this core's share of tiles,
         // and with `plus`.
-        bool add_up(const ProductBlock& block) {
+        __attribute__((always_inline)) bool add_up(const ProductBlock& block) {
             const bool shared = here_.shares > 1;
             if (!(shared ? pushed(ready_.summed) : packed())) {
                 return false;
@@ -877,14 +917,15 @@ namespace nn {
         const uint32_t arena_;
         const Ready& ready_;
         const Formats& formats_;
-        uint32_t a_, b_, out_;
-        uint32_t in0_, in1_;  // of these, what SrcB takes, and SrcA
+        uint8_t a_, b_, out_;
+        uint8_t in0_, in1_;  // of these, what SrcB takes, and SrcA
         bool straight_;
         const bool ends_;  // the result is a function of the sums
         Feed feed_a_, feed_b_;
         uint32_t shape_ = 0;     // the units are set for these subblocks
         uint32_t bias_ = 0;      // the block's, in L1
         uint32_t made_[2] = {};  // results for mover B, for mover A
+        uint32_t next_ = 0;      // the chunk of a that this core selects next
     };
 
     // Copies a command's words from where mover A says they are, on all three CPUs; the
@@ -927,7 +968,9 @@ namespace nn {
             return false;
         }
         const Seat here(p, core);
-        return !here.in || Multiplier(compute, p, here, arena, formats, ready).run();
+        return (
+            !here.in || Multiplier(compute, p, here, core, arena, formats, ready).run()
+        );
     }
 
 }  // namespace nn
