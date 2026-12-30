@@ -192,8 +192,33 @@ namespace nn::watch {
         }
     }
 
+    // A core has one set of counters, and mover B stops and reads them as it ends: math
+    // starts them once it is out of every command before this one. While a run is
+    // stopped nobody waits.
+    inline void await_counters() {
+#if defined(TRISC_MATH)
+        const uint32_t control = get_arg_val<uint32_t>(km::kCArgControl);
+        const auto* const live = (
+            reinterpret_cast<volatile uint32_t*>(control + KM_CONTROL_LIVE)
+        );
+        const auto* const stop = (
+            reinterpret_cast<volatile uint32_t*>(control + KM_CONTROL_STOP)
+        );
+        const auto behind = [&] {
+            invalidate_l1_cache();
+            const uint32_t left = live[km::kLvFinished + km::kRoleWriter];
+            return (
+                static_cast<int32_t>(left - live[km::kLvFinished + km::kRoleMath]) < 0
+            );
+        };
+        while (behind() && *stop == 0) {
+        }
+#endif
+    }
+
     // A command's part on this CPU. Math starts the counters, mover B, which ends last,
-    // reads them.
+    // reads them: so they tell of one command alone, and in a row each begins when the
+    // one before is over. The log keeps none, and commands overlap as they do unwatched.
     struct Part {
         Part() {
             volatile uint32_t* const at = words();
@@ -206,6 +231,7 @@ namespace nn::watch {
             }
             at[kWords - 1] = kMark + kCpu;
             if (kCpu == 3) {
+                await_counters();
                 start_counters();
             }
             at[kBegin] = clock();

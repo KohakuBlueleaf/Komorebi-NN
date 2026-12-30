@@ -6,7 +6,8 @@ Three blocks 1,280 wide are given in a row at HiFi2 on a warm card; the middle o
 told, with the host ahead as in a model. The kernels are built with NN_WATCH and log
 their waits (src/komorebi_nn/kernels/common/watch.hpp); the block is about a twentieth
 slower for it. FOLDER gets the log (stands.npz), a page to look at (stands.html)
-and the table by call (stands.txt)."""
+and the table by call (stands.txt). The log has no counters of the units: those are
+cores.py's, for one command by itself."""
 
 import argparse
 import json

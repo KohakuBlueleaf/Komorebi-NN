@@ -6,7 +6,13 @@ matrix and the vector unit work, and what each CPU waits for. One card:
 The kernels are built with NN_WATCH (src/komorebi_nn/kernels/common/watch.hpp), of which
 the ordinary build has nothing; `kmr prebuild --cards 0` before it builds them off the
 card. Printed for a core that ends in the middle and for the last one to end, as shares
-of the command's time; a mover's parts wait side by side, so each has its own list."""
+of the command's time; a mover's parts wait side by side, so each has its own list.
+
+This shows one command by itself. A core has one set of counters, so here math begins no
+command before mover B has ended the last, and between calls in a row is time that the
+ordinary build does not take. What calls do to one another stands.py shows: it logs when
+each CPU works and waits, has no counters, and lets commands overlap as they do
+unwatched."""
 
 import sys
 
