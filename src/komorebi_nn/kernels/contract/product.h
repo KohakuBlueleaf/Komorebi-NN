@@ -97,10 +97,11 @@ namespace nn {
         uint16_t raw_rows;   // the most source tile rows held
         uint8_t raw_wide;    // and their most channel tiles
         uint8_t keeps_rows;  // for a group's next taps
-        // 1: a chunk of a gathered a comes as whole tiles of the source, to each core
-        // for itself, and compute makes a's of them by the table's patterns.
+        // 1: a chunk of what is gathered comes as whole tiles of the source, to each
+        // core for itself, and compute makes its tiles by the table's patterns.
         uint8_t selects;
-        uint8_t tables;     // block rows whose parts of that table are in L1
+        uint8_t tables;     // block rows whose parts of that table are in L1; of b
+                            // each chunk's part is at_table behind it
         uint32_t patterns;  // where in such a part they begin, in bytes
 
         // How chunks come: in parts of some tiles, line by line.
@@ -136,9 +137,18 @@ namespace nn {
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;
         uint32_t at_turned, at_turned_b;     // tiles compute transposes, or makes fp32
         uint32_t at_table, at_raw, at_zero;  // of a gather's lane 0; lane 1's behind
+        uint32_t chunk_a, chunk_b;           // from a chunk to the next one
     };
 
     static_assert(sizeof(Product) <= kBlockBytes);
+
+    inline bool selects_a(const Product& p) {
+        return p.selects && p.gather == kOfA;
+    }
+
+    inline bool selects_b(const Product& p) {
+        return p.selects && p.gather == kOfB;
+    }
 
     // Of a word of the table that names a source tile row to read: its place in L1
     // above.
@@ -284,7 +294,7 @@ namespace nn {
             columns = {columns.first << p.pairs, columns.count << p.pairs};
             channels = band(p.channels, shares, share);
             a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
-            if (p.selects) {
+            if (selects_a(p)) {
                 a = {x, y, 1, 1, 1, 1};
             }
             b = {
@@ -496,17 +506,13 @@ namespace nn {
         );
     }
 
-    // Between two chunks of a in L1, in bytes.
-    inline uint32_t chunk_of_a(const Product& p) {
-        const uint32_t tiles = (
-            p.selects
-                ? uint32_t(p.raw_rows) * p.raw_wide
-                : uint32_t(p.block_m) * p.block_t * p.block_c
-        );
-        return tiles * tile_bytes(p.a.type);
+    // Of a gathered b: the channel tiles whose taps some of its columns are.
+    inline Band channels_of(const Product& p, const Band& columns) {
+        const uint32_t first = columns.first / p.fan;
+        return {first, (columns.first + columns.count - 1) / p.fan - first + 1};
     }
 
-    // Part `row_block` of the table of a product that selects, from the arena's start
+    // Part `row_block` of the table of a product that selects a, from the arena's start
     // (its words: Copies::table_of_picks()).
     inline uint32_t part_at(const Product& p, uint32_t row_block) {
         return p.at_table + row_block % p.tables * p.table_pages * kTablePage;

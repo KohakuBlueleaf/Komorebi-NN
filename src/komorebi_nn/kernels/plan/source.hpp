@@ -376,11 +376,11 @@ namespace nn::plan {
                     "conv: x has over 2^21 tile rows of positions; convolve it in parts"
                 );
             }
-            if (p.gather == kOfB) {
-                return table_of_walks(p);
-            }
             if (p.selects) {
                 return table_of_picks(p);
+            }
+            if (p.gather == kOfB) {
+                return table_of_walks(p);
             }
             const uint32_t bands = row_bands(p);
             const size_t each = size_t(p.table_pages) * kTablePage / 4;
@@ -486,16 +486,24 @@ namespace nn::plan {
             }
         }
 
-        // The table of a product that selects: a part's pieces, where the words of each
-        // begin; source rows; of each tile its sources (pattern << 16 | place).
+        // For each block row of a band, or b's chunk of a share: where its pieces
+        // begin; of each its source rows, then its tiles' sources (pattern << 16 |
+        // place).
         std::vector<uint32_t> table_of_picks(const Product& p) const {
-            const uint32_t bands = row_bands(p);
+            const bool of_b = p.gather == kOfB;
+            const uint32_t bands = (
+                of_b ? uint32_t(p.split_x) * p.split_y : row_bands(p)
+            );
+            const uint32_t all = of_b ? p.channels : p.rows;
+            const uint32_t blocks = of_b ? p.groups : p.down;
+            const uint32_t high = of_b ? p.block_c : p.block_m;
+            const uint32_t some = of_b ? p.fan : p.block_t;
             const size_t each = size_t(p.table_pages) * kTablePage / 4;
-            std::vector<uint32_t> words(bands * p.down * each);
-            for (uint32_t part = 0; part < bands * p.down; ++part) {
-                const Band rows = band(p.rows, bands, part / p.down);
+            std::vector<uint32_t> words(bands * blocks * each);
+            for (uint32_t part = 0; part < bands * blocks; ++part) {
+                const Band lines = band(all, bands, part / blocks);
                 const Band block = (
-                    ProductBlock::cut(rows, false, part % p.down * p.block_m, p.block_m)
+                    ProductBlock::cut(lines, false, part % blocks * high, high)
                 );
                 uint32_t* const begin = &words[part * each];
                 uint32_t* const tiles = begin + p.patterns / 4;
@@ -504,7 +512,7 @@ namespace nn::plan {
                 for (uint32_t piece = 0; piece < p.pieces; ++piece) {
                     begin[piece] = end - begin;
                     const Band taps = ProductBlock::cut(
-                        {0, p.taps}, false, piece * p.block_t, p.block_t
+                        {0, uint32_t(taps_)}, false, piece * some, some
                     );
                     const std::vector<uint32_t> read = sources(block, taps);
                     *end++ = read.size();
