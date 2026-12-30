@@ -19,6 +19,7 @@ from replay import Replay
 
 from komorebi_nn import session
 from komorebi_nn.kernels.kernels import kernels_for
+from komorebi_nn.kernels.local import with_rare_steps
 
 HERE = Path(__file__).resolve().parent
 
@@ -51,7 +52,8 @@ def with_calls(opened, copies):
     needs, all with one set of compute options."""
     made = [calls_program(n) for n in range(copies)]
     kernels = kernels_for(len(opened.cards))
-    made.append(kernels(session=opened, form="runtime", ordered=True, beside=made[:1]))
+    own = kernels(session=opened, form="runtime", ordered=True, beside=made[:1])
+    made.append(with_rare_steps(own))
     compute = made[-1].compute | made[0].compute
     for program in made:
         program.compute = compute
