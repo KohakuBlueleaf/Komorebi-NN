@@ -144,6 +144,30 @@ what a formula cannot say, or to try an order of work of your own.
 matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)
 ```
 
+A sum along a row reads the row's tiles together: a stream of `row=` tiles, and a tile function whose parameter is the
+whole row. `.col()` hands the sum, one value a row, back to every tile of it:
+
+```python
+class RowNorm(km.Program):
+    WIDE = km.constant(32)  # tiles of a row: 1,024 numbers
+
+    @km.tile_function
+    def norm(row):
+        mean = km.reduce_sum(row * row, exact=True) * (1.0 / 1024)
+        return row * km.rsqrt(mean + 1e-6).col()
+
+    @km.handler
+    def rows(self, x: km.Tensor, y: km.Tensor, count: int):
+        for r in range(self.rank * count // self.size, (self.rank + 1) * count // self.size):
+            out = km.Stream(y.tiles[r : r + 1, 0 : self.WIDE], write=True, block=self.WIDE)
+            for row in km.Stream(x.tiles[r : r + 1, 0 : self.WIDE], block=self.WIDE, row=self.WIDE):
+                out.push(self.norm(row))
+```
+
+A core holds eight such rows of the input at once, so a row has at most 32 tiles or so. Of a wider row, or where there
+are fewer rows than cores, let several cores take a part each and add their sums up:
+`self.total.write(squares(row))`, then `km.all_reduce(self.total, group=cores)`.
+
 - `kernel` is told which tensor is the result, by a function that gives its shape, and the class's constants. `grad=` is a
   Python function, with the arguments a formula's has.
 - Its tensors are `bfloat16` or `float32` in whole tiles: the last two dimensions are multiples of 32. It gives one
