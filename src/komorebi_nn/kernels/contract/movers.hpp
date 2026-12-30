@@ -49,7 +49,7 @@ namespace nn {
             p.panels,
             arena + (left ? p.at_a : p.at_b),
             left ? p.slots_a : p.slots_b,
-            lines * line,
+            left ? chunk_of_a(p) : lines * line,
             parts,
             part_tiles(lines * p.block_t * p.block_c, parts) * tile_bytes(pages.type),
             arena + (left ? p.stage_a : p.stage_b),

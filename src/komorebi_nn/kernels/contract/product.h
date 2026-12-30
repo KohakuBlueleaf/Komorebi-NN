@@ -96,6 +96,11 @@ namespace nn {
         uint16_t raw_rows;   // the most source tile rows held
         uint8_t raw_wide;    // and their most channel tiles
         uint8_t keeps_rows;  // for a group's next taps
+        // 1: a chunk of a gathered a comes as whole tiles of the source, to each core
+        // for itself, and compute makes a's of them by the table's patterns.
+        uint8_t selects;
+        uint8_t tables;     // block rows whose parts of that table are in L1
+        uint32_t patterns;  // where in such a part they begin, in bytes
 
         // How chunks come: in parts of some tiles, line by line.
         uint8_t slots_a, slots_b;  // chunks in L1
@@ -274,6 +279,9 @@ namespace nn {
             columns = {columns.first << p.pairs, columns.count << p.pairs};
             channels = band(p.channels, shares, share);
             a = {x - px, y - py, 1, 1, p.rect_x, p.rect_y};
+            if (p.selects) {
+                a = {x, y, 1, 1, 1, 1};
+            }
             b = {
                 x - ax % p.share_x * p.rect_x,
                 y - ay % p.share_y * p.rect_y,
@@ -472,6 +480,24 @@ namespace nn {
                     : kPageItems << item_shift(type)
         );
     }
+
+    // Between two chunks of a in L1, in bytes.
+    inline uint32_t chunk_of_a(const Product& p) {
+        const uint32_t tiles = (
+            p.selects
+                ? uint32_t(p.raw_rows) * p.raw_wide
+                : uint32_t(p.block_m) * p.block_t * p.block_c
+        );
+        return tiles * tile_bytes(p.a.type);
+    }
+
+    // Part `row_block` of the table of a product that selects, from the arena's start
+    // (its words: Copies::table_of_picks()).
+    inline uint32_t part_at(const Product& p, uint32_t row_block) {
+        return p.at_table + row_block % p.tables * p.table_pages * kTablePage;
+    }
+
+    constexpr uint32_t kPatternBytes = tile_bytes(kBfp4);
 
     // The page of batch `n`, its dimensions row-major.
     template <typename Batched>

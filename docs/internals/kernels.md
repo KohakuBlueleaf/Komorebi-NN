@@ -489,6 +489,38 @@ of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the 
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
 
+### Rows of an image that compute selects
+
+A tile of a convolution's a is 32 rows, each of some tile of the image. Where the taps' rows lie apart, at a stride
+above all, a mover makes it by up to 32 copies in L1 for each half of a line, and compute waits for it. The other way
+(`Product::selects`, `Multiplier::select`) leaves that to the matrix unit: `T = sum of P_s X_s`, X_s a tile of
+the image as it lies and P_s zeros and ones, a one where a row of T is a row of X_s.
+
+- The movers bring whole tiles only, to each core for itself: no chunk of a is cast, and each core has the
+  words of the table and the patterns P of its blocks (`Copies::table_of_picks`). The patterns are bfp4 tiles of 576
+  bytes; at a stride of 2 a few of them serve all tiles of a block.
+- P goes in SrcB, whose phases take the fewer bits, and X in SrcA, so at HiFi2 every value of the image arrives as it is.
+  The error against float64 is that of the other way.
+- An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched.
+- The planner estimates both ways and takes the shorter. Selecting costs compute's time, so wide images at a stride of 1,
+  where compute is what is waited for, go the older way. It is for bf16 on the matrix unit and one matrix of b.
+- It is a part of the product and not one loaded when it is needed: with the product around it such a part would be larger
+  than the largest there is, and take about 33 KB of every core for the 4 to 5 it takes so.
+
+Microseconds of a call in a row, bf16, HiFi2, with a bias, one P150A:
+
+| Convolution, images, side, inputs to outputs | Copies in L1 | As planned now |
+|---|---:|---:|
+| 3 x 3, stride 2, 16 of 64, 64 to 64 | 161 | 54 |
+| 3 x 3, stride 2, 16 of 128, 64 to 64 | 466 | 169 |
+| 3 x 3, stride 2, 1 of 64, 320 to 320 | 93 | 56 |
+| 3 x 3, stride 2, 1 of 256, 320 to 320 | 956 | 307 |
+| 3 x 3, stride 2, 1 of 64, 1,280 to 1,280 (copies) | 421 | 421 |
+| 7 x 7, stride 2, 32 of 224, 3 to 64 | 8,149 | 1,819 |
+| 3 x 3, stride 1, 16 of 64, 64 to 64 | 127 | 85 |
+| 3 x 3, stride 1, 128 of 32, 64 to 64 | 174 | 127 |
+| 3 x 3, stride 1, 1 of 64, 320 to 320 (copies) | 92 | 92 |
+
 ### The gradient of a convolution's weight
 
 `nn::plan::plan_conv_weight_grad`: for each tap t the matrix `G^T X_t`, of the result's gradient G and the image X
@@ -523,9 +555,9 @@ in the DRAM.
 | 1, 8, 1280, 3, 1 | 122 | 196 | 232 | 104 |
 | 1, 32, 1280, 3, 1 | 321 | 442 | 535 | 209 |
 | 16, 16, 64, 3, 1 | 44 | 44 | 82 | 28 |
-| 16, 64, 64, 3, 1 | 133 | 133 | 298 | 127 |
-| 1, 64, 320, 3, 2 | 90 | 94 | 220 | 92 |
-| 16, 64, 64, 3, 2 | 163 | 163 | 357 | 161 |
+| 16, 64, 64, 3, 1 | 133 | 133 | 298 | 87 |
+| 1, 64, 320, 3, 2 | 90 | 94 | 220 | 56 |
+| 16, 64, 64, 3, 2 | 163 | 163 | 357 | 54 |
 | 1, 64, 320, 1, 1 | 35 | 35 | 75 | 26 |
 | 1, 8, 1280, 1, 1 | 26 | 32 | 57 | 25 |
 
