@@ -27,8 +27,8 @@ namespace knn::face::kept {
 
     // All that an operator's commands depend on but where its tensors are, as words. A
     // call with something else in it is not `fine` and runs as it is:
-    // - a tensor that it writes and that holds something, one of the host's (but for a
-    //   number), one with nothing written or that holds terms of several cards;
+    // - a tensor of the host's (but for a number), one with nothing written or that
+    //   holds terms of several cards;
     // - a generator, a size that is a symbol, a list with other than tensors and
     // numbers.
     class Words {
@@ -46,6 +46,9 @@ namespace knn::face::kept {
         void add(std::string_view text);
         void add(c10::Device device);
         void add(const c10::SymInt& size);
+        // `output`, one of those added, is written and holds something: how it is held,
+        // and which of the others are views of it.
+        void add_held(const at::Tensor& output);
         // A draw's seed or offset, another at every call: that it is there, not what.
         void add_drawn(const at::Tensor& number);
 
@@ -140,14 +143,18 @@ namespace knn::face::kept {
 
     // Whether the calling thread's calls are kept now, on this device.
     bool on();
+    // Whether `t` is a tensor of the device's: a trace's only say that they are.
+    bool is_real(const at::Tensor& t);
     // Whether a call makes `t`: nothing is written in it yet, and it is all its
     // storage.
     bool is_new(const at::Tensor& t);
     Found find(const Words& words);
 
-    // Give the call into `output`, with nothing written yet, or into new tensors. False
-    // or none, with nothing done: there is no room.
-    bool give(const Call& call, const Words& words, const at::Tensor& output);
+    // Give the call into `output`, or into new tensors. False or none, with nothing
+    // done: there is no room. held: `output` holds something.
+    bool give(
+        const Call& call, const Words& words, const at::Tensor& output, bool held
+    );
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words);
     const std::vector<int64_t>& sizes_of(const Call& call);
 
@@ -163,6 +170,28 @@ namespace knn::face::kept {
         uint64_t used
     );
 
+    // The same of a call into a tensor that holds something: made before the operator
+    // writes it, for the kept call to begin from the same.
+    class Held {
+    public:
+        explicit Held(const at::Tensor& output);
+        void check(
+            const char* op,
+            const Call& call,
+            const Words& words,
+            const at::Tensor& output,
+            uint64_t used
+        ) const;
+
+    private:
+        // Puts `values` back into what `base` lies in; false: they would lie elsewhere.
+        static bool fill(const Input& base, const std::vector<std::byte>& values);
+
+        TtStorage was_;  // but for what it shares
+        std::weak_ptr<bool> shared_;
+        std::vector<std::byte> values_;
+    };
+
     // "on", "off" or "checked"; returns what it was.
     std::string set_mode(const std::string& mode);
     std::vector<std::pair<std::string, int64_t>> counts();
@@ -170,7 +199,8 @@ namespace knn::face::kept {
     // Records the calls of its lifetime.
     class Keeper {
     public:
-        explicit Keeper(const Words& words);
+        // held: the output, if it holds something.
+        explicit Keeper(const Words& words, const at::Tensor* held = nullptr);
         ~Keeper();
         Keeper(const Keeper&) = delete;
         Keeper& operator=(const Keeper&) = delete;
@@ -183,6 +213,7 @@ namespace knn::face::kept {
 
     private:
         const Words& words_;
+        const at::Tensor* const held_;
         std::unique_ptr<Recorder> recorder_;
         std::vector<Note> inputs_;
     };
@@ -310,7 +341,8 @@ namespace knn::face::kept {
                 }
             };
             (find_output(std::type_identity<Args>{}, args), ...);
-            if (output != nullptr && !is_new(*output)) {
+            const bool held = output != nullptr && !is_new(*output);
+            if (held && !is_real(*output)) {  // the host's, or a trace's
                 return f(args...);
             }
             Words words(&f);
@@ -324,6 +356,9 @@ namespace knn::face::kept {
                 };
                 (add.template operator()<I>(args), ...);
             }(std::index_sequence_for<Args...>());
+            if (held) {
+                words.add_held(*output);
+            }
             if (!words.fine) {
                 return f(args...);
             }
@@ -336,10 +371,14 @@ namespace knn::face::kept {
             };
             const bool checked = checks();
             const uint64_t used = checked ? numbers_used() : 0;
+            std::optional<Held> before;
+            if (checked && held) {
+                before.emplace(*output);
+            }
             Found found = find(words);
             if (found.call && !checked) {
                 if constexpr (kInto) {
-                    if (give(*found.call, words, *output)) {
+                    if (give(*found.call, words, *output, held)) {
                         return const_cast<at::Tensor&>(*output);
                     }
                 } else if (auto made = give(*found.call, words)) {
@@ -351,7 +390,7 @@ namespace knn::face::kept {
             }
             std::optional<Keeper> keeper;
             if (found.keep) {
-                keeper.emplace(words);
+                keeper.emplace(words, held ? output : nullptr);
             }
             R made = f(args...);
             if (keeper) {
@@ -362,7 +401,9 @@ namespace knn::face::kept {
                 }
                 found = checked ? find(words) : found;
             }
-            if (checked && found.call) {
+            if (before && found.call) {
+                before->check(op, *found.call, words, *output, used);
+            } else if (checked && found.call) {
                 check(op, *found.call, words, list(made), used);
             }
             return static_cast<R>(made);

@@ -51,6 +51,8 @@ namespace knn::face {
             note.bytes.push_back(part.bytes);
         }
         note.base.base.storage.reset();
+        note.plain = st.plain;
+        note.role = held.role;
         return note;
     }
 
@@ -266,7 +268,7 @@ namespace knn::face {
             if (at == kNone) {
                 continue;
             }
-            if (holds[at] != nullptr) {
+            if (holds[at] != nullptr && !holds[at]->is_alias_of(*outputs[k])) {
                 share(storage_of(*holds[at]), storage_of(*outputs[k]));
             }
             holds[at] = outputs[k];
@@ -315,7 +317,7 @@ namespace knn::face {
         return std::pair(std::move(all), std::move(tells));
     }
 
-    bool Listed::run_into(Given given, Given outputs) const {
+    bool Listed::run_into(Given given, Given outputs, bool held) const {
         std::vector<Draw> draws;
         const auto outside = give(given, {}, draws);
         if (!outside) {
@@ -323,9 +325,21 @@ namespace knn::face {
         }
         for (size_t k = 0; k < outputs_.size(); ++k) {
             const size_t at = place_[inputs_.size() + k];
-            outputs_[k].lay(
-                *outputs[k], at == kNone ? nullptr : (*outside)[at].storage
-            );
+            const auto storage = at == kNone ? nullptr : (*outside)[at].storage;
+            if (held) {
+                TtStorage& st = storage_of(*outputs[k]);
+                if (st.base.base.storage == storage) {
+                    bridge().written(st.base.base);
+                } else {  // the list's, or another input's: share_all() marks it
+                    const auto given_too = place_.begin() + inputs_.size();
+                    if (std::find(place_.begin(), given_too, at) == given_too) {
+                        storage->role = outputs_[k].role;
+                    }
+                    st.shared.reset();
+                }
+                st.plain = outputs_[k].plain;
+            }
+            outputs_[k].lay(*outputs[k], storage);
         }
         share_all(given, outputs);
         return true;

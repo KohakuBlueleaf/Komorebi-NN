@@ -105,8 +105,14 @@ namespace knn {
         bool knows(const Tensor& tensor) const;
         // It was here before the calls, or one of them writes it.
         bool holds(const Tensor& tensor) const;
-        // It was here before the calls: none may write it.
+        // It was here before the calls: none may write it but an output's.
         bool is_given(const Tensor& tensor) const;
+
+        // `storage`, which the calls are given, is their output's: they may write it.
+        void writes_to(const CardStorage& storage);
+        bool may_write(const Tensor& tensor) const;
+        // One of them has written it.
+        bool has_written(const Tensor& tensor) const;
 
         size_t steps() const {
             return steps_.size();
@@ -126,6 +132,8 @@ namespace knn {
 
         // The node of the graph whose calls are being made.
         int node = -1;
+        // It is one operator's, which runs as it is where the list breaks.
+        bool eager = false;
         // Maps are held back and joined; CardDevice::map makes `held`.
         bool joins = false;
         std::unique_ptr<HeldMaps> held;
@@ -139,10 +147,12 @@ namespace knn {
         std::vector<Together> together;
 
     private:
+        bool is_written(uint32_t slot) const;
+
         std::vector<Recording::Step> steps_;
         std::vector<Recording::Slot> slots_;
         std::unordered_map<uint64_t, uint32_t> slot_;  // by the storage's id
-        std::unordered_set<uint32_t> given_;
+        std::unordered_set<uint32_t> given_, outputs_;
         std::vector<Copy> copies_;
         std::string broken_;
     };

@@ -112,9 +112,13 @@ without it (`face/kept.hpp`):
 - What a call depends on is written out as words: the operator, the numerics and the other state of the thread that
   operators read, every number, and of each tensor its sizes, strides and type, how its storage lies and which others
   share that. Only a call with the same words is given from what is kept.
-- Not kept are a call that writes a tensor which holds something, one that reads or writes the host's memory (a number
-  on the host is a word), one across cards, one whose result is a view, and one below which autograd has a graph to
-  make. The forwards and backwards of a training step are kept: autograd calls them with nothing left for it to do.
+- A call may write a tensor that holds something (`copy_`, `out=`, in place). Its words then also say whether another
+  tensor shares that memory, which inputs are views of it, and how a weight lies (`Words::add_held`). Its list writes in
+  place or makes new memory, as the operator did, and drops the copies kept beside what it writes. Not kept are one that
+  resizes it, and one after which a weight lies otherwise.
+- Not kept are a call that reads or writes the host's memory (a number on the host is a word), one across cards, one
+  whose result is a view, and one below which autograd has a graph to make. The forwards and backwards of a training
+  step are kept: autograd calls them with nothing left for it to do.
   Nor is one with a type of argument or result that `Words::add` or `Results` does not take: the fused optimizers', a
   list of tensors as the result.
 - Random numbers are drawn anew at each call, in the generator's order. An attention gives the seed and the offset of
@@ -123,6 +127,8 @@ without it (`face/kept.hpp`):
 - `KOMOREBI_NN_KEPT_CALLS=off` gives every call by its operator, and so does `KOMOREBI_NN_CHECK_PLANS=1`. `checked`
   makes each call both ways and raises where a bit differs: `tests/face/operators_on_cards.py` runs torch's samples of
   every operator so, and `tests/face/kept_on_cards.py` what changes between two calls.
+- An operator that torch gives in two calls, a new tensor and then `out=` into it, is registered as one too
+  (`face/whole.cpp`): its kept call makes the result itself.
 - On several cards every call goes by its operator: the roles of its tensors (bridge.md) say where it runs too.
 
 `counters()["kept_plans"]` counts the calls that ran so. With `KOMOREBI_NN_CHECK_PLANS=1` each of

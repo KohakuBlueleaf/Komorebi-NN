@@ -397,7 +397,7 @@ namespace knn {
                     if (!written && k < given && !recorder.knows(t)) {
                         Recorder::breaks("a value from outside the graph");
                     }
-                    if (written && recorder.is_given(t)) {
+                    if (written && !recorder.may_write(t)) {
                         Recorder::breaks("a call that writes what the graph is given");
                     }
                     named.push_back({recorder.slot_of(t), t.dtype, t.shape});
