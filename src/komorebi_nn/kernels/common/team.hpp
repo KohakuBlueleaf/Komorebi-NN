@@ -1,29 +1,21 @@
 // A mover's side of a team's messages: a part goes to the place its receiver keeps for
-// the sender, and then the sender's bit into a cell there.
+// the sender, and once it has left (wake.hpp) the sender's bit into a cell there.
 #pragma once
 
 #include <stdint.h>
 
 #include "team.h"
 #include "tokens.hpp"
+#include "wake.hpp"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
 
 namespace nn {
 
-    // `bytes` at `from` to `place` in core `to`, then bit `sender` of its `cell`.
+    // Bit `sender` into `cell` of core `to`.
     template <typename Core>
-    inline void send_part(
-        Core& core,
-        uint32_t to,
-        uint32_t from,
-        uint32_t place,
-        uint32_t bytes,
-        uint32_t cell,
-        uint32_t sender
-    ) {
-        noc_async_write(from, core.core_noc(to, place), bytes);
-        noc_semaphore_inc(core.core_noc(to, cell), 1u << sender);
+    inline void tell_part(Core& core, uint32_t to, uint32_t cell, uint32_t sender) {
+        wake(core.core_noc(to, cell), 1u << sender);
     }
 
     // Waits until the bit of `sender` is in the cell; false: gave up.

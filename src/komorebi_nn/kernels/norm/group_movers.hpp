@@ -278,8 +278,9 @@ namespace nn {
                 states_[t] = kWhole;
                 return;
             }
-            // to run `to`, which has the cell as its first or as its last, to sender
-            // `sender`'s place there
+            // the parts, or the words that they are there; to run `to`, which has the
+            // cell as its first or as its last, for sender `sender`'s place there
+            bool sent = false;
             const auto tell = [&](
                 uint32_t side, uint32_t to, uint32_t sender, uint32_t from
             ) {
@@ -289,43 +290,52 @@ namespace nn {
                     to == teams.sides[side].team.first &&
                     grid.first(to) < grid.band_of(which).first
                 );
-                send_part(
-                    core_,
-                    grid.core_of(to),
+                if (sent) {
+                    tell_part(core_, grid.core_of(to), cell(t, hop, its), sender);
+                    return;
+                }
+                const uint32_t place = (
+                    arena_ + p_.came(t, its) + (from + sender) * p_.share
+                );
+                noc_async_write(
                     arena_ + p_.at_parts + teams.here.held(which) * p_.share,
-                    arena_ + p_.came(t, its) + (from + sender) * p_.share,
-                    p_.share,
-                    cell(t, hop, its),
-                    sender
+                    core_.core_noc(grid.core_of(to), place),
+                    p_.share
                 );
             };
-            for (uint32_t side = 0; side < 2; ++side) {
-                const auto& [team, seat, shared] = teams.sides[side];
-                if (!shared) {
-                    continue;
-                }
-                if (hop == 0) {
-                    for (uint32_t i = 1, j = seat.place; i < seat.length; ++i) {
-                        j = j + 1 == seat.length ? 0 : j + 1;
-                        tell(side, team.begin_of(seat.line) + j, seat.place, 0);
+            const auto each = [&]() __attribute__((noinline)) {
+                for (uint32_t side = 0; side < 2; ++side) {
+                    const auto& [team, seat, shared] = teams.sides[side];
+                    if (!shared) {
+                        continue;
                     }
-                    continue;
-                }
-                // the last line is longer: some of a line tell two of its cores
-                const uint32_t from = p_.senders - seat.lines;
-                for (uint32_t i = 1, j = seat.line; i < seat.lines; ++i) {
-                    j = j + 1 == seat.lines ? 0 : j + 1;
-                    if (seat.place >= team.across) {
-                        break;
+                    if (hop == 0) {
+                        for (uint32_t i = 1, j = seat.place; i < seat.length; ++i) {
+                            j = j + 1 == seat.length ? 0 : j + 1;
+                            tell(side, team.begin_of(seat.line) + j, seat.place, 0);
+                        }
+                        continue;
                     }
-                    const uint32_t length = team.length_of(j);
-                    for (uint32_t k = seat.place; k < length; k += team.across) {
-                        tell(side, team.begin_of(j) + k, seat.line, from);
+                    // the last line is longer: some of a line tell two of its cores
+                    const uint32_t from = p_.senders - seat.lines;
+                    for (uint32_t i = 1, j = seat.line; i < seat.lines; ++i) {
+                        j = j + 1 == seat.lines ? 0 : j + 1;
+                        if (seat.place >= team.across) {
+                            break;
+                        }
+                        const uint32_t length = team.length_of(j);
+                        for (uint32_t k = seat.place; k < length; k += team.across) {
+                            tell(side, team.begin_of(j) + k, seat.line, from);
+                        }
                     }
                 }
-            }
-            // compute writes over what is sent once the others' parts are here
-            (void)core_.flushed(km::kFlushSent, km::kStReader);
+            };
+            each();
+            // compute, too, writes over what is sent once the others' parts are here
+            (void)wake_when_sent(core_, km::kStReader, [&] {
+                sent = true;
+                each();
+            });
             states_[t] = hop == 0 ? kSent : kSentOn;
         }
 

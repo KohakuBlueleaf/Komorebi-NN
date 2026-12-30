@@ -139,13 +139,18 @@ namespace nn {
                     return true;
                 case kSend:
                     send();
+                    state_ = kSent;
+                    return true;
+                case kSent:
+                    if (!wake_once_sent([&] {
+                        count_others(kArrived);
+                    })) {
+                        return false;
+                    }
                     state_ = kArrive;
                     return true;
                 case kArrive:
-                    if (
-                        cell(cells_, kArrived) != p_.strip - 1u ||
-                        !ncrisc_noc_nonposted_writes_sent(noc_index)
-                    ) {
+                    if (cell(cells_, kArrived) != p_.strip - 1u) {
                         return false;
                     }
                     set_cell(cells_, kArrived, 0);
@@ -157,11 +162,7 @@ namespace nn {
                         return false;
                     }
                     cb_pop_front(summed_, 1);
-                    for (uint32_t r = 0; r < p_.strip; ++r) {
-                        if (r != here_.strip.rank) {
-                            count(core_, here_.core_of(p_, r), cells_, kEmptied);
-                        }
-                    }
+                    count_others(kEmptied);  // their tiles here are added
                     state_ = kEmpty;
                     return true;
                 case kEmpty:
@@ -201,7 +202,7 @@ namespace nn {
                 return watch::kDone;
             }
             return (
-                state_ == kRowsSent || state_ == kKeysSent
+                state_ == kRowsSent || state_ == kSent || state_ == kKeysSent
                     ? watch::kSends
                     : state_ == kArrive
                         ? watch::kArrival
@@ -218,6 +219,7 @@ namespace nn {
             kRowsSent,
             kWhole,
             kSend,
+            kSent,
             kArrive,
             kAdded,
             kEmpty,
@@ -258,7 +260,15 @@ namespace nn {
                         theirs.count * kSumBytes
                     );
                 }
-                count(core_, to, cells_, kArrived);
+            }
+        }
+
+        // One more in a word of each other core of the strip.
+        __attribute__((noinline)) void count_others(Cell word) {
+            for (uint32_t r = 0; r < p_.strip; ++r) {
+                if (r != here_.strip.rank) {
+                    count(core_, here_.core_of(p_, r), cells_, word);
+                }
             }
         }
 

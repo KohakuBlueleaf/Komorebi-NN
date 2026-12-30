@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../common/tokens.hpp"
+#include "../common/wake.hpp"
 #include "product.h"
 
 #if defined(COMPILE_FOR_BRISC) || defined(COMPILE_FOR_NCRISC)
@@ -40,10 +41,10 @@ namespace nn {
         *l1_words(cell_at(cells, which)) = word;
     }
 
-    // One more in a word of another core.
+    // One more in a word of another core; of data: through common/wake.hpp.
     template <typename Core>
     inline void count_at(Core& core, uint32_t to, uint32_t address) {
-        noc_semaphore_inc(core.core_noc(to, address), 1);
+        wake(core.core_noc(to, address), 1);
     }
 
     template <typename Core>

@@ -122,14 +122,22 @@ namespace nn {
         // The core's sums to the others that have tiles of its row.
         void share() {
             const uint32_t at = arena_ + p_.at_sums + p_.member * 4096;
-            for (uint32_t i = 1, to = p_.member; i < p_.parts; ++i) {
-                to = to + 1 == p_.parts ? 0 : to + 1;
+            const auto each = [&](auto one) {
+                for (uint32_t i = 1, to = p_.member; i < p_.parts; ++i) {
+                    to = to + 1 == p_.parts ? 0 : to + 1;
+                    one(first_ + to);
+                }
+            };
+            each([&](uint32_t to) {
                 // of the page the faces that hold the sums, the first and the third
-                noc_async_write(at, core_.core_noc(first_ + to, at), 1024);
-                send_part(
-                    core_, first_ + to, at + 2048, at + 2048, 1024, cell_, p_.member
-                );
-            }
+                noc_async_write(at, core_.core_noc(to, at), 1024);
+                noc_async_write(at + 2048, core_.core_noc(to, at + 2048), 1024);
+            });
+            (void)wake_when_sent(core_, km::kStReader, [&] {
+                each([&](uint32_t to) {
+                    tell_part(core_, to, cell_, p_.member);
+                });
+            });
         }
 
         void begin_row() {

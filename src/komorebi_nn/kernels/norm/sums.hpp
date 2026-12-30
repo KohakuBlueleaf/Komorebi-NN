@@ -39,8 +39,7 @@ namespace nn {
         return true;
     }
 
-    // Sends units of this core's values to core `to`, side by side from `place` on, and
-    // then sender `sender`'s bit into its `cell`.
+    // Sends units of this core's values to core `to`, side by side from `place` on.
     template <typename Core>
     inline void send_units(
         Core& core,
@@ -48,45 +47,43 @@ namespace nn {
         uint32_t arena,
         const Band& units,
         uint32_t to,
-        uint32_t place,
-        uint32_t cell,
-        uint32_t sender
+        uint32_t place
     ) {
         each_run(s, units, [&](uint32_t at, uint32_t from, uint32_t count) {
             const uint32_t source = arena + s.at_own + from * kUnitBytes;
             const uint32_t target = place + at * kUnitBytes, bytes = count * kUnitBytes;
-            if (at + count == units.count) {
-                send_part(core, to, source, target, bytes, cell, sender);
-            } else {
-                noc_async_write(source, core.core_noc(to, target), bytes);
-            }
+            noc_async_write(source, core.core_noc(to, target), bytes);
         });
     }
 
     // Mover B's side, once pack has said that this core's values are whole: each core
-    // of the line gets its part of them.
+    // of the line gets its part of them. False: gave up.
     template <typename Core>
-    __attribute__((noinline)) void send_line(
+    __attribute__((noinline)) bool send_line(
         Core& core, const Sums& s, uint32_t arena, uint32_t cells
     ) {
         const SumsSeat here(s, core.args().me);
         NN_EVENT(kCast, 0);
-        for (uint32_t i = 1; i <= s.across; ++i) {  // not all to the same core first
-            const uint32_t j = (here.member + i) % s.across;
-            const Band part = band(s.units(), s.across, j);
-            if (j != here.member && part.count != 0) {
-                send_units(
-                    core,
-                    s,
-                    arena,
-                    part,
-                    s.core_of(here.group, j),
-                    arena + s.at_came + here.member * s.part_room() * kUnitBytes,
-                    cell_at(cells, kSumsAcross),
-                    here.member
-                );
+        const auto each = [&](auto one) {
+            for (uint32_t i = 1; i <= s.across; ++i) {  // not all to the same first
+                const uint32_t j = (here.member + i) % s.across;
+                const Band part = band(s.units(), s.across, j);
+                if (j != here.member && part.count != 0) {
+                    one(s.core_of(here.group, j), part);
+                }
             }
-        }
+        };
+        const uint32_t place = (
+            arena + s.at_came + here.member * s.part_room() * kUnitBytes
+        );
+        each([&](uint32_t to, const Band& part) {
+            send_units(core, s, arena, part, to, place);
+        });
+        return wake_when_sent(core, km::kStWriter, [&] {
+            each([&](uint32_t to, const Band&) {
+                tell_part(core, to, cell_at(cells, kSumsAcross), here.member);
+            });
+        });
     }
 
     // Then what the line has added up goes to the other lines, and the pieces to DRAM.
@@ -120,21 +117,28 @@ namespace nn {
                 return false;
             }
             NN_EVENT(kCast, 1);
-            for (uint32_t i = 1; i < here.groups; ++i) {
-                const uint32_t j = (here.group + i) % here.groups;
-                const Band piece = band(here.part.count, here.groups, j);
-                if (piece.count != 0) {
-                    send_units(
-                        core,
-                        s,
-                        arena,
-                        {here.part.first + piece.first, piece.count},
-                        s.core_of(j, here.member),
-                        arena + s.at_piece + here.group * s.piece_room() * kUnitBytes,
-                        down,
-                        here.group
-                    );
+            const auto each = [&](auto one) {
+                for (uint32_t i = 1; i < here.groups; ++i) {
+                    const uint32_t j = (here.group + i) % here.groups;
+                    const Band piece = band(here.part.count, here.groups, j);
+                    if (piece.count != 0) {
+                        one(s.core_of(j, here.member), piece);
+                    }
                 }
+            };
+            const uint32_t place = (
+                arena + s.at_piece + here.group * s.piece_room() * kUnitBytes
+            );
+            each([&](uint32_t to, const Band& piece) {
+                const Band units{here.part.first + piece.first, piece.count};
+                send_units(core, s, arena, units, to, place);
+            });
+            if (!wake_when_sent(core, km::kStWriter, [&] {
+                each([&](uint32_t to, const Band&) {
+                    tell_part(core, to, down, here.group);
+                });
+            })) {
+                return false;
             }
         }
         if (here.piece.count != 0) {
@@ -185,8 +189,10 @@ namespace nn {
         if (!take(core, done, whole)) {
             return false;
         }
-        send_line(core, s, arena, cells);
-        return join_sums(core, s, arena, cells, done, came);
+        return (
+            send_line(core, s, arena, cells) &&
+            join_sums(core, s, arena, cells, done, came)
+        );
     }
 
 }  // namespace nn
