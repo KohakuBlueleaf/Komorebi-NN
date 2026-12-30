@@ -162,6 +162,41 @@ def casts(how):
     return wrong
 
 
+def by_one(x, one):
+    """Maps of x and of one element for all of x's; in place too."""
+    y, z = x.clone(), torch.zeros_like(x)
+    y *= one
+    z.copy_(one)
+    yield from (one + x, x * one, x < one, one * one, x.float() + one, y, z)
+    yield torch.where(x > x[0, 0, 0], x, one)
+    yield one.expand(5, 70) + 0
+
+
+def elements(how):
+    """The elements of a tensor, its others not 0, that a map does not take for all of
+    its own as the CPU does, to the bit but for a 0's sign."""
+    wrong = []
+    for dtype in (*FLOATS, *INTEGERS, torch.bool):
+        x, base = torch.randint(0, 200, (2, 3, 40, 77))
+        if dtype == torch.bool:
+            x, base = x > 99, base > 99
+        elif dtype != torch.uint8:
+            x, base = (x - 99) / 7, (base - 99) / 7
+        x, base = x.to(dtype), base.to(dtype)
+        if dtype.is_floating_point:
+            base[0, 0, 1], base[1, 33, 18] = -float("inf"), float("nan")
+        there, at = placed([x, base], how)
+        for place in ((0, 0, 0), (0, 0, 1), (0, 2, 3), (1, 33, 18), (2, 39, 76)):
+            pairs = zip(by_one(there, at[place]), by_one(x, base[place]), strict=True)
+            for i, (got, right) in enumerate(pairs):
+                got = got.cpu()
+                nan = (got != got) & (right != right)
+                if got.dtype != right.dtype or not ((got == right) | nan).all():
+                    wrong.append(f"element {place} of {dtype}, map {i}")
+    print(f"one element for all, {how}: wrong {wrong}", flush=True)
+    return wrong
+
+
 def cost(count):
     """Microseconds of x + y: waited for, in a chain, and to give it."""
     for shape in ((32, 32), (1024, 1024)):
@@ -208,6 +243,7 @@ def main():
         for dtype in (*FLOATS, *INTEGERS):
             wrong += compare(dtype, how)
         wrong += casts(how)
+        wrong += elements(how)
     print(f"compared after {time.perf_counter() - began:.1f} s", flush=True)
     cost(options.count)
     print(komorebi_nn.counters())

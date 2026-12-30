@@ -159,15 +159,12 @@ namespace nn {
             const MapInput& input = block.inputs[step->a];
             const uint32_t bytes = kPageItems << item_shift(output.type);
             const uint32_t in_bytes = kPageItems << item_shift(input.type);
-            const uint32_t held = map_block - kBlockAt + kHeldAt + step->a * 4096;
             for (uint32_t i = 0; i < batch.count; ++i) {
                 const uint8_t* from = (
                     reinterpret_cast<const uint8_t*>(uintptr_t(
-                        input.reading == kHeld
-                            ? held
-                            : walked(input.reading)
-                                ? batch.composed[step->a][i]
-                                : batch.data + areas.inputs[step->a] + i * in_bytes
+                        walked(input.reading)
+                            ? batch.composed[step->a][i]
+                            : batch.data + areas.inputs[step->a] + i * in_bytes
                     ))
                 );
                 uint8_t* to = (
@@ -184,7 +181,11 @@ namespace nn {
                     }
                     const uint32_t shift = item_shift(input.type);
                     uint32_t word = 0;  // a u8 is a 32-bit integer in a register
-                    std::memcpy(&word, from + (at << shift), 1u << shift);
+                    if (input.reading == kHeld) {  // the bits a register has
+                        word = input.address >> (input.type == kBf16 ? 16 : 0);
+                    } else {
+                        std::memcpy(&word, from + (at << shift), 1u << shift);
+                    }
                     std::memcpy(to + n * size, &word, size);
                 }
             }
