@@ -483,7 +483,8 @@ namespace knn::face {
         op(
             m,
             "_scaled_dot_product_fused_attention_overrideable_backward",
-            &attention_backward
+            &attention_backward,
+            kept::Drawn<14, 15>()
         );
     }
 

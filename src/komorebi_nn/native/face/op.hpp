@@ -91,7 +91,7 @@ namespace knn::face {
 
     }  // namespace naming
 
-    template <class R, class... Args, class F>
+    template <class R, class Numbers, class... Args, class F>
     auto named(const char* op, F f) {
         return [op, f](Args... args) -> R {
             naming::Scope scope(op);
@@ -101,7 +101,7 @@ namespace knn::face {
                 return s.str();
             };
             try {
-                return kept::called<R, Args...>(op, f, args...);
+                return kept::called<R, Numbers, Args...>(op, f, args...);
             } catch (const Unsupported&) {
                 return naming::on_cpu<R, Args...>(op, std::forward<Args>(args)...);
             } catch (const OutOfMemory& e) {
@@ -112,14 +112,15 @@ namespace knn::face {
         };
     }
 
-    template <class R, class... Args>
-    void op(torch::Library& m, const char* name, R (*f)(Args...)) {
-        m.impl(name, named<R, Args...>(name, f));
+    // Numbers: which arguments are of a draw.
+    template <class R, class... Args, class Numbers = kept::Drawn<>>
+    void op(torch::Library& m, const char* name, R (*f)(Args...), Numbers = {}) {
+        m.impl(name, named<R, Numbers, Args...>(name, f));
     }
 
     template <class F, class R, class C, class... Args>
     void op_functor(torch::Library& m, const char* name, F f, R (C::*)(Args...) const) {
-        m.impl(name, named<R, Args...>(name, f));
+        m.impl(name, named<R, kept::Drawn<>, Args...>(name, f));
     }
 
     // A lambda, with captures or without.

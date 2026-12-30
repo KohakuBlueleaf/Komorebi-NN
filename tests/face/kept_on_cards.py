@@ -73,6 +73,25 @@ def learned():
     return seen
 
 
+def attended():
+    """Attentions and their gradients: plain, causal with dropout, whose gradient is
+    given its numbers, with a mask, and with fewer heads of keys."""
+    torch.manual_seed(9)
+    q, k, v, g = (torch.randn(2, 4, 96, 32, device="tt", dtype=BF16) for _ in range(4))
+    mask, seen = torch.randn(2, 1, 96, 96, device="tt") > -1, []
+    for few, how in (
+        (4, {}),
+        (4, {"is_causal": True, "dropout_p": 0.3}),
+        (4, {"attn_mask": mask}),
+        (2, {"dropout_p": 0.1, "enable_gqa": True}),
+    ):
+        leaves = [t.detach().requires_grad_() for t in (q, k[:, :few], v[:, :few])]
+        for _ in range(5):
+            a = F.scaled_dot_product_attention(*leaves, **how)
+            seen += [a.detach(), *torch.autograd.grad(a, leaves, g)]
+    return [*seen, torch.rand(7, device="tt")]
+
+
 def written():
     """A weight and its rows written between products that keep a copy of it."""
     torch.manual_seed(2)
@@ -161,7 +180,7 @@ def threads():
 
 
 # Calls of a case given from the kept ones at least: all but the first two of a kind.
-LEAST = {"learned": 24}
+LEAST = {"learned": 24, "attended": 72}
 
 
 def main():
@@ -169,6 +188,7 @@ def main():
     for case in (
         training,
         learned,
+        attended,
         written,
         precision,
         results,
