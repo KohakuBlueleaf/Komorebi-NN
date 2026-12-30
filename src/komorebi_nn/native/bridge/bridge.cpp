@@ -3490,6 +3490,43 @@ namespace knn {
         return to.base;
     }
 
+    namespace {
+
+        // The shape in which a concat of whole tiles is stored: the last dims that are
+        // one line of every part (heads and their width) are one of the result too.
+        // Else `shape`, whose matrices may be so small that they lie in rows.
+        Dims lines_of(
+            const std::vector<Input>& parts, int dim, const Dims& shape, Placement at
+        ) {
+            const int line = line_of(parts[0]), n = shape.size();
+            if (line == 0 || line >= n - 1) {
+                return shape;
+            }
+            int64_t wide = 1, behind = 1;
+            for (int d = line; d < n; ++d) {
+                wide *= shape[d];
+                behind *= d > dim ? shape[d] : 1;
+            }
+            for (const Input& in : parts) {
+                const int64_t size = in.shape()[dim];
+                const bool whole = (
+                    dim >= line ? size * behind % 32 == 0
+                                : dim < line - 1 || size % 32 == 0
+                );
+                if (line_of(in) != line || !whole) {
+                    return shape;
+                }
+            }
+            if (at.kind == Placement::kSplit && at.at >= line) {
+                return shape;
+            }
+            Dims lies(shape.begin(), shape.begin() + line);
+            lies.push_back(wide);
+            return lies;
+        }
+
+    }  // namespace
+
     Input Bridge::concat(Inputs inputs, int dim) {
         require(!inputs.empty(), "concat of no tensors");
         Dims shape = inputs[0].shape();
@@ -3555,9 +3592,12 @@ namespace knn {
             );
         }
         const bool rows = std::all_of(parts.begin(), parts.end(), in_rows);
-        const Input made = (
-            image ? fresh_image(dtype, shape, at) : fresh(dtype, shape, at, rows)
-        );
+        const Dims lies = image ? shape : lines_of(parts, dim, shape, at);
+        Input made = image ? fresh_image(dtype, shape, at)
+                           : Input(fresh(dtype, lies, at, rows && lies == shape));
+        if (lies != shape) {
+            made.view = View::whole(shape);
+        }
         const Operand out = located(made, at);
         with_room([&] {
             device_->concat(from, dim, out);

@@ -697,6 +697,28 @@ namespace knn {
         return in_order(in.view, base) && !matrices;
     }
 
+    int line_of(const Input& in) {
+        const Dims &sizes = in.view.sizes, &steps = in.view.strides;
+        const int n = sizes.size();
+        if (in.base.layout != Layout::tile || in.base.shape.size() < 2) {
+            return n;
+        }
+        int64_t line = 1;
+        for (int d = n - 1; d >= 0; --d) {
+            if (sizes[d] != 1 && steps[d] != line) {
+                return n;
+            }
+            line *= sizes[d];
+            if (line == in.base.shape.back()) {
+                // those of size 1 before it are of the line as well
+                for (; d > 0 && sizes[d - 1] == 1; --d) {
+                }
+                return in.view.offset % line == 0 ? d : n;
+            }
+        }
+        return n;
+    }
+
     bool read_by_row(DType dtype, const Dims& shape) {
         const int rank = shape.size();
         return dtype == DType::u8 && rank > 1 && shape[rank - 2] < 32;

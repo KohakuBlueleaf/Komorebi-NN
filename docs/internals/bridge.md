@@ -52,6 +52,10 @@ view of it that has the asked shape.
 - `map`, `cast` and `normalize` run in the order of what they write in place, else of their first full operand (none
   of its dims broadcast) that is not row-major, else row-major; `concat` in that of its largest part. The result lies
   in it.
+- Where the last dims of all parts of a `concat` are one line of their storages, as heads and their width are, and the
+  parts are whole tiles, they are one line of the result too (`lines_of`): whole pages move. Laid as it is seen it
+  would have matrices of heads x width, a few rows high, and so lie in rows. The gradient of
+  `qkv.view(b, n, 3, heads, d).unbind(2)` is such a call; what reads it reads the projection's tiles.
 - `conv`, `conv_input_grad` and `max_pool` make their images channels last: the matrix [N, H W, C], a row a pixel,
   seen as [N, C, H, W]. Its tiles are full whatever the width, and flattening the pixels for attention is a view.
   `map` and `concat` give an image in this form where the operand they follow has it. So does a `map` of [N, C] over
