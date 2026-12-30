@@ -65,7 +65,7 @@ bank address `address + p / banks * page_bytes`.
   last tiles has no defined value.
 - **row**: dense. Element l of the row-major order is element l % 1024 of page l / 1024.
 
-A new float or bool tensor of two dimensions and more lies in tiles (`CardMemory::layout_of`), one of a single row too, for
+A new float or bool tensor of two dimensions and more lies in tiles (`layout_on_cards`), one of a single row too, for
 products, attention and the norms read tiles; not where its last dimension is 1, nor where tiles would take more than
 twice the pages and 64: 128 x 1 x 1,152 and a vocabulary's logits of one place are dense. 32-bit integers (an index is read by row) and vectors are dense.
 A map's bytes are dense where all its operands of their shape are, and bytes that no operand gives a layout (from the

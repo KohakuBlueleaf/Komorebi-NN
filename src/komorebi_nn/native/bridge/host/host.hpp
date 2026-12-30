@@ -46,9 +46,11 @@ namespace knn::host {
         }
 
         Tensor empty(DType, const Dims&, Placement, bool = false) override;
+        Tensor empty_sum(const Tensor& terms, DType dtype) override;
         void upload(const void*, const Tensor&) override;
         void download(const Tensor&, void*) override;
         void exchange(std::span<const Tensor>, std::span<const Tensor>) override;
+        void combine(std::span<const Tensor>, std::span<const Tensor>) override;
 
         void wait() override {
         }
@@ -216,6 +218,7 @@ namespace knn::host {
         HostDevice* device;
         std::vector<std::vector<char>> parts;  // one a card
         std::vector<int64_t> counted;          // the bytes a card would use
+        Layout on_cards;                       // where a card would have the elements
 
         ~HostStorage() override;
     };

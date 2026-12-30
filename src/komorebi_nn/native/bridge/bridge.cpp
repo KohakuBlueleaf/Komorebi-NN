@@ -547,6 +547,12 @@ namespace knn {
         });
     }
 
+    Tensor Bridge::fresh_sum(const Tensor& terms, DType dtype) {
+        return with_room([&] {
+            return device_->empty_sum(terms, dtype);
+        });
+    }
+
     Operand Bridge::fresh_as(
         const Input& like,
         Placement at,
@@ -649,11 +655,8 @@ namespace knn {
             std::vector<Tensor> terms, sums;
             for (const auto& one : left) {
                 if (one->dtype == dtype) {
-                    const Tensor& own = one->terms;
-                    terms.push_back(own);  // added page by page: the sum lies alike
-                    sums.push_back(
-                        fresh(dtype, own.shape, kSame, own.layout == Layout::row)
-                    );
+                    terms.push_back(one->terms);
+                    sums.push_back(fresh_sum(one->terms, dtype));
                     counters_.exchanged_bytes += (
                         bytes_of(one->terms.dtype, one->terms.count())
                     );
@@ -2308,7 +2311,7 @@ namespace knn {
         std::vector<Tensor> terms, sums;
         for (int k = 0; k < 1 + level; ++k) {
             terms.push_back(fresh(f, stats, Placement::partial()));
-            sums.push_back(fresh(f, stats, kSame));
+            sums.push_back(fresh_sum(terms.back(), f));
         }
         device_->normalize_backward(
             read(grad, 0),
