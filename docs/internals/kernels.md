@@ -508,7 +508,10 @@ the image as it lies and P_s zeros and ones, a one where a row of T is a row of 
   bytes; at a stride of 2 a few of them serve all tiles of a block.
 - P goes in SrcB, whose phases take the fewer bits, and X in SrcA, so at HiFi2 every value of the image arrives as it is.
   The error against float64 is that of the other way.
-- An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched.
+- An inf or a NaN stays in its row, for the matrix unit makes 0 of 0 times either: no other pixel is touched. Seen on a
+  card with products of bf16 at HiFi2, HiFi3 and HiFi4, the zeros in the first factor and in the second: rows of zeros
+  times inf, -inf and NaN gave 0, and with a single one among the zeros they gave the number it meets, 2. One times inf
+  is inf there, and one times NaN is inf too, not NaN.
 - The planner estimates both ways and takes the shorter. Selecting costs compute's time, so wide images at a stride of 1,
   where compute is what is waited for, go the older way. It is for bf16 on the matrix unit and one matrix of b.
 - Movers that make tiles of rows hold up b, which they bring too: at a stride of 2 the time is near the sum of their work
