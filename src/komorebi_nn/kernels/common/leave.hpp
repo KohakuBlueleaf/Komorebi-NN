@@ -160,11 +160,17 @@ namespace nn {
 #endif
         uint32_t word = 0;
         NN_SPAN(kLeaving);
-        return (
+        const bool met = (
             core.flushed(km::kFlushWrites, word_of) &&
             core.flushed(km::kFlushAtomics, word_of) && give(core, mine, 1) &&
             take(core, other, word)
         );
+#if defined(COMPILE_FOR_BRISC)
+        if (met) {
+            behind_of(left_a).bytes = 0;  // the arena is free
+        }
+#endif
+        return met;
     }
 
 }  // namespace nn

@@ -234,7 +234,6 @@ def planned(script):
     assert ran.returncode == 0, f"{ran.returncode}: {ran.stderr[-2000:]}"
 
 
-
 # A load of a program gives up where a buffer still holds a token of a map before it, so
 # a command that takes them goes before each. Loads come of a class of the user's own
 # alone, also in a compiled graph; a formula and a map with rare functions have none.

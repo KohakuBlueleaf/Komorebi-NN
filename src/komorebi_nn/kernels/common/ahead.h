@@ -95,7 +95,8 @@ namespace nn {
             const uint32_t found = (
                 room_beside({words_.at, words_.bytes, 0, 0, 0, 0}, need, all)
             );
-            const bool here = found != kNoRoom && need != all;
+            const bool free = words_.bytes == 0;  // the one before was met, or a load
+            const bool here = free || (found != kNoRoom && need != all);
             at = here ? found : 0;
             return here;
         }

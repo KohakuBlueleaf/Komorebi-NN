@@ -329,7 +329,8 @@ class Local(
                 return false;
             }
             // the last token: this mover is out of the command's room
-            return nn::write_slots(movement, done, freed) && nn::give(movement, freed, 1);
+            return nn::write_slots(movement, done, freed) &&
+                nn::give(movement, freed, 1);
             """,
             takes=[self.done, self.freed],
             on="mover_b",

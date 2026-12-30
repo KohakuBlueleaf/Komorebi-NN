@@ -73,10 +73,12 @@ namespace nn {
     __attribute__((noinline)) bool holds(
         Core& core, uint32_t buffer, uint32_t least, uint32_t most
     ) {
-        return core.wait([&] {
+        const auto ready = [&] {
             const uint32_t there = unread(buffer);
             return there >= least && there <= most;
-        });
+        };
+        invalidate_l1_cache();
+        return ready() || core.wait(ready);  // mostly it is: a wait's set-up is long
     }
 
     // This CPU pushes a token, one word; false: gave up.

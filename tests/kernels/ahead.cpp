@@ -490,10 +490,7 @@ namespace {
                         if (!abort_[n]) {
                             pop(core.left_b);
                             push(core.left_a, n);
-                            // compute may still be in it
-                            core.behind = {
-                                0, broken("compute") ? 0 : kArena, 0, 0, 0, 0
-                            };
+                            core.behind = {};
                         }
                     } else {
                         ++out;  // mover B's last, once it is out of the block
@@ -628,7 +625,9 @@ namespace {
                     if (!abort_[n]) {
                         push(core.done, 0);
                     }
-                    for (uint32_t turn = random_() % 6; turn != 0; --turn) {
+                    // a command that meets: mover B comes long after its last look
+                    uint32_t turn = p.kind == kMeets ? 0 : random_() % 6;
+                    for (; turn != 0; --turn) {
                         co_await When{nullptr};  // unpack and math, in the block still
                         look(core, at - 1, n, 0, kBlock);
                     }
