@@ -378,6 +378,21 @@ int nn_plan_concat(
     });
 }
 
+// Words: the input, the output, the input's place in it.
+int nn_plan_pad(
+    const int64_t* words, uint32_t value, uint32_t cores, uint32_t scratch
+) {
+    const View from = view_of(words), to = view_of(words);
+    const std::vector<int64_t> before(words, words + to.sizes.size());
+    return planned(cores, scratch, [&](const Card& card) {
+        touches(from.store, true, false);
+        touches(to.store, false, true);
+        if (!plan_pad(from, before, to, value, card, commands)) {
+            throw std::invalid_argument("a pad that is not whole pages");
+        }
+    });
+}
+
 int nn_plan_gather(const int64_t* words, int dim, uint32_t cores, uint32_t scratch) {
     const View from = view_of(words), index = view_of(words), to = view_of(words);
     return planned(cores, scratch, [&](const Card& card) {

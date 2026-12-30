@@ -172,6 +172,7 @@ namespace knn::host {
         void write(WriteOp, const Operand&, const Operand&) override;
         Tensor relabel(const Tensor&, const Dims&, Placement) override;
         void concat(Operands, int, const Operand&) override;
+        void pad(const Operand&, const Dims&, double, const Tensor&) override;
         void gather(const Operand&, const Operand&, int, const Tensor&) override;
         void scatter(
             ScatterOp, const Tensor&, const Operand&, const Operand&, int

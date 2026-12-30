@@ -216,7 +216,11 @@ namespace nn {
                     if (from.page != held) {  // one that is repeated comes in a row
                         held = from.page;
                         in = data;
-                        this->ask(part->from, held, 1, bytes, in);
+                        if (held == kValuePage) {
+                            fill(in, bytes, part->from);
+                        } else {
+                            this->ask(part->from, held, 1, bytes, in);
+                        }
                         data += bytes;
                     }
                     if (to.page != page || in != out) {
@@ -249,6 +253,17 @@ namespace nn {
 
     private:
         static constexpr uint32_t kNone = ~0u;  // no page's number
+
+        // `value` in every word of a page at `to`.
+        static __attribute__((noinline)) void fill(
+            uint32_t to, uint32_t bytes, uint32_t value
+        ) {
+            for (const uint32_t end = to + bytes; to != end; to += 32) {
+                volatile uint32_t* const at = l1_words(to);
+                at[0] = at[1] = at[2] = at[3] = value;
+                at[4] = at[5] = at[6] = at[7] = value;
+            }
+        }
 
         using Rounds<Core, Way>::core_;
         using Rounds<Core, Way>::arena_;

@@ -871,6 +871,63 @@ namespace nn::plan {
         return true;
     }
 
+    // All of `to`: `from` at place `before`, `word` in every four bytes around it; one
+    // command, or false where one of these is not whole pages.
+    inline bool plan_pad(
+        const View& from,
+        const std::vector<int64_t>& before,
+        const View& to,
+        uint32_t word,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        std::vector<PagePart> parts;
+        const auto add = [&](const View* source, const View& target) {
+            Move move;
+            const Shape shape = shape_move(
+                target.sizes, source ? *source : target, target, {}, move
+            );
+            if (shape == Shape::empty) {
+                return true;
+            }
+            if (shape == Shape::crossing || !whole_pages(move)) {
+                return false;
+            }
+            std::optional<PagePart> part = part_of(move);
+            if (part && source == nullptr) {
+                part->from = word;
+                part->first_from = kValuePage;
+                part->source = {1, {{INT32_MAX, 0}, {INT32_MAX, 0}, {INT32_MAX, 0}}};
+            }
+            if (part) {
+                parts.push_back(*part);
+            }
+            return part.has_value();
+        };
+        // around the place that is left: what lies before and behind it, a dim at a
+        // time
+        View rest = to;
+        for (size_t d = 0; d < before.size(); ++d) {
+            const int64_t behind = before[d] + from.sizes[d];
+            View one = rest;
+            one.sizes[d] = before[d];
+            View other = rest;
+            other.sizes[d] = to.sizes[d] - behind;
+            other.offset += behind * to.strides[d];
+            if (!add(nullptr, one) || !add(nullptr, other)) {
+                return false;
+            }
+            rest.sizes[d] = from.sizes[d];
+            rest.offset += before[d] * to.strides[d];
+        }
+        if (!add(&from, rest) || parts.size() > kMostMoveParts) {
+            return false;
+        }
+        const uint32_t bytes = kPageItems << item_shift(to.store.type);
+        commands.push_back(pages_command(parts, bytes, card));
+        return true;
+    }
+
     // The inputs side by side along `dim` of `to`; those alike in one command.
     inline void plan_concat(
         const std::vector<View>& inputs,

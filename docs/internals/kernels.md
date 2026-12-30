@@ -191,6 +191,9 @@ are no blocks: they are a way of the map's movers (`Kernel::move_pages`, `plan/p
   for that id's reads itself, and writes.
 - A page that a batch needs several times is read once: one tile repeated to 5,120 is about three
   reads a core of its bank.
+- A part may be of a value, not of a source (`kValuePage`): mover A fills one page a batch, which
+  is written wherever the part goes. A pad by whole tiles is so one command (`plan_pad`), 3.7 us for
+  a tile where a fill and a move took 7.7.
 - The next command begins while the last batches are still written, as a map's does (`Way`), so a
   small move in a row of others takes about 2.7 us.
 

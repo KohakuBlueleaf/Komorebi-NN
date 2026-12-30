@@ -6,6 +6,7 @@
 #include <ATen/ops/_reshape_alias_native.h>
 #include <ATen/ops/_to_copy_native.h>
 #include <ATen/ops/as_strided_native.h>
+#include <ATen/ops/constant_pad_nd_compositeexplicitautograd_dispatch.h>
 #include <ATen/ops/is_set_to_native.h>
 #include <ATen/ops/set_native.h>
 #include <ATen/ops/unfold_native.h>
@@ -649,6 +650,45 @@ namespace knn::face {
             return make(laid_as(shape, in), sizes, self.scalar_type());
         }
 
+        T constant_pad(const T& self, Ints pad, const at::Scalar& value) {
+            const auto type = self.scalar_type();
+            const int64_t n = self.dim(), given = pad.size() / 2;
+            // a value the type holds, and of the types that a storage holds as they are
+            const bool kept = (
+                type == at::kBFloat16 || type == at::kFloat || type == at::kBool ||
+                (
+                    type == at::kInt && value.isIntegral(true) &&
+                    std::abs(value.toDouble()) <= INT32_MAX
+                ) ||
+                (
+                    type == at::kByte && value.isIntegral(true) &&
+                    value.toDouble() >= 0 && value.toDouble() <= 255
+                )
+            );
+            if (kept && !value.isComplex() && pad.size() % 2 == 0 && given <= n &&
+                std::all_of(
+                    pad.begin(),
+                    pad.end(),
+                    [](int64_t p) {
+                        return p >= 0;
+                    }
+                ) &&
+                self.suggest_memory_format() == at::MemoryFormat::Contiguous) {
+                std::vector<int64_t> before(n), sizes = self.sizes().vec();
+                for (int64_t i = 0; i < given; ++i) {
+                    before[n - 1 - i] = pad[2 * i];
+                    sizes[n - 1 - i] += pad[2 * i] + pad[2 * i + 1];
+                }
+                const double v = type == at::kBool ? value.toBool() : value.toDouble();
+                if (const Tensor out = (bridge().pad(
+                    elements(self), dims(before), dims(sizes), v
+                ))) {
+                    return make(out, sizes, type);
+                }
+            }
+            return at::compositeexplicitautograd::constant_pad_nd(self, pad, value);
+        }
+
         T roll(const T& self, Ints shifts, Ints rolled) {
             if (rolled.empty()) {
                 TORCH_CHECK(shifts.size() == 1, "shifts and dimensions must align");
@@ -793,6 +833,7 @@ namespace knn::face {
         op(m, "unfold_backward", &unfold_backward);
         op(m, "flip", &flip);
         op(m, "repeat", &repeat);
+        op(m, "constant_pad_nd", &constant_pad);
         op(m, "roll", &roll);
         op(m, "cat.out", &cat_out);
         op(m, "stack", &stack);

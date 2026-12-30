@@ -376,6 +376,9 @@ namespace knn {
             WriteOp op, const Tensor& target, const View& view, const Input& value
         );
         Input concat(Inputs inputs, int dim);
+        // `in` at place `before` of a tensor of `shape`, `value` around it; null where
+        // that is not made at once: other than whole tiles, or split along such a dim.
+        Tensor pad(const Input& in, const Dims& before, const Dims& shape, double value);
         // As Device::gather(). An index out of range raises at the result's next use.
         Input gather(const Input& in, int dim, const Input& index);
 

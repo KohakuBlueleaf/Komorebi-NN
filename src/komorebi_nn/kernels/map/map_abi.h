@@ -125,11 +125,13 @@ namespace nn {
     // Whole pages from storage to storage: a MapHead of no outputs, then `inputs`
     // parts like this one; `pages` are those of all, `made` the bytes of one.
     struct PagePart {
-        uint32_t from, to;              // bank addresses
+        uint32_t from, to;              // bank addresses, or `from` a page's every word
         uint32_t first_from, first_to;  // the first page's numbers in the storages
         uint32_t pages;
         Jumps source, target;
     };
+
+    constexpr uint32_t kValuePage = ~1u;  // PagePart.first_from: `from` is a value
 
     constexpr uint32_t kMostMoveParts = (
         (kBlockBytes - sizeof(MapHead)) / sizeof(PagePart)

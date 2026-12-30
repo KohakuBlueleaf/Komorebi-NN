@@ -572,6 +572,11 @@ namespace knn {
             const Tensor& in, const Dims& shape, Placement placement
         ) = 0;
         virtual void concat(Operands inputs, int dim, const Operand& out) = 0;
+        // out = in at place `before`, `value` in the elements around it. Along a dim
+        // where it is longer than in, out is on every card whole.
+        virtual void pad(
+            const Operand& in, const Dims& before, double value, const Tensor& out
+        ) = 0;
         // out[.., i, ..] = in[.., index[.., i, ..], ..] along `dim`. index: i32, in's
         // rank; its other dims are in's, or 1 (one index for a whole row, plane, ..).
         // An index outside 0 .. n - 1 fails the call, naming the index and n.
