@@ -373,8 +373,26 @@ namespace {
         );
     }
 
-    // Lets the cores' transfers land: reads in any order, writes in their own; a wake
-    // has a command buffer of its own and may overtake the writes given before it.
+    // Which transfer of a mover lands next: reads in any order, a core's own zeros
+    // mostly last; writes in their own, but a wake has a command buffer of its own and
+    // often overtakes the writes given before it.
+    size_t lands_next(
+        const std::deque<grid::Transfer>& list, bool read, std::mt19937& random
+    ) {
+        const size_t some = std::min<size_t>(8, list.size()), at = random() % some;
+        if (read) {
+            const bool zeros = (list[at].from & grid::kDram) == 0;
+            return zeros && random() % 8 != 0 ? list.size() : at;
+        }
+        for (size_t i = 0; i < some && random() % 4 != 0; ++i) {
+            if (list[i].bytes == 0) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    // Lets the cores' transfers land.
     void land(
         grid::Core* cores, uint32_t count, std::atomic<bool>& over, uint32_t seed
     ) {
@@ -396,8 +414,10 @@ namespace {
                     if (list.empty()) {
                         continue;
                     }
-                    size_t at = random() % std::min<size_t>(8, list.size());
-                    at = read || list[at].bytes == 0 ? at : 0;
+                    const size_t at = lands_next(list, read, random);
+                    if (at == list.size()) {
+                        continue;
+                    }
                     const grid::Transfer now = list[at];
                     if (now.bytes == 0) {
                         reinterpret_cast<std::atomic<uint32_t>*>(place(now.to))
@@ -531,7 +551,7 @@ int main(int count, char** given) {
         std::vector<std::thread> nocs, cpus;
         for (uint32_t i = 0; i < 2; ++i) {
             nocs.emplace_back(
-                land, grid_cores.get(), cores, std::ref(over), trial * 2 + i
+                land, grid_cores.get(), cores, std::ref(over), (first + trial) * 2 + i
             );
         }
         for (uint32_t core = 0; core < cores; ++core) {

@@ -5,7 +5,8 @@ kernel each way) and composed of matmul and softmax:
 
 Each time is the median of 9 runs of several calls in a row, waited for at their end,
 over the number of calls. The first shape is that of examples/diffusion.py. Then the
-kernel's output alone at more shapes: a call that is waited for, and one among 24."""
+kernel's output alone at more shapes: a call that is waited for, one among 24, and one
+of 24 that each take the output before as their queries."""
 
 import argparse
 import math
@@ -22,7 +23,7 @@ SHAPES = [
     ((2, 10, 4096, 77, 64), 8),
     ((2, 10, 4096, 4096, 64), 1),
 ]
-# heads, queries, keys, 64 wide
+# heads, queries, keys, 64 wide; then the same with is_causal
 FORWARD = [
     (10, 1, 128),
     (10, 1, 1024),
@@ -37,6 +38,7 @@ FORWARD = [
     (10, 1024, 1024),
     (10, 4096, 4096),
 ]
+CAUSAL = [(8, 512, 512), (12, 1024, 1024), (96, 1024, 1024), (16, 2048, 2048)]
 
 
 def composed(q, k, v):
@@ -46,20 +48,27 @@ def composed(q, k, v):
 
 
 def outputs(device, wait):
-    """Prints a line for each of FORWARD."""
+    """Prints a line for each of FORWARD and CAUSAL."""
 
-    def median(calls):
+    def median(causal, calls, chained=False):
         times = []
         for _ in range(9):
             wait()
             began = time.perf_counter()
-            made = [F.scaled_dot_product_attention(*inputs) for _ in range(calls)]
+            made = [inputs[0]]
+            for _ in range(calls):
+                q = made[-1 if chained else 0]
+                made.append(
+                    F.scaled_dot_product_attention(q, *inputs[1:], is_causal=causal)
+                )
             wait()
             times.append((time.perf_counter() - began) / calls * 1e6)
             del made
         return statistics.median(times)
 
-    for heads, queries, keys in FORWARD:
+    shapes = [(*shape, False) for shape in FORWARD]
+    shapes += [(*shape, True) for shape in CAUSAL]
+    for heads, queries, keys, causal in shapes:
         inputs = [
             torch.randn(1, n, heads * 64)
             .to(device, torch.bfloat16)
@@ -67,10 +76,12 @@ def outputs(device, wait):
             .transpose(1, 2)
             for n in (queries, keys, keys)
         ]
-        median(3)
+        median(causal, 3)
         print(
-            f"{heads} x {queries} x {keys}: waited for {median(1):.1f} us, "
-            f"in a row {median(24):.1f} us",
+            f"{heads} x {queries} x {keys}{' causal' * causal}: "
+            f"waited for {median(causal, 1):.1f} us, "
+            f"in a row {median(causal, 24):.1f} us, "
+            f"each after the one before {median(causal, 24, True):.1f} us",
             flush=True,
         )
 
