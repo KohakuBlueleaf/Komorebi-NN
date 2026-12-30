@@ -428,8 +428,8 @@ namespace nn::plan {
         }
 
     private:
-        // Copies a part of a table to its room there, or throws: a longer one would go on
-        // in the next part, and cores would copy other rows.
+        // Copies a part of a table to its room there, or throws: a longer one would go
+        // on in the next part, and cores would copy other rows.
         void put(
             const std::vector<uint32_t>& part,
             std::vector<uint32_t>& table,
