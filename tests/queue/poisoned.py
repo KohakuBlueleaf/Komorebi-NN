@@ -380,6 +380,21 @@ def scans(draw):
     return f"{kind} {sizes} dim {d}", [values(sizes, dtype)], call
 
 
+def tile_scans(draw):
+    """Along either side of matrices of several tiles, in and out of either type."""
+    lead = draw.choice(([], [3], [2, 5]))
+    sizes = [*lead, draw.choice((40, 64, 200)), draw.choice((33, 96, 300))]
+    dtype, made = floats(draw), floats(draw)
+    d, kind = draw.choice((-1, -2)), draw.choice(("cumsum", "cumprod"))
+    x = values(sizes, dtype)
+    x = x if kind == "cumsum" else 1 + x / 64  # products that neither end nor overflow
+
+    def call(x):  # the CPU's check stays in float64
+        return [getattr(x, kind)(d, dtype=made if x.dtype == dtype else x.dtype)]
+
+    return f"{kind} {sizes} dim {d} into {str(made)[6:]}", [x], call
+
+
 def places(draw):
     sizes, dtype = shape(draw, draw.choice((1, 2, 3)), 1 << 16), draw.choice((F32, I32))
     x = values(sizes, dtype)
@@ -478,6 +493,7 @@ FAMILIES = {
     "scatter": scatters,
     "sort": sorts,
     "scan": scans,
+    "tile scan": tile_scans,
     "nonzero": places,
     "pool": pools,
     "resize": resizings,
