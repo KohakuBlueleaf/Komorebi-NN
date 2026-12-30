@@ -350,21 +350,26 @@ namespace nn {
             return packed();
         }
 
-        // The chunk's a: each tile a sum of patterns of zeros and ones times tiles of
-        // the source, at `from`, whose values this leaves as they are.
+        // The chunk's tiles of what is gathered: each a sum of patterns of zeros and
+        // ones times tiles of the source at `from`, whose values stay as they are.
         __attribute__((noinline)) bool select(const Chunk& chunk, uint32_t from) {
             settle();
+            const bool of_b = p_.gather == kOfB;
             // Math reads the table's counts too, and has no buffer's address, so not
             // the arena's either: unpack tells it where.
-            uint32_t table = arena_ + part_at(p_, chunk.block.row_block);
+            uint32_t table = (
+                of_b ? from + p_.at_table : arena_ + part_at(p_, chunk.block.row_block)
+            );
             UNPACK((compute_.hand(ckernel::ThreadId::MathThreadId, table)));
             MATH((table = compute_.handed(ckernel::ThreadId::UnpackThreadId)));
             invalidate_l1_cache();
             const uint32_t left = formats_.b4, right = formats_.a[0];
             const uint32_t patterns = table + p_.patterns;
-            const uint32_t channels = chunk.channels.count;
-            const uint32_t tiles = chunk.block.rows.count * chunk.taps.count;
-            const uint32_t line = channels * tile_bytes(kBf16);
+            const Band& columns = chunk.block.columns;
+            const Band held = of_b ? channels_of(p_, columns) : chunk.channels;
+            const uint32_t lines = of_b ? chunk.channels.count : chunk.block.rows.count;
+            const uint32_t taps = of_b ? p_.fan : chunk.taps.count;
+            const uint32_t line = held.count * tile_bytes(kBf16);
             const uint32_t* at = (reinterpret_cast<const uint32_t*>(uintptr_t(table)));
 #if !defined(TRISC_PACK)
             at += at[chunk.piece];
@@ -372,16 +377,26 @@ namespace nn {
 #endif
             set_formats(left, right, right);
             pack_reconfig_l1_acc(0);
-            write_at(right, arena_ + p_.at_turned);
+            write_at(right, arena_ + (of_b ? p_.at_turned_b : p_.at_turned));
             uint32_t shape = 0;
-            for (uint32_t tile = 0; tile < tiles; ++tile) {
+            for (uint32_t tile = 0; tile < lines * taps; ++tile) {
 #if defined(TRISC_PACK)
                 const uint32_t count = 0;  // not pack's, which does not wait for them
 #else
                 const uint32_t count = *at++;
 #endif
-                for (uint32_t c = 0; c < channels; c += kDstTiles) {
-                    const uint32_t some = channels - c;
+                // Its channels side by side, or those of b's columns `taps` apart.
+                uint32_t c = 0, end = held.count, to = tile * end, step = 1;
+                if (of_b) {
+                    const uint32_t row = tile / taps, tap = tile - row * taps;
+                    const uint32_t before = columns.first - held.first * taps;
+                    c = tap < before;
+                    end -= (end - 1) * taps + tap >= before + columns.count;
+                    to = (tap - before) * lines + row;
+                    step = taps * lines;
+                }
+                for (; c < end; c += kDstTiles) {
+                    const uint32_t some = end - c;
                     const uint32_t wide = some < kDstTiles ? some : kDstTiles;
                     if (wide != shape) {
                         shape = wide;
@@ -404,7 +419,7 @@ namespace nn {
                     tile_regs_commit();
                     tile_regs_wait();
                     for (uint32_t i = 0; i < wide; ++i) {
-                        pack_tile<true>(i, right, tile * channels + c + i);
+                        pack_tile<true>(i, right, to + (c + i) * step);
                     }
                     tile_regs_release();
                 }
@@ -634,15 +649,11 @@ namespace nn {
         bool multiply(const Chunk& chunk, uint32_t at, bool more, bool plus) {
             const uint32_t rows = chunk.block.rows.count, inner = chunk.inner();
             const uint32_t columns = chunk.block.columns.count;
-            const uint32_t each = uint32_t(p_.block_t) * p_.block_c;
             uint32_t a = (
-                arena_ + p_.at_a +
-                at / served(p_, p_.held_a) % p_.slots_a * chunk_of_a(p_)
+                arena_ + p_.at_a + at / served(p_, p_.held_a) % p_.slots_a * p_.chunk_a
             );
-            const uint32_t b = (
-                arena_ + p_.at_b +
-                at / served(p_, p_.held_b) % p_.slots_b * p_.block_n * each *
-                    tile_bytes(p_.b.type)
+            uint32_t b = (
+                arena_ + p_.at_b + at / served(p_, p_.held_b) % p_.slots_b * p_.chunk_b
             );
             const bool wide_sums = p_.fidelity == kVector;
             if (wide_sums || p_.a.turned) {
@@ -659,13 +670,23 @@ namespace nn {
             if (wide_sums) {
                 return multiply_wide(chunk, a, b, more);
             }
-            if (p_.selects) {
+            if (selects_a(p_)) {
                 if (
                     !NN_TIMED(kChunkA, feed_a_.need(compute_, 1)) || !select(chunk, a)
                 ) {
                     return false;
                 }
                 a = arena_ + p_.at_turned;
+            }
+            if (selects_b(p_)) {
+                // One chunk may serve many blocks, and is selected for the first.
+                if (
+                    at % served(p_, p_.held_b) == 0 &&
+                    (!NN_TIMED(kChunkB, feed_b_.need(compute_, 1)) || !select(chunk, b))
+                ) {
+                    return false;
+                }
+                b = arena_ + p_.at_turned_b;
             }
             if (p_.a.turned) {
                 if (!turn(a, rows * inner)) {
