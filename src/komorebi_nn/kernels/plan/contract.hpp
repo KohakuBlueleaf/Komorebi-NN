@@ -456,9 +456,6 @@ namespace nn::plan {
         } else {
             sends.b = cast(p.share_x, p.share_y);
         }
-        if (is_block_float(p.b.type)) {
-            sends.b *= double(tile_bytes(p.b.type)) / tile_bytes(kBf16);
-        }
         return sends;
     }
 
