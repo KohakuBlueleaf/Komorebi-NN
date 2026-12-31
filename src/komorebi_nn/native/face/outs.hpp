@@ -42,10 +42,24 @@ namespace knn::face::outs {
         std::deque<std::vector<at::Tensor>> lists_;
     };
 
+    // Whether a caller gave `out`, one of a call's Tensor&. One that torch's functional
+    // form has just made has no Python object.
+    template <class... Args>
+    bool by_caller(const at::Tensor& out, const std::type_identity_t<Args>&... args) {
+        // torch's in-place form gives an input's own handle
+        const auto is_out = [&]<class T>(std::type_identity<T>, const void* arg) {
+            return std::is_same_v<T, const at::Tensor&> && arg == &out;
+        };
+        return out.unsafeGetTensorImpl()->pyobj_slot()->load_pyobj() != nullptr &&
+            !(is_out(std::type_identity<Args>{}, &args) || ...);
+    }
+
     // Raises what torch does of a call that is given its results, the Tensor& of its
-    // arguments; ask: torch's own function, or null.
+    // arguments; ask: torch's own function, or null. Out of line: few calls come here.
     template <class R, class... Args>
-    void check(R (*ask)(Args...), std::type_identity_t<Args>&... args) {
+    [[gnu::noinline, gnu::cold]] void ask_torch(
+        R (*ask)(Args...), std::type_identity_t<Args>&... args
+    ) {
         const auto one = []<class T>(std::type_identity<T>, const auto& arg) {
             if constexpr (std::is_same_v<T, at::Tensor&>) {
                 at::assert_no_internal_overlap(arg);
@@ -55,6 +69,20 @@ namespace knn::face::outs {
         if (ask != nullptr) {
             Shadows shadow;
             ask(shadow(args)...);
+        }
+    }
+
+    // The same for a call whose results a caller gave: any other torch has checked.
+    template <class R, class... Args>
+    void check(R (*ask)(Args...), std::type_identity_t<Args>&... args) {
+        const auto given = [&]<class T>(std::type_identity<T>, const auto& arg) {
+            if constexpr (std::is_same_v<T, at::Tensor&>) {
+                return by_caller<Args...>(arg, args...);
+            }
+            return false;
+        };
+        if ((given(std::type_identity<Args>{}, args) || ...)) {
+            ask_torch(ask, args...);
         }
     }
 

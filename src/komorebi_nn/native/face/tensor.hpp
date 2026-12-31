@@ -148,9 +148,8 @@ namespace knn::face {
         const std::function<Value(Value, Value)>& f
     );
 
-    // Resizes an out= argument as torch does; throws InputResized where it is an input
-    // of the call as well, which may be still to be read. Raises where torch does not
-    // cast a result of `type` to its dtype.
+    // Resizes an out= argument as torch does: throws InputResized where it is an input
+    // as well, and raises where a result of `type` is not cast to its dtype.
     void fit(
         const at::Tensor& out,
         at::IntArrayRef sizes,
@@ -163,7 +162,6 @@ namespace knn::face {
     struct Reads {
         bool (*among)(const void* args, const at::Tensor& t) = nullptr;
         const void* args = nullptr;
-        bool within = false;  // another call of ours, or torch's part of one
     };
 
     Reads& current_reads();

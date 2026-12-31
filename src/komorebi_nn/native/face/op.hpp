@@ -106,9 +106,8 @@ namespace knn::face {
             const Reads read;
 
             explicit Scope(const char* op, Reads reads = {}) :
-                before(std::exchange(current_op(), op)), read(current_reads()) {
-                reads.within = read.among != nullptr;
-                current_reads() = reads;
+                before(std::exchange(current_op(), op)),
+                read(std::exchange(current_reads(), reads)) {
             }
 
             ~Scope() {
@@ -187,8 +186,8 @@ namespace knn::face {
         };
     }
 
-    // The kernel f. A call that is given its results is checked first, where f runs for
-    // it (not for a kept one) and nothing of ours or torch's has checked it before.
+    // The kernel f. A call whose results a caller gave is checked first, where f runs
+    // for it: a kept one has been.
     template <class R, class Numbers, class... Args, class F>
     void add_kernel(torch::Library& m, const char* name, F f) {
         if constexpr ((std::is_same_v<Args, at::Tensor&> || ...)) {
@@ -199,9 +198,7 @@ namespace knn::face {
                     )
                 );
                 const auto checked = [f, ask](Args... args) -> R {
-                    if (!current_reads().within) {
-                        outs::check(ask, args...);
-                    }
+                    outs::check(ask, args...);
                     return f(std::forward<Args>(args)...);
                 };
                 m.impl(name, named<R, Numbers, Args...>(name, checked));

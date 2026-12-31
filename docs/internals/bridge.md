@@ -307,9 +307,9 @@ whether its dtype can hold what comes and whether it overlaps an input, and chec
 sizes its results by `fit(out, sizes, type)`. For the checks of the 226 structured operators `face/outs.cpp` asks
 torch's own function (`at::meta::cat_outf` and so on) with the call's tensors as they are but without values.
 
-It is asked only where the kernel runs and nothing has checked the call before: not for a kept call, nor for a
-functional form, which torch or `whole.cpp` has checked. A call with `out=` or in place that is made anew takes 1 to 6
-us longer so, of about 40.
+It is asked only for a result that a caller gave, and where the kernel runs (not for a kept call). torch's functional and
+in-place forms have checked the call before they come to the same kernel: the result that the first has just made has
+no Python object, and the second gives one handle as the input and as the result (`outs::by_caller`).
 
 A result that is an input as well and takes other sizes, where torch lets it, is made into a new tensor first
 (`made_anew`): torch resizes the input and then reads past its end.
