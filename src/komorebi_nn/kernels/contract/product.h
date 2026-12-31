@@ -6,7 +6,6 @@
 #include <stdint.h>
 
 #include "../common/nn_abi.h"
-#include "../common/tail.h"
 
 namespace nn {
 
@@ -58,8 +57,9 @@ namespace nn {
         uint8_t gather;  // a Gathered
         uint8_t adds;    // 1: the result is a sum with `plus`, whose pages lie as out's
         uint8_t plus_type;
-        Tail tail;       // the result is this function of the sums
-        uint8_t pairs;   // 0 or 1
+        uint8_t ends;  // what the formula behind this takes a result; 0: none (Ends)
+        // 1: of two sums. Dst's tiles that it takes beside them, for all in turns.
+        uint8_t pairs : 4, spares : 4;
         uint8_t ahead;   // chunks of b still to come when a block's `plus` is asked for
         uint32_t plus;   // its address
         // With `scaled`: a dense line of bf16, 32 factors a column. The first column's
@@ -70,7 +70,7 @@ namespace nn {
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).
         // With `pairs` a column of the result is made of two of sums side by side, b's
-        // and gate's: the first times `tail` of the second. `columns` counts the sums'.
+        // and gate's: the formula is of the two. `columns` counts the sums'.
         uint32_t rows, columns, channels;
         uint32_t taps;
         uint32_t runs;    // products one after the other, spread over the cells

@@ -8,11 +8,13 @@ memory nothing had written. Prints each such case, and those far from the CPU's.
 
 import argparse
 import collections
+import itertools
 import math
 import random
 import runpy
 import sys
 import time
+import types
 from pathlib import Path
 
 import torch
@@ -24,7 +26,15 @@ import komorebi_nn
 F32, BF16, I32 = torch.float32, torch.bfloat16, torch.int32
 FILLS = {"nan": math.nan, "1e30": 1e30}
 SIZES = (1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 40, 63, 64, 65, 77, 128, 200, 256, 300)
+NUMBERS = itertools.count()
 TAILS = ("silu", "gelu", "relu")  # nn::Tail's, from 1 on
+
+
+def joined(call):
+    """`call` compiled, by its own code object: dynamo makes at most eight of one."""
+    code = call.__code__.replace(co_name=f"{call.__name__}_{next(NUMBERS)}")
+    own = types.FunctionType(code, call.__globals__, None, None, call.__closure__)
+    return torch.compile(own, backend="tt")
 
 
 def shape(draw, rank, most=1 << 18, sizes=SIZES):
@@ -143,7 +153,7 @@ def products(draw):
 
         def gated(a, b, more, gate):
             if a.device.type != "cpu":
-                return [komorebi_nn._C.product(a, b, None, more, None, scale=gate)]
+                return [komorebi_nn._C.product(a, b, None, more, scale=gate)]
             return [(a.float() @ b.float() * gate + more).to(a.dtype)]
 
         what = f"matmul gated {list(a.shape)} {list(b.shape)} {rows}"
@@ -152,11 +162,14 @@ def products(draw):
         tail = draw.choice(("silu", "gelu", "relu"))
         both = [a, b, *draw.choice(([], [values([deep, wide], dtype)]))]
 
-        def ended(a, b, *gate):
-            if a.device.type != "cpu":
-                return [komorebi_nn._C.product(a, b, None, None, tail, *gate)]
+        def plain(a, b, *gate):
             end = getattr(torch.nn.functional, tail)
             return [(a @ b) * end(a @ gate[0]) if gate else end(a @ b)]
+
+        on_card = joined(plain)
+
+        def ended(a, *weights):
+            return (plain if a.device.type == "cpu" else on_card)(a, *weights)
 
         what = f"matmul {list(a.shape)} {list(b.shape)}, {tail} of {len(both) - 1}"
         return what, both, ended

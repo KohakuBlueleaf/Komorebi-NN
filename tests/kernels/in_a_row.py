@@ -6,7 +6,9 @@ The plans' host checks miss such faults. Through the card queue; one again: --se
 
 import argparse
 import collections
+import itertools
 import time
+import types
 
 import torch
 import torch.nn.functional as F
@@ -14,7 +16,15 @@ import torch.nn.functional as F
 import komorebi_nn
 
 LAST = torch.channels_last
+NUMBERS = itertools.count()
 DTYPES = {torch.float32: 2e-3, torch.bfloat16: 5e-2}  # and the error allowed
+
+
+def joined(call):
+    """`call` compiled, by its own code object: dynamo makes at most eight of one."""
+    code = call.__code__.replace(co_name=f"{call.__name__}_{next(NUMBERS)}")
+    own = types.FunctionType(code, call.__globals__, None, None, call.__closure__)
+    return torch.compile(own, backend="tt")
 
 
 class Draw:
@@ -53,11 +63,14 @@ def product(draw):
     if draw.of(True, False):  # one that ends its result, with a second weight or not
         tail, gated = draw.of("silu", "gelu", "relu"), draw.of(True, False)
 
-        def ended(x, y, *gate):
-            if x.device.type != "cpu":
-                return komorebi_nn._C.product(x, y, None, None, tail, *gate)
+        def plain(x, y, *gate):
             end = getattr(F, tail)
             return (x @ y) * end(x @ gate[0]) if gate else end(x @ y)
+
+        on_card = joined(plain)
+
+        def ended(x, *weights):
+            return (plain if x.device.type == "cpu" else on_card)(x, *weights)
 
         weights = [draw.normal(c, o) / c**0.5 for _ in range(1 + gated)]
         what = f"matmul to {o}, {tail}{' of a gate' * gated}"

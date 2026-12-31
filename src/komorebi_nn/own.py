@@ -45,6 +45,7 @@ import copy
 import functools
 import importlib
 import inspect
+import sys
 import threading
 from collections import OrderedDict
 
@@ -54,6 +55,7 @@ from komorebi.device import mock
 from komorebi.dsl.compiler import handler_methods
 from komorebi.dsl.front.front import TileFunction, constants_of
 from komorebi.dsl.threads.regular.reader import tensors_of
+from komorebi.program import several
 from komorebi.program.addon.code import RoomError
 
 from komorebi_nn import _C, own_sizes
@@ -64,7 +66,9 @@ DTYPES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 # Bytes of every bank for the programs of kernels: a Product's parts are 41 KB, and the
 # commands' words name 42 programs beside the device's own (62 less its overlays' last).
 RESERVE = 4 << 20
-CALLS = 4096  # the shapes whose words a program keeps
+CALLS = 4096  # the shapes whose words a kernel keeps
+# The device's fields in which one command leaves words for the next (Local).
+LASTING = ("kFieldCells", "kFieldMail", "kFieldFlow", "kFieldLeftA")
 
 
 class Example(km.Program):
@@ -109,6 +113,14 @@ def example(cards, own):
     # now, not when Python collects it: a load wants the memory of all cards alike
     made.free()
     return made.lowered
+
+
+def free_bytes(own):
+    """The bytes that a class may take of a core's memory, where the fields of the
+    device's program `own` lie, before the first of LASTING."""
+    fields = sorted(own.buffers, key=lambda field: field.index)
+    placed, _ = several.buffer_layout(several.program_cbs(fields), 0)
+    return min(placed[field.index][0] for field in fields if field.name in LASTING)
 
 
 class Threads:
@@ -266,16 +278,17 @@ class Kept:
         run.remove([made.program for made in planned.made])
         for made in planned.made:
             made.free()
+        planned.live = False
         del self.programs[id(planned)]
         planned.kernel.pop(planned.key, None)
 
 
 class _Planned:
-    """A kernel's class made for some tensors, a program of the open run: number `key`
-    in `kernel`, the kernel's own programs."""
+    """A kernel's class made for some tensors, a program of the open run while `live`:
+    number `key` in `kernel`, the kernel's own programs."""
 
     def __init__(self, cards, form, tensors, constants, fidelity, kernel):
-        self.cards, self.kernel, self.key = cards, kernel, None
+        self.cards, self.kernel, self.key, self.live = cards, kernel, None, True
         run, own, graph = cards.run, cards.programs[0], cards.session.graph
         described = self.described(tensors)
         given = (own, fidelity, described, constants)
@@ -292,25 +305,21 @@ class _Planned:
             raise
         cards.kept.programs[id(self)] = self
         # what the queue sends a card, as numbers: the class's load, its command, the
-        # device's load back and its first command
-        self.commands = []
+        # device's load back, the command behind that where the class takes the place
+        # of what it clears (0: none), and the one before the class's load
+        self.commands, free = [], free_bytes(own)
         for i, made in enumerate(self.made):
             first, (at, cores) = graph.first(i), made.group
             card, everywhere = run.island(i), (first, cards.workers(i))
             load = card.command(made.program, everywhere, part=True)
             back = card.command(own, everywhere, part=True)
+            clear = own.handlers["clear"] if made.program.added_bytes > free else 0
             self.commands.append(
                 (
                     (load.program, load.words[0], int(made.handler), at + cores),
-                    (
-                        back.program,
-                        back.words[0],
-                        own.handlers["clear"],
-                        own.handlers["settle"],
-                    ),
+                    (back.program, back.words[0], clear, own.handlers["settle"]),
                 )
             )
-        self._calls = {}
 
     def described(self, tensors):
         """The tensors as Komorebi's, of the memory the queue keeps."""
@@ -321,17 +330,11 @@ class _Planned:
 
     def call(self, tensors, sizes):
         """A call's commands a card, with their words for these shapes and sizes."""
-        key = (*(shape for shape, _ in tensors.values()), *sizes.values())
-        call = self._calls.get(key)
-        if call is None:
-            if len(self._calls) >= CALLS:
-                self._calls.clear()
-            given = self.described(tensors)
-            call = self._calls[key] = [
-                (*commands, made.words(given, sizes))
-                for commands, made in zip(self.commands, self.made, strict=True)
-            ]
-        return call
+        given = self.described(tensors)
+        return [
+            (*commands, made.words(given, sizes))
+            for commands, made in zip(self.commands, self.made, strict=True)
+        ]
 
 
 @contextlib.contextmanager
@@ -354,10 +357,9 @@ class Kernel:
     def __init__(self, form, shapes, dtype, fidelity, least, grad, given):
         self.form, self.shapes, self.dtype = form, shapes, dtype  # {result: its shape}
         self.fidelity, self.least, self.grad = fidelity, least, grad
-        self.sizes = {n: v for n, v in given.items() if n in form.sizes}
-        self.constants = {n: v for n, v in given.items() if n not in form.sizes}
+        self.given = given  # the constants, and a handler's ints: form.sizes
         self.names = [name for name in form.tensors if name not in shapes]
-        self._planned, self._cards = {}, None
+        self._planned, self._calls, self._cards = {}, {}, None
 
     def __repr__(self):
         named = self.form.cls.__name__
@@ -406,9 +408,11 @@ class Kernel:
 
     def _open(self):
         """The open cards; the programs made for cards closed since are gone."""
+        device = sys.modules["komorebi_nn.device"]  # not the function
+        if device._open is not None and self._cards is device._open:
+            return self._cards
         if mock.active() and self._cards is not None:
             return self._cards
-        device = importlib.import_module("komorebi_nn.device")  # not the function
         if device._open is None:
             raise RuntimeError(
                 f"{self!r} runs on a card: komorebi_nn has none open. Without one, "
@@ -417,8 +421,7 @@ class Kernel:
                 "line; numbers come of its element by element functions alone, each "
                 "as kernel(function)"
             )
-        if self._cards is not device._open:
-            self._planned, self._cards = {}, device._open
+        self._planned, self._calls, self._cards = {}, {}, device._open
         return self._cards
 
     def _phases(self):
@@ -431,22 +434,32 @@ class Kernel:
         return max(now.fidelity, self.least, key=FIDELITIES.index)
 
     def _plan(self, tensors):
-        """(their program, its commands for them, the results' shapes, their dtype)"""
+        """(their program, their call as _C.own takes it)"""
+        shapes = tuple(torch.Size(each(*tensors)) for each in self.shapes.values())
+        given = [v(*tensors) if callable(v) else v for v in self.given.values()]
+        fidelity = self._phases()
+        key = (*[(t.shape, t.dtype) for t in tensors], shapes, *given, fidelity)
+        planned, call = self._calls.get(key, (None, None))
+        if planned is None or not planned.live:
+            named = dict(zip(self.given, given, strict=True))
+            planned, call = self._made(tensors, shapes, named, fidelity)
+            if len(self._calls) >= CALLS:
+                self._calls.clear()
+            self._calls[key] = planned, call
+        self._cards.kept.used(planned)
+        return planned, call
+
+    def _made(self, tensors, shapes, given, fidelity):
+        """_plan's for tensors and `given` numbers that are new, or whose program was
+        taken out."""
+        sizes = {n: v for n, v in given.items() if n in self.form.sizes}
+        constants = {n: v for n, v in given.items() if n not in sizes}
         dtype = self.dtype or tensors[0].dtype
-        shapes = {n: torch.Size(shape(*tensors)) for n, shape in self.shapes.items()}
-        constants, sizes = (
-            {
-                n: value(*tensors) if callable(value) else value
-                for n, value in some.items()
-            }
-            for some in (self.constants, self.sizes)
-        )
         sides = {
             n: (t.shape, t.dtype) for n, t in zip(self.names, tensors, strict=True)
         }
         # behind the inputs, as the queue has them
-        sides |= {name: (shape, dtype) for name, shape in shapes.items()}
-        fidelity = self._phases()
+        sides |= {n: (s, dtype) for n, s in zip(self.shapes, shapes, strict=True)}
 
         def key():
             kinds = tuple(dtype for _, dtype in sides.values())
@@ -461,8 +474,9 @@ class Kernel:
                 )
             planned.key = key()  # a handler's widths are known now
             self._planned[planned.key] = planned
-        self._cards.kept.used(planned)
-        return planned, planned.call(sides, sizes), shapes, dtype
+        name = f"kernel({self.form.cls.__name__})"  # what an error calls it
+        commands = planned.call(sides, sizes)
+        return planned, _C.OwnCall(name, list(map(list, shapes)), dtype, commands)
 
     def _check(self, sides):
         for name, (_, dtype) in sides.items():
@@ -472,10 +486,7 @@ class Kernel:
 
     def _run(self, tensors):
         with self._open().kept.lock:
-            _, commands, shapes, dtype = self._plan(tensors)
-            name = f"kernel({self.form.cls.__name__})"  # what an error calls it
-            sizes = list(map(list, shapes.values()))
-            made = _C.own(name, list(tensors), sizes, dtype, commands)
+            made = _C.own(self._plan(tensors)[1], tensors)
         return tuple(made) if len(made) > 1 else made[0]
 
 

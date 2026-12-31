@@ -75,7 +75,8 @@ program of a load at once: as three programs, each with its own slots, they took
   do so as well: both find their seat, their routes and their first chunk ahead of the wait, and
   `make_chunks` is told by its caller how to wait.
 - A program is loaded only when every buffer is even, so the handler `settle` comes before the
-  load of a class of the user's own, the one place where a program changes in a session.
+  load of a class of the user's own, the one place where a program changes in a session
+  ([queue.md](queue.md)).
 - Each handler's part of a mover is a function of its own that is not inlined: together their
   frames would not fit the CPU's stack.
 
@@ -606,7 +607,7 @@ movers cannot read this way is copied by a move first.
   | 1 x 320 x 256 x 256 | 24,015 | 484 |
   | 1 x 1280 x 32 x 32 | 1,837 | 57 |
   | 16 x 64 x 64 x 64 | 4,239 | 97 |
-- `clear` zeroes, once after the load, the words the cores write to one another.
+- `clear` zeroes, after the load and behind a class that had their place, the words the cores write to one another.
 
 Microseconds of a call in a chain of the same, bf16, HiFi2, with a bias, one P150A. "Products" is the time of the
 tile products alone on 120 cores, "DRAM" that of every operand read once and the result written, at
@@ -802,7 +803,7 @@ between the other cores' shares and `plus` (`Multiplier::scale`).
   touches, and lays them out as four equal rows of a tile, eight columns to a tile, behind the sums
   (`Added::lay_scales`). So a vector of factors serves four rows of the sums' tile.
 - Compute copies up to three tiles of the sums into Dst beside the tile that has their factors, and pack's vector unit
-  multiplies them (`times_columns`), as it does for a product with a tail.
+  multiplies them (`times_columns`), as it does for a product that ends with a formula.
 - g has to lie dense, each row from a multiple of 32 elements on and all evenly apart; the planner copies any other.
   One that lies in tiles is kept beside its tensor as rows.
 - The result is rounded once, where a product and `addcmul` round twice. Against float64, HiFi2, a and the weight normal
@@ -821,22 +822,29 @@ Microseconds of a call in a row, bf16, HiFi2, one P150A, 2 x 4,396 rows. "The su
 
 ### A product that ends its result
 
-`out = f(a b + bias + plus)`, f one of silu, gelu and relu (`Tail` in `common/tail.h`), is one call:
-neither the sums are written nor read again. `_C.product` from Python; eager calls never do it.
+`out = f(a b + bias)`, f a formula of a result's own sum, is one call: neither the sums are written nor read again.
+Nobody asks for it. While a graph is recorded the device holds its products back as it does its
+[maps](graphs.md#maps-joined) (`HeldProduct`, `native/bridge/joined.hpp`); the longest part of the maps behind one that
+is made of products alone ends it. Eager calls never do it.
 
-- **Pack applies f, to the tiles math has handed over**, while the matrix unit multiplies into the other
-  half of Dst. Where all of k is one chunk (`straight` in `plan/contract.hpp`) the sums never go to L1; else
-  f follows the last sum. A gelu takes pack about 2,150 cycles a tile, a silu 2,000, a relu 300
-  (`Costs::tails`): the planner spreads this work too, so a product with a gelu may be cut otherwise.
-- The functions are those of a map for a bf16 result (`map/short.hpp`). An fp32 result with a silu or gelu
-  is made by a product and an exact map.
-- Where the estimate says that a product and a map are sooner done, the bridge calls those
-  (`plan::ends_sooner`). Two halves of one weight are one product then, whichever of them is the gate.
+- **The formula lies behind the `Product` in the command** (`contract/ends.h`): its scalars, then a map's steps, once for
+  each result that half of Dst holds, on the registers they work on. So what pack runs is a walk over them, and a product
+  without a formula is the command that it was. The planner's `formula_of` (`plan/ends.hpp`) makes it of a map's program.
+- **Pack runs it on the tiles math has handed over**, while the matrix unit multiplies into the other half of Dst. Where
+  all of k is one chunk (`straight` in `plan/contract.hpp`) the sums never go to L1; else the formula follows the last sum,
+  between two blocks. The planner spreads this work too, so such a product may be cut otherwise. In cycles a tile
+  (`cycles_of`): c tanh(b x), c sigmoid(b x) and c exp(b x) 1,100, silu 1,300, gelu 1,500, a product, a sum or a relu 200.
+- **What it may have**: sums, products, a b + c, relu and the functions that are right to a bf16
+  ([when a formula has those](../own_kernels.md#what-it-costs)), on four registers with the sums in them. The result is
+  bf16. Anything else is a product and a map, and so is a product that something else reads: in training that is each
+  whose backward needs it.
+- Where the estimate says that a product and a map are sooner done, the bridge calls those (`plan::ends_sooner`).
 
-**With a second weight**, `out = (a b + bias) f(a gate + gate_bias)`: GEGLU's two halves of one weight, or the two
-tensors of a SwiGLU. A gate is a matrix as b, of its dtype. Its columns lie between b's (`Product::pairs`):
+**Of two sums**, `out = f(a b + bias, a gate + gate_bias)`: the two halves of one weight, as in GEGLU, or the two tensors of
+a SwiGLU. A gate is a matrix as b, of its dtype. Its columns lie between b's (`Product::pairs`):
 column 2 j of the sums is of b, 2 j + 1 of the gate, whose pages have an address of their own (`Twin`), so
-that both sums of a result are in Dst together and one result is written.
+that both sums of a result are in Dst together and one result is written. Which half is the gate is no matter: the
+formula is planned both ways round.
 
 Microseconds of a call in a row, bf16, HiFi2, one P150A at 1,350 MHz. "Two calls" is the product and a
 map of f; "one call" the product that ends itself. "Alone" is the product without f.
@@ -848,7 +856,7 @@ map of f; "one call" the product that ends itself. "Alone" is the product withou
 | 1 x 4,096 x 1,152 to 4,608 | 247 | 467 | 281 | 458 | 246 | 492 | 247 |
 | 2 x 1,024 x 1,280 to 10,240 | 266 | 509 | 307 | 497 | 308 | 534 | 269 |
 
-With a second weight, to so many outputs, of twice as many columns. "Product" is the one that makes both sums
+Of two sums, to so many outputs, of twice as many columns. "Product" is the one that makes both sums
 of one weight, "and a map" that and the map of both; "two products" makes them of two weights.
 
 | Batch x rows x inputs to outputs, f | Product | And a map | Two products and a map | One call |
@@ -862,6 +870,22 @@ of one weight, "and a map" that and the map of both; "two products" makes them o
 
 The error against float64, of the result's root mean square: 0.0049 at HiFi2 for (a b1) gelu(a b2) of 1,024 x
 1,280 to 5,120, 0.0056 by a product and a map; 0.0017 and 0.0034 at HiFi4.
+
+Longer formulas, without a second weight 25 tanh(x / 25) sigmoid(x), with the halves h and g of one
+4 tanh(g / 4) sigmoid(g) 25 tanh(h / 25), in microseconds by turns, "outputs" those of the weight:
+
+| Batch x rows x inputs to outputs, the weight's type | Alone | One sum, two calls | One | Two sums, two calls | One |
+|---|---:|---:|---:|---:|---:|
+| 1 x 64 x 1,024 to 2,048, bf16 | 23 | 28 | 26 | 28 | 25 |
+| 1 x 1,024 x 1,024 to 2,048, bf16 | 45 | 78 | 57 | 74 | 52 |
+| 1 x 4,096 x 1,024 to 2,048, bf16 | 101 | 227 | 162 | 205 | 128 |
+| 1 x 64 x 1,024 to 2,048, bfp8 | 17 | 22 | 21 | 22 | 20 |
+| 1 x 1,024 x 1,024 to 2,048, bfp8 | 42 | 75 | 57 | 70 | 55 |
+| 1 x 4,096 x 1,024 to 2,048, bfp8 | 94 | 220 | 160 | 198 | 128 |
+| 2 x 1,024 x 3,072 to 16,384, bf16 | 1,086 | 1,597 | 1,488 | 1,536 | 1,300 |
+| 2 x 1,024 x 3,072 to 16,384, bfp8 | 970 | 1,480 | 1,295 | 1,420 | 1,276 |
+| 2 x 4,396 x 3,072 to 16,384, bf16 | 4,249 | 6,405 | 5,868 | 6,037 | 4,998 |
+| 2 x 4,396 x 3,072 to 16,384, bfp8 | 3,747 | 5,842 | 5,430 | 5,536 | 5,052 |
 
 ### The gradients of a linear
 

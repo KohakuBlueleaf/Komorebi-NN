@@ -110,13 +110,14 @@ a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
 
 | | formula | `F.silu(h) * g` | the class below |
 |---|---|---|---|
-| 64 x 512 | 10 | 19 | 43 |
-| 512 x 1280 | 16 | 32 | 55 |
-| 2048 x 5120 | 161 | 304 | 233 |
-| 64 x 512, with the backward | 144 | 185 | 255 |
-| 2048 x 5120, with the backward | 1122 | 1150 | 1094 |
+| 64 x 512 | 10 | 9 | 9 |
+| 512 x 1280 | 12 | 27 | 17 |
+| 2048 x 5120 | 165 | 304 | 201 |
+| 64 x 512, with the backward | 95 | 75 | 104 |
+| 2048 x 5120, with the backward | 681 | 846 | 651 |
 
-The small ones are the host's time to give the command; the card is done sooner.
+The small ones are the host's time to give the command; the card is done sooner. The class follows itself here; between
+other calls it costs [12 to 15 µs more](own_classes.md).
 
 A formula is one of the device's own [maps](internals/kernels.md#a-map): it runs in the queue with every other operation,
 several cards share it as they share those, and `KOMOREBI_NN_DEVICE=host` runs it without a card. Written with torch's
@@ -141,6 +142,11 @@ fp32 ones of the vector unit at every fidelity.
 | the formula | 142 | 639 | 142 | 513 |
 | the formula, model compiled | 112 | 554 | 122 | 438 |
 | `F.silu(h * 0.5) * g`, model compiled | 107 | 514 | 118 | 428 |
+
+Where a formula alone reads a linear layer's result, or the two halves of one (`gate(*up(x).chunk(2, -1))`), in bf16 and of
+short functions, products and sums, the layer's product [ends with it](internals/kernels.md#a-product-that-ends-its-result):
+one command, and nothing is written between. There is nothing to write for it. In training the product is kept for the
+backward, and it stays two.
 
 A fraction given to a formula is a constant of the graph: each new value compiles another, and torch gives up after eight.
 One that changes from step to step is given as a tensor on the card, `gate(h, torch.tensor(k, device="tt"))`, for one graph.

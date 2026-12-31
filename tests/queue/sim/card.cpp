@@ -64,7 +64,7 @@ namespace {
     std::mt19937_64 dice;
     std::deque<Job> jobs;
     std::deque<kmx_event> events;
-    bool own;  // the cores hold program CALL_OWN, else every other one
+    uint32_t own;  // the program of a class (CALL_OWN on) on the cores; 0: the others
     uint32_t next_handle, given;
     alignas(64) uint8_t blocks[KNQ_REGION_BYTES];
 
@@ -246,7 +246,22 @@ namespace {
         }
         const uint32_t program = job.command.hdr >> 24;
         const bool load = (job.command.hdr & 0xFF) == KM_HANDLER_LOAD;
-        if (job.step == 0 && (load ? at != 0 : (program == CALL_OWN) != own)) {
+        const bool after = (job.command.hdr >> 8 & KM_FLAG_AFTER) != 0;
+        const bool in_order = after || (load && job.command.a1 == KM_LOAD_AT_ONCE);
+        if (job.step == 0 && at != 0) {  // the cores take commands in order
+            const Job& last = jobs[at - 1];
+            const bool loading = std::any_of(
+                jobs.begin(), jobs.begin() + at, [](const Job& one) {
+                    return (one.command.hdr & 0xFF) == KM_HANDLER_LOAD;
+                }
+            );
+            if (loading || (in_order && last.turn + 1 == job.turn)) {
+                return;
+            }
+        }
+        // a load beside what the cores still do; a command whose program is not there
+        const uint32_t theirs = program >= CALL_OWN ? program : 0;
+        if (job.step == 0 && (load ? at != 0 : theirs != own)) {
             const uint32_t why = load ? KMX_REJECT_BUSY : 13u;  // as the dispatcher's
             events.push_back({job.handle, KM_EVENT_REJECTED, why, 0});
             jobs.erase(jobs.begin() + at);
@@ -256,15 +271,16 @@ namespace {
             !load && (job.command.hdr & 0xFF) == CALL_HANG && program != 1 &&
             program != 2 && job.command.a1 != 0
         );
-        if (job.step == 0 && (deaf || (load && program != CALL_OWN && sim->stuck))) {
+        if (job.step == 0 && (deaf || (load && program < CALL_OWN && sim->stuck))) {
             sim->failed = 1;   // no command runs any more
             if (dice() % 2) {  // its last word, which the thread may not read
-                events.push_back({job.handle, KM_EVENT_TIMEOUT, 0, 0});
+                const uint32_t number = (job.turn + 5) << KM_EVENT_SEQUENCE_SHIFT;
+                events.push_back({job.handle, KM_EVENT_TIMEOUT, number, 0});
             }
             return;
         }
         if (job.step == 0 && load) {
-            own = program == CALL_OWN;
+            own = theirs;
         }
         if (job.step == 0) {
             look(job);

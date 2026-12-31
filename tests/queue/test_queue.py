@@ -72,22 +72,28 @@ def test_a_failed_call_names_itself_and_ends_alone(made):
 
 @pytest.mark.parametrize("cards, idle", [(1, True), (1, False), (2, True), (2, False)])
 def test_a_program_of_its_own_runs_alone(made, cards, idle):
-    """Its load, its command, the load back and the clear, between other calls or on an
-    idle queue, into which the session wrote the program: every call waits for those
-    before it, and none is refused for a program the cores do not hold."""
+    """Two classes in any order between other calls, or on an idle queue, into which the
+    session wrote the program: every call waits for those before it, and none is refused
+    for a program the cores do not hold, nor a load for what they still do."""
     probe, library, folder = made
     queue = builds.simulated(probe, library, folder, cards, 60 + cards + 2 * idle)
     one, own, total = (queue.empty(4, True) for _ in range(3))
-    got = np.empty(4 * 4096, np.uint8)
+    got, dice = np.empty(4 * 4096, np.uint8), np.random.default_rng(cards)
     for turn in range(300):
         if idle:
             queue.wait(queue.last())
         value = np.float32(turn).tobytes()
         queue.fill(one, int.from_bytes(value, "little"))
         if idle:
-            queue.wait(queue.last())
+            queue.hold(True)
             queue.session_writes()
-        queue.alone(own, int.from_bytes(value, "little"))
+            queue.hold(False)
+        for before in range(dice.integers(3)):  # what they write is written over
+            which, clears = map(int, dice.integers(0, 2, 2))
+            queue.own(own, before, which, bool(clears))
+        queue.own(own, int.from_bytes(value, "little"), turn % 2)
+        if idle:  # the class stays on the cores until the next call
+            queue.wait(queue.last())
         queue.add(total, one, own)
         queue.download(total, 0, got)
         assert own.failure() is None and total.failure() is None
@@ -240,7 +246,8 @@ def test_a_run_that_ended_is_told_at_once(made, cards, more, load):
     late = queue.empty(1, True)
     if load:
         queue.stuck()
-        queue.alone(late, 3)
+        queue.own(late, 3)
+        queue.fill(queue.empty(1, True), 0)  # the device's program comes back
     else:
         queue.hang(late, 1)
     began = time.monotonic()
@@ -248,7 +255,7 @@ def test_a_run_that_ended_is_told_at_once(made, cards, more, load):
     with pytest.raises(probe.Error, match="'s run ended: a load in program") as said:
         queue.synchronize()
     assert time.monotonic() - began < 3
-    oldest = "alone" if load else "hang"
+    oldest = "own" if load else "hang"
     assert f"the oldest call not done is {oldest}" in str(said.value)
     if load:  # not the device's, which was to come back
         assert f"in program {probe.OWN};" in str(said.value)
@@ -269,7 +276,8 @@ def test_a_run_that_ended_is_told_beside_busy_threads(made):
         for seed in range(3):  # in some the dispatcher has a last word, told at once
             queue = builds.simulated(probe, library, folder, 2, 104 + seed)
             queue.stuck()
-            queue.alone(queue.empty(1, True), 3)
+            queue.own(queue.empty(1, True), 3)
+            queue.fill(queue.empty(1, True), 0)
             began = time.monotonic()
             with pytest.raises(probe.Error, match="'s run ended"):
                 queue.synchronize()

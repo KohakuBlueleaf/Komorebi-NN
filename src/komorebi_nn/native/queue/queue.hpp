@@ -83,6 +83,9 @@ namespace knn {
         // Its cores wait for those of the commands before it (nn::enter), not the
         // thread.
         bool chained = false;
+        // Chained, and its arguments are all its own: its cores wait by the runtime
+        // (KM_FLAG_AFTER), or for nothing.
+        bool bare = false;
         // The sides of the rectangle from core 0 on that has every core with a part, of
         // a kernel that takes it anywhere: the queue says where (KNQ_A_PLACE). 0: here.
         uint8_t wide = 0, high = 0;
@@ -93,6 +96,18 @@ namespace knn {
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
         std::span<const uint32_t> block;
+    };
+
+    // What brings a class of the user's own on the cores of each card and the device's
+    // program back.
+    struct Turn {
+        using Commands = std::vector<std::optional<Command>>;
+        // the device's, before the load of another program: takes what is owed
+        Commands settle;
+        Commands load, back;  // the class's, the device's
+        // Behind it, where the class had the place of words that commands leave for
+        // the next; else empty.
+        Commands clear;
     };
 
     class CardStorage;
@@ -162,6 +177,17 @@ namespace knn {
             std::span<const Tensor> reads,
             std::span<const Tensor> writes,
             std::span<const std::vector<std::optional<Command>>> calls
+        );
+
+        // A call of a class of the user's own, behind all before it. Its program takes
+        // the place of the device's on the cores and stays until a call of the device's
+        // own: `turn` is asked unless the last call left it there. Returns its number.
+        uint64_t own(
+            const char* name,
+            std::span<const Tensor> reads,
+            std::span<const Tensor> writes,
+            Turn::Commands run,
+            const std::function<Turn()>& turn
         );
 
         // The calls of a list kept, in their order, each as call() gives it. outside:
@@ -268,7 +294,7 @@ namespace knn {
             bool timed = false;
             // a timed call's first core and cores on each card; no cores: nothing
             std::vector<std::pair<uint32_t, uint32_t>> cores;
-            std::vector<uint32_t> programs;  // on each card; alone(): of its command
+            std::vector<uint32_t> programs;  // on each card; of a Turn: the class's
             int span_card = -1;              // the staging to give back when it is done
             uint64_t span = 0;
         };
@@ -302,6 +328,8 @@ namespace knn {
             std::span<const Tensor> from, std::vector<Named>& named
         );
 
+        // The device's own program is back on the cores before the call, unless it is
+        // `of_turn`, of own() or put_back().
         uint64_t give(
             const char* name,
             std::span<const Named> reads,
@@ -309,8 +337,11 @@ namespace knn {
             std::span<const std::optional<Command>> commands,
             bool crosses,
             std::optional<Uses>& after,
-            Lock& lock
+            Lock& lock,
+            bool of_turn = false
         );
+        // Gives the load of the device's own program, where a class's stands.
+        void put_back(Lock& lock);
         // Waits while another thread holds the queue.
         void gate(Lock& lock);
         // Waits until `calls` more fit in the list, whatever they are.
@@ -402,7 +433,17 @@ namespace knn {
         const int host_clock_;
         uint64_t next_;    // the next call's number
         uint64_t reaped_;  // every call up to it is done and settled
-        Uses barrier_;     // the last of alone()'s: every later call waits for it
+        Uses barrier_;     // of alone() and own(), the last: every later call waits
+
+        // The class whose program the cores hold, by its last call.
+        struct Standing {
+            const char* name;
+            const char* op;
+            std::vector<uint32_t> programs;  // a card
+            Turn::Commands back, clear;
+        };
+
+        std::optional<Standing> standing_;  // none: the device's own
         std::vector<Open> open_;
         std::string lost_;
         std::string log_;  // "; the log: FILE" after what a card failed with, or empty

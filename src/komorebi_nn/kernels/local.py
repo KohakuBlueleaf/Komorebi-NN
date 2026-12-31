@@ -56,7 +56,8 @@ class Local(
 
     @km.handler
     def clear(self):
-        """The words other cores write set to zero, after every load."""
+        """The words other cores write set to zero: after the first load, and after a
+        program that had their place."""
         km.cxx(
             """
             #include "../../common/leave.hpp"
@@ -83,11 +84,16 @@ class Local(
 
     @km.handler
     def settle(self):
-        """Takes what a command before still owes: a load needs every buffer even."""
+        """Before the load of another program: every core has left every command, and
+        no buffer holds a token, as a load needs. Mover A's words are as after `clear`:
+        they stay where the other program leaves them alone."""
         km.cxx(
             """
             #include "../../common/leave.hpp"
-            return nn::alone(movement, left_a);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            nn::begin_alone(left_a);
             """,
             takes=[self.left_a],
             on="mover_a",

@@ -16,6 +16,7 @@
 #include "bridge/recorder.hpp"
 #include "kernels/plan/attention.hpp"
 #include "kernels/plan/contract.hpp"
+#include "kernels/plan/ends.hpp"
 #include "kernels/plan/lookup.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
@@ -839,6 +840,54 @@ namespace knn {
         }
     }
 
+    // What the thread's graph holds back.
+    HeldMaps& CardDevice::held_of(Recorder& recorder) {
+        if (recorder.held != nullptr) {
+            return *recorder.held;
+        }
+        // `call`, whose steps are those of several operators.
+        const auto as = [](const Whose& whose, const auto& call) {
+            Recorder& to = *Recorder::current();
+            const size_t first = to.steps();
+            const std::string where = std::exchange(to.where, {});
+            const char* const before = std::exchange(current_op(), lasting(whose.op));
+            call();
+            current_op() = before;
+            to.where = where;
+            if (to.steps() != first) {
+                to.together.push_back({first, to.steps(), whose.nodes});
+            }
+        };
+        recorder.held = std::make_unique<HeldMaps>(
+            [this, as](const Joint& map, const Whose& whose) {
+                as(whose, [&] {
+                    if (map.fold) {
+                        reduce_now(*map.fold, map.program, map.inputs, map.outputs[0]);
+                    } else {
+                        map_now(map.program, map.inputs, map.outputs);
+                    }
+                });
+            },
+            [this, as](const HeldProduct& one, const Whose& whose) {
+                as(whose, [&] {
+                    matmul_now(one.a, one.b, one.bias, {}, {}, {}, one.out);
+                });
+            },
+            [this, as](
+                std::span<const HeldProduct* const> products,
+                const Joint& map,
+                const Whose& whose
+            ) {
+                bool made = false;
+                as(whose, [&] {
+                    made = end_products(products, map);
+                });
+                return made;
+            }
+        );
+        return *recorder.held;
+    }
+
     bool CardDevice::put_off(
         const Program& program,
         Operands inputs,
@@ -852,28 +901,7 @@ namespace knn {
         if (fold && (!recorder->held || !recorder->held->has_maker(inputs[0].base))) {
             return false;
         }
-        if (recorder->held == nullptr) {
-            recorder->held = std::make_unique<HeldMaps>(
-                [this](
-                    const Joint& map,
-                    const std::string& op,
-                    const std::vector<int>& nodes
-                ) {
-                    Recorder& to = *Recorder::current();
-                    const size_t first = to.steps();
-                    const std::string where = std::exchange(to.where, {});
-                    const char* const before = std::exchange(current_op(), lasting(op));
-                    if (map.fold) {
-                        reduce_now(*map.fold, map.program, map.inputs, map.outputs[0]);
-                    } else {
-                        map_now(map.program, map.inputs, map.outputs);
-                    }
-                    current_op() = before;
-                    to.where = where;
-                    to.together.push_back({first, to.steps(), nodes});
-                }
-            );
-        }
+        HeldMaps& held = held_of(*recorder);
         const bool fresh = std::all_of(
             outputs.begin(), outputs.end(), [&](const Operand& out) {
                 bool whole = true;  // all its memory, an image's pixels as rows too
@@ -882,7 +910,7 @@ namespace knn {
                 }
                 return (
                     whole && !recorder->knows(out.base) &&
-                    !recorder->held->has_maker(out.base)
+                    !held.has_maker(out.base)
                 );
             }
         );
@@ -890,7 +918,7 @@ namespace knn {
             return false;
         }
         const char *const op = current_op(), *const call = fold ? "reduce" : "map";
-        recorder->held->hold({
+        held.hold(HeldMap{
             program,
             {inputs.begin(), inputs.end()},
             {outputs.begin(), outputs.end()},
@@ -940,6 +968,15 @@ namespace knn {
 
     // ---- products ----
 
+    // Before a call that locks the plans: what is held may be products, which do too.
+    void CardDevice::give_held(std::span<const Tensor> operands, const Tensor& out) {
+        before_reading(operands);
+        Recorder* const recorder = Recorder::current();
+        if (recorder != nullptr && recorder->held != nullptr) {
+            recorder->held->give_readers(out);
+        }
+    }
+
     void CardDevice::product(
         const char* name,
         std::initializer_list<const Operand*> inputs,
@@ -947,17 +984,18 @@ namespace knn {
         const ProductPlanner& plan
     ) {
         constexpr size_t kMostPlans = 1024;
-        const std::lock_guard lock(products_lock_);  // until the calls hold the tables
-        for (int c = 0; c < cards(); ++c) {
-            if (products_[c].count() >= kMostPlans) {
-                forget(c);
-            }
-        }
         const Operand whole(out, cards());
         std::vector<Tensor> operands{out};
         for (const Operand* in : inputs) {
             if (in->base) {
                 operands.push_back(in->base);
+            }
+        }
+        give_held(operands, out);
+        const std::lock_guard lock(products_lock_);  // until the calls hold the tables
+        for (int c = 0; c < cards(); ++c) {
+            if (products_[c].count() >= kMostPlans) {
+                forget(c);
             }
         }
         run(name,
@@ -984,12 +1022,19 @@ namespace knn {
         };
     }
 
+    bool CardDevice::scales_sooner(
+        const Operand& a, DType b, int64_t n, DType out, bool biased, bool copied
+    ) {
+        return ends_sooner(a, b, n, out, biased, nullptr, 0, copied ? 2 : 1);
+    }
+
     bool CardDevice::ends_sooner(
         const Operand& a,
+        DType b,
         int64_t n,
         DType out,
         bool biased,
-        nn::Tail tail,
+        const plan::Formula* formula,
         int gates,
         int scaled
     ) {
@@ -1000,9 +1045,11 @@ namespace knn {
             {
                 n,
                 int64_t(a.dtype()),
+                int64_t(b),
                 int64_t(out),
                 int64_t(biased),
-                int64_t(tail),
+                int64_t(formula ? formula->cost : 0),
+                int64_t(formula ? formula->spares : 0),
                 int64_t(gates),
                 int64_t(scaled),
                 int64_t(phases())
@@ -1020,9 +1067,10 @@ namespace knn {
             sizes.back(),
             n,
             static_cast<uint8_t>(a.dtype()),
+            static_cast<uint8_t>(b),
             static_cast<uint8_t>(out),
             biased,
-            tail,
+            formula,
             gates,
             scaled,
             phases(),
@@ -1068,17 +1116,31 @@ namespace knn {
         const Ending& end,
         const Tensor& out
     ) {
+        if (!put_off(a, b, bias, plus, end, out)) {
+            matmul_now(a, b, bias, plus, end, {}, out);
+        }
+    }
+
+    void CardDevice::matmul_now(
+        const Operand& a,
+        const Operand& b,
+        const Operand& bias,
+        const Operand& plus,
+        const Ending& end,
+        const Formed& formed,
+        const Tensor& out
+    ) {
         const Operand totals(end.totals, cards());
+        const Operand &two = formed.gate, &two_bias = formed.gate_bias;
         product(
             "matmul",
-            {&a, &b, &bias, &plus, &end.gate, &end.gate_bias, &totals, &end.scale},
+            {&a, &b, &bias, &plus, &two, &two_bias, &totals, &end.scale},
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* row = bias.base ? &in[2] : nullptr;
                 const plan::View* sum = plus.base ? &in[3] : nullptr;
                 const plan::Gate gate{
-                    end.gate.base ? &in[4] : nullptr,
-                    end.gate_bias.base ? &in[5] : nullptr
+                    two.base ? &in[4] : nullptr, two_bias.base ? &in[5] : nullptr
                 };
                 const plan::Store* line = totals.base ? &in[6].store : nullptr;
                 const plan::View* scale = end.scale.base ? &in[7] : nullptr;
@@ -1088,7 +1150,7 @@ namespace knn {
                         in[1],
                         row,
                         sum,
-                        end.tail,
+                        formed.formula,
                         gate,
                         to,
                         line,
@@ -1099,6 +1161,197 @@ namespace knn {
                 );
             }
         );
+    }
+
+    bool CardDevice::put_off(
+        const Operand& a,
+        const Operand& b,
+        const Operand& bias,
+        const Operand& plus,
+        const Ending& end,
+        const Tensor& out
+    ) {
+        Recorder* const recorder = Recorder::current();
+        if (
+            recorder == nullptr || !recorder->joins || plus || end.totals ||
+            end.scale || b.shape.size() != 2 || a.shape.size() != out.shape.size() ||
+            out.dtype != DType::bf16 || out.layout != Layout::tile ||
+            out.placement.kind == Placement::kPartial || recorder->knows(out)
+        ) {
+            return false;
+        }
+        const Tensor read[] = {a.base, b.base, bias.base};
+        before_reading({read, bias ? 3u : 2u});
+        const char* const op = current_op();
+        held_of(*recorder).hold(HeldProduct{
+            a,
+            b,
+            bias,
+            out,
+            (op != nullptr ? op : "matmul") + recorder->where,
+            recorder->node
+        });
+        return true;
+    }
+
+    namespace {
+
+        // The program as the planner takes it, if it is of inputs and numbers alone.
+        std::optional<plan::Program> plain(const Program& from) {
+            if (!from.draws.empty() || !from.changing.empty() || from.halves()) {
+                return std::nullopt;
+            }
+            plan::Program to;
+            for (const Step& s : from.steps) {
+                const auto op = static_cast<plan::Op>(s.op);
+                if (s.kind == Kind::i || op == plan::Op::index) {
+                    return std::nullopt;
+                }
+                to.steps.push_back({op, false, s.dst, s.a, s.b, s.c});
+            }
+            to.outputs = from.outputs;
+            to.integer = {false};
+            to.scalars = from.scalars;
+            return to;
+        }
+
+        // Which half of a product's result an operand is, or 2: the whole; else -1.
+        int place_of(const Operand& in, const Tensor& out, int cards) {
+            const int last = out.shape.size() - 1;
+            const int64_t all = out.shape[last], n = in.shape.back();
+            const bool half = n * 2 == all;
+            if (
+                in.base.storage != out.storage || in.base.offset != out.offset ||
+                in.dtype() != out.dtype || in.shape.size() != out.shape.size() ||
+                !(in.placement == out.placement) || (n != all && !half) ||
+                (half && (n % 32 != 0 || out.placement == Placement::split(last)))
+            ) {
+                return -1;
+            }
+            for (const int part : {2, 0, 1}) {
+                bool is = half == (part != 2);
+                for (int c = 0; c < cards && is; ++c) {
+                    View view = View::whole(out.local(cards, c));
+                    if (half) {
+                        view.sizes[last] = n;
+                        view.offset += part * n * view.strides[last];
+                    }
+                    is = in.views[c] == view;
+                }
+                if (is) {
+                    return part;
+                }
+            }
+            return -1;
+        }
+
+        // Half of the last dim of a matrix or of its bias.
+        Operand half_of(const Operand& whole, int part) {
+            if (!whole) {
+                return {};
+            }
+            Operand out = whole;
+            const int last = out.shape.size() - 1;
+            const int64_t n = out.shape[last] / 2;
+            out.shape[last] = n;
+            for (View& view : out.views) {
+                view.sizes[last] = n;
+                view.offset += part * n * view.strides[last];
+            }
+            return out;
+        }
+
+        // Whether two products are of the same a, by matrices that lie alike.
+        bool twins(const HeldProduct& x, const HeldProduct& y) {
+            const auto alike = [](const Operand& one, const Operand& two) {
+                if (!one || !two) {
+                    return !one && !two;
+                }
+                bool is = (
+                    one.dtype() == two.dtype() && one.shape == two.shape &&
+                    one.placement == two.placement && one.base.shape == two.base.shape
+                );
+                for (size_t c = 0; c < one.views.size() && is; ++c) {
+                    is = one.views[c].strides == two.views[c].strides;
+                }
+                return is;
+            };
+            return (
+                same(x.a, y.a) && alike(x.b, y.b) && alike(x.bias, y.bias) &&
+                x.out.shape == y.out.shape && x.out.placement == y.out.placement
+            );
+        }
+
+    }  // namespace
+
+    bool CardDevice::end_products(
+        std::span<const HeldProduct* const> products, const Joint& map
+    ) {
+        const size_t count = map.inputs.size();
+        const auto program = plain(map.program);
+        const Operand& to = map.outputs[0];
+        const HeldProduct& one = *products[0];
+        Dims shape = one.out.shape;
+        shape[shape.size() - 1] = to.shape.back();
+        if (
+            !program || count > 2 || to.dtype() != DType::bf16 ||
+            to.base.layout != Layout::tile || to.base.shape != shape ||
+            to.shape != shape || !(to.placement == one.out.placement) ||
+            (products.size() == 2 && !twins(one, *products[1]))
+        ) {
+            return false;
+        }
+        // Each input's matrix and bias.
+        std::vector<std::pair<Operand, Operand>> of;
+        std::vector<int> parts;
+        for (const Operand& in : map.inputs) {
+            const bool second = in.base.storage != one.out.storage;
+            const HeldProduct& from = *products[second ? products.size() - 1 : 0];
+            const int part = place_of(in, from.out, cards());
+            if (part < 0 || (part != 2) != (count == 2 && products.size() == 1)) {
+                return false;
+            }
+            parts.push_back(part);
+            of.push_back(
+                part == 2 ? std::pair(from.b, from.bias)
+                          : std::pair(half_of(from.b, part), half_of(from.bias, part))
+            );
+        }
+        auto formula = plan::formula_of(*program, false);
+        if (count == 2) {
+            const auto turned = plan::formula_of(*program, true);
+            const auto worth = [](const std::optional<plan::Formula>& f) {
+                return f ? f->spares * 1000 + f->cost : 1 << 20;
+            };
+            if (worth(turned) < worth(formula)) {
+                formula = turned;
+                std::swap(of[0], of[1]);
+            }
+        }
+        const int64_t n = to.local(0).back();
+        const int gates = count == 1 ? 0 : products.size();
+        if (
+            !formula ||
+            !ends_sooner(
+                one.a,
+                one.b.dtype(),
+                n,
+                DType::bf16,
+                static_cast<bool>(one.bias),
+                &*formula,
+                gates,
+                0
+            )
+        ) {
+            return false;
+        }
+        Formed formed{&*formula};
+        if (count == 2) {
+            formed.gate = of[1].first;
+            formed.gate_bias = of[1].second;
+        }
+        matmul_now(one.a, of[0].first, of[0].second, {}, {}, formed, to.base);
+        return true;
     }
 
     void CardDevice::conv(
@@ -1224,56 +1477,63 @@ namespace knn {
 
     static_assert(Device::kMostNorms == plan::kMostTensors);
 
-    // Its program's turn on every worker: loaded, run, and the device's loaded back.
+    // Its program's turn on every worker (Queue::own).
     void CardDevice::own(
         std::span<const OwnCall> each,
         std::span<const Tensor> inputs,
         std::span<const Tensor> outs
     ) {
         count("own");
-        std::vector<Tensor> tensors(inputs.begin(), inputs.end());
-        tensors.insert(tensors.end(), outs.begin(), outs.end());
-        std::vector<std::vector<std::optional<Command>>> calls(5);
+        Turn::Commands runs;
         for (int c = 0; c < cards(); ++c) {
             const OwnCall& call = each[c];
-            const auto load_of = [&](const OwnCall::Loaded& program) {
-                Command load;
-                load.handler = KM_HANDLER_LOAD;
-                load.program = program.field;
-                load.cores = workers(c);
-                load.args[0] = program.record;
-                return load;
-            };
             Command run;
             run.handler = call.handler;
             run.program = call.own.field;
             run.cores = call.cores;
+            run.chained = run.bare = true;
             for (size_t i = 0; i < call.arguments.size(); ++i) {
                 const int64_t given = call.arguments[i];
+                if (given >= 0) {
+                    run.args.at(i) = static_cast<uint32_t>(given);
+                    continue;
+                }
+                const size_t tensor = -1 - given, first = inputs.size();
                 run.args.at(i) =
-                    (
-                        given < 0
-                            ? address(tensors.at(-1 - given), c)
-                            : static_cast<uint32_t>(given)
-                    );
+                    address(tensor < first ? inputs[tensor] : outs[tensor - first], c);
             }
-            const auto device = [&](uint32_t handler) {
-                Command command;
-                command.handler = handler;
-                command.program = call.device.field;
-                command.cores = workers(c);
-                return command;
-            };
-            // a load gives up where a buffer still holds a token
-            calls[0].push_back(device(call.settle));
-            calls[1].push_back(load_of(call.own));
-            calls[2].push_back(run);
-            calls[3].push_back(load_of(call.device));
-            calls[4].push_back(device(call.clear));
+            runs.push_back(run);
         }
+        const auto turn = [&] {
+            Turn made;
+            for (int c = 0; c < cards(); ++c) {
+                const OwnCall& call = each[c];
+                const auto of = [&](uint32_t handler, const OwnCall::Loaded& program) {
+                    Command command;
+                    command.handler = handler;
+                    command.program = program.field;
+                    command.cores = workers(c);
+                    command.chained = true;
+                    if (handler == KM_HANDLER_LOAD) {
+                        command.bare = true;
+                        command.args[0] = program.record;
+                    }
+                    return command;
+                };
+                Command settle = of(call.settle, call.device);
+                settle.flags = KM_FLAG_EXCLUSIVE;  // it waits for all before it
+                made.settle.push_back(settle);
+                made.load.push_back(of(KM_HANDLER_LOAD, call.own));
+                made.back.push_back(of(KM_HANDLER_LOAD, call.device));
+                if (call.clear != 0) {  // on every card: the class is the same
+                    made.clear.push_back(of(call.clear, call.device));
+                }
+            }
+            return made;
+        };
         Recorder::breaks("a class of one's own");
         before_reading(inputs);
-        queue_->alone("own", inputs, outs, calls);
+        queue_->own("own", inputs, outs, std::move(runs), turn);
     }
 
     void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {
@@ -1694,6 +1954,11 @@ namespace knn {
         int64_t each
     ) {
         constexpr size_t kMostWindows = 256;
+        std::vector<Tensor> operands{x.base, out.base};
+        if (places.base) {
+            operands.push_back(places.base);
+        }
+        give_held(operands, out.base);
         const std::lock_guard lock(products_lock_);  // until the call holds the table
         for (int c = 0; c < cards(); ++c) {
             if (windows_[c].count() >= kMostWindows) {
@@ -1702,10 +1967,6 @@ namespace knn {
             if (!plan::holds(windows_[c].of(key, make), queue_->spec(c).core_arena)) {
                 return false;
             }
-        }
-        std::vector<Tensor> operands{x.base, out.base};
-        if (places.base) {
-            operands.push_back(places.base);
         }
         run(name,
             std::move(operands),

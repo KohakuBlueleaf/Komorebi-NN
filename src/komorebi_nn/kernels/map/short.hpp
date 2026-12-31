@@ -113,6 +113,168 @@ namespace nn {
         }
     };
 
+    // The end of c f(b x), register 0 = f: 1 = |b x| or a limit below it, less the
+    // least NaN of a bf16. A NaN is given on; c is in vector `by`.
+    constexpr uint32_t kEndSteps = 7;
+
+    inline __attribute__((always_inline)) void scaled_end(
+        uint32_t dst, uint32_t by, const Written& end
+    ) {
+        constexpr uint32_t kZero = p_sfpu::LCONST_0;
+        TTI_SFPIADD(
+            0, 2, 1, sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST | sfpi::SFPIADD_MOD1_CC_GTE0
+        );
+        TTI_SFPMOV(0, 2, 0, 0);
+        TTI_SFPENCC(3, 0, 0, 10);
+        TT_SFPMAD(0, by, kZero, 0, 0);
+        TT_SFPLOADI(1, sfpi::SFPLOADI_MOD0_USHORT, end.half);
+        TTI_SFPIADD(0, 0, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+        TT_SFPSTORE(1, end.format, ADDR_MOD_7, dst * kRows);
+    }
+
+    constexpr uint32_t kLeastNan = 0x7F81;  // a bf16's
+
+    // c tanh(b x), a the register of x: t N(t^2) / D(t^2) with t = |b x| no larger than
+    // 5, N and D of degree 2, and the sign of b x.
+    __attribute__((noinline)) void tanh_short(
+        uint32_t dst, const Operand& a, const Operand& b, const Operand& c, bool halves
+    ) {
+        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
+        constexpr uint32_t kN1 = 7, kD1 = 12, kD2 = 13, kB = 14;
+        sfpi::vConstFloatPrgm0 = 0.435901433f;
+        sfpi::vConstFloatPrgm1 = 0.0129162772f;
+        sfpi::vConstFloatPrgm2 = __builtin_bit_cast(float, b.bits);
+        load_value(kN1, __builtin_bit_cast(uint32_t, 0.102780923f));
+        const uint32_t by = vector_of(c, 4);
+        const Written end(halves);
+        const uint32_t length = 19 + !c.held + kEndSteps;
+        recorded(length, [&]() __attribute__((always_inline)) {
+            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, a.at * kRows);
+            TTI_SFPMAD(0, kB, kZero, 0, 0);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, 0x40A0);  // 5
+            TTI_SFPSETSGN(0, 0, 1, 1);
+            TTI_SFPSWAP(0, 2, 1, 1);        // 1 = t, 2 = the larger
+            TTI_SFPMAD(1, 1, kZero, 4, 0);  // 4 = t^2
+            TTI_SFPLOADI(3, sfpi::SFPLOADI_MOD0_FLOATB, 0x3A32);
+            TTI_SFPMAD(3, 4, kN1, 3, 0);
+            TTI_SFPMAD(kD2, 4, kD1, 5, 0);
+            TTI_SFPMAD(3, 4, kOne, 3, 0);
+            TTI_SFPMAD(5, 4, kOne, 5, 0);
+            TTI_SFPMAD(3, 1, kZero, 3, 0);  // 3 = t N, 5 = D
+            TTI_SFPARECIP(0, 5, 1, 0);
+            TTI_SFPMAD(5, 1, kOne, 5, 1);
+            load_raw(c, 4);
+            TTI_SFPMAD(1, 5, 1, 5, 0);  // 5 = 1 / D
+            TTI_SFPLOADI(1, sfpi::SFPLOADI_MOD0_FLOATB, kLeastNan);
+            TTI_SFPMAD(3, 5, kZero, 3, 0);
+            TTI_SFPNOP;
+            TTI_SFPSETSGN(0, 3, 0, 0);
+            scaled_end(dst, by, end);
+        });
+    }
+
+    // c exp(b x), or c / (1 + exp(b x)) (`inverse`: sigmoid for b < 0): a the register
+    // of x, b the factor over log 2. 2^y, y = b x between the ends where it is 0 and
+    // inf (or 1 + 2^y as good as inf), is 2^n of the nearest n times a cubic.
+    __attribute__((noinline)) void exp_short(
+        uint32_t dst,
+        const Operand& a,
+        const Operand& b,
+        const Operand& c,
+        bool halves,
+        bool inverse
+    ) {
+        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
+        constexpr uint32_t kB = 5, kSquare = 7, kLinear = 12, kShift = 13, kLeast = 14;
+        sfpi::vConstFloatPrgm0 = 0.693292558f;
+        sfpi::vConstFloatPrgm1 = 12582912.0f;  // 1.5 2^23
+        sfpi::vConstFloatPrgm2 = -127.0f;
+        load_value(kB, b.bits);
+        load_value(kSquare, __builtin_bit_cast(uint32_t, 0.24222213f));
+        const uint32_t by = vector_of(c, 4);
+        const Written end(halves);
+        const uint32_t most = inverse ? 0x42FE : 0x4300;  // 127, 128
+        const uint32_t length = 15 + (inverse ? 5 : 1) + !c.held + kEndSteps;
+        recorded(length, [&]() __attribute__((always_inline)) {
+            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, a.at * kRows);
+            TTI_SFPMAD(0, kB, kZero, 1, 0);
+            TT_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, most);
+            TTI_SFPSWAP(0, 2, 1, 1);  // 1 = the smaller, 2 = the larger
+            TTI_SFPLOADI(0, sfpi::SFPLOADI_MOD0_FLOATB, 0x3D61);
+            TTI_SFPSWAP(0, kLeast, 1, 9);  // 1 = y
+            TTI_SFPMAD(1, kOne, kShift, 3, 0);
+            TTI_SFPMAD(3, kOne, kShift, 4, 2);
+            TTI_SFPMAD(1, kOne, 4, 4, 2);  // 4 = y - n
+            TTI_SFPMAD(0, 4, kSquare, 0, 0);
+            TTI_SFPSHFT(23, 0, 3, 1);
+            TTI_SFPMAD(0, 4, kLinear, 0, 0);
+            TTI_SFPMAD(0, 4, kOne, 0, 0);
+            TTI_SFPLOADI(1, sfpi::SFPLOADI_MOD0_FLOATB, kLeastNan);
+            TTI_SFPIADD(0, 0, 3, sfpi::SFPIADD_MOD1_CC_NONE);  // 3 = 2^y
+            if (inverse) {
+                TTI_SFPMAD(3, kOne, kOne, 3, 0);
+                TTI_SFPLOADI(4, sfpi::SFPLOADI_MOD0_FLOATB, 0x4000);  // 2
+                TTI_SFPARECIP(0, 3, 0, 0);
+                TTI_SFPMAD(3, 0, 4, 3, 1);
+                load_raw(c, 4);
+                TTI_SFPMAD(0, 3, kZero, 0, 0);
+            } else {
+                load_raw(c, 4);
+                TTI_SFPMOV(0, 3, 0, 0);
+            }
+            scaled_end(dst, by, end);
+        });
+    }
+
+    // Register 0 as it is, or by two words more as a bf16.
+    inline __attribute__((always_inline)) void store_result(uint32_t dst, bool halves) {
+        const Written end(halves);
+        if (halves) {
+            TTI_SFPLOADI(1, sfpi::SFPLOADI_MOD0_USHORT, 0x8000);
+            TTI_SFPIADD(0, 0, 1, sfpi::SFPIADD_MOD1_CC_NONE);
+        }
+        TT_SFPSTORE(halves, end.format, ADDR_MOD_7, dst * kRows);
+    }
+
+    // x + y, x - y or x y.
+    __attribute__((noinline)) void arithmetic(
+        uint32_t code, uint32_t dst, const Operand& a, const Operand& b, bool halves
+    ) {
+        const uint32_t x = vector_of(a, 0), y = vector_of(b, 1);
+        const bool times = code == kMulF;
+        const uint32_t by = times ? y : p_sfpu::LCONST_1;
+        const uint32_t plus = times ? p_sfpu::LCONST_0 : y;
+        const uint32_t mode = code == kSubF ? 2 : 0;  // negates y
+        const uint32_t length = 2 + !a.held + !b.held + 2 * halves;
+        recorded(length, [&]() __attribute__((always_inline)) {
+            load_raw(a, 0);
+            load_raw(b, 1);
+            TT_SFPMAD(x, by, plus, 0, mode);
+            store_result(dst, halves);
+        });
+    }
+
+    // x y + z, or with z or x y negated.
+    __attribute__((noinline)) void multiply_add(
+        uint32_t code,
+        uint32_t dst,
+        const Operand& a,
+        const Operand& b,
+        const Operand& c,
+        bool halves
+    ) {
+        const uint32_t x = vector_of(a, 0), y = vector_of(b, 1), z = vector_of(c, 4);
+        const uint32_t mode = code == kMulSub ? 2 : code == kSubMul ? 1 : 0;
+        const uint32_t length = 2 + !a.held + !b.held + !c.held + 2 * halves;
+        recorded(length, [&]() __attribute__((always_inline)) {
+            load_raw(a, 0);
+            load_raw(b, 1);
+            load_raw(c, 4);
+            TT_SFPMAD(x, y, z, 0, mode);
+            store_result(dst, halves);
+        });
+    }
+
     // x f(x), f(x) = 1 - f(-x): max(x, 0) - t f(-t) for t = |x|, f(-t) = e / (1 + e),
     // e = exp(-t).
     __attribute__((noinline)) void silu_short(
@@ -285,16 +447,6 @@ namespace nn {
         gelu_from(x_at, spare * kRows, dst * kRows, halves);
     }
 
-    // h times x of two registers, in h's place.
-    inline void times(uint32_t h, uint32_t x) {
-        recorded(4, [&]() __attribute__((always_inline)) {
-            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, h * kRows);
-            TT_SFPLOAD(1, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, x * kRows);
-            TTI_SFPMAD(0, 1, p_sfpu::LCONST_0, 0, 0);
-            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, h * kRows);
-        });
-    }
-
     // h gelu(x) of two registers, in h's place and with none to spare: x's takes p with
     // the sign of x, h's a = h x; then the result is a times 2^-p below 0, and a times
     // 1 - 2^-p above.
@@ -342,7 +494,6 @@ namespace nn {
         });
     }
 
-    // max(x, 0) of a register, in its place.
     // Register `tile` times four rows of register `by`, its `band`-th such: each four
     // rows of the tile by the same.
     inline void times_columns(uint32_t tile, uint32_t by, uint32_t band) {
@@ -379,6 +530,7 @@ namespace nn {
         ckernel::math::clear_dst_reg_addr();
     }
 
+    // max(x, 0) of a register, in its place.
     inline void relu_short(uint32_t at) {
         recorded(3, [&]() __attribute__((always_inline)) {
             TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at * kRows);

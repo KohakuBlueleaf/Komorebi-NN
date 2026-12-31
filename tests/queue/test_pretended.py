@@ -242,22 +242,29 @@ LOADS = """
     from komorebi_nn import _C
     from pretended import GIVEN
     LOAD, SETTLE, CLEAR, OWN = 240, 101, 102, 103  # handlers; program 5 is the user's
-    words = ((5, 64, OWN, 4), (0, 128, CLEAR, SETTLE), [-1, -2])
-    def own(x):
-        return _C.own("own", [x], list(x.shape), x.dtype, [words])
-    def loads_in(call):
+    def own(x, program=5, clear=0):
+        words = ((program, 64, OWN, 4), (0, 128, clear, SETTLE), [-1, -2])
+        return _C.own(_C.OwnCall("own", list(x.shape), x.dtype, [words]), [x])
+    def given(call):  # a map behind it: the device's program is back at the end
         torch.tt.synchronize()
         GIVEN.clear()
-        call()
+        call() + 1
         torch.tt.synchronize()
-        at = [i for i, (handler, _) in enumerate(GIVEN) if handler == LOAD]
+        return list(GIVEN)
+    def loads_in(call):
+        turn = given(call)
+        at = [i for i, (handler, _) in enumerate(turn) if handler == LOAD]
         for one, back in zip(at[::2], at[1::2], strict=True):
-            turn = [(SETTLE, 0), (LOAD, 5), (OWN, 5), (LOAD, 0), (CLEAR, 0)]
-            assert GIVEN[one - 1 : back + 2] == turn, GIVEN
+            assert turn[one - 1 : back + 1] == [*TURN, (LOAD, 0)], turn
         return len(at)
+    TURN = [(SETTLE, 0), (LOAD, 5), (OWN, 5)]
     x = torch.zeros(64, 64, device="tt", dtype=torch.bfloat16) + 0
     assert loads_in(lambda: own(-x) + 1) == 2
-    assert loads_in(lambda: own(own(x))) == 4
+    twice = given(lambda: own(own(x)))
+    assert twice[:5] == [*TURN, (OWN, 5), (LOAD, 0)], twice  # loaded once
+    two = given(lambda: own(own(x, clear=CLEAR), 6))
+    back = [(LOAD, 6), (OWN, 6), (LOAD, 0), (CLEAR, 0)]
+    assert two[:7] == [*TURN, *back], two  # one's words are cleared behind the other
     graph = torch.compile(lambda x: own((x * 2).tanh() + x) * x + 1, backend="tt")
     for _ in range(3):  # traced, recorded, given again
         assert loads_in(lambda: graph(x)) == 2

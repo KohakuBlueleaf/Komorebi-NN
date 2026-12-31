@@ -18,8 +18,18 @@ another, `bfloat16` on one card.
 | products that share an input, and something of their results, with nothing written between | a class with a thread: [a gated product](#products-said-as-a-thread) |
 | full control of which core does what | a class with a handler: [the same product by hand](#dividing-the-work) |
 
-A call of a class costs about 30 µs more than a call of a formula, whatever it does: its code is put on the cores and
-taken off again. A class is for work of a hundred microseconds and more, or for what torch can only do in a loop.
+The cores hold one program at a time: the device's own, with every operator and formula, or a class. What a call of a
+class costs beside its work:
+
+| the call before it is | beside the class's work |
+|---|---|
+| of the same class | 1 to 4 µs |
+| of the device's own, and so is the next | 12 to 15 µs, to put the class on the cores and the device's program back |
+| of another class | 10 to 20 µs, the more the longer its code is |
+
+An operator that few models use (a sort, say) has its code in the same place, so a class behind it costs the 5 to 13 µs
+of reading its own code as well. A class is for work of some 30 µs and more between other calls, for any work where it
+follows itself, or for what torch can only do in a loop.
 
 ## What a class gets
 
@@ -77,7 +87,7 @@ line with `self.rank` is the whole division, and the usual one: piece `rank * n 
 
 | steps of 32 x 256 | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| the class | 87 | 851 | 13,001 |
+| the class | 60 | 832 | 13,229 |
 | a loop of torch's calls | 4,956 | 84,050 | 771,290 |
 
 Its limit is in the division too. A step of 32 x 256 is 8 tiles, so 8 cores work and 112 have nothing to do. By the
@@ -89,14 +99,14 @@ the card's memory is what it waits for.
 [Kernels of your own](own_kernels.md#a-class) has the class, `RowNorm`: a stream with `row=` hands the tile function a
 whole row of tiles, and `.col()` gives each row's sum back to every tile of it.
 
-Torch has a kernel for the plain norm, and it is as good or better: 56 µs for the class against 17 for `F.rms_norm` at
-1,024 rows of 1,024, and 204 against 168 at 16,384. The class pays when more is in it. With a learned scale and a gate,
+Torch has a kernel for the plain norm, and it is as good or better: 26 µs for the class against 18 for `F.rms_norm` at
+1,024 rows of 1,024, and 181 against 173 at 16,384. The class pays when more is in it. With a learned scale and a gate,
 `F.rms_norm(x, ...) * g` in one, over rows of 2,048 that two cores or more share:
 
 | rows of 2,048 | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| the class | 51 | 108 | 909 |
-| `F.rms_norm(x, (2048,), w) * g` | 57 | 138 | 1,237 |
+| the class | 21 | 77 | 882 |
+| `F.rms_norm(x, (2048,), w) * g` | 41 | 132 | 1,275 |
 
 Torch's two calls write the normed tensor to the card's memory and read it again; the class does not.
 
@@ -156,28 +166,27 @@ It may store more than one result, all of one shape, and what they share is made
 
 [own_kernel_thread.py](../examples/own_kernel_thread.py) runs the first two, and
 [Komorebi's page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/reference/thread-programs.md#regular-threads)
-has the whole form. Microseconds a call, one job, the three in turns; "alone" is the thread's own command in
-Komorebi, without what a call of a class has around it, here 45 to 85 µs:
+has the whole form. Microseconds a call, one job, the three in turns, each behind itself; "alone" is the thread's own
+command in Komorebi, without what a call of a class has around it, here 3 to 26 µs:
 
 | `x` | weights | the thread | alone | [by hand](#dividing-the-work) | `(x @ a) * F.silu(x @ b)` |
 |---|---|---|---|---|---|
-| 64 x 1,024 | 1,024 x 2,048 | 121 | 66 | 149 | **59** |
-| 320 x 1,024 | 1,024 x 2,048 | 115 | 69 | 149 | **86** |
-| 1,024 x 1,024 | 1,024 x 2,048 | **139** | 90 | 176 | 159 |
-| 4,096 x 1,024 | 1,024 x 2,048 | **312** | 267 | **311** | 451 |
-| 16,384 x 1,024 | 1,024 x 2,048 | **1,091** | 1,026 | **1,091** | 1,585 |
-| 4,096 x 512 | 512 x 4,096 | **445** | 397 | 449 | 809 |
-| 320 x 2,048 | 2,048 x 640 | 85 | 39 | 161 | **59** |
+| 64 x 1,024 | 1,024 x 2,048 | 79 | 66 | 109 | **58** |
+| 320 x 1,024 | 1,024 x 2,048 | **74** | 69 | 108 | 84 |
+| 1,024 x 1,024 | 1,024 x 2,048 | **97** | 89 | 136 | 156 |
+| 4,096 x 1,024 | 1,024 x 2,048 | 282 | 267 | **272** | 458 |
+| 16,384 x 1,024 | 1,024 x 2,048 | **1,045** | 1,026 | **1,045** | 1,582 |
+| 4,096 x 512 | 512 x 4,096 | **403** | 397 | 405 | 807 |
+| 320 x 2,048 | 2,048 x 640 | **44** | 38 | 124 | 58 |
 
 | `r + (x @ w) * g`, weights 1,024 x 2,048, rows of `x` | 64 | 320 | 1,024 | 4,096 | 16,384 |
 |---|---|---|---|---|---|
-| the thread | 86 | 90 | **101** | **214** | **708** |
-| alone | 43 | 44 | 57 | 167 | 625 |
-| torch's calls | **37** | **58** | 123 | 390 | 1,334 |
+| the thread | 46 | **50** | **61** | **181** | **651** |
+| alone | 43 | 44 | 57 | 165 | 625 |
+| torch's calls | **36** | 57 | 122 | 391 | 1,322 |
 
-The thread is as fast as the class by hand or faster at each of these sizes. Below some 500 rows torch's calls win. Part
-of that is the call: at 320 rows the thread alone takes less than torch's calls. At 64 it does not, for want of cores: 2
-rows of tiles by 64 columns go on 2 x 10 of them, and those 20 read all of both weights.
+The thread is as fast as the class by hand or faster but for 4,096 rows, where it takes 4 % more. Torch's calls win at 64
+rows, for want of cores: 2 rows of tiles by 64 columns go on 2 x 10 of them, and those 20 read all of both weights.
 
 ### Sizes that are not whole tiles
 
@@ -192,9 +201,9 @@ leading dimensions (give `w` or `w[0]`, one matrix for all).
 
 | the gated product, weights 3,072 x 8,192 | the thread | `(x @ a) * F.silu(x @ b)` |
 |---|---|---|
-| `x` of 2 x 4,384 x 3,072, whole tiles | **4,473** | 6,275 |
-| `x` of 2 x 4,396 x 3,072 | **4,487** | 7,093 |
-| `x` of 1 x 77 x 100, weights 100 x 50 | 47 | **24** |
+| `x` of 2 x 4,384 x 3,072, whole tiles | **4,443** | 6,256 |
+| `x` of 2 x 4,396 x 3,072 | **4,446** | 7,013 |
+| `x` of 1 x 77 x 100, weights 100 x 50 | **13** | 24 |
 
 A handler says itself which tiles it reads, so only one that is seen to go element by element takes any size: streams
 over `self.partition(y.pages)` of tensors of one shape, and tile functions without a product, a sum or a `.row()`. Any
@@ -243,10 +252,10 @@ class ByColumn(km.Program):
 
 | rows | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| a column a core | 101 | 719 | **10,611** |
-| `(x @ a) * F.silu(x @ b)` | 59 | 159 | 1,585 |
+| a column a core | 74 | 695 | **10,646** |
+| `(x @ a) * F.silu(x @ b)` | 59 | 160 | 1,625 |
 
-Seven times slower than torch's calls, and no line of it looks wrong. Count what is read from the card's memory: 64
+More than six times slower than torch's calls, and no line of it looks wrong. Count what is read from the card's memory: 64
 cores have a column, and each reads all of `x`, twice. At 16,384 rows `x` is 32 MiB, so 4 GiB are read, and in 10.6 ms
 that is 405 GB a second. The memory gives 496 at most. The cores wait for it, and more cores would wait longer. The
 other fault is smaller: 64 columns, so 56 cores do nothing.
@@ -314,9 +323,9 @@ product = komorebi_nn.kernel(
 
 | rows | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| a block a core | 149 | 176 | **1,091** |
-| a column a core | 101 | 719 | 10,611 |
-| `(x @ a) * F.silu(x @ b)` | 59 | 159 | 1,585 |
+| a block a core | 109 | 139 | **1,080** |
+| a column a core | 74 | 695 | 10,646 |
+| `(x @ a) * F.silu(x @ b)` | 59 | 160 | 1,625 |
 
 It beats torch's calls where there is much to do, because `x` goes past both weights at once and the two products are
 not written between. At 64 rows it loses: that is 2 rows of tiles, so 2 of the 10 rows of cores have work of their own.

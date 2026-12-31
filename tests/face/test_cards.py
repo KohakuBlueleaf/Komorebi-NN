@@ -1,6 +1,7 @@
 """What a call costs: moves, exchanges between cards, and how work is shared."""
 
 import copy
+import itertools
 
 import torch
 import torch.nn as nn
@@ -205,6 +206,21 @@ def test_placing_by_hand(cards, close):
     layer = knn.colwise(nn.Linear(8, 6)).to("tt")
     where = "Sharded(dim=0)" if cards > 1 else "Replicated"
     assert knn.placement(layer.weight) == where
+
+
+def test_a_product_of_parts_cut_anywhere(close):
+    """Batches cut along any dim by weights cut along any: also where the sum over the
+    cards comes before the result's own shape."""
+    x, w = torch.randn(2, 2, 13, 59), torch.randn(59, 44)
+    for rows, inner in itertools.product((None, 0, 1, 2, 3), (None, 0, 1)):
+        a, b = (
+            t.to("tt") if dim is None else knn.shard(t.to("tt"), dim)
+            for t, dim in ((x, rows), (w, inner))
+        )
+        close(a @ b, x @ w, 1e-4, 1e-4)
+        close(a.flatten(0, 2) @ b, x.flatten(0, 2) @ w, 1e-4, 1e-4)
+        close(a[1, 0] @ b, x[1, 0] @ w, 1e-4, 1e-4)
+        close(b.t() @ a.mT, w.t() @ x.mT, 1e-4, 1e-4)
 
 
 def test_a_placed_weight_stays_split(cards, close):

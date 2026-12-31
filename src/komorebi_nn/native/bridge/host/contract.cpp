@@ -63,16 +63,6 @@ namespace knn::host {
             for (size_t e = 0; plus && e < y.size(); ++e) {
                 y[e] += more[e];
             }
-            if (end.gate) {
-                const std::vector<double> gate = product(c, end.gate, end.gate_bias);
-                for (size_t e = 0; e < y.size(); ++e) {
-                    y[e] *= ended(end.tail, gate[e]);
-                }
-            } else {
-                for (double& each : y) {
-                    each = ended(end.tail, each);
-                }
-            }
             store(out, cards_, c, y);
             if (end.totals) {  // of all matrices of a
                 const Dims& as = a_in.local(c);

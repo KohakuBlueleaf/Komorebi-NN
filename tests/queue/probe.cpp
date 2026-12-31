@@ -183,27 +183,36 @@ namespace {
             queue->hold(on);
         }
 
-        // `out` filled by a program of its own, and the cores given back: four calls
-        uint64_t alone(const Tensor& out, uint32_t word) {
+        // `out` filled by a program of its own, of two (`which`), as a class's call
+        uint64_t own(const Tensor& out, uint32_t word, uint32_t which, bool clears) {
             const auto of = [&](uint32_t handler, uint32_t field, uint32_t count) {
-                std::vector<std::optional<Command>> commands;
+                Turn::Commands commands;
                 for (int c = 0; c < queue->cards(); ++c) {
                     Command command;
                     command.handler = handler;
                     command.program = field;
+                    command.chained = true;
+                    command.bare = field != program || handler == KM_HANDLER_LOAD;
                     command.args = {address(out, c), count, word};
                     commands.push_back(command);
                 }
                 return commands;
             };
-            const std::vector<std::vector<std::optional<Command>>> calls{
-                of(KM_HANDLER_LOAD, CALL_OWN, 0),
-                of(CALL_FILL, CALL_OWN, pages(out)),
-                of(KM_HANDLER_LOAD, program, 0),
-                of(CALL_FILL, program, 0)
+            const auto turn = [&] {
+                Turn made{
+                    of(CALL_FILL, program, 0),
+                    of(KM_HANDLER_LOAD, CALL_OWN + which, 0),
+                    of(KM_HANDLER_LOAD, program, 0),
+                    clears ? of(CALL_FILL, program, 0) : Turn::Commands{}
+                };
+                for (auto& command : made.settle) {
+                    command->flags = KM_FLAG_EXCLUSIVE;
+                }
+                return made;
             };
+            auto run = of(CALL_FILL, CALL_OWN + which, pages(out));
             nb::gil_scoped_release release;
-            return queue->alone("alone", {}, {&out, 1}, calls);
+            return queue->own("own", {}, {&out, 1}, std::move(run), turn);
         }
 
         static uint32_t pages(const Tensor& t) {
@@ -502,7 +511,7 @@ NB_MODULE(probe, m) {
                 return c.queue->cards();
             }
         ).def("empty", &Calls::empty).def("fill", &Calls::fill).def("add", &Calls::add)
-        .def("alone", &Calls::alone)
+        .def("own", &Calls::own, "out"_a, "word"_a, "which"_a = 0, "clears"_a = false)
         .def("session_writes", &Calls::session_writes)
         .def("hold", &Calls::hold)
         .def("gone", &Calls::gone)

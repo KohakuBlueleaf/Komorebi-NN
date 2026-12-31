@@ -437,7 +437,7 @@ int main(int, char** given) {
             b,
             i % 3 ? &bias : nullptr,
             &plus,
-            Tail::None,
+            nullptr,
             {},
             result,
             nullptr,

@@ -2,7 +2,8 @@
 product, a residual and a handler's gate on drawn shapes, some with batch dims, and
 threads and a handler of two results each. The inputs are logarithms, so that past their
 edges they hold what the logarithm of the zeros there gave, -inf. Each result against
-float64 and torch's own calls.
+float64 and torch's own calls, then all again in reverse, from the calls that are kept:
+bit for bit the same, though some shapes differ only in what they hold of one tile.
 
 On two cards each input is split along a drawn dim or whole, and both cards' copies of
 a result are looked at.
@@ -149,10 +150,21 @@ CASES = {  # the kernel, the same in torch, its inputs' shapes
 }
 
 
+ALIKE = (  # rows, inner, columns that take the same tiles
+    ((), 77, 100, 50),
+    ((1,), 77, 100, 50),
+    ((), 96, 128, 64),
+    ((3,), 32, 128, 64),
+    ((3,), 9, 101, 33),
+)
+
+
 def draw(count, seed):
     """(case, dtype, sizes): sides of every length, small ones as often as large."""
     rng = np.random.default_rng(seed)
     out = [("product", torch.bfloat16, ((), 1, 1, 1))]
+    pairs = [(name, sizes) for name in ("two results", "gate") for sizes in ALIKE]
+    out += [(name, torch.bfloat16, sizes) for name, sizes in pairs]
     while len(out) < count:
         name = list(CASES)[len(out) % len(CASES)]
         kind = (torch.bfloat16, torch.float32)[name in HANDLERS and rng.integers(2)]
@@ -173,12 +185,15 @@ def inputs(name, kind, sizes, seed):
     ]
 
 
+def tupled(made):
+    return made if isinstance(made, tuple) else (made,)
+
+
 def alike(made):
     """Whether every card holds the same results: a split one is a part of each's."""
-    made = made if isinstance(made, tuple) else (made,)
     return all(
         torch.equal(komorebi_nn.shard(each, dim).cpu(), each.cpu())
-        for each in made
+        for each in tupled(made)
         for dim in range(each.dim())
         if each.shape[dim] > 1
     )
@@ -186,7 +201,7 @@ def alike(made):
 
 def off(got, want):
     """The largest root mean square error of a result, of its values'."""
-    got, want = (each if isinstance(each, tuple) else (each,) for each in (got, want))
+    got, want = tupled(got), tupled(want)
     if [each.shape for each in got] != [each.shape for each in want]:
         return float("inf")
     return max(
@@ -198,7 +213,7 @@ def off(got, want):
 def main():
     """Builds every case, then runs them; says how many are wrong."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--shapes", type=int, default=42)
+    parser.add_argument("--shapes", type=int, default=50)
     parser.add_argument("--seed", type=int, default=5)
     given = parser.parse_args()
     cases = draw(given.shapes, given.seed)
@@ -206,20 +221,26 @@ def main():
         kernel, _, shapes = CASES[name]
         kernel.build(*((shape, kind) for shape in shapes(*sizes)))
     wrong = split = 0
+    kept = []
     for number, (name, kind, sizes) in enumerate(cases):
         kernel, plain, _ = CASES[name]
         on = inputs(name, kind, sizes, number)
         want = plain(*(each.cpu().double() for each in on))
         split += sum("Sharded" in komorebi_nn.placement(each) for each in on)
         made = kernel(*on)
-        whole = [komorebi_nn.replicate(each) for each in on]
-        error, beside = off(made, want), off(plain(*whole), want)
+        kept.append((name, sizes, on, made))
+        error, beside = off(made, want), off(plain(*on), want)
         bad = not alike(made) or not error < max(
             2 * beside, 6e-3 if kind == torch.bfloat16 else 1e-3
         )
         wrong += bad
         said = "WRONG " if bad else ""
         print(f"{said}{name} {sizes} {kind}: {error:.1e}, torch's calls {beside:.1e}")
+    for name, sizes, on, made in reversed(kept):
+        pairs = zip(tupled(CASES[name][0](*on)), tupled(made), strict=True)
+        if not all(torch.equal(again.cpu(), first.cpu()) for again, first in pairs):
+            wrong += 1
+            print(f"WRONG {name} {sizes}: another result when called again")
     print(f"{len(cases) - wrong} of {len(cases)} right; {split} inputs were split")
     return wrong > 0
 

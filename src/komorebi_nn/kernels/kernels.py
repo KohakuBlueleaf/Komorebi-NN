@@ -61,7 +61,7 @@ class Kernels(
             #include "../../contract/movers.hpp"
             const km::Block block = movement.block(command);
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
-            if (block.bytes != sizeof(nn::Product) || !nn::alone(movement, left_a)) {
+            if (block.bytes < sizeof(nn::Product) || !nn::alone(movement, left_a)) {
                 return false;
             }
             const nn::Product p = *reinterpret_cast<const nn::Product*>(at);
@@ -144,7 +144,7 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../contract/movers.hpp"
             const km::Block block = movement.block(command);
-            if (block.bytes != sizeof(nn::Product)) {
+            if (block.bytes < sizeof(nn::Product)) {
                 return false;
             }
             const nn::Product p = *reinterpret_cast<const nn::Product*>(

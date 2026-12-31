@@ -78,9 +78,6 @@ namespace knn::face {
                     held_as(out.scalar_type()),
                     true,
                     {},
-                    nn::Tail::None,
-                    {},
-                    {},
                     totals
                 )
             );
@@ -1704,29 +1701,18 @@ namespace knn::face {
         const at::Tensor& b,
         const std::optional<at::Tensor>& bias,
         const std::optional<at::Tensor>& plus,
-        nn::Tail tail,
-        const std::optional<at::Tensor>& gate,
-        const std::optional<at::Tensor>& gate_bias,
         std::optional<at::ScalarType> type,
         const std::optional<at::Tensor>& scale
     ) {
         const auto made = type.value_or(a.scalar_type());
-        Input first = factor(b), second = factor(gate);
-        if (second && first.dtype() != second.dtype()) {
-            first = input(b);
-            second = input(gate);
-        }
         const Input out = (
             bridge().matmul(
                 input(a),
-                first,
+                factor(b),
                 input(bias),
                 held_as(made),
                 false,
                 input(plus),
-                tail,
-                second,
-                input(gate_bias),
                 nullptr,
                 input(scale)
             )
