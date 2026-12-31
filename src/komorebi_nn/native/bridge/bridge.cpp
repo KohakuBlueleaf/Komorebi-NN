@@ -1742,7 +1742,7 @@ namespace knn {
         if (const auto out = folded(in, seam)) {
             return *out;
         }
-        return *folded(Input(move(in)), seam);
+        return *folded(Input(move(closed(in))), seam);  // one that is open is summed first
     }
 
     Input Bridge::pixels(const Input& in) {
