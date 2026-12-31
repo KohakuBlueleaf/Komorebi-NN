@@ -93,6 +93,7 @@ struct Machine {
 
     std::vector<Command> commands;
     std::vector<MapBefore> maps;   // one before each command
+    std::vector<uint32_t> places;  // of each command: column | row << 8
     std::atomic<uint32_t> goes;    // steps of anyone
     std::atomic<uint32_t> result;  // a sum over the pages written
     std::mutex says;

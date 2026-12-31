@@ -272,8 +272,8 @@ namespace knn {
                 const bool alike = (
                     now.kernel == then.kernel && now.cores == then.cores &&
                     now.exclusive == then.exclusive && now.indexed == then.indexed &&
-                    now.room == then.room &&
-                    now.block.size() == then.block.size() &&
+                    now.room == then.room && now.wide == then.wide &&
+                    now.high == then.high && now.block.size() == then.block.size() &&
                     now.reads.size() == then.reads.size() &&
                     now.writes.size() == then.writes.size()
                 );
@@ -286,6 +286,8 @@ namespace knn {
                 part.command.exclusive = now.exclusive;
                 part.command.indexed = now.indexed;
                 part.command.room = now.room;
+                part.command.wide = now.wide;
+                part.command.high = now.high;
                 part.block.resize(now.block.size() / 4);
                 std::memcpy(part.block.data(), now.block.data(), now.block.size());
                 for (uint32_t w = 0; w < part.block.size(); ++w) {

@@ -51,31 +51,32 @@ class Kernels(
 
     @km.handler
     def product(self):
-        """One nn::Product, the command's block."""
+        """One nn::Product, the command's block; command.a2: its place on the grid."""
         rank = self.rank
         km.cxx(
             """
             #include "../../common/leave.hpp"
             #include "../../contract/movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command, left_a)) {
-                return false;
-            }
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
-            if (block.bytes != sizeof(nn::Product)) {
+            if (block.bytes != sizeof(nn::Product) || !nn::alone(movement, left_a)) {
                 return false;
             }
             const nn::Product p = *reinterpret_cast<const nn::Product*>(at);
             return nn::bring_a(
                     movement,
                     p,
+                    command.a2,
                     at,
                     get_write_ptr(arena),
                     get_write_ptr(cells),
                     words,
                     selected,
                     ready_a,
-                    results_a
+                    results_a,
+                    [&] {
+                        return nn::wait_before(movement, command);
+                    }
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -104,6 +105,7 @@ class Kernels(
             nn::make_product(
                 compute,
                 rank,
+                command.a2,
                 nn::address_of(arena),
                 kFormats,
                 kReady
@@ -137,9 +139,6 @@ class Kernels(
             #include "../../common/leave.hpp"
             #include "../../contract/movers.hpp"
             const km::Block block = movement.block(command);
-            if (!nn::enter(movement, command)) {
-                return false;
-            }
             if (block.bytes != sizeof(nn::Product)) {
                 return false;
             }
@@ -149,10 +148,14 @@ class Kernels(
             return nn::bring_b(
                     movement,
                     p,
+                    command.a2,
                     get_write_ptr(arena),
                     get_write_ptr(cells),
                     ready_b,
-                    {bias, summed, came, results_b, plus}
+                    {bias, summed, came, results_b, plus},
+                    [&] {
+                        return nn::enter(movement, command);
+                    }
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[

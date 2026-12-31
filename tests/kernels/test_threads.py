@@ -134,6 +134,16 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
         ),
         # a command that begins before all cores have left the one before it
         ("../common/leave.hpp", "left != 0; left &= left - 1", "false;"),
+        # a mover reads and casts before the cores have left the commands before
+        (
+            "movers.hpp",
+            "(lays || before()) && run_all(core, rest..., maker_b, maker_a)",
+            "run_all(core, rest..., maker_b, maker_a) && (lays || before())",
+        ),
+        # compute does another core's part than its movers where a product is moved
+        ("multiply.hpp", "core = from_place(p, core, place);", ""),
+        # the casts of a moved product go to where it would stand unmoved
+        ("product.h", "group->x = small(group->x + left);", ""),
         # mover A does not take what a map that it left early still owes
         (
             "../common/ahead.h",

@@ -961,10 +961,11 @@ namespace nn {
         return true;
     }
 
-    // `core`: this core's number on its card.
+    // `core`: this core's number on its card; `place`: where the product lies (Seat).
     __attribute__((noinline)) inline bool make_product(
         km::Compute& compute,
         uint32_t core,
+        uint32_t place,
         uint32_t arena,
         const Formats& formats,
         const Ready& ready
@@ -974,6 +975,7 @@ namespace nn {
         if (!copy_words(compute, ready.words, p)) {
             return false;
         }
+        core = from_place(p, core, place);  // so do its groups' cores here
         const Seat here(p, core);
         return (
             !here.in || Multiplier(compute, p, here, core, arena, formats, ready).run()

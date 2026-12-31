@@ -29,7 +29,7 @@ namespace {
     CpuRuns g_cpus[5];
     Product g_product;
     std::vector<uint32_t> g_table;
-    uint32_t g_table_at, g_next = 0x1000, g_maps = 0;
+    uint32_t g_table_at, g_next = 0x1000, g_maps = 0, g_moved = 0;
 
     uint32_t take(int64_t pages, uint32_t bytes) {
         const uint32_t at = g_next;
@@ -148,6 +148,15 @@ namespace {
             const uint32_t freed = random() % kPages[kFreed] + 1;
             all->maps.push_back({some ? freed : 0, random() % (kPages[kDrained] + 1)});
             g_maps += some;
+            // One after others stands anywhere on the grid that it fits.
+            const Product& p = commands[i]->product;
+            const uint32_t wide = columns - wide_of(p);
+            const uint32_t high = count / columns - high_of(p);
+            const uint32_t x = i ? random() % (wide + 1) : 0;
+            const uint32_t y = i ? random() % (high + 1) : 0;
+            all->places.push_back(x | y << 8);
+            all->commands[i].cores += y * columns + x;
+            g_moved += x + y != 0;
         }
         for (uint32_t core = 0; core < count; ++core) {
             auto* const l1 = reinterpret_cast<uint8_t*>(uintptr_t(l1_of(core)));
@@ -210,9 +219,15 @@ namespace {
             for (uint32_t core = 0; core < count; ++core) {
                 for (int of : {0, 1}) {
                     std::vector<uint32_t> met;
-                    for (const Alone* each : commands) {
-                        const auto& its = each->did->cores[core].met[of];
-                        met.insert(met.end(), its.begin(), its.end());
+                    for (size_t i = 0; i < commands.size(); ++i) {
+                        const Alone& each = *commands[i];
+                        const uint32_t as = (
+                            from_place(each.product, core, all->places[i])
+                        );
+                        if (as < count) {
+                            const auto& its = each.did->cores[as].met[of];
+                            met.insert(met.end(), its.begin(), its.end());
+                        }
                     }
                     same = same && met == all->cores[core].met[of];
                 }
@@ -398,10 +413,11 @@ int main(int, char** given) {
     }
     std::printf(
         "; %u with some taps of several channel tiles; %u maps left early before one; "
-        "in a row: %u in turns after others, %u others after them, %u after their "
-        "like\n",
+        "%u moved; in a row: %u in turns after others, %u others after them, %u after "
+        "their like\n",
         deep,
         g_maps,
+        g_moved,
         after[0][1],
         after[1][0],
         after[1][1]
@@ -411,6 +427,7 @@ int main(int, char** given) {
         gradients,
         few,
         deep,
+        g_moved,
         after[0][1],
         after[1][0],
         after[1][1]

@@ -71,6 +71,8 @@ namespace nn::plan {
         double exchange = 3600;  // sums between a band's cores, a block
         double share = 403;      // a tile of sums, from core to core
         double start = 14600;    // a command, its first read and its end
+        // What a product loses that meets the last one's cores, up to calls so long.
+        double meets = 4000, meets_until = 24500;
         // Bytes a cycle: the DRAM's, and what each mover's NoC reads and writes.
         double dram = 409, read_a = 302, read_b = 180, write_a = 116, write_b = 205;
         double gathered = 1.40;  // of a byte of a tile read by its faces
@@ -1455,6 +1457,30 @@ namespace nn::plan {
         return cuts;
     }
 
+    // The sides of the rectangle that all cells of `p` fill.
+    inline uint8_t wide_of(const Product& p) {
+        return std::min(p.cells, p.cells_x) * p.cell_x;
+    }
+
+    inline uint8_t high_of(const Product& p) {
+        return up(p.cells, p.cells_x) * p.cell_y;
+    }
+
+    // `cycles` of a product and what it loses behind its like, whose last core is late
+    // where it has a part again (Queue::place): less in a long one, others end later.
+    inline double in_a_row(
+        const Product& p, double cycles, const Card& card, const Costs& costs
+    ) {
+        const bool apart = (
+            2 * wide_of(p) <= card.columns ||
+            2 * high_of(p) <= card.cores / card.columns
+        );
+        if (p.gather != kNone || apart) {
+            return cycles;
+        }
+        return std::max(cycles, std::min(cycles + costs.meets, costs.meets_until));
+    }
+
     // Fills the cores and blocks of `p`, whose whole is set, with the shortest form;
     // its cycles are 1e30 where none takes less than `most`.
     inline Estimate choose(
@@ -1502,24 +1528,24 @@ namespace nn::plan {
             const Floor floor = floor_of(q, card, costs);
             const uint32_t block = std::min<uint32_t>(floor.m, 255);  // the highest
             const double down = floor.m / block;
-            all.push_back({
-                least_of(q, floor, costs, copies, block, down, 1),
-                floor,
-                q
-            });
+            const double least = least_of(q, floor, costs, copies, block, down, 1);
+            all.push_back({in_a_row(q, least, card, costs), floor, q});
         }
         std::sort(all.begin(), all.end(), [](const Cut& x, const Cut& y) {
             return x.least < y.least;
         });
+        double beat = most;  // the best one's in a row
         for (auto& [least, floor, q] : all) {
-            if (least >= time.cycles) {
+            if (least >= beat) {
                 break;
             }
             const Estimate now = (
-                best_blocks(q, floor, card, costs, banks, copies, time.cycles)
+                best_blocks(q, floor, card, costs, banks, copies, beat)
             );
-            if (now.cycles < time.cycles) {
+            const double whole = in_a_row(q, now.cycles, card, costs);
+            if (whole < beat) {
                 time = now;
+                beat = whole;
                 best = q;
             }
         }
@@ -1947,6 +1973,9 @@ namespace nn::plan {
         command.exclusive = p.cell_x * p.cell_y > 1;
         if (p.gather) {
             command.reads.push_back(p.table);
+        } else {
+            command.wide = wide_of(p);
+            command.high = high_of(p);
         }
         command.block = bytes_of(p);
         command.cuts = {[p](uint32_t rank, Patches& made) {

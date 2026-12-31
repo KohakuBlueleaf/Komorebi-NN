@@ -368,7 +368,8 @@ def test_every_mover_waits_for_the_calls_before():
     reads before its operands are written, seldom. Where mover A goes ahead it says so
     (nn::Way) and hands its wait to the reader, which calls it before its first read
     (tests/kernels/api.cpp and movers.cpp see to that); in every other it waits for what
-    one that did so owes."""
+    one that did so owes. A product's takes the arena, prepares and hands its wait on
+    (test_threads.py sees to that)."""
     folder = Path(__file__).resolve().parents[2] / "src/komorebi_nn/kernels"
     apart = {"clear", "settle", "poison", "send"}  # they read no storage, or wait
     ahead = {"map"}
@@ -386,9 +387,15 @@ def test_every_mover_waits_for_the_calls_before():
                     continue
                 source = call.args[0].value
                 goes_ahead = made.name in ahead and on == "mover_a"
+                prepares = made.name == "product" and on == "mover_a"
                 if goes_ahead:
                     assert "return nn::wait_before(movement, command);" in source
                     assert "load,\n                before\n" in source, made.name
+                elif prepares:
+                    alone = source.index("!nn::alone(movement, left_a)")
+                    parts = source.index("nn::bring_a(")
+                    waits = source.index("return nn::wait_before(movement, command);")
+                    assert alone < parts < waits < source.index("nn::leave(")
                 else:
                     assert "nn::enter(" in source, (made.name, on)
                 if made.name in ahead:
@@ -396,7 +403,7 @@ def test_every_mover_waits_for_the_calls_before():
                     assert "nn::leave(" not in source, (made.name, on)
                     continue
                 assert "nn::leave(" in source, (made.name, on)
-                if on == "mover_a":
+                if on == "mover_a" and not prepares:
                     assert "nn::enter(movement, command, left_a)" in source, made.name
                 seen.add((made.name, on))
     assert len(seen) > 20

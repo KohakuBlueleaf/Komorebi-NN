@@ -262,6 +262,13 @@ namespace nn {
         }
     }
 
+    // The number of core `core` counted from a product's place on the grid
+    // (KNQ_A_PLACE: column | row << 8), which says what it does; one before the place
+    // has no part.
+    inline uint32_t from_place(const Product& p, uint32_t core, uint32_t place) {
+        return core - (place >> 8) * p.grid_x - (place & 0xFF);
+    }
+
     // What core `core` of the grid does in a product.
     struct Seat {
         bool in;
@@ -272,7 +279,9 @@ namespace nn {
         uint16_t first_group;    // of the channels, of a block's chunks
         uint16_t first_block;    // of columns, of a row of blocks
 
-        Seat(const Product& p, uint32_t core) {
+        Seat(const Product& p, uint32_t core, uint32_t place = 0) {
+            const uint32_t left = place & 0xFF, above = place >> 8;
+            core = from_place(p, core, place);
             const uint32_t x = core % p.grid_x, y = core / p.grid_x;
             const uint32_t cell_x = x / p.cell_x, cell_y = y / p.cell_y;
             const uint32_t cell = cell_y * p.cells_x + cell_x;
@@ -321,6 +330,11 @@ namespace nn {
                 p.share_x,
                 p.share_y
             };
+            for (Group* group : {&a, &b}) {
+                group->x = small(group->x + left);
+                group->y = small(group->y + above);
+            }
+            first_ += above * p.grid_x + left;
         }
 
         // The grid's core that holds share `s` of this core's band.

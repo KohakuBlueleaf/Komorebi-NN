@@ -425,3 +425,33 @@ def test_a_model_is_planned(name):
     script = globals()[name]
     pytest.importorskip(NEEDS[script])
     planned(textwrap.dedent(MODELS) + textwrap.dedent(script))
+
+
+# The core that ends a command is late in the next: a product goes where the one before,
+# planned or given from a kept list, has no core, or it would be late again each time.
+PLACES = """
+    from pretended import STANDS
+    from komorebi_nn import _C
+    x = torch.zeros(128, 128, device="tt", dtype=torch.bfloat16)
+    few = x[:32, :32]
+    def stood(call):
+        torch.tt.synchronize()
+        STANDS.clear()
+        for _ in range(6):
+            call()
+        torch.tt.synchronize()
+        return [(cores, place & 255, place >> 8) for cores, place in STANDS]
+    for mode in ("on", "off"):
+        _C.keep_calls(mode)
+        ends = stood(lambda: x @ x)
+        assert len(ends) == 6, ends
+        assert all(a[1:] != b[1:] for a, b in zip(ends, ends[1:])), ends
+        for other in (lambda: few + 1, lambda: x + 1):
+            both = stood(lambda: (other(), x @ x))
+            for (cores, *_), (_, left, above) in zip(both[::2], both[1::2]):
+                assert above * 12 >= cores or left >= cores, both
+"""
+
+
+def test_a_product_stands_clear_of_the_command_before_it():
+    planned(PLACES)

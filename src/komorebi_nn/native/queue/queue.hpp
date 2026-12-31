@@ -80,6 +80,9 @@ namespace knn {
         // Its cores wait for those of the commands before it (nn::enter), not the
         // thread.
         bool chained = false;
+        // The sides of the rectangle from core 0 on that has every core with a part, of
+        // a kernel that takes it anywhere: the queue says where (KNQ_A_PLACE). 0: here.
+        uint8_t wide = 0, high = 0;
         std::array<uint32_t, 10> args{};
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
@@ -224,6 +227,16 @@ namespace knn {
             };
 
             std::array<Part, KNQ_WINDOW> parts{};
+
+            // The cores of its last command: a word a row, a bit a column.
+            std::array<uint32_t, 32> taken{};
+            bool moved = false;  // the last that could stand elsewhere than at 0 does
+            uint32_t place = 0;  // of the one being given, as KNQ_A_PLACE
+
+            // The cores that `place` leaves out, by their numbers.
+            uint32_t before() const {
+                return (place >> 8) * spec.columns + (place & 0xFF);
+            }
         };
 
         struct Operand {
@@ -288,6 +301,8 @@ namespace knn {
         void gate(Lock& lock);
         // Waits until `calls` more fit in the list, whatever they are.
         void make_room(size_t calls, bool look, Lock& lock);
+        // Where a command stands that is the card's next, as KNQ_A_PLACE.
+        static uint32_t place(Card& card, const Command& command);
         void store(
             int card,
             uint32_t lines,

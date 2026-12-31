@@ -103,6 +103,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
     for (uint32_t number = 0; number < all->commands.size(); ++number) {
         bool ran = true;
         const bool mine = core < all->commands[number].cores;
+        const uint32_t place = all->places[number];
         const MapBefore& before = all->maps[number];
         if (mine && before.freed != 0) {
 #if CPU < 3
@@ -119,7 +120,9 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         if (mine) {
 #if CPU < 3
             ran = (
-                nn::make_product(compute, core, nn::address_of(kArena), formats, ready)
+                nn::make_product(
+                    compute, core, place, nn::address_of(kArena), formats, ready
+                )
             );
 #else
             const uint32_t words = l1 + kWordsAt + number * kWordsBytes;
@@ -130,24 +133,35 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
             // product, and the map after it.
             const km_command_t command{number ? 6u : 2u, 0, 0, number * 2 + 2};
 #if CPU == 3
-            ran = nn::enter(movement, command, kLeftA);
-            ran = (
-                ran &&
+            ran = nn::alone(movement, kLeftA) &&
                 nn::bring_a(
-                    movement, p, words, l1, cells, kWords, kSelected, kReadyA, kMadeA
-                )
-            );
-#else
-            ran = nn::enter(movement, command);
-            ran = ran &&
-                nn::bring_b(
                     movement,
                     p,
+                    place,
+                    words,
                     l1,
                     cells,
-                    kReadyB,
-                    {kBias, kSummed, kCame, kMade, kPlus}
+                    kWords,
+                    kSelected,
+                    kReadyA,
+                    kMadeA,
+                    [&] {
+                        return nn::wait_before(movement, command);
+                    }
                 );
+#else
+            ran = nn::bring_b(
+                movement,
+                p,
+                place,
+                l1,
+                cells,
+                kReadyB,
+                {kBias, kSummed, kCame, kMade, kPlus},
+                [&] {
+                    return nn::enter(movement, command);
+                }
+            );
 #endif
             ran = ran && nn::leave(movement, kLeftA, kLeftB);
 #endif

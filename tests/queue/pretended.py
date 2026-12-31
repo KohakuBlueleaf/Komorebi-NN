@@ -23,6 +23,7 @@ STORE = ctypes.CFUNCTYPE(
 )
 KEPT, LATE, SAID, ASKED = [], set(), [], []
 GIVEN = []  # of each command: its handler, its program
+STANDS = []  # and its count of cores, where a product stands (KNQ_A_PLACE)
 BLOCKS = None
 
 
@@ -52,6 +53,7 @@ def open_pretended(memory=29 << 30, arena=None):
             calls.append(number)
             header = words[16 * line + 6]
             GIVEN.append((header & 0xFF, header >> 24))
+            STANDS.append((words[16 * line + 7] >> 16, words[16 * line + 13]))
             if number in LATE:
                 record = channel[RECORDS + number % 2048 * 16 :][:8].view(np.uint32)
                 record[:] = number, 2  # KNQ_LATE

@@ -99,7 +99,8 @@ namespace nn::plan {
     };
 
     // Who makes what of a storage a command writes: tells what core `rank` makes, from
-    // the function its kernel goes by. Empty: not known, its cores deal the pages.
+    // the function its kernel goes by, counted from the command's place. Empty: not
+    // known, its cores deal the pages.
     using Cut = std::function<void(uint32_t rank, Patches& made)>;
 
     // On cores 0 .. cores - 1. `reads`, `writes`: bank addresses of storages. It runs
@@ -115,6 +116,9 @@ namespace nn::plan {
         // Bytes of a core's arena, whole 4096, of a kernel that lets the next command
         // begin beside it (map: of its batches alone); 0: it takes all.
         uint32_t room = 0;
+        // The rectangle from core 0 on that holds its cores with a part, of a kernel
+        // that goes by its command's place: the queue may move it. 0: it stays.
+        uint8_t wide = 0, high = 0;
     };
 
     // A storage and how its shape's elements lie in it.

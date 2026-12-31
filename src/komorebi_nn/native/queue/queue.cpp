@@ -554,11 +554,13 @@ namespace knn {
         for (const auto& command : commands) {
             open.programs.push_back(command ? command->program : 0);
         }
-        if (timing_) {
-            for (const auto& command : commands) {
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            Card& card = cards_[c];
+            card.place = commands[c] ? place(card, *commands[c]) : 0;
+            if (timing_) {
                 open.cores.push_back({
-                    command ? command->first : 0,
-                    command ? command->cores : 0
+                    commands[c] ? commands[c]->first : 0,
+                    commands[c] ? commands[c]->cores + card.before() : 0
                 });
             }
         }
@@ -616,6 +618,48 @@ namespace knn {
             }
         }
         return before;
+    }
+
+    // The core that ends a command is late in the next, in each again where it has a
+    // part: so to a place without cores of the last one, else to the other side.
+    uint32_t Queue::place(Card& card, const Command& command) {
+        const uint32_t columns = card.spec.columns;
+        const uint32_t rows = columns == 0 ? 0 : card.spec.cores / columns;
+        if (columns > 32 || rows == 0 || rows > card.taken.size()) {
+            return 0;
+        }
+        const auto last = std::exchange(card.taken, {});
+        if (command.wide == 0) {
+            uint32_t row = command.first / columns, x = command.first % columns;
+            for (uint32_t left = command.cores; left != 0; x = 0) {
+                const uint32_t many = std::min(left, columns - x);
+                card.taken[row++] = ~0u >> (32 - many) << x;
+                left -= many;
+            }
+            return 0;
+        }
+        const uint32_t right = columns - command.wide, low = rows - command.high;
+        const uint32_t cores = ~0u >> (32 - command.wide);
+        const auto free = [&](uint32_t x, uint32_t y) {
+            uint32_t met = 0;
+            for (uint32_t row = y; row < y + command.high; ++row) {
+                met |= last[row] & cores << x;
+            }
+            return met == 0;
+        };
+        uint32_t x = right, y = 0;
+        if (
+            !free(x, y) && !free(x = 0, y) && !free(x = right, y = low) &&
+            !free(x = 0, y)
+        ) {
+            x = card.moved ? 0 : right;
+            y = 0;
+        }
+        for (uint32_t row = y; row < y + command.high; ++row) {
+            card.taken[row] = cores << x;
+        }
+        card.moved = x + y != 0;
+        return x | y << 8;
     }
 
     void Queue::store(
@@ -680,11 +724,15 @@ namespace knn {
                     command->program << 24);
             put(
                 KNQ_E_GROUP,
-                (card.spec.first_core + command->first) | command->cores << 16
+                (card.spec.first_core + command->first) |
+                    (command->cores + card.before()) << 16
             );
             put(KNQ_E_BLOCK, static_cast<uint32_t>(command->block.size()));
             for (uint32_t i = 0; i < command->args.size(); ++i) {
                 put(KNQ_E_ARGUMENTS + i, command->args[i]);
+            }
+            if (command->wide != 0) {
+                put(KNQ_E_ARGUMENTS + KNQ_A_PLACE, card.place);
             }
             if (chained) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);

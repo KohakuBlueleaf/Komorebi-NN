@@ -38,6 +38,9 @@
 /* of a chained command, its argument for that: bit d, the card's d-th command before
  * it, which every core must have left before this one reads or writes */
 #define KNQ_A_BEFORE 5u
+/* Of a command that may stand anywhere on the grid (Command::wide): the first core of
+ * its rectangle, column | row << 8. */
+#define KNQ_A_PLACE 2u
 #define KNQ_BLOCK_WORDS 256u /* the largest block */
 /* A command whose cores wake one another in words of its own: which of so many such
  * words, and the command that had them before has been left by every core. */

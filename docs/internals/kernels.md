@@ -66,7 +66,9 @@ program of a load at once: as three programs, each with its own slots, they took
   `nn::alone`, prepare, and call `nn::wait_before` itself. Behind the wait stay the operands,
   everything written to another core or to DRAM, and every word that other cores write. Such a
   word is cleared at a command's end, not at its begin: the others may have counted by then.
-  `ahead.cpp` runs this order too, with cores that write into one another's arena.
+  `ahead.cpp` runs this order too, with cores that write into one another's arena. A product's movers
+  do so as well: both find their seat, their routes and their first chunk ahead of the wait, and
+  `make_chunks` is told by its caller how to wait.
 - A program is loaded only when every buffer is even, so the handler `settle` comes before the
   load of a class of the user's own, the one place where a program changes in a session.
 - Each handler's part of a mover is a function of its own that is not inlined: together their
@@ -461,6 +463,13 @@ movers cannot read this way is copied by a move first.
   are planned in 0.25 s, once each. The estimate's terms are fitted to the measured times of some
   1,400 plans of 81 products and convolutions. For shapes a fit has not seen, the cut taken is about
   5 % slower than the best one measured.
+- A product stands anywhere on the grid. Its plan is for a rectangle from core 0 on; the command's place, which
+  the queue gives (queue.md), is where that rectangle begins, and a core does what the one of its number from
+  there on would do (`from_place`). Only the addresses of other cores know the place, so a result has the same
+  bits everywhere: `tests/queue/places_in_torch.py`. One whose operand is gathered stays at core 0.
+- The planner takes a cut that leaves room for the same product beside it where that costs less than meeting the
+  last command's cores again (`in_a_row`): 256 x 256 by 256 goes to 4 x 8 cores and not to 8 x 8. For a single call
+  the larger rectangle would do; behind other calls it is the slower one. From some 18 us on it makes no difference.
 - Where a card's DRAM lies cuts a row's broadcast in two (`Product::panels`), and which columns those are
   differs from card to card: a plan made with other columns can lay a rectangle the other way round.
 - Bands of columns begin with different blocks of the result (`Seat::first_block`): with blocks one tile

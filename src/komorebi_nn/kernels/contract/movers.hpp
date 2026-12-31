@@ -39,10 +39,11 @@ namespace nn {
     }
 
     // Mover `mover`'s makers, lane 0 of one operand and lane 1 of the other, beside
-    // `rest`.
-    template <typename Core, typename... Rest>
+    // `rest`. Until before() is true nothing is read, nor is the arena mover B's.
+    template <typename Core, typename Before, typename... Rest>
     inline bool make_chunks(
         Core& core,
+        Before before,
         const Product& p,
         const Seat& here,
         const Route& a,
@@ -56,6 +57,10 @@ namespace nn {
         const uint32_t hand = p.gather == kOfB ? 1 - lane_a : lane_a;
         const uint64_t self = core.core_noc(core.args().me, 0);
         const uint64_t ones = self + arena + p.at_bias;
+        const bool lays = p.gather != kNone || has_totals(p, here.columns);
+        if (lays && !before()) {
+            return false;
+        }
         if (has_totals(p, here.columns)) {
             make_ones(arena + p.at_bias, p.b);
         }
@@ -64,21 +69,23 @@ namespace nn {
         Chunks chunks_b(p, here, p.gather == kOfB ? &rows : nullptr, false, ones);
         Maker<Core, Chunks> maker_b(core, b, chunks_b, 1 - lane_a, parts_of(p, false));
         Maker<Core, Chunks> maker_a(core, a, chunks_a, lane_a, parts_of(p, true));
-        return run_all(core, rest..., maker_b, maker_a);
+        return (lays || before()) && run_all(core, rest..., maker_b, maker_a);
     }
 
     // Mover A's part: `words` tells compute where the product's words are.
-    template <typename Core>
+    template <typename Core, typename Before>
     __attribute__((noinline)) bool bring_a(
         Core& core,
         const Product& p,
+        uint32_t place,
         uint32_t at,
         uint32_t arena,
         uint32_t cells,
         uint32_t words,
         uint32_t selected,
         uint32_t ready,
-        uint32_t made
+        uint32_t made,
+        Before before
     ) {
         NN_PART();
         if (!give(core, words, at) || !core.wait([&] {
@@ -86,34 +93,46 @@ namespace nn {
         })) {
             return false;
         }
-        const Seat here(p, core.args().me);
+        const Seat here(p, core.args().me, place);
         if (!here.in) {
-            return true;
+            return before();
         }
         const Route a = route_of(p, here, arena, cells, true);
         const Route b = route_of(p, here, arena, cells, false);
         Receiver<Core> chunks(core, a, parts_of(p, true), ready);
         Results<Core> results(core, p, here, arena, made, true);
         return make_chunks(
-            core, p, here, a, b, 0, arena, {words, selected}, chunks, results
+            core,
+            before,
+            p,
+            here,
+            a,
+            b,
+            0,
+            arena,
+            {words, selected},
+            chunks,
+            results
         ) &&
             core.flushed(km::kFlushAtomics, km::kStReader);
     }
 
     // Mover B's part.
-    template <typename Core>
+    template <typename Core, typename Before>
     __attribute__((noinline)) bool bring_b(
         Core& core,
         const Product& p,
+        uint32_t place,
         uint32_t arena,
         uint32_t cells,
         uint32_t ready,
-        const Tokens& tokens
+        const Tokens& tokens,
+        Before before
     ) {
         NN_PART();
-        const Seat here(p, core.args().me);
+        const Seat here(p, core.args().me, place);
         if (!here.in) {
-            return true;
+            return before();
         }
         const Route a = route_of(p, here, arena, cells, true);
         const Route b = route_of(p, here, arena, cells, false);
@@ -124,6 +143,7 @@ namespace nn {
         Results<Core> results(core, p, here, arena, tokens.made, false);
         return make_chunks(
             core,
+            before,
             p,
             here,
             a,
