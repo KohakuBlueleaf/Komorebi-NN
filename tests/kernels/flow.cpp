@@ -19,34 +19,46 @@
 using namespace nn;
 
 namespace {
-    constexpr uint32_t kRounds = 7;
+    constexpr uint32_t kRounds = 7, kSteps = 4;  // of a block, at most
 
     enum Cell : uint32_t {
-        kKeys,     // blocks of keys read by mover A
-        kValues,   // and of values by mover B
-        kQueries,  // runs whose queries are read
-        kUsed,     // blocks compute is done with
-        kFreed,    // and mover B, which hands them on
-        kMade,     // rounds whose states compute has made for mover B
-        kJoined,   // runs whose arrivals compute is done with
-        kSent,     // and whose states have left
-        kEnded,    // runs whose rows compute has divided
-        kWritten,  // and mover B has written
-        kLeft,     // roles that have ended the command
-        kCame,     // from here on told by other cores: blocks of keys handed on
-        kRoom,     // blocks the core after can take
-        kStates,   // by round: runs' states that came
+        kKeys,                     // steps of keys read by mover A
+        kValues,                   // and of values by mover B
+        kQueries,                  // runs whose queries are read
+        kUsed,                     // steps compute is done with
+        kFreed,                    // the block that mover B is not done with
+        kHanded,                   // by side: steps handed on, and gone
+        kMade = kHanded + kSides,  // rounds whose states compute has made for mover B
+        kJoined,                   // runs whose arrivals compute is done with
+        kSent,                     // and whose states have left
+        kEnded,                    // runs whose rows compute has divided
+        kWritten,                  // and mover B has written
+        kLeft,                     // roles that have ended the command
+        kCame,  // from here on told by other cores; by side: steps handed on
+        kStates = kCame + kSides,    // by round: runs' states that came
         kReady = kStates + kRounds,  // by round: runs the core there can take
-        kCells = kReady + kRounds
+        kRoom = kReady + kRounds,    // by side: blocks that have a place there
+        kCells = kRoom + kSides
     };
 
     // What a core does at once: compute, mover A, and what mover B goes round between.
-    enum Role : uint32_t { kCompute, kReads, kReadsValues, kPasses, kWrites, kRoles };
+    enum Role : uint32_t {
+        kCompute,
+        kReads,
+        kReadsValues,
+        kPasses,
+        kWrites,
+        kHands,  // by side
+        kFrees = kHands + kSides,
+        kTells,
+        kRoles
+    };
 
     using State = std::vector<uint8_t>;  // of a row: how often it met each key
 
-    struct Block {
-        uint32_t command = ~0u, head = ~0u, first = 0, count = 0;
+    // A step of keys in its place.
+    struct Keys {
+        uint32_t command = ~0u, head = ~0u, first = 0;
         uint32_t halves = 0;  // keys, values: 2 where it is whole; 0: free
     };
 
@@ -58,7 +70,8 @@ namespace {
     struct Core {
         uint32_t cells[kFlowOpen][kCells] = {};
         uint32_t left = 0;  // commands it has ended
-        Block slots[2];
+        Keys slots[kKeySlots][kSteps];
+        uint32_t told[kSides] = {};            // what the sides know of its places
         std::vector<State> states[2];          // of the rows of two runs
         std::map<uint32_t, Arrival> arrivals;  // by round << 16 | row of the run
     };
@@ -104,6 +117,7 @@ namespace {
             for (const Actor& actor : actors_) {
                 open += actor.steps.size();
             }
+            const size_t slow = random_() % cores_.size();  // it seldom acts
             for (uint32_t still = 0; open != 0;) {
                 bool moved = false;
                 const size_t first = random_() % actors_.size();
@@ -120,7 +134,10 @@ namespace {
                         continue;
                     }
                     moved = true;
-                    if (random_() % 4 != 0) {
+                    const bool seldom = (
+                        size_t(&actor - actors_.data()) / kRoles == slow
+                    );
+                    if (seldom ? random_() % 40 == 0 : random_() % 4 != 0) {
                         actor.steps[actor.at++].act();
                         --open;
                     }
@@ -177,12 +194,14 @@ namespace {
             const auto later = [this, core](Role role, std::function<void()> lands) {
                 actors_[core * kRoles + role].sent.push_back(std::move(lands));
             };
-            const auto wake = [=, this](Role role, uint32_t to, uint32_t cell) {
-                later(role, [=, this] {
+            const auto wake = [=, this](
+                uint32_t role, uint32_t to, uint32_t cell, uint32_t by = 1
+            ) {
+                later(Role(role), [=, this] {
                     if (cores_[to].left > n) {
                         wrong("a word comes to a command that is over");
                     }
-                    ++cores_[to].cells[words][cell];
+                    cores_[to].cells[words][cell] += by;
                 });
             };
             for (uint32_t role = 0; role < kRoles; ++role) {
@@ -197,16 +216,28 @@ namespace {
             }
             // what other cores tell this one: all of it must have come at the end
             std::vector<uint32_t> told(kCells);
-            if (here.rows.count != 0) {
+            if (here.keys.count != 0) {
                 std::vector<FlowRun> runs;
                 for (FlowRuns of(p, here); of.next();) {
                     runs.push_back(of.run);
                 }
-                if (runs[0].ring > 1) {  // this core is in the command: a slot is free
-                    on(kPasses, always, [=] {
-                        wake(kPasses, runs[0].before, kRoom);
-                    });
+                std::vector<FlowSteps> steps;  // of keys
+                std::vector<bool> closes;      // the last of its block
+                FlowSights sights(p, here);
+                for (FlowSteps at(sights); at.next();) {
+                    if (!at.queries) {
+                        steps.push_back(at);
+                    }
                 }
+                for (size_t i = 0; i < steps.size(); ++i) {
+                    closes.push_back(
+                        i + 1 == steps.size() || steps[i + 1].block != steps[i].block
+                    );
+                }
+                on(kFrees, always, [=] {
+                    cells[kFreed] = steps.empty() ? 0 : steps[0].block;
+                });
+                share_keys(n, core, steps, closes, on, wake, told);
                 const FlowTree tree{p.across, here.at};
                 for (uint32_t t = 0; t < tree.rounds(); ++t) {
                     if (gives_any(tree, runs[0], t, tree.from(t))) {
@@ -215,68 +246,29 @@ namespace {
                         });
                     }
                 }
-                uint32_t block = 0, own = 0, made = 0;
+                uint32_t next = 0, made = 0;
                 for (uint32_t j = 0; j < runs.size(); ++j) {
                     const FlowRun run = runs[j];
                     const uint32_t place = j % 2;
-                    on(kReads, has(kEnded, j < 2 ? 0 : j - 1), [=, this] {
-                        later(kReads, [=] {
-                            ++cells[kQueries];
-                        });
-                    });
                     on(kCompute, has(kQueries, j + 1), nothing);
                     // a run's states in the place of the run before last
                     on(kCompute, has(kSent, j < 2 ? 0 : j - 1), [=, &mine] {
                         mine.states[place].assign(run.count, State(p.keys));
                     });
-                    const uint32_t steps = run.ring * run.sweeps;
-                    for (uint32_t s = 0; s < steps; ++s, ++block) {
-                        const Band keys = flow_block(here, run, s);
-                        const uint32_t slot = block % 2;
-                        const uint32_t freed = block < 2 ? 0 : block - 1;
-                        const Block what{
-                            n, run.head / p.share, keys.first, keys.count, 1
-                        };
-                        std::function<bool()> there;
-                        if (s % run.ring == 0) {
-                            ++own;
-                            for (const Role role : {kReads, kReadsValues}) {
-                                on(role, has(kFreed, freed), [=, this] {
-                                    later(role, [=, this] {
-                                        fill(core, slot, what);
-                                        ++cells[role == kReads ? kKeys : kValues];
-                                    });
-                                });
-                            }
-                            there = [=] {
-                                return cells[kKeys] >= own && cells[kValues] >= own;
-                            };
-                        } else {
-                            there = has(kCame, ++told[kCame]);
+                    for (; next < steps.size(); ++next) {
+                        const FlowSteps at = steps[next];
+                        if (at.run.number != run.number) {
+                            break;
                         }
-                        on(kCompute, there, [=, this] {
-                            work(p, core, slot, run, what, place);
-                            ++cells[kUsed];
+                        const uint32_t slot = this->place(n, core, at);
+                        on(kCompute, there(cells, steps, next), [=, this] {
+                            work(n, core, at, slot, place);
                         });
-                        on(kPasses, there, nothing);
-                        if ((s + 1) % run.ring != 0) {  // the core after has it next
-                            ++told[kRoom];
-                            const uint32_t room = broken("room") ? 0 : told[kRoom];
-                            on(kPasses, has(kRoom, room), [=, this] {
-                                later(kPasses, [=, this] {
-                                    fill(run.after, (slot + 1) % 2, what);
-                                    fill(run.after, (slot + 1) % 2, what);
-                                });
-                                wake(kPasses, run.after, kCame);
+                        if (closes[next]) {
+                            on(kCompute, always, [=] {
+                                cells[kUsed] = at.number + 1;
                             });
                         }
-                        on(kPasses, has(kUsed, block + 1), [=, &mine] {
-                            mine.slots[slot].halves = 0;
-                            ++cells[kFreed];
-                            if (s + 2 < steps && (s + 2) % run.ring != 0) {
-                                wake(kPasses, run.before, kRoom);
-                            }
-                        });
                     }
                     for (uint32_t t = 0; t < tree.rounds(); ++t) {
                         std::vector<uint32_t> out, in;
@@ -370,6 +362,184 @@ namespace {
             }
         }
 
+        // Step `i` of a core's lies there whole.
+        static std::function<bool()> there(
+            const uint32_t* cells, const std::vector<FlowSteps>& steps, uint32_t i
+        ) {
+            const FlowSteps& at = steps[i];
+            if (at.mine) {
+                return [cells, own = at.own] {
+                    return cells[kKeys] >= own && cells[kValues] >= own;
+                };
+            }
+            const uint32_t side = at.from[kBefore] ? kBefore : kAfter;
+            uint32_t came = 0;
+            for (uint32_t j = 0; j <= i; ++j) {
+                came += steps[j].from[side];
+            }
+            return [=] {
+                return cells[kCame + side] >= came;
+            };
+        }
+
+        // What a core reads of keys, hands on to its sides and tells them of its
+        // places.
+        template <typename On, typename Wake>
+        void share_keys(
+            uint32_t n,
+            uint32_t core,
+            const std::vector<FlowSteps>& steps,
+            const std::vector<bool>& closes,
+            const On& on,
+            const Wake& wake,
+            std::vector<uint32_t>& told
+        ) {
+            const Flow& p = commands_[n];
+            Core& mine = cores_[core];
+            uint32_t* const cells = mine.cells[n % open_];
+            uint32_t handed[kSides] = {};
+
+            struct Hand {
+                uint32_t key;  // the order in which a mover standing at one goes
+                uint32_t step, side;
+            };
+
+            std::vector<Hand> hands;
+            uint32_t runs = 0;
+            const FlowSeat here = nn_seat_of(&p, core);
+            FlowSights sights(p, here);
+            for (FlowSteps at(sights); at.next();) {
+                const uint32_t slot = at.queries ? 0 : place(n, core, at);
+                for (const Role role : {kReads, kReadsValues}) {
+                    if (at.queries ? role != kReads : !at.mine) {
+                        continue;
+                    }
+                    const uint32_t ended = runs < 2 ? 0 : runs - 1;
+                    on(
+                        role,
+                        [=] {
+                            return (
+                                at.queries
+                                    ? cells[kEnded] >= ended
+                                    : at.block < 2 || cells[kFreed] >= at.block - 1
+                            );
+                        },
+                        [=, this] {
+                            actors_[core * kRoles + role].sent.push_back([=, this] {
+                                if (!at.queries) {
+                                    fill(n, core, at, slot);
+                                }
+                                ++cells
+                                    [
+                                        at.queries
+                                            ? kQueries
+                                            : role == kReads
+                                                ? kKeys
+                                                : kValues
+                                    ];
+                            });
+                        }
+                    );
+                }
+                runs += at.queries;
+            }
+            for (uint32_t i = 0; i < steps.size(); ++i) {
+                const FlowSteps at = steps[i];
+                for (uint32_t side = 0; side < kSides; ++side) {
+                    if (at.to[side]) {
+                        // two that stand each at the other
+                        const bool other = (core / p.across + side) % 2 != 0;
+                        hands.push_back({
+                            at.block + (other ? kKeySlots + 1 : 0),
+                            i,
+                            side
+                        });
+                    }
+                    told[kCame + side] += at.from[side];
+                }
+            }
+            if (broken("stands")) {  // one mover, at a side until that has its step
+                std::stable_sort(
+                    hands.begin(), hands.end(), [](const Hand& a, const Hand& b) {
+                        return a.key < b.key;
+                    }
+                );
+            }
+            for (const Hand& hand : hands) {
+                const FlowSteps at = steps[hand.step];
+                const uint32_t side = hand.side;
+                const uint32_t to = side == kBefore ? core - p.across : core + p.across;
+                const Role role = Role(broken("stands") ? kHands : kHands + side);
+                const uint32_t slot = place(n, core, at);
+                const auto has = there(cells, steps, hand.step);
+                on(
+                    role,
+                    [=] {
+                        const bool room = cells[kRoom + side] > at.block;
+                        return has() && (room || broken("room"));
+                    },
+                    [=, this] {
+                        actors_[core * kRoles + role].sent.push_back([=, this] {
+                            fill(n, to, at, slot);
+                            fill(n, to, at, slot);
+                            ++cells[kHanded + side];
+                        });
+                        wake(role, to, kCame + (side == kBefore ? kAfter : kBefore), 1);
+                    }
+                );
+            }
+            for (uint32_t i = 0; i < steps.size(); ++i) {
+                const FlowSteps at = steps[i];
+                const uint32_t slot = place(n, core, at);
+                handed[kBefore] += at.to[kBefore];
+                handed[kAfter] += at.to[kAfter];
+                on(
+                    kFrees,
+                    [=, before = handed[kBefore], after = handed[kAfter]] {
+                        return (
+                            cells[kUsed] > at.number &&
+                            cells[kHanded + kBefore] >= before &&
+                            cells[kHanded + kAfter] >= after
+                        );
+                    },
+                    [
+                        =,
+                        &mine,
+                        next = closes[i] && i + 1 < steps.size()
+                            ? steps[i + 1].block
+                            : at.block
+                    ] {
+                        mine.slots[slot][at.step].halves = (
+                            0
+                        );
+                        cells[kFreed] = next;
+                    }
+                );
+                if (at.mine) {
+                    continue;
+                }
+                const uint32_t side = at.from[kBefore] ? kBefore : kAfter;
+                const uint32_t to = side == kBefore ? core - p.across : core + p.across;
+                on(
+                    kTells,
+                    [=, &mine] {
+                        return (
+                            mine.told[side] > at.block ||
+                            cells[kFreed] + kKeySlots > at.block
+                        );
+                    },
+                    [=, this, &mine] {
+                        const uint32_t now = cells[kFreed] + kKeySlots;
+                        if (mine.told[side] <= at.block) {
+                            const uint32_t word = side == kBefore ? kAfter : kBefore;
+                            wake(kTells, to, kRoom + word, now - mine.told[side]);
+                            mine.told[side] = now;
+                        }
+                    }
+                );
+            }
+        }
+
         // Whether the core `at` of this one's line hands on states of `run` in round t.
         static bool gives_any(
             const FlowTree& tree, const FlowRun& run, uint32_t t, uint32_t at
@@ -390,58 +560,87 @@ namespace {
         void leave(uint32_t n, uint32_t core, const std::vector<uint32_t>& told) {
             Core& mine = cores_[core];
             uint32_t* const cells = mine.cells[n % open_];
-            for (uint32_t cell = kCame; cell < kCells; ++cell) {
+            for (uint32_t cell = kCame; cell < kRoom; ++cell) {
                 if (cells[cell] != told[cell]) {
                     return (
                         wrong("a core leaves with a word still to come, or too many")
                     );
                 }
             }
-            for (const Block& slot : mine.slots) {
-                if (slot.halves != 0) {
-                    return wrong("a core leaves with keys in use");
+            for (const auto& slot : mine.slots) {
+                for (const Keys& step : slot) {
+                    if (step.halves != 0) {
+                        return wrong("a core leaves with keys in use");
+                    }
                 }
             }
+            std::fill_n(mine.told, kSides, 0);
             std::fill_n(cells, kCells, 0);
             ++mine.left;
             ++done_[n];
         }
 
-        // Half a block lands: its keys, or its values.
-        void fill(uint32_t core, uint32_t slot, const Block& half) {
-            Block& at = cores_[core].slots[slot];
+        // Half a step of keys lands: k, or v.
+        void fill(uint32_t n, uint32_t core, const FlowSteps& step, uint32_t slot) {
+            Keys& at = cores_[core].slots[slot][step.step];
+            const Keys half{
+                n,
+                step.run.head / commands_[n].share,
+                step.keys.first + step.step * kStep,
+                1
+            };
             const bool same = (
                 at.command == half.command && at.head == half.head &&
                 at.first == half.first && at.halves == 1
             );
             if (at.halves != 0 && !same) {
-                return wrong("a block of keys lands on one still in use");
+                return wrong("a step of keys lands on one still in use");
             }
-            const uint32_t halves = at.halves + 1;
-            at = half;
-            at.halves = halves;
+            at = {half.command, half.head, half.first, at.halves + 1};
+        }
+
+        // Where core `core` has the block of `step`, here and at its sides.
+        uint32_t place(uint32_t n, uint32_t core, const FlowSteps& step) const {
+            if (!broken("places")) {
+                return step.place();
+            }
+            // each counts the blocks that itself sees
+            const Flow& p = commands_[n];
+            uint32_t blocks = 0, last = ~0u;
+            const FlowSeat here = nn_seat_of(&p, core);
+            FlowSights sights(p, here);
+            for (FlowSteps at(sights); at.next();) {
+                if (!at.queries && at.block != last) {
+                    if (at.block >= step.block) {
+                        break;
+                    }
+                    ++blocks;
+                    last = at.block;
+                }
+            }
+            return blocks % kKeySlots;
         }
 
         void work(
-            const Flow& p,
+            uint32_t n,
             uint32_t core,
+            const FlowSteps& step,
             uint32_t slot,
-            const FlowRun& run,
-            const Block& keys,
             uint32_t place
         ) {
-            const Block& at = cores_[core].slots[slot];
+            const Flow& p = commands_[n];
+            const Keys& at = cores_[core].slots[slot][step.step];
+            const uint32_t first = step.keys.first + step.step * kStep;
             if (
-                at.halves != 2 || at.command != keys.command || at.head != keys.head ||
-                at.first != keys.first || at.count != keys.count
+                at.halves != 2 || at.command != n ||
+                at.head != step.run.head / p.share || at.first != first
             ) {
                 return wrong("a core works on other keys than it means");
             }
-            for (uint32_t i = 0; i < run.count; ++i) {
-                const uint32_t end = nn_seen(&p, run.first + i);
-                for (
-                    uint32_t k = keys.first; k < keys.first + keys.count && k < end; ++k
-                ) {
+            const uint32_t last = step.keys.first + step.keys.count;
+            for (uint32_t i = 0; i < step.run.count; ++i) {
+                const uint32_t end = nn_least(nn_seen(&p, step.run.first + i), last);
+                for (uint32_t k = first; k < first + kStep && k < end; ++k) {
                     ++cores_[core].states[place][i][k];
                 }
             }
@@ -500,7 +699,7 @@ int main(int count, char** given) {
     const auto up_to = [&](uint32_t n) {
         return 1 + uint32_t(random() % n);
     };
-    uint32_t shapes = 0, rings = 0, trees = 0, several = 0, sweeps = 0, dealt = 0;
+    uint32_t shapes = 0, chains = 0, trees = 0, several = 0, unlike = 0, dealt = 0;
     for (int i = 0; i < 800; ++i) {
         const uint32_t cores = i % 4 == 0 ? 120 : up_to(30);
         std::vector<Flow> commands;
@@ -511,48 +710,75 @@ int main(int count, char** given) {
             s.rows = up_to(i % 4 == 1 ? 1 : 20);
             s.keys = up_to(i % 5 == 0 ? 60 : 16);
             s.head = s.value = 2;
-            s.block = up_to(12);
+            s.block = kStep * up_to(kSteps);
             s.held = up_to(13);
             s.causal = random() % 2;
             s.cores = cores;
-            Flow p = nn_schedule(&s);
+            uint64_t time;
+            Flow p = nn_schedule(&s, &time);
             if (random() % 3 != 0) {  // any other deal has to be right too
+                p.pairs = s.causal && random() % 2 != 0;
+                const auto cut = [&] {
+                    const uint32_t some = up_to(s.rows);
+                    return p.pairs && some > 1 ? some / 2 * 2 : some;
+                };
+                p.pieces = cut();
+                p.others = cut();
+                p.full = random() % (s.heads / s.share + 1) * s.share;
+                p.block_rows = nn_up(s.rows, nn_least(p.pieces, p.others));
                 p.across = up_to(nn_least(nn_least(s.keys, cores), 40));
-                p.lines = nn_least(cores / p.across, s.heads * s.rows);
+                const uint32_t units = (
+                    p.full * nn_units(&p, p.pieces) +
+                    (p.heads - p.full) * nn_units(&p, p.others)
+                );
+                p.lines = nn_least(cores / p.across, units);
                 p.lines = random() % 2 ? p.lines : up_to(p.lines);
-                p.ring = up_to(8);
+                p.chain = up_to(12);
+                p.first_keys = kStep * up_to(p.block_keys / kStep);
             } else {
                 ++dealt;
             }
             // Told first: what fails ends the program.
             std::printf(
-                "%u heads (%u share keys), %u rows, %u keys%s: %u lines of %u, rings "
-                "of "
-                "%u, blocks of %u, %u rows held\n",
+                "%u heads (%u share keys), %u rows, %u keys%s: %u lines of %u, chains "
+                "of %u, %u pieces of %u heads, %u of others, blocks of %u, then %u\n",
                 p.heads,
                 p.share,
                 p.rows,
                 p.keys,
-                p.causal ? ", causal" : "",
+                p.pairs
+                    ? ", causal in pairs"
+                    : p.causal
+                        ? ", causal"
+                        : "",
                 p.lines,
                 p.across,
-                p.ring,
-                p.block_keys,
-                p.block_rows
+                p.chain,
+                p.pieces,
+                p.full,
+                p.others,
+                p.first_keys,
+                p.block_keys
             );
-            bool ring = false, runs = false, swept = false;
-            for (uint32_t core = 0; core < uint32_t(p.lines) * p.across; ++core) {
-                const FlowSeat here = nn_seat_of(&p, core);
-                FlowRuns of(p, here);
-                if (here.rows.count != 0 && of.next()) {
-                    ring |= of.run.ring > 2;
-                    swept |= of.run.ring > 1 && of.run.sweeps > 1;
-                    runs |= of.next();
+            bool chain = false, runs = false, differs = false;
+            for (uint32_t line = 0; line < p.lines; ++line) {
+                uint32_t some = 0;
+                for (FlowRuns of(p, line); of.next(); ++some) {
+                    chain |= of.run.high - of.run.low > 2;
+                    nn_run next;
+                    if (line + 1 < of.run.high) {
+                        nn_run_of(&p, line + 1, of.run.number, &next);
+                        differs |= (
+                            nn_seen(&p, of.run.first + of.run.count - 1) !=
+                            nn_seen(&p, next.first + next.count - 1)
+                        );
+                    }
                 }
+                runs |= some > 1;
             }
             ++shapes;
-            rings += ring;
-            sweeps += swept;
+            chains += chain;
+            unlike += differs;
             several += runs;
             trees += p.across > 2;
             commands.push_back(p);
@@ -568,15 +794,53 @@ int main(int count, char** given) {
             return 1;
         }
     }
+    // Every deal of small shapes, three in a row, on few cores and on a whole grid.
+    uint32_t small = 0;
+    for (const uint32_t cores : {1u, 2u, 3u, 5u, 12u, 120u}) {
+        for (uint32_t at = 0; at < 2 * 5 * 5 * 5 * kSteps; ++at) {
+            nn_shapes s{};
+            s.share = 1;
+            s.causal = at % 2;
+            s.rows = 1 + at / 2 % 5;
+            s.keys = 1 + at / 10 % 5;
+            s.heads = 1 + at / 50 % 5;
+            s.block = kStep * (1 + at / 250);
+            s.head = s.value = 2;
+            s.held = 13;
+            s.cores = cores;
+            uint64_t time;
+            const Flow p = nn_schedule(&s, &time);
+            const char* wrong = Grid({p, p, p}, cores, at).run();
+            ++small;
+            if (wrong != nullptr) {
+                std::printf(
+                    "%u heads, %u x %u%s on %u cores, blocks of %u: %u lines of %u, %u "
+                    "pieces: %s\n",
+                    s.heads,
+                    s.rows,
+                    s.keys,
+                    s.causal ? ", causal" : "",
+                    cores,
+                    s.block,
+                    p.lines,
+                    p.across,
+                    p.pieces,
+                    wrong
+                );
+                return 1;
+            }
+        }
+    }
+    std::printf("%u small deals, all right\n", small);
     std::printf(
-        "%u commands, %u as scheduled: %u with rings, %u of them swept, %u with trees, "
-        "%u with several runs a core\n",
+        "%u commands, %u as scheduled: %u with chains, %u whose lines see other keys, "
+        "%u with trees, %u with several runs a core\n",
         shapes,
         dealt,
-        rings,
-        sweeps,
+        chains,
+        unlike,
         trees,
         several
     );
-    return rings < 50 || sweeps < 50 || trees < 50 || several < 50;
+    return chains < 50 || unlike < 50 || trees < 50 || several < 50;
 }

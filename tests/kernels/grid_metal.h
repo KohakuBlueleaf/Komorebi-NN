@@ -53,7 +53,8 @@ namespace grid {
     // A transfer of a mover: when it lands it is counted off its id.
     struct Transfer {
         uint64_t from = 0, to = 0;
-        uint32_t bytes = 0, id = 0;  // no bytes: adds one to the word at `to`
+        uint32_t bytes = 0, id = 0;  // no bytes: adds `by` to the word at `to`
+        uint32_t by = 1;
     };
 
     struct Noc {

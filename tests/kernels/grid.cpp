@@ -107,7 +107,7 @@ namespace {
 
         Heads q, k, v, out;
         Store lse;
-        bool with_lse;
+        bool with_lse, drops;
         double scale;
         std::vector<uint8_t> sees;  // [batch][queries or 1][keys]
         Attention p;
@@ -153,8 +153,15 @@ namespace {
         }
     }
 
-    // Calls that models make, on a whole grid: heads, queries, keys. The first trials.
-    constexpr uint32_t kUsual[][3] = {
+    // A call as the planner deals it.
+    struct Given {
+        uint32_t heads, queries, keys;
+        bool causal = false, with_lse = false, drops = false;
+        uint32_t cores = kMost;
+    };
+
+    // Calls that models make, on a whole grid. The first trials.
+    constexpr Given kUsual[] = {
         {1, 1, 4096},
         {10, 1, 4096},
         {10, 1, 1024},
@@ -165,25 +172,58 @@ namespace {
         {20, 128, 128}
     };
 
+    // From this trial on: every small call, on few cores and on a whole grid.
+    constexpr uint32_t kSmall = 100000;
+
+    Given small_call(uint32_t at) {
+        const auto one_of = [&](std::initializer_list<uint32_t> of) {
+            const uint32_t i = at % of.size();
+            at /= of.size();
+            return of.begin()[i];
+        };
+        Given g{};
+        g.causal = one_of({1, 0});
+        g.with_lse = g.drops = one_of({1, 0});
+        g.queries = 32 * one_of({2, 1, 3, 4});
+        g.keys = 32 * one_of({2, 1, 3, 4});
+        g.heads = one_of({1, 2, 3, 5});
+        g.cores = one_of({kMost, 1, 2, 3, 5, 12});
+        return g;
+    }
+
     // Another cut of `p` for `cores` cores, any that its shapes allow; as it was where
     // that does not fit.
     void recut(Attention& p, uint32_t cores, std::mt19937& random) {
         const Attention before = p;
-        const uint32_t all = p.heads * p.rows;
         p.across = 1 + random() % std::min({p.keys, cores, 64u});
-        p.lines = std::min(cores / p.across, all);
-        const uint32_t on = std::max(1u, p.lines / p.heads * p.share);
-        p.ring = 1 + random() % std::min(on, 8u);
+        p.pairs = p.causal != 0 && random() % 2 != 0;
+        const auto pieces = [&] {
+            const uint32_t held = 1 + random() % std::min(p.rows, kTurnRows);
+            const uint32_t some = up(p.rows, held);
+            return (
+                p.pairs && some > 1 ? std::min(some + some % 2, p.rows / 2 * 2) : some
+            );
+        };
+        p.pieces = pieces();
+        p.others = pieces();
+        p.full = random() % (p.heads / p.share + 1) * p.share;
+        p.block_rows = up(p.rows, std::min<uint32_t>(p.pieces, p.others));
+        const uint32_t units = (
+            p.full * nn_units(&p, p.pieces) +
+            (p.heads - p.full) * nn_units(&p, p.others)
+        );
+        p.lines = std::min(cores / p.across, units);
+        p.chain = 1 + random() % 8;
         p.block_keys = kStep * (1 + random() % kBlockSteps);
-        p.block_rows = 1 + random() % std::min(p.rows, kTurnRows);
+        p.first_keys = kStep * (1 + random() % (p.block_keys / kStep));
         p.slots_q = 1 + random() % 2;
-        if (!lay_out(p, grid::kArena / 4096 * 4096)) {
+        if (p.block_rows > kTurnRows || !lay_out(p, grid::kArena / 4096 * 4096)) {
             p = before;
         }
     }
 
     // A call of random shapes, or the one `usual`.
-    Call made(std::mt19937& random, uint32_t cores, const uint32_t* usual) {
+    Call made(std::mt19937& random, uint32_t cores, const Given* usual) {
         const auto one_of = [&](std::initializer_list<uint32_t> of) {
             return of.begin()[random() % of.size()];
         };
@@ -197,13 +237,16 @@ namespace {
         c.value = one_of({32, 64, 64, 96});
         c.kind = Call::Kind(random() % Call::kKinds);
         c.with_lse = random() % 2;
+        c.drops = random() % 4 == 0;
         if (usual != nullptr) {
             c.batch = c.share = 1;
-            c.heads = usual[0];
-            c.queries = usual[1];
-            c.keys = usual[2];
+            c.heads = usual->heads;
+            c.queries = usual->queries;
+            c.keys = usual->keys;
             c.width = c.value = 64;
-            c.kind = Call::kPlain;
+            c.kind = usual->causal ? Call::kCausal : Call::kPlain;
+            c.with_lse = usual->with_lse;
+            c.drops = usual->drops;
         }
         c.scale = 1 / std::sqrt(double(c.width));
         const auto heads = [&](uint32_t tokens, uint32_t many, uint32_t width) {
@@ -253,6 +296,8 @@ namespace {
         Weighing how;
         how.mask = c.kind >= Call::kRow ? &mask : nullptr;
         how.causal = c.kind == Call::kCausal;
+        how.dropout = c.drops ? 0.1 : 0;  // whose draws keep all here (grid_vector.h)
+        how.draw = {1, 0, false, {8 << 20, 1 << 20, 4096, 1}};
         Card card{cores, 8, take, 12, {0, 7}};
         card.arena = grid::kArena / 4096 * 4096;
         std::vector<Command> commands;
@@ -315,6 +360,7 @@ namespace {
     // largest value; a row that sees no key: 0.
     double worst(const Call& c) {
         double most = 0;
+        const double times = c.drops ? 1 / 0.9 : 1;  // dropout keeps all here
         for (uint32_t b = 0; b < c.batch; ++b) {
             for (uint32_t h = 0; h < c.heads; ++h) {
                 for (uint32_t i = 0; i < c.queries; ++i) {
@@ -338,7 +384,7 @@ namespace {
                         }
                     }
                     for (uint32_t d = 0; d < c.value; ++d) {
-                        const double want = sum == 0 ? 0 : row[d] / sum;
+                        const double want = sum == 0 ? 0 : row[d] / sum * times;
                         const double got = read16(c.out.at(b, h, i, d));
                         const double off = std::fabs(got - want);
                         most = off <= most ? most : off;  // a NaN stays
@@ -397,11 +443,12 @@ namespace {
         grid::Core* cores, uint32_t count, std::atomic<bool>& over, uint32_t seed
     ) {
         std::mt19937 random(seed);
+        const uint32_t slow = seed / 2 % count;  // its transfers land late
         while (!over) {
             bool any = false;
             for (uint32_t i = 0; i < 2 * count; ++i) {
                 grid::Noc& noc = cores[i / 2].noc[i % 2];
-                if (noc.open == 0 || random() % 4 == 0) {
+                if (noc.open == 0 || random() % (i / 2 == slow ? 32 : 4) == 0) {
                     continue;
                 }
                 std::unique_lock held(noc.lock, std::try_to_lock);
@@ -421,7 +468,7 @@ namespace {
                     const grid::Transfer now = list[at];
                     if (now.bytes == 0) {
                         reinterpret_cast<std::atomic<uint32_t>*>(place(now.to))
-                            ->fetch_add(1);
+                            ->fetch_add(now.by);
                     } else {
                         std::memcpy(place(now.to), place(now.from), now.bytes);
                         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -486,15 +533,26 @@ int main(int count, char** given) {
     }
     const int trials = std::atoi(given[7]);
     const uint32_t first = count > 8 ? std::atoi(given[8]) : 0;
-    uint32_t rings = 0, trees = 0, calls = 0;
+    uint32_t chains = 0, trees = 0, calls = 0;
     double most = 0;
     for (int trial = 0; trial < trials; ++trial) {
         std::mt19937 random(first + trial);
         g_next = 4096;
         const uint32_t at = first + trial;
-        const uint32_t* usual = at < std::size(kUsual) ? kUsual[at] : nullptr;
+        const Given few = small_call(at - kSmall);
+        const Given* usual = (
+            at >= kSmall
+                ? &few
+                : at < std::size(kUsual)
+                    ? &kUsual[at]
+                    : nullptr
+        );
         const uint32_t cores = (
-            usual != nullptr || random() % 4 == 0 ? kMost : 1 + random() % 24
+            usual != nullptr
+                ? usual->cores
+                : random() % 4 == 0
+                    ? kMost
+                    : 1 + random() % 24
         );
         std::vector<Call> all;
         const uint32_t many = random() % 4 == 0 ? 9 + random() % 12 : 1 + random() % 4;
@@ -504,7 +562,9 @@ int main(int count, char** given) {
             // Told first: a CPU that fails ends the program.
             std::printf(
                 "%u: %u x %u heads (%u share), %u x %u, wide %u and %u, kind %d: %u "
-                "lines of %u, ring %u, blocks of %u, short to %d\n",
+                "lines of %u, %u pieces of %u heads, %u of others, chains of %u, "
+                "blocks "
+                "of %u, then %u, short to %d%s%s%s, %u cores\n",
                 first + trial,
                 c.batch,
                 c.heads,
@@ -516,11 +576,19 @@ int main(int count, char** given) {
                 c.kind,
                 c.p.lines,
                 c.p.across,
-                c.p.ring,
+                c.p.pieces,
+                c.p.full,
+                c.p.others,
+                c.p.chain,
+                c.p.first_keys,
                 c.p.block_keys,
-                c.p.short_limit
+                c.p.short_limit,
+                c.p.pairs ? ", in pairs" : "",
+                c.p.lse != 0 ? ", logarithms" : "",
+                c.p.weights.drops ? ", dropout" : "",
+                cores
             );
-            rings += c.p.ring > 1;
+            chains += c.p.chain > 1;
             trees += c.p.across > 1;
             ++calls;
         }
@@ -585,10 +653,10 @@ int main(int count, char** given) {
         }
     }
     std::printf(
-        "%u calls, %u with rings, %u with trees: the worst is "
+        "%u calls, %u with chains, %u with trees: the worst is "
         "off by %.4f\n",
         calls,
-        rings,
+        chains,
         trees,
         most
     );

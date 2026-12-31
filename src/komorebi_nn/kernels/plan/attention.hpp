@@ -283,34 +283,41 @@ namespace nn::plan {
         uint64_t least = ~uint64_t{0};
         Attention best = p;
         for (uint32_t keys = most; keys > 0; keys -= kStep) {
-            uint32_t rows = std::min(p.rows, kTurnRows);
-            while (rows > 0) {
-                const nn_shapes shapes{
-                    p.heads,
-                    p.rows,
-                    p.keys,
-                    p.share,
-                    p.head,
-                    p.value,
-                    keys,
-                    rows,
-                    p.weights.causal,
-                    cores
-                };
-                static_cast<Flow&>(p) = nn_schedule(&shapes);
-                const uint64_t time = nn_time(&shapes, &p);
-                p.slots_q = 2;
-                if (!lay_out(p, arena)) {
-                    p.slots_q = 1;
-                }
-                if (lay_out(p, arena)) {
+            // with one place for queries a run's are read once the one before has ended
+            for (const uint8_t slots : {2, 1}) {
+                uint32_t rows = std::min(p.rows, kTurnRows);
+                while (rows > 0) {
+                    const nn_shapes shapes{
+                        p.heads,
+                        p.rows,
+                        p.keys,
+                        p.share,
+                        p.head,
+                        p.value,
+                        keys,
+                        rows,
+                        p.weights.causal,
+                        cores
+                    };
+                    uint64_t time;
+                    static_cast<Flow&>(p) = nn_schedule(&shapes, &time);
+                    p.slots_q = slots;
+                    if (!lay_out(p, arena)) {
+                        rows = p.block_rows - 1;
+                        continue;
+                    }
+                    const uint32_t runs = nn_runs(&p, 0);
+                    if (slots == 1) {
+                        time += (
+                            uint64_t(runs - 1) * nn_moving(rows * p.head, NN_CORE_READS)
+                        );
+                    }
                     if (time < least) {
                         least = time;
                         best = p;
                     }
                     break;
                 }
-                rows = p.block_rows - 1;
             }
         }
         p = best;
@@ -321,9 +328,10 @@ namespace nn::plan {
     // and any number of keys.
     inline bool fits_attention(int64_t head, int64_t value) {
         Attention p{};
-        p.heads = p.share = p.rows = p.lines = p.across = p.ring = 1;
+        p.heads = p.share = p.rows = p.lines = p.across = p.chain = 1;
+        p.full = p.pieces = p.others = 1;
         p.block_rows = p.slots_q = 1;
-        p.keys = p.block_keys = kStep;
+        p.keys = p.block_keys = p.first_keys = kStep;
         p.head = std::min<int64_t>(up(head, 32), 255);
         p.value = std::min<int64_t>(up(value, 32), 254);
         p.lse = 1;

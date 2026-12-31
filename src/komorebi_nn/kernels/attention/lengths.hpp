@@ -210,31 +210,28 @@ namespace nn {
         }
     }
 
-    // A mover's table of its heads, a row each; the first rows are asked at once,
-    // ahead of the turn's reads.
+    // A mover's table of its heads, a row each: entry i is of head `heads(i)`. The
+    // first rows are asked at once, ahead of the turn's reads.
+    template <typename Heads>
     class Table {
     public:
         static constexpr uint32_t kAsked = 4;  // rows at once
 
-        // Heads [first, end) of the core: rows into `buffer`, the table at `table`.
+        // `count` entries: rows into `buffer`, the table at `table`.
         Table(
             const RawRows& p,
-            uint32_t first,
-            uint32_t end,
+            uint32_t count,
+            const Heads& heads,
             uint32_t buffer,
             uint32_t table
         ) :
-            p_(p), first_(first), end_(end), buffer_(buffer), table_(table) {
-        }
-
-        // Head `run`'s entry.
-        uint32_t entry(uint32_t run) const {
-            return RowTable::entry(table_, run - first_);
+            p_(p), count_(count), heads_(heads), buffer_(buffer), table_(table) {
         }
 
         void ask() {
             const HeadPages& mask = p_.mask;
-            for (uint32_t run = first_; run < end_ && asked_ < kAsked; ++run) {
+            for (uint32_t i = 0; i < count_ && asked_ < kAsked; ++i) {
+                const uint32_t run = heads_(i);
                 const int32_t page = batch_page(mask, run);
                 if (slot_of(page) != asked_) {
                     continue;
@@ -248,7 +245,8 @@ namespace nn {
         void make() {
             rows_landed();
             RowSeen seen;
-            for (uint32_t run = first_; run < end_; ++run) {
+            for (uint32_t i = 0; i < count_; ++i) {
+                const uint32_t run = heads_(i);
                 const uint32_t slot = slot_of(batch_page(p_.mask, run));
                 if (slot < asked_) {
                     if (seen.run == ~0u || seen.at != at_[slot]) {
@@ -262,10 +260,10 @@ namespace nn {
                 const Range range = range_of_row(p_, seen);
                 const uint32_t head = range.head ? seen.first & 31 : 0;
                 const uint32_t tail = range.tail ? seen.end & 31 : 0;
-                *l1_words(entry(run)) = range.word();
-                *l1_words(entry(run) + 4) = head | tail << 8;
+                *l1_words(RowTable::entry(table_, i)) = range.word();
+                *l1_words(RowTable::entry(table_, i) + 4) = head | tail << 8;
             }
-            static_cast<void>(*l1_words(entry(first_)));  // it is in L1
+            static_cast<void>(*l1_words(table_));  // it is in L1
         }
 
     private:
@@ -283,7 +281,9 @@ namespace nn {
         }
 
         const RawRows p_;
-        const uint32_t first_, end_, buffer_, table_;
+        const uint32_t count_;
+        const Heads heads_;
+        const uint32_t buffer_, table_;
         uint32_t asked_ = 0;
         int32_t page_[kAsked] = {};
         uint32_t at_[kAsked] = {};

@@ -10,8 +10,7 @@
 namespace nn {
 
     constexpr uint32_t kBf16Tile = 2048;
-    constexpr uint32_t kLineBytes = 128;  // a tile row's logarithms, fp32
-    constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
+    constexpr uint32_t kLineBytes = 128;           // a tile row's logarithms, fp32
     constexpr uint32_t kBlockSteps = 4;            // of a block of keys, at most
     constexpr uint32_t kStates = kBlockSteps + 1;  // a row's that are kept
     constexpr uint32_t kTurnRows = 13;             // of a turn
@@ -121,8 +120,8 @@ namespace nn {
         }
     };
 
-    // What the heads of a core's turns see, from its first head on: each a range and
-    // the columns hidden in its ends.
+    // What the heads of a core's runs see, a range each and the columns hidden in its
+    // ends.
     struct RowTable {
         static constexpr uint32_t kEach = 8;  // bytes
 
@@ -164,7 +163,6 @@ namespace nn {
     static_assert(sizeof(Attention) <= kBlockBytes);
 
     constexpr uint32_t kTurnBytes = 8 * kBf16Tile;  // a slot's turn tiles
-    constexpr uint32_t kKeySlots = 2;               // blocks of keys a core holds
 
     // A place of the arena: a multiple of 64, as the DRAM's reads need their targets.
     template <typename T>
@@ -172,9 +170,8 @@ namespace nn {
         return (bytes + 63) / 64 * 64;
     }
 
-    // The most heads a core's table holds.
     inline uint32_t table_entries(const Attention& p) {
-        return nn_up(p.heads * p.rows, p.lines) / p.rows + 3;
+        return nn_runs(&p, 0);
     }
 
     template <typename Shape>
@@ -192,9 +189,34 @@ namespace nn {
         return aligned(4 * (row_elements(w) * 4 + 128));  // four rows at once
     }
 
-    // The bytes of a slot of keys: k's [head][keys], then v's [keys][value].
+    // The bytes of a slot of keys: its steps one behind the other, that one write hands
+    // each on: k's [head][keys], then v's [keys][value], of up to kStep keys.
     inline uint32_t slot_bytes(const Attention& p) {
         return p.block_keys * (uint32_t(p.head) + p.value) * kBf16Tile;
+    }
+
+    // In a slot of `keys` keys, those in the step of key `key`; and the tile where k's
+    // first of `key` lies, the next of its tiles so many behind; and v's first.
+    inline uint32_t step_keys(uint32_t keys, uint32_t key) {
+        return nn_least(keys - key / kStep * kStep, kStep);
+    }
+
+    inline uint32_t key_tile(const Attention& p, uint32_t key) {
+        const uint32_t step = key / kStep;
+        return step * kStep * (uint32_t(p.head) + p.value) + (key - step * kStep);
+    }
+
+    inline uint32_t value_tile(const Attention& p, uint32_t keys, uint32_t key) {
+        const uint32_t step = key / kStep;
+        return (
+            step * kStep * (uint32_t(p.head) + p.value) +
+            step_keys(keys, key) * p.head + (key - step * kStep) * p.value
+        );
+    }
+
+    // Where a step of keys lies in the arena.
+    inline uint32_t step_place(const Attention& p, uint32_t slot, uint32_t step) {
+        return p.at_k + slot * slot_bytes(p) + key_tile(p, step * kStep) * kBf16Tile;
     }
 
     // Tiles of a row's state as it goes from core to core: v, then its sums.
@@ -318,35 +340,36 @@ namespace nn {
         return n;
     }
 
-    // The runs of an attention with each block of their keys, one after the other.
+    // The blocks of a core's runs that any of its rows sees.
     class FlowBlocks {
     public:
         uint32_t run = 0;  // the head
         HeadLines rows{}, keys{};
 
-        FlowBlocks(const Attention& p, const FlowSeat& here) :
-            here_(here), runs_(p, here) {
+        FlowBlocks(const Flow& p, const FlowSeat& here) :
+            all_{p, here}, runs_(p, here) {
         }
 
         bool next() {
-            const FlowRun& now = runs_.run;
-            if (step_ == now.ring * now.sweeps) {
+            while (at_ == count_) {
                 if (!runs_.next()) {
                     return false;
                 }
-                step_ = 0;
+                const FlowRun& now = runs_.run;
+                at_ = 0;
+                count_ = nn_blocks(&all_.p, all_.seen(now.first + now.count));
+                run = now.head;
+                rows = {now.first, now.count, 1};
             }
-            const Band some = flow_block(here_, now, step_++);
-            run = now.head;
-            rows = {now.first, now.count, 1};
+            const Band some = all_.block(at_++);
             keys = {some.first, some.count, 1};
             return true;
         }
 
     private:
-        const FlowSeat& here_;
+        const FlowKeys all_;
         FlowRuns runs_;
-        uint32_t step_ = 0;
+        uint32_t at_ = 0, count_ = 0;
     };
 
 }  // namespace nn

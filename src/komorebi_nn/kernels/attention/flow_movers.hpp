@@ -1,6 +1,6 @@
-// The two movers of an attention. Mover A reads the queries and the core's own keys,
-// mover B their values; what the core before in the ring hands on comes by itself.
-// Mover B hands the blocks on, and the states up the trees, and writes the results.
+// The two movers of an attention. Mover A reads the queries and those keys that the
+// core reads itself, mover B their values; what the lines beside it hand on comes by
+// itself. Mover B hands keys on, and the states up the trees, and writes the results.
 #pragma once
 
 #include <stddef.h>
@@ -55,8 +55,8 @@ namespace nn {
         }
 
         // Tells core `rank` of room here: of nothing that this mover wrote.
-        void tell_room(uint32_t rank, uint32_t word) {
-            wake(noc_of(rank, at_ + 4 * word), 1);
+        void tell_room(uint32_t rank, uint32_t word, uint32_t by = 1) {
+            wake(noc_of(rank, at_ + 4 * word), by);
         }
 
         // Tells it of data, once that has left; false: not yet.
@@ -75,76 +75,15 @@ namespace nn {
         const uint32_t at_;
     };
 
-    // The blocks of keys of a core one after the other: those it reads itself, and
-    // those that come.
-    class BlockWalk {
-    public:
-        FlowRun run{};
-        Band keys{};
-        uint32_t step = 0;           // of the run
-        uint32_t number = 0;         // of all blocks
-        uint32_t own = 0, came = 0;  // of its kind, this one counted
-        uint32_t needs = 0;          // blocks to be freed before its place is
-        bool mine = false, first = false;
-
-        BlockWalk(const Attention& p, const FlowSeat& here) :
-            here_(here), runs_(p, here) {
-        }
-
-        __attribute__((noinline)) bool next() {
-            if (started_) {
-                ++number;
-                ++step;
-            }
-            first = !started_ || step == run.ring * run.sweeps;
-            started_ = true;
-            if (first) {
-                if (!runs_.next()) {
-                    return false;
-                }
-                run = runs_.run;
-                step = 0;
-            }
-            if (number != 0 && !run.kept) {
-                ++place_;
-                needs = begun_;
-                begun_ = number;
-            }
-            mine = step % run.ring == 0;
-            ++(mine ? own : came);
-            keys = flow_block(here_, run, step);
-            return true;
-        }
-
-        // Whether the core after has the block next.
-        bool goes_on() const {
-            return (step + 1) % run.ring != 0;
-        }
-
-        uint32_t tokens() const {
-            return nn_up(keys.count, kStep);
-        }
-
-        uint32_t slot() const {
-            return place_ % kKeySlots;
-        }
-
-    private:
-        const FlowSeat& here_;
-        FlowRuns runs_;
-        bool started_ = false;
-        uint32_t place_ = 0, begun_ = 0;  // where it lies; the first block there
-    };
-
-    // Brings the runs' queries and keys (`kValues` false), or their values, and tells
-    // compute of each step of keys as it is there.
+    // Brings the runs' queries and keys (`kValues` false), or their values: those steps
+    // that the core reads. Tells compute of each step of keys as it is there.
     template <typename Core, bool kValues>
     class Bringer {
     public:
         Bringer(
             Core& core,
             const Attention& p,
-            const FlowSeat& here,
+            FlowSights& steps,
             FlowWords<Core>& words,
             uint32_t arena,
             uint32_t ready
@@ -153,10 +92,12 @@ namespace nn {
             words_(words),
             arena_(arena),
             ready_(ready),
-            asked_(p, here),
-            told_(p, here),
-            asks_(asked_.next()),
-            tells_(told_.next()) {
+            asked_(steps),
+            landed_(steps),
+            told_(steps),
+            asks_(next(asked_)),
+            lands_(next_own(landed_)),
+            tells_(next(told_)) {
             core.produce(ready);
         }
 
@@ -174,15 +115,21 @@ namespace nn {
             }
         }
 
-        // The tokens given to compute.
+        // The steps of keys that compute was told of.
         uint32_t given() const {
-            return given_;
+            return told_.number;
+        }
+
+        // The steps that the core has read itself.
+        uint32_t own() const {
+            return own_;
         }
 
         __attribute__((noinline)) bool step() {
             const bool asks = asks_ && ask();
+            const bool lands = lands_ && land();
             const bool tells = tells_ && tell();
-            return asks || tells;
+            return asks || lands || tells;
         }
 
 #if defined(NN_WATCH)
@@ -192,13 +139,17 @@ namespace nn {
 #endif
 
     private:
+        static bool next(FlowSteps& at) {
+            bool more = at.next();
+            while (kValues && more && at.queries) {
+                more = at.next();
+            }
+            return more;
+        }
+
         // Whether compute has used all tokens up to number `count`.
         bool used(uint32_t count) const {
             return static_cast<int32_t>(given_ - unread(ready_) - count) >= 0;
-        }
-
-        uint32_t keys_at(uint32_t slot) const {
-            return arena_ + p_.at_k + slot * slot_bytes(p_);
         }
 
         uint32_t query_at(uint32_t turn) const {
@@ -206,10 +157,10 @@ namespace nn {
             return arena_ + p_.at_q + turn % p_.slots_q * each;
         }
 
-        // Asks for some more tiles; the block's place must be free.
+        // Asks for some more tiles, once their place is free.
         __attribute__((noinline)) bool ask() {
-            BlockWalk& at = asked_;
-            if (!kValues && at.first && !queries_asked_) {
+            FlowSteps& at = asked_;
+            if (at.queries) {
                 if (at_ == 0 && turn_ >= p_.slots_q) {
                     const uint32_t there = turn_ - p_.slots_q;  // the run in its place
                     if (ended_ <= there || !used(ends_[there % kMostHeld])) {
@@ -218,58 +169,54 @@ namespace nn {
                 }
                 return ask_queries();
             }
-            if (!at.mine || at.run.kept) {
-                next_block();
+            if (!at.mine) {
+                next_step();
                 return true;
             }
-            if (at_ == 0 && words_.told(kFlowFreed) < at.needs) {
+            const uint32_t tag = tag_of(at);
+            if (
+                (
+                    at.block >= kKeySlots &&
+                    words_.told(kFlowFreed) < at.block - (kKeySlots - 1)
+                ) ||
+                !has_room(tag)
+            ) {
                 return false;
             }
             const uint32_t wide = kValues ? p_.value : p_.head;
-            const uint32_t tiles = at.keys.count * wide;
+            const uint32_t first = at.step * kStep;
+            const uint32_t keys = step_keys(at.keys.count, first);
+            const uint32_t to = step_at(at);
             const HeadPages& from = kValues ? p_.v : p_.k;
-            // key by key, that the first steps are there first
-            const uint32_t step = at_ / wide / kStep, tag = tag_of(at.slot(), step);
-            const uint32_t end = nn_least(tiles, (step + 1) * kStep * wide);
-            if (at_ < tiles) {
-                if (!has_room(tag)) {
-                    return false;
-                }
-                const int32_t first = batch_page(from, at.run.head / p_.share);
-                noc_async_read_set_trid(tag);
-                for (uint32_t n = 0; n < 8 && at_ < end; ++n, ++at_) {
-                    const uint32_t key = at_ / wide, i = at_ - key * wide;
-                    const uint32_t tile = (
-                        kValues
-                            ? at.keys.count * p_.head + key * wide + i
-                            : i * at.keys.count + key
-                    );
-                    noc_async_read_one_packet(
-                        page_noc(
-                            from.address,
-                            first +
-                                static_cast<int32_t>(at.keys.first + key) * from.row +
-                                static_cast<int32_t>(i) * from.column,
-                            kBf16Tile,
-                            0
-                        ),
-                        keys_at(at.slot()) + tile * kBf16Tile,
-                        kBf16Tile
-                    );
-                }
-                noc_async_read_set_trid(0);
+            const int32_t head = batch_page(from, at.run.head / p_.share);
+            noc_async_read_set_trid(tag);
+            for (uint32_t n = 0; n < 8 && at_ < keys * wide; ++n, ++at_) {
+                const uint32_t key = at_ / wide, i = at_ - key * wide;
+                const uint32_t tile = kValues ? keys * p_.head + at_ : i * keys + key;
+                noc_async_read_one_packet(
+                    page_noc(
+                        from.address,
+                        head +
+                            static_cast<int32_t>(at.keys.first + first + key) *
+                                from.row +
+                            static_cast<int32_t>(i) * from.column,
+                        kBf16Tile,
+                        0
+                    ),
+                    to + tile * kBf16Tile,
+                    kBf16Tile
+                );
             }
-            if (at_ >= tiles) {
-                next_block();
+            noc_async_read_set_trid(0);
+            if (at_ == keys * wide) {
+                next_step();
             }
             return true;
         }
 
-        void next_block() {
-            asks_ = asked_.next();
-            ++blocks_;
+        void next_step() {
+            asks_ = next(asked_);
             at_ = 0;
-            queries_asked_ = false;
         }
 
         bool ask_queries() {
@@ -296,101 +243,103 @@ namespace nn {
                 );
             }
             noc_async_read_set_trid(0);
-            if (at_ >= tiles) {
-                queries_asked_ = true;
-                at_ = 0;
+            if (at_ == tiles) {
                 ++turn_;
+                next_step();
             }
             return true;
         }
 
         // Tells compute of what is there, in the order it takes it.
         __attribute__((noinline)) bool tell() {
-            BlockWalk& at = told_;
-            if (!kValues && at.first && step_ == 0 && !queries_said_) {
-                if (turn_ == queries_told_ || !landed(kTagQuery)) {
-                    return false;
-                }
-                if (!finished_) {
-                    finish_queries();
-                    finished_ = true;
-                }
-                if (!landed(kTagQuery)) {
-                    return false;
-                }
-                finished_ = false;
-                push();
-                NN_EVENT(kBegun, queries_told_);  // a run's queries are here
-                ++queries_told_;
-                queries_said_ = true;
-                return true;
-            }
-            const uint32_t steps = at.tokens();
-            if (at.mine) {
-                // asked for: whole, or as far as this step
-                const bool whole = blocks_ > at.number;
-                const uint32_t wide = kValues ? p_.value : p_.head;
-                if (
-                    step_ < steps &&
-                    (
-                        (
-                            !whole &&
-                            (
-                                blocks_ < at.number || !asks_ ||
-                                at_ < (step_ + 1) * kStep * wide
-                            )
-                        ) ||
-                        !landed(tag_of(at.slot(), step_))
-                    )
-                ) {
-                    return false;
-                }
-            } else if (words_.told(kFlowCame) < at.came) {
+            FlowSteps& at = told_;
+            if (unread(ready_) >= kReady) {
                 return false;
             }
-            if (step_ < steps) {
-                if (unread(ready_) >= kReady) {
+            if (at.queries) {
+                if (turn_ == queries_told_ || !read(kTagQuery, query_zeros_, [&] {
+                    finish_queries();
+                })) {
                     return false;
                 }
-                if (at.mine && !at.run.kept) {
-                    if (!finished_) {
-                        finish_step(step_, step_ + 1 == steps);
-                        finished_ = true;
-                    }
-                    if (!landed(tag_of(at.slot(), step_))) {
-                        return false;
-                    }
-                    finished_ = false;
+                NN_EVENT(kBegun, queries_told_);  // a run's queries are here
+                ++queries_told_;
+            } else if (at.mine) {
+                if (own_ < at.own) {
+                    return false;
                 }
-                push();
-                ++step_;
-                return true;
+            } else {
+                const uint32_t side = at.from[kBefore] ? kBefore : kAfter;
+                if (words_.told(kFlowCame + side) < came_[side] + 1) {
+                    return false;
+                }
+                ++came_[side];
             }
-            if (at.mine && !kValues) {
-                words_.set(kFlowOwn, at.own);  // mover B may hand it on
-            }
-            NN_EVENT(kLanded, at.number);
-            if (at.step + 1 == at.run.ring * at.run.sweeps) {
-                ends_[ended_++ % kMostHeld] = given_;
-            }
-            tells_ = told_.next();
-            step_ = 0;
-            queries_said_ = false;
-            return true;
-        }
-
-        void push() {
             invalidate_l1_cache();
             cb_push_back(ready_, 1);
             ++given_;
+            if (at.ends) {
+                NN_EVENT(kLanded, at.block);
+                ends_[ended_++ % kMostHeld] = given_;
+            }
+            tells_ = next(told_);
+            return true;
         }
 
-        static uint32_t tag_of(uint32_t slot, uint32_t step) {
-            return kTagStep + slot * kBlockSteps + step;
+        static bool next_own(FlowSteps& at) {
+            bool more = at.next();
+            while (more && (at.queries || !at.mine)) {
+                more = at.next();
+            }
+            return more;
+        }
+
+        // Counts the next step that the core reads itself once it is there: it may be
+        // handed on then, though one before it that comes from a side is not told of.
+        __attribute__((noinline)) bool land() {
+            const FlowSteps& at = landed_;
+            const bool asked = !asks_ || asked_.number > at.number;
+            if (!asked || !read(tag_of(at), step_zeros_, [&] {
+                finish_step();
+            })) {
+                return false;
+            }
+            own_ = at.own;
+            if (!kValues) {
+                words_.set(kFlowOwn, own_);  // for mover B
+            }
+            lands_ = next_own(landed_);
+            return true;
+        }
+
+        static uint32_t tag_of(const FlowSteps& at) {
+            return kTagStep + at.place() * kBlockSteps + at.step;
+        }
+
+        // Whether the reads of `tag` have landed, and then the zeros that `finish` asks
+        // for; `zeros`: it has.
+        template <typename Finish>
+        bool read(uint32_t tag, bool& zeros, const Finish& finish) {
+            if (!landed(tag)) {
+                return false;
+            }
+            if (!zeros) {
+                finish();
+                zeros = true;
+                if (!landed(tag)) {
+                    return false;
+                }
+            }
+            zeros = false;
+            return true;
         }
 
         bool landed(uint32_t tag) const {
             return ncrisc_noc_read_with_transaction_id_flushed(noc_index, tag);
+        }
+
+        uint32_t step_at(const FlowSteps& at) const {
+            return arena_ + step_place(p_, at.place(), at.step);
         }
 
         // Zeroes q's columns past the head's; its rows past the last query too where
@@ -413,28 +362,24 @@ namespace nn {
             }
         }
 
-        // Zeroes k's columns past the head's in the keys of a step, and the values'
-        // rows past the last key: their weights are 0, but they may be no numbers.
-        void finish_step(uint32_t step, bool last) {
-            const Band& keys = told_.keys;
-            const uint32_t at = keys_at(told_.slot());
-            if (kValues) {
-                const bool ends = (
-                    last && p_.rest != 0 && keys.first + keys.count == p_.keys
-                );
-                const uint32_t from = (
-                    keys.count * p_.head + (keys.count - 1) * p_.value
-                );
-                const uint32_t tag = tag_of(told_.slot(), step);
-                for (uint32_t i = 0; ends && i < p_.value; ++i) {
-                    ask_zero_rows(at + (from + i) * kBf16Tile, p_.rest, tag);
+        // Zeroes k's columns past the head's in a step's keys, and the values' rows
+        // past the last key: their weights are 0, but they may be no numbers.
+        void finish_step() {
+            const FlowSteps& at = landed_;
+            const uint32_t first = at.step * kStep;
+            const uint32_t keys = step_keys(at.keys.count, first);
+            const uint32_t to = step_at(at);
+            if (!kValues) {
+                for (uint32_t i = 0; p_.rest_head != 0 && i < keys; ++i) {
+                    const uint32_t tile = (p_.head - 1) * keys + i;
+                    clear_tile(to + tile * kBf16Tile, 1, p_.rest_head, false);
                 }
                 return;
             }
-            const uint32_t end = nn_least(keys.count, (step + 1) * kStep);
-            for (uint32_t i = step * kStep; p_.rest_head != 0 && i < end; ++i) {
-                const uint32_t tile = (p_.head - 1) * keys.count + i;
-                clear_tile(at + tile * kBf16Tile, 1, p_.rest_head, false);
+            const bool last = at.keys.first + first + keys == p_.keys;
+            const uint32_t from = keys * p_.head + (keys - 1) * p_.value;
+            for (uint32_t i = 0; last && p_.rest != 0 && i < p_.value; ++i) {
+                ask_zero_rows(to + (from + i) * kBf16Tile, p_.rest, tag_of(at));
             }
         }
 
@@ -443,20 +388,25 @@ namespace nn {
         const Attention& p_;
         FlowWords<Core>& words_;
         const uint32_t arena_, ready_;
-        BlockWalk asked_, told_;
-        bool asks_, tells_;
-        uint32_t blocks_ = 0;  // asked for whole
-        uint32_t at_ = 0;      // tiles asked for of the next, or of its run's queries
+        FlowSteps asked_, landed_, told_;
+        bool asks_, lands_, tells_;
+        uint32_t at_ = 0;                       // tiles asked for of what is next
         uint32_t turn_ = 0, queries_told_ = 0;  // runs whose queries are asked, there
-        bool queries_asked_ = false, queries_said_ = false;
-        uint32_t step_ = 0;              // of the block told
-        bool finished_ = false;          // the zeros of what is told next are asked for
-        uint32_t given_ = 0;             // tokens
+        bool query_zeros_ = false, step_zeros_ = false;  // are asked for of the next
+        uint32_t own_ = 0;                               // steps read here
+        uint32_t came_[kSides] = {};                     // steps, by side
+        uint32_t given_ = 0;                             // tokens
         uint32_t ends_[kMostHeld] = {};  // of a run, the tokens to its end
         uint32_t ended_ = 0;
     };
 
-    // Mover B's part that hands on blocks and states.
+    // Mover B's part that hands steps of keys on, to both sides. It stands on neither:
+    // each round it does what can be done of either, and tells of the places that
+    // became free. To a side steps go in the order all take them, each once the place
+    // there is free, which it is when the core there is done with the block two before:
+    // so the first block anybody works at waits for no later one. What it looks for
+    // among the steps it looks for one step a round, that no other part waits
+    // meanwhile; and not at all where no line hands on.
     template <typename Core, typename Values>
     class Passer {
     public:
@@ -464,6 +414,7 @@ namespace nn {
             Core& core,
             const Attention& p,
             const FlowSeat& here,
+            FlowSights& steps,
             FlowWords<Core>& words,
             const Values& values,
             uint32_t arena,
@@ -472,63 +423,35 @@ namespace nn {
             p_(p),
             words_(words),
             values_(values),
+            rank_(here.line * p.across + here.at),
             arena_(arena),
             ready_(ready),
-            at_(p, here),
-            going_(at_.next()) {
-            if (going_ && at_.run.ring > 1) {  // this core is here: a slot is free
-                words_.tell_room(at_.run.before, kFlowRoom);
+            used_(steps),
+            comes_(steps),
+            ways_{Way(steps, kBefore), Way(steps, kAfter)} {
+            uses_ = next_used();
+            if (p.chain > 1) {
+                takes_ = comes_.next();
+                ways_[kBefore].next();
+                ways_[kAfter].next();
             }
         }
 
         bool done() const {
-            return !going_;
+            return !uses_ && !takes_ && !ways_[kBefore].sends && !ways_[kAfter].sends;
         }
 
         void clear() {
         }
 
         __attribute__((noinline)) bool step() {
-            if (!going_) {
-                return false;
+            bool goes = false;
+            for (uint32_t side = 0; side < kSides; ++side) {
+                goes |= ways_[side].sends && hand_on(side);
             }
-            const FlowRun& run = at_.run;
-            if (!sent_) {
-                const uint32_t need = at_.mine ? at_.own : at_.came;
-                if (words_.told(at_.mine ? kFlowOwn : kFlowCame) < need) {
-                    return false;
-                }
-                if (at_.goes_on()) {
-                    // of its own block it has the values too, once it told of them
-                    if (
-                        (at_.mine && values_.given() < before_ + at_.tokens()) ||
-                        words_.told(kFlowRoom) < passed_ + 1
-                    ) {
-                        return false;
-                    }
-                    pass();
-                }
-                sent_ = true;
-                told_ = !at_.goes_on();
-                return true;
-            }
-            if (!told_) {
-                told_ = words_.tell_data(run.after, kFlowCame);
-                return told_;
-            }
-            const uint32_t used = values_.given() - unread(ready_);
-            if (static_cast<int32_t>(used - before_ - at_.tokens()) < 0) {
-                return false;
-            }
-            before_ += at_.tokens();
-            words_.set(kFlowFreed, at_.number + 1);
-            const uint32_t after = at_.step + kKeySlots;
-            if (after < run.ring * run.sweeps && after % run.ring != 0) {
-                words_.tell_room(run.before, kFlowRoom);
-            }
-            sent_ = false;
-            going_ = at_.next();
-            return true;
+            goes |= uses_ && free_step();
+            goes |= takes_ && tell_room();
+            return goes;
         }
 
 #if defined(NN_WATCH)
@@ -538,30 +461,127 @@ namespace nn {
 #endif
 
     private:
-        void pass() {
-            const uint32_t from = arena_ + p_.at_k, each = slot_bytes(p_);
-            const uint32_t to = from + (at_.slot() + 1) % kKeySlots * each;
-            const uint32_t bytes = (
-                at_.keys.count * (uint32_t(p_.head) + p_.value) * kBf16Tile
-            );
-            NN_EVENT(kCast, at_.number);
-            noc_async_write_set_trid(kTagPass);
-            noc_async_write(
-                from + at_.slot() * each, words_.noc_of(at_.run.after, to), bytes
-            );
-            noc_async_write_set_trid(0);
-            ++passed_;
+        // The steps that go to a side.
+        struct Way {
+            FlowSteps at;
+            const uint32_t side;
+            uint32_t came = 0;  // of the steps to `at`, those from the other side
+            bool sends = false, sent = false;
+
+            Way(FlowSights& steps, uint32_t to) : at(steps), side(to) {
+            }
+
+            // Whether the step it is at goes there.
+            bool goes() const {
+                return !at.queries && at.to[side];
+            }
+
+            __attribute__((noinline)) void next() {
+                sends = at.next();
+                came += sends && !at.queries && at.from[kSides - 1 - side];
+            }
+        };
+
+        bool next_used() {
+            bool more = used_.next();
+            while (more && used_.queries) {
+                more = used_.next();
+            }
+            if (more && freed_ != used_.block) {
+                freed_ = used_.block;
+                words_.set(kFlowFreed, freed_);
+            }
+            return more;
+        }
+
+        uint32_t beside(uint32_t side) const {
+            return side == kBefore ? rank_ - p_.across : rank_ + p_.across;
+        }
+
+        bool hand_on(uint32_t side) {
+            Way& way = ways_[side];
+            const FlowSteps& at = way.at;
+            if (!way.goes()) {
+                way.next();
+                return true;
+            }
+            if (!way.sent) {
+                // as soon as it is there itself, whatever comes from this side
+                const bool there = (
+                    at.mine
+                        ? values_.own() >= at.own && words_.told(kFlowOwn) >= at.own
+                        : words_.told(kFlowCame + kSides - 1 - side) >= way.came
+                );
+                if (!there || words_.told(kFlowRoom + side) <= at.block) {
+                    return false;
+                }
+                const uint32_t from = arena_ + step_place(p_, at.place(), at.step);
+                const uint32_t keys = step_keys(at.keys.count, at.step * kStep);
+                NN_EVENT(kCast, at.number);
+                noc_async_write_set_trid(kTagPass);
+                noc_async_write(
+                    from,
+                    words_.noc_of(beside(side), from),
+                    keys * (uint32_t(p_.head) + p_.value) * kBf16Tile
+                );
+                noc_async_write_set_trid(0);
+                way.sent = true;
+                return true;
+            }
+            const uint32_t word = kFlowCame + kSides - 1 - side;
+            if (!words_.tell_data(beside(side), word)) {
+                return false;
+            }
+            way.sent = false;
+            way.next();
+            return true;
+        }
+
+        // A step is done with once compute has used it and it has left to both sides.
+        bool free_step() {
+            const uint32_t used = values_.given() - unread(ready_);
+            if (used <= used_.number) {
+                return false;
+            }
+            for (const Way& way : ways_) {
+                if (way.sends && way.at.number <= used_.number) {
+                    return false;
+                }
+            }
+            uses_ = next_used();
+            return true;
+        }
+
+        // Tells the side that hands on the next step that comes how many blocks have or
+        // had a place here, where it does not know of this one.
+        bool tell_room() {
+            if (comes_.queries || comes_.mine) {
+                takes_ = comes_.next();
+                return true;
+            }
+            const uint32_t side = comes_.from[kBefore] ? kBefore : kAfter;
+            const uint32_t there = freed_ + kKeySlots;
+            if (told_[side] <= comes_.block) {
+                if (there <= comes_.block) {
+                    return false;
+                }
+                const uint32_t word = kFlowRoom + kSides - 1 - side;
+                words_.tell_room(beside(side), word, there - told_[side]);
+                told_[side] = there;
+            }
+            takes_ = comes_.next();
+            return true;
         }
 
         const Attention& p_;
         FlowWords<Core>& words_;
         const Values& values_;
-        const uint32_t arena_, ready_;
-        BlockWalk at_;
-        bool going_;
-        bool sent_ = false, told_ = false;  // the block, and the core after of it
-        uint32_t passed_ = 0;
-        uint32_t before_ = 0;  // tokens of the blocks before this one
+        const uint32_t rank_, arena_, ready_;
+        FlowSteps used_, comes_;  // the first not yet done with; the next to come
+        bool uses_, takes_ = false;
+        uint32_t freed_ = 0;          // blocks done with or skipped
+        uint32_t told_[kSides] = {};  // that have a place here, as the sides know
+        Way ways_[kSides];
     };
 
     // Whether core `at` of a line hands on states of `run` in round `round`.
@@ -918,10 +938,9 @@ namespace nn {
 
     // A command's words, for the next that has them.
     inline void clear_flow(uint32_t at) {
-        for (uint32_t i = 0; i < kFlowWords; ++i) {
+        for (uint32_t i = 0; i < kFlowLine / 4; ++i) {
             l1_words(at)[i] = 0;
         }
-        l1_words(at)[kSeatMade] = 0;
         static_cast<void>(l1_words(at)[kSeatMade]);
     }
 
@@ -941,7 +960,7 @@ namespace nn {
         const FlowSeat here = nn_seat_of(&p, core.args().me);
         put_seat(flow, here);
         NN_EVENT(kCame, 1);
-        if (here.rows.count == 0) {
+        if (here.keys.count == 0) {
             return give(core, words, at, flow + kFlowSeat) && core.wait([&] {
                 return unread(words) == 0;
             });
@@ -951,11 +970,19 @@ namespace nn {
             return false;
         }
         FlowWords<Core> told(core, flow);
-        Bringer<Core, false> keys(core, p, here, told, arena, ready);
-        const uint32_t first = here.rows.first / p.rows;
-        const uint32_t end = (here.rows.first + here.rows.count - 1) / p.rows + 1;
+        FlowSights steps(p, here);
+        Bringer<Core, false> keys(core, p, steps, told, arena, ready);
+        const auto heads = [&](uint32_t number) {
+            nn_run run;
+            nn_run_of(&p, here.line, number, &run);
+            return run.head;
+        };
         Table table(
-            rows_of(p.weights), first, end, arena + p.at_row, arena + p.at_table
+            rows_of(p.weights),
+            nn_runs(&p, here.line),
+            heads,
+            arena + p.at_row,
+            arena + p.at_table
         );
         if (p.weights.lengths) {
             table.ask();
@@ -996,14 +1023,15 @@ namespace nn {
         if (!take_seat(core, flow, here)) {
             return false;
         }
-        if (here.rows.count == 0) {
+        if (here.keys.count == 0) {
             return true;
         }
         FlowWords<Core> told(core, flow);
         using Values = Bringer<Core, true>;
-        Values values(core, p, here, told, arena, ready);
+        FlowSights steps(p, here);
+        Values values(core, p, steps, told, arena, ready);
         values.begin();
-        Passer<Core, Values> passer(core, p, here, told, values, arena, ready);
+        Passer<Core, Values> passer(core, p, here, steps, told, values, arena, ready);
         Arrivals<Core> arrivals(core, p, here, told, came);
         Sender<Core> sender(core, p, here, told, arena, given);
         FlowResults<Core> results(core, p, here, told, arena, made);

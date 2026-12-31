@@ -53,7 +53,8 @@ def build(folder, changed=None, made=None):
         text = path.read_text()
         assert text.count(changed[1]) == 1
         path.write_text(text.replace(*changed[1:]))
-        wanted = COMPUTE if changed[0] == "attend.hpp" else MOVERS
+        parts = {"attend.hpp": COMPUTE, "flow.h": MOVERS + COMPUTE}
+        wanted = parts.get(changed[0], MOVERS)
     for name in HEADERS:
         header = folder / "api" / "compute" / f"{name}.h"
         header.parent.mkdir(parents=True, exist_ok=True)
@@ -99,7 +100,12 @@ def test_the_rings_hold_what_is_waited_for():
 
 
 @pytest.mark.parametrize(
-    "first, trials", [(0, 5), (5, 5), (10, 10), (20, 10), (30, 10)]
+    "first, trials",
+    [
+        *[(0, 5), (5, 5), (10, 10), (20, 10), (30, 10)],
+        # small calls as they are dealt: on a whole grid, on one core and on a few
+        *[(100000, 64), (100256, 64), (100512, 64), (101280, 64)],
+    ],
 )
 def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
     code, said = ran(made, trials, first)
@@ -109,8 +115,26 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
 @pytest.mark.parametrize(
     "file, text, other",
     [
-        # a block of keys is handed on before the core after has room for it
-        ("flow_movers.hpp", "words_.told(kFlowRoom) < passed_ + 1", "false"),
+        # a step of keys is handed on before the core beside has room for it
+        ("flow_movers.hpp", "words_.told(kFlowRoom + side) <= at.block", "false"),
+        # and before it is there itself
+        ("flow_movers.hpp", "if (!there || ", "if ("),
+        # the mover that hands steps on stands at one side while the other could go on
+        (
+            "flow_movers.hpp",
+            "goes |= ways_[side].sends && hand_on(side);",
+            """const uint32_t other = 1 - side, odd = rank_ / p_.across % 2;
+                const bool waits = side != odd && ways_[other].sends &&
+                    ways_[other].at.block <= ways_[side].at.block + kKeySlots;
+                goes |= ways_[side].sends && !waits && hand_on(side);""",
+        ),
+        # a block's place goes by the blocks that a core itself sees
+        (
+            "flow.h",
+            "return block % kKeySlots;",
+            "return (block - run.number * (all_.blocks - "
+            "nn_blocks(&all_.keys.p, seen_[kSides]))) % kKeySlots;",
+        ),
         # a core's rank on its card is taken for one among the cores of all cards
         (
             "flow_movers.hpp",
@@ -118,13 +142,15 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
             "core_.core_noc(core_.core_of(rank), address)",
         ),
         # its place is filled again while compute still reads it
-        ("flow_movers.hpp", "used - before_ - at_.tokens()", "0"),
-        # the core after is told of a block that has not left: it may hear of it first
+        ("flow_movers.hpp", "used <= used_.number", "false"),
+        # the core beside is told of a step that has not left: it may hear of it first
         (
             "flow_movers.hpp",
-            "told_ = words_.tell_data(run.after, kFlowCame);",
-            "told_ = (words_.tell_room(run.after, kFlowCame), true);",
+            "if (!words_.tell_data(beside(side), word)) {",
+            "if (words_.tell_room(beside(side), word); false) {",
         ),
+        # a step's place is free before it has left to both sides
+        ("flow_movers.hpp", "way.sends && way.at.number <= used_.number", "false"),
         # tokens asked for as one item: they may lie over the end of their ring
         (
             "attend.hpp",
@@ -145,8 +171,12 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
             "            if (!arrived(part.item)) {\n                return false;",
             "            if (false) {\n                return false;",
         ),
-        # a kept block's place is filled while a run still has it
-        ("flow_movers.hpp", "words_.told(kFlowFreed) < at.needs", "false"),
+        # a block's place is filled while the one before is still in use
+        (
+            "flow_movers.hpp",
+            "words_.told(kFlowFreed) < at.block - (kKeySlots - 1)",
+            "false",
+        ),
         # a core's line says that it is there before it is
         (
             "flow_movers.hpp",
@@ -160,8 +190,8 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
         # compute is told of values whose rows past the last key are not zeroed yet
         (
             "flow_movers.hpp",
-            "if (!landed(tag_of(at.slot(), step_))) {",
-            "if (false) {",
+            "zeros = true;\n                if (!landed(tag)) {",
+            "zeros = true;\n                if (false) {",
         ),
         # mover A begins while unpack and math still read the arena
         ("../common/ahead.h", "? drained_.ring().out()", "? true"),

@@ -25,12 +25,19 @@ namespace nn {
         bool run() {
             begin(p_.scale);
             uint32_t block = 0, turn = 0;
+            const FlowKeys keys{p_, here_};
             bool ok = make_constants();
             for (FlowRuns runs(p_, here_); ok && runs.next(); ++turn) {
                 ok = take_run(runs.run, turn);
-                const uint32_t steps = run_.ring * run_.sweeps;
-                for (uint32_t i = 0; ok && i < steps; ++i, ++block) {
-                    ok = attend(flow_block(here_, run_, i), block);
+                const uint32_t seen = keys.seen(run_.first + run_.count);
+                const uint32_t blocks = nn_blocks(&p_, seen);
+                for (uint32_t i = 0; ok && i < blocks; ++i, ++block) {
+                    const Band some = keys.block(i);
+                    const uint32_t there = (
+                        nn_least(seen - nn_block_from(&p_, i), some.count)
+                    );
+                    const uint32_t number = run_.number * keys.blocks() + i;
+                    ok = attend(some, there, number % kKeySlots, block);
                 }
                 NN_EVENT(kLanded, turn);  // the run's keys are all met
                 ok = ok && join_states();
@@ -169,7 +176,6 @@ namespace nn {
             if (!need(ready_.a, keys_there_, 1)) {
                 return false;
             }
-            use(ready_.a, keys_there_, 1);
             if (p_.across > 1 && !has_room(compute_, ready_.summed)) {
                 return false;
             }
@@ -182,7 +188,7 @@ namespace nn {
             range_ = {0, p_.keys, false, false, w_.masked != 0};
             hidden_head_ = tail_ = 0;
             if (w_.lengths) {
-                take_range(run.head);
+                take_range(run.number);
             }
             if (tail_ == 0 && range_.first + range_.tiles == p_.keys) {
                 tail_ = p_.rest;  // the tile's columns past the last key
@@ -193,18 +199,20 @@ namespace nn {
             // the short form while the rows' and each block's norms allow it
             short_ = p_.short_limit >= 0;
             short_rows_ = 0;
-            return (
-                !short_ ||
-                norm_bits(q_, run.count, p_.head, 1, queries(run.count - 1), rows_norm_)
-            );
+            if (
+                short_ &&
+                !norm_bits(run.count, false, queries(run.count - 1), rows_norm_)
+            ) {
+                return false;
+            }
+            use(ready_.a, keys_there_, 1);  // the run after next's may take their place
+            return true;
         }
 
-        // What the run's head sees, from mover A's table of the core's heads.
-        void take_range(uint32_t head) {
+        // What the head of run `number` sees, from mover A's table of them.
+        void take_range(uint32_t number) {
             uint32_t word = 0, hides = 0;
-            const uint32_t at = (
-                RowTable::entry(arena_ + p_.at_table, head - here_.rows.first / p_.rows)
-            );
+            const uint32_t at = RowTable::entry(arena_ + p_.at_table, number);
             UNPACK((invalidate_l1_cache()));
             UNPACK((word = l1_words(at)[0], hides = l1_words(at)[1]));
             for (uint32_t* const each : {&word, &hides}) {
@@ -218,23 +226,21 @@ namespace nn {
             tail_ = hides >> 8 & 0xFF;
         }
 
-        // Into `bits`, the fp32 bits, shifted right by 8, of the largest |row|^2 of
-        // `items` rows of tiles, item i's row of `head` tiles at
-        // from + (i + h stride) tiles, h < head; kNoBound where it is not finite. The
-        // last item has `rest` rows; 0: all 32.
+        // Into `bits`, the fp32 bits, shifted right by 8, of the largest |row|^2 of the
+        // run's first `items` rows of queries, or of the block's `keys`; kNoBound where
+        // it is not finite. The last has `rest` rows; 0: all 32.
         // The products run at HiFi2 whatever the call's: the plan counts on its cut.
         __attribute__((noinline, noclone)) bool norm_bits(
-            uint32_t from,
-            uint32_t items,
-            uint32_t head,
-            uint32_t stride,
-            uint32_t rest,
-            int32_t& bits
+            uint32_t items, bool keys, uint32_t rest, int32_t& bits
         ) {
+            const uint32_t head = p_.head;
             for (uint32_t i = 0; i < items; ++i) {
                 // The row tile times itself turned: its largest element is a
                 // diagonal one, the largest |row|^2.
-                const uint32_t at = from + i * (stride == 1 ? head : 1) * kBf16Tile;
+                const uint32_t stride = keys ? step_keys(tiles_, i) : 1;
+                const uint32_t at = (
+                    keys ? k_ + key_tile(p_, i) * kBf16Tile : q_ + i * head * kBf16Tile
+                );
                 tile_regs_acquire_math_clear();
                 read_at(left_, at);
                 read_at(right_, at);
@@ -288,19 +294,20 @@ namespace nn {
 
         // Math makes a step's scores while pack does the vector row's work on the one
         // before; two rows take turns, and their values meet between the next two's.
-        bool attend(const Band& keys, uint32_t block) {
+        // `there`: the keys that rows of the run see, whose steps have come; `slot`:
+        // where the block lies; `block`: its number among those the core works at.
+        bool attend(const Band& keys, uint32_t there, uint32_t slot, uint32_t block) {
             NN_EVENT(kStarts, block);
-            const uint32_t tokens = nn_up(keys.count, kStep);
+            const uint32_t tokens = nn_up(there, kStep);
             // what of the block the head's keys seen have
             const uint32_t seen = range_.first + range_.tiles;
             low_ = range_.first > keys.first ? range_.first - keys.first : 0;
             high_ = seen > keys.first ? seen - keys.first : 0;
-            high_ = high_ < keys.count ? high_ : keys.count;
+            high_ = nn_least(high_, there);
             first_ = keys.first;
             tiles_ = keys.count;
-            if (!run_.kept) {
-                k_ = arena_ + p_.at_k + places_++ % kKeySlots * slot_bytes(p_);
-            }
+            there_ = there;
+            k_ = arena_ + p_.at_k + slot * slot_bytes(p_);
             masks_ = range_.general ? arena_ + mask_slot(p_, block) : 0;
             if (
                 (words_ && !has_tokens(compute_, ready_.words)) ||
@@ -320,11 +327,11 @@ namespace nn {
 
         bool attend_seen(uint32_t tokens) {
             if (short_) {
-                const uint32_t rest = first_ + tiles_ == p_.keys ? p_.rest : 0;
+                const uint32_t rest = first_ + there_ == p_.keys ? p_.rest : 0;
                 int32_t keys_norm = 0;
                 if (
                     !need(ready_.a, keys_there_, tokens) ||
-                    !norm_bits(k_, tiles_, p_.head, tiles_, rest, keys_norm)
+                    !norm_bits(there_, true, rest, keys_norm)
                 ) {
                     return false;
                 }
@@ -355,7 +362,7 @@ namespace nn {
                     }
                 }
                 pack_wide(true);  // two items then end in fp32, as the sums are
-                for (uint32_t at = low_; at < high_; at += kStep) {
+                for (uint32_t at = low_; at < high_; at = next_step(at)) {
                     for (uint32_t i = 0; i < count; ++i) {
                         if (at < pair[i].end && !step_of(pair[i], at)) {
                             return false;
@@ -420,10 +427,14 @@ namespace nn {
             tile_regs_release_math_clear();
         }
 
+        // Where the step after that of the block's key tile `at` begins.
+        static uint32_t next_step(uint32_t at) {
+            return (at / kStep + 1) * kStep;
+        }
+
         // The item of a row's step at the block's key tile `at`.
         bool step_of(RowPart& part, uint32_t at) {
-            const uint32_t left = part.end - at;
-            const uint32_t n = left < kStep ? left : kStep;
+            const uint32_t n = nn_least(next_step(at), part.end) - at;
             if (!need(ready_.a, keys_there_, nn_up(at + n, kStep)) ||
                 // the short form has no state to wait for
                 (!short_ && steps_[part.row] != 0 && !arrived(part.item)) ||
@@ -510,10 +521,11 @@ namespace nn {
                 );
             }
             read_at(left_, q_ + row * p_.head * kBf16Tile);
-            read_at(right_, k_ + at * kBf16Tile);
+            read_at(right_, k_ + key_tile(p_, at) * kBf16Tile);
             product_begin(true, count, p_.head);
+            const uint32_t stride = step_keys(tiles_, at);
             for (uint32_t i = 0; i < p_.head; ++i) {
-                product(i, i * tiles_, 0, true, count, p_.head);
+                product(i, i * stride, 0, true, count, p_.head);
             }
             tile_regs_commit();
 
@@ -623,11 +635,11 @@ namespace nn {
             const uint32_t values = count < left ? count : left;
             if (values != 0) {
                 read_at(left_, kept(part.at, at));
-                const uint32_t tile = tiles_ * p_.head + at * p_.value + first;
-                read_at(right_, k_ + tile * kBf16Tile);
+                read_at(right_, k_ + first * kBf16Tile);
                 product_begin(false, values, keys);
                 for (uint32_t i = 0; i < keys; ++i) {
-                    product(i, i * p_.value, 0, false, values, keys);
+                    const uint32_t v = value_tile(p_, tiles_, at + i);
+                    product(i, v, 0, false, values, keys);
                 }
             }
             if (values != count) {
@@ -694,7 +706,7 @@ namespace nn {
             uint32_t step = part.done;
             bool more = step != 0;
             bool packed = false;  // this call's sums, not yet seen to be in L1
-            for (uint32_t at = low_; at < part.end; at += kStep, ++step) {
+            for (uint32_t at = low_; at < part.end; at = next_step(at), ++step) {
                 const bool moves = !short_ && step != 0 && moved(part.row, step);
                 if (from != to && moves) {
                     if (!need(ready_.b, values_there_, nn_up(to, kStep))) {
@@ -712,7 +724,7 @@ namespace nn {
                     rescale(part.row, step);
                     packed = true;
                 }
-                to = at + kStep < part.end ? at + kStep : part.end;
+                to = nn_least(next_step(at), part.end);
             }
             if (!need(ready_.b, values_there_, nn_up(to, kStep))) {
                 return false;
@@ -924,8 +936,8 @@ namespace nn {
         Range range_{};              // the keys its head sees, and what of
         uint32_t hidden_head_ = 0, tail_ = 0;  // the first and last tile is hidden
         uint32_t k_ = 0, masks_ = 0;           // the block's keys
-        uint32_t places_ = 0;                  // that blocks have lain in
         uint32_t first_ = 0, tiles_ = 0;       // which they are
+        uint32_t there_ = 0;                   // the first so many have come
         uint32_t low_ = 0, high_ = 0;          // those of them that are seen
         uint32_t keys_there_ = 0, values_there_ = 0;  // tokens seen and not used up
         static constexpr uint32_t kHidden = __builtin_bit_cast(uint32_t, -1e30f);
@@ -948,7 +960,7 @@ namespace nn {
             return false;
         }
         return (
-            here.rows.count == 0 ||
+            here.keys.count == 0 ||
             Attender(compute, p, here, arena, formats, ready).run()
         );
     }

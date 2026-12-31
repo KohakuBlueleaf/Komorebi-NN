@@ -34,9 +34,13 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
 @pytest.mark.parametrize(
     "broken, why",
     [
-        # keys are handed on before the core after has a place for them: they land on
+        # keys are handed on before the core beside has a place for them: they land on
         # some still in use, or it leaves with some
         ("room", "in use"),
+        # the mover that hands them on stands at one side while the other could go on
+        ("stands", "they wait for one another"),
+        # a block's place goes by the blocks that a core itself sees
+        ("places", "keys"),
         # a core takes the states of a round before it gives its own
         ("order", "they wait for one another"),
         # states come for a run before those of the last are joined

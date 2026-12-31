@@ -99,8 +99,8 @@ inline void noc_async_write_one_packet_with_trid(
     send(false, {from, to, bytes, id});
 }
 
-inline void noc_semaphore_inc(uint64_t at, uint32_t) {
-    send(false, {0, at, 0, 0});
+inline void noc_semaphore_inc(uint64_t at, uint32_t by) {
+    send(false, {0, at, 0, 0, by});
 }
 
 inline bool ncrisc_noc_read_with_transaction_id_flushed(uint32_t, uint32_t id) {

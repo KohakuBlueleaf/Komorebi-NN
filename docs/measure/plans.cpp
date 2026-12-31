@@ -69,15 +69,16 @@ int main() {
             const Attention p = block_of<Attention>(command);
             std::printf(
                 "ATTENTION = {'cores': %u, 'heads': %u, 'rows': %u, 'keys': %u, "
-                "'lines': %u, 'across': %u, 'ring': %u, "
+                "'pieces': %u, 'lines': %u, 'across': %u, 'chain': %u, "
                 "'block': (%u, %u), 'words': %zu}\n",
                 command.cores,
                 p.heads,
                 p.rows,
                 p.keys,
+                p.pieces,
                 p.lines,
                 p.across,
-                p.ring,
+                p.chain,
                 p.block_rows,
                 p.block_keys,
                 command.block.size() / 4
@@ -119,7 +120,10 @@ int main() {
     commands.clear();
     const View x = View::whole(store(kBf16, {kImages, kTokens, kWidth}));
     const View rstd = View::whole(store(kFp32, {kImages, kTokens, 1}));
-    if (plan_rows(x, nullptr, nullptr, false, 1e-6, x, nullptr, rstd, card, commands)) {
+    const bool dealt = plan_rows(
+        x, nullptr, nullptr, false, true, 1e-6, x, nullptr, &rstd, card, commands
+    );
+    if (dealt) {
         const RowNorm p = block_of<RowNorm>(commands.at(0));
         std::printf(
             "NORM = {'cores': %u, 'rows': %u, 'wide': %u, 'held': %u}\n",

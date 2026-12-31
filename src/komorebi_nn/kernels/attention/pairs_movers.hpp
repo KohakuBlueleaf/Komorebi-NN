@@ -316,12 +316,11 @@ namespace nn {
             return false;
         }
         if (p.weights.lengths && runs != 0) {
+            const auto heads = [&](uint32_t i) {
+                return first_run + i;
+            };
             Table table(
-                rows_of(p.weights),
-                first_run,
-                first_run + runs,
-                arena + p.at_row,
-                arena + p.at_table
+                rows_of(p.weights), runs, heads, arena + p.at_row, arena + p.at_table
             );
             table.ask();
             table.make();

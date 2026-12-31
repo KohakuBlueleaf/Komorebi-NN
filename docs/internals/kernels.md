@@ -861,33 +861,56 @@ attention or its gradients may have.
 `nn::Attention` (`attention/attention.h`) is `out = softmax(scale q k^T) v` for many heads, bf16, in one command. The
 matrix of scores never leaves the registers.
 
-**How it is dealt** (`attention/flow.h`). The tile rows of the queries are counted through all heads.
+**How it is dealt** (`attention/schedule.h`). Each head's tile rows are cut in *pieces*, and the pieces are dealt to
+the *lines* of cores in rounds: one a line and round, a head's one behind the other.
 
-- A *line* of cores has a run of these rows, and each core of the line a part of their head's keys: one core has all
-  of them, or up to 64 share them. So one row of queries with many keys uses many cores too.
-- The lines that begin on one head hand its keys round in a *ring*: each core reads some of its part from DRAM, works
-  on it, and hands it on. A block is read once for the whole ring. Rows of a later head are met with keys that the
-  core reads itself, so no ring waits for a core that is busy with another head.
+- Each core of a line has a part of the keys: one core has all of them, or up to 64 share them. So one row of queries
+  with many keys uses many cores too.
+- A causal head's pieces are dealt alone, or in pairs (`pairs`): its first and last to one line, the second and the last
+  but one to the next, a light one and a heavy one, two *runs* of the core. Pairs even the work out where all lines are
+  busy; alone, a head's pieces have twice the lines.
+- The last heads may be cut finer, so that the last round has work for all lines.
+- The lines that have pieces of one head in a round are beside one another. Up to `chain` of them read its keys
+  together: each *step* of three key tiles is read by one line and handed on to both sides, as far as rows see it.
+  Of a causal head the line whose rows see most reads them all; keys that no row of a core sees do not come to it.
+
+**Why nobody waits in a circle** (`attention/flow.h`). A core holds two blocks of keys.
+
+- All cores that share keys take the blocks in one order, and a block's number is that of the round's own order, also
+  at a core whose rows see fewer: those it skips count, and their places are free at once. A block lies in the place of
+  the one two before it. So the lowest block that anybody still works at has a place at every core: it is read, handed
+  on and worked on without a step of any later block.
+- To a side steps go in ascending order. The mover that hands them on stands at neither side: each time it does what
+  can be done of either, and tells of the places that became free. If it waited at one side for a place, the other
+  might be the one that everybody waits for.
+- `tests/kernels/flow.cpp` runs whole grids by these rules, with a core that is slow, and without each rule in turn.
+
 - A core ends with a *state* a row: v, the sums of P V, the sum of P. The cores of a line join their states up trees,
   row i's ending at core i, which divides and writes the result.
 - No core waits for all others and none is asked for each piece: a core goes on when what it needs has come. What it
-  waits for is counted in words of its own L1 (`FlowWord`), which other cores add to: blocks that came, room for the
-  next, states that came, runs that can be taken. Each of eight commands in a row has words of its own (`KNQ_A_FLOW`),
-  so a core may be in a later command than the one it hands a block to.
+  waits for is counted in words of its own L1 (`FlowWord`), which other cores add to: steps that came from a side, blocks
+  that have a place there, states that came, runs that can be taken. Each of eight commands in a row has words of its
+  own (`KNQ_A_FLOW`), so a core may be in a later command than the one it hands a step to.
+- A mover follows several counts of the same steps. They share what is worked out of a run (`FlowSights`): divisions
+  are slow on these cores.
+- A place is told of only to the side that the next step comes from, and only when that side does not know of it yet:
+  one count a block at most.
 - Data is told of once it has left (`wake_once_sent`, `common/wake.hpp`); room is told of at once, for nothing was
   written.
 
-**How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call alone from its shape, the lines, the cores of
-a line and those of a ring, and `nn_schedule` takes the least. A model's attention waits for the product that makes its
+**How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call alone from its shape, the pieces, the lines,
+the cores of a line and the lines of a chain, and `nn_schedule` takes the least. A model's attention waits for the product that makes its
 queries, so its cores begin at the same time and share the memory, as those of a call alone do. Independent calls in a
-row overlap and would do better with fewer cores a ring; they are not what is chosen for. The costs are ns of one core's
+row overlap and would do better with shorter chains; they are not what is chosen for. The costs are ns of one core's
 work, fitted to measured calls. It is plain C: the planner, the cores and the host's tests use the same file.
 
-- Causal rows differ in what they cost: a pair of tiles for each key tile seen, and as much as eight pairs
-  (`NN_CAUSAL_ROW`) for the last of them, seen in part, and the row's results. The lines are dealt equal costs. A causal
-  line of several cores is seldom taken: its first rows see only the first core's keys.
-- As many lines as there are cores, or the most that end where heads end (`nn_even_lines`): a line with a few rows of a
-  second head has to read all of its keys.
+- Where a round ends within a head, its lines hand keys on to other lines each round, and a delay spreads through all of
+  them: `NN_MIXED` of the work, more in causal calls. Lines that are a multiple of a head's pieces keep their partners.
+- Where no line hands on, all cores read the same banks at the same time, which takes longer (`NN_CROWD`).
+
+- A causal row costs a pair of tiles for each key tile seen, and `NN_CAUSAL_END` for the last of them, seen in part. A
+  causal line of several cores is seldom taken: its first rows see only the first core's keys.
+- As many lines as make even rounds, or all of them, the last heads then cut finer.
 
 **What a core computes** (`attention/attend.hpp`).
 
@@ -902,6 +925,8 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
   added, which bound log2 of their product from above. An inf or a NaN in them fails the test. From the first block
   that fails on, the run goes on in the full form, with v. With fewer than 16 key tiles it is always the full form:
   the norms would cost as much as they save.
+- The short form's first score waits for all keys of its block. So a piece may begin with a block of one step
+  (`first_keys`); the planner chooses between that and a whole one.
 - States whose v never moved are joined by adding their sums; others are first brought to the smaller power.
 - Only the rows of a tile that hold a query are worked on, in fours: one query costs an eighth of a tile's vector
   work, but where the logarithms are kept, which the gradients read for all rows.
