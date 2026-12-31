@@ -158,7 +158,7 @@ what a formula cannot say, or to try an order of work of your own.
 and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
 
 ```python
-matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)
+matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (*x.shape[:-1], w.shape[-1]), K=lambda x, w: -(-x.shape[-1] // 32))
 ```
 
 A sum along a row reads the row's tiles together: a stream of `row=` tiles, and a tile function whose parameter is the
@@ -192,8 +192,10 @@ are fewer rows than cores, let several cores take a part each and add their sums
 
 - `kernel` is told which tensor is the result, by a function that gives its shape, and the class's constants. `grad=` is a
   Python function, with the arguments a formula's has.
-- Its tensors are `bfloat16` or `float32` in whole tiles: the last two dimensions are multiples of 32. It gives one
-  result.
+- Its tensors are `bfloat16` or `float32` of two dimensions or more, and what a thread multiplies is `bfloat16`. A class
+  with a thread takes any size. A handler does where it goes element by element, as the gate does; one that picks its
+  tiles itself takes last two dimensions that are multiples of 32
+  ([sizes](own_classes.md#sizes-that-are-not-whole-tiles)). It gives one result.
 - It is built at its first call, about 4 s; [`build`](running.md#building-before-a-card-is-taken) takes that ahead. A class
   with a thread is built for each set of shapes, one with a handler for the types alone (and for a tensor's width, where
   it reads rows of tiles).

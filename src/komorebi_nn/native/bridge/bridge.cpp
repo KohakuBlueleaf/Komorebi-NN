@@ -2017,17 +2017,23 @@ namespace knn {
         if (static_cast<int>(each.size()) != cards_) {
             throw Error("a class of your own is made for every card");
         }
+        // in tiles, also where a new tensor of the shape would lie in rows
+        const auto tiles = [&](DType type, const Dims& of) {
+            return fresh_sum({type, Layout::tile, kSame, of, nullptr}, type);
+        };
         std::vector<Tensor> from;  // whole on every card, as the result
         for (const Input& in : inputs) {
             const Operand at = operand(in, kSame, Call::reduce, 0);
-            from.push_back(at.whole() ? at.base : contiguous(at));
-        }
-        const Tensor out = fresh(dtype, shape, kSame);
-        for (const Tensor& tensor : from) {
-            if (tensor.layout != Layout::tile || out.layout != Layout::tile) {
-                throw Error("a class of your own takes and gives tensors in tiles");
+            if (at.whole() && at.base.layout == Layout::tile) {
+                from.push_back(at.base);
+                continue;
             }
+            from.push_back(tiles(in.dtype(), in.shape()));
+            with_room([&] {
+                device_->move(at, from.back());
+            });
         }
+        const Tensor out = tiles(dtype, shape);
         device_->own(each, from, out);
         return out;
     }

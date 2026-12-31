@@ -19,10 +19,11 @@ import warnings
 from pathlib import Path
 
 import komorebi as km
-from komorebi import abi
+from komorebi import abi, formats
 from komorebi.builder import flags
 from komorebi.device import mock, remembered
 from komorebi.device import native as metal
+from komorebi.device.tensor import unwritten
 from komorebi.program import thread
 from komorebi.session import process
 from komorebi.session.dispatch.left import DriverFile
@@ -450,8 +451,10 @@ class Cards:
         if dtype not in self.like:
             self.like[dtype] = self.session.empty((32, 32), dtype, layout="tile")
         tensor = copy.copy(self.like[dtype])
-        tensor.shape = tuple(shape)
-        tensor.pages = math.prod(shape) // 1024
+        tensor.shape = formats.padded_shape(shape, "tile")
+        tensor.pages = math.prod(tensor.shape) // 1024
+        # past its edge the last tiles hold what the operation that made it left there
+        unwritten(tensor, formats.logical_shape(shape, "tile"))
         return tensor
 
     def _room(self, most):

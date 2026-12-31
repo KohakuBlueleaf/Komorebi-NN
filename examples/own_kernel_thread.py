@@ -60,11 +60,13 @@ class Residual(km.Program):
 
 product = komorebi_nn.kernel(
     GatedProduct,
-    y=lambda x, a, b: (x.shape[0], a.shape[1]),
-    K=lambda x, a, b: x.shape[1] // 32,
+    y=lambda x, a, b: (*x.shape[:-1], a.shape[-1]),
+    K=lambda x, a, b: -(-x.shape[-1] // 32),
 )
 residual = komorebi_nn.kernel(
-    Residual, y=lambda x, w, r, g: r.shape, K=lambda x, w, r, g: x.shape[1] // 32
+    Residual,
+    y=lambda x, w, r, g: r.shape,
+    K=lambda x, w, r, g: -(-x.shape[-1] // 32),
 )
 
 

@@ -18,9 +18,13 @@ A thread says what one tile of the result is:
     matmul = komorebi_nn.kernel(
         MatMul,
         y=lambda x, w: (x.shape[0], w.shape[1]),
-        K=lambda x, w: x.shape[1] // 32,
+        K=lambda x, w: -(-x.shape[1] // 32),
     )
     y = matmul(x, w)
+
+The tensors are of any size: K counts the tiles begun, and what the last ones hold past
+the tensor's edge is kept out of the sum. A batch's matrices lie one after another, each
+in tiles of its own, and i goes over the rows of tiles of all of them.
 
 A handler says what each core does, by the tensors it is given: one build serves every
 size. An int it takes is given by name, as K is above, and may differ at every call:
@@ -52,7 +56,7 @@ from komorebi.dsl.front.front import TileFunction, constants_of
 from komorebi.dsl.threads.regular.reader import tensors_of
 from komorebi.program.addon.code import RoomError
 
-from komorebi_nn import _C
+from komorebi_nn import _C, own_sizes
 from komorebi_nn.formula import Formula
 from komorebi_nn.plain import FIDELITIES, current_numerics
 
@@ -102,6 +106,8 @@ class Threads:
 
     #: The names of ints given at each call; None: every name goes to the make.
     sizes = ()
+    #: What says why a size is refused: nothing here, a thread takes any.
+    any_size = None
 
     def __init__(self, cls):
         self.cls = cls
@@ -141,6 +147,7 @@ class Handler:
         self.tensors = [n for n, t in kinds.items() if t in (km.Tensor, "km.Tensor")]
         self.sizes = tuple(name for name in kinds if name not in self.tensors)
         self.wide = None  # the tensors made for one width: known once it is made
+        self.any_size = functools.partial(own_sizes.of_handler, method)
 
     def fixed(self, sides):
         """What of the tensors' shapes a make is for."""
@@ -446,14 +453,10 @@ class Kernel:
         return planned, planned.call(sides, sizes), shape, dtype
 
     def _check(self, sides):
-        for name, (shape, dtype) in sides.items():
+        for name, (_, dtype) in sides.items():
             if dtype not in DTYPES:
                 raise TypeError(f"{self!r}: {name} is {dtype}; bfloat16 or float32")
-            if len(shape) < 2 or shape[-1] % 32 or shape[-2] % 32:
-                raise ValueError(
-                    f"{self!r}: {name} is {list(shape)}: its last two dims are whole "
-                    "tiles, multiples of 32"
-                )
+        own_sizes.check(self, self.form, sides)
 
     def _run(self, tensors):
         with self._open().kept.lock:
