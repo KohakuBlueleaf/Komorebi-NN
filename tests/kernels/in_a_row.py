@@ -396,15 +396,18 @@ def main():
         draw = Draw(seed)
         kinds = [draw.of(*args.kinds) for _ in range(2)]
         calls = [Call(kind, draw) for kind in kinds]
-        right = [[call.idle(which) for which in (0, 1)] for call in calls]
-        for kind, call, both in zip(kinds, calls, right, strict=True):
-            for which, got in enumerate(both):
-                want = call.on_cpu(which)
-                most = want.abs().max().clamp(min=1e-3)
-                away = (got.float() - want).abs().max() / most
-                if not away < DTYPES[call.dtype]:
-                    wrong[f"{kind}, alone"] += 1
-                    print(f"seed {seed}, alone: {call.said}: {away:.1e} away")
+        # Twice: the first call leaves copies of its weights, and on several cards the
+        # next ones may then share the work another way, with another rounding.
+        for _ in range(2):
+            right = [[call.idle(which) for which in (0, 1)] for call in calls]
+            for kind, call, both in zip(kinds, calls, right, strict=True):
+                for which, got in enumerate(both):
+                    want = call.on_cpu(which)
+                    most = want.abs().max().clamp(min=1e-3)
+                    away = (got.float() - want).abs().max() / most
+                    if not away < DTYPES[call.dtype]:
+                        wrong[f"{kind}, alone"] += 1
+                        print(f"seed {seed}, alone: {call.said}: {away:.1e} away")
         held = [[y.to("tt") for y in both] for both in right]
         made = [
             (n, which, calls[n].busy(which))
