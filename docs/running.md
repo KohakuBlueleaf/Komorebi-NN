@@ -83,6 +83,27 @@ P150A, microseconds of the card:
 `torch.compile` finds the form of `LlamaRMSNorm` and gives the one call for it ([graphs](internals/graphs.md)). In eager
 the device does not replace a module's code: write `F.rms_norm` where speed matters.
 
+## The host's clock
+
+The calls of a training step are given by two threads in turns, yours and the one autograd runs `backward()` in. Each is
+idle about half the time, so a kernel that sets a CPU's clock by its load (the governor `schedutil`) lets it sink, and
+giving takes longer. Where a step is over before the host has given the next, in small models, that is the step's time.
+
+So on the cards each thread that gives calls asks the kernel, once, to take it for at least 768 of 1024 busy
+(`sched_setattr` with a minimum utilization). It needs no rights. What to know of it:
+
+- It holds whenever that thread runs, for the rest of the thread's life: for your own Python in it as well, and where
+  the card sets the pace too. A higher clock takes more power.
+- Threads and processes that the thread starts, a `DataLoader`'s workers among them, do not inherit it. For that the
+  thread carries the kernel's flag `SCHED_FLAG_RESET_ON_FORK`, which stays on it: they do not inherit a real-time policy
+  or a negative nice value of yours either. The thread's own policy and nice value stay.
+- A thread that has as high a minimum already, under `uclampset -m 1024` for one, is left alone.
+- A kernel without it, or a container that forbids it, refuses. Nothing is said and all runs as without.
+- `KOMOREBI_NN_HOST_CLOCK=0` asks for nothing, another number up to 1024 for that much.
+
+Under another governor it may do nothing; `performance` holds the clock up by itself.
+`cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor` says which one runs.
+
 ## Environment variables
 
 | Variable | What |
@@ -91,6 +112,7 @@ the device does not replace a module's code: write `F.rms_norm` where speed matt
 | `KOMOREBI_NN_CARDS` | how many cards the first use opens |
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
 | `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it: `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
+| `KOMOREBI_NN_HOST_CLOCK` | how busy, of 1024, the kernel is to take a thread that gives calls for when it sets the clock of its CPU; `0` asks for nothing; unset, 768 ([the host's clock](#the-hosts-clock)) |
 | `KOMOREBI_NN_LOOKUP_COPIES` | `0` keeps no copies in rows of the weights that are looked up by an index ([what they take](internals/changes.md#better-for-a-user)) |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |
 | `KOMOREBI_NN_SPLIT_FROM` | the size in bytes from which a new tensor is split over two cards; unset, 4 MiB |

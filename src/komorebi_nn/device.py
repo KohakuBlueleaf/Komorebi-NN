@@ -11,6 +11,9 @@ from komorebi_nn import _C
 
 #: Tensors of at least this many bytes are split over the cards when they are made.
 SPLIT_FROM = 4 << 20
+#: The least utilization, of 1024, that the threads which give calls ask the kernel to
+#: clock their CPU for: the lowest of 512, 768 and 1024 that kept the clock up.
+HOST_CLOCK = 768
 #: Bytes of each pretended card of the host implementation.
 HOST_MEMORY = 32 << 30
 
@@ -72,6 +75,7 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
         raise ValueError("komorebi_nn: no cards asked for")
     if split_from is None:
         split_from = _setting("KOMOREBI_NN_SPLIT_FROM", SPLIT_FROM)
+    host_clock = _setting("KOMOREBI_NN_HOST_CLOCK", HOST_CLOCK)
     if memory is None:
         memory = _setting("KOMOREBI_NN_MEMORY", 0)
     with _lock:
@@ -100,7 +104,8 @@ def mesh(chips, shape=None, *, split_from=None, memory=None):
                 *kernels, send = opened.kernels()
                 log = str(opened.log.path)  # a card's failure names it
                 told = opened.waited, opened.ended, session.said
-                _C.open_cards(split_from, *opened.queue, send, kernels, log, *told)
+                own = split_from, host_clock
+                _C.open_cards(*own, *opened.queue, send, kernels, log, *told)
             except BaseException:
                 opened.close()
                 raise

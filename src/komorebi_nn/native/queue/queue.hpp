@@ -58,6 +58,9 @@ namespace knn {
         // serves: until then its done word is 0, which can read as calls that are done.
         uint64_t first_call = 1;
         uint32_t first_line = KNQ_ENTRY_LINES;
+        // The least utilization, of 1024, that a thread which gives calls asks the
+        // kernel to take it for when it sets the clock of its CPU. 0: none asks.
+        int host_clock = 0;
         std::string log;  // the log file a card's failure names; empty: none
         // Called now and then while a wait goes on, the queue unlocked; what it
         // throws ends the wait.
@@ -396,6 +399,7 @@ namespace knn {
         volatile uint8_t* status_;
         uint32_t banks_;
         double limit_;
+        const int host_clock_;
         uint64_t next_;    // the next call's number
         uint64_t reaped_;  // every call up to it is done and settled
         Uses barrier_;     // the last of alone()'s: every later call waits for it

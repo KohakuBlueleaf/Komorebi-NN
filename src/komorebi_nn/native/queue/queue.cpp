@@ -5,8 +5,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <sys/syscall.h>
 #include <thread>
 #include <tuple>
+#include <unistd.h>
 #include <utility>
 
 #include "bridge/bridge.hpp"
@@ -31,6 +33,47 @@ namespace knn {
 
         uint32_t load(const volatile uint8_t* at) {
             return *reinterpret_cast<const volatile uint32_t*>(at);
+        }
+
+        // What sched_getattr and sched_setattr take (linux/sched/types.h, which not
+        // every libc can be included beside).
+        struct Scheduling {
+            uint32_t size = sizeof(Scheduling), policy = 0;
+            uint64_t flags = 0;
+            int32_t nice = 0;
+            uint32_t priority = 0;
+            uint64_t runtime = 0, deadline = 0, period = 0;
+            uint32_t least = 0, most = 0;  // utilization, of 1024
+        };
+
+        static_assert(sizeof(Scheduling) == 56);
+
+        // Has the kernel clock the CPU for this thread as if it were at least `least`
+        // of 1024 busy. The threads that give a step's calls take turns, so each is
+        // idle half the time, and by its load alone the clock sinks while calls are
+        // given. Once a thread; refused, all goes on as without. One that has as much
+        // already is left alone, and policy and nice stay. Threads and processes it
+        // starts do not inherit it: that takes RESET_ON_FORK, which the kernel heeds
+        // only with the policy given.
+        void ask_clock(int least) {
+            thread_local bool asked = false;
+            if (least == 0 || asked) {
+                return;
+            }
+            asked = true;
+            constexpr uint64_t kResetOnFork = 0x01, kKeepParams = 0x10, kLeast = 0x20;
+            Scheduling now;
+            if (
+                syscall(SYS_sched_getattr, 0, &now, sizeof now, 0) != 0 ||
+                static_cast<int>(now.least) >= least
+            ) {
+                return;
+            }
+            Scheduling wanted;
+            wanted.policy = now.policy;
+            wanted.flags = kResetOnFork | kKeepParams | kLeast;
+            wanted.least = static_cast<uint32_t>(least);
+            syscall(SYS_sched_setattr, 0, &wanted, 0);
         }
 
         // Spins, then yields, then sleeps, the longer a wait lasts. By the clock and not
@@ -114,6 +157,7 @@ namespace knn {
         status_(spec.status),
         banks_(spec.banks),
         limit_(spec.limit),
+        host_clock_(spec.host_clock),
         next_(spec.first_call),
         reaped_(spec.first_call - 1),
         open_(KNQ_LINES),
@@ -485,6 +529,7 @@ namespace knn {
     }
 
     void Queue::make_room(size_t calls, bool look, Lock& lock) {
+        ask_clock(host_clock_);
         do {
             gate(lock);
             require_alive();

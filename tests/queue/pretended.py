@@ -28,11 +28,12 @@ HOLD = []  # while it holds something no call is said to be done
 BLOCKS = None
 
 
-def open_pretended(memory=29 << 30, arena=None, cards=1):
+def open_pretended(memory=29 << 30, arena=None, cards=1, host_clock=0):
     """Opens `cards` cards of `memory` bytes with the grid of a P150A, `arena` bytes of
     each core for a command. Several have 118 cores each, for Komorebi keeps two of a
-    card for its links. Returns the list of the calls given to the first, as numbers;
-    the lists above hold what every card was given."""
+    card for its links. `host_clock` as KOMOREBI_NN_HOST_CLOCK. Returns the list of the
+    calls given to the first, as numbers; the lists above hold what every card was
+    given."""
     hosts = [mmap.mmap(-1, CHANNEL) for _ in range(cards)]
     channels = [np.frombuffer(host, np.uint8) for host in hosts]
     status, calls = channels[0][STATUS:], []
@@ -87,6 +88,7 @@ def open_pretended(memory=29 << 30, arena=None, cards=1):
     ASKED.append(quiet)
     _C.open_cards(
         1 << 62,
+        host_clock,
         places,
         8,
         50.0,

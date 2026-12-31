@@ -412,6 +412,7 @@ namespace knn::face {
             "open_cards",
             [](
                 int64_t split_from,
+                int host_clock,
                 const std::vector<std::array<uint64_t, kPlaces>>& places,
                 uint32_t banks,
                 double limit,
@@ -424,6 +425,7 @@ namespace knn::face {
                 py::function said
             ) {
                 auto spec = queue_spec(places, banks, limit);
+                spec.host_clock = host_clock;
                 spec.log = log;
                 spec.deadline = deadline;
                 const auto held_by = [](py::function& given) {

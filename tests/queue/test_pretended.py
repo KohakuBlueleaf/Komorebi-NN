@@ -528,3 +528,66 @@ LINKS = """
 
 def test_no_command_stands_on_the_core_of_the_links():
     planned(LINKS, "cards=2")
+
+
+# What a giving thread asks of the kernel for its CPU's clock: (policy, whether it is
+# reset in children, nice, least utilization) of the calling thread. A thread or process
+# it starts has asked for nothing.
+CLOCK = """
+    import ctypes, os, struct, sys, threading
+    libc = ctypes.CDLL(None)
+    numbers = {{"x86_64": 315, "aarch64": 275}}
+    def mine():
+        room = ctypes.create_string_buffer(56)
+        assert libc.syscall(numbers[os.uname().machine], 0, room, 56, 0) == 0
+        _, policy, flags, nice, _, _, _, _, least, _ = struct.unpack(
+            "<IIQiIQQQII", room.raw
+        )
+        return policy, flags & 1, nice, least
+    def in_thread(call):
+        out = []
+        thread = threading.Thread(target=lambda: out.append(call()))
+        thread.start()
+        thread.join()
+        return out[0]
+    before = mine()
+    x = torch.zeros(32, 32, device="tt", dtype=torch.bfloat16)
+    x + 1
+    after = mine()
+    {}
+"""
+ASKED = """
+    def more():  # one that has asked for more itself keeps that, and its children too
+        room = struct.pack("<IIQiIQQQII", 56, 0, 0x38, 0, 0, 0, 0, 0, 1000, 0)
+        number = {"x86_64": 314, "aarch64": 274}[os.uname().machine]
+        if libc.syscall(number, 0, room, 0) != 0:
+            return None  # a kernel that clamps no utilization
+        x + 1
+        return mine()
+    if in_thread(more) is None:
+        torch.tt.synchronize()
+        sys.exit()
+    assert in_thread(more)[1::2] == (0, 1000)
+    assert before[3] == 0 and after == (before[0], 1, before[2], 768), (before, after)
+    assert in_thread(mine)[3] == 0
+    child = os.fork()
+    if child == 0:
+        os._exit(mine()[3] != 0)
+    assert os.waitpid(child, 0)[1] == 0
+    def other():
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 7)
+        os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
+        x + 1
+        return mine()
+    assert in_thread(other) == (os.SCHED_BATCH, 1, 7, 768)
+"""
+UNASKED = "assert after == before"
+
+
+@pytest.mark.parametrize(
+    ("least", "then"),
+    [(768, ASKED), (0, UNASKED), (5000, UNASKED)],
+    ids=["asked", "off", "refused"],
+)
+def test_a_giving_thread_asks_for_its_clock(least, then):
+    planned(CLOCK.format(then.strip("\n").strip()), f"host_clock={least}")
