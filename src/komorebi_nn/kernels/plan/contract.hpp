@@ -809,7 +809,12 @@ namespace nn::plan {
             e.movers = make_a / makers_a + make_b / makers_b;
         }
         const double cast_a = a * size_a / 2048 * sends.a / p.lanes_a;
-        const double cast_b = b * size_b / 2048 * sends.b / p.lanes_b;
+        double cast_b = b * size_b / 2048 * sends.b / p.lanes_b;
+        if (!gathers_b(p) && p.lanes_b == 2 && p.share_x > 1 && p.share_y > 1) {
+            // Over one rectangle two lanes wait for one another: as one that asks for
+            // all pages and casts them.
+            cast_b = 2 * cast_b + make_b;
+        }
 
         // A place is free for the next chunk once its own is used: so many cycles a
         // chunk for `slots` of them, or for the first.
