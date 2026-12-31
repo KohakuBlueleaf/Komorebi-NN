@@ -151,13 +151,12 @@ namespace knn {
         return static_cast<uint32_t>(mixed(storage + 1)) / kLargestPage * kLargestPage;
     }
 
-    nn::plan::View Views::operator()(const Operand& operand, bool factor) const {
+    nn::plan::View Views::operator()(const Operand& operand, bool blocks) const {
         const Tensor& base = operand.base;
-        const bool block = base.dtype == DType::bfp8 || base.dtype == DType::bfp4;
-        if (block && !factor) {
+        if (is_block_float(base.dtype) && !blocks) {
             throw Error(
-                std::string("a view of a ") + name(base.dtype) +
-                " tensor: a block float is moved whole"
+                std::string(name(base.dtype)) +
+                " is read by products alone: this call takes a copy in bf16"
             );
         }
         const auto list = [](const Dims& dims) {

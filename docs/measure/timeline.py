@@ -34,6 +34,7 @@ LETTERS = {
     "copy": "v",
     "blocks": "v",
     "uneven_blocks": "v",
+    "recode": "v",
     "pull": "v",  # an upload: Komorebi's own
     "attention_backward": "a",
     "attention": "a",

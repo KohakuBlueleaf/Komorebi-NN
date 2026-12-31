@@ -184,8 +184,10 @@ namespace knn::face::kept {
         const size_t next = storages_.size();
         storages_.push_back(storage);
         if (next < kFew) {
-            return std::find(storages_.begin(), storages_.end(), storage) -
-                storages_.begin();
+            return (
+                std::find(storages_.begin(), storages_.end(), storage) -
+                storages_.begin()
+            );
         }
         for (size_t k = first_.empty() ? 0 : next; k < next; ++k) {
             first_.try_emplace(storages_[k], k);
@@ -198,6 +200,7 @@ namespace knn::face::kept {
             return;
         }
         const TtStorage& st = storage_of(output);
+        fine = !is_block_float(st.base.dtype());  // a write stores it in full
         const auto role = static_cast<uint64_t>(st.base.base.storage->role.load());
         put(5 | uint64_t{st.shared.use_count() > 1} << 8 | uint64_t{st.plain} << 9 |
             role << 16);
@@ -450,6 +453,7 @@ namespace knn::face::kept {
             TtStorage after;
             bool in_place;
         };
+
         std::vector<Right> right;
         std::vector<const at::Tensor*> outputs;
         for (const One& one : all_) {

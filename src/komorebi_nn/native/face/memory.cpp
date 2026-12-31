@@ -87,8 +87,11 @@ namespace knn::face {
             if (!st.base) {
                 return at::zeros({bytes}, at::kByte);
             }
-            T host = at::empty({st.base.shape().count()}, host_type(st.base.dtype()));
-            bridge().download(st.base, host.data_ptr());
+            const Input& held = st.base;
+            const bool block = is_block_float(held.dtype());
+            const Input full = block ? bridge().cast(held, held_as(st.dtype)) : held;
+            T host = at::empty({full.shape().count()}, host_type(full.dtype()));
+            bridge().download(full, host.data_ptr());
             return host.to(st.dtype).contiguous().view(at::kByte);
         }
 

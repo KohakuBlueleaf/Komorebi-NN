@@ -26,6 +26,21 @@ namespace nn {
         return type == kFp32 || type == kI32 ? 2 : type == kBf16 ? 1 : 0;
     }
 
+    constexpr bool is_block_float(uint8_t type) {
+        return type == kBfp8 || type == kBfp4;
+    }
+
+    // Of a page that is a tile.
+    constexpr uint32_t tile_bytes(uint8_t type) {
+        return (
+            type == kBfp8
+                ? 1088
+                : type == kBfp4
+                    ? 576
+                    : kPageItems << item_shift(type)
+        );
+    }
+
     // A place in a storage. Tiles: matrix m, row r, column c. Dense rows: c alone, the
     // element's number in row-major order.
     struct Place {

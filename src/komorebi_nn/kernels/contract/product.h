@@ -593,16 +593,6 @@ namespace nn {
         return p.across == 1 && p.turns == 1 ? 1 : 2;
     }
 
-    constexpr uint32_t tile_bytes(uint8_t type) {
-        return (
-            type == kBfp8
-                ? 1088
-                : type == kBfp4
-                    ? 576
-                    : kPageItems << item_shift(type)
-        );
-    }
-
     // Of a gathered b: the channel tiles whose taps some of its columns are.
     inline Band channels_of(const Product& p, const Band& columns) {
         const uint32_t first = columns.first / p.fan;

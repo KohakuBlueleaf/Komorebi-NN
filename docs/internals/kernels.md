@@ -123,7 +123,7 @@ nn::plan::plan_reduce({op, dims, correction}, program, inputs, sizes, outputs, c
 
 - `kernel`: the handler to run (`Kernel::move_copy` is `copy`, `move_blocks` `blocks`,
   `move_uneven` `uneven_blocks`, `map` and `move_pages` `map`, `reduce` `reduce`, `contract_product` `product`, `attention`, `normalize`, `attention_backward`,
-  `attention_long_backward`, `normalize_backward`, `normalize_groups`, `softmax` and `softmax_backward` by their own names);
+  `attention_long_backward`, `normalize_backward`, `normalize_groups`, `softmax`, `softmax_backward` and `recode` by their own names);
 - `cores`: it runs on cores 0 to cores - 1;
 - `block`: the descriptor, sent as the command's block;
 - `reads` and `writes`: the bank addresses of the storages it reads and writes. A command runs
@@ -1733,6 +1733,18 @@ the host waits for. It makes the result, dense rows of 32-bit places, and a seco
 gives each core a range of its pages: the core adds up the counts until it meets its first
 place, reads only the source's pages that hold its own, lists the elements found in vectors
 and writes their places along each dimension. `scans_in_torch.py` compares this too.
+
+## Block floats
+
+`recode` writes a storage of tiles to another of the same shape, one of the two in bfp8 or bfp4 (plan/recode.hpp). A page
+is a page there: mover A reads eight, pack changes them, mover B writes them, in two halves of the arena. Pack goes
+element by element in whole numbers, by the code that the host has for its own pages (recode/block_float.h), so both make
+the same bits. The packer's own conversion is not used: it rounds ties away from zero, makes a bfp4 out of a bfp8, and
+takes an fp32 through bf16. A tile's places past the tensor's rows and columns hold anything, and here they are made
+zero; so a product by such a weight has nothing to clear in it. 4,096 x 4,096 elements take 5 ms on 120 cores.
+
+A product takes a block float for `b`, in SrcA, turned or not. A tile of it is 1,088 or 576 bytes, both multiples of 64,
+so tiles lie side by side in L1 and in a bank as others do; the planner prices its casts by those bytes.
 
 ## Windows of an image
 

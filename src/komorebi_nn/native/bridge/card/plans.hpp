@@ -111,8 +111,8 @@ namespace knn {
             card(card), cards_(cards), operands_(operands), apart_(apart) {
         }
 
-        // factor: of a product, which reads a block float where it lies
-        nn::plan::View operator()(const Operand& operand, bool factor = false) const;
+        // blocks: for a kernel that takes a block float
+        nn::plan::View operator()(const Operand& operand, bool blocks = false) const;
 
         nn::plan::View operator()(const Tensor& tensor) const {
             return (*this)(Operand(tensor, cards_));

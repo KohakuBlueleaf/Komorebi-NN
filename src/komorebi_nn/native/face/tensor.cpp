@@ -688,6 +688,9 @@ namespace knn::face {
         } else if (bytes > held && st.base) {
             const auto count = static_cast<int64_t>(bytes / c10::elementSize(st.dtype));
             st.base = bridge().closed(st.base);
+            if (is_block_float(st.base.dtype())) {
+                st.base = bridge().cast(st.base, held_as(st.dtype));
+            }
             const Tensor old = bridge().dense(st.base);
             const Dims shape{count};
             const Tensor next = bridge().empty(old.dtype, shape, Placement::same());
@@ -774,6 +777,16 @@ namespace knn::face {
         return elements(t);
     }
 
+    Input factor(const at::Tensor& t) {
+        const TtStorage& st = closed(t);
+        if (is_block_float(st.base.dtype()) && st.dtype == t.scalar_type()) {
+            if (const auto in = composed(st.base, view_of(t)); in && t.numel() != 0) {
+                return *in;
+            }
+        }
+        return input(t);
+    }
+
     Input elements(const at::Tensor& t) {
         TtStorage& st = closed(t);
         if (t.numel() == 0) {
@@ -782,6 +795,16 @@ namespace knn::face {
             return {bridge().empty(held, v.sizes, {}), View::whole(v.sizes)};
         }
         ensure_base(t);
+        if (is_block_float(st.base.dtype())) {  // which stays as it is
+            TtStorage full;
+            full.dtype = st.dtype;
+            full.base = bridge().cast(st.base, held_as(st.dtype));
+            const auto type = element_type(t.scalar_type());
+            full.base = st.dtype == type ? full.base : reinterpreted(full, type);
+            const View v = view_of(t);
+            const auto in = composed(full.base, v);
+            return in ? *in : Input(laid(t, full.base), v);
+        }
         if (st.dtype == element_type(t.scalar_type())) {
             return lying(t, st.base);
         }
@@ -792,7 +815,10 @@ namespace knn::face {
     Input image(const at::Tensor& t) {
         const Input in = input(t);
         TtStorage& st = storage_of(t);
-        if (t.is_contiguous() || !fills(t) || st.dtype != t.scalar_type()) {
+        if (
+            t.is_contiguous() || !fills(t) || st.dtype != t.scalar_type() ||
+            is_block_float(st.base.dtype())
+        ) {
             return in;
         }
         const Input own = permuted(in, order_of(view_of(t)));
@@ -812,7 +838,8 @@ namespace knn::face {
         const Dims shape = in.shape(), order = image_order(shape.size());
         if (
             st.plain || !fills(w) || st.dtype != w.scalar_type() ||
-            in.dtype() != held_as(w.scalar_type()) || bridge().parts(in)
+            in.dtype() != held_as(w.scalar_type()) || is_block_float(st.base.dtype()) ||
+            bridge().parts(in)
         ) {
             return std::nullopt;
         }
@@ -836,8 +863,7 @@ namespace knn::face {
             st.base = seen(bridge().move(permuted(st.base, order)), order);
         }
         st.shared.reset();
-        const DType now = st.base.dtype();
-        if (now == DType::bfp8 || now == DType::bfp4) {
+        if (is_block_float(st.base.dtype())) {
             st.base = bridge().cast(st.base, held_as(st.dtype));
         }
         if (

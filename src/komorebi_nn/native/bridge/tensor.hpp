@@ -154,6 +154,10 @@ namespace knn {
         return t != DType::i32 && t != DType::u8;
     }
 
+    inline bool is_block_float(DType t) {
+        return t == DType::bfp8 || t == DType::bfp4;
+    }
+
     const char* name(DType t);
 
     // Bytes `count` elements take side by side (a block float: with exponents).

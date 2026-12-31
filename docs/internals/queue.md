@@ -315,6 +315,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/pools_in_torch.py --cards 2` | max pooling and its gradient against the CPU, a small network trained on both, and what one costs |
 | `python tests/queue/groups_in_torch.py --cards 2 --part 1/4` | convolutions of groups, average pools and their gradients on images split over the cards, one image by its channels, against the CPU |
 | `python tests/queue/scans_in_torch.py --cards 2` | cumsum, cumprod, cummax, cummin and sampling against the CPU, and what one costs |
+| `python tests/queue/block_floats_in_torch.py --cards 2` | bfp8 and bfp4: the conversion and the way back bit for bit, every form of product by such a weight against float64, every other use of one; `--large` a transformer's sizes, `--part costs` what the conversion costs |
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
 | `python tests/queue/places_in_torch.py` | the same product again and again behind itself and behind calls on few and on many cores: at each place the same bits, and the CPU's values |
@@ -346,6 +347,7 @@ others, and hold the numbers against the CPU's. `operators_on_cards.py` has them
 | norms of many tensors | `split_in_torch.py` alone |
 | the normalisations, softmax | `layouts_in_torch.py`, `norms_in_torch.py` (the first dimension) |
 | products and convolutions | `shared_in_torch.py` (the weights' gradients), `layouts_in_torch.py` (linear), `in_a_row.py` |
+| products by a block float, whole and split | `block_floats_in_torch.py` |
 | average pooling, resizing | `split_in_torch.py` alone |
 | attention | `attention_in_torch.py` |
 | max pooling | `pools_in_torch.py` |

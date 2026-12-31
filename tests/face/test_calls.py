@@ -60,6 +60,37 @@ def test_block_floats(close):
     assert knn.storage_format(model[0].weight) != "bfp8"
 
 
+@pytest.mark.parametrize("name, bits", [("bfp8", 7), ("bfp4", 3)])
+def test_a_block_float_is_the_nearest(name, bits):
+    x = torch.randn(3, 33, 70) * torch.exp2(torch.randint(-9, 9, (3, 33, 70)).float())
+    x[0, 0, :4] = torch.tensor([2.0, 2.0**-127, 0.0, -0.0])
+    on = knn.block_float_(x.to("tt"), name)
+    rows = nn.functional.pad(x, (0, 10)).reshape(-1, 16).double()
+    rows[rows.abs() < 2.0**-126] = 0
+    top = torch.frexp(rows.abs().amax(1, keepdim=True)).exponent - bits
+    unit = torch.exp2(top.double())
+    most = 2**bits - 1
+    held = (rows / unit).round().clamp(-most, most) * unit
+    held = held.reshape(3, 33, 80)[..., :70].float()
+    assert torch.equal(on.cpu(), held)
+    # other calls read it, and it stays; a product by it is the held weight's
+    assert torch.equal((on[1:, 3:9] + 0).cpu(), held[1:, 3:9])
+    assert knn.storage_format(on) == name
+    y = torch.randn(2, 70)
+    got = nn.functional.linear(y.to("tt"), on[2]).cpu()
+    assert (got - nn.functional.linear(y, held[2])).norm() < 1e-4 * got.norm()
+    assert knn.storage_format(on) == name
+
+
+def test_a_block_float_is_not_split_along_its_rows():
+    layer = nn.Linear(64, 64).to("tt")
+    knn.block_float_(layer.weight.detach())
+    with pytest.raises(RuntimeError, match="not split along its last dim"):
+        knn.place(layer, weight=1)
+    knn.place(layer, weight=0)
+    assert knn.storage_format(layer.weight) == "bfp8"
+
+
 def test_decode_loop():
     loop = knn.DecodeLoop(
         lambda t: t * 2, torch.ones(1, device="tt"), lambda out, _: out, read_every=3

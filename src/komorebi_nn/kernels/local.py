@@ -33,7 +33,8 @@ class Local(
     """`copy` any strided view, `blocks` and `uneven_blocks` pages made of others, `map`
     steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax` over
     them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `scan` and
-    `scan_tiles` running sums, `nonzero` places, `pool` windows' largest."""
+    `scan_tiles` running sums, `nonzero` places, `recode` block floats, `pool`
+    windows' largest."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -1104,6 +1105,57 @@ class Local(
             """
             #include "../../nonzero/compute.hpp"
             nn::find_nonzero(compute, work, done);
+            """,
+            takes=[self.work, self.done],
+        )
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../common/write.hpp"
+            if (!nn::enter(movement, command)) {
+                return false;
+            }
+            if (!nn::write_slots(movement, done, freed)) {
+                return false;
+            }
+            return nn::leave(movement, left_a, left_b);
+            """,
+            takes=[self.done, self.freed, self.left_a, self.left_b],
+            on="mover_b",
+        )
+
+    @km.handler(overlay=True)
+    def recode(self):
+        """One nn::Recode, the command's block."""
+        rank = self.rank
+        size = self.size
+        km.cxx(
+            """
+            #include "../../common/leave.hpp"
+            #include "../../recode/read.hpp"
+            const km::Block block = movement.block(command);
+            if (!nn::enter(movement, command, left_a)) {
+                return false;
+            }
+            const uint32_t at = get_write_ptr(arena);
+            return nn::read_recode(movement, block, at, work, freed, rank, size) &&
+                nn::leave(movement, left_a, left_b);
+            """,
+            takes=[
+                self.arena,
+                self.work,
+                self.freed,
+                rank,
+                size,
+                self.left_a,
+                self.left_b,
+            ],
+            on="mover_a",
+        )
+        km.cxx(
+            """
+            #include "../../recode/compute.hpp"
+            nn::recode(compute, work, done);
             """,
             takes=[self.work, self.done],
         )

@@ -302,6 +302,10 @@ namespace knn::face {
         return t && t->defined();
     }
 
+    inline Input factor(const OptTensor& t) {
+        return given(t) ? factor(*t) : Input{};
+    }
+
     // The input, or none.
     inline Input input(const OptTensor& t) {
         return given(t) ? input(*t) : Input{};

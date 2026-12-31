@@ -183,6 +183,8 @@ namespace knn {
         // `in` in another dtype, itself when it has it: floats to integers drop the
         // fraction.
         Input cast(const Input& in, DType dtype);
+        // `in`, a whole tensor, as a block float or out of one.
+        Tensor recoded(const Tensor& in, DType dtype);
 
         // ---- reduce ----
 
@@ -393,7 +395,9 @@ namespace knn {
         Input concat(Inputs inputs, int dim);
         // `in` at place `before` of a tensor of `shape`, `value` around it; null where
         // that is not made at once: other than whole tiles, or split along such a dim.
-        Tensor pad(const Input& in, const Dims& before, const Dims& shape, double value);
+        Tensor pad(
+            const Input& in, const Dims& before, const Dims& shape, double value
+        );
         // As Device::gather(). An index out of range raises at the result's next use.
         Input gather(const Input& in, int dim, const Input& index);
 
@@ -580,11 +584,7 @@ namespace knn {
         // Writes part `at` of `from`, rounded to `bits` bits (0: not), to part `to` of
         // `out`, which is then the tensor written: another where the write moves it.
         void put(
-            Tensor& out,
-            const View& to,
-            const Tensor& from,
-            const View& at,
-            int bits
+            Tensor& out, const View& to, const Tensor& from, const View& at, int bits
         );
         // A new tensor for output `position` of `call`, in memory as `like` lies where
         // the device writes that order.
@@ -649,9 +649,7 @@ namespace knn {
         Tensor fresh_sum(const Tensor& terms, DType dtype);
         // A new tensor of `shape` that lies as `like` does: in rows or in tiles, and in
         // the shape that stored_as() says.
-        Input fresh_as(
-            const Input& like, DType dtype, const Dims& shape, Placement at
-        );
+        Input fresh_as(const Input& like, DType dtype, const Dims& shape, Placement at);
         // Where a call that works along `dim` alone runs.
         Placement along(const Input& in, int dim, double passes);
         Tensor filled(DType dtype, const Dims& shape, double value);

@@ -25,6 +25,7 @@ FAMILIES = {
     "copy": "move",
     "blocks": "move",
     "uneven_blocks": "move",
+    "recode": "move",
     "pull": "move",
     "send": "exchange",
     "attention_backward": "attention",

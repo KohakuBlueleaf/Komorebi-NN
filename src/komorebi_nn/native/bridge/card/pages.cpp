@@ -1,9 +1,10 @@
 #include "bridge/card/pages.hpp"
 
-#include <cmath>
 #include <array>
 #include <bit>
 #include <cstring>
+
+#include "kernels/recode/block_float.h"
 
 namespace knn {
 
@@ -11,57 +12,9 @@ namespace knn {
 
         constexpr int64_t kSide = 32, kFace = 16;
 
-        bool block_float(DType t) {
-            return t == DType::bfp8 || t == DType::bfp4;
-        }
-
         // Bytes of an element on the host.
         int64_t host_width(DType t) {
-            return block_float(t) ? 4 : bytes_of(t, 1);
-        }
-
-        // 1024 fp32 values, a tile in face order, as a block float page: an exponent
-        // for each 16, then a sign and `bits` bits a value (nearest, ties to even).
-        void encode(const float* values, uint8_t* page, uint32_t bits) {
-            const uint32_t shift = 24 - bits;
-            std::memset(page + 64, 0, 1024 * (bits + 1) / 8);
-            for (uint32_t row = 0; row < 64; ++row) {
-                std::array<uint32_t, 16> words;
-                std::memcpy(words.data(), values + 16 * row, sizeof(words));
-                uint32_t shared = 0;
-                for (uint32_t word : words) {
-                    shared = std::max(shared, word >> 23 & 0xFF);
-                }
-                page[row] = static_cast<uint8_t>(shared);
-                for (uint32_t k = 0; k < 16; ++k) {
-                    const uint32_t exponent = words[k] >> 23 & 0xFF;
-                    if (exponent == 0) {
-                        continue;
-                    }
-                    const uint32_t whole = (words[k] & 0x7FFFFF) | 1u << 23;
-                    const uint32_t man = whole >> std::min(shared - exponent, 31u);
-                    const uint32_t rest = man & ((1u << shift) - 1);
-                    const uint32_t half = 1u << (shift - 1);
-                    uint32_t code = man >> shift;
-                    code += rest > half || (rest == half && (code & 1));
-                    code = std::min(code, (1u << bits) - 1);
-                    if (code != 0) {
-                        code |= words[k] >> 31 << bits;
-                    }
-                    const uint32_t at = (16 * row + k) * (bits + 1);
-                    page[64 + at / 8] |= static_cast<uint8_t>(code << at % 8);
-                }
-            }
-        }
-
-        void decode(const uint8_t* page, float* values, uint32_t bits) {
-            for (uint32_t e = 0; e < 1024; ++e) {
-                const uint32_t at = e * (bits + 1);
-                const uint32_t code = page[64 + at / 8] >> at % 8;
-                const auto size = static_cast<float>(code & ((1u << bits) - 1));
-                const int exponent = page[e / 16] - 127 - static_cast<int>(bits) + 1;
-                values[e] = std::ldexp(code >> bits & 1 ? -size : size, exponent);
-            }
+            return is_block_float(t) ? 4 : bytes_of(t, 1);
         }
 
         // A face's row of 1, 2 or 4 bytes an element is one or a few vectors, no call.
@@ -87,7 +40,7 @@ namespace knn {
         const int rank = shape.size();
         // one row too: products and attention read tiles, and a decode is such calls
         const bool matrix = rank > 1 && shape[rank - 1] > 1 && shape[rank - 2] > 0;
-        const bool block = dtype == DType::bfp8 || dtype == DType::bfp4;
+        const bool block = is_block_float(dtype);
         if (block || !matrix || dtype == DType::i32) {  // an index is read by row
             return block ? Layout::tile : Layout::row;
         }
@@ -243,7 +196,7 @@ namespace knn {
         std::array<float, kPageElements> values;
         for (int64_t p = 0; p < pages; ++p, to += bytes) {
             uint8_t* page = to;
-            if (block_float(dtype_)) {
+            if (is_block_float(dtype_)) {
                 page = reinterpret_cast<uint8_t*>(values.data());
             }
             if (elements(first + p) != kPageElements) {
@@ -253,7 +206,15 @@ namespace knn {
                 copy_run(page + at * width, whole + element * width, n * width);
             });
             if (page != to) {
-                encode(values.data(), to, dtype_ == DType::bfp8 ? 7 : 3);
+                nn::to_block_float(
+                    [&](uint32_t k) {
+                        return std::bit_cast<uint32_t>(values[k]);
+                    },
+                    reinterpret_cast<uint32_t*>(to),
+                    dtype_ == DType::bfp8 ? 7 : 3,
+                    kSide,
+                    kSide
+                );
             }
         }
     }
@@ -266,8 +227,14 @@ namespace knn {
         std::array<float, kPageElements> values;
         for (int64_t p = 0; p < pages; ++p, from += bytes) {
             const uint8_t* page = from;
-            if (block_float(dtype_)) {
-                decode(from, values.data(), dtype_ == DType::bfp8 ? 7 : 3);
+            if (is_block_float(dtype_)) {
+                nn::from_block_float(
+                    reinterpret_cast<const uint32_t*>(from),
+                    dtype_ == DType::bfp8 ? 7 : 3,
+                    [&](uint32_t k, uint32_t word) {
+                        values[k] = std::bit_cast<float>(word);
+                    }
+                );
                 page = reinterpret_cast<const uint8_t*>(values.data());
             }
             each_run(first + p, [&](int64_t at, int64_t element, int64_t n) {

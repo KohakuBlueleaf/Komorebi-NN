@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "kernels/plan/contract.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/row_norm.hpp"
 
@@ -473,6 +474,32 @@ namespace knn {
         return (matrices ? rows : reach / kSide + 1) > kNear;
     }
 
+    bool in_whole_tiles(const Operand& in, int cards) {
+        const auto list = [](const Dims& d) {
+            return std::vector<int64_t>(d.begin(), d.end());
+        };
+        for (int c = 0; c < cards; ++c) {
+            const View& v = in.views[c];
+            nn::Pages pages{};
+            const nn::plan::View seen{
+                {
+                    0,
+                    static_cast<uint8_t>(in.dtype()),
+                    in.base.layout == Layout::tile,
+                    list(in.base.local(cards, c))
+                },
+                list(v.sizes),
+                list(v.strides),
+                v.offset
+            };
+            const bool there = v.sizes.count() != 0;
+            if (v.sizes.size() < 2 || (there && !nn::plan::whole_pages(seen, pages))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool part_empty(const Dims& shape, Placement at, int cards) {
         constexpr int64_t kSide = 32;
         const int row = shape.size() - 2;
@@ -802,11 +829,14 @@ namespace knn {
         std::vector<int64_t> out;  // from the last
         int64_t behind = 1;        // elements of `like` in one step of the dim before
         for (int d = shape.size() - 1; d >= 0; --d) {
-            const bool joined = !out.empty() && (
-                sizes[d] == 1
-                    ? d > 0 && (shape[d] == 1 || out.size() == 1)
-                    : steps[d] == behind &&
-                        std::find(rows.begin(), rows.end(), behind) == rows.end()
+            const bool joined = (
+                !out.empty() &&
+                (
+                    sizes[d] == 1
+                        ? d > 0 && (shape[d] == 1 || out.size() == 1)
+                        : steps[d] == behind &&
+                            std::find(rows.begin(), rows.end(), behind) == rows.end()
+                )
             );
             if (joined) {
                 out.back() *= shape[d];
@@ -822,7 +852,9 @@ namespace knn {
         const Dims &sizes = like.view.sizes, &steps = like.view.strides;
         const int n = sizes.size();
         const Dims plain = plain_order(n);
-        if (n < 3 || other.size() != n || other.back() != 1 || !like.base.shape.size()) {
+        if (
+            n < 3 || other.size() != n || other.back() != 1 || !like.base.shape.size()
+        ) {
             return plain;
         }
         int first = n - 1;  // of the dims that are one line

@@ -487,14 +487,6 @@ namespace knn::host {
                 }
             }
         }
-        for (const Operand& o : outputs) {
-            if (o.dtype() == DType::bfp8 || o.dtype() == DType::bfp4) {
-                // Through upload(), which rounds rows to what the format holds.
-                std::vector<float> whole(o.base.count());
-                download(o.base, whole.data());
-                upload(whole.data(), o.base);
-            }
-        }
     }
 
 }  // namespace knn::host

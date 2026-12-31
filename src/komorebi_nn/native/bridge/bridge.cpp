@@ -607,6 +607,12 @@ namespace knn {
     }
 
     Tensor Bridge::exchanged(const Tensor& in, Placement at, DType dtype) {
+        if (is_block_float(in.dtype)) {  // a cut may go through its tiles
+            const bool stays = is_block_float(dtype);
+            const Tensor whole = recoded(in, DType::bf16);
+            const Tensor there = exchanged(whole, at, stays ? DType::bf16 : dtype);
+            return stays ? recoded(there, dtype) : there;
+        }
         return exchanged({&in, 1}, at, dtype)[0];
     }
 
@@ -722,6 +728,9 @@ namespace knn {
     // ---- operands ----
 
     Tensor Bridge::contiguous(const Operand& in) {
+        require(
+            !is_block_float(in.dtype()), "a block float's elements are moved in full"
+        );
         const Tensor out = fresh(in.dtype(), in.shape, in.placement);
         if (out.count()) {
             with_room([&] {
@@ -785,11 +794,27 @@ namespace knn {
         if (!in) {
             return {};
         }
+        const bool block = is_block_float(in.dtype());
+        if (block) {  // read where it lies, or joined whole; else a copy in full
+            const Lies now = lies(in, cards_);
+            const bool there = now.kept && (now.at == normal(at) || now.at == kSame);
+            // 16 neighbours of a row share an exponent: rows are not cut anew
+            const bool cuts = (
+                is_whole(in) && at == Placement::split(in.shape().size() - 1)
+            );
+            const bool all = in.shape().count() == in.base.count();
+            if (!there && (cuts || !all)) {
+                return operand(cast(in, DType::bf16), at, call, position);
+            }
+        }
         Operand out = located(in, at);
         if (apart && out.base.storage == in.base.storage) {
             return {contiguous(out), cards_};
         }
         out = out.whole() ? out : relabeled(out);
+        if (block && !in_whole_tiles(out, cards_)) {
+            return operand(cast(in, DType::bf16), at, call, position);
+        }
         return (
             out.whole() || device_->takes(call, position, out)
                 ? out
@@ -1243,6 +1268,10 @@ namespace knn {
     }
 
     Tensor Bridge::place(const Input& in, Placement at, Storage::Role role) {
+        if (is_block_float(in.dtype())) {
+            const Tensor there = place(cast(in, DType::bf16), at, role);
+            return recoded(there, in.dtype());
+        }
         at = normal(at);
         const Lies now = lies(usable(in), cards_);
         const bool crosses = now.kept && !(now.at == at) && !(now.at == kSame);
@@ -1461,7 +1490,11 @@ namespace knn {
         if (!lead && !image && !turns && !placed) {  // a value a head: heads first
             const Input* like = laying(aligned, out_shape, dtypes[0]);
             order = like ? order : largest_order(aligned, order.size());
-            for (size_t n = 0; like && n < aligned.size() && order == plain_order(order.size()); ++n) {
+            for (
+                size_t n = 0;
+                like && n < aligned.size() && order == plain_order(order.size());
+                ++n
+            ) {
                 order = heads_first(*like, aligned[n].shape());
             }
         }
@@ -1600,9 +1633,13 @@ namespace knn {
                 const DType dtype = dtypes[k];
                 const Input* like = lead ? lead : laying(aligned, out_shape, dtype);
                 const bool lines = aligned.empty() && read_by_row(dtype, out_shape);
-                made[k] = like  ? fresh_as(*like, dtype, out_shape, at)
-                        : image ? fresh_image(dtype, out_shape, at)
-                                : Input(fresh(dtype, out_shape, at, lines));
+                made[k] = (
+                    like
+                        ? fresh_as(*like, dtype, out_shape, at)
+                        : image
+                            ? fresh_image(dtype, out_shape, at)
+                            : Input(fresh(dtype, out_shape, at, lines))
+                );
                 outputs[k] = located(made[k], at);
                 made[k].base.storage->role = role;
             }
@@ -1763,10 +1800,35 @@ namespace knn {
         if (in.dtype() == dtype) {
             return in;
         }
+        if (is_block_float(in.dtype())) {
+            const DType whole = dtype == DType::fp32 ? dtype : DType::bf16;
+            return cast(Input(recoded(in.base, whole), in.view), dtype);
+        }
+        if (is_block_float(dtype)) {
+            const DType whole = in.dtype() == DType::bf16 ? DType::bf16 : DType::fp32;
+            return recoded(dense(cast(in, whole)), dtype);
+        }
         Expr e;
         Value v = e.input(in.dtype());
         e.output(is_float(dtype) ? to_f(v) : to_i(v));
         return map(e, {&in, 1}, {&dtype, 1})[0];
+    }
+
+    Tensor Bridge::recoded(const Tensor& in, DType dtype) {
+        // rows are cut nowhere, their elements share exponents
+        const int last = in.shape.size() - 1;
+        const bool cut = in.placement == Placement::split(last);
+        const bool lines = cards_ > 1 && part_empty(in.shape, in.placement, cards_);
+        const Tensor from = cut || lines ? exchanged(in, kSame, in.dtype) : in;
+        const Tensor out = fresh(dtype, from.shape, from.placement);
+        out.storage->role = in.storage->role.load();
+        if (out.count()) {
+            ++counters_.calls;
+            with_room([&] {
+                device_->recode(from, out);
+            });
+        }
+        return out;
     }
 
     Tensor Bridge::filled(DType dtype, const Dims& shape, double value) {
@@ -1839,7 +1901,8 @@ namespace knn {
         const Dims& shape = in.shape();
         const Dims out_shape = reduced(shape, dims, keep);
         const Dims plain = plain_order(shape.size()), own = order_of(in.view);
-        // The result lies in the order that the input does, where its dims have another.
+        // The result lies in the order that the input does, where its dims have
+        // another.
         const auto dims_left = [&](const Dims& order) {
             Dims left;
             for (const int64_t d : order) {
@@ -1858,19 +1921,23 @@ namespace knn {
         }
         const bool turned = !std::is_sorted(stay.begin(), stay.end());
         const Dims order = (
-            own == plain                  ? heads_first(in, reduced(shape, dims, true))
-            : turned && !whole_tiles(in) ? own
-                                          : plain
+            own == plain
+                ? heads_first(in, reduced(shape, dims, true))
+                : turned && !whole_tiles(in)
+                    ? own
+                    : plain
         );
         if (!(order == plain)) {
-            const Input made = reduce(
-                op,
-                permuted(in, order),
-                permuted(dims, order),
-                keep,
-                dtype,
-                correction,
-                open
+            const Input made = (
+                reduce(
+                    op,
+                    permuted(in, order),
+                    permuted(dims, order),
+                    keep,
+                    dtype,
+                    correction,
+                    open
+                )
             );
             return permuted(made, inverse(dims_left(order)));
         }
@@ -2856,7 +2923,9 @@ namespace knn {
         // Of a sum over places the order is nothing: each card takes those it has.
         const bool sums = totals != nullptr && rank == 2 && !bias && !plus && !ended;
         const auto inner = seam || cards_ == 1 ? seam : seam_of(b, cards_);
-        if (inner && (seam || inner->dim == br) && !bias && !plus && !ended) {
+        const bool block = is_block_float(b.dtype());
+        const bool joins = inner && (seam || inner->dim == br) && !block;
+        if (joins && !bias && !plus && !ended) {
             const auto there = [&](const Input& in, int dim) {
                 const Lies now = lies(unfolded(in, {dim, inner->inner}), cards_);
                 const bool parts = (
@@ -3000,7 +3069,7 @@ namespace knn {
         if (ended && !plus && bs.size() == 2 && !ends()) {
             return ended_by_map();
         }
-        const Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
+        Operand from_b = operand(b, way.inputs[1], Call::matmul, 1);
         if (way.out.kind == Placement::kPartial) {
             const Tensor part = fresh(DType::fp32, shape, way.out);
             const Ending end = summing(from_a, from_b, part, sums);
@@ -3021,6 +3090,16 @@ namespace knn {
         end.tail = tail;
         if (gate) {
             end.gate = operand(gate, way.inputs[4], Call::matmul, 4);
+            // block floats' tiles are read as they lie, so both have to lie alike
+            const bool alike = (
+                from_b.dtype() == end.gate.dtype() &&
+                b.view.strides == gate.view.strides && b.base.shape == gate.base.shape
+            );
+            if (block && !alike) {
+                const Input one = cast(b, DType::bf16), two = cast(gate, DType::bf16);
+                from_b = operand(one, way.inputs[1], Call::matmul, 1);
+                end.gate = operand(two, way.inputs[4], Call::matmul, 4);
+            }
         }
         if (gate_bias) {
             end.gate_bias = operand(gate_bias, way.inputs[5], Call::matmul, 5);
@@ -3633,8 +3712,8 @@ namespace knn {
 
     namespace {
 
-        // Adds `next` to `part` where it goes on in the same storage along `dim`, as the
-        // pieces of a chunk or an unbind do: both are then one view.
+        // Adds `next` to `part` where it goes on in the same storage along `dim`, as
+        // the pieces of a chunk or an unbind do: both are then one view.
         bool goes_on(Input& part, const Input& next, int dim) {
             View whole = part.view;
             const Dims &sizes = next.view.sizes, &steps = next.view.strides;
@@ -3654,8 +3733,10 @@ namespace knn {
                     whole.strides[d] >= step * (own + more) ||
                     step >= whole.strides[d] * sizes[d]
                 );
-                if (d != dim && sizes[d] != 1 &&
-                    (whole.strides[d] != steps[d] || steps[d] <= 0 || !nested)) {
+                if (
+                    d != dim && sizes[d] != 1 &&
+                    (whole.strides[d] != steps[d] || steps[d] <= 0 || !nested)
+                ) {
                     return false;
                 }
             }
@@ -3759,8 +3840,9 @@ namespace knn {
         }
         const Placement at = place_beside(shape, in.dtype(), inner, in);
         if (
-            at.kind == Placement::kSplit ? shape[at.at] != own[at.at]
-                                         : at == kSame && parts(in)
+            at.kind == Placement::kSplit
+                ? shape[at.at] != own[at.at]
+                : at == kSame && parts(in)
         ) {
             return {};
         }

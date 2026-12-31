@@ -370,3 +370,10 @@ The cards hold six: bf16, fp32, i32, u8, bfp8, bfp4. The torch side holds the ot
 | `complex64` | fp32 pairs | |
 
 `dtype` and `itemsize` stay what the user asked for.
+
+bfp8 and bfp4 are a storage's, by `block_float_` alone ([Weights in 8 or 4 bits](../block_floats.md)). `factor(t)` gives
+one as it lies, for the second factor of a product; `input(t)` and `elements(t)` give every other call a copy in full,
+bf16 or fp32, and the storage stays as it is. In the bridge `Bridge::recoded` makes one or undoes it
+(`Device::recode`). `Bridge::operand` reads one only where each card's part is whole tiles of its storage
+(`in_whole_tiles`), and takes a copy in bf16 else, which holds every block float exactly. Parts of a split one are joined
+through bf16, once a weight: the exchange moves elements, and these share exponents.

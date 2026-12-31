@@ -315,7 +315,7 @@ namespace knn::face {
             if (bridge().has_terms(storage_of(t).base)) {
                 return "partial";
             }
-            const Input in = elements(t);
+            const Input in = t.is_complex() ? elements(t) : factor(t);
             const Placement p = in.base.placement;
             if (bridge().cards() == 1 || p == Placement::same()) {
                 return "same";
@@ -356,9 +356,21 @@ namespace knn::face {
             TORCH_CHECK(
                 covers(t), "only a whole tensor can be placed, not a view of one"
             );
+            const DType held = storage_of(t).base.dtype();
+            const bool block = is_block_float(held);
+            TORCH_CHECK(
+                !block || !dim || at::maybe_wrap_dim(*dim, t.dim()) != t.dim() - 1,
+                "a ",
+                name(held),
+                " weight is not split along its last dim, where 16 neighbours share an "
+                "exponent: split another dim, or store it as a block float unsplit"
+            );
             const T moved = placed(t, dim);
             TtStorage& st = storage_of(t);
             st.base = storage_of(moved).base;
+            if (block) {
+                st.base = bridge().cast(st.base, held);
+            }
             st.constant.reset();
             st.everywhere = !dim;
             keep_everywhere(t, st.everywhere);
@@ -368,15 +380,17 @@ namespace knn::face {
 
         void block_float_(const T& t, const std::string& format) {
             TORCH_CHECK(
-                t.is_floating_point() && covers(t),
+                t.is_floating_point() && covers(t) &&
+                    storage_of(t).dtype == t.scalar_type(),
                 "block_float_ takes a whole floating point tensor, not a view of one"
             );
             const DType to = format == "bfp8" ? DType::bfp8 : DType::bfp4;
-            storage_of(t).base = Input(bridge().dense(cast(t, to)));
+            storage_of(t).base = cast(t, to);
         }
 
         std::string format_of(const T& t) {
-            return name(input(t).dtype());
+            const DType held = storage_of(t).base.dtype();
+            return name(is_block_float(held) ? held : input(t).dtype());
         }
 
     }  // namespace
@@ -440,7 +454,9 @@ namespace knn::face {
                 };
                 // Any thread's wait asks them; what they raise is their answer.
                 const auto asked = [&](py::function& given) {
-                    return [held = held_by(given)](int card, uint32_t program) -> std::string {
+                    return [held = held_by(given)](
+                        int card, uint32_t program
+                    ) -> std::string {
                         const py::gil_scoped_acquire gil;
                         try {
                             return (*held)(card, program).cast<std::string>();
@@ -651,7 +667,9 @@ namespace knn::face {
                         ? nn::Tail::None
                         : *tail == "silu"
                             ? nn::Tail::Silu
-                            : *tail == "gelu" ? nn::Tail::Gelu : nn::Tail::Relu
+                            : *tail == "gelu"
+                                ? nn::Tail::Gelu
+                                : nn::Tail::Relu
                 );
                 TORCH_CHECK(
                     of != nn::Tail::Relu || *tail == "relu",

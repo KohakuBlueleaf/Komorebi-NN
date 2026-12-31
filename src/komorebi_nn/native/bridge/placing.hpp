@@ -63,8 +63,9 @@ namespace knn {
     // round (steps below 0): which dim of the base each of its own is; else empty.
     std::optional<Dims> whole_axes(const Input& in);
     bool in_order(const View& view, const Dims& base);
-    // The shape in which a result of `shape`, in `like`'s order, is stored to lie as it:
-    // dims that are one dim of its base are one here too (pixels, heads and their width).
+    // The shape in which a result of `shape`, in `like`'s order, is stored to lie as
+    // it: dims that are one dim of its base are one here too (pixels, heads and their
+    // width).
     Dims stored_as(const Input& like, const Dims& shape);
     // Heads before tokens, where what has the sizes `other` holds a value for a part of
     // each line of `like` and that order reads it by whole tiles; else the plain order.
@@ -111,9 +112,9 @@ namespace knn {
     // Whether an operand is an image stored so: a row of its base is a pixel. What a
     // call makes in its order is then stored as pixel_rows too.
     bool in_pixel_rows(const Input& in);
-    // Whether what a map makes of `inputs` alone is an image to store so: one of them has
-    // a value a channel for all pixels, as the gradient of a mean over them has, and none
-    // is as large as the result, whose order that would be.
+    // Whether what a map makes of `inputs` alone is an image to store so: one of them
+    // has a value a channel for all pixels, as the gradient of a mean over them has,
+    // and none is as large as the result, whose order that would be.
     bool over_pixels(std::span<const Input> inputs, const Dims& shape);
     // Whether whole matrices of its base in tiles are the images of a view [N, C, ..],
     // one after the other, a row a pixel: a normalisation over columns takes these.
@@ -136,6 +137,9 @@ namespace knn {
     // Whether the rows that fill one tile of a view [.., L, C] come from so many tiles
     // of its base that a call reading them takes longer than a copy in order and it.
     bool rows_apart(const Input& in);
+    // Whether each card's part of a view is whole tiles of its storage, as a product
+    // reads a block float.
+    bool in_whole_tiles(const Operand& in, int cards);
     // Whether a split along the rows leaves the tiles of a card's part emptier than the
     // whole tensor's (16 rows in a tile of 32).
     bool part_empty(const Dims& shape, Placement at, int cards);

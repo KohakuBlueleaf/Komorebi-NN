@@ -73,7 +73,7 @@ namespace knn::face {
                 out,
                 bridge().matmul(
                     input(a),
-                    input(b),
+                    factor(b),
                     input(bias),
                     held_as(out.scalar_type()),
                     true,
@@ -140,12 +140,12 @@ namespace knn::face {
                 if (more.dtype() == DType::bf16 || more.dtype() == DType::fp32) {
                     const DType held = held_as(type);
                     settle(
-                        out, bridge().matmul(input(a), input(b), {}, held, false, more)
+                        out, bridge().matmul(input(a), factor(b), {}, held, false, more)
                     );
                     return out;
                 }
             }
-            const Input p = bridge().matmul(input(a), input(b), {}, DType::fp32);
+            const Input p = bridge().matmul(input(a), factor(b), {}, DType::fp32);
             Map m(out);
             Value v = m(p);
             v = alpha.equal(1) ? v : v * alpha.toDouble();
@@ -1693,7 +1693,7 @@ namespace knn::face {
         const DType held = held_as(made);
         return (
             make(
-                bridge().matmul(input(a), input(b), input(bias), held, false, input(plus)),
+                bridge().matmul(input(a), factor(b), input(bias), held, false, input(plus)),
                 made
             )
         );
@@ -1710,16 +1710,21 @@ namespace knn::face {
         std::optional<at::ScalarType> type
     ) {
         const auto made = type.value_or(a.scalar_type());
+        Input first = factor(b), second = factor(gate);
+        if (second && first.dtype() != second.dtype()) {
+            first = input(b);
+            second = input(gate);
+        }
         const Input out = (
             bridge().matmul(
                 input(a),
-                input(b),
+                first,
                 input(bias),
                 held_as(made),
                 false,
                 input(plus),
                 tail,
-                input(gate),
+                second,
                 input(gate_bias)
             )
         );

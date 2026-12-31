@@ -418,7 +418,7 @@ namespace nn::plan {
             });
     }
 
-    // The cycles a caster takes to send a bf16 tile to its group: of a, a rectangle; of
+    // The cycles a caster takes to send a tile to its group: of a, a rectangle; of
     // b, the same place in all rectangles of an area.
     struct Sends {
         double a = 0, b = 0;
@@ -455,6 +455,9 @@ namespace nn::plan {
             sends.b = std::max((cores - 1) * costs.sent, copies * costs.link);
         } else {
             sends.b = cast(p.share_x, p.share_y);
+        }
+        if (is_block_float(p.b.type)) {
+            sends.b *= double(tile_bytes(p.b.type)) / tile_bytes(kBf16);
         }
         return sends;
     }
@@ -1926,10 +1929,10 @@ namespace nn::plan {
             p.b.type == kBf16 && !p.a.turned && (!p.biased || p.joined)
         );
         // Past the channels' end one operand's elements are made zero; compute does it
-        // to both on the vector unit.
-        const bool packed = p.b.type == kBfp8 || p.b.type == kBfp4;
-        const bool clears_a = of_b || (packed && !p.gather);
-        (clears_a ? p.a : p.b).clear = p.rest != 0 && !wide;
+        // to both on the vector unit. A block float's are zeros already.
+        const bool packed = is_block_float(p.b.type);
+        (of_b || packed ? p.a : p.b)
+            .clear = (p.rest != 0 && !wide && !(packed && p.gather));
         std::fill(std::begin(p.panels), std::end(p.panels), 0xFF);
         for (size_t i = 0; i < card.panels.size() && i < kPanels; ++i) {
             p.panels[i] = card.panels[i];

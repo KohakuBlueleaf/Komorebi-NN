@@ -22,6 +22,7 @@
 #include "kernels/plan/nonzero.hpp"
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/pool.hpp"
+#include "kernels/plan/recode.hpp"
 #include "kernels/plan/reduce.hpp"
 #include "kernels/plan/scan.hpp"
 #include "kernels/plan/scatter.hpp"
@@ -75,7 +76,8 @@ namespace knn {
                 const Draw pair{from.pairs[one.pair], 0};
                 const uint64_t bits = see.draw(pair, from.draws.size() + one.pair).seed;
                 to.changing.push_back({
-                    one.scalar, static_cast<uint32_t>(one.high ? bits >> 32 : bits)
+                    one.scalar,
+                    static_cast<uint32_t>(one.high ? bits >> 32 : bits)
                 });
             }
             return to;
@@ -132,7 +134,9 @@ namespace knn {
             }
             const uint32_t even = bits >> 16 & 1;
             return (
-                std::isnan(value) ? 0x7FC07FC0u : ((bits + 0x7FFF + even) >> 16) * 0x10001u
+                std::isnan(value)
+                    ? 0x7FC07FC0u
+                    : ((bits + 0x7FFF + even) >> 16) * 0x10001u
             );
         }
 
@@ -799,8 +803,8 @@ namespace knn {
                 const plan::View from = see(in), to = see(whole);
                 const std::vector<int64_t> place(before.begin(), before.end());
                 if (!plan::plan_pad(
-                        from, place, to, word_of(out.dtype, value), at, commands
-                    )) {
+                    from, place, to, word_of(out.dtype, value), at, commands
+                )) {
                     fill(to, value, at, commands);
                     plan::View inner = to;
                     inner.sizes = from.sizes;
@@ -1847,6 +1851,17 @@ namespace knn {
             find({in.base, counts, out});
         }
         return out;
+    }
+
+    void CardDevice::recode(const Tensor& in, const Tensor& out) {
+        run("recode",
+            {in, out},
+            CallKey::of(Operand(in, cards()), Operand(out, cards())),
+            [&](Views& see, const plan::Card& at, Commands& commands) {
+                const plan::Store from = see(Operand(in, cards()), true).store;
+                const plan::Store to = see(Operand(out, cards()), true).store;
+                plan::plan_recode(from, to, at, commands);
+            });
     }
 
 }  // namespace knn

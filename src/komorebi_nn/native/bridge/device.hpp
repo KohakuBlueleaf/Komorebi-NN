@@ -616,6 +616,10 @@ namespace knn {
         // The positions of the elements that are not 0, [n, rank] i32 in row-major
         // order. Waits, since n is a value. `in` is on every card.
         virtual Tensor nonzero(const Operand& in) = 0;
+        // `in` written to `out`, of its shape and placement: one is a block float, the
+        // other a bf16 or fp32. A block float rounds to nearest, ties to even; back it
+        // is exact.
+        virtual void recode(const Tensor& in, const Tensor& out) = 0;
     };
 
     // The reference: host memory, `cards` pretended cards of `bytes` each.

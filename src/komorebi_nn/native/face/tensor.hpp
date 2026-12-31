@@ -97,6 +97,8 @@ namespace knn::face {
     // its pairs, with a last dim of 2.
     Input input(const at::Tensor& t);
     Input elements(const at::Tensor& t);
+    // input(), but a block float as it is: for a product's matrix.
+    Input factor(const at::Tensor& t);
     // The elements of `in` in row-major order, in a storage that lies in `shape`.
     Tensor laid_as(const Dims& shape, const Input& in);
     // input() of an image: one kept as a view of another tensor, as channels_last makes

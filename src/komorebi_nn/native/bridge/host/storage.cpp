@@ -15,9 +15,11 @@ namespace knn::host {
     namespace {
 
         // `v` rounded to a block float: 16 values in a row share the largest exponent.
+        // Those without one of their own (under 2^-126) are 0.
         void quantize(float* v, int64_t count, int bits) {
             float top = 0;
             for (int64_t e = 0; e < count; ++e) {
+                v[e] = std::fpclassify(v[e]) == FP_SUBNORMAL ? 0 : v[e];
                 top = std::max(top, std::abs(v[e]));
             }
             if (top == 0) {
@@ -33,7 +35,7 @@ namespace knn::host {
 
         // Rows of the last dim of `part` made representable, when it is a block float.
         void settle(const Part& part) {
-            if (part.dtype != DType::bfp8 && part.dtype != DType::bfp4) {
+            if (!is_block_float(part.dtype)) {
                 return;
             }
             const int64_t row = part.shape.empty() ? 1 : part.shape.back();
@@ -139,6 +141,17 @@ namespace knn::host {
             if (in.placement == Placement::same()) {
                 return;
             }
+        }
+    }
+
+    void HostDevice::recode(const Tensor& in, const Tensor& out) {
+        count("recode");
+        for (int c = 0; c < cards_; ++c) {
+            const Part from(in, cards_, c), to(out, cards_, c);
+            for (int64_t e = 0; e < from.shape.count(); ++e) {
+                to.put_f(e, from.f(e));
+            }
+            settle(to);
         }
     }
 
