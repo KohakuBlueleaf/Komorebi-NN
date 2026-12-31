@@ -1059,6 +1059,10 @@ asks first). Its groups are tile rows, tile columns, matrices, or tiles over lea
 - A core has whole groups, or whole groups and a part of one more that it shares with its
   neighbours. Those send their 32 values into the rows of one tile in the last one's memory, which
   adds that tile down like any other. The shared part comes first, so parts travel meanwhile.
+- Cores with an even number of own groups do not all begin with the first of them. A column of 8,
+  16 .. tiles a row lies in one bank, the next column in the next one: with 8 groups a core all
+  would read one bank at a time. [128, 256, 256] over its rows in fp32 takes 94 us so instead of
+  115. 20 of them are compute's: long sums wait for DRAM, which gives them 350 to 400 GB/s.
 - Sharing makes a command wait until all cores have left the one before it. `team_of` estimates a
   call for each number of cores a unit, from times measured on one card in a row and alone, and
   takes the quickest: long groups that are few are shared. It is seldom all 120 cores: a sum of

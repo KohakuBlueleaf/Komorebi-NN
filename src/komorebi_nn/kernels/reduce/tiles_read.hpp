@@ -38,8 +38,9 @@ namespace nn {
             core.consume(freed);
             depth_ = get_local_cb_interface(work).fifo_num_pages;
             const TileShares shares(fold, size);
-            next_ = rank * shares.whole;
-            last_ = next_ + shares.whole;
+            whole_ = shares.whole;
+            first_ = rank * whole_;
+            turn_ = first_turn(rank, whole_);
             const TileShares::Team team = shares.team(rank);
             if (team.count == 0) {
                 open();
@@ -148,10 +149,22 @@ namespace nn {
             push(at);
         }
 
+        // Which of its `whole` units a core begins with. The tiles of a column of 8, 16
+        // .. tiles a row lie in one bank, the next column's in the next: with an even
+        // `whole` several cores' first units are at one bank, with 8 those of all.
+        static uint32_t first_turn(uint32_t rank, uint32_t whole) {
+            uint32_t alike = 1;  // the largest power of 2 in `whole`, the banks at most
+            while (alike != NUM_DRAM_BANKS && whole != 0 && whole % (2 * alike) == 0) {
+                alike *= 2;
+            }
+            return rank / (NUM_DRAM_BANKS / alike) % alike;
+        }
+
         // The unit after the one at hand, if there is one.
         void open() {
-            if (next_ != last_) {
-                unit_ = next_++;
+            if (opened_ != whole_) {
+                const uint32_t turn = turn_ + opened_++;
+                unit_ = first_ + (turn < whole_ ? turn : turn - whole_);
                 left_ = fold_.tiles_of(unit_);
                 shared_ = 0;
                 begin_piece(0);
@@ -264,7 +277,8 @@ namespace nn {
         const TileFold fold_;  // where this CPU reads it at once
         const uint32_t arena_, cells_, work_, freed_, bytes_;
         uint32_t depth_;
-        uint32_t next_, last_;                 // units of its own still to begin
+        uint32_t first_, whole_;               // units of its own: which, how many,
+        uint32_t turn_, opened_ = 0;           // the one it begins with, those begun
         uint32_t unit_ = 0, left_ = 0;         // the one at hand, and its tiles to read
         uint32_t lane_ = 0, at_ = 0;           // the group of it, and the tile of that:
         uint32_t across_ = 0, down_ = 0;       // its column and row in a matrix,
