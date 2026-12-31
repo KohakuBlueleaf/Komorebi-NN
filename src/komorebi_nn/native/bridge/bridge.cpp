@@ -3479,6 +3479,40 @@ namespace knn {
         return to.base;
     }
 
+    namespace {
+
+        // Adds `next` to `part` where it goes on in the same storage along `dim`, as the
+        // pieces of a chunk or an unbind do: both are then one view.
+        bool goes_on(Input& part, const Input& next, int dim) {
+            View whole = part.view;
+            const Dims &sizes = next.view.sizes, &steps = next.view.strides;
+            const int64_t own = whole.sizes[dim], more = sizes[dim];
+            const int64_t apart = next.view.offset - whole.offset, step = apart / own;
+            if (
+                !same_tensor(part.base, next.base) || step <= 0 || apart % own != 0 ||
+                (own != 1 && whole.strides[dim] != step) ||
+                (more != 1 && steps[dim] != step)
+            ) {
+                return false;
+            }
+            whole.sizes[dim] = own + more;
+            whole.strides[dim] = step;
+            for (int d = 0; d < sizes.size(); ++d) {
+                const bool nested = (
+                    whole.strides[d] >= step * (own + more) ||
+                    step >= whole.strides[d] * sizes[d]
+                );
+                if (d != dim && sizes[d] != 1 &&
+                    (whole.strides[d] != steps[d] || steps[d] <= 0 || !nested)) {
+                    return false;
+                }
+            }
+            part.view = whole;
+            return true;
+        }
+
+    }  // namespace
+
     Input Bridge::concat(Inputs inputs, int dim) {
         require(!inputs.empty(), "concat of no tensors");
         Dims shape = inputs[0].shape();
@@ -3498,7 +3532,8 @@ namespace knn {
                 );
             }
             shape[dim] += in.shape()[dim];
-            if (in.shape()[dim]) {
+            const bool some = in.shape()[dim] != 0;
+            if (some && (parts.empty() || !goes_on(parts.back(), in, dim))) {
                 parts.push_back(in);
             }
         }
@@ -3520,7 +3555,9 @@ namespace knn {
         shape = permuted(shape, order);
         dim = static_cast<int>(inverse(order)[dim]);
         if (parts.size() == 1) {
-            return seen(move(parts[0]), order);
+            const Input& all = parts[0];
+            const bool whole = in_order(all.view, all.base.shape);
+            return whole ? permuted(all, inverse(order)) : seen(move(all), order);
         }
         std::vector<Way> ways;
         for (int i = 0; i < shape.size(); ++i) {

@@ -375,6 +375,7 @@ namespace knn {
         Tensor write(
             WriteOp op, const Tensor& target, const View& view, const Input& value
         );
+        // Inputs that are together all of one tensor give that tensor itself.
         Input concat(Inputs inputs, int dim);
         // `in` at place `before` of a tensor of `shape`, `value` around it; null where
         // that is not made at once: other than whole tiles, or split along such a dim.

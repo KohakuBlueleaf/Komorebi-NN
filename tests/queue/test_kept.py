@@ -65,9 +65,10 @@ def test_a_kept_step_gives_the_planned_commands(kind):
 
 
 # Lists as long as they come are kept, each by its tensors' places and by which of them
-# lie in one storage: the last two differ in nothing else.
+# lie in one storage: the last two differ in nothing else. All rows of a tensor would be
+# that tensor, without a command: the first list has every other one.
 LONG = """
-    rows = (torch.zeros(32 * 300, 32, device="tt") + 0).split(32)
+    rows = (torch.zeros(32 * 600, 32, device="tt") + 0).split(32)[::2]
     apart = [torch.zeros(32, 32, device="tt") + 0 for _ in range(120)]
     lists = rows, apart, [*apart, *rows[:50]]
     lists += [*apart, *apart], [*apart, *apart[:-1], apart[0]]
