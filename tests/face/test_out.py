@@ -290,6 +290,19 @@ def test_an_input_that_takes_the_result(op, args, close):
     close(ours, call(x, *args))
 
 
+@pytest.mark.parametrize("name", ["sum", "prod", "nansum"])
+@pytest.mark.parametrize("whole", [torch.int32, torch.int64, torch.uint8, torch.bool])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.int32])
+def test_whole_numbers_of_a_sum_are_of_its_elements(name, whole, dtype):
+    x = (torch.rand(6, 5) * 4).to(dtype)
+    op = getattr(torch, name)
+    want = op(x, dim=1, dtype=whole)
+    assert torch.equal(op(x.to("tt"), dim=1, dtype=whole).cpu(), want)
+    if name != "nansum" or not dtype.is_floating_point:
+        out = torch.empty(0, dtype=whole, device="tt")
+        assert torch.equal(op(x.to("tt"), dim=1, out=out).cpu(), want)
+
+
 def test_a_result_is_of_the_inputs_type_first():
     """A sum of bytes goes round at 256, whatever it is then stored in."""
     x = torch.tensor([200, 7], dtype=torch.uint8)

@@ -35,7 +35,11 @@ namespace knn::face {
             fit(out, left(self, dims, keep));
             const DType held = held_as(out.scalar_type());
             const bool float_in = is_float(held_as(self.scalar_type()));
-            Input in = input(self);
+            const bool adds = op == ReduceOp::sum || op == ReduceOp::prod;
+            // as torch: whole numbers are made of the elements, not of their sum
+            const bool cut = adds && float_in && !is_float(held);
+            const T from = cut ? self.to(out.scalar_type()) : self;
+            Input in = input(from);
             if (
                 is_float(held) && !float_in && op != ReduceOp::argmax &&
                 op != ReduceOp::argmin
