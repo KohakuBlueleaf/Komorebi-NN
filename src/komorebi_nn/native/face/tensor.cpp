@@ -927,7 +927,19 @@ namespace knn::face {
         keep_everywhere(dst, st.everywhere);
     }
 
+    Reads& current_reads() {
+        thread_local Reads reads;
+        return reads;
+    }
+
     void fit(const at::Tensor& out, at::IntArrayRef sizes) {
+        const Reads& reads = current_reads();
+        if (
+            out.sizes() != sizes && reads.among != nullptr &&
+            reads.among(reads.args, out)
+        ) {
+            throw InputResized{};
+        }
         at::native::resize_output(out, sizes);
     }
 

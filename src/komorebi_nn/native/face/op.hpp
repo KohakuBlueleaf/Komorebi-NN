@@ -3,6 +3,8 @@
 // shapes.
 #pragma once
 
+#include <algorithm>
+#include <deque>
 #include <sstream>
 
 #include <ATen/core/dispatch/Dispatcher.h>
@@ -77,24 +79,90 @@ namespace knn::face {
                 );
         }
 
-        // Sets current_op() for its lifetime.
+        // Whether `t` is an input: not one of a kernel's Tensor&, its results.
+        template <class T>
+        bool reads(const T& input, const at::Tensor& t) {
+            if constexpr (std::is_same_v<T, at::Tensor>) {
+                return input.is_same(t);
+            } else if constexpr (std::is_same_v<T, std::optional<at::Tensor>>) {
+                return input && input->is_same(t);
+            } else if constexpr (
+                std::is_same_v<T, at::TensorList> ||
+                std::is_same_v<T, at::ITensorListRef>
+            ) {
+                return std::any_of(
+                    input.begin(), input.end(), [&](const at::Tensor& x) {
+                        return x.is_same(t);
+                    }
+                );
+            }
+            return false;
+        }
+
+        // Sets current_op() and current_reads() for its lifetime.
         struct Scope {
             const char* before;
+            const Reads read;
 
-            explicit Scope(const char* op) : before(std::exchange(current_op(), op)) {
+            explicit Scope(const char* op, Reads reads = {}) :
+                before(std::exchange(current_op(), op)),
+                read(std::exchange(current_reads(), reads)) {
             }
 
             ~Scope() {
                 current_op() = before;
+                current_reads() = read;
             }
         };
 
     }  // namespace naming
 
+    // f(args...) where a result is an input that takes other sizes: its results are
+    // made anew, and then given to those asked for.
+    template <class R, class... Args, class F>
+    R made_anew(const F& f, Args&... args) {
+        std::deque<std::pair<at::Tensor*, at::Tensor>> results;
+        const auto anew = [&]<class T>(std::type_identity<T>, auto& arg) -> auto& {
+            if constexpr (std::is_same_v<T, at::Tensor&>) {
+                results.emplace_back(&arg, blank({0}, arg.scalar_type()));
+                return results.back().second;
+            } else {
+                return arg;
+            }
+        };
+        f(anew(std::type_identity<Args>{}, args)...);
+        for (const auto& [given, made] : results) {
+            given->resize_(made.sizes());
+            given->copy_(made);
+        }
+        const auto kept = []<class T>(std::type_identity<T>, auto& arg) {
+            if constexpr (std::is_same_v<T, at::Tensor&>) {
+                return std::tuple<at::Tensor&>(arg);
+            } else {
+                return std::tuple<>();
+            }
+        };
+        const auto all = std::tuple_cat(kept(std::type_identity<Args>{}, args)...);
+        if constexpr (std::is_same_v<R, at::Tensor&>) {
+            return std::get<0>(all);
+        } else if constexpr (std::is_convertible_v<decltype(all), R>) {
+            return all;
+        }
+        throw InputResized{};  // no out= form
+    }
+
     template <class R, class Numbers, class... Args, class F>
     auto named(const char* op, F f) {
         return [op, f](Args... args) -> R {
-            naming::Scope scope(op);
+            const auto among = [&](const at::Tensor& t) {
+                return (
+                    (!std::is_same_v<Args, at::Tensor&> && naming::reads(args, t)) ||...
+                );
+            };
+            const auto ask = [](const void* f, const at::Tensor& t) {
+                return (*static_cast<decltype(&among)>(f))(t);
+            };
+            naming::Scope scope(op, {ask, &among});
             auto shapes = [&] {
                 std::ostringstream s;
                 (naming::add(s, args), ...);
@@ -102,6 +170,11 @@ namespace knn::face {
             };
             try {
                 return kept::called<R, Numbers, Args...>(op, f, args...);
+            } catch (const InputResized&) {
+                if constexpr ((std::is_same_v<Args, at::Tensor&> || ...)) {
+                    return made_anew<R, Args...>(f, args...);
+                }
+                throw;
             } catch (const Unsupported&) {
                 return naming::on_cpu<R, Args...>(op, std::forward<Args>(args)...);
             } catch (const OutOfMemory& e) {
