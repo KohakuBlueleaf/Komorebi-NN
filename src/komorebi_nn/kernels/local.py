@@ -6,7 +6,7 @@ from pathlib import Path
 
 import komorebi as km
 
-RARE_STEPS = Path(__file__).with_name("map") / "functions.cpp"
+MAP = Path(__file__).with_name("map")
 
 
 def arena_bytes(cards):
@@ -16,11 +16,14 @@ def arena_bytes(cards):
 
 
 def with_rare_steps(program):
-    """`program`, a Local, with the code of a map's rare steps as an overlay: compute's
-    part alone, which `map` loads and calls. Its number comes after the handlers'."""
+    """`program`, a Local, with the code of a map's rare steps as two overlays:
+    compute's part alone, which `map` loads and calls. Their numbers, one after the
+    other, come after the handlers'."""
     number = max(each.number for each in program.overlays.values()) + 1
     program.defines["NN_RARE_STEPS"] = str(number)
-    return program.overlay("rare_steps", {"compute": RARE_STEPS}, number)
+    program.overlay("rare_steps", {"compute": MAP / "functions.cpp"}, number)
+    special = {"compute": MAP / "special.cpp"}
+    return program.overlay("special_steps", special, number + 1)
 
 
 class Local(
@@ -352,10 +355,12 @@ class Local(
             const nn::Way way(movement, left_a, freed, drained);
             // Without a part for this mover a load() looks at all five again: 1 us.
             const uint32_t control = movement.args().control;
-            const uint32_t number = NN_RARE_STEPS + KM_OVERLAY_SHIFT;
-            const auto load = [&] {
-                return km::overlay_members_held(control, number) ||
-                    km::Overlay(movement, NN_RARE_STEPS).load();
+            const auto load = [&](uint32_t which) {
+                const uint32_t number = NN_RARE_STEPS + which;
+                return (
+                    km::overlay_members_held(control, number + KM_OVERLAY_SHIFT) ||
+                    km::Overlay(movement, number).load()
+                );
             };
             const auto before = [&] {
                 return nn::wait_before(movement, command);

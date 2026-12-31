@@ -5,6 +5,8 @@
 #include <map>
 #include <set>
 
+#include "kernels/plan/map.hpp"
+
 namespace knn {
 
     namespace {
@@ -78,6 +80,23 @@ namespace knn {
             return out;
         }
 
+        // Whether a core would need both overlays of rare steps, which no map can have.
+        bool in_two_overlays(const Program& p) {
+            bool rare = false, special = false;
+            for (const Step& s : p.steps) {
+                const bool leaf = s.op == Op::input || s.op == Op::index;
+                const bool drawn = s.op >= Op::draw_bits && s.op <= Op::draw_normal;
+                if (leaf || drawn) {
+                    rare = rare || s.op == Op::draw_normal;
+                    continue;
+                }
+                const auto op = static_cast<nn::plan::Op>(s.op);  // numbered alike
+                const uint8_t code = nn::plan::code_of(op, s.kind == Kind::i);
+                (nn::special_step(code) ? special : rare) |= nn::rare_step(code);
+            }
+            return rare && special;
+        }
+
     }  // namespace
 
     std::optional<Joint> joined(
@@ -143,7 +162,7 @@ namespace knn {
         } catch (const Error&) {  // more than a program holds
             return std::nullopt;
         }
-        if (made.program.registers > registers) {
+        if (made.program.registers > registers || in_two_overlays(made.program)) {
             return std::nullopt;
         }
         if (folds) {

@@ -1,6 +1,7 @@
 """Every step of a map has its code in one place: always in a core's memory
-(map/ops.hpp), or in the overlay (map/functions.hpp) where rare_step names it. A step in
-neither would leave its register as it was, and say nothing."""
+(map/ops.hpp), or in the overlay that rare_step or special_step names
+(map/functions.hpp, map/special.hpp). A step in none would leave its register as it
+was, and say nothing."""
 
 import re
 
@@ -17,11 +18,11 @@ def test_each_step_has_its_code_in_one_place():
     listed = text.split("enum Code : uint8_t {")[1].split("kCodes")[0]
     codes = re.findall(r"\bk\w+", listed)
     leaves = codes.index("kDrawBelow") + 1  # no cases: an element's place, a draw
-    always, rare = cases("ops.hpp"), cases("functions.hpp")
+    files = [cases(f"{name}.hpp") for name in ("ops", "functions", "special")]
     lib = library()
     for number, code in enumerate(codes):
-        named = bool(lib.nn_rare_step(number))
+        named = lib.nn_rare_step(number)
         if number < leaves:
             assert named == (code == "kDrawNormal"), code  # its words are ops.hpp's
         else:
-            assert (code in always, code in rare) == (not named, named), code
+            assert [code in file for file in files] == [n == named for n in range(3)]

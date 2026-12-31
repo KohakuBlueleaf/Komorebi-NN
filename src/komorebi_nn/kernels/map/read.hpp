@@ -294,9 +294,9 @@ namespace nn {
             this->begin(areas_.end, block_.head->outputs);
         }
 
-        // The outputs' pages that core `rank` of `size` makes. `load` brings the code
-        // of rare steps; compute waits for it once it has the block. before() lets the
-        // first read be asked for. False: it gave up.
+        // The outputs' pages that core `rank` of `size` makes. load(n) brings the n-th
+        // overlay of rare steps; compute waits for it once it has the block. before()
+        // lets the first read be asked for. False: it gave up.
         template <typename Load, typename Before>
         bool run(uint32_t rank, uint32_t size, Load load, Before before) {
             const MapHead& head = *block_.head;
@@ -304,7 +304,7 @@ namespace nn {
             if (!give(core_, tokens_.work, arena_ + kBlockAt | kWorkBlock)) {
                 return false;
             }
-            if ((head.asks & kRareCode) && !load()) {
+            if ((head.asks & kRareCode) && !load(rare_overlay(head.asks))) {
                 return false;
             }
             const MapShare share = share_of(head, rank, size);
@@ -687,8 +687,8 @@ namespace nn {
     }
 
     // Mover A's part of `map`. batches: its bytes of the arena's `all`, 0: it needs
-    // all; as_they_are: the block is of PageParts; odd: PageMover's. before(): waits for
-    // the commands whose pages this one reads or writes over (common/leave.hpp).
+    // all; as_they_are: the block is of PageParts; odd: PageMover's. before(): waits
+    // for the commands whose pages this one reads or writes over (common/leave.hpp).
     template <typename Core, typename Way, typename Load, typename Before>
     __attribute__((noinline)) bool read_map(
         Core& core,

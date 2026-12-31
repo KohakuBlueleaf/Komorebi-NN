@@ -194,7 +194,7 @@ namespace nn {
     };
 
     // The work after the block, to its end; `Pages` is a MapCompute or a FoldCompute,
-    // `rare` the overlay of a map's rare steps (0: none is asked for).
+    // `rare` the first overlay of a map's rare steps (0: none is asked for).
     template <typename Pages>
     __attribute__((noinline)) void run_batches(
         km::Compute& compute,
@@ -204,9 +204,10 @@ namespace nn {
         uint32_t rare
     ) {
         Pages map(Block(at), at - kBlockAt);
-        km::Overlay code(compute, rare);
+        const uint8_t asks = reinterpret_cast<const MapHead*>(at)->asks;
+        km::Overlay code(compute, rare + rare_overlay(asks));
         if constexpr (Pages::kAllSteps) {
-            if (reinterpret_cast<const MapHead*>(at)->asks & kRareCode) {
+            if (asks & kRareCode) {
                 if (!code.load()) {
                     return;
                 }

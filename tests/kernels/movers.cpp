@@ -873,16 +873,18 @@ const char* nn_run_pages(
                     odd,
                     rank,
                     one[0],
-                    [] {
+                    [](uint32_t) {
                         return false;
                     },
                     [&] {  // now and then all cores must have left the ones before
                         const uint32_t number = tile.ended[0];
                         tile.passed = number + 1;
                         return number % 3 != 0 || core.wait([&] {
-                            return std::all_of(tiles, tiles + most, [&](const Tile& one) {
-                                return one.ended[2] >= number;
-                            });
+                            return std::all_of(
+                                tiles, tiles + most, [&](const Tile& one) {
+                                    return one.ended[2] >= number;
+                                }
+                            );
                         });
                     }
                 );

@@ -95,6 +95,11 @@ def scaled(x):
     return gate, torch.where(keep, gate * mean + b, a) * level.float()
 
 
+def special(x):
+    """Maps whose code is two overlays, which no map has both of."""
+    return ((x.abs() + 1).lgamma() * 0.1).tan() + (x.tanh() * 0.9).erfinv().sinh()
+
+
 def rewritten(x):
     """A map's operands written after it, by calls that write in place."""
     held = x * 2 + 1
@@ -226,6 +231,7 @@ CASES = {
     "dropouts, trained": (Dropouts, [(4, 16, 64)], True),
     "joined": (lambda: joined, [(4, 16, 64)], False),
     "scaled": (lambda: scaled, [(4, 16, 64)], False),
+    "functions of two overlays": (lambda: special, [(4, 16, 64)], False),
     "written after a map": (lambda: rewritten, [(4, 16, 64)], False),
     "sums": (lambda: summed, [(4, 16, 64)], False),
     "norms and their ends": (norms, [(2, 4, 32, 32)], False),

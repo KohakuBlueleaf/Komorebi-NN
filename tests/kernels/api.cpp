@@ -348,9 +348,10 @@ const char* nn_message() {
     return message.c_str();
 }
 
-// Whether a step's code is the overlay's (codes.h).
+// Which overlay a step's code is in (codes.h): 0 none, 1 the rare steps', 2 the
+// special ones'.
 int nn_rare_step(uint32_t code) {
-    return nn::rare_step(code);
+    return nn::rare_step(code) + nn::special_step(code);
 }
 
 // Both plan the call in `words` and return how many commands it has; -1: refused.
@@ -616,7 +617,7 @@ int nn_host_run(uint32_t kernel, uint32_t cores, const uint8_t* block, uint32_t 
             fine = reader.run(
                 rank,
                 cores,
-                [] {
+                [](uint32_t) {
                     return true;
                 },
                 [] {

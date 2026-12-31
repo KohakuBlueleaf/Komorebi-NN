@@ -184,6 +184,12 @@ namespace nn {
         );
     }
 
+    // Those of them in an overlay of their own (special.hpp): a program has steps of
+    // one of the two overlays.
+    constexpr bool special_step(uint8_t code) {
+        return code >= kErfinv && code <= kDigamma;
+    }
+
     // The steps that keep a value of their own in register c.
     constexpr bool needs_spare(uint8_t code) {
         return (

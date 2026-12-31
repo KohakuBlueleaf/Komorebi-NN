@@ -1290,12 +1290,22 @@ namespace nn::plan {
                 read.item += lowered.scalars.size();
             }
         }
-        const bool rare = std::any_of(
-            lowered.steps.begin(), lowered.steps.end(), [](const MapStep& step) {
-                return rare_step(step.code);
+        head.asks = lowered.registers > 4 ? kOneBank : 0;
+        for (const MapStep& step : lowered.steps) {
+            if (!rare_step(step.code)) {
+                continue;
             }
-        );
-        head.asks = (lowered.registers > 4 ? kOneBank : 0) | (rare ? kRareCode : 0);
+            const uint8_t which = (
+                kRareCode | (special_step(step.code) ? kSpecialCode : 0)
+            );
+            if ((head.asks & kRareCode) && (head.asks & ~kOneBank) != which) {
+                throw std::invalid_argument(
+                    "a map has erfinv, lgamma or digamma beside another function whose "
+                    "code is an overlay: make them two maps"
+                );
+            }
+            head.asks |= which;
+        }
         head.tiles = to.tiles;
         head.placed = lowered.placed;
         head.pages = side.pages;

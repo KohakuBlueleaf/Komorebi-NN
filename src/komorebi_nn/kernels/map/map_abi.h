@@ -24,9 +24,15 @@ namespace nn {
 
     // What a program asks for beside its operands.
     enum Ask : uint8_t {
-        kOneBank = 1,   // more than four registers: they are one bank, not two
-        kRareCode = 2,  // a rare_step: its code loaded first
+        kOneBank = 1,      // more than four registers: they are one bank, not two
+        kRareCode = 2,     // a rare_step: its code loaded first
+        kSpecialCode = 4,  // and it is a special_step's
     };
+
+    // Which overlay after the first of a map's rare steps such a program has.
+    constexpr uint32_t rare_overlay(uint8_t asks) {
+        return asks & kSpecialCode ? 1 : 0;
+    }
 
     struct MapHead {
         uint8_t inputs, outputs, steps, scalars;

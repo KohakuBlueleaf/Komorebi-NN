@@ -36,8 +36,10 @@ program of a load at once: as three programs, each with its own slots, they took
   always there. A new family is an overlay unless a model's step changes to it at most of its
   calls.
 - An overlay need not be a handler. The functions a map seldom calls (`rare_step`, `map/codes.h`:
-  powers, inverse and hyperbolic trigonometry, `erf`, `erfinv`, `lgamma`, remainders, roundings,
-  shifts) are math's part alone (`with_rare_steps`, `local.py`), 22.9 KB in the same place.
+  powers, inverse and hyperbolic trigonometry, `erf`, remainders, roundings, shifts, normal
+  numbers) are math's part alone (`with_rare_steps`, `local.py`), 19.8 KB in the same place, and
+  `erfinv`, `lgamma` and `digamma` (`special_step`) another such overlay, 7.2 KB. In one they were
+  the largest part of math's, and cost every core 4 KB.
 - One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
   (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
   is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
@@ -355,7 +357,8 @@ One build runs every program: math reads the steps from the block, page by page.
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The code of a
 rare step is in an overlay: the planner marks such a program (`kRareCode`), mover A loads the
 overlay once compute has the block, and math calls it for that step alone, so a program may mix
-rare steps with any others. Which steps are rare was counted over some twenty models and training
+rare steps with any others. Only those of the two overlays do not mix: the planner refuses such a
+program, and maps that would be one are not joined. Which steps are rare was counted over some twenty models and training
 steps; `erfc` (GELU in fp32), `expm1` (a fused AdamW), `tanh`, `sin` and `cos` are not. The
 commonest ones (add, subtract, multiply, copy, the rounding to bf16) are recorded in the
 vector unit's replay buffer, which takes them at an instruction a cycle.

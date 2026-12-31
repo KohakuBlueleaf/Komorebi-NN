@@ -27,6 +27,10 @@ def classes(x):
 
 
 CALLS = {
+    # their code is two overlays, which no map has both of
+    "a gamma and an arc": lambda x: (
+        (x.abs() + 1).lgamma().atan() + (x.tanh() * 0.9).erfinv().sinh()
+    ),
     "dropout in eval": lambda x: F.dropout(x * 2, 0.1, False),
     "dropout of nothing": lambda x: F.dropout(x * 2, 0.0, True),
     "dropout": lambda x: F.dropout(x * 2, 0.5, True) * 0 + x,
