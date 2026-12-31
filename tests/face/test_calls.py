@@ -155,6 +155,27 @@ def test_a_value_a_channel_spread_over_pixels_lies_as_images_do(close):
         close(spread(y) * other.to("tt"), spread(x) * other)
 
 
+@pytest.mark.parametrize("dim", [0, 1, 2])
+def test_pieces_that_follow_one_another_are_one(close, dim):
+    """All of a tensor joined again is that tensor, until one of the two is written."""
+    x = torch.randn(6, 64, 96)
+    y = x.to("tt") * 1
+    whole = torch.cat(y.chunk(3, dim), dim)
+    again = torch.stack(y.unbind(dim), dim)
+    y.add_(1)
+    whole.mul_(2)
+    close(y, x + 1)
+    close(whole, x * 2)
+    close(again, x)
+    a, b, c = x.chunk(3, dim)
+    p, q, r = again.chunk(3, dim)
+    close(torch.cat([p, q, p, r], dim), torch.cat([a, b, a, c], dim))
+    close(torch.cat([r, q, p], dim), torch.cat([c, b, a], dim))
+    close(
+        torch.stack(again.unbind(dim)[::2], dim), torch.stack(x.unbind(dim)[::2], dim)
+    )
+
+
 @pytest.mark.parametrize(
     "tokens, heads, width", [(64, 4, 64), (50, 3, 32), (32, 6, 50)]
 )

@@ -64,6 +64,9 @@ view of it that has the asked shape.
 - The call makes another order where a value belongs to a part of a line, as one a head does: a `mean` over a head's
   width, and `x * scale` after it. They run heads first (`heads_first`: [B, H, T, D] for [B, T, H, D]), where the heads
   are whole tiles, and the result lies so, which is how attention reads it.
+- Parts of a `concat` that follow one another in one storage are one part (`goes_on`): the pieces of a `chunk` or an
+  `unbind`, the norms that `_foreach_norm` makes side by side, 72 a command. All of a tensor is that tensor, shared until
+  one of the two is written, as a `clone` is. `clip_grad_norm_` stacks a number a weight: 80 of them are two moves.
 - With no operand as large as the result nothing is there to follow: `over_pixels` below, else row-major in tiles.
 - Which card holds a result (`place_beside`), and the shape a storage gets when a view of it does not fit
   (`laid_as`), are not of this rule: they ask where a value is, not in what order.

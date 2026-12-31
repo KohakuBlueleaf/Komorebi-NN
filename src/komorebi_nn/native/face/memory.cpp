@@ -499,8 +499,10 @@ namespace knn::face {
             bool non_blocking,
             std::optional<at::MemoryFormat> format
         ) {
-            return at::native::_to_copy(
-                self, dtype, layout, device, pin, non_blocking, format
+            return (
+                at::native::_to_copy(
+                    self, dtype, layout, device, pin, non_blocking, format
+                )
             );
         }
 
@@ -731,7 +733,11 @@ namespace knn::face {
                 parts.push_back(elements(t));
             }
             dim = at::maybe_wrap_dim(dim, kept[0].dim());
-            settle(out, bridge().concat(parts, static_cast<int>(dim)));
+            const Input all = bridge().concat(parts, static_cast<int>(dim));
+            if (all.base.storage == storage_of(kept[0]).base.base.storage) {
+                share(storage_of(kept[0]), storage_of(out));  // the pieces of a whole
+            }
+            settle(out, all);
             return out;
         }
 
@@ -740,7 +746,6 @@ namespace knn::face {
         T stack(at::TensorList tensors, int64_t dim) {
             TORCH_CHECK(!tensors.empty(), "stack expects a non-empty TensorList");
             std::vector<T> parts;
-            bool beside = tensors[0].dim() == 0;  // places side by side of one tensor
             for (const T& t : tensors) {
                 TORCH_CHECK(
                     t.sizes() == tensors[0].sizes(),
@@ -749,16 +754,7 @@ namespace knn::face {
                     " and ",
                     t.sizes()
                 );
-                beside = (
-                    beside && t.is_alias_of(tensors[0]) &&
-                    t.scalar_type() == tensors[0].scalar_type() &&
-                    t.storage_offset() ==
-                        tensors[0].storage_offset() + int64_t(parts.size())
-                );
                 parts.push_back(t.unsqueeze(dim));
-            }
-            if (beside) {
-                return tensors[0].as_strided({int64_t(parts.size())}, {1}).clone();
             }
             return at::cat(parts, dim);
         }
