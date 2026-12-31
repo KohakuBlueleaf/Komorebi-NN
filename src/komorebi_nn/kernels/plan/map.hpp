@@ -964,8 +964,9 @@ namespace nn::plan {
     }
 
     // How a composed input's pages come again, from the loops of its walk that stay on
-    // one element; turn 0: they do not. Such a loop then covers its last page whole.
-    inline Repeat repeat_of(Move& move, int64_t pages) {
+    // one element; turn 0: they do not. Such a loop then covers its last page whole. Of
+    // several the one that saves most of the `share` pages side by side of a core.
+    inline Repeat repeat_of(Move& move, int64_t pages, int64_t share) {
         struct Span {
             int64_t step, size;
         };
@@ -998,6 +999,12 @@ namespace nn::plan {
                 }
             };
             axis(c, move.loops_c, 1);
+            for (uint32_t i = move.loops_c; i-- > 0;) {  // heads side by side
+                const int64_t to = c[i].to;
+                if (stays(c[i]) && to > 0 && to % 32 == 0) {
+                    spans.push_back({to / 32, c[i].size});
+                }
+            }
             axis(r, move.loops_r, move.to.wide);
             for (uint32_t i = move.loops_m; i-- > 0;) {
                 if (stays(move.loops[i])) {
@@ -1008,6 +1015,7 @@ namespace nn::plan {
         }
         Repeat best{};
         double most = 1.5;  // pages for each distinct one
+        double near = 1.5;  // of a core's
         for (size_t i = 0; i < spans.size(); ++i) {
             Span span = spans[i];
             while (i + 1 < spans.size() && spans[i + 1].step == span.step * span.size) {
@@ -1028,7 +1036,12 @@ namespace nn::plan {
             const int64_t period = span.step / part, turn = period * span.size;
             const uint32_t wraps = turn % units != 0;
             const double again = double(turn) / units / (period + wraps);
-            if (again > most && period < UINT16_MAX && turn <= UINT32_MAX) {
+            const double held = (
+                double(std::min(turn / units, share)) / (period + wraps)
+            );
+            const bool gains = held > near || (near == 1.5 && again > most);
+            if (gains && period < UINT16_MAX && turn <= UINT32_MAX) {
+                near = std::max(near, held);
                 most = again;
                 best = {
                     static_cast<uint32_t>(turn),
@@ -1206,7 +1219,7 @@ namespace nn::plan {
             }
             move.from.line = std::min(line_of(move, 8), kPageShift);
             const int64_t pages = pages_of(place.store);
-            const Repeat repeat = repeat_of(move, pages);
+            const Repeat repeat = repeat_of(move, pages, band_ == 0 ? share_ : 1);
             const MapLoops loops{
                 static_cast<uint8_t>(move.loops_m),
                 static_cast<uint8_t>(move.loops_r),
@@ -1443,8 +1456,8 @@ namespace nn::plan {
                 period = std::max(double(turn.to) / kPageItems, 1.0);
                 again = double(turn.to) * turn.size / kPageItems / period;
             } else if (turn.to < width) {
-                period = 1;
-                again = double(turn.to) * turn.size / 32;
+                period = std::max(double(turn.to) / 32, 1.0);
+                again = double(turn.to) * turn.size / 32 / period;
             } else if (turn.to < matrix) {
                 period = double(parts_of(width, 32));
                 again = double(turn.to / width) * turn.size / 32;

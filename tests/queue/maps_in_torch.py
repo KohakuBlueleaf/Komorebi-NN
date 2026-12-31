@@ -3,8 +3,10 @@ docs/internals/kernels.md, integers exactly; then what an addition costs. Withou
 KOMOREBI_NN_DEVICE=host."""
 
 import argparse
+import itertools
 import time
 
+import komorebi as km
 import torch
 
 import komorebi_nn
@@ -197,6 +199,35 @@ def elements(how):
     return wrong
 
 
+@komorebi_nn.kernel
+@km.tile_function
+def less(x, a, b):
+    return x * a - x * b
+
+
+HEADS = ((2, 300, 24, 128), (8, 33, 4, 32), (64, 20, 3, 64), (1, 2000, 12, 96))
+
+
+def heads(how):
+    """Maps of heads side by side and what is equal over some of their dims, whose pages
+    a core makes once and keeps, that are off."""
+    wrong = []
+    for (b, s, h, d), dtype in itertools.product(HEADS, FLOATS):
+        sizes = ((b, s, h * d), (s, 1, d), (b, s, 1, d), (b, 1, h, d), (s, h, 1))
+        host = [torch.randint(-40, 41, size).double() / 8 for size in sizes]
+        here = placed([t.to(dtype) for t in host], how)
+        (x, *rest), (right, *others) = here, host
+        x, right = x.view(b, s, h, d), right.view(b, s, h, d)
+        for size, y, z in zip(sizes[1:], rest, others, strict=True):
+            if bad := off((x * y).cpu(), right * z, 2):
+                wrong.append(f"{[b, s, h, d]} * {list(size)} of {dtype} ({bad})")
+        both, exact = less(x, *rest[:2]), right * others[0] - right * others[1]
+        if bad := off(both.cpu(), exact, 2):
+            wrong.append(f"{[b, s, h, d]}, two products, of {dtype} ({bad})")
+    print(f"heads side by side, {how}: wrong {wrong}", flush=True)
+    return wrong
+
+
 def cost(count):
     """Microseconds of x + y: waited for, in a chain, and to give it."""
     for shape in ((32, 32), (1024, 1024)):
@@ -244,6 +275,7 @@ def main():
             wrong += compare(dtype, how)
         wrong += casts(how)
         wrong += elements(how)
+        wrong += heads(how)
     print(f"compared after {time.perf_counter() - began:.1f} s", flush=True)
     cost(options.count)
     print(komorebi_nn.counters())

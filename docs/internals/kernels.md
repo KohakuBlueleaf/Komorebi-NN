@@ -449,6 +449,12 @@ every line of an image) is composed once a core and kept in the same way, up to 
 page is overwritten only when no batch under way reads it. A product and the sum that alone reads
 it are one step, rounded once.
 
+Pages may come again in several ways at once, a rotary embedding's cosines for each head and for
+each batch. The planner keeps by the one that saves most of a core's own share (`repeat_of`,
+plan/map.hpp): of 2 x 4,396 x 24 heads of 128 side by side a core then composes some 12 pages of
+the cosines and not all its 220. In microseconds on one card, before and now: `x c` 446 and 363,
+`x c + x s` as one formula 805 and 330, where `-x` takes 277.
+
 A row that has to be composed has as many different pages as the output has tile columns, and a
 core that takes whole tile rows would compose each of them for one use. So where it is quicker by
 the same estimate as a reduction's, a core takes a band: some neighbouring tile columns of many
