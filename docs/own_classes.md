@@ -1,6 +1,6 @@
 ---
 title: From a formula to a class
-summary: What a class of Komorebi gets on the card, how to divide the work of one among the cores, three kernels with their times, a poor division beside a good one, and what each refusal means.
+summary: What a class of Komorebi gets on the card, how to divide the work of one among the cores, kernels with their times, a product written as a thread whose division is made for you, the same one by hand, and what each refusal means.
 ---
 
 # From a formula to a class
@@ -15,7 +15,8 @@ another, `bfloat16` on one card.
 | a formula, and beside it a sum, a product or a softmax that torch has | the formula and torch's call |
 | each step from the step before | a class: [a recurrence](#each-step-from-the-one-before) |
 | a sum over a row inside the arithmetic | a class: [a norm](#a-sum-along-a-row) |
-| products that share an input, with nothing written between | a class: [a gated product](#dividing-the-work) |
+| products that share an input, and something of their results, with nothing written between | a class with a thread: [a gated product](#products-said-as-a-thread) |
+| full control of which core does what | a class with a handler: [the same product by hand](#dividing-the-work) |
 
 A call of a class costs about 30 µs more than a call of a formula, whatever it does: its code is put on the cores and
 taken off again. A class is for work of a hundred microseconds and more, or for what torch can only do in a loop.
@@ -99,10 +100,84 @@ Torch has a kernel for the plain norm, and it is as good or better: 56 µs for t
 
 Torch's two calls write the normed tensor to the card's memory and read it again; the class does not.
 
+## Products said as a thread
+
+`y = (x @ a) * silu(x @ b)`, a gated product. A class may have a **thread** instead of a handler: it says what one tile
+of the result is, and Komorebi divides the work.
+
+```python
+import komorebi as km
+import komorebi_nn
+
+@km.tile_function
+def gated(up, gate):
+    return up * km.silu(gate)
+
+class GatedProduct(km.Program):
+    K = km.constant()  # tiles
+    x: km.Tensor
+    a: km.Tensor
+    b: km.Tensor
+    y: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        up = km.Held[km.fp32, 32, 32]()
+        gate = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            up += self.x.tiles[i, k] @ self.a.tiles[k, j]
+            gate += self.x.tiles[i, k] @ self.b.tiles[k, j]
+        self.y.tiles[i, j] = gated(up, gate)
+
+product = komorebi_nn.kernel(
+    GatedProduct, y=lambda x, a, b: (x.shape[0], a.shape[1]), K=lambda x, a, b: x.shape[1] // 32)
+```
+
+What the cores share follows from the indices. `x.tiles[i, k]` does not name `j`, so one core reads it and hands it to
+all that make a tile of row `i`; the weights go the other way. Both products use the same `x`, which is read once. How
+many threads a core takes, how much of the loop goes in one step, and in how many rounds where the sums do not fit a
+core's memory, is chosen from the shapes. `print(product.planned(x, a, b).made[0].report())` says all of it.
+
+After the loop, the stored tile may use more tensors: `self.r.tiles[i, j]`, a residual; `self.g.tiles[0, j].row()`, one
+row for all, read once:
+
+```python
+        self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
+```
+
+[own_kernel_thread.py](../examples/own_kernel_thread.py) runs both, and
+[Komorebi's page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/reference/thread-programs.md#regular-threads)
+has the whole form. Microseconds a call, one job, the three in turns; "alone" is the thread's own command in
+Komorebi, without what a call of a class has around it, here 45 to 85 µs:
+
+| `x` | weights | the thread | alone | [by hand](#dividing-the-work) | `(x @ a) * F.silu(x @ b)` |
+|---|---|---|---|---|---|
+| 64 x 1,024 | 1,024 x 2,048 | 121 | 66 | 149 | **59** |
+| 320 x 1,024 | 1,024 x 2,048 | 115 | 69 | 149 | **86** |
+| 1,024 x 1,024 | 1,024 x 2,048 | **139** | 90 | 176 | 159 |
+| 4,096 x 1,024 | 1,024 x 2,048 | **312** | 267 | **311** | 451 |
+| 16,384 x 1,024 | 1,024 x 2,048 | **1,091** | 1,026 | **1,091** | 1,585 |
+| 4,096 x 512 | 512 x 4,096 | **445** | 397 | 449 | 809 |
+| 320 x 2,048 | 2,048 x 640 | 85 | 39 | 161 | **59** |
+
+| `r + (x @ w) * g`, weights 1,024 x 2,048, rows of `x` | 64 | 320 | 1,024 | 4,096 | 16,384 |
+|---|---|---|---|---|---|
+| the thread | 86 | 90 | **101** | **214** | **708** |
+| alone | 43 | 44 | 57 | 167 | 625 |
+| torch's calls | **37** | **58** | 123 | 390 | 1,334 |
+
+The thread is as fast as the class by hand or faster at each of these sizes. Below some 500 rows torch's calls win. Part
+of that is the call: at 320 rows the thread alone takes less than torch's calls. At 64 it does not, for want of cores: 2
+rows of tiles by 64 columns go on 2 x 10 of them, and those 20 read all of both weights.
+
+What a thread cannot say is a sum along a row of its result, several results, or anything kept from one call to the
+next. That is a handler.
+
 ## Dividing the work
 
-`y = (x @ a) * silu(x @ b)`, a gated product, `x` of `[n, 1024]` and both weights of `[1024, 2048]`. Two divisions of
-the same arithmetic, and both give the right numbers.
+With a handler you say what each core does. It is more to write, and everything is yours to decide. The gated product
+again, `x` of `[n, 1024]` and both weights of `[1024, 2048]`: two divisions of the same arithmetic, and both give the
+right numbers.
 
 **The poor one.** A core makes one column of tiles of `y`. It keeps its column of `a` and `b` in its own memory, and
 streams `x` past them. It is the first that comes to mind, short, and everything the core needs again is kept:
@@ -140,7 +215,7 @@ class ByColumn(km.Program):
 | rows | 64 | 1,024 | 16,384 |
 |---|---|---|---|
 | a column a core | 101 | 719 | **10,611** |
-| `(x @ a) * F.silu(x @ b)` | 71 | 165 | 1,500 |
+| `(x @ a) * F.silu(x @ b)` | 59 | 159 | 1,585 |
 
 Seven times slower than torch's calls, and no line of it looks wrong. Count what is read from the card's memory: 64
 cores have a column, and each reads all of `x`, twice. At 16,384 rows `x` is 32 MiB, so 4 GiB are read, and in 10.6 ms
@@ -210,12 +285,13 @@ product = komorebi_nn.kernel(
 
 | rows | 64 | 1,024 | 16,384 |
 |---|---|---|---|
-| a block a core | 139 | 165 | **1,082** |
+| a block a core | 149 | 176 | **1,091** |
 | a column a core | 101 | 719 | 10,611 |
-| `(x @ a) * F.silu(x @ b)` | 71 | 165 | 1,500 |
+| `(x @ a) * F.silu(x @ b)` | 59 | 159 | 1,585 |
 
 It beats torch's calls where there is much to do, because `x` goes past both weights at once and the two products are
 not written between. At 64 rows it loses: that is 2 rows of tiles, so 2 of the 10 rows of cores have work of their own.
+[The thread](#products-said-as-a-thread) divides 64 rows better and is level with it at 16,384.
 
 ### What to ask before writing
 
