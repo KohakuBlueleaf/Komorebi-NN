@@ -12,7 +12,7 @@ calls below.
 |---|---|
 | `torch.compile(backend="ktt_tt")`, `"ktt_tt_aot"`, `"ktt_fuse"` | the one backend there is, which `torch.compile(model)` takes by itself for a model on tt ([graphs](graphs.md)) |
 | `capture` | accepted; the function runs as it is, on any shape. It does not run its `warmup` calls: a captured training step used to be taken that many times first |
-| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2, except in attention, which has all four; `approx` is accepted, `strict` also lifts the `min_fidelity=` of a `kernel()` |
+| `numerics(fidelity=)`, `numerics_for`, `current_numerics` | as before, and at HiFi4 functions for bf16 are the full ones: HiFi2 without a word, each thread its own scopes, `backward()` with the scope around it. `"LoFi"` runs at HiFi2, except in attention, which has all four; `approx` is accepted, `strict` also lifts the `min_fidelity=` of a `kernel()` |
 | `sdpa_kernel` | accepted; there is one attention kernel |
 | `mesh([0, 1])`, `shard`, `replicate`, `colwise`, `rowwise`, `place`, `placement` | as before |
 | `block_float_`, `block_float_linears`, `DecodeLoop`, `greedy_decode`, `sdpa`, `sdpa_varlen` | as before |

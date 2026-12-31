@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 
 import komorebi_nn as knn
-from komorebi_nn import compiled
+from komorebi_nn import compiled, formula
 from komorebi_nn.turned_halves import turned_halves
 
 BF16, FP32 = torch.bfloat16, torch.float32
@@ -317,6 +317,27 @@ def test_a_graph_finds_turned_halves(close, monkeypatch, turn, found):
     assert seen == [found]
     close(y, z.detach(), 1e-5, 1e-5)
     close(mine.grad, right.grad, 1e-5, 1e-5)
+
+
+def test_which_functions_are_short():
+    """A function takes its form for bf16 where only factors follow it, below HiFi4."""
+
+    def several(h, g):
+        gate = 4.0 * km.tanh(g * 0.25) / km.sigmoid(g + h)
+        return gate * -km.silu(h), 1.0 + km.exp(h), km.exp(km.tanh(h))
+
+    def names(fidelity):
+        function = km.tile_function(several, fidelity=fidelity)
+        steps = formula._steps(function, [True, True])[1]
+        return sorted(
+            name
+            for name, *_ in steps
+            if name.startswith(("silu", "tanh", "sigmoid", "exp"))
+        )
+
+    short = ["exp", "exp_short", "sigmoid_short", "silu_short", "tanh", "tanh_short"]
+    assert names(None) == names("HiFi2") == short
+    assert names("HiFi4") == ["exp", "exp", "sigmoid", "silu", "tanh", "tanh"]
 
 
 def test_what_is_refused():

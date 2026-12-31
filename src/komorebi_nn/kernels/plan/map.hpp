@@ -75,6 +75,9 @@ namespace nn::plan {
         silu_short,
         gelu_short,
         gelu_tanh_short,
+        tanh_short,
+        sigmoid_short,
+        exp_short,
         idiv,
         bit_and,
         bit_or,
@@ -135,7 +138,7 @@ namespace nn::plan {
         if (op == Op::turn_pairs) {
             return kTurnPairs;
         }
-        if (op >= Op::div && op <= Op::gelu_tanh_short) {
+        if (op >= Op::div && op <= Op::exp_short) {
             return kDiv + n - static_cast<uint8_t>(Op::div);
         }
         if (op >= Op::idiv && op <= Op::to_i) {
@@ -148,7 +151,9 @@ namespace nn::plan {
         if (code <= kDrawBelow) {
             return 0;
         }
-        if (code == kWhere || (code >= kMulAdd && code <= kSubMul)) {
+        if (
+            code == kWhere || scaled_step(code) || (code >= kMulAdd && code <= kSubMul)
+        ) {
             return 3;
         }
         const bool two = (
@@ -309,7 +314,7 @@ namespace nn::plan {
                     bytes[step.dst] = false;
                     continue;
                 }
-                const int count = operands_of(code);
+                const int count = scaled_step(code) ? 1 : operands_of(code);
                 const uint8_t given[3] = {step.a, step.b, step.c};
                 uint8_t made[3] = {0, 0, 0};
                 const bool keeps = (
@@ -364,6 +369,13 @@ namespace nn::plan {
                     (some && byte(made[0]) && byte(made[1])) ||
                     (code == kWhere && step.integer && byte(made[1]) && byte(made[2]))
                 );
+                if (scaled_step(code)) {
+                    if (made[0] & kScalarBit) {  // it takes a register
+                        steps.push_back({kCopy, step.dst, made[0], 0, 0});
+                        made[0] = step.dst;
+                    }
+                    made[1] = made[2] = scalar(bits_of(1, false));
+                }
                 steps.push_back({code, step.dst, made[0], made[1], made[2]});
                 short_f[step.dst] = stays;
                 bytes[step.dst] = made_byte;
@@ -371,8 +383,10 @@ namespace nn::plan {
             finish(outputs, short_f, bytes);
             belows();
             drops();
+            factors();
             fuse();
             flips();
+            halved();
             spares();
         }
 
@@ -561,7 +575,7 @@ namespace nn::plan {
                 if (steps[i].dst == r) {
                     const uint8_t code = steps[i].code;
                     if (
-                        !(code >= kSiluShort && code <= kGeluTanhShort) &&
+                        !(code >= kSiluShort && code <= kExpShort) &&
                         !(code >= kSiluGradShort && code <= kGeluTanhGradShort) &&
                         !(code == kDrawNormal && scalars[steps[i].a + kHalves])
                     ) {
@@ -707,6 +721,91 @@ namespace nn::plan {
                     steps[i].dst = round.dst;
                     steps[i].halves = 1;
                     steps.erase(steps.begin() + i + 1);
+                }
+            }
+        }
+
+        // A number that a scaled step's value alone is multiplied by, and what alone
+        // its result is, become factors of the step.
+        void factors() {
+            if (std::ranges::none_of(steps, scaled_step, &MapStep::code)) {
+                return;
+            }
+            const uint8_t one = scalar(bits_of(1, false));
+            for (size_t i = 0; i < steps.size(); ++i) {
+                if (!scaled_step(steps[i].code)) {
+                    continue;
+                }
+                double by = 1;
+                const size_t times = maker(i, steps[i].a);
+                if (times < i && steps[times].code == kMulF) {
+                    const bool first = constant(steps[times].a);
+                    const uint8_t from = first ? steps[times].b : steps[times].a;
+                    const uint8_t factor = first ? steps[times].a : steps[times].b;
+                    if (
+                        constant(factor) && !(from & kScalarBit) && only(times, i, from)
+                    ) {
+                        by = number(factor);
+                        steps[i].a = from;
+                        steps.erase(steps.begin() + times);
+                        --i;
+                    }
+                }
+                if (steps[i].code != kTanhShort) {
+                    by *= steps[i].code == kExpShort ? M_LOG2E : -M_LOG2E;
+                }
+                steps[i].b = scalar(bits_of(by, false));
+            }
+            for (size_t i = 0; i < steps.size(); ++i) {
+                const MapStep made = steps[i];
+                if (!scaled_step(made.code) || made.c != one || made.halves) {
+                    continue;
+                }
+                size_t j = i + 1;
+                while (j < steps.size() && !reads(steps[j], made.dst)) {
+                    ++j;
+                }
+                if (
+                    j == steps.size() || steps[j].code != kMulF ||
+                    steps[j].a == steps[j].b || maker(j, made.dst) != i ||
+                    !only(i, j, made.a)
+                ) {
+                    continue;
+                }
+                const uint8_t by = steps[j].a == made.dst ? steps[j].b : steps[j].a;
+                steps[j] = {made.code, steps[j].dst, made.a, made.b, by, 0};
+                steps.erase(steps.begin() + i);
+                --i;
+            }
+        }
+
+        // A scaled step, or a short one's product or that and a sum, writes the bf16
+        // itself where only the rounding reads it.
+        void halved() {
+            const auto is_short = [&](size_t i, uint8_t r) {
+                const size_t j = r & kScalarBit ? i : maker(i, r);
+                const uint8_t code = steps[j].code;
+                return j < i && code >= kSiluShort && code <= kExpShort;
+            };
+            const auto may = [&](size_t i) {
+                const auto [code, dst, a, b, c, halves] = steps[i];
+                const bool product = (
+                    code == kMulF || (code >= kMulAdd && code <= kSubMul)
+                );
+                return (
+                    scaled_step(code) || (product && (is_short(i, a) || is_short(i, b)))
+                );
+            };
+            for (size_t i = 0; i < steps.size(); ++i) {
+                const MapStep round = steps[i];
+                const size_t j = maker(i, round.a);
+                if (
+                    round.code == kRound16 && round.a == round.dst && j < i && may(j) &&
+                    only(j, i, round.a)
+                ) {
+                    steps[j].halves = 1;
+                    steps.erase(steps.begin() + i);
+                    --i;
                 }
             }
         }

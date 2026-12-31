@@ -219,6 +219,9 @@ REAL = {
         2**13,
         mix(line(-10, 20), NEAR),
     ),
+    "tanh_short": (np.tanh, 2**12, mix(NEAR, log(-100, 100, True))),
+    "sigmoid_short": (sigmoid, 2**12, mix(line(-87, 100), log(-30, 100))),
+    "exp_short": (np.exp, 2**12, mix(line(-87, 88.7), log(-30, 2, True))),
     "silu_grad_short": (silu_grad, 2**13, NEAR, halves(mix(line(-80, 80), NEAR))),
     "gelu_grad_short": (gelu_grad, 2**13, NEAR, halves(mix(line(-13, 20), NEAR))),
     "gelu_tanh_grad_short": (

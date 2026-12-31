@@ -49,6 +49,9 @@ namespace knn::face {
                 {"sigmoid", &sigmoid},
                 {"silu", &silu},
                 {"silu_short", &silu_short},
+                {"tanh_short", &tanh_short},
+                {"sigmoid_short", &sigmoid_short},
+                {"exp_short", &exp_short},
                 {"tanh", &tanh},
                 {"erf", &erf},
                 {"log", &log},
@@ -224,7 +227,7 @@ namespace knn::face {
             const char* name;
             std::string text;  // the kernel in an error
             std::optional<at::ScalarType> dtype;
-            Steps full, half;  // half: for bf16 in and out
+            Steps full, half;  // half: for bf16 in and out, below HiFi4
             std::vector<int> results;
             bool several = false;
             int64_t grad = -1;  // its gradient's place among the formulas of graphs
@@ -703,6 +706,7 @@ namespace knn::face {
                     ? *dtypes
                     : std::vector<at::ScalarType>(places.size(), type(tensors))
             );
+            halves = halves && numerics::shortens();
             halves = halves && std::ranges::all_of(types, [](at::ScalarType type) {
                 return type == at::kBFloat16;
             });

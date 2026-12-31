@@ -38,6 +38,7 @@ INSTEAD = {
 #: Kernels by name, for torch.compile: a trace takes a string for a constant, and an int
 #: that differs from the last one for a symbol.
 _KERNELS, _NUMBERS = weakref.WeakValueDictionary(), itertools.count()
+SHORT = ("silu", "tanh", "sigmoid", "exp")  # what has a form for bf16
 KEEPS = (
     "mul",
     "div",
@@ -95,8 +96,8 @@ class Traced:
         return self.known[key]
 
     def shortened(self):
-        """The steps for bf16 in and out: silu to a bf16's accuracy where it is of a
-        tensor as given and only factors follow, which keep its relative error."""
+        """The steps for bf16 in and out: the functions of SHORT to a bf16's accuracy
+        where only factors follow, which keep their relative error."""
         exact = set()
         for at in reversed(range(len(self.lines))):
             kind, operands, _ = self.lines[at]
@@ -104,9 +105,8 @@ class Traced:
                 exact |= {each for each in operands if kind not in ("tensor", "given")}
         out = list(self.lines)
         for at, (kind, operands, _) in enumerate(self.lines):
-            if kind == "silu" and at not in exact:
-                if self.lines[operands[0]][0] == "tensor":
-                    out[at] = ("silu_short", operands, 0.0)
+            if kind in SHORT and at not in exact:
+                out[at] = (f"{kind}_short", operands, 0.0)
         return out
 
 
@@ -196,9 +196,12 @@ def _given(key, kinds, values):
 
 
 def _steps(function, kinds):
-    """The steps of a tile function, as the native formula takes them."""
+    """The steps of a tile function, as the native formula takes them: those of any
+    call, those of one in bf16 below HiFi4, and its results."""
     steps = Traced(function, kinds)
-    return steps.lines, steps.shortened(), steps.results, steps.several
+    full = function.fidelity == "HiFi4"
+    short = steps.lines if full else steps.shortened()
+    return steps.lines, short, steps.results, steps.several
 
 
 def _outside(text, grad, call, values):

@@ -106,6 +106,7 @@ FORMULAS = {
     "recip": torch.reciprocal,
     "silu": F.silu,
     "silu_short": F.silu,
+    **{f"{n}_short": getattr(torch, n) for n in ("tanh", "sigmoid", "exp")},
     "relu": F.relu,
     "max": torch.maximum,
     "min": torch.minimum,

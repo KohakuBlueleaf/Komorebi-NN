@@ -98,10 +98,15 @@ namespace nn {
         kCeil,
         kTrunc,
         kRound,
-        // these three to a bf16's accuracy
+        // these to a bf16's accuracy
         kSiluShort,
         kGeluShort,
         kGeluTanhShort,
+        // c f(b x), b a number: of the last two what the exponential takes, 1 / log 2
+        // times the factor, less than 0 for sigmoid
+        kTanhShort,
+        kSigmoidShort,
+        kExpShort,
         // i
         kIdiv,
         kAnd,
@@ -125,6 +130,11 @@ namespace nn {
         kCodes
     };
 
+    // The steps that take a factor of the value and one of the result.
+    constexpr bool scaled_step(uint8_t code) {
+        return code >= kTanhShort && code <= kExpShort;
+    }
+
     constexpr uint8_t kScalarBit = 0x80;  // an operand from here on is a scalar's number
 
     // The bound of `draw < limit`: what is added to a word's upper 24 bits, the sum
@@ -141,7 +151,7 @@ namespace nn {
     // half's page, kNegF's c where it is only of the first halves; else 0.
     struct MapStep {
         uint8_t code, dst, a, b, c;
-        uint8_t halves;  // 1: a short step or a sign change writes the bf16 itself
+        uint8_t halves;  // 1: a short step, a sign change, a product writes the bf16
     };
 
     // A draw's scalars. An element's number within the draw is kFirst, its row times
@@ -170,7 +180,7 @@ namespace nn {
             (code >= kEqF && code <= kMaxI) || code == kAbsI ||
             (code >= kEqI && code <= kDiv) || (code >= kSqrt && code <= kExp) ||
             code == kLog || code == kAnd || code == kOr ||
-            (code >= kToF && code <= kSubMul)
+            (code >= kToF && code <= kSubMul) || scaled_step(code)
         );
     }
 

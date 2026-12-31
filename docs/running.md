@@ -111,7 +111,7 @@ Under another governor it may do nothing; `performance` holds the clock up by it
 | `KOMOREBI_NN_DEVICE` | `host` runs the calls on the CPU, without a card |
 | `KOMOREBI_NN_CARDS` | how many cards the first use opens |
 | `KOMOREBI_NN_CPU_FALLBACK` | `1` runs an operator without a kernel on the CPU |
-| `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it: `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
+| `KOMOREBI_NN_FIDELITY` | how many phases multiply two bf16 where no `numerics()` says it, and at `HiFi4` the full functions for bf16 too ([short ones](internals/kernels.md#a-map)): `LoFi`, `HiFi2`, `HiFi3` or `HiFi4`; unset, `HiFi2` |
 | `KOMOREBI_NN_HOST_CLOCK` | how busy, of 1024, the kernel is to take a thread that gives calls for when it sets the clock of its CPU; `0` asks for nothing; unset, 768 ([the host's clock](#the-hosts-clock)) |
 | `KOMOREBI_NN_LOOKUP_COPIES` | `0` keeps no copies in rows of the weights that are looked up by an index ([what they take](internals/changes.md#better-for-a-user)) |
 | `KOMOREBI_NN_MEMORY` | bytes to use of each card; unset, all |

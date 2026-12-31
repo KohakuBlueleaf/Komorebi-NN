@@ -336,6 +336,28 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
   the tanh form take 0.37 ms, the time of a copy of them, and 0.55 for its backward (by the full
   functions 0.54 and 1.3). They are recorded in the replay buffer, an instruction a cycle, and
   round to bf16 themselves where their result is only an output, so no rounding step follows.
+  At HiFi4 (`numerics(fidelity=)`) no call takes a short form; the norms and products that end
+  with silu or gelu then make it as a map after them.
+- `tanh_short`, `sigmoid_short` and `exp_short` are right to 2^-12 and one step is c f(b x), b a
+  number and c a number or a register: the planner takes the products before and after into the
+  step (`factors`). A product or a sum with a product, of a short form's result, writes its bf16
+  itself (`halved`). tanh is t N(t^2) / D(t^2), t = |b x| no larger than 5, N and D of degree 2.
+  exp is 2^n times a cubic, y = b x / log 2 cut at -127 and 128 where it is 0 and inf; sigmoid is
+  1 / (1 + 2^-y) in the same code. Softplus, mish, logsigmoid and glu and the gradients of all but
+  mish are made of them: log1p(e) / e, e = exp(-|x|), is a polynomial of degree 4. The gradient of
+  mish keeps the full functions: near its zero at -1.19 the short ones would be 7 places off.
+  A reduction's own program holds these three (`basic_step`), so compiled, a sum of them is one
+  command.
+  2 x 1,024 x 8,192 elements in bf16 on one card, microseconds, by the full functions and now:
+
+  | | full | short | | full | short |
+  |---|---|---|---|---|---|
+  | tanh | 268 | 206 | glu | 577 | 318 |
+  | sigmoid | 503 | 180 | softplus, backward | 791 | 320 |
+  | exp | 260 | 202 | logsigmoid, backward | 632 | 319 |
+  | softplus | 1168 | 506 | h tanh(g), a formula | 353 | 300 |
+  | mish | 942 | 595 | h sigmoid(g), a formula | 577 | 318 |
+  | logsigmoid | 828 | 507 | 4 tanh(g / 4) sigmoid(g) 25 tanh(h / 25) | 1091 | 441 |
 - `gelu_short` is x/2 + |x|/2 - |x| 2^-p, p the polynomial of degree 8 in |x| that is -log2 of the
   normal distribution below -|x|: no reciprocal, no branch, two passes (the polynomial into a
   spare register, then the rest). `gelu_grad_short` is built the same way, with 1 - |x| / t0 as a

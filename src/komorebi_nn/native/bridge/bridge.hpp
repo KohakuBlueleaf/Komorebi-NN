@@ -31,7 +31,8 @@
 //   expm1 log log2 log10 log1p 16 u; pow, trigonometric, hyperbolic, erf, erfc, erfinv
 //   32 u; silu_short gelu_short gelu_tanh_short silu_grad_short gelu_grad_short
 //   gelu_tanh_grad_short 2^-11 (the first two and the gradients take a tie of their
-//   bf16 away from zero); lgamma digamma 64 u (near a zero: that times 1, absolute).
+//   bf16 away from zero); tanh_short sigmoid_short exp_short 2^-12, ties as those;
+//   lgamma digamma 64 u (near a zero: that times 1, absolute).
 //   sum, mean, prod, scan, scatter add: accumulated in fp32, error of a sum at most
 //   (log2(n) + 8) u times the sum of the magnitudes (scan: n u). softmax, normalize,
 //   their gradients: statistics in fp32, 2^-18 relative. matmul, conv, attention and

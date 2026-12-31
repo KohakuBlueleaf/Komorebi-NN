@@ -123,8 +123,12 @@ several cards share it as they share those, and `KOMOREBI_NN_DEVICE=host` runs i
 operators, each of them reads its inputs from the card's memory and writes its result there; a formula reads and writes
 once, which is what it saves on large tensors.
 
-`numerics(fidelity=)` and `km.tile_function(fidelity=)` do not change a formula: its products are fp32 ones of the
-vector unit, not the matrix unit's.
+Where a call's tensors and results are bf16, `silu`, `tanh`, `sigmoid` and `exp` are right to 2^-11 or better, not to
+fp32, wherever only products, quotients, signs and magnitudes follow them: `h * km.tanh(g * 0.25)` is within 0.51 of a bf16's
+last place, where a rounded float64 has 0.50. Where anything else follows, as in `1.0 + km.exp(x)`, they are the full
+ones. `fidelity="HiFi4"`, in `numerics()` around the call or in `km.tile_function()`, makes all of them the full ones, which
+is slower (the gate `4 tanh(g / 4) sigmoid(g) 25 tanh(h / 25)` takes 2.5 times as long). A formula's products are
+fp32 ones of the vector unit at every fidelity.
 
 ### In a compiled model
 

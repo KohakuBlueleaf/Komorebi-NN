@@ -15,12 +15,14 @@ namespace knn::face {
 
         // ---- one input ----
 
-        // A function of the reals; integers are computed as fp32.
-        void real(torch::Library& m, const char* name, Fn1 fn) {
-            op(m, name, [fn](const T& self, T& out) -> T& {
+        // A function of the reals; integers are computed as fp32. `half`: its short
+        // form.
+        void real(torch::Library& m, const char* name, Fn1 fn, Fn1 half = nullptr) {
+            op(m, name, [fn, half](const T& self, T& out) -> T& {
                 fit(out, self.sizes());
                 Map map(out);
-                map.to(out, fn(map.f(self)));
+                const bool shorter = half && shortens(self, out);
+                map.to(out, (shorter ? half : fn)(map.f(self)));
                 map.run();
                 return out;
             });
@@ -43,10 +45,12 @@ namespace knn::face {
 
         using Fn1c = std::pair<Value, Value> (*)(Value, Value);
 
-        // `fn` of real tensors, `cfn` of complex ones.
-        void both(torch::Library& m, const char* name, Fn1 fn, Fn1c cfn) {
+        // `fn` of real tensors, `half` its short form, `cfn` of complex ones.
+        void both(
+            torch::Library& m, const char* name, Fn1 fn, Fn1c cfn, Fn1 half = nullptr
+        ) {
             const bool real = std::string_view(name) == "abs.out";
-            op(m, name, [fn, cfn, real](const T& self, T& out) -> T& {
+            op(m, name, [fn, cfn, half, real](const T& self, T& out) -> T& {
                 const auto type = self.scalar_type();
                 fit(out, self.sizes(), real ? c10::toRealValueType(type) : type);
                 Map map(out);
@@ -55,7 +59,8 @@ namespace knn::face {
                     const auto [a, b] = cfn(re, im);
                     map.to(out, a, b);
                 } else {
-                    map.to(out, fn(map(self)));
+                    const bool shorter = half && shortens(self, out);
+                    map.to(out, (shorter ? half : fn)(map(self)));
                 }
                 map.run();
                 return out;
@@ -890,7 +895,8 @@ namespace knn::face {
             [](Value a, Value b) -> P {
                 const Value r = exp(a);
                 return {r * cos(b), r * sin(b)};
-            }
+            },
+            exp_short
         );
 
         real(m, "acos.out", acos);
@@ -914,18 +920,16 @@ namespace knn::face {
         real(m, "log2.out", log2);
         real(m, "reciprocal.out", recip);
         real(m, "rsqrt.out", rsqrt);
-        real(m, "sigmoid.out", sigmoid);
+        real(m, "sigmoid.out", sigmoid, sigmoid_short);
         real(m, "sin.out", sin);
         real(m, "sinh.out", sinh);
         real(m, "sqrt.out", sqrt);
         real(m, "tan.out", tan);
-        real(m, "tanh.out", tanh);
+        real(m, "tanh.out", tanh, tanh_short);
         real(m, "hardsigmoid.out", [](Value x) {
             return min(max(x + 3.0, 0), 6) / 6.0;
         });
-        real(m, "mish.out", [](Value x) {
-            return x * tanh(softplus(x));
-        });
+        real(m, "mish.out", mish, mish_short);
         real(m, "sinc.out", [](Value x) {
             const Value p = x * M_PI;
             return where(x == 0, 1, sin(p) / p);

@@ -210,6 +210,12 @@ namespace knn::host {
                     const double t = (a + 0.044715 * a * a * a) * 1.5957691216057307;
                     return a / (1.0 + std::exp(-t));
                 }
+                case Op::tanh_short:
+                    return std::tanh(a);
+                case Op::sigmoid_short:
+                    return 1.0 / (1.0 + std::exp(-double(a)));
+                case Op::exp_short:
+                    return std::exp(a);
                 default:
                     throw Error(std::string("host: map step ") + name(op));
             }

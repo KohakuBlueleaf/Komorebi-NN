@@ -34,7 +34,8 @@ FIDELITIES = ("LoFi", "HiFi2", "HiFi3", "HiFi4")
 @dataclass(frozen=True)
 class Numerics:
     """The settings a call is made with. `fidelity`: how many phases multiply two bf16;
-    HiFi2 leaves out the last bit of one factor. `strict`: also below the min_fidelity
+    HiFi2 leaves out the last bit of one factor; at HiFi4 silu, tanh and their like are
+    as exact for bf16 as for fp32. `strict`: also below the min_fidelity
     of a kernel(). `approx` is kept for scripts that set it: no kernel here has a
     rougher form."""
 

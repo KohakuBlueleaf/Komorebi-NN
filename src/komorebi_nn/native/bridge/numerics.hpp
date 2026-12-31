@@ -23,6 +23,11 @@ namespace knn {
         Numerics current();
         void push(const Numerics& now);
         void pop();
+        // Whether functions that go from bf16 to bf16 take their short forms (expr.hpp):
+        // at HiFi4 none does.
+        inline bool shortens() {
+            return current().fidelity != Fidelity::hifi4;
+        }
         // How to tell that the calling thread runs a backward pass.
         void set_backward(bool (*probe)());
 

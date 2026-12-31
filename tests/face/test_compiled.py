@@ -31,6 +31,7 @@ CALLS = {
     "a gamma and an arc": lambda x: (
         (x.abs() + 1).lgamma().atan() + (x.tanh() * 0.9).erfinv().sinh()
     ),
+    "gates summed": lambda x: (x * x.sigmoid()).sum(-1) + x.tanh().exp().mean(-1),
     "dropout in eval": lambda x: F.dropout(x * 2, 0.1, False),
     "dropout of nothing": lambda x: F.dropout(x * 2, 0.0, True),
     "dropout": lambda x: F.dropout(x * 2, 0.5, True) * 0 + x,

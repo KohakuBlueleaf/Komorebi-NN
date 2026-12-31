@@ -94,6 +94,9 @@ namespace knn {
         silu_short,
         gelu_short,
         gelu_tanh_short,
+        tanh_short,  // these three 2^-12
+        sigmoid_short,
+        exp_short,
         // i. idiv drops the fraction; shr keeps the sign; gcd is not negative.
         idiv,
         bit_and,
@@ -354,6 +357,9 @@ namespace knn {
     KNN_UNARY(silu_short, silu_short)
     KNN_UNARY(gelu_short, gelu_short)
     KNN_UNARY(gelu_tanh_short, gelu_tanh_short)
+    KNN_UNARY(tanh_short, tanh_short)
+    KNN_UNARY(sigmoid_short, sigmoid_short)
+    KNN_UNARY(exp_short, exp_short)
     KNN_UNARY(bits_f, bits_f)
     KNN_UNARY(bits_i, bits_i)
     KNN_UNARY(turn_pairs, turn_pairs)

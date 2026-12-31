@@ -8,6 +8,7 @@
 #include <numeric>
 #include <string_view>
 
+#include "bridge/numerics.hpp"
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
 #include "kernels/common/groups.h"
@@ -2177,6 +2178,11 @@ namespace knn {
 
     namespace {
 
+        // Whether a tail that writes `to` is the short one.
+        bool short_tail(DType to) {
+            return to == DType::bf16 && numerics::shortens();
+        }
+
         // The tail of a normalisation as steps, as its activation alone has them.
         Value tail_of(Value y, nn::Tail tail, bool half) {
             switch (tail) {
@@ -2208,6 +2214,17 @@ namespace knn {
         bool keep
     ) {
         usable(x);
+        const bool curved = tail == nn::Tail::Silu || tail == nn::Tail::Gelu;
+        if (curved && to == DType::bf16 && !short_tail(to)) {
+            // the kernels end a bf16 with the short ones alone
+            Normalized out = normalize_in_order(
+                x, dims, weight, bias, eps, center, nn::Tail::None, to, ones, keep
+            );
+            Expr e;
+            e.output(tail_of(e.input(to), tail, false));
+            out.y = map(e, {&out.y, 1}, {&to, 1})[0];
+            return out;
+        }
         const Dims& shape = x.shape();
         const Dims stats = reduced(shape, dims, true);
         const DType f = DType::fp32, like = x.dtype();
@@ -2260,7 +2277,7 @@ namespace knn {
                 given.push_back(made[1]);
                 v = v + scale.input(DType::fp32);
             }
-            scale.output(tail_of(v, tail, to == DType::bf16));
+            scale.output(tail_of(v, tail, short_tail(to)));
             out.y = map(scale, given, {&to, 1})[0];
             return out;
         }
@@ -2777,7 +2794,7 @@ namespace knn {
                     terms.push_back(in);
                 }
             }
-            e.output(tail_of(v, tail, dtype == DType::bf16));
+            e.output(tail_of(v, tail, short_tail(dtype)));
             return map(e, terms, {&dtype, 1})[0].base;
         };
         if (as[col] == 0 && gate) {
@@ -2904,12 +2921,12 @@ namespace knn {
             }
             Expr e;
             Value v = e.input(dtype);
-            const bool half = dtype == DType::bf16;
+            const bool half = short_tail(dtype);
             v = gate ? v * tail_of(e.input(dtype), tail, half) : tail_of(v, tail, half);
             e.output(v);
             return map(e, made, {&dtype, 1})[0].base;
         };
-        if (dtype != DType::bf16 && tail != nn::Tail::None && tail != nn::Tail::Relu) {
+        if (!short_tail(dtype) && tail != nn::Tail::None && tail != nn::Tail::Relu) {
             return ended_by_map();  // the product's own are as exact as a bf16
         }
 

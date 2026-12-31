@@ -56,15 +56,8 @@ namespace knn::face {
             });
         }
 
-        // Whether a value goes from bf16 to bf16, so that the short forms do.
-        bool in_halves(const T& x, const T& out) {
-            return (
-                x.scalar_type() == at::kBFloat16 && out.scalar_type() == at::kBFloat16
-            );
-        }
-
         T& silu_out(const T& x, T& out) {
-            const bool half = in_halves(x, out);
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
                 return half ? silu_short(m.f(x)) : silu(m.f(x));
             });
@@ -75,7 +68,7 @@ namespace knn::face {
                 approximate == "none" || approximate == "tanh",
                 "approximate argument must be either none or tanh."
             );
-            const bool half = in_halves(x, out);
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x);
                 if (approximate == "tanh") {
@@ -88,7 +81,7 @@ namespace knn::face {
         T& gelu_backward_out(
             const T& grad, const T& x, std::string_view approximate, T& out
         ) {
-            const bool half = in_halves(x, out);
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
                 if (approximate == "tanh") {
@@ -110,7 +103,7 @@ namespace knn::face {
         }
 
         T& silu_backward_out(const T& grad, const T& x, T& out) {
-            const bool half = in_halves(x, out);
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x), g = m.f(grad);
                 if (half) {
@@ -132,8 +125,9 @@ namespace knn::face {
                 n
             );
             const T a = x.narrow(dim, 0, n / 2), b = x.narrow(dim, n / 2, n / 2);
+            const bool half = shortens(x, out);
             return each(a, out, [&](Map& m) {
-                return m.f(a) * sigmoid(m.f(b));
+                return m.f(a) * sigmoid(m.f(b), half);
             });
         }
 
@@ -143,9 +137,11 @@ namespace knn::face {
             fit(out, x.sizes(), x.scalar_type());
             T da = out.narrow(dim, 0, n), db = out.narrow(dim, n, n);
             Map m(a.sizes());
-            const Value g = m.f(grad), s = sigmoid(m.f(b));
+            const bool half = shortens(x, out);
+            const Value g = m.f(grad), v = m.f(b), s = sigmoid(v, half);
             m.to(da, g * s);
-            m.to(db, g * s * (1.0 - s) * m.f(a));
+            // a short s near 1 is too far off for 1 - s
+            m.to(db, g * s * (half ? sigmoid_short(-v) : 1.0 - s) * m.f(a));
             m.run();
             return out;
         }
@@ -199,8 +195,10 @@ namespace knn::face {
         }
 
         std::tuple<T&, T&> log_sigmoid_out(const T& x, T& out, T& buffer) {
+            const bool half = shortens(x, out);
             each(x, out, [&](Map& m) {
-                return -softplus(-m.f(x));
+                const Value v = m.f(x);
+                return half ? log_sigmoid_short(v) : -softplus(-v);
             });
             fit(buffer, {0});
             return {out, buffer};
@@ -213,8 +211,9 @@ namespace knn::face {
         }
 
         T& log_sigmoid_backward_out(const T& grad, const T& x, const T&, T& out) {
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
-                return m.f(grad) * sigmoid(-m.f(x));
+                return m.f(grad) * sigmoid(-m.f(x), half);
             });
         }
 
@@ -228,11 +227,22 @@ namespace knn::face {
             });
         }
 
+        // Whether softplus in bf16 needs no threshold: from 17 on it is its value.
+        bool plain(double beta, const S& threshold) {
+            return beta == 1 && threshold.toDouble() >= 17;
+        }
+
         T& softplus_out(const T& x, const S& beta, const S& threshold, T& out) {
             const double b = beta.toDouble();
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x);
-                return where(v * b > threshold.toDouble(), v, softplus(v * b) / b);
+                if (half && plain(b, threshold)) {
+                    return softplus_short(v);
+                }
+                return (
+                    where(v * b > threshold.toDouble(), v, softplus(v * b, half) / b)
+                );
             });
         }
 
@@ -240,9 +250,14 @@ namespace knn::face {
             const T& grad, const T& x, const S& beta, const S& threshold, T& out
         ) {
             const double b = beta.toDouble();
+            const bool half = shortens(x, out);
             return each(x, out, [&](Map& m) {
-                const Value v = m.f(x) * b, g = m.f(grad);
-                return where(v > threshold.toDouble(), g, g * sigmoid(v));
+                const Value g = m.f(grad);
+                if (half && plain(b, threshold)) {
+                    return g * sigmoid_short(m.f(x));
+                }
+                const Value v = m.f(x) * b;
+                return where(v > threshold.toDouble(), g, g * sigmoid(v, half));
             });
         }
 

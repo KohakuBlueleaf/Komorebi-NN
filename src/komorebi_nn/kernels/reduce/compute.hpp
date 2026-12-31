@@ -113,7 +113,7 @@ namespace nn {
             const uint32_t none = fold.op == kFoldPlace ? page.place : 0;
             const Operand x(from, nullptr);
             if (floats) {
-                arithmetic(kMulF, gathered, x, Operand(kScalarBit, &sign));
+                arithmetic(kMulF, gathered, x, Operand(kScalarBit, &sign), false);
             } else {
                 copied(gathered, x, sfpi::SFPSTORE_MOD0_FMT_INT32);
             }
