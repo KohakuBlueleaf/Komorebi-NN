@@ -574,12 +574,13 @@ ASKED = """
     if child == 0:
         os._exit(mine()[3] != 0)
     assert os.waitpid(child, 0)[1] == 0
+    nice = min(os.getpriority(os.PRIO_PROCESS, 0) + 7, 19)  # never a lower one
     def other():
-        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 7)
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), nice)
         os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
         x + 1
         return mine()
-    assert in_thread(other) == (os.SCHED_BATCH, 1, 7, 768)
+    assert in_thread(other) == (os.SCHED_BATCH, 1, nice, 768)
 """
 UNASKED = "assert after == before"
 

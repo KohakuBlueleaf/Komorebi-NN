@@ -1,8 +1,8 @@
 """A product may stand anywhere on the grid, by what the command before it left free:
 the same product again and again, behind itself and behind calls on few and on many
 cores, must give the same bits each time, and the CPU's values. Ends with 1 when
-something is off, or when a card did not give a shape all three places there are: the
-two upper corners and the lower right one."""
+something is off, or when a card did not give a shape all the places there are: the two
+upper corners and the lower right one, or those of them that FEWER says."""
 
 import argparse
 import contextlib
@@ -38,6 +38,8 @@ SHAPES = [
     (512, 1536, 768),
     (1024, 1280, 1280),
 ]
+# Products whose cores are as high or as wide as the grid, or both: how many places.
+FEWER = {(640, 1280, 640): 2, (512, 1536, 768): 2, (1024, 1280, 1280): 1}
 
 
 def between(x):
@@ -86,7 +88,8 @@ def main():
             for command in profile.commands if live else ():
                 if command.kernel == "matmul":
                     stood[command.card].add(command.cores)
-            if any(len(places) < 3 for places in stood):
+            least = FEWER.get((*batch, rows, inner, columns), 3)
+            if any(len(places) < least for places in stood):
                 off += 1
                 print(f"{(*batch, rows, inner, columns)}, bias {biased}: only {stood}")
             made = [t.cpu() for t in made]
