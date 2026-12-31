@@ -367,17 +367,6 @@ namespace nn::plan {
             command.writes.push_back(p.mean);
         }
         append(command.block, &p, 1);
-        if (!p.dense) {
-            command.cuts = {[p, size = command.cores](uint32_t rank, Patches& made) {
-                const Band rows = p.rows_of(rank, size);
-                if (p.parts == 1) {
-                    made.add(p.y_page + rows.first * p.wide, rows.count * p.wide);
-                } else if (rows.count != 0) {
-                    const Band tiles = p.tiles_of(rank % p.parts);
-                    made.add(p.y_page + rows.first * p.wide + tiles.first, tiles.count);
-                }
-            }};
-        }
         commands.push_back(std::move(command));
         for (const auto& [made, view] : after) {
             plan_move(view.sizes, made, view, card, commands);

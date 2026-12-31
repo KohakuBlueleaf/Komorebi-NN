@@ -437,25 +437,6 @@ namespace nn::plan {
             command.writes.push_back(p.lse);
         }
         command.block = bytes_of(p);
-        command.cuts = {[p](uint32_t rank, Patches& made) {
-            const FlowSeat here = nn_seat_of(&p, rank);
-            if (here.rows.count == 0) {
-                return;
-            }
-            const FlowTree tree{p.across, here.at};
-            for (FlowRuns runs(p, here); runs.next();) {
-                for (uint32_t row = 0; row < runs.run.count; ++row) {
-                    for (uint32_t i = 0; tree.ends(row) && i < p.value; ++i) {
-                        made.add(
-                            batch_page(p.out, runs.run.head) +
-                                int32_t(runs.run.first + row) * p.out.row +
-                                int32_t(i) * p.out.column,
-                            1
-                        );
-                    }
-                }
-            }
-        }};
         commands.push_back(command);
         results.move(commands);
     }

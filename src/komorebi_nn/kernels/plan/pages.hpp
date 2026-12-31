@@ -126,19 +126,6 @@ namespace nn::plan {
         };
     }
 
-    // Calls visit(page, count) for the runs of a part's target from its page `at` on.
-    template <typename Visit>
-    void each_written(const PagePart& part, uint32_t at, uint32_t count, Visit visit) {
-        PageWalk walk;
-        walk.begin(part.target, part.first_to, at);
-        while (count != 0) {
-            const uint32_t n = std::min(count, walk.side_by_side);
-            visit(walk.page, n);
-            walk.go(n);
-            count -= n;
-        }
-    }
-
     // The command of such parts, their pages of `bytes` each; all of one target.
     inline Command pages_command(
         const std::vector<PagePart>& parts, uint32_t bytes, const Card& card
@@ -164,24 +151,6 @@ namespace nn::plan {
         command.block.insert(
             command.block.end(), all, all + parts.size() * sizeof(PagePart)
         );
-        command.cuts = {
-            [head, parts, size = command.cores](uint32_t rank, Patches& made) {
-                const MapShare share = share_of(head, rank, size);
-                uint32_t at = share.first, left = share.count;
-                for (const PagePart& part : parts) {
-                    if (at < part.pages && left != 0) {
-                        const uint32_t count = std::min(left, part.pages - at);
-                        each_written(part, at, count, [&](uint32_t page, uint32_t n) {
-                            made.add(page, n);
-                        });
-                        left -= count;
-                        at = 0;
-                    } else {
-                        at -= std::min(at, part.pages);
-                    }
-                }
-            }
-        };
         return command;
     }
 

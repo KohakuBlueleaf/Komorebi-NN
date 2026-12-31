@@ -71,7 +71,8 @@ namespace nn::plan {
         double exchange = 3600;  // sums between a band's cores, a block
         double share = 403;      // a tile of sums, from core to core
         double start = 14600;    // a command, its first read and its end
-        // What a product loses that meets the last one's cores, up to calls so long.
+        // A product behind its like: its last core comes late, 1.6 us from the
+        // runtime's end of a command, the rest its own set-up. Up to calls so long.
         double meets = 4000, meets_until = 24500;
         // Bytes a cycle: the DRAM's, and what each mover's NoC reads and writes.
         double dram = 409, read_a = 302, read_b = 180, write_a = 116, write_b = 205;
@@ -1978,18 +1979,6 @@ namespace nn::plan {
             command.high = high_of(p);
         }
         command.block = bytes_of(p);
-        command.cuts = {[p](uint32_t rank, Patches& made) {
-            const Seat here(p, rank);
-            for (uint32_t i = 0; here.in && i < blocks_of(p); ++i) {
-                const ProductBlock block(p, here, i);
-                const Band own = results_of(p, block, here.shares, here.share);
-                for (uint32_t tile = own.first; tile < own.first + own.count; ++tile) {
-                    if (!is_total(p, block, tile)) {
-                        made.add(out_page(p, block, tile), 1);
-                    }
-                }
-            }
-        }};
         commands.push_back(command);
         return made.time;
     }
