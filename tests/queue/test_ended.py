@@ -76,17 +76,14 @@ def test_what_stays_two_commands():
 
 
 def test_a_product_that_cannot_end_does_not_wait():
-    planned(
-        GIVEN
-        + """
+    planned(GIVEN + """
     v = [of(2048, 1024) for _ in range(3)]
     tensor = of(2, 1024, 2048)
     for of_sum in (torch.erf, lambda y: y * tensor):
         given(lambda x, w: [of_sum(F.linear(x, u)) for u in v])
         products = [len(block) == PRODUCT for block in pretended.BLOCKS]
         assert products == [True] * 3 + [False] * 3, products
-"""
-    )
+""")
 
 
 def test_each_of_two_inputs_ends_apart():
