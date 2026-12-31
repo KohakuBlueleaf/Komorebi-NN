@@ -39,7 +39,7 @@ namespace nn {
     // The rounds, the key's first words added to the counter's before; the key's three
     // are in the registers from kKey on.
     template <uint32_t kKey>
-    __attribute__((noinline)) void threefry() {
+    inline __attribute__((always_inline)) void rounds() {
         const auto four = []<int kA, int kB, int kC, int kD, int kStep>()
                               __attribute__((always_inline)) {
                                   mix<kA>();
@@ -52,6 +52,13 @@ namespace nn {
         four.template operator()<17, 29, 16, 24, 2>();
         four.template operator()<13, 15, 26, 6, 3>();
         mix<17>();
+    }
+
+    // The same as a function. A loop over tiles has rounds() in itself: a call goes to
+    // and fro in the CPU's instruction cache.
+    template <uint32_t kKey>
+    __attribute__((noinline)) void threefry() {
+        rounds<kKey>();
     }
 
 }  // namespace nn

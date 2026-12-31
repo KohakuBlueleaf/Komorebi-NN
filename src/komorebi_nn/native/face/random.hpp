@@ -32,7 +32,10 @@ namespace knn::face {
     const at::Generator& default_generator();
 
     // The next numbers of `gen` (none: the default one), for elements of `shape`.
-    Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen);
+    // shares: two elements to a word (expr.hpp).
+    Draw next_draw(
+        const Dims& shape, const std::optional<at::Generator>& gen, bool shares = false
+    );
 
     // Which numbers a draw had, kept on the host for its gradient, which draws them
     // again: in a list of calls they are others at every run.

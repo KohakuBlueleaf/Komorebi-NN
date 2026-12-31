@@ -20,6 +20,8 @@ namespace nn {
         kDrawBits,
         kDrawUniform,
         kDrawNormal,
+        // an i, 1 where a uniform draw a is below a number: its bound is scalar b
+        kDrawBelow,
         // the bits of a; a as the packer takes a bf16: rounded to nearest even, or one
         // already
         kCopy,
@@ -117,10 +119,22 @@ namespace nn {
         kSubMul,
         // f: each pair of columns (re, im) of a tile, to (-im, re)
         kTurnPairs,
+        // f: a times a number where its draw, of shared words, is below another, else
+        // 0; b: the draw's first scalar, c: that of the bound and the number
+        kDropout,
         kCodes
     };
 
     constexpr uint8_t kScalarBit = 0x80;  // an operand from here on is a scalar's number
+
+    // The bound of `draw < limit`: what is added to a word's upper 24 bits, the sum
+    // below 0 where the draw is below the limit.
+    inline uint32_t bound_of(double limit) {
+        const double all = 1 << 24, scaled = limit * all;
+        const double most = scaled > all ? all : scaled > 0 ? scaled : 0;
+        const int32_t whole = static_cast<int32_t>(most);
+        return static_cast<uint32_t>(-(whole + (whole < most)));
+    }
 
     // One step on the registers dst, a, b, c.
     struct MapStep {
@@ -131,13 +145,14 @@ namespace nn {
     // A draw's scalars. An element's number within the draw is kFirst, its row times
     // kRowStep, its column times kColumnStep and what its matrix adds: for each of
     // kOuter sizes from the finest a (size, step). Dense rows: the element's place for
-    // a column.
+    // a column. kWordsShared: as Draw::shares in the bridge's expr.hpp.
     enum DrawScalar : uint8_t {
         kCounterLow,  // the first counter's words, each with its key's word added
         kCounterHigh,
         kKeyLow,
         kKeyHigh,
         kHalves,
+        kWordsShared,
         kFirst,
         kRowStep,
         kColumnStep,

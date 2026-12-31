@@ -15,6 +15,17 @@
 namespace knn {
     namespace {
 
+        // The shape whose elements a draw numbers (Draw): the last dim's size rounded
+        // up.
+        Dims numbered(Dims shape, bool shares) {
+            const int64_t by = shares ? 32 : 2;
+            if (!shape.empty()) {
+                int64_t& last = shape[shape.size() - 1];
+                last = (last + by - 1) / by * by;
+            }
+            return shape;
+        }
+
         constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
         const Placement kSame = Placement::same();
         // Open terms take at most so much of a card before they are summed.
@@ -1365,22 +1376,20 @@ namespace knn {
                 seam.reset();
             }
         }
-        const uint64_t drawn = random_count(out_shape);
-        for (const Draw& draw : program.draws) {
+        for (Draw& draw : program.draws) {
+            const uint64_t drawn = random_count(out_shape, draw.shares);
             require(
                 draw.offset % 2 == 0 &&
                     (draw.offset >> 1 & 0xFFFFFFFF) + drawn / 2 <= uint64_t{1} << 32,
                 "map: a draw's offset is odd, or its counter's low word wraps"
             );
+            draw.steps = numbered(out_shape, draw.shares).strides();
         }
-        Dims even = out_shape;
-        if (!even.empty()) {
-            even[even.size() - 1] = (even.back() + 1) / 2 * 2;
-        }
-        Dims steps = even.strides();
         if (seam) {
-            steps = unfolded(Input(aligned[0].base, {out_shape, steps, 0}), *seam)
-                        .view.strides;
+            for (Draw& draw : program.draws) {
+                const View view{out_shape, draw.steps, 0};
+                draw.steps = unfolded(Input(aligned[0].base, view), *seam).view.strides;
+            }
             out_shape = unfolded(out_shape, *seam);
             for (Input& in : aligned) {
                 in = unfolded(in, *seam);
@@ -1461,7 +1470,7 @@ namespace knn {
             to = permuted(to, order);
         }
         for (Draw& draw : program.draws) {
-            draw.steps = permuted(steps, order);
+            draw.steps = permuted(draw.steps, order);
         }
         for (Step& s : program.steps) {
             if (s.op == Op::index) {
@@ -3830,13 +3839,9 @@ namespace knn {
 
     // ---- random ----
 
-    uint64_t Bridge::random_count(const Dims& shape) {
-        if (shape.empty()) {
-            return 2;
-        }
-        Dims even = shape;
-        even[shape.size() - 1] = (shape.back() + 1) / 2 * 2;
-        return static_cast<uint64_t>(even.count());
+    uint64_t Bridge::random_count(const Dims& shape, bool shares) {
+        const Dims all = numbered(shape.empty() ? Dims{1} : shape, shares);
+        return static_cast<uint64_t>(all.count()) / (shares ? 2 : 1);
     }
 
     Tensor Bridge::random(

@@ -103,6 +103,7 @@ namespace nn::plan {
         uint64_t seed, offset;
         bool halves;
         std::vector<int64_t> steps;
+        bool shares = false;
     };
 
     struct Program {
@@ -143,7 +144,7 @@ namespace nn::plan {
     }
 
     inline int operands_of(uint8_t code) {
-        if (code <= kDrawNormal) {
+        if (code <= kDrawBelow) {
             return 0;
         }
         if (code == kWhere || (code >= kMulAdd && code <= kSubMul)) {
@@ -350,6 +351,8 @@ namespace nn::plan {
                 bytes[step.dst] = made_byte;
             }
             finish(outputs, short_f, bytes);
+            belows();
+            drops();
             fuse();
             flips();
             spares();
@@ -399,18 +402,24 @@ namespace nn::plan {
         uint8_t drawn(const Draw& draw) {
             const std::vector<int64_t> on = *steps_on(to_.shape, sizes_, draw.steps);
             const size_t rank = on.size();
-            uint64_t from = draw.offset;
+            uint64_t begin = 0;
             for (size_t i = 0; i < first_.size(); ++i) {
-                from += uint64_t(first_[i]) * uint64_t(draw.steps[i]);
+                begin += uint64_t(first_[i]) * uint64_t(draw.steps[i]);
             }
+            const uint64_t counter = (
+                draw.shares
+                    ? draw.offset / 2 + begin / 32 * 8
+                    : (draw.offset + begin) / 2
+            );
             const uint32_t low = uint32_t(draw.seed), high = uint32_t(draw.seed >> 32);
             uint32_t made[kDrawScalars] = {
-                uint32_t(from >> 1) + low,
-                uint32_t(from >> 33) + high,
+                uint32_t(counter) + low,
+                uint32_t(counter >> 32) + high,
                 low,
                 high,
                 draw.halves,
-                uint32_t(from & 1)
+                draw.shares,
+                uint32_t(draw.shares ? begin % 32 : (draw.offset + begin) % 2)
             };
             std::vector<std::pair<int64_t, int64_t>> outer;
             if (to_.tiles) {
@@ -569,6 +578,114 @@ namespace nn::plan {
                     (next.dst == made || !taken(i + 1, made, false))
                 ) {
                     steps[i].dst = next.dst;
+                    steps[i].halves = 1;
+                    steps.erase(steps.begin() + i + 1);
+                }
+            }
+        }
+
+        // The step before i that makes what it reads of register r; none: i.
+        size_t maker(size_t i, uint8_t r) const {
+            size_t j = i;
+            while (j-- > 0) {
+                if (steps[j].dst == r) {
+                    return j;
+                }
+            }
+            return i;
+        }
+
+        // Whether step i alone reads what step j before it makes, and finds in register
+        // `kept` what step j does.
+        bool only(size_t j, size_t i, uint8_t kept) const {
+            const uint8_t r = steps[j].dst;
+            for (size_t k = j + 1; k < i; ++k) {
+                if (reads(steps[k], r) || steps[k].dst == kept) {
+                    return false;
+                }
+            }
+            return steps[i].dst == r || !taken(i, r, false);
+        }
+
+        // Whether an operand is a number that is the same at the next call.
+        bool constant(uint8_t operand) const {
+            return (
+                (operand & kScalarBit) &&
+                size_t(operand & ~kScalarBit) >= changing_.size()
+            );
+        }
+
+        float number(uint8_t operand) const {
+            float value;
+            std::memcpy(&value, &scalars[operand & ~kScalarBit], 4);
+            return value;
+        }
+
+        // A uniform draw that only a comparison with a number reads is one step with
+        // it.
+        void belows() {
+            for (size_t i = 0; i < steps.size(); ++i) {
+                const MapStep less = steps[i];
+                if (less.code != kLtF || (less.a & kScalarBit) || !constant(less.b)) {
+                    continue;
+                }
+                const size_t drawn = maker(i, less.a);
+                if (
+                    drawn == i || steps[drawn].code != kDrawUniform ||
+                    scalars[steps[drawn].a + kHalves] || !only(drawn, i, less.a)
+                ) {
+                    continue;
+                }
+                const auto at = static_cast<uint8_t>(scalars.size());
+                scalars.push_back(bound_of(number(less.b)));
+                steps[i] = {kDrawBelow, less.dst, steps[drawn].a, at, 0, 0};
+                steps.erase(steps.begin() + drawn);
+                --i;
+            }
+        }
+
+        // where(draw < p, x s, 0), the draw's words shared, is one step.
+        void drops() {
+            for (size_t i = 0; i < steps.size(); ++i) {
+                const MapStep choice = steps[i];
+                if (
+                    choice.code != kWhere || ((choice.a | choice.b) & kScalarBit) ||
+                    !constant(choice.c) || scalars[choice.c & ~kScalarBit] != 0
+                ) {
+                    continue;
+                }
+                const size_t below = maker(i, choice.a), times = maker(i, choice.b);
+                if (
+                    below == i || times == i || steps[below].code != kDrawBelow ||
+                    !scalars[steps[below].a + kWordsShared] ||
+                    steps[times].code != kMulF || (steps[times].a & kScalarBit) ||
+                    !constant(steps[times].b)
+                ) {
+                    continue;
+                }
+                const uint8_t x = steps[times].a;
+                if (
+                    !only(below, i, choice.a) || !only(times, i, x) ||
+                    (x == choice.a && below > times)
+                ) {
+                    continue;
+                }
+                const uint32_t numbers[] = {
+                    scalars[steps[below].b], scalars[steps[times].b & ~kScalarBit]
+                };
+                steps[i] = {
+                    kDropout, choice.dst, x, steps[below].a, uint8_t(scalars.size()), 0
+                };
+                scalars.insert(scalars.end(), numbers, numbers + 2);
+                steps.erase(steps.begin() + std::max(below, times));
+                steps.erase(steps.begin() + std::min(below, times));
+                i -= 2;
+                if (i + 1 == steps.size() || steps[i + 1].code != kRound16) {
+                    continue;
+                }
+                const MapStep round = steps[i + 1];
+                if (round.a == choice.dst && only(i, i + 1, choice.dst)) {
+                    steps[i].dst = round.dst;
                     steps[i].halves = 1;
                     steps.erase(steps.begin() + i + 1);
                 }
@@ -1239,7 +1356,7 @@ namespace nn::plan {
     inline bool long_step(uint8_t code) {
         return (
             (code >= kDiv && code < kFloor) || (code >= kSiluShort && code <= kIdiv) ||
-            code == kGcd
+            code == kGcd || code == kDropout
         );
     }
 

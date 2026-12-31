@@ -427,7 +427,7 @@ namespace knn {
             Placement placement
         );
         // How far `offset` goes on past a draw of `shape`.
-        static uint64_t random_count(const Dims& shape);
+        static uint64_t random_count(const Dims& shape, bool shares = false);
 
         // ---- running ----
 

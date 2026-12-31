@@ -90,7 +90,7 @@ namespace knn {
     }
 
     CallKey& CallKey::add(const Draw& draw) {
-        return add(draw.halves).add(draw.steps);
+        return add(draw.halves).add(draw.shares).add(draw.steps);
     }
 
     CallKey& CallKey::add(const Program& program) {

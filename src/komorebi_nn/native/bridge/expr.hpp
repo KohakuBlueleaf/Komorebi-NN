@@ -142,9 +142,15 @@ namespace knn {
     // of the pair: r = sqrt(-2 log(((w0 >> 8) + 1) 2^-24)), t = 2 pi (w1 >> 8) 2^-24,
     // r cos t where e is even and r sin t where it is odd. The low word of the counter
     // does not wrap within a draw.
+    //
+    // shares (uniform): four elements to a counter, a word for two. Element n of the
+    // whole output, the last dim's size rounded up to a multiple of 32, has the counter
+    // offset / 2 + 8 (n >> 5) + (n >> 1 & 7) and its word n & 1, whose halves change
+    // places where n & 16. A dropout of p keeps n where (word >> 8) 2^-24 < 1 - p.
     struct Draw {
         uint64_t seed, offset;
         bool halves = false;  // uniform: rounded down to a bf16
+        bool shares = false;
         Dims steps = {};      // e's along each dim of the output; the bridge's to set
     };
 

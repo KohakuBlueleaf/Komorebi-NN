@@ -132,6 +132,24 @@ namespace nn {
         });
     }
 
+    // b where a, an i, is not 0, else c.
+    __attribute__((noinline)) void chosen(
+        uint32_t dst, const Operand& a, const Operand& b, const Operand& c
+    ) {
+        const uint32_t x = vector_of(a, 0), y = vector_of(b, 1), z = vector_of(c, 4);
+        const uint32_t loads = !a.held + !b.held + !c.held;
+        recorded(5 + loads, [&]() __attribute__((always_inline)) {
+            load_raw(a, 0);
+            load_raw(b, 1);
+            load_raw(c, 4);
+            TT_SFPMOV(0, y, 7, 0);
+            TT_SFPSETCC(0, x, 0, sfpi::SFPSETCC_MOD1_LREG_EQ0);
+            TT_SFPMOV(0, z, 7, 0);
+            TTI_SFPENCC(3, 0, 0, 10);
+            TT_SFPSTORE(7, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, dst * kRows);
+        });
+    }
+
     // -a, or |a|, of a bf16 as the packer takes it: the sign alone changes.
     __attribute__((noinline)) void flipped(
         uint32_t dst, const Operand& a, bool magnitude
@@ -735,13 +753,22 @@ namespace nn {
         bool tiles;
     };
 
-    // Register `from`, a word, as the draw's number at `at`; register 7: a bf16's mask.
-    inline void store_word(uint32_t code, uint32_t from, uint32_t at, bool halves) {
+    // Register `from`, a word, as the draw's number at `at`; register 7: a bf16's mask,
+    // or kDrawBelow's bound.
+    __attribute__((noinline)) void store_word(
+        uint32_t code, uint32_t from, uint32_t at, bool halves
+    ) {
         if (code == kDrawBits) {
             TT_SFPSTORE(from, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, at * kRows);
             return;
         }
         TT_SFPSHFT(-8 & 0xFFF, from, from, 5);
+        if (code == kDrawBelow) {
+            TT_SFPIADD(0, 7, from, kSame);
+            TT_SFPSHFT(-31 & 0xFFF, from, from, 5);
+            TT_SFPSTORE(from, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, at * kRows);
+            return;
+        }
         TT_SFPCAST(from, from, 0);
         TT_SFPMULI(0x3380, from, 0);  // 2^-24
         if (halves) {
@@ -751,6 +778,11 @@ namespace nn {
         TT_SFPSTORE(from, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, at * kRows);
     }
 
+    // How many instructions that is.
+    inline uint32_t word_length(uint32_t code, bool halves) {
+        return code == kDrawBits ? 1 : code == kDrawBelow ? 4 : halves ? 6 : 4;
+    }
+
     // The pair in registers 0 and 1, the last bit of 1 which of it the elements are,
     // for box_muller() (functions.hpp).
     inline void store_pair(uint32_t dst, uint32_t spare) {
@@ -758,13 +790,8 @@ namespace nn {
         TT_SFPSTORE(1, sfpi::SFPSTORE_MOD0_FMT_INT32, ADDR_MOD_7, spare * kRows);
     }
 
-    __attribute__((noinline)) void draw(
-        uint32_t code,
-        uint32_t dst,
-        uint32_t spare,
-        const uint32_t* scalars,
-        const PagePlace& place
-    ) {
+    // The number in its draw of the page's first element.
+    inline uint32_t first_of(const uint32_t* scalars, const PagePlace& place) {
         const uint32_t row_step = scalars[kRowStep], step = scalars[kColumnStep];
         uint32_t base = scalars[kFirst];
         base += (
@@ -777,35 +804,293 @@ namespace nn {
             base += (matrix - rest * outer[0]) * outer[1];
             matrix = rest;
         }
-        // where a pair lies side by side, one counter serves two vectors
-        const bool paired = step == 1 && ((row_step | base) & 1) == 0;
-        const uint32_t key[] = {scalars[kKeyLow], scalars[kKeyHigh]};
-        const bool halves = scalars[kHalves];
-        sfpi::vConstIntPrgm0 = static_cast<int>(key[0]);
-        sfpi::vConstIntPrgm1 = static_cast<int>(key[1]);
-        sfpi::vConstIntPrgm2 = static_cast<int>(third_key(key[0], key[1]));
-        {
+        return base;
+    }
+
+    // The key in Prgm0 to 2, where threefry<kKeyAt>() has it.
+    constexpr uint32_t kKeyAt = 12;
+
+    __attribute__((noinline)) void load_key(const uint32_t* scalars) {
+        const uint32_t low = scalars[kKeyLow], high = scalars[kKeyHigh];
+        sfpi::vConstIntPrgm0 = static_cast<int>(low);
+        sfpi::vConstIntPrgm1 = static_cast<int>(high);
+        sfpi::vConstIntPrgm2 = static_cast<int>(third_key(low, high));
+    }
+
+    // Register `from`'s halves change places; 2 is overwritten.
+    inline __attribute__((always_inline)) void turn_word(uint32_t from) {
+        TT_SFPSHFT(16, from, 2, 5);
+        TT_SFPSHFT(-16 & 0xFFF, from, from, 5);
+        TT_SFPOR(0, 2, from, 0);
+    }
+
+    // Registers 0 and 1 the words of the counters of the elements whose numbers are in
+    // 0, where words are shared (kWordsShared), 4 those numbers. 2 is overwritten.
+    __attribute__((noinline)) void shared_words(const uint32_t* scalars) {
+        TTI_SFPMOV(0, 0, 4, 0);
+        TTI_SFPSHFT(-5 & 0xFFF, 0, 0, 5);
+        TTI_SFPSHFT(3, 0, 0, 5);
+        TTI_SFPSHFT(28, 4, 2, 5);
+        TTI_SFPSHFT(-29 & 0xFFF, 2, 2, 5);  // 2 = 4 >> 1 & 7
+        TTI_SFPIADD(0, 2, 0, kSame);
+        load_value(2, scalars[kCounterLow]);
+        TTI_SFPIADD(0, 2, 0, kSame);
+        load_value(1, scalars[kCounterHigh]);
+        threefry<kKeyAt>();
+    }
+
+    // The lanes whose number's bit that `shift` takes to the sign is set.
+    inline __attribute__((always_inline)) void where_bit(uint32_t shift) {
+        TT_SFPSHFT(shift, 4, 2, 5);
+        TTI_SFPSETCC(0, 2, 0, sfpi::SFPSETCC_MOD1_LREG_LT0);
+    }
+
+    // How a page's elements are numbered in a draw: the lanes' numbers from the
+    // vector's first in register 3.
+    struct Numbers {
+        uint32_t row_step, step, base;
+        bool tiles;
+
+        __attribute__((noinline)) Numbers(
+            const uint32_t* scalars, const PagePlace& place
+        ) :
+            row_step(scalars[kRowStep]),
+            step(scalars[kColumnStep]),
+            base(first_of(scalars, place)),
+            tiles(place.tiles) {
             const vInt id = sfpi::vConstTileId;  // 16 times the row and the even column
             sfpi::l_reg[sfpi::LRegs::LReg3] = (
                 product(id >> 4, vInt(static_cast<int>(row_step))) +
                 product(id & 15, vInt(static_cast<int>(step)))
             );
         }
+
+        // Of a vector's first element.
+        inline __attribute__((always_inline)) uint32_t
+        operator[](uint32_t vector) const {
+            const uint32_t group = vector >> 1;
+            const uint32_t rows = (
+                (group & 3) * 4 + (tiles ? group >> 3 : group >> 2) * 16
+            );
+            const uint32_t right = tiles ? (group >> 2 & 1) * 16 * step : 0;
+            return base + rows * row_step + right + (vector & 1) * step;
+        }
+
+        // Whether pairs of elements lie side by side, in the two vectors of a group.
+        bool paired() const {
+            return step == 1 && ((row_step | base) & 1) == 0;
+        }
+
+        // Whether the elements that share a word are those of a tile's two halves.
+        bool halved() const {
+            return tiles && step == 1 && ((row_step | base) & 31) == 0;
+        }
+    };
+
+    // A dropout's constants, for dropped(): given[0] is its share's bound (bound_of),
+    // given[1] what the kept elements are taken times.
+    inline void load_dropout(const uint32_t* given, uint32_t half) {
+        load_value(5, given[1]);
+        load_value(6, given[0]);
+        TT_SFPLOADI(7, sfpi::SFPLOADI_MOD0_USHORT, half);
+    }
+
+    constexpr uint32_t kDropped = 8;  // instructions of dropped()
+
+    // The vector at `to` that at `from` times 5, or 0 where register `word` is not
+    // below the limit. 2 and 4 are overwritten.
+    inline __attribute__((always_inline)) void dropped(
+        uint32_t word, uint32_t from, uint32_t to, uint32_t format
+    ) {
+        TT_SFPLOAD(4, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, from * kRows);
+        TT_SFPSHFT(-8 & 0xFFF, word, 2, 5);
+        TTI_SFPMAD(4, 5, p_sfpu::LCONST_0, 4, 0);
+        TTI_SFPIADD(0, 6, 2, sfpi::SFPIADD_MOD1_CC_GTE0);
+        TTI_SFPMOV(0, p_sfpu::LCONST_0, 4, 0);
+        TTI_SFPENCC(3, 0, 0, 10);
+        TTI_SFPIADD(0, 7, 4, kSame);
+        TT_SFPSTORE(4, format, ADDR_MOD_7, to * kRows);
+    }
+
+    // The dropout's vectors after its first counter's four, by what those recorded: a
+    // loop of its own, which stays in the CPU's instruction cache.
+    __attribute__((noinline)) void dropout_on(
+        uint32_t counter, uint32_t high, uint32_t row_step
+    ) {
+#pragma GCC unroll 0
+        for (uint32_t rows = 4; rows < 32; rows += 4) {
+            load_value(0, counter);
+            load_value(1, high);
+            TTI_SFPIADD(0, 3, 0, kSame);
+            rounds<kKeyAt>();
+            TTI_INCRWC(0, 2 * kRows, 0, 0);
+            if (rows == 16) {  // the lower two faces
+                TTI_INCRWC(0, 8, 0, 0);
+                TTI_INCRWC(0, 8, 0, 0);
+            }
+            TTI_REPLAY(0, 2 * kDropped, 0, 0);
+            turn_word(0);
+            turn_word(1);
+            TTI_REPLAY(2 * kDropped, 2 * kDropped, 0, 0);
+            counter += row_step;
+        }
+    }
+
+    // A draw whose words are shared, as store_word() writes it, or a dropout by it of
+    // the register at `a` (kDropout, `half` and `format` as Written has them). A
+    // counter serves four vectors, or two, or one.
+    __attribute__((noinline)) void draw_shared(
+        uint32_t code,
+        uint32_t dst,
+        uint32_t a,
+        const uint32_t* scalars,
+        const Numbers& numbers,
+        bool halves,
+        uint32_t format
+    ) {
+        const bool two = numbers.paired(), four = numbers.halved();
+        const uint32_t step = two ? 2 : 1;
+        // four: 32 elements side by side have 8 counters, one a pair
+        uint32_t counter = scalars[kCounterLow] + (numbers.base >> 2);
+        if (four) {
+            const vInt id = sfpi::vConstTileId;
+            sfpi::l_reg[sfpi::LRegs::LReg3] = (
+                product(id >> 4, vInt(static_cast<int>(numbers.row_step >> 2))) +
+                ((id & 15) >> 1)
+            );
+        }
+        const uint32_t length = (
+            code == kDropout ? kDropped : 1 + word_length(code, halves)
+        );
+        const auto body = [&](uint32_t word, uint32_t vector)
+                              __attribute__((noinline)) {
+                                  if (code == kDropout) {
+                                      dropped(word, a + vector, dst + vector, format);
+                                  } else {
+                                      TT_SFPMOV(0, word, 4, 0);
+                                      store_word(code, 4, dst + vector, halves);
+                                  }
+                              };
+        // slot: which of its counter's vectors; each is recorded at the first counter
+        const auto use = [&](uint32_t word, uint32_t vector, uint32_t slot, bool first)
+                             __attribute__((always_inline)) {
+                                 if (first) {
+                                     TT_REPLAY(slot * 8, length, 1, 1);
+                                     body(word, vector);
+                                 } else {
+                                     TT_REPLAY(slot * 8, length, 0, 0);
+                                 }
+                             };
+#pragma GCC unroll 0
+        for (uint32_t vector = 0; vector < kVectors; vector += step) {
+            if (four && (vector & 8)) {
+                continue;
+            }
+            if (four) {
+                load_value(0, counter);
+                load_value(1, scalars[kCounterHigh]);
+                TTI_SFPIADD(0, 3, 0, kSame);
+                threefry<kKeyAt>();
+                counter += numbers.row_step;  // four lines on
+            } else {
+                load_value(0, numbers[vector]);
+                TTI_SFPIADD(0, 3, 0, kSame);
+                shared_words(scalars);
+            }
+            const bool first = vector == 0;
+            if (!first) {
+                TT_INCRWC(0, step * kRows, 0, 0);
+                if (four && vector == 16) {  // the lower two faces
+                    TTI_INCRWC(0, 8, 0, 0);
+                    TTI_INCRWC(0, 8, 0, 0);
+                }
+            }
+            if (four) {
+                use(0, vector, 0, first);
+                use(1, vector + 1, 1, first);
+                turn_word(0);
+                turn_word(1);
+                use(0, vector + 8, 2, first);
+                use(1, vector + 9, 3, first);
+                if (code == kDropout) {
+                    dropout_on(counter, scalars[kCounterHigh], numbers.row_step);
+                    break;
+                }
+                continue;
+            }
+            if (!two) {  // the odd elements' word
+                where_bit(31);
+                TTI_SFPMOV(0, 1, 0, 0);
+                TTI_SFPENCC(3, 0, 0, 10);
+            }
+            where_bit(27);
+            turn_word(0);
+            if (two) {
+                turn_word(1);
+            }
+            TTI_SFPENCC(3, 0, 0, 10);
+            use(0, vector, 0, first);
+            if (two) {
+                use(1, vector + 1, 1, first);
+            }
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
+    // bound: of kDrawBelow (bound_of).
+    __attribute__((noinline)) void draw(
+        uint32_t code,
+        uint32_t dst,
+        uint32_t spare,
+        const uint32_t* scalars,
+        uint32_t bound,
+        const PagePlace& place
+    ) {
+        load_key(scalars);
+        const Numbers numbers(scalars, place);
+        const bool halves = scalars[kHalves];
+        load_value(7, code == kDrawBelow ? bound : 0xFFFF0000);
+        if (scalars[kWordsShared]) {
+            draw_shared(code, dst, 0, scalars, numbers, halves, 0);
+            return;
+        }
+        // where a pair lies side by side, one counter serves two vectors
+        const bool paired = numbers.paired();
         if (paired) {
             TTI_SFPSHFT(-1 & 0xFFF, 3, 3, 5);
         }
         TTI_SFPLOADI(5, sfpi::SFPLOADI_MOD0_USHORT, 1);
         load_value(6, scalars[kCounterLow]);
-        load_value(7, 0xFFFF0000);
+        const uint32_t length = (
+            code == kDrawNormal
+                ? (paired ? 8 : 6)
+                : word_length(code, halves) * (paired ? 2 : 1) + 1
+        );
+        // the first counter's, recorded, the move to the next vectors too
+        const auto record = [&]() __attribute__((noinline)) {
+            TT_REPLAY(0, length, 1, 1);
+            if (code == kDrawNormal) {
+                TTI_SFPSHFT(-1 & 0xFFF, 1, 1, 5);
+                TTI_SFPSHFT(1, 1, 1, 5);
+                if (!paired) {
+                    TTI_SFPOR(0, 4, 1, 0);
+                }
+                store_pair(dst, spare);
+                if (paired) {
+                    TTI_SFPOR(0, 5, 1, 0);
+                    store_pair(dst + 1, spare + 1);
+                }
+            } else {
+                store_word(code, 0, dst, halves);
+                if (paired) {
+                    store_word(code, 1, dst + 1, halves);
+                }
+            }
+            TT_INCRWC(0, (paired ? 2 : 1) * kRows, 0, 0);
+        };
+#pragma GCC unroll 0
         for (uint32_t vector = 0; vector < kVectors; vector += paired ? 2 : 1) {
-            const uint32_t group = vector >> 1;
-            uint32_t from = base + (vector & 1) * step;
-            from += (
-                place.tiles
-                    ? ((group & 3) * 4 + (group >> 3) * 16) * row_step +
-                        (group >> 2 & 1) * 16 * step
-                    : group * 4 * row_step
-            );
+            const uint32_t from = numbers[vector];
             if (paired) {
                 load_value(0, (from >> 1) + scalars[kCounterLow]);
                 TTI_SFPIADD(0, 3, 0, kSame);
@@ -818,22 +1103,8 @@ namespace nn {
                 TTI_SFPIADD(0, 6, 0, kSame);
             }
             load_value(1, scalars[kCounterHigh]);
-            threefry<12>();  // Prgm0 to 2
-            if (code == kDrawNormal) {
-                TTI_SFPSHFT(-1 & 0xFFF, 1, 1, 5);
-                TTI_SFPSHFT(1, 1, 1, 5);
-                if (!paired) {
-                    TTI_SFPOR(0, 4, 1, 0);
-                }
-                store_pair(dst + vector, spare + vector);
-                if (paired) {
-                    TTI_SFPOR(0, 5, 1, 0);
-                    store_pair(dst + vector + 1, spare + vector + 1);
-                }
-            } else if (paired) {
-                store_word(code, 0, dst + vector, halves);
-                store_word(code, 1, dst + vector + 1, halves);
-            } else {
+            rounds<kKeyAt>();
+            if (!paired && code != kDrawNormal) {
                 // 0 = 4 ? 1 : 0
                 TTI_SFPIADD(
                     0,
@@ -844,9 +1115,14 @@ namespace nn {
                 TTI_SFPXOR(0, 0, 1, 0);
                 TTI_SFPAND(0, 4, 1, 0);
                 TTI_SFPXOR(0, 1, 0, 0);
-                store_word(code, 0, dst + vector, halves);
+            }
+            if (vector != 0) {
+                TT_REPLAY(0, length, 0, 0);
+            } else {
+                record();
             }
         }
+        ckernel::math::clear_dst_reg_addr();
     }
 
     // ---- the steps ----
@@ -942,20 +1218,9 @@ namespace nn {
                 NN_TWO(vInt, less(x, y));
             case kLeI:
                 NN_TWO(vInt, 1 - less(y, x));
-            case kWhere: {
-                const Operand c(step.c, scalars);
-                each([&]() __attribute__((always_inline)) {
-                    const vInt x = get<vInt>(a);
-                    vInt r = get<vInt>(b);
-                    const vInt other = get<vInt>(c);
-                    v_if(x == 0) {
-                        r = other;
-                    }
-                    v_endif;
-                    store(dst, r);
-                });
+            case kWhere:
+                chosen(dst, a, b, Operand(step.c, scalars));
                 break;
-            }
             case kAnd:
                 NN_TWO(vInt, x & y);
             case kOr:
@@ -1021,8 +1286,8 @@ namespace nn {
             });
             return;
         }
-        if (step.code <= kDrawNormal) {
-            draw(step.code, dst, spare, scalars + step.a, place);
+        if (step.code <= kDrawBelow) {
+            draw(step.code, dst, spare, scalars + step.a, scalars[step.b], place);
             return;
         }
         const Operand a(step.a, scalars), b(step.b, scalars);
@@ -1030,6 +1295,15 @@ namespace nn {
             case kTurnPairs:
                 turned_pairs(dst, a);
                 break;
+            case kDropout: {
+                const uint32_t* const drawn = scalars + step.b;
+                const Written end(step.halves);
+                load_key(drawn);
+                const Numbers numbers(drawn, place);
+                load_dropout(scalars + step.c, end.half);
+                draw_shared(kDropout, dst, a.at, drawn, numbers, false, end.format);
+                break;
+            }
             case kSignF:
                 each([&]() __attribute__((always_inline)) {
                     const vFloat x = get<vFloat>(a);

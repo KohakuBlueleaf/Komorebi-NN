@@ -130,7 +130,9 @@ namespace knn::face {
         return none;
     }
 
-    Draw next_draw(const Dims& shape, const std::optional<at::Generator>& gen) {
+    Draw next_draw(
+        const Dims& shape, const std::optional<at::Generator>& gen, bool shares
+    ) {
         const at::Generator& g = gen && gen->defined() ? *gen : default_generator();
         TORCH_CHECK(
             g.device().type() == c10::DeviceType::PrivateUse1,
@@ -139,8 +141,9 @@ namespace knn::face {
             "'; make it with torch.Generator('tt')"
         );
         auto* own = static_cast<Generator*>(g.unsafeGetGeneratorImpl());
-        const uint64_t count = Bridge::random_count(shape);
-        const Draw draw = own->take(count);
+        const uint64_t count = Bridge::random_count(shape, shares);
+        Draw draw = own->take(count);
+        draw.shares = shares;
         if (own != default_generator().unsafeGetGeneratorImpl()) {
             Recorder::breaks("numbers of a generator of its own");
         } else if (Recorder* const recorder = Recorder::current()) {
@@ -388,6 +391,16 @@ namespace knn::face {
             return std::get<1>(at::topk(keys, count, -1));
         }
 
+        // Whether a dropout's numbers share words: a card counts its elements in 32
+        // bits.
+        bool shared(const T& x) {
+            return Bridge::random_count(dims(x.sizes()), true) <= uint64_t{1} << 31;
+        }
+
+        Draw dropout_draw(const T& x) {
+            return next_draw(dims(x.sizes()), std::nullopt, shared(x));
+        }
+
         std::tuple<T, T> native_dropout(
             const T& x, double p, std::optional<bool> train
         ) {
@@ -396,7 +409,7 @@ namespace knn::face {
             }
             const double keep = 1 - p;
             Map m(x.sizes());
-            const Value kept = draw(m, RandomKind::uniform, std::nullopt) < keep;
+            const Value kept = m.draw(RandomKind::uniform, dropout_draw(x)) < keep;
             const T y = (
                 m.make(x.scalar_type(), where(kept, m.f(x) * (keep ? 1 / keep : 0), 0))
             );
@@ -406,7 +419,8 @@ namespace knn::face {
         }
 
         // `x` with the share dropped by the numbers of `how`, the others scaled up.
-        T dropped(const T& x, double share, const Draw& how) {
+        T dropped(const T& x, double share, Draw how) {
+            how.shares = shared(x);
             const double keep = 1 - share;
             Map m(x.sizes());
             const Value kept = m.draw(RandomKind::uniform, how) < keep;
@@ -453,7 +467,7 @@ namespace knn::face {
         // The same in a graph, which holds operators: which numbers were drawn is a
         // result of the first, two int64 on the host.
         std::tuple<T, T> dropout_drawn(const T& x, double p) {
-            const Draw how = next_draw(dims(x.sizes()), std::nullopt);
+            const Draw how = dropout_draw(x);
             const T numbers = at::empty({2}, at::kLong);
             auto* const at = numbers.data_ptr<int64_t>();
             at[0] = static_cast<int64_t>(how.seed);
@@ -511,7 +525,7 @@ namespace knn::face {
             if (!train || traced || !some || x.numel() == 0) {
                 return at::native::dropout(x, p, train);
             }
-            const Draw how = next_draw(dims(x.sizes()), std::nullopt);
+            const Draw how = dropout_draw(x);
             return (
                 Dropped::apply(
                     x,

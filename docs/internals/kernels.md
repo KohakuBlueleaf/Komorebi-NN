@@ -362,8 +362,27 @@ vector unit's replay buffer, which takes them at an instruction a cycle.
 
 A program may draw random numbers (`Draw`): an element's is Threefry-2x32 of its place in the
 whole output, made in the vector unit, so a dropout is one command that reads its operand and
-writes the result and the mask. 10 x 1024 x 1024 elements in ms on one card: uniform 0.21, normal
-0.47, dropout 0.63.
+writes the result, and the mask where one is asked for. Which counter and which of its words an
+element has is written at `Draw` (bridge/expr.hpp), and does not depend on where it lies or on
+how many cards there are.
+
+A dropout's draw gives each word to two elements (`Draw::shares`): element n of the output, its
+last dim counted up to a multiple of 32, has the counter 8 (n >> 5) + (n >> 1 & 7) from the draw's
+first and its word n & 1, the word's halves changing places where n & 16. It is kept where
+(word >> 8) 2^-24 < 1 - p, 24 bits deciding. The first 8 bits that decide one element of a word
+are the last 8 of the other's, so the two are as good as independent: over 1.2 x 10^8 pairs at
+p = 0.001, 5 x 10^7 at 0.1 and 2.5 x 10^7 at 0.5 both are dropped as often as p^2 says, within
+1.4 sigma. In a tile the two lie in its left and right
+half, so one counter serves four vectors.
+
+- A uniform draw that only a comparison with a number reads is one step with it (`kDrawBelow`):
+  the word's bits are compared as an integer. Nothing is NaN there, and no float is made.
+- `where(draw < 1 - p, x s, 0)` over shared words is one step (`kDropout`), the rounding to bf16 in
+  it: half a unit is added and the rest cut off, so a tie goes away from 0.
+- What follows the words of a counter is recorded at the first and replayed.
+
+Microseconds a call in a row on one card, 4,096 x 1,024 elements, before and now: dropout of bf16
+152 and 54, of fp32 147 and 105, of a turned view of bf16 201 and 181; `bernoulli_` 128 and 88.
 
 How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's pages
 is read as it lies, and any other view is composed by the walk of a move, copied by the pack CPU.

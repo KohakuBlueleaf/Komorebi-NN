@@ -51,6 +51,18 @@ def defined(kind, seed, offset, shape, dtype):
     return torch.from_numpy(r * np.where(odd, np.sin(t), np.cos(t)))
 
 
+def kept_of(p, seed, offset, shape):
+    """Which elements a dropout of `p` keeps: four take one counter, two one word."""
+    whole = (*shape[:-1], (shape[-1] + 31) // 32 * 32)
+    n = np.arange(np.prod(whole), dtype=np.uint64).reshape(whole)[..., : shape[-1]]
+    counter = np.uint64(offset // 2) + (n >> np.uint64(5) << np.uint64(3))
+    a, b = words(seed, counter + (n >> np.uint64(1) & np.uint64(7)))
+    word = np.where(n & np.uint64(1), b, a)
+    turned = word << np.uint32(16) | word >> np.uint32(16)
+    word = np.where(n & np.uint64(16), turned, word)
+    return torch.from_numpy((word >> 8) * 2.0**-24 < np.float32(1 - p))
+
+
 def drawn(kind, x, rng):
     if kind == "bits":
         return x.random_(generator=rng)
@@ -60,24 +72,24 @@ def drawn(kind, x, rng):
 # (the shape drawn, how the tensor that takes it lies in one of another shape)
 def views():
     def whole(shape):
-        return lambda **how: torch.empty(shape, device="tt", **how)
+        return lambda **how: torch.empty(shape, **how)
 
     yield from (("whole", shape, whole(shape)) for shape in SHAPES)
-    yield "turned", (70, 129), lambda **k: torch.empty(129, 70, device="tt", **k).t()
+    yield "turned", (70, 129), lambda **k: torch.empty(129, 70, **k).t()
     yield (
         "last dim first",
         (3, 65, 40),
-        lambda **k: torch.empty(40, 3, 65, device="tt", **k).permute(1, 2, 0),
+        lambda **k: torch.empty(40, 3, 65, **k).permute(1, 2, 0),
     )
     yield (
         "a part",
         (33, 31),
-        lambda **k: torch.zeros(64, 64, device="tt", **k)[7:40, 3:34],
+        lambda **k: torch.zeros(64, 64, **k)[7:40, 3:34],
     )
     yield (
         "rows",
         (6, 64),
-        lambda **k: torch.zeros(6 * 64, device="tt", **k).view(6, 64),
+        lambda **k: torch.zeros(6 * 64, **k).view(6, 64),
     )
     for shape in ((6, 33, 40), (5, 1, 77)) if komorebi_nn.cards() > 1 else ():
         for dim in range(3):
@@ -85,7 +97,7 @@ def views():
                 f"split over {dim}",
                 shape,
                 lambda dim=dim, shape=shape, **k: komorebi_nn.shard(
-                    torch.empty(shape, device="tt", **k), dim
+                    torch.empty(shape, **k), dim
                 ),
             )
 
@@ -118,7 +130,7 @@ def numbers():
             ("normal", torch.float32),
             ("normal", torch.bfloat16),
         ):
-            got = drawn(kind, make(dtype=dtype), rng).cpu()
+            got = drawn(kind, make(dtype=dtype, device="tt"), rng).cpu()
             right = defined(kind, seed, offset, shape, dtype)
             offset += int(np.prod(shape[:-1], dtype=np.int64)) * (
                 (shape[-1] + 1) // 2 * 2
@@ -133,6 +145,63 @@ def numbers():
             if not fine:
                 print(f"{told} {shape} {kind} {str(dtype)[6:]}: {error}", flush=True)
     print(f"numbers of {i + 1} shapes, wrong {wrong}", flush=True)
+    return wrong
+
+
+def far(got, x, kept, by):
+    """How many of `got` are not `x` times `by` where kept, to half a unit, or 0."""
+    right = torch.where(kept, x.double() * by, 0.0)
+    unit = 2.0 ** (
+        right.abs().log2().floor() - (7 if got.dtype == torch.bfloat16 else 23)
+    )
+    off = (got.double() - right).abs() > torch.where(kept, 0.501 * unit, 0.0)
+    return int(off.sum())
+
+
+def dropouts():
+    """Dropout, its gradient and native_dropout, which has the mask as a result and so
+    another path on the card, against the definition."""
+    wrong = cases = 0
+    dice = torch.Generator().manual_seed(1)
+    narrow = [
+        (f"width {n}", (3, 40, n), lambda n=n, **k: torch.empty(3, 40, n, **k))
+        for n in (1, 31, 32, 33, 47)
+    ]
+    for told, shape, make in [*views(), *narrow]:
+        for dtype in (torch.bfloat16, torch.float32):
+            for p in (0.1, 0.5, 0.001, 0.97):
+                cases += 1
+                x = (torch.rand(shape, generator=dice) + 1).to(dtype)
+                on_card = make(dtype=dtype, device="tt")
+                on_card.copy_(x)
+                on_card.requires_grad_()
+                by = float(np.float32(1 / (1 - p)))
+                kept = kept_of(p, cases, 0, shape)
+                torch.manual_seed(cases)
+                y = F.dropout(on_card, p)
+                after = torch.rand(64, device="tt").cpu()
+                y.backward(torch.ones_like(y))
+                torch.manual_seed(cases)
+                z, mask = torch.native_dropout(on_card.detach(), p, True)
+                taken = (
+                    int(np.prod(shape[:-1], dtype=np.int64)) * -(-shape[-1] // 32) * 16
+                )
+                bad = {
+                    "values": far(y.detach().cpu(), x, kept, by),
+                    "gradient": far(on_card.grad.cpu(), torch.ones(shape), kept, by),
+                    "native": far(z.cpu(), x, kept, by),
+                    "mask": int((mask.cpu() != kept).sum()),
+                    "next": int(
+                        (
+                            after
+                            != defined("uniform", cases, taken, (64,), torch.float32)
+                        ).sum()
+                    ),
+                }
+                if any(bad.values()):
+                    wrong += 1
+                    print(f"dropout {told} {shape} {dtype} {p}: {bad}", flush=True)
+    print(f"dropouts {cases}, wrong {wrong}", flush=True)
     return wrong
 
 
@@ -198,7 +267,7 @@ def main():
     parser.add_argument("--cards", type=int, default=1)
     args = parser.parse_args()
     komorebi_nn.mesh(range(args.cards), split_from=4096)
-    wrong = numbers() + others()
+    wrong = numbers() + dropouts() + others()
     print("on the CPU:", dict(komorebi_nn.fallback_counts()))
     times()
     komorebi_nn.close()

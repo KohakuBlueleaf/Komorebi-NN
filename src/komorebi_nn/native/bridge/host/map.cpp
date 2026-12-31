@@ -284,8 +284,17 @@ namespace knn::host {
             );
         }
 
-        // Element e of a draw.
-        Lane drawn(Op op, const Draw& draw, uint64_t e) {
+        // Element n of a draw.
+        Lane drawn(Op op, const Draw& draw, uint64_t n) {
+            const uint64_t e = draw.offset + n;
+            if (draw.shares) {
+                const uint64_t from = (n >> 5 << 3) + (n >> 1 & 7);
+                const auto w = threefry((draw.offset >> 1) + from, draw.seed);
+                const uint32_t word = std::rotl(w[n & 1], n & 16 ? 16 : 0);
+                Lane out;
+                out.f = static_cast<float>((word >> 8) * 0x1p-24);
+                return out;
+            }
             const auto w = threefry(e >> 1, draw.seed);
             constexpr double unit = 0x1p-24;
             Lane out;
@@ -382,11 +391,11 @@ namespace knn::host {
                     if (s.op >= Op::draw_bits && s.op <= Op::draw_normal) {
                         const Draw& draw = program.draws[s.a];
                         for (int l = 0; l < lanes; ++l) {
-                            uint64_t e = draw.offset;
+                            uint64_t n = 0;
                             for (int i = 0; i < shape.size(); ++i) {
-                                e += static_cast<uint64_t>(x[l][i] * draw.steps[i]);
+                                n += static_cast<uint64_t>(x[l][i] * draw.steps[i]);
                             }
-                            r[s.dst][l] = drawn(s.op, draw, e);
+                            r[s.dst][l] = drawn(s.op, draw, n);
                         }
                         continue;
                     }

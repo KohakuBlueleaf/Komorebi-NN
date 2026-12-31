@@ -67,7 +67,8 @@ namespace knn {
                     draw.seed,
                     draw.offset,
                     draw.halves,
-                    list(draw.steps)
+                    list(draw.steps),
+                    draw.shares
                 });
             }
             for (const Program::Changing& one : from.changing) {
