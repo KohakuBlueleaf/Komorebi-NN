@@ -268,7 +268,8 @@ namespace knn::face {
     );
     // f(a b + bias + plus), or (a b + bias) f(a gate + gate_bias), f a `tail`, by one
     // call: for a graph that sees that nobody else reads what f takes. `type`: the
-    // result's, else a's.
+    // result's, else a's. With a `scale`, a row for all matrices or for each:
+    // (a b + bias) scale + plus.
     at::Tensor product(
         const at::Tensor& a,
         const at::Tensor& b,
@@ -277,7 +278,8 @@ namespace knn::face {
         nn::Tail tail,
         const std::optional<at::Tensor>& gate,
         const std::optional<at::Tensor>& gate_bias,
-        std::optional<at::ScalarType> type = {}
+        std::optional<at::ScalarType> type = {},
+        const std::optional<at::Tensor>& scale = {}
     );
     at::Tensor conv_plus(
         const at::Tensor& x,

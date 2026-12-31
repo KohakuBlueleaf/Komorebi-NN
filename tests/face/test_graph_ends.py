@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from komorebi_nn import _C, compiled, kernel, turn_halves
-from komorebi_nn.product_ends import ended_linear
+from komorebi_nn.product_ends import ended_linear, gated_sum
 
 HALF, WIDE = torch.bfloat16, torch.float32
 FORMULA = torch.ops.komorebi_nn.formula.default
@@ -189,6 +189,98 @@ LEFT_PRODUCTS = {
 def test_what_a_product_leaves(graph_of, name):
     nodes = graph_of(LEFT_PRODUCTS[name], on(2, 40, 64), *weights())
     assert not any(n.target is ended_linear for n in nodes)
+
+
+GATED = {
+    "the gate last": lambda x, y, g: x + y * g,
+    "the gate first": lambda x, y, g: x + g * y,
+    "the sum turned": lambda x, y, g: y * g + x,
+    "addcmul": torch.addcmul,
+    "addcmul, the gate first": lambda x, y, g: torch.addcmul(x, g, y),
+    "in place": lambda x, y, g: (x + 0).addcmul_(y, g),
+}
+
+
+@pytest.mark.parametrize("bias", [True, False], ids=["bias", ""])
+@pytest.mark.parametrize("rows", [(), (1,), (1, 1), (2, 1)], ids=str)
+@pytest.mark.parametrize("form", GATED)
+def test_a_gate_and_a_sum_behind_a_product(graph_of, form, rows, bias):
+    def call(x, h, g, w, b):
+        return GATED[form](x, F.linear(h, w, b), g)
+
+    x, h, gate = on(2, 40, 128, seed=6), on(2, 40, 64), on(*rows, 128, seed=7)
+    nodes = graph_of(call, x, h, gate, *weights(bias=bias))
+    made = [n.target for n in nodes if n.op == "call_function"]
+    assert made.count(gated_sum) == 1
+    assert not {torch.ops.aten.mul.Tensor, torch.ops.aten.addcmul.default} & {*made}
+
+
+def test_a_gate_cut_from_one_layer_of_all(graph_of):
+    def call(x, h, c, w, b):
+        gates = F.linear(c, w.repeat(2, 1))[:, None].chunk(2, -1)
+        for i, gate in enumerate(gates):
+            x = x + gate * F.linear(h - i, w, b)
+        return x
+
+    given = on(2, 40, 128, seed=6), on(2, 40, 64), on(2, 64, seed=8)
+    nodes = graph_of(call, *given, *weights())
+    assert sum(n.target is gated_sum for n in nodes) == 2
+
+
+def read_again(x, y, g):
+    return x + y * g, y
+
+
+LEFT_GATES = {
+    # name: (the call, the gate's shape, the types of what is added and of the gate)
+    "a value": (lambda x, y, g: torch.addcmul(x, y, g, value=2), (128,), HALF, HALF),
+    "an alpha": (lambda x, y, g: x.add(y * g, alpha=2), (128,), HALF, HALF),
+    "a gate for each token": (torch.addcmul, (2, 40, 128), HALF, HALF),
+    "a gate for all columns": (torch.addcmul, (2, 1, 1), HALF, HALF),
+    "a column": (torch.addcmul, (40, 1), HALF, HALF),
+    "a number": (lambda x, y, g: x + y * 0.5, (128,), HALF, HALF),
+    "a sum in fp32": (torch.addcmul, (128,), WIDE, HALF),
+    "a gate in fp32": (lambda x, y, g: x + (y * g).to(HALF), (128,), HALF, WIDE),
+    "the product is read again": (read_again, (128,), HALF, HALF),
+    "a row is added": (lambda x, y, g: x[:, :1] + y * g, (128,), HALF, HALF),
+    "a difference": (lambda x, y, g: x - y * g, (128,), HALF, HALF),
+}
+
+
+@pytest.mark.parametrize("name", LEFT_GATES)
+def test_what_a_gate_leaves(graph_of, name):
+    form, rows, added, by = LEFT_GATES[name]
+
+    def call(x, h, g, w, b):
+        return form(x, F.linear(h, w, b), g)
+
+    x, gate = on(2, 40, 128, seed=6, dtype=added), on(*rows, seed=7, dtype=by)
+    nodes = graph_of(call, x, on(2, 40, 64), gate, *weights())
+    assert not any(n.target is gated_sum for n in nodes)
+
+
+def test_a_gate_whose_gradient_follows_is_left(graph_of):
+    w, b = weights()
+    x, gate = on(2, 40, 128, seed=6), on(128, seed=7).requires_grad_()
+    nodes = graph_of(lambda h: x + F.linear(h, w, b) * gate, on(2, 40, 64))
+    assert not any(n.target is gated_sum for n in nodes)
+
+
+@pytest.mark.parametrize("types", [(HALF, WIDE), (WIDE, HALF)], ids=["gate", "sum"])
+def test_a_product_with_a_gate_in_fp32(types):
+    x, h, (w, b) = on(2, 40, 128, seed=6), on(2, 40, 64), weights()
+    gate, plus = on(2, 1, 128, seed=7).to(types[0]), x.to(types[1])
+    ours = _C.product(h, w.t(), b, plus, None, scale=gate)
+    far = (ours.float() - (plus + F.linear(h, w, b) * gate).float()).abs().max()
+    assert ours.dtype == HALF and far < 0.07  # rounded once and twice
+
+
+@pytest.mark.parametrize("sizes", [(1,), (40, 1), (2, 40, 128)], ids=str)
+def test_a_product_with_what_is_no_row(sizes):
+    x, h, (w, b) = on(2, 40, 128, seed=6), on(2, 40, 64), weights()
+    gate = on(*sizes, seed=7)
+    ours = _C.product(h, w.t(), b, x, None, scale=gate)
+    assert (ours - (x + F.linear(h, w, b) * gate)).abs().max() < 0.07
 
 
 def test_products_of_two_inputs_end_apart(graph_of):

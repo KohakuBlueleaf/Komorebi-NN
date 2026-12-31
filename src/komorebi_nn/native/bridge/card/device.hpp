@@ -67,7 +67,8 @@ namespace knn {
             DType out,
             bool biased,
             nn::Tail tail,
-            int gates
+            int gates,
+            int scaled
         ) override;
         bool totals_sooner(const Operand& a, const Operand& b, DType out) override;
         void conv(

@@ -230,19 +230,25 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
             held, gate_bias = case.tensor(dtype, [n], tiles=rng.random() < 0.5)
             more_bias = held.words()
     said["out"] = out_type
-    more_words, more = [], 0
+    more_words, more, scale, scaled = [], 0, np.ones(1), False
     if not gate_kind and rng.random() < 0.4:
         base, more = added(case, [*out_batch, m, n], None)
         more_words = base.words()
+        scaled = dtype == "bf16" and not summed and rng.random() < 0.5
+        if scaled:  # a row for all matrices, or for each
+            rows = out_batch if rng.random() < 0.5 else [1] * len(out_batch)
+            scale_words, scale = operand(rows, 1, n, "scale")
+            more_words = [*more_words, *scale_words]
     case.out, case.view = out, None
     case.want, case.scale = a @ b, np.abs(a) @ np.abs(b)
     if summed:
         said["summed"] = True
         case.want, case.scale = case.want.sum(0), case.scale.sum(0)
-    case.want = case.want + bias + more
-    case.scale = case.scale + np.abs(bias) + np.abs(more)
+    case.want = (case.want + bias) * scale + more
+    case.scale = (case.scale + np.abs(bias)) * np.abs(scale) + np.abs(more)
     # A silu and a gelu as exact as a bf16: the bridge asks for no others.
     tail = int(rng.choice([0, 0, 1, 2, 3] if out_type == "bf16" else [0, 3]))
+    tail = 0 if scaled else tail
     if gate_kind:
         first, second = case.want, a @ gate + gate_bias
         case.want = first * TAILS[tail](second)
@@ -268,7 +274,7 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         "nn_plan_matmul",
         [*a_words, *b_words, *out.words(), *words, *more_words, *total_words],
         int(bool(words)),
-        int(bool(more_words) and not gate_kind),
+        0 if gate_kind else int(bool(more_words)) + scaled,
         tail,
         int(bool(gate_kind)),
         int(bool(total_words)),

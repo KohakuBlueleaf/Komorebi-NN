@@ -69,6 +69,7 @@ namespace nn::plan {
         double tails[4] = {0, 2000, 2150, 300};
         double early = 10800;  // from asking for what is added to a block to its use
         double flip = 250;     // a tile of a flipped product's result, turned
+        double scale = 320;    // a tile of sums times its columns' factors
         // Sums between a band's cores: a block, and each other core in it; before the
         // next block nothing else goes on meanwhile.
         double exchange = 0, partner = 220, pause = 1450, pause_each = 350;
@@ -238,7 +239,12 @@ namespace nn::plan {
             where = static_cast<uint32_t>(at);
             at += (bytes + 63) / 64 * 64;
         };
-        place(p.at_sum, straight(p) ? 0 : uint64_t(block) * kSumBytes);
+        const uint64_t factors = (  // behind the sums (scale_place)
+            !p.scaled ? 0
+                      : uint64_t(scale_tiles(p)) * kSumBytes +
+                    uint64_t(scales_most(p, p.block_m)) * p.block_n * kScaleBytes
+        );
+        place(p.at_sum, straight(p) ? 0 : uint64_t(block) * kSumBytes + factors);
         p.at_out = p.at_sum;
         if (!p.in_place) {
             place(
@@ -434,6 +440,9 @@ namespace nn::plan {
         }
         if (p.adds) {
             cycles += blocks_of(p) * costs.chunk + sums / shares * costs.begin;
+        }
+        if (p.scaled) {
+            cycles += sums / shares * costs.scale;
         }
         // Pack ends tiles beside the products of the next ones. Where the sums went by
         // way of L1 it does so between two blocks: this core's chunks wait, and with
@@ -1979,6 +1988,8 @@ namespace nn::plan {
             addresses[i] = std::exchange(parts[i]->address, 0);
         }
         const uint32_t plus = std::exchange(p.plus, 0);
+        const uint32_t scale = std::exchange(p.scale, 0);
+        const int32_t scale_first = std::exchange(p.scale_first, 0);
         const uint32_t gate = std::exchange(p.gate.address, 0);
         const uint32_t gate_bias = std::exchange(p.gate_bias.address, 0);
         const uint32_t total = std::exchange(p.total, 0);
@@ -1990,6 +2001,8 @@ namespace nn::plan {
             parts[i]->address = addresses[i];
         }
         p.plus = plus;
+        p.scale = scale;
+        p.scale_first = scale_first;
         p.gate.address = gate;
         p.gate_bias.address = gate_bias;
         p.total = total;
@@ -2010,6 +2023,9 @@ namespace nn::plan {
         }
         if (p.adds) {
             command.reads.push_back(p.plus);
+        }
+        if (p.scaled) {
+            command.reads.push_back(p.scale);
         }
         if (p.pairs) {
             command.reads.push_back(p.gate.address);
@@ -2168,6 +2184,58 @@ namespace nn::plan {
         }
     }
 
+    // Takes the product's columns times `scale` [.., 1, n] before `plus` is added: a
+    // row for all matrices, or for each. Other rows than Product's are copied.
+    inline void set_scale(
+        Product& p,
+        const View& scale,
+        const Card& card,
+        std::vector<Command>& commands
+    ) {
+        const size_t last = scale.sizes.size() - 1;
+        const int64_t n = scale.sizes[last];
+        const bool ends = p.flipped || p.pairs || p.tail != Tail::None;
+        if (!p.adds || ends || scale.store.type != kBf16) {
+            throw std::invalid_argument(
+                "matmul: a row of factors is bf16 and stands before a sum alone"
+            );
+        }
+        int64_t matrices = 1, step = 0;
+        bool dense = (
+            !scale.store.tiles && (n == 1 || scale.strides[last] == 1) &&
+            scale.offset % 32 == 0
+        );
+        for (size_t i = last - 1; i-- > 0;) {
+            if (scale.sizes[i] == 1) {
+                continue;
+            }
+            step = matrices == 1 ? scale.strides[i] : step;
+            dense = dense && scale.strides[i] == step * matrices;
+            matrices *= scale.sizes[i];
+        }
+        p.scaled = 1;
+        if (dense && step % 32 == 0 && step >= 0) {
+            p.scale = scale.store.address;
+            p.scale_first = scale.offset / 32;
+            p.scale_step = step / 32;
+            return;
+        }
+        const int64_t wide = int64_t(up(n, 32)) * 32;
+        Store lines{0, kBf16, false, {matrices, wide}};
+        lines.address = card.scratch(pages_of(lines), kPageItems << item_shift(kBf16));
+        View to{lines, scale.sizes, std::vector<int64_t>(last + 1, 0), 0};
+        int64_t each = wide;
+        for (size_t i = last - 1; i-- > 0;) {
+            to.strides[i] = each;
+            each *= scale.sizes[i];
+        }
+        to.strides[last] = 1;
+        plan_move(scale.sizes, scale, to, card, commands);
+        p.scale = lines.address;
+        p.scale_first = 0;
+        p.scale_step = matrices == 1 ? 0 : wide / 32;
+    }
+
     // The sums of a's rows [m] too, beside a product of one matrix b that nothing else
     // is added to: `total` is a dense line of the result's type.
     inline void set_total(Product& p, const Store& total) {
@@ -2266,6 +2334,7 @@ namespace nn::plan {
     // tiles, or `tail` of that; one matrix of several of a and b: their sum.
     // `fidelity`: the phases where none is fp32. With a gate, a matrix as b is: (a b +
     // bias) `tail`(a gate + its bias). total (null: none) [m]: as set_total() says.
+    // With `scale` [.., 1, n] (a b + bias) scale + plus.
     inline Estimate plan_matmul(
         View a,
         View b,
@@ -2275,6 +2344,7 @@ namespace nn::plan {
         const Gate& gate,
         const Store& out,
         const Store* total,
+        const View* scale,
         Fidelity fidelity,
         const Card& card,
         Products& products,
@@ -2382,6 +2452,9 @@ namespace nn::plan {
         if (total) {
             set_total(p, *total);
         }
+        if (scale) {
+            set_scale(p, *scale, card, commands);
+        }
         return (
             plan_product(
                 p, rows ? &source : nullptr, fidelity, card, products, commands
@@ -2391,7 +2464,7 @@ namespace nn::plan {
 
     // Whether a product [.., m, k] by [k, n] that ends itself, with a gate or without,
     // is sooner done by the estimates than one that writes its sums and a map that ends
-    // them.
+    // them. `scaled`: one with a row of factors and a sum; 2: the row is copied first.
     inline bool ends_sooner(
         const std::vector<int64_t>& rows,  // of a: its sizes but the last
         int64_t k,
@@ -2401,6 +2474,7 @@ namespace nn::plan {
         bool biased,
         Tail tail,
         int gates,  // 0, or the products that make the two factors for the map
+        int scaled,
         Fidelity fidelity,
         Card card,
         Products& products
@@ -2414,23 +2488,30 @@ namespace nn::plan {
             return sizes;
         };
         const View a = View::whole({0, type, true, sized(k)});
-        const auto cycles = [&](int64_t wide, Tail end, bool pairs) {
+        const auto cycles = [&](int64_t wide, Tail end, bool pairs, bool ends = false) {
             const View b = View::whole({0, type, true, {k, wide}});
             const View bias = View::whole({0, type, false, {wide}});
             const View* const line = biased ? &bias : nullptr;
             const Gate gate{pairs ? &b : nullptr, pairs ? line : nullptr};
             const Store to{0, out, true, sized(wide)};
+            const View plus = View::whole(to);
+            const std::vector<int64_t> ones(rows.size(), 1);
+            View row = View::whole({0, kBf16, false, ones});
+            row.sizes.push_back(wide);
+            row.strides.push_back(1);
+            const bool sums = scaled && ends;
             std::vector<Command> none;
             return (
                 plan_matmul(
                     a,
                     b,
                     line,
-                    nullptr,
+                    sums ? &plus : nullptr,
                     end,
                     gate,
                     to,
                     nullptr,
+                    sums ? &row : nullptr,
                     fidelity,
                     card,
                     products,
@@ -2440,7 +2521,7 @@ namespace nn::plan {
             );
         };
         // What the map reads and writes, at six tenths of what the DRAM gives.
-        double bytes = (gates ? 3 : 2) * double(n) * (1u << item_shift(out));
+        double bytes = (gates || scaled ? 3 : 2) * double(n) * (1u << item_shift(out));
         for (const int64_t size : rows) {
             bytes *= size;
         }
@@ -2449,7 +2530,10 @@ namespace nn::plan {
                 ? cycles(2 * n, Tail::None, false)
                 : std::max(gates, 1) * cycles(n, Tail::None, false)
         );
-        return cycles(n, tail, gates != 0) < apart + bytes / (0.48 * Costs{}.dram);
+        const double one = (
+            cycles(n, tail, gates != 0, true) + (scaled == 2 ? Costs{}.start : 0)
+        );
+        return one < apart + bytes / (0.48 * Costs{}.dram);
     }
 
     // Whether the sums of the rows of a [m, k], columns of its storage, are sooner made
@@ -2481,6 +2565,7 @@ namespace nn::plan {
                 {},
                 to,
                 total,
+                nullptr,
                 fidelity,
                 card,
                 products,

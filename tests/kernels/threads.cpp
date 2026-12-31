@@ -202,6 +202,32 @@ namespace {
         return true;
     }
 
+    // The command alone does the same in any order of the CPUs; `one` keeps it.
+    bool steady(Alone& one, uint32_t cores, uint32_t columns, uint32_t from) {
+        std::unique_ptr<Machine>& first = one.did;
+        std::unique_ptr<Machine> other;
+        for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+            std::unique_ptr<Machine>& now = seed == 1 ? first : other;
+            if (!runs({&one}, cores, columns, from + seed, now)) {
+                return false;
+            }
+            for (uint32_t core = 0; core < cores; ++core) {
+                for (int of : {0, 1}) {
+                    if (now->cores[core].met[of] != first->cores[core].met[of]) {
+                        std::printf(
+                            "core %u meets other tiles in other orders\n", core
+                        );
+                        return false;
+                    }
+                }
+            }
+            if (now->result != first->result) {
+                return std::puts("another result in another order"), false;
+            }
+        }
+        return true;
+    }
+
     // The commands in a row do what each does alone, whatever the one before left.
     bool in_a_row(
         const std::vector<const Alone*>& commands, uint32_t count, uint32_t columns
@@ -356,26 +382,8 @@ int main(int, char** given) {
             chunks_of(p)
         );
         Alone one{p, {g_table, g_table_at, found->cores}, nullptr};
-        std::unique_ptr<Machine>& first = one.did;
-        std::unique_ptr<Machine> other;
-        for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
-            std::unique_ptr<Machine>& now = seed == 1 ? first : other;
-            if (!runs({&one}, cores, columns, i * 1000 + seed, now)) {
-                return 1;
-            }
-            for (uint32_t core = 0; core < cores; ++core) {
-                for (int of : {0, 1}) {
-                    if (now->cores[core].met[of] != first->cores[core].met[of]) {
-                        std::printf(
-                            "core %u meets other tiles in other orders\n", core
-                        );
-                        return 1;
-                    }
-                }
-            }
-            if (now->result != first->result) {
-                return std::puts("another result in another order"), 1;
-            }
+        if (!steady(one, cores, columns, i * 1000)) {
+            return 1;
         }
         std::puts("right");
         turns[column_bands(p)] += takes_turns(p);
@@ -401,6 +409,69 @@ int main(int, char** given) {
             std::puts("right");
             row.clear();
         }
+    }
+    uint32_t shared = 0, spanned = 0;  // gated products by several shares; over images
+    for (int i = 0; i < 48; ++i) {     // x + (a b + bias) gate
+        const uint32_t grids[][2] = {{1, 1}, {2, 2}, {6, 3}, {8, 4}, {24, 12}};
+        const auto& [cores, columns] = grids[random() % std::size(grids)];
+        Card card{cores, kBanks, take, columns, {0}};
+        card.arena = kArenaBytes;
+        Products products([](const std::vector<uint32_t>&) {
+            return 0;
+        });
+        const int64_t images = one_of({1, 2, 5}), m = one_of({1, 32, 64, 300});
+        const int64_t k = one_of({32, 100, 640, 2048}), n = one_of({32, 64, 320, 700});
+        const int64_t rows = i % 2 ? images : 1;
+        const View a = View::whole(store(kBf16, true, {images, m, k}));
+        const View b = View::whole(store(kBf16, true, {k, n}));
+        const View bias = View::whole(store(kBf16, false, {n}));
+        const View plus = View::whole(store(kBf16, true, {images, m, n}));
+        const int64_t wide = (n + 31) / 32 * 32;
+        const View gate = View::whole(store(kBf16, false, {rows, 1, wide}));
+        View scale = gate;
+        scale.sizes[2] = n;
+        const Store result = store(kBf16, true, {images, m, n});
+        std::vector<Command> commands;
+        plan_matmul(
+            a,
+            b,
+            i % 3 ? &bias : nullptr,
+            &plus,
+            Tail::None,
+            {},
+            result,
+            nullptr,
+            &scale,
+            kHiFi2,
+            card,
+            products,
+            commands
+        );
+        const Command& last = commands.back();
+        std::memcpy(&g_product, last.block.data(), sizeof(Product));
+        const Product& p = g_product;
+        const uint32_t shares = Seat(p, 0).shares;
+        std::printf(
+            "gated %ld x %ld x %ld to %ld, %ld rows of factors, %u cores, %u shares: ",
+            images,
+            m,
+            k,
+            n,
+            rows,
+            cores,
+            shares
+        );
+        Alone one{p, {{}, 0, last.cores}, nullptr};
+        if (!steady(one, cores, columns, 500000 + i * 1000)) {
+            return 1;
+        }
+        std::puts("right");
+        shared += shares > 1;
+        spanned += scales_most(p, p.block_m) > 1;
+    }
+    std::printf("gated: %u by shares, %u over images\n", shared, spanned);
+    if (shared == 0 || spanned == 0) {
+        return 1;
     }
     std::printf(
         "plans that select: %u for a core alone, %u of a gradient, %u with fewer "

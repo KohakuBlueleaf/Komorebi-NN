@@ -256,6 +256,31 @@ class Sums(nn.Module):
         return h(level + twice) + x, twice * 2, whole
 
 
+class Gates(nn.Module):
+    """Residuals with a gate: a row for all, one for each matrix cut from one layer's
+    result, on both ways of writing it; and those that keep it: read twice, a number."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = nn.Parameter(torch.linspace(-1, 1, 64))
+        self.given = nn.Linear(64, 192)
+        self.line = nn.ModuleList(nn.Linear(64, 64, bias=k % 2 == 0) for k in range(7))
+
+    def forward(self, x):
+        a, b, c, d, e, f, g = self.line
+        y = a(x)
+        x, gate = x.to(y.dtype), self.gate.to(y.dtype)
+        x = torch.addcmul(x, y, gate)
+        x = b(x) * gate + x
+        one, two, three = self.given(x.mean(1))[:, None].chunk(3, -1)
+        x = x + one * c(x)
+        x = torch.addcmul(x, two, d(x))
+        x = x + e(x[:, :7]).mean(1, keepdim=True) * three
+        x = torch.addcmul(x, g(x), one, value=0.5)
+        twice = f(x)
+        return x + twice * gate, twice
+
+
 def empty(x):
     return x[:, :0].sum(1) + x.mean(1), x[:, 9:9]
 
@@ -284,6 +309,8 @@ CASES = {
     "norms and what follows, trained": (Modulated, [(4, 32, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
     "sums in products, trained": (Sums, [(4, 16, 64)], True),
+    "gates": (Gates, [(4, 40, 64)], False),
+    "gates, trained": (Gates, [(4, 40, 64)], True),
     "a block of plain torch": (Plain, [(4, 32, 64)], False),
     "a block of plain torch, trained": (Plain, [(4, 32, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),

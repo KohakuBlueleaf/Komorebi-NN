@@ -1707,7 +1707,8 @@ namespace knn::face {
         nn::Tail tail,
         const std::optional<at::Tensor>& gate,
         const std::optional<at::Tensor>& gate_bias,
-        std::optional<at::ScalarType> type
+        std::optional<at::ScalarType> type,
+        const std::optional<at::Tensor>& scale
     ) {
         const auto made = type.value_or(a.scalar_type());
         Input first = factor(b), second = factor(gate);
@@ -1725,7 +1726,9 @@ namespace knn::face {
                 input(plus),
                 tail,
                 second,
-                input(gate_bias)
+                input(gate_bias),
+                nullptr,
+                input(scale)
             )
         );
         return make(out, made);

@@ -30,6 +30,13 @@ namespace nn {
     template <class... T> void times_gelu(T...) {}
     inline void times(uint32_t, uint32_t) {}
     inline void relu_short(uint32_t) {}
+#if CPU == 2 && !defined(NN_GRID)
+    inline void times_columns(uint32_t at, uint32_t by, uint32_t band) {
+        dst[at] = mix(dst[at], dst[by] + band);
+    }
+#else
+    inline void times_columns(uint32_t, uint32_t, uint32_t) {}
+#endif
 }
 """
 
@@ -166,6 +173,16 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
             "if (!room(need, all, at) && !told(true)) {",
             "if (false) {",
         ),
+        # a gate laid out before its row has come
+        (
+            "results.hpp",
+            """            if (state_ == kScales) {
+                if (!ncrisc_noc""",
+            """            if (state_ == kScales) {
+                if (false && !ncrisc_noc""",
+        ),
+        # sums taken times the gate before the other cores' are added
+        ("multiply.hpp", "if (shared && !packed()) {", "if (false) {"),
     ],
 )
 def test_it_sees_what_hangs_a_card(tmp_path, file, text, other):

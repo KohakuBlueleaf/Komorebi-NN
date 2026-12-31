@@ -106,7 +106,7 @@ namespace nn {
             ready_(ready),
             told_(bias_by_a(p, here, core) ? ready.bias_a : ready.bias),
             formats_(formats),
-            ends_(p.tail != Tail::None || p.pairs != 0),
+            ends_(p.tail != Tail::None || p.pairs != 0 || p.scaled != 0),
             feed_a_(ready.a, p.block_m * p.block_t * p.block_c, p.parts_a),
             feed_b_(ready.b, p.block_n * p.block_t * p.block_c, p.parts_b) {
             a_ = formats.a[p.a.type == kFp32];
@@ -811,8 +811,66 @@ namespace nn {
             );
         }
 
+        // This core's share of the block's sums times the factors of their columns, in
+        // place: up to three tiles a time beside the tile that has the factors of all.
+        __attribute__((noinline, noclone)) void scale(
+            const ProductBlock& block, const Band& own
+        ) {
+            constexpr uint32_t kFactors = kDstTiles - 1;
+            const uint32_t sums = formats_.sums, wide = block.columns.count;
+            const uint32_t behind = uint32_t(p_.block_m) * p_.block_n;  // scale_place()
+            settle();
+            pack_reconfig_l1_acc(0);  // to the sums' format it is set already
+            read_at(sums, arena_ + p_.at_sum);
+            write_at(sums, arena_ + p_.at_sum);
+            const uint32_t end = own.first + own.count;
+            uint32_t row = own.first / wide, column = own.first - row * wide;
+            for (uint32_t tile = own.first, n; tile < end; tile += n) {
+                const uint32_t first = scale_of(p_, block, row) * wide + column;
+                n = kScalesTile - first % kScalesTile;
+                n = n < kFactors ? n : kFactors;
+                n = n < wide - column ? n : wide - column;
+                n = n < end - tile ? n : end - tile;
+                tile_regs_acquire();
+                for (uint32_t i = 0; i <= n; ++i) {
+                    copy_tile(
+                        sums,
+                        i < n ? tile + i : behind + first / kScalesTile,
+                        i < n ? i : kFactors
+                    );
+                }
+                tile_regs_commit();
+                tile_regs_wait();
+#if defined(TRISC_PACK)
+                TTI_SEMWAIT(
+                    p_stall::STALL_SFPU | p_stall::STALL_SYNC,
+                    semaphore::t6_sem(semaphore::MATH_PACK),
+                    p_stall::STALL_ON_ZERO
+                );
+                ckernel::math::set_dst_write_addr<
+                    DstTileShape::Tile32x32,
+                    UnpackDestination::SrcRegs>(0);
+                for (uint32_t i = 0; i < n; ++i) {
+                    times_columns(i, kFactors, first % kScalesTile + i);
+                }
+                TTI_STALLWAIT(
+                    p_stall::STALL_SYNC | p_stall::STALL_PACK, p_stall::WAIT_SFPU
+                );
+#endif
+                for (uint32_t i = 0; i < n; ++i) {
+                    pack_tile<true>(i, sums, tile + i);
+                }
+                tile_regs_release();
+                column += n;
+                if (column == wide) {
+                    column = 0;
+                    ++row;
+                }
+            }
+        }
+
         // The block's sums are whole: with the others' for this core's share of tiles,
-        // and with `plus`.
+        // taken times their factors and with `plus`.
         __attribute__((always_inline)) bool add_up(const ProductBlock& block) {
             const bool shared = here_.shares > 1;
             if (!(shared ? pushed(ready_.summed) : packed())) {
@@ -822,17 +880,25 @@ namespace nn {
                 return true;
             }
             const Band own = sums_of(p_, block, here_.shares, here_.share);
-            if (shared) {
-                if (!NN_TIMED(kToken, has_tokens(compute_, ready_.came))) {
-                    return false;
-                }
+            if (shared && !NN_TIMED(kToken, has_tokens(compute_, ready_.came))) {
+                return false;
+            }
+            if (shared || p_.scaled) {
                 reconfig_data_format_srca(formats_.sums);
                 copy_init(formats_.sums);
+            }
+            if (shared) {
                 add(own);
             }
             if (p_.adds) {
                 if (!NN_TIMED(kToken, has_tokens(compute_, ready_.plus))) {
                     return false;
+                }
+                if (p_.scaled) {
+                    if (shared && !packed()) {
+                        return false;
+                    }
+                    scale(block, own);
                 }
                 add_plus(own);
             }
@@ -856,7 +922,8 @@ namespace nn {
             pack_reconfig_data_format(out_);
             pack_reconfig_l1_acc(0);
             const uint32_t from = arena_ + p_.at_sum + own.first * kSumBytes;
-            copy(formats_.sums, from, out_, to, own.count, p_.flipped, ends_);
+            const bool ends = ends_ && !p_.scaled;
+            copy(formats_.sums, from, out_, to, own.count, p_.flipped, ends);
             if (ends_ && (p_.fidelity == kVector || (p_.biased && !p_.joined))) {
                 leave_vectors();  // the next block's math takes it
             }

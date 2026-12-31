@@ -2786,7 +2786,8 @@ namespace knn {
         nn::Tail tail,
         const Input& gate,
         const Input& gate_bias,
-        Tensor* totals
+        Tensor* totals,
+        const Input& scale_in
     ) {
         require(
             a_in.shape().size() >= 2 && b_in.shape().size() >= 2,
@@ -2797,15 +2798,63 @@ namespace knn {
         const auto torn = [&](const Input& in) {  // the parts' tiles are part empty
             return cards_ > 1 && part_empty(in.shape(), lies(in, cards_).at, cards_);
         };
+        const auto gated_by_map = [&] {
+            const Input made = matmul(a_in, b_in, bias, dtype);
+            Expr e;
+            const Value y = e.input(dtype), by = e.input(scale_in.dtype());
+            e.output(y * by + e.input(plus.dtype()));
+            const Input terms[] = {made, with_rank(scale_in, rank), plus};
+            return map(e, terms, {&dtype, 1})[0];
+        };
+        const bool once = (  // one row for all matrices
+            scale_in && scale_in.shape().count() == scale_in.shape().back()
+        );
+        if (scale_in) {  // a row for each matrix: of the matrices as they are
+            require(
+                plus && plus.shape().size() == rank && !gate && !totals &&
+                    tail == nn::Tail::None,
+                "a product's row of factors stands before a sum of the result's rank, "
+                "and nothing else ends it"
+            );
+            const Dims lead(plus.shape().begin(), plus.shape().end() - 2);
+            const Input row = with_rank(scale_in, rank);
+            const Dims rows(row.shape().begin(), row.shape().end() - 2);
+            const bool half = (
+                dtype == DType::bf16 && scale_in.dtype() == DType::bf16 &&
+                a_in.dtype() == DType::bf16 && b_in.dtype() != DType::fp32
+            );
+            const bool row_each = (
+                row.shape()[rank - 2] == 1 &&
+                row.shape().back() == b_in.shape().back() &&
+                (once || (rows == lead && cards_ == 1))
+            );
+            const bool empty = a_in.shape().back() == 0 || plus.shape().count() == 0;
+            if (!half || !row_each || empty) {
+                return gated_by_map();
+            }
+        }
         if (b_in.shape().size() == 2 && alike && rows_apart(a_in)) {
             // One matrix for all rows: taken as they lie, and the result lies so too.
             const Dims order = order_of(a_in.view);
             const Input rows = permuted(a_in, order);
-            if (order.back() == rank - 1 && !rows_apart(rows) && !torn(rows)) {
+            const bool whole = !scale_in || once;
+            if (order.back() == rank - 1 && !rows_apart(rows) && !torn(rows) && whole) {
                 const Input more = plus ? permuted(plus, order) : plus;
                 return (
                     permuted(
-                        matmul(rows, b_in, bias, dtype, open, more, tail, gate, gate_bias),
+                        matmul(
+                            rows,
+                            b_in,
+                            bias,
+                            dtype,
+                            open,
+                            more,
+                            tail,
+                            gate,
+                            gate_bias,
+                            nullptr,
+                            scale_in
+                        ),
                         inverse(order)
                     )
                 );
@@ -2894,7 +2943,20 @@ namespace knn {
             const Input add = plus ? unfolded(plus, *seam) : plus;
             return (
                 joined(
-                    matmul(more, by, bias, dtype, open, add, tail, gate, gate_bias), *seam
+                    matmul(
+                        more,
+                        by,
+                        bias,
+                        dtype,
+                        open,
+                        add,
+                        tail,
+                        gate,
+                        gate_bias,
+                        nullptr,
+                        scale_in
+                    ),
+                    *seam
                 )
             );
         }
@@ -2914,7 +2976,9 @@ namespace knn {
                         more,
                         tail,
                         gate,
-                        gate_bias
+                        gate_bias,
+                        nullptr,
+                        scale_in
                     ),
                     inverse(order)
                 )
@@ -3067,12 +3131,26 @@ namespace knn {
         const auto ends = [&] {
             const int64_t n = way.out == on_col ? share(shape[col]) : shape[col];
             const int products = !gate ? 0 : halves || turned ? 1 : 2;
+            // A copy in rows of what a graph is given serves all its runs.
+            Recorder* const recorder = Recorder::current();
+            const auto stays = [&](const Tensor& base) {
+                return (
+                    recorder &&
+                    (recorder->is_given(base) || recorder->is_constant(base))
+                );
+            };
+            const Tensor& row = scale_in.base;
+            const bool copied = scale_in && row.layout == Layout::tile && !stays(row);
+            const int scaled = !scale_in ? 0 : copied ? 2 : 1;
             return (
                 device_->ends_sooner(
-                    from_a, n, dtype, static_cast<bool>(bias), tail, products
+                    from_a, n, dtype, static_cast<bool>(bias), tail, products, scaled
                 )
             );
         };
+        if (scale_in && bs.size() == 2 && !ends()) {
+            return gated_by_map();
+        }
         if (ended && !plus && bs.size() == 2 && !ends()) {
             return ended_by_map();
         }
@@ -3110,6 +3188,17 @@ namespace knn {
         }
         if (gate_bias) {
             end.gate_bias = operand(gate_bias, way.inputs[5], Call::matmul, 5);
+        }
+        if (scale_in) {
+            Input row = with_rank(scale_in, rank);
+            if (
+                row.base.layout == Layout::tile &&
+                row.base.count() <= 16 * row.shape().count()
+            ) {  // read as a line
+                row = Input(kept(row.base, row.base.placement, {}, kInRows), row.view);
+            }
+            const Placement at = beside(row.shape(), way.out);
+            end.scale = operand(row, at, Call::matmul, 6);
         }
         device_->matmul(from_a, from_b, row_of, more, end, out);
         if (end.totals) {

@@ -62,6 +62,10 @@ namespace nn {
         uint8_t pairs;   // 0 or 1
         uint8_t ahead;   // chunks of b still to come when a block's `plus` is asked for
         uint32_t plus;   // its address
+        // With `scaled`: a dense line of bf16, 32 factors a column. The first column's
+        // are the `scale_first`-th 32, a next matrix's `scale_step` such behind.
+        uint32_t scale;
+        int32_t scale_first, scale_step;
         uint32_t total;  // with `totals`: where the sums of a's rows go, a dense line
 
         // The whole, in tiles. Where b has no batches, a's are more rows (`runs` 1).
@@ -136,6 +140,8 @@ namespace nn {
         // the result's is the sums of a's rows: not a column of `out`, the line at
         // `total`.
         uint8_t totals;
+        // 1: before `plus` is added each column of the sums is taken times its factor.
+        uint8_t scaled;
 
         // L1, in bytes from the arena's start.
         uint32_t at_a, stage_a, at_b, stage_b, at_sum, at_out, at_bias, at_came;
@@ -581,6 +587,19 @@ namespace nn {
         return p.at_came + here.share * place_sums(p) * kSumBytes;
     }
 
+    // The factors of a block's columns, for each of its matrices: 32 in four rows of
+    // a tile of fp32, eight such to a tile. Behind these they come as read, 64 bytes.
+    constexpr uint32_t kScaleBytes = 64, kScalesTile = 8;
+
+    // The matrices that `rows` tile rows touch at most, of whose factors each has some.
+    inline uint32_t scales_most(const Product& p, uint32_t rows) {
+        return p.scale_step == 0 ? 1 : (rows + p.matrix - 2) / p.matrix + 1;
+    }
+
+    inline uint32_t scale_tiles(const Product& p) {
+        return (scales_most(p, p.block_m) * p.block_n + kScalesTile - 1) / kScalesTile;
+    }
+
     constexpr uint32_t kOnesBytes = 2048;  // a tile whose column 0 is ones
     constexpr uint32_t kRawBytes = 128;    // 32 elements of a bias, as they are read
 
@@ -648,6 +667,19 @@ namespace nn {
         return (
             busy[0] ? busy[1] && (p.swapped ? p.held_a : p.held_b) : busy[1] || p.relays
         );
+    }
+
+    // Where they lie: behind the sums, as if they were more tiles of them.
+    inline uint32_t scale_place(const Product& p) {
+        return p.at_sum + uint32_t(p.block_m) * p.block_n * kSumBytes;
+    }
+
+    // Which of the block's matrices, by their factors, its tile row `row` is of.
+    inline uint32_t scale_of(
+        const Product& p, const ProductBlock& block, uint32_t row
+    ) {
+        const uint32_t first = block.rows.first;
+        return p.scale_step == 0 ? 0 : (first + row) / p.matrix - first / p.matrix;
     }
 
     // Column `j` of the sums of batch `run` in b, or in the bias: which pages it is of,

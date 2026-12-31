@@ -786,6 +786,33 @@ without and with `plus`; "tokens" has the wait for `plus`, for sums and for the 
 Small products wait for `plus` itself: they have few chunks to read it beside. The last shape ends late
 in the grid's top rows, with `plus` or without: with it the median core is done after 0.73 of the time.
 
+#### A gate before the sum
+
+`out = (a b + bias) g + plus`, g a row of bf16 of the result's width for all matrices or for each (`Product::scaled`):
+the residual of a diffusion transformer. The factor is one more pass over the finished sums, in place in L1 and in fp32,
+between the other cores' shares and `plus` (`Multiplier::scale`).
+
+- Mover B brings the 32 factors of each of the block's columns before the block's `plus`, for each matrix that the block
+  touches, and lays them out as four equal rows of a tile, eight columns to a tile, behind the sums
+  (`Added::lay_scales`). So a vector of factors serves four rows of the sums' tile.
+- Compute copies up to three tiles of the sums into Dst beside the tile that has their factors, and pack's vector unit
+  multiplies them (`times_columns`), as it does for a product with a tail.
+- g has to lie dense, each row from a multiple of 32 elements on and all evenly apart; the planner copies any other.
+  One that lies in tiles is kept beside its tensor as rows.
+- The result is rounded once, where a product and `addcmul` round twice. Against float64, HiFi2, a and the weight normal
+  and g too: 0.0033 of the result for 0.0035, with a bias 0.0029 for 0.0032.
+- Where the product and a map are sooner by the estimates, as for a few tiles, the bridge takes these (`ends_sooner`).
+  A g made anew for each call in tiles is priced with its copy.
+
+Microseconds of a call in a row, bf16, HiFi2, one P150A, 2 x 4,396 rows. "The sum" is the one call without a gate:
+
+| Shape, the weight's type | Alone | Product, then `addcmul` | The sum | With the gate |
+|---|---:|---:|---:|---:|
+| 3,072 to 3,072, bf16 | 786 | 1,301 | 831 | 884 |
+| 3,072 to 3,072, bfp8 | 803 | 1,313 | 861 | 916 |
+| 8,192 to 3,072, bf16 | 1,890 | 2,399 | 1,884 | 1,939 |
+| 8,192 to 3,072, bfp8 | 1,780 | 2,295 | 1,843 | 1,895 |
+
 ### A product that ends its result
 
 `out = f(a b + bias + plus)`, f one of silu, gelu and relu (`Tail` in `common/tail.h`), is one call:

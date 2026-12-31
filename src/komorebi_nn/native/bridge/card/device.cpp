@@ -985,7 +985,13 @@ namespace knn {
     }
 
     bool CardDevice::ends_sooner(
-        const Operand& a, int64_t n, DType out, bool biased, nn::Tail tail, int gates
+        const Operand& a,
+        int64_t n,
+        DType out,
+        bool biased,
+        nn::Tail tail,
+        int gates,
+        int scaled
     ) {
         const Dims& sizes = a.local(0);
         std::vector<int64_t> key(sizes.begin(), sizes.end());
@@ -998,6 +1004,7 @@ namespace knn {
                 int64_t(biased),
                 int64_t(tail),
                 int64_t(gates),
+                int64_t(scaled),
                 int64_t(phases())
             }
         ) {
@@ -1017,6 +1024,7 @@ namespace knn {
             biased,
             tail,
             gates,
+            scaled,
             phases(),
             estimated(),
             products_[0]
@@ -1063,7 +1071,7 @@ namespace knn {
         const Operand totals(end.totals, cards());
         product(
             "matmul",
-            {&a, &b, &bias, &plus, &end.gate, &end.gate_bias, &totals},
+            {&a, &b, &bias, &plus, &end.gate, &end.gate_bias, &totals, &end.scale},
             out,
             [&](int, const auto& in, const auto& to, auto fidelity, auto&... at) {
                 const plan::View* row = bias.base ? &in[2] : nullptr;
@@ -1073,6 +1081,7 @@ namespace knn {
                     end.gate_bias.base ? &in[5] : nullptr
                 };
                 const plan::Store* line = totals.base ? &in[6].store : nullptr;
+                const plan::View* scale = end.scale.base ? &in[7] : nullptr;
                 return (
                     plan::plan_matmul(
                         in[0],
@@ -1083,6 +1092,7 @@ namespace knn {
                         gate,
                         to,
                         line,
+                        scale,
                         fidelity,
                         at...
                     )

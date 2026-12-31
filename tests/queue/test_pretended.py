@@ -503,6 +503,15 @@ ENDS = """
         for size, more in ((1024, 4096), (32, 64)):
             kinds = given(gate, of(2, size, size), of(2 * more, size))
             assert len(kinds) == len(set(kinds)) and set(kinds) <= {PRODUCT, MAP}, kinds
+    def residual(x, y, w, g):
+        return x + F.linear(y, w) * g
+    for rows, size, wide in ((1, 64, 64), (4096, 512, 1024)):
+        x, y, w = of(2, rows, wide), of(2, rows, size), of(wide, size)
+        for gate in (of(wide), of(2, 1, wide)):
+            kinds = given(residual, x, y, w, gate)
+            # by a map where it is sooner, or two cards part the gate's rows
+            alone = rows > 1 and (cards == 1 or gate.dim() == 1)
+            assert kinds.count(PRODUCT) == 1 and (MAP in kinds) != alone, (rows, kinds)
 """
 
 

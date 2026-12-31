@@ -661,7 +661,8 @@ namespace knn::face {
                 const std::optional<std::string>& tail,
                 const std::optional<at::Tensor>& gate,
                 const std::optional<at::Tensor>& gate_bias,
-                std::optional<at::ScalarType> dtype
+                std::optional<at::ScalarType> dtype,
+                const std::optional<at::Tensor>& scale
             ) {
                 const auto of = (
                     !tail
@@ -677,7 +678,7 @@ namespace knn::face {
                     "a product ends with silu, gelu or relu, not ",
                     *tail
                 );
-                return product(a, b, bias, plus, of, gate, gate_bias, dtype);
+                return product(a, b, bias, plus, of, gate, gate_bias, dtype, scale);
             },
             py::arg("a"),
             py::arg("b"),
@@ -687,6 +688,7 @@ namespace knn::face {
             py::arg("gate") = py::none(),
             py::arg("gate_bias") = py::none(),
             py::arg("dtype") = py::none(),
+            py::arg("scale") = py::none(),
             free
         );
         m.def(

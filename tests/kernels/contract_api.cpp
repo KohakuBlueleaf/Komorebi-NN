@@ -196,7 +196,7 @@ extern "C" {
 int nn_plan_matmul(
     const int64_t* words,
     int with_bias,
-    int with_plus,
+    int with_plus,  // 2: and a row of factors before it
     int tail,
     int with_gate,
     int with_total,
@@ -207,6 +207,7 @@ int nn_plan_matmul(
     const View a = view_of(words), b = view_of(words), out = view_of(words);
     const View bias = with_bias ? view_of(words) : View{};
     const View plus = with_plus ? view_of(words) : View{};
+    const View scale = with_plus == 2 ? view_of(words) : View{};
     const View second = with_gate ? view_of(words) : View{};
     const View line = with_gate && with_bias ? view_of(words) : View{};
     const View total = with_total ? view_of(words) : View{};
@@ -229,6 +230,7 @@ int nn_plan_matmul(
                     gate,
                     to,
                     with_total ? &total.store : nullptr,
+                    with_plus == 2 ? &scale : nullptr,
                     how,
                     card,
                     products,
@@ -548,6 +550,13 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         for (uint32_t r = 0; r < 32; ++r) {
             for (uint32_t c = 0; c < 32; ++c) {
                 double value = sum_at(tile, r, c);
+                if (p.scaled) {
+                    const uint32_t of = run * (p.rows / p.matrix) + i / p.matrix;
+                    const uint32_t at = p.scale_first + of * p.scale_step + j;
+                    const uint32_t in = at % 32 * 64 + c * 2;
+                    const uint64_t from = nn::page_noc(p.scale, at / 32, 2048, in);
+                    value *= value_at(image + from, nn::kBf16);
+                }
                 if (p.adds) {
                     value += (
                         value_at(

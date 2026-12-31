@@ -176,11 +176,14 @@ namespace knn {
     // `gate`, a second [k, n] beside b, of its dtype, and `gate_bias` beside bias: what
     // the first two make, times `tail` of what these make of the same a. `totals`: a
     // new tensor [m], beside a product that ends nothing: the sums of a's rows, those
-    // of bf16 within 2^-10 of the sum of their sizes.
+    // of bf16 within 2^-10 of the sum of their sizes. `scale` [.., 1, n], bf16, a row
+    // for each matrix of the result or for all: its columns are taken times that before
+    // `plus` is added.
     struct Ending {
         nn::Tail tail = nn::Tail::None;
         Operand gate{}, gate_bias{};
         Tensor totals{};
+        Operand scale{};
     };
 
     // Which keys a query sees, and the scores' factor. `mask` (null: none) is broadcast
@@ -464,14 +467,16 @@ namespace knn {
 
         // Whether matmul() of a [.., m, k], as each card has it, and matrices [k, n]
         // ends its result sooner than a map after it would. `gates`: 0 without a gate,
-        // else how many products make the two factors for the map.
+        // else how many products make the two factors for the map. `scaled`: 1: with a
+        // row of factors and a sum behind it instead, 2: the row is copied first.
         virtual bool ends_sooner(
             const Operand& a,
             int64_t n,
             DType out,
             bool biased,
             nn::Tail tail,
-            int gates
+            int gates,
+            int scaled
         ) {
             return true;
         }

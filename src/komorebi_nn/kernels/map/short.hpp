@@ -343,6 +343,42 @@ namespace nn {
     }
 
     // max(x, 0) of a register, in its place.
+    // Register `tile` times four rows of register `by`, its `band`-th such: each four
+    // rows of the tile by the same.
+    inline void times_columns(uint32_t tile, uint32_t by, uint32_t band) {
+        constexpr uint32_t kSides[4] = {0, 1, 8, 9};  // vectors: even, odd; right faces
+        constexpr uint32_t kLoad = sfpi::SFPLOAD_MOD0_FMT_FP32;
+        constexpr uint32_t kStore = sfpi::SFPSTORE_MOD0_FMT_FP32;
+        const uint32_t from = by * kVectors + (band >> 2) * 16 + (band & 3) * 2;
+        const uint32_t at = tile * kVectors;
+#pragma GCC unroll 4
+        for (uint32_t i = 0; i < 4; ++i) {
+            TT_SFPLOAD(4 + i, kLoad, ADDR_MOD_7, (from + kSides[i]) * kRows);
+        }
+        TT_REPLAY(0, 13, 1, 1);
+#pragma GCC unroll 4
+        for (uint32_t i = 0; i < 4; ++i) {
+            TT_SFPLOAD(i, kLoad, ADDR_MOD_7, (at + kSides[i]) * kRows);
+        }
+        TTI_SFPMAD(0, 4, p_sfpu::LCONST_0, 0, 0);
+        TTI_SFPMAD(1, 5, p_sfpu::LCONST_0, 1, 0);
+        TTI_SFPMAD(2, 6, p_sfpu::LCONST_0, 2, 0);
+        TTI_SFPMAD(3, 7, p_sfpu::LCONST_0, 3, 0);
+#pragma GCC unroll 4
+        for (uint32_t i = 0; i < 4; ++i) {
+            TT_SFPSTORE(i, kStore, ADDR_MOD_7, (at + kSides[i]) * kRows);
+        }
+        TTI_INCRWC(0, 2 * kRows, 0, 0);
+        for (uint32_t i = 1; i < 8; ++i) {
+            if (i == 4) {  // over the right faces to the lower ones
+                TTI_INCRWC(0, 4 * kRows, 0, 0);
+                TTI_INCRWC(0, 4 * kRows, 0, 0);
+            }
+            TT_REPLAY(0, 13, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
     inline void relu_short(uint32_t at) {
         recorded(3, [&]() __attribute__((always_inline)) {
             TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at * kRows);

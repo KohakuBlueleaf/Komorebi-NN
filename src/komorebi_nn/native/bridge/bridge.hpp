@@ -269,6 +269,8 @@ namespace knn {
         // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
         // before the result is rounded. With a `tail`, that function of it all;
         // with a gate, as b a matrix [k, n], (a b + bias) tail(a gate + gate_bias).
+        // `scale`, a row [n] or one for each matrix, [.., 1, n]: (a b + bias) scale +
+        // plus, plus given.
         // `totals`, of matrices and nothing else: set to the sums of a's rows [m] where
         // the product makes them on its way, else left as it is.
         Input matmul(
@@ -281,7 +283,8 @@ namespace knn {
             nn::Tail tail = nn::Tail::None,
             const Input& gate = {},
             const Input& gate_bias = {},
-            Tensor* totals = nullptr
+            Tensor* totals = nullptr,
+            const Input& scale = {}
         );
         // The sum over t of a [t, m, k] b [t, k, n]: a weight's gradient, no batch
         // copied to lie dense after the one before it.

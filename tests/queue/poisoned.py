@@ -136,7 +136,18 @@ def products(draw):
                 return [komorebi_nn._C.matmul_plus(a, b, None, more, None)]
             return [a @ b + more]
 
-        return f"matmul plus {list(a.shape)} {list(b.shape)}", [a, b, more], plus
+        rows = draw.choice(([wide], [*batch, 1, wide]))
+        gates = draw.choice(([], [values(rows, torch.bfloat16)]))
+        if not gates:
+            return f"matmul plus {list(a.shape)} {list(b.shape)}", [a, b, more], plus
+
+        def gated(a, b, more, gate):
+            if a.device.type != "cpu":
+                return [komorebi_nn._C.product(a, b, None, more, None, scale=gate)]
+            return [(a.float() @ b.float() * gate + more).to(a.dtype)]
+
+        what = f"matmul gated {list(a.shape)} {list(b.shape)} {rows}"
+        return what, [a, b, more, *gates], gated
     if draw.random() < 0.3:  # one that ends its result, with a second weight or not
         tail = draw.choice(("silu", "gelu", "relu"))
         both = [a, b, *draw.choice(([], [values([deep, wide], dtype)]))]

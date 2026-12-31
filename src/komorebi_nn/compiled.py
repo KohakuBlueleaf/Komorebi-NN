@@ -18,7 +18,7 @@ from torch import fx
 from komorebi_nn import _C
 from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
 from komorebi_nn.norm_ends import end_layer_norms
-from komorebi_nn.product_ends import end_products, ended_linear
+from komorebi_nn.product_ends import end_products, ended_linear, gated_sum, gated_sums
 from komorebi_nn.rms_norms import rms_norms
 from komorebi_nn.short_forms import short_forms
 from komorebi_nn.turned_halves import turned_halves, turns_beside_maps
@@ -96,6 +96,7 @@ CALLS = {
     _C.convolution_gradients,
     _linear_plus,
     ended_linear,
+    gated_sum,
 }
 
 #: A dropout of a trace, and its gradient, which draws the numbers again.
@@ -914,6 +915,7 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
         end_layer_norms(graph)
         _drop_ones(graph)
         end_products(graph)
+        gated_sums(graph)
         _sums_in_products(graph)
         _wide_gradients(graph)
         short_forms(graph)

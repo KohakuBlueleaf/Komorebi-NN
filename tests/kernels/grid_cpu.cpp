@@ -1,5 +1,6 @@
 // One CPU's library of test_grid.py: an attention's commands one after the other, each
 // CPU going to the next as soon as it may, as kernels.py has them.
+#define NN_GRID
 #include "grid_metal.h"
 
 #if CPU >= 3

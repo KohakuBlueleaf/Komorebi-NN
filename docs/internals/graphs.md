@@ -73,6 +73,14 @@ small value that is broadcast is made by itself, not once more for each element.
   (`src/komorebi_nn/product_ends.py`). All of it is bf16, and nobody else reads what stands between. Whether a product
   makes it or a product and a map is the bridge's choice, as for `_C.product` anywhere. Left as they are: the tanh form
   of gelu, halves of two sizes, two layers of which one has a bias.
+- **A residual with a gate** is one call of its product: `x + linear(y) * g`, its terms and factors in either order, or
+  `torch.addcmul(x, linear(y), g)` ([how](kernels.md#a-gate-before-the-sum)). g is a row of the result's width, for all
+  matrices or for each, as a diffusion transformer computes it. All of it is bf16, though the weight may be a block
+  float, and nobody else reads the product. Left as they are: a `value` or an `alpha`, a gate for each token, one number
+  for a row, a result in fp32, and training where the gate or what it is made of has a gradient, which reads the
+  product. On several cards a row for each matrix is taken by a map, for the matrices are parted between the cards. A
+  step of a diffusion transformer of 42 blocks, 3,072 wide, on 2 x 4,396 tokens, whose 84 residuals it takes, in turns
+  on one card: 1,034 and 995 ms, with weights in bfp8 977 and 945.
 - **Functions right for a bf16** (`src/komorebi_nn/short_forms.py`). Between two bf16 `tanh`, `sigmoid`, `exp`, `silu`
   and `gelu` take their [short forms](kernels.md#a-map). A script that casts to float32 first and back at the end would
   have the full ones. The graph sees both casts, and takes the short form where all of this holds: the argument is made of bf16

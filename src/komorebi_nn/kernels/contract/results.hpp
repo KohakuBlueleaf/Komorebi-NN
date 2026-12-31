@@ -358,7 +358,8 @@ namespace nn {
         State state_ = kSummed;
     };
 
-    // Brings what is added to each block's result, of the tiles this core finishes.
+    // Brings what is added to each block's result, of the tiles this core finishes, and
+    // before it the factors of the block's columns.
     template <typename Core>
     class Added {
     public:
@@ -374,6 +375,7 @@ namespace nn {
             here_(here),
             chunks_(chunks),
             at_(arena + plus_place(p, here)),
+            at_scale_(arena + scale_place(p)),
             token_(token),
             total_(p.adds ? blocks_of(p) : 0) {
             core.produce(token);
@@ -400,6 +402,16 @@ namespace nn {
                 own_ = own.count;
                 end_ = own.first + own.count;
                 to_ = at_;
+                scales_ = p_.scaled ? asked_scales() : 0;
+                state_ = scales_ != 0 ? kScales : kReads;
+                return true;
+            }
+            if (state_ == kScales) {
+                if (!ncrisc_noc_read_with_transaction_id_flushed(noc_index, kTagPlus)) {
+                    return false;
+                }
+                invalidate_l1_cache();
+                lay_scales();
                 state_ = kReads;
                 return true;
             }
@@ -434,6 +446,55 @@ namespace nn {
 #endif
 
     private:
+        // Asks for the factors of the block's columns: how many.
+        uint32_t asked_scales() const {
+            const uint32_t many = block_.rows.count, wide = block_.columns.count;
+            if (many == 0) {
+                return 0;
+            }
+            const uint32_t each = p_.rows / p_.matrix;
+            const uint32_t matrix = block_.run * each + block_.rows.first / p_.matrix;
+            const uint32_t of = p_.scale_step == 0 ? 0 : matrix;
+            const uint32_t count = (scale_of(p_, block_, many - 1) + 1) * wide;
+            const uint32_t first = (
+                p_.scale_first + of * p_.scale_step + block_.columns.first
+            );
+            noc_async_read_set_trid(kTagPlus);
+            ReadRoom room(kTagPlus);
+            for (uint32_t f = 0; f < count; ++f) {
+                const uint32_t item = first + f / wide * p_.scale_step + f % wide;
+                room.take(1);
+                noc_async_read_one_packet(
+                    page_noc(p_.scale, item / 32, 2048, item % 32 * kScaleBytes),
+                    raw() + f * kScaleBytes,
+                    kScaleBytes
+                );
+            }
+            noc_async_read_set_trid(0);
+            return count;
+        }
+
+        // Where the factors come to.
+        uint32_t raw() const {
+            return at_scale_ + scale_tiles(p_) * kSumBytes;
+        }
+
+        // Each factor's 32 as fp32 in four rows of its tile.
+        void lay_scales() const {
+            for (uint32_t f = 0; f < scales_; ++f) {
+                const uint32_t band = f % kScalesTile;
+                const auto* from = halves(raw() + f * kScaleBytes);
+                auto* to = l1_words(at_scale_ + f / kScalesTile * kSumBytes);
+                to += (band >> 2) * 512 + (band & 3) * 64;
+                for (uint32_t side = 0; side < 2; ++side, to += 256, from += 16) {
+                    for (uint32_t i = 0; i < 16; ++i) {
+                        const uint32_t value = uint32_t(from[i]) << 16;
+                        to[i] = to[16 + i] = to[32 + i] = to[48 + i] = value;
+                    }
+                }
+            }
+        }
+
         // Up to which tile the block's may be asked for: as many of them as have come
         // of its chunks of b but the last `ahead`. All cores' at once hold up the
         // chunks.
@@ -463,12 +524,13 @@ namespace nn {
             noc_async_read_set_trid(0);
         }
 
-        enum State : uint32_t { kFree, kReads, kComes };
+        enum State : uint32_t { kFree, kScales, kReads, kComes };
 
         const Product& p_;
         const Seat& here_;
         const Receiver<Core>& chunks_;
-        const uint32_t at_, token_, total_;
+        const uint32_t at_, at_scale_, token_, total_;
+        uint32_t scales_ = 0;  // the factors that were asked for
         uint32_t number_ = 0;
         ProductBlock block_;
         uint32_t tile_ = 0, own_ = 0, end_ = 0, to_ = 0;

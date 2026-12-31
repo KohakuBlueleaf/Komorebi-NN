@@ -52,6 +52,14 @@ namespace knn::host {
         for (int c = 0; c < cards_; ++c) {
             std::vector<double> y = product(c, b_in, bias);
             const std::vector<double> more = read(plus, c);
+            if (end.scale) {
+                const std::vector<double> scale = read(end.scale, c);
+                const int64_t n = end.scale.local(c).back(), all = scale.size();
+                const int64_t each = all == 0 ? 1 : y.size() / (all / n);
+                for (size_t e = 0; e < y.size(); ++e) {  // a row a matrix, or one
+                    y[e] *= scale[e / each * n + e % n];
+                }
+            }
             for (size_t e = 0; plus && e < y.size(); ++e) {
                 y[e] += more[e];
             }

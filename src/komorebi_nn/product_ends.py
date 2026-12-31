@@ -6,6 +6,12 @@ one of twice the width, or two of one x, whose halves are multiplied, their prod
     y = silu(gate(x)) * up(x)
     y = relu(linear(x))
 
+A layer whose result is only taken times a row of its width and added to something makes
+that sum, as a residual with a gate does:
+
+    y = x + linear(h) * gate
+    y = torch.addcmul(x, linear(h), gate)
+
 All of it is bf16, and nobody else reads what stands between. Which way it is made, by
 one call or by the product and a map, the device's bridge decides."""
 
@@ -38,6 +44,11 @@ def ended_linear(x, weight, bias, end, gate=None, gate_bias=None, gate_at=None):
             parts = [bias.narrow(0, n * at, n) for at in (1 - gate_at, gate_at)]
             bias, gate_bias = parts
     return _C.product(x, b, bias, None, end, gate, gate_bias, x.dtype)
+
+
+def gated_sum(x, weight, bias, gate, plus):
+    """plus + (x's product with the weight and the bias) * gate."""
+    return _C.product(x, weight.t(), bias, plus, None, None, None, x.dtype, scale=gate)
 
 
 def _is_half(*nodes):
@@ -152,3 +163,60 @@ def end_products(graph):
             node.replace_all_uses_with(whole)
             for gone in (node, *calls):
                 graph.erase_node(gone)
+
+
+def _is_row(gate, made):
+    """Whether it is a row of the result's width, for all its matrices or for each."""
+    if not isinstance(gate, torch.fx.Node) or not _is_half(gate):
+        return False
+    sizes, whole = gate.meta["val"].shape, made.meta["val"].shape
+    if not 1 <= len(sizes) <= len(whole) or sizes[-1] != whole[-1]:
+        return False
+    *lead, rows = (1,) * (len(whole) - len(sizes)) + tuple(sizes[:-1])
+    return rows == 1 and (all(n == 1 for n in lead) or lead == list(whole[:-2]))
+
+
+def _gated_sum(node):
+    """The arguments of gated_sum for a sum, and the calls it is made by."""
+    ways = []  # what is added, the two factors, the calls between
+    if node.kwargs or not _is_half(node):  # a factor of the sum's own
+        return None
+    if node.target is aten.addcmul.default:
+        ways.append((*node.args, ()))
+    elif node.target is aten.add.Tensor:
+        for plus, by in (node.args, node.args[::-1]):
+            if (
+                isinstance(by, torch.fx.Node)
+                and by.target is aten.mul.Tensor
+                and len(by.users) == 1
+            ):
+                ways.append((plus, *by.args, (by,)))
+    for plus, one, two, calls in ways:
+        if not isinstance(plus, torch.fx.Node) or not _is_half(plus):
+            continue
+        if plus.meta["val"].shape != node.meta["val"].shape:
+            continue
+        for made, gate in ((one, two), (two, one)):
+            layer = _linear(made) if isinstance(made, torch.fx.Node) else None
+            if (
+                layer
+                and made.meta["val"].shape == node.meta["val"].shape
+                and _is_row(gate, made)
+            ):
+                return (*layer, gate, plus), (*calls, made)
+    return None
+
+
+def gated_sums(graph):
+    """Gives a layer the gate and the sum behind it, where the sum stood: what it adds
+    is there."""
+    for node in list(graph.nodes):
+        if not (found := _gated_sum(node)):
+            continue
+        given, calls = found
+        with graph.inserting_before(node):
+            whole = graph.call_function(gated_sum, given)
+        whole.meta = {**calls[-1].meta, "val": node.meta["val"], "tail": node}
+        node.replace_all_uses_with(whole)
+        for gone in (node, *calls):
+            graph.erase_node(gone)
