@@ -231,6 +231,9 @@ static int take_block(
     }
     entry->command.a7 = queue->blocks_at + offset;
     entry->command.a8 = queue->blocks_bank | 4u * count;
+#ifdef KM_FLAG_BLOCK /* a Komorebi that reads a block before the kernel asks for it */
+    entry->command.hdr |= KM_FLAG_BLOCK << 8;
+#endif
     return KMX_OK;
 }
 
