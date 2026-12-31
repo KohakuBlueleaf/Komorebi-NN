@@ -37,9 +37,19 @@ SHAPES = [
     (192, 768, 4096),
     (512, 1536, 768),
     (1024, 1280, 1280),
+    (512, 1024, 512),
+    (640, 1280, 512),
 ]
-# Products whose cores are as high or as wide as the grid, or both: how many places.
-FEWER = {(640, 1280, 640): 2, (512, 1536, 768): 2, (1024, 1280, 1280): 1}
+# Products whose cores are as high or as wide as the grid, or nearly: how many places
+# they are sure to be given.
+FEWER = {
+    (512, 512, 512): 1,
+    (1280, 1280, 192): 2,
+    (512, 1280, 512): 2,
+    (640, 1280, 640): 2,
+    (512, 1536, 768): 2,
+    (1024, 1280, 1280): 1,
+}
 
 
 def between(x):

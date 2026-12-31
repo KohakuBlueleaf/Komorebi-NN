@@ -538,9 +538,14 @@ movers cannot read this way is copied by a move first.
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
   Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
   by it, so the best comes first and most are never opened. An SDXL U-Net's 44 kinds of product
-  are planned in 0.25 s, once each. The estimate's terms are fitted to the measured times of some
-  1,400 plans of 81 products and convolutions. For shapes a fit has not seen, the cut taken is about
-  5 % slower than the best one measured.
+  are planned in 0.3 s, once each. For shapes a fit has not seen, the cut taken is about 4 % slower than
+  the best of a dozen measured, half of them under 1.2 %.
+- The estimate's prices (`Costs`) are fitted to the cards' own times of some 11,000 plans of 870 products, from 64 to
+  8,192 rows, columns and channels. What they say of a product: a chunk begins with 1,170 cycles; where a block's side is
+  odd, the subblocks have two shapes or four, and the units are set anew for each in every chunk, 170 cycles a time; cores
+  that share sums stop for them between two blocks, and for longer the more they are; and a byte costs a fifth more
+  where all cores read for themselves. A product with gathered rows keeps the prices that its form was fitted with
+  (`Costs::gathering`): its makers wait where a product's movers do not.
 - A product stands anywhere on the grid. Its plan is for a rectangle from core 0 on; the command's place, which
   the queue gives (queue.md), is where that rectangle begins, and a core does what the one of its number from
   there on would do (`from_place`). Only the addresses of other cores know the place, so a result has the same
@@ -558,7 +563,7 @@ movers cannot read this way is copied by a move first.
   too (`Receiver::passed`). The relaying core's mover waits for nothing but the part and the NoC, so no circle closes: a
   part is sent only when every core has freed its place. 160 tiles are at all cores of ten rows after 14.8 us, not 27.5,
   by a program that does only this. In a product less is left of it: 2 x 1,024 x 1,280 to 1,280 went from 56.5 us to 54.0.
-- The planner chooses the cut without it, then marks it where its estimate gains 0.3 us (`Costs::relay`). A product
+- The planner chooses the cut without it, then marks it where the casts take less time with it. A product
   with eight places for an operand is not marked: some of those took a tenth longer in a row of calls, though not alone;
   why is not known. Of 53 marked products drawn at random 27 were over 1 % faster, by up to 11 %, and 9 over 1 %
   slower, by up to 2.7 %. One that waits for the matrix unit gains nothing: 2 x 4,096 x 2,560 to 640 takes 161 us, not

@@ -59,10 +59,12 @@ in turns in one run. Under this load the card lowers its clock by its power, so 
 
 | | bf16 | bfp8 |
 |---|---:|---:|
-| a step | 1,084 ms at 1,131 MHz | 1,038 ms at 1,175 MHz |
-| 3,072 to 16,384 | 5.44 ms | 4.94 ms |
-| 3,072 to 9,216 | 2.95 ms | 3.41 ms |
-| 8,192 to 3,072 | 2.25 ms | 2.13 ms |
-| 3,072 to 3,072 | 0.94 ms | 0.95 ms |
+| a step | 1,101 ms at 933 MHz | 1,028 ms at 940 MHz |
+| 3,072 to 16,384 | 4.20 ms | 3.63 ms |
+| 3,072 to 9,216 | 2.39 ms | 2.02 ms |
+| 8,192 to 3,072 | 1.85 ms | 1.76 ms |
+| 3,072 to 3,072 | 0.78 ms | 0.73 ms |
+
+The products are timed alone, at 1,350 MHz.
 
 `python tests/queue/block_floats_in_torch.py --cards 2` compares all of this with its definition on the cards.
