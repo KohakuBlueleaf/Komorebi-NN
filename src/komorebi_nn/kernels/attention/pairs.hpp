@@ -10,6 +10,15 @@
 #include "compute.hpp"
 #include "pairs.h"
 
+// What runs once a row or a turn, built for size on unpack: the gradients' parts are
+// the largest there, and set the room that every core keeps for the kernels that take
+// turns.
+#ifdef TRISC_UNPACK
+#define NN_SELDOM optimize("Os")
+#else
+#define NN_SELDOM
+#endif
+
 namespace nn {
 
     class PairUnit : protected AttentionUnit {
@@ -81,13 +90,12 @@ namespace nn {
             copy_tile(wide_, 0, to);
         }
 
-        // A row's fp32 tile into Dst tile 3, unpack's format bf16's before and after:
-        // run for every pair of tiles, so in one call.
+        // A row's fp32 tile into Dst tile 3, unpack's format bf16's before and after.
         __attribute__((noipa)) void load_row(uint32_t from) {
-            reconfig_data_format_srca(right_, wide_);
-            copy_init(wide_);
-            AttentionUnit::load_wide(from, 3);
-            reconfig_data_format_srca(wide_, right_);
+            unpack_wide(true);
+            unpack_init(wide_);
+            load_wide(from, 3);
+            unpack_wide(false);
         }
 
         // AttentionUnit's load_last and load_masks, of these.
@@ -99,7 +107,9 @@ namespace nn {
             }
         }
 
-        void load_masks(uint32_t type, uint32_t from, uint32_t count) {
+        __attribute__((noipa)) void load_masks(
+            uint32_t type, uint32_t from, uint32_t count
+        ) {
             const bool wide = type == kFp32;
             const uint32_t buffer = wide ? wide_ : right_;
             if (wide) {
@@ -153,7 +163,7 @@ namespace nn {
         // The turn's g cut where it lies to what the matrix unit takes of it in g v^T
         // and P^T g: then m = g . out is of the same g, and D's rows sum to 0 by as
         // much more (where tokens are alike, D is a small difference of large terms).
-        __attribute__((noipa)) bool cut_g() {
+        __attribute__((noipa, NN_SELDOM)) bool cut_g() {
             const uint32_t count = rows_.count * p_.value;
             unpack_init(right_);
             read_at(right_, g());
@@ -179,7 +189,7 @@ namespace nn {
         }
 
         // The rows' states, v and m, of their g, out and logarithms.
-        bool make_states(uint32_t lse) {
+        __attribute__((noipa, NN_SELDOM)) bool make_states(uint32_t lse) {
             pack_wide(false);
             pack_adds(false);
             // HiFi3 and HiFi4 take all of g
@@ -243,7 +253,7 @@ namespace nn {
         }
 
         // What head `number` of the core's sees of its keys, from mover A's table.
-        __attribute__((noinline)) void take_range(uint32_t number) {
+        __attribute__((noinline, NN_SELDOM)) void take_range(uint32_t number) {
             uint32_t word = 0;
             const uint32_t at = RowTable::entry(arena_ + p_.at_table, number);
             UNPACK((invalidate_l1_cache()));
@@ -283,7 +293,7 @@ namespace nn {
         }
 
         // `count` tiles of sums made 0.
-        __attribute__((noipa)) void zero(uint32_t at_sums, uint32_t count) {
+        __attribute__((noipa, NN_SELDOM)) void zero(uint32_t at_sums, uint32_t count) {
             pack_wide(true);
             pack_adds(false);
             write_at(wide_, at_sums);
@@ -299,7 +309,7 @@ namespace nn {
         }
 
         // P and D of the turn's rows and the block's keys, [row][key] each.
-        bool weigh() {
+        __attribute__((noipa)) bool weigh() {
             pack_wide(false);
             pack_adds(false);
             for (uint32_t row = 0; row < rows_.count; ++row) {
@@ -354,12 +364,8 @@ namespace nn {
         // Dst: the scores, g v^T, and the row's state in tile 3, which the first two
         // pairs that see a key load, one into each half of Dst, the later ones find.
         void score(uint32_t row, uint32_t key, bool loads) {
-            // in line here: what a pair of tiles runs
             if (loads) {
-                reconfig_data_format_srca(right_, wide_);
-                copy_init(wide_);
-                AttentionUnit::load_wide(states_ + row * kSumBytes, 3);
-                reconfig_data_format_srca(wide_, right_);
+                load_row(states_ + row * kSumBytes);
             }
             bool copied = false;
             if (w_.lengths) {

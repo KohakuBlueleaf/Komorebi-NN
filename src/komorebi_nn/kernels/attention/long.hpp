@@ -6,6 +6,12 @@
 #include "long.h"
 #include "pairs.hpp"
 
+// For size on unpack, as NN_SELDOM's.
+#ifdef TRISC_UNPACK
+#pragma GCC push_options
+#pragma GCC optimize("Os")
+#endif
+
 namespace nn {
 
     class LongAttender : PairUnit {
@@ -222,3 +228,7 @@ namespace nn {
     }
 
 }  // namespace nn
+
+#ifdef TRISC_UNPACK
+#pragma GCC pop_options
+#endif

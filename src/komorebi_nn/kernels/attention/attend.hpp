@@ -153,7 +153,7 @@ namespace nn {
         }
 
         // The tiles that every run uses.
-        __attribute__((noinline, noclone, optimize("Os"))) bool make_constants() {
+        __attribute__((noinline, noclone)) bool make_constants() {
             tile_regs_acquire_math_clear();
             tile_regs_commit();
             tile_regs_wait();
@@ -320,7 +320,7 @@ namespace nn {
         // On all three CPUs the largest of the norms in `count` places from `place` on;
         // 0: the one made last. Its fp32 bits, shifted right by 8; an exponent of 255,
         // of inf or a NaN, adds bit 28, which is past every bound.
-        __attribute__((noinline, noclone, optimize("Os"))) bool largest_norm(
+        __attribute__((noinline, noclone)) bool largest_norm(
             uint32_t place, uint32_t count, uint32_t& bits, bool& made
         ) {
             if (!arrived(norm_item_)) {
@@ -347,9 +347,7 @@ namespace nn {
 
         // Makes the norms of those steps of block `block` that this core has read: for
         // the chain's other cores too, so also where it needs none itself.
-        __attribute__((noinline, noclone, optimize("Os"))) bool make_norms(
-            uint32_t block
-        ) {
+        __attribute__((noinline, noclone)) bool make_norms(uint32_t block) {
             while (owned_next_ == block) {
                 uint32_t word = 0;
                 if (!arrived(norm_item_) ||  // of blocks that the run does not see too
@@ -499,7 +497,7 @@ namespace nn {
 
         // Makes the states of the rows the short form summed: the blocks from here on
         // go on in the full form.
-        __attribute__((noinline, noclone, optimize("Os"))) bool take_up() {
+        __attribute__((noinline, noclone)) bool take_up() {
             if (short_rows_ == 0) {
                 return true;
             }

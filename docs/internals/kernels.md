@@ -40,6 +40,9 @@ program of a load at once: as three programs, each with its own slots, they took
   numbers) are math's part alone (`with_rare_steps`, `local.py`), 19.8 KB in the same place, and
   `erfinv`, `lgamma` and `digamma` (`special_step`) another such overlay, 7.2 KB. In one they were
   the largest part of math's, and cost every core 4 KB.
+- On unpack the gradients of attention are the largest by far (the next, `softmax`, has 7.2 KB), so there what they
+  do once a row or a turn is built for size (`NN_SELDOM`, `attention/pairs.hpp`) and only what runs for each pair of
+  tiles for speed: 18.7 KB for 23.8, for 1 to 3 % of their time. All of it for size costs up to 28 %.
 - One arena, `arena`, laid out by each command itself: 800 KB on one card, 784 KB on several
   (`arena_bytes`, `local.py`), where the runtime's own kernels take more of a core. A planner
   is told the size (`Card::arena`); a kernel counts on `kArenaLeast` alone. An exchange uses
@@ -1046,8 +1049,6 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
   whose rows see parts of a step, nor for a core of one or two rows, which would be waited for (`hands_norms`).
 - In the short form two rows that see the same keys share one pass for the sums of P, where P v leaves Dst no room for
   them, and pack tells of a row once a block, not once a step: nobody waits for a step of it.
-- The functions of a run or a block that are seldom entered are built for size (`optimize("Os")`), `begin_other` as
-  cold. Those that every row enters are not: that costs small calls 1 to 3 %.
 - The short form's first score waits for all keys of its block, and all cores ask for a whole block at once. So a piece
   may begin with a block of one step (`first_keys`); the planner chooses between that and a whole one.
 - States whose v never moved are joined by adding their sums; others are first brought to the smaller power.

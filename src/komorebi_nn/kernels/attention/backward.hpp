@@ -7,6 +7,12 @@
 #include "backward.h"
 #include "pairs.hpp"
 
+// For size on unpack, as NN_SELDOM's, but what runs for each pair of tiles.
+#ifdef TRISC_UNPACK
+#pragma GCC push_options
+#pragma GCC optimize("Os")
+#endif
+
 namespace nn {
 
     class BackwardAttender : PairUnit {
@@ -97,7 +103,7 @@ namespace nn {
         // was rounded: D - r P, r the row's sum of the D that was made (with dropout P
         // is of the kept weights, and the sum only nearly 0). Else what is left goes
         // into dq and dk along what the keys, and the queries, share.
-        __attribute__((noipa)) bool center() {
+        __attribute__((noipa, optimize("O3"))) bool center() {
             pack_wide(false);
             pack_adds(false);
             for (uint32_t row = 0; row < rows_.count; ++row) {
@@ -266,3 +272,7 @@ namespace nn {
     }
 
 }  // namespace nn
+
+#ifdef TRISC_UNPACK
+#pragma GCC pop_options
+#endif
