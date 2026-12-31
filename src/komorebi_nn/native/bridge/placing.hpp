@@ -83,6 +83,8 @@ namespace knn {
     // input that is not broadcast and not row-major; row-major without one (null).
     const Input* leading(std::span<const Input> inputs, const Dims& shape);
     Dims common_order(std::span<const Input> inputs, const Dims& shape);
+    // The order that the largest input lies in, where none is as large as the result.
+    Dims largest_order(std::span<const Input> inputs, int rank);
     // Without one, the full input that a result lies as: the first in tiles, else the
     // first. Whole numbers always lie in rows: only a result of bytes follows them.
     const Input* laying(std::span<const Input> inputs, const Dims& shape, DType dtype);

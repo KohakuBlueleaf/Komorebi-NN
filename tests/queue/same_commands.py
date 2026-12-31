@@ -6,8 +6,9 @@ should leave the plans alone is seen here without a card, in every kernel they u
     python tests/queue/same_commands.py compare old.pkl new.pkl
 
 The models of models_in_torch.py, forward and backward, on one pretended card, each word
-of each command. Ends with 1 when one differs. It does not see the tables that a plan
-keeps in the card's memory (a convolution's rows), nor what the kernels do."""
+of each command but its running number. Ends with 1 when one differs. It does not see
+the tables that a plan keeps in the card's memory (a convolution's rows), nor what the
+kernels do."""
 
 import argparse
 import collections
@@ -16,6 +17,7 @@ import sys
 from pathlib import Path
 
 LINE = 16  # words of a line of the queue; the first of every four is its number
+NUMBER, WAITS = 1, 14  # of a command's words: how many commands came before it
 
 
 def record(names, file):
@@ -61,6 +63,15 @@ def commands(lines, kernels):
     return made
 
 
+def unnumbered(command):
+    """The command without its number, and the one that it waits for as told from it."""
+    kernel, words = command
+    number, waits = words[NUMBER], words[WAITS]
+    words = list(words)
+    words[NUMBER], words[WAITS] = 0, waits and waits - number
+    return kernel, words
+
+
 def compare(old, new, most):
     """Prints the commands that differ, `most` of each model; returns how many do."""
     a, b = (pickle.loads(Path(file).read_bytes()) for file in (old, new))
@@ -68,7 +79,8 @@ def compare(old, new, most):
         sys.exit(f"not the same models: {list(a)} and {list(b)}")
     wrong = 0
     for name in a:
-        pairs = list(zip(a[name], b[name], strict=False))
+        ours, theirs = (map(unnumbered, found[name]) for found in (a, b))
+        pairs = list(zip(ours, theirs, strict=False))
         other = [i for i, (x, y) in enumerate(pairs) if x != y]
         more = abs(len(a[name]) - len(b[name]))
         kinds = dict(collections.Counter(pairs[i][0][0] for i in other))

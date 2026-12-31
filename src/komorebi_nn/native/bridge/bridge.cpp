@@ -1,6 +1,7 @@
 #include "bridge/bridge.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -1425,6 +1426,7 @@ namespace knn {
         );
         if (!lead && !image && !pairs && !placed) {  // a value a head: heads first
             const Input* like = laying(aligned, out_shape, dtypes[0]);
+            order = like ? order : largest_order(aligned, order.size());
             for (size_t n = 0; like && n < aligned.size() && order == plain_order(order.size()); ++n) {
                 order = heads_first(*like, aligned[n].shape());
             }
@@ -1750,20 +1752,41 @@ namespace knn {
         }
         const Dims& shape = in.shape();
         const Dims out_shape = reduced(shape, dims, keep);
-        const Dims heads = heads_first(in, reduced(shape, dims, true));
-        if (!(heads == plain_order(shape.size()))) {
-            const Input seen = permuted(in, heads);
-            const uint32_t gone = permuted(dims, heads);
-            const Input made = permuted(
-                reduce(op, seen, gone, true, dtype, correction, open), inverse(heads)
-            );
-            View left{out_shape, out_shape, made.view.offset};
-            for (int i = 0, k = 0; i < shape.size(); ++i) {
-                if (keep || !(dims >> i & 1)) {
-                    left.strides[k++] = made.view.strides[i];
+        const Dims plain = plain_order(shape.size()), own = order_of(in.view);
+        // The result lies in the order that the input does, where its dims have another.
+        const auto dims_left = [&](const Dims& order) {
+            Dims left;
+            for (const int64_t d : order) {
+                const uint32_t before = keep ? 0 : dims & ((1u << d) - 1);
+                if (keep || !(dims >> d & 1)) {
+                    left.push_back(d - std::popcount(before));
                 }
             }
-            return {made.base, left};
+            return left;
+        };
+        Dims stay;
+        for (const int64_t d : own) {
+            if (!(dims >> d & 1)) {
+                stay.push_back(d);
+            }
+        }
+        const bool turned = !std::is_sorted(stay.begin(), stay.end());
+        const Dims order = (
+            own == plain                  ? heads_first(in, reduced(shape, dims, true))
+            : turned && !whole_tiles(in) ? own
+                                          : plain
+        );
+        if (!(order == plain)) {
+            const Input made = reduce(
+                op,
+                permuted(in, order),
+                permuted(dims, order),
+                keep,
+                dtype,
+                correction,
+                open
+            );
+            return permuted(made, inverse(dims_left(order)));
         }
         if (op == ReduceOp::argmax || op == ReduceOp::argmin) {
             dtype = DType::i32;

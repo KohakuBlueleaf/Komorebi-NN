@@ -67,7 +67,11 @@ view of it that has the asked shape.
 - Parts of a `concat` that follow one another in one storage are one part (`goes_on`): the pieces of a `chunk` or an
   `unbind`, the norms that `_foreach_norm` makes side by side, 72 a command. All of a tensor is that tensor, shared until
   one of the two is written, as a `clone` is. `clip_grad_norm_` stacks a number a weight: 80 of them are two moves.
-- With no operand as large as the result nothing is there to follow: `over_pixels` below, else row-major in tiles.
+- With no operand as large as the result, it lies in the order of the largest there is (`largest_order`): the gradient of
+  a mean over a head's width, one value a head, is spread heads first, as the head it is added to. An image's channels
+  say no order of their own: `over_pixels` below.
+- A `reduce` gives its result in its input's order too, where the dims that stay have one: turned rows stay turned, a mean
+  over a batch of images is an image. A mean over their channels is in order as it is.
 - Which card holds a result (`place_beside`), and the shape a storage gets when a view of it does not fit
   (`laid_as`), are not of this rule: they ask where a value is, not in what order.
 - `conv`, `conv_input_grad` and `max_pool` make their images channels last: the matrix [N, H W, C], a row a pixel,

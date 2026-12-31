@@ -176,6 +176,26 @@ def test_pieces_that_follow_one_another_are_one(close, dim):
     )
 
 
+@pytest.mark.parametrize("keep", [False, True])
+def test_reductions_of_what_lies_in_another_order(close, keep):
+    x = torch.randn(4, 40, 64)
+    y = x.to("tt") * 1
+    image, w = torch.randn(3, 5, 9, 7), torch.randn(16, 5, 3, 3)
+    pixels = F.conv2d(image, w)
+    for a, b in (
+        (x.transpose(1, 2), y.transpose(1, 2)),
+        (x.permute(2, 0, 1), y.permute(2, 0, 1)),
+        (pixels, F.conv2d(image.to("tt"), w.to("tt"))),
+    ):
+        for dim in (0, 1, 2, (0, 1), (0, 2), (1, 2)):
+            close(b.sum(dim, keep), a.sum(dim, keep))
+            close(b.sum(dim, True).expand(b.shape) / 3 + b, a.sum(dim, True) / 3 + a)
+        for dim in (0, 1, 2):
+            values, places = b.max(dim, keep)
+            close(values, a.max(dim, keep)[0])
+            assert torch.equal(places.cpu(), a.max(dim, keep)[1])
+
+
 @pytest.mark.parametrize(
     "tokens, heads, width", [(64, 4, 64), (50, 3, 32), (32, 6, 50)]
 )

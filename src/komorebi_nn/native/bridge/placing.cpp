@@ -503,6 +503,22 @@ namespace knn {
         return lead ? order_of(lead->view) : plain_order(shape.size());
     }
 
+    Dims largest_order(std::span<const Input> inputs, int rank) {
+        Dims order = plain_order(rank);
+        int64_t most = 1;
+        for (const Input& in : inputs) {
+            View own = in.view;
+            for (int d = 0; d < rank; ++d) {  // where it is broadcast it says nothing
+                own.sizes[d] = own.strides[d] == 0 ? 1 : own.sizes[d];
+            }
+            if (own.sizes.count() > most) {
+                most = own.sizes.count();
+                order = order_of(own);
+            }
+        }
+        return order;
+    }
+
     Dims permuted(const Dims& d, const Dims& order) {
         Dims out = d;
         for (int k = 0; k < order.size(); ++k) {
