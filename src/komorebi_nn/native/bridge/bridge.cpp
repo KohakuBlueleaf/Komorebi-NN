@@ -866,7 +866,7 @@ namespace knn {
     }
 
     void Bridge::put(
-        const Tensor& out, const View& to, const Tensor& from, const View& at, int bits
+        Tensor& out, const View& to, const Tensor& from, const View& at, int bits
     ) {
         Expr e;
         const Value v = e.input(from.dtype);
@@ -878,7 +878,7 @@ namespace knn {
             e.output(v);
         }
         const Input onto(out, to), of(from, at);
-        map(e, {&of, 1}, {&from.dtype, 1}, nullptr, {&onto, 1});
+        out = map(e, {&of, 1}, {&from.dtype, 1}, nullptr, {&onto, 1})[0].base;
     }
 
     namespace {
@@ -911,7 +911,7 @@ namespace knn {
             return phased(whole, given, by, bits);
         }
         const int64_t each = given[0] / by.groups, all = by.all();
-        const Tensor out = fresh(whole.dtype, {given[0] * all}, in.placement);
+        Tensor out = fresh(whole.dtype, {given[0] * all}, in.placement);
         Loops loops;
         loops.add(by.groups, all * each, each);
         loops.add(all, each, 0);
@@ -942,7 +942,7 @@ namespace knn {
         for (int d = 0; d < spatial; ++d) {
             gaps = gaps || given[d + 2] % by.stride[d] != 0;
         }
-        const Tensor out = (
+        Tensor out = (
             gaps
                 ? filled(tiles.dtype, shape, 0, tiles.placement)
                 : fresh(tiles.dtype, shape, tiles.placement)
@@ -1037,7 +1037,7 @@ namespace knn {
             shape[inputs] = sizes[1];
         }
         shape[columns] = odd_tiles(shape[columns]);
-        const Tensor out = (
+        Tensor out = (
             joined.count > 1
                 ? filled(dtype, shape, 0, in.placement)
                 : fresh(dtype, shape, in.placement)
@@ -1079,7 +1079,10 @@ namespace knn {
         if (rest) {
             some(many, 1, rest);
         }
-        return out;
+        // written elsewhere where no card holds a part of the groups for itself
+        return (
+            out.placement == in.placement ? out : exchanged(out, in.placement, dtype)
+        );
     }
 
     Operand Bridge::weight(const Input& in, Placement at, int bits) {

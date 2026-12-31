@@ -60,42 +60,42 @@ namespace knn {
         }
 
         // Split along dim d: card c's part is the slab [c k, c k + size) of that dim.
-        // In places of the base, `inner` steps along d, `period` over it.
+        // In places of the base, `inner` steps along d, `period` over it. A dim of the
+        // view may do both, as a diagonal's does: `along` is what it moves within a
+        // period, `over` how many periods.
         const int d = base.at;
         const Dims steps = in.base.shape.strides();
         const int64_t inner = steps[d], n = in.base.shape[d], period = inner * n;
+        View along{v.sizes, v.strides, v.offset % period};
+        View over{v.sizes, v.strides, v.offset / period};
         uint32_t across = 0;  // the view's dims that move along d or inside it
         for (int i = 0; i < v.sizes.size(); ++i) {
-            if (v.sizes[i] > 1 && v.strides[i] % period != 0) {
+            along.strides[i] = v.sizes[i] > 1 ? v.strides[i] % period : 0;
+            over.strides[i] = v.strides[i] / period;
+            if (along.strides[i] != 0) {
                 across |= 1u << i;
             }
         }
-        const int64_t from = v.offset % period;
-        const Reach all = reach(v, from, across);
+        const Reach all = reach(along, along.offset, across);
         const Lies nowhere{Placement::same(), {}, false};
         if (all.low < 0 || all.high >= period) {
             return nowhere;
         }
 
         // Card c's view: the places of the slabs before its own are not there.
-        auto local = [&](const View& part, int c) {
+        auto local = [&](const View& part, const View& periods, int c) {
             const Range slab = extent(n, cards, c);
+            const int64_t wide = inner * slab.size;
             View out = part;
-            const int64_t moved = part.offset - v.offset;  // along `across` dims
-            out.offset = (
-                v.offset / period * inner * slab.size + from + moved -
-                slab.begin * inner
-            );
+            out.offset += periods.offset * wide - slab.begin * inner;
             for (int i = 0; i < v.sizes.size(); ++i) {
-                if (!(across >> i & 1)) {
-                    out.strides[i] = v.strides[i] / period * inner * slab.size;
-                }
+                out.strides[i] += periods.strides[i] * wide;
             }
             return out;
         };
         auto holds = [&](const View& part, int c) {
             const Range slab = extent(n, cards, c);
-            const Reach r = reach(part, from + part.offset - v.offset, across);
+            const Reach r = reach(part, part.offset, across);
             return (
                 r.low >= slab.begin * inner && r.high < (slab.begin + slab.size) * inner
             );
@@ -105,7 +105,8 @@ namespace knn {
             if (!(across >> i & 1)) {
                 continue;
             }
-            const auto parts = parts_of(v, Placement::split(i), cards);
+            const auto parts = parts_of(along, Placement::split(i), cards);
+            const auto periods = parts_of(over, Placement::split(i), cards);
             bool fits = true;
             for (int c = 0; c < cards && fits; ++c) {
                 fits = parts[c].sizes[i] == 0 || holds(parts[c], c);
@@ -114,16 +115,16 @@ namespace knn {
                 Lies out{Placement::split(i), {}};
                 for (int c = 0; c < cards; ++c) {
                     out.views.push_back(
-                        parts[c].sizes[i] ? local(parts[c], c) : parts[c]
+                        parts[c].sizes[i] ? local(parts[c], periods[c], c) : parts[c]
                     );
                 }
                 return out;
             }
         }
         for (int c = 0; c < cards; ++c) {
-            if (holds(v, c)) {
+            if (holds(along, c)) {
                 auto views = parts_of(v, Placement::one(c), cards);
-                views[c] = local(v, c);
+                views[c] = local(along, over, c);
                 return {Placement::one(c), std::move(views)};
             }
         }

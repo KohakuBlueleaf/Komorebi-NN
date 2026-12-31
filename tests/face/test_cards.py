@@ -269,6 +269,23 @@ def test_what_follows_a_split_does_not_cross(counted, close):
         close(one, expected, 1e-4, 1e-4)
 
 
+def test_a_diagonal_is_written_where_it_is(cards, counted, close):
+    """Each card has its part of a diagonal of a split tensor, along whichever dim."""
+    for shape, dim in (((24, 24), 0), ((24, 24), 1), ((6, 8, 5, 8), 1), ((8, 3, 8), 2)):
+        x = torch.randn(shape)
+        y = knn.shard(x.to("tt"), dim)
+        ends = (0, 1) if len(shape) == 2 else (len(shape) - 3, len(shape) - 1)
+
+        def run(t, ends=ends):
+            t.diagonal(0, *ends).mul_(3)
+            return t.diagonal(0, *ends) + 1
+
+        got, counts = counted(lambda y=y: run(y))
+        assert counts["exchanges"] == 0
+        close(got, run(x))
+        close(y, x)
+
+
 def test_a_split_along_rows_gives_the_same_numbers(cards, close):
     # a card's part has 16 rows a matrix: what is made of it lies in another order
     x, w, b = torch.randn(40, 32, 24), torch.randn(16, 24), torch.randn(16)
