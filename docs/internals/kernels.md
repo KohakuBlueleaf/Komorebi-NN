@@ -876,10 +876,16 @@ the *lines* of cores in rounds: one a line and round, a head's one behind the ot
 
 **Why nobody waits in a circle** (`attention/flow.h`). A core holds two blocks of keys.
 
-- All cores that share keys take the blocks in one order, and a block's number is that of the round's own order, also
-  at a core whose rows see fewer: those it skips count, and their places are free at once. A block lies in the place of
-  the one two before it. So the lowest block that anybody still works at has a place at every core: it is read, handed
-  on and worked on without a step of any later block.
+- All cores that share keys take the blocks in one order: run after run, and in a run from the first key on. A core
+  counts those that its own rows see. A block lies in the place of the one two before it in that count, and the room
+  that a core tells of is in its count too. Who hands a block on works out its number at the core beside
+  (`FlowSteps::number_at`), from the deal, through all runs before, also those in which the two share nothing.
+- So the first block in the common order that anybody still works at has a place at every core that needs it: all
+  before it are done there. It is read, handed on and worked on without a step of any later block.
+- A place is written again only when the core it lies at has told that its block two before is done with: used, and gone
+  to both sides. At most two blocks of a core are not done with, in its two places.
+- A block is asked for once all steps of the blocks before are there. That is a wait for earlier steps only. The cores
+  share the memory: who asks for all it has a place for delays what others need first.
 - To a side steps go in ascending order. The mover that hands them on stands at neither side: each time it does what
   can be done of either, and tells of the places that became free. If it waited at one side for a place, the other
   might be the one that everybody waits for.

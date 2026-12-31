@@ -80,17 +80,12 @@ namespace nn {
     };
 
     // The keys of a column of cores: blocks that a core sums at once, of steps that are
-    // read and handed on. All cores that share keys take the blocks in this order, and
-    // a block's place in L1 goes by its number, those that nobody at the core sees
-    // counted: it is the same one everywhere, and what is skipped is free.
+    // read and handed on. All cores that share keys take the blocks in this order. A
+    // core numbers those that its rows see, through all its runs, and a block's place
+    // in L1 goes by that number: who hands it on works out the number it has there.
     struct FlowKeys {
         const Flow& p;
         const FlowSeat& here;
-
-        // Blocks of a run.
-        uint32_t blocks() const {
-            return nn_blocks(&p, here.keys.count);
-        }
 
         Band block(uint32_t at) const {
             const uint32_t from = nn_block_from(&p, at);
@@ -115,15 +110,14 @@ namespace nn {
     public:
         struct Sight {
             FlowRun run;
-            uint32_t seen[kSides + 1];  // the core's key tiles that a side sees, and it
+            uint32_t seen[kSides + 1];  // the key tiles that a side takes, and the core
+            uint32_t uses[kSides + 1];  // the blocks each has of a run of this number
             bool is;                    // the core has this run
         };
 
         const FlowKeys keys;
-        const uint32_t blocks;  // of a run
 
-        FlowSights(const Flow& p, const FlowSeat& here) :
-            keys{p, here}, blocks(keys.blocks()) {
+        FlowSights(const Flow& p, const FlowSeat& here) : keys{p, here} {
         }
 
         const Sight& of(uint32_t number) {
@@ -139,21 +133,34 @@ namespace nn {
         static constexpr uint32_t kHeld = 4;  // the walks are fewer runs apart
 
         __attribute__((noinline)) void look(uint32_t number, Sight& at) const {
+            const Flow& p = keys.p;
             const uint32_t line = keys.here.line;
             at.run.number = number;
-            at.is = nn_run_of(&keys.p, line, number, &at.run) != 0;
-            if (!at.is || at.run.count == 0) {
+            at.is = nn_run_of(&p, line, number, &at.run) != 0;
+            if (!at.is) {
                 return;
             }
-            at.seen[kSides] = keys.seen(at.run.first + at.run.count);
+            const uint32_t seen = sees(at.run), uses = nn_blocks(&p, seen);
+            at.seen[kSides] = seen;
+            at.uses[kSides] = uses;
             for (uint32_t side = 0; side < kSides; ++side) {
                 const uint32_t there = side == kBefore ? line - 1 : line + 1;
-                nn_run its;
-                at.seen[side] = 0;
-                if (at.run.has(there) && nn_run_of(&keys.p, there, number, &its)) {
-                    at.seen[side] = keys.seen(its.first + its.count);
+                uint32_t its = seen;  // where nothing is causal all see the same
+                at.uses[side] = uses;
+                if (p.causal && p.chain > 1) {
+                    nn_run run;
+                    const bool is = (
+                        there < p.lines && nn_run_of(&p, there, number, &run)
+                    );
+                    its = is ? sees(run) : 0;
+                    at.uses[side] = nn_blocks(&p, its);
                 }
+                at.seen[side] = at.run.has(there) ? its : 0;
             }
+        }
+
+        uint32_t sees(const nn_run& run) const {
+            return run.count == 0 ? 0 : keys.seen(run.first + run.count);
         }
 
         Sight held_[kHeld];
@@ -169,7 +176,7 @@ namespace nn {
         bool ends = true;        // the last of its run
         Band keys{};             // of the block
         uint32_t step = 0;       // of the block
-        uint32_t block = 0;      // its number, all of all runs counted
+        uint32_t block = 0;      // its number, those of the core's runs counted
         uint32_t number = 0;     // of the steps of keys before this one
         uint32_t own = 0;        // those the core read itself, this one counted
         bool mine = false;       // it is one of them
@@ -189,13 +196,12 @@ namespace nn {
             }
             if (queries) {
                 step = 0;
-                block = run.number * all_.blocks;
                 keys = all_.keys.block(0);
             } else if (++step * kStep >= keys.count) {
                 step = 0;
                 ++block;
                 turn_ = turn_ + 1 == run.high - run.low ? 0 : turn_ + 1;
-                keys = all_.keys.block(block - run.number * all_.blocks);
+                keys = all_.keys.block(block - first_[kSides]);
             }
             queries = false;
             ends = at_ + kStep >= seen_[kSides];
@@ -207,6 +213,11 @@ namespace nn {
             return block % kKeySlots;
         }
 
+        // The block's number at a side that has it from this core.
+        uint32_t number_at(uint32_t side) const {
+            return block - first_[kSides] + first_[side];
+        }
+
     private:
         bool take_run() {
             const FlowSights::Sight* sight;
@@ -215,7 +226,12 @@ namespace nn {
                 if (!sight->is) {
                     return false;
                 }
+                for (uint32_t i = 0; i <= kSides; ++i) {
+                    first_[i] = after_[i];
+                    after_[i] += sight->uses[i];
+                }
             } while (sight->run.count == 0);
+            block = first_[kSides];
             run = sight->run;
             for (uint32_t i = 0; i <= kSides; ++i) {
                 seen_[i] = sight->seen[i];
@@ -253,6 +269,8 @@ namespace nn {
         uint32_t turn_ = 0;  // the line of a chain that a block begins with
         uint32_t at_ = 0;    // key tile of the core's that the step begins
         uint32_t seen_[kSides + 1] = {};  // of them, by the sides and here
+        // by the sides and here, the number of the run's first block, and the next's
+        uint32_t first_[kSides + 1] = {}, after_[kSides + 1] = {};
     };
 
     // The trees of a line's rows. In round t a core has one it hands states to, 2^t

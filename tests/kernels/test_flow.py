@@ -39,8 +39,14 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
         ("room", "in use"),
         # the mover that hands them on stands at one side while the other could go on
         ("stands", "they wait for one another"),
-        # a block's place goes by the blocks that a core itself sees
-        ("places", "keys"),
+        # who hands a block on takes its own number of it for that of the core beside:
+        # for its place there, or to know whether there is room
+        ("places", "a core works on other keys than it means"),
+        ("numbers", "they wait for one another"),
+        # it counts only the runs in which the two hand keys on to one another
+        ("chains", "lands on one still in use"),
+        # a block is read while the one two before is still in use
+        ("early", "lands on one still in use"),
         # a core takes the states of a round before it gives its own
         ("order", "they wait for one another"),
         # states come for a run before those of the last are joined

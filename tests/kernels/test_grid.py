@@ -116,7 +116,7 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
     "file, text, other",
     [
         # a step of keys is handed on before the core beside has room for it
-        ("flow_movers.hpp", "words_.told(kFlowRoom + side) <= at.block", "false"),
+        ("flow_movers.hpp", "words_.told(kFlowRoom + side) <= number", "false"),
         # and before it is there itself
         ("flow_movers.hpp", "if (!there || ", "if ("),
         # the mover that hands steps on stands at one side while the other could go on
@@ -128,13 +128,10 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
                     ways_[other].at.block <= ways_[side].at.block + kKeySlots;
                 goes |= ways_[side].sends && !waits && hand_on(side);""",
         ),
-        # a block's place goes by the blocks that a core itself sees
-        (
-            "flow.h",
-            "return block % kKeySlots;",
-            "return (block - run.number * (all_.blocks - "
-            "nn_blocks(&all_.keys.p, seen_[kSides]))) % kKeySlots;",
-        ),
+        # who hands a block on takes its own number of it for that of the core beside
+        ("flow.h", "return block - first_[kSides] + first_[side];", "return block;"),
+        # it counts only the runs in which the two hand keys on to one another
+        ("flow.h", "there < p.lines && nn_run_of", "at.run.has(there) && nn_run_of"),
         # a core's rank on its card is taken for one among the cores of all cards
         (
             "flow_movers.hpp",
@@ -211,5 +208,5 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
     ],
 )
 def test_it_sees_a_wait_that_is_missing(made, tmp_path, file, text, other):
-    code, said = ran(build(tmp_path, (file, text, other), made), 100)
+    code, said = ran(build(tmp_path, (file, text, other), made), 200)
     assert code == 1, said

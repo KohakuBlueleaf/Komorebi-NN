@@ -162,6 +162,11 @@ namespace nn {
         // Asks for some more tiles, once their place is free.
         __attribute__((noinline)) bool ask() {
             FlowSteps& at = asked_;
+            // All cores share the memory: a block is asked for once those before are
+            // there, or it delays what others need first.
+            if (at.block > told_.block) {
+                return false;
+            }
             if (at.queries) {
                 if (at_ == 0 && turn_ >= p_.slots_q) {
                     const uint32_t there = turn_ - p_.slots_q;  // the run in its place
@@ -515,16 +520,20 @@ namespace nn {
                         ? values_.own() >= at.own && words_.told(kFlowOwn) >= at.own
                         : words_.told(kFlowCame + kSides - 1 - side) >= way.came
                 );
-                if (!there || words_.told(kFlowRoom + side) <= at.block) {
+                const uint32_t number = at.number_at(side);
+                if (!there || words_.told(kFlowRoom + side) <= number) {
                     return false;
                 }
                 const uint32_t from = arena_ + step_place(p_, at.place(), at.step);
+                const uint32_t to = (
+                    arena_ + step_place(p_, number % kKeySlots, at.step)
+                );
                 const uint32_t keys = step_keys(at.keys.count, at.step * kStep);
                 NN_EVENT(kCast, at.number);
                 noc_async_write_set_trid(kTagPass);
                 noc_async_write(
                     from,
-                    words_.noc_of(beside(side), from),
+                    words_.noc_of(beside(side), to),
                     keys * (uint32_t(p_.head) + p_.value) * kBf16Tile
                 );
                 noc_async_write_set_trid(0);
@@ -583,7 +592,7 @@ namespace nn {
         const uint32_t rank_, arena_, ready_;
         FlowSteps used_, comes_;  // the first not yet done with; the next to come
         bool uses_, takes_ = false;
-        uint32_t freed_ = 0;          // blocks done with or skipped
+        uint32_t freed_ = 0;          // blocks done with
         uint32_t told_[kSides] = {};  // that have a place here, as the sides know
         Way ways_[kSides];
     };

@@ -260,7 +260,7 @@ namespace {
                         if (at.run.number != run.number) {
                             break;
                         }
-                        const uint32_t slot = this->place(n, core, at);
+                        const uint32_t slot = at.place();
                         on(kCompute, there(cells, steps, next), [=, this] {
                             work(n, core, at, slot, place);
                         });
@@ -397,6 +397,7 @@ namespace {
             const Flow& p = commands_[n];
             Core& mine = cores_[core];
             uint32_t* const cells = mine.cells[n % open_];
+            const uint32_t held = kKeySlots + broken("early");
             uint32_t handed[kSides] = {};
 
             struct Hand {
@@ -406,10 +407,21 @@ namespace {
 
             std::vector<Hand> hands;
             uint32_t runs = 0;
+
+            struct There {
+                uint32_t own = 0, came[kSides] = {};
+            };
+
+            There all, before;  // the steps so far, and those of the blocks before
+            uint32_t block = 0;
             const FlowSeat here = nn_seat_of(&p, core);
             FlowSights sights(p, here);
             for (FlowSteps at(sights); at.next();) {
-                const uint32_t slot = at.queries ? 0 : place(n, core, at);
+                const uint32_t slot = at.place();
+                if (at.block != block) {
+                    block = at.block;
+                    before = all;
+                }
                 for (const Role role : {kReads, kReadsValues}) {
                     if (at.queries ? role != kReads : !at.mine) {
                         continue;
@@ -418,10 +430,21 @@ namespace {
                     on(
                         role,
                         [=] {
+                            const uint32_t own = (
+                                role == kReads ? cells[kKeys] : cells[kValues]
+                            );
                             return (
-                                at.queries
-                                    ? cells[kEnded] >= ended
-                                    : at.block < 2 || cells[kFreed] >= at.block - 1
+                                (
+                                    own >= before.own &&
+                                    cells[kCame + kBefore] >= before.came[kBefore] &&
+                                    cells[kCame + kAfter] >= before.came[kAfter]
+                                ) &&
+                                (
+                                    at.queries
+                                        ? cells[kEnded] >= ended
+                                        : at.block < held ||
+                                            cells[kFreed] > at.block - held
+                                )
                             );
                         },
                         [=, this] {
@@ -440,6 +463,11 @@ namespace {
                             });
                         }
                     );
+                }
+                if (!at.queries) {
+                    all.own = at.own;
+                    all.came[kBefore] += at.from[kBefore];
+                    all.came[kAfter] += at.from[kAfter];
                 }
                 runs += at.queries;
             }
@@ -470,13 +498,16 @@ namespace {
                 const uint32_t side = hand.side;
                 const uint32_t to = side == kBefore ? core - p.across : core + p.across;
                 const Role role = Role(broken("stands") ? kHands : kHands + side);
-                const uint32_t slot = place(n, core, at);
+                const uint32_t number = number_at(n, core, at, side);
+                const uint32_t slot = (
+                    (broken("places") ? at.block : number) % kKeySlots
+                );
+                const uint32_t room = broken("numbers") ? at.block : number;
                 const auto has = there(cells, steps, hand.step);
                 on(
                     role,
                     [=] {
-                        const bool room = cells[kRoom + side] > at.block;
-                        return has() && (room || broken("room"));
+                        return has() && (cells[kRoom + side] > room || broken("room"));
                     },
                     [=, this] {
                         actors_[core * kRoles + role].sent.push_back([=, this] {
@@ -490,7 +521,7 @@ namespace {
             }
             for (uint32_t i = 0; i < steps.size(); ++i) {
                 const FlowSteps at = steps[i];
-                const uint32_t slot = place(n, core, at);
+                const uint32_t slot = at.place();
                 handed[kBefore] += at.to[kBefore];
                 handed[kAfter] += at.to[kAfter];
                 on(
@@ -599,26 +630,24 @@ namespace {
             at = {half.command, half.head, half.first, at.halves + 1};
         }
 
-        // Where core `core` has the block of `step`, here and at its sides.
-        uint32_t place(uint32_t n, uint32_t core, const FlowSteps& step) const {
-            if (!broken("places")) {
-                return step.place();
+        // The number that the block of `step` has at a side of core `core`.
+        uint32_t number_at(
+            uint32_t n, uint32_t core, const FlowSteps& step, uint32_t side
+        ) const {
+            if (!broken("chains")) {
+                return step.number_at(side);
             }
-            // each counts the blocks that itself sees
+            // counted only where the two hand keys on to one another
             const Flow& p = commands_[n];
-            uint32_t blocks = 0, last = ~0u;
             const FlowSeat here = nn_seat_of(&p, core);
+            const uint32_t there = side == kBefore ? here.line - 1 : here.line + 1;
             FlowSights sights(p, here);
-            for (FlowSteps at(sights); at.next();) {
-                if (!at.queries && at.block != last) {
-                    if (at.block >= step.block) {
-                        break;
-                    }
-                    ++blocks;
-                    last = at.block;
-                }
+            uint32_t blocks = step.number_at(side);
+            for (uint32_t number = 0; number < step.run.number; ++number) {
+                const FlowSights::Sight& at = sights.of(number);
+                blocks -= at.run.has(there) ? 0 : at.uses[side];
             }
-            return blocks % kKeySlots;
+            return blocks;
         }
 
         void work(

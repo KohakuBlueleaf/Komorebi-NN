@@ -36,8 +36,7 @@ namespace nn {
                     const uint32_t there = (
                         nn_least(seen - nn_block_from(&p_, i), some.count)
                     );
-                    const uint32_t number = run_.number * keys.blocks() + i;
-                    ok = attend(some, there, number % kKeySlots, block);
+                    ok = attend(some, there, block);
                 }
                 NN_EVENT(kLanded, turn);  // the run's keys are all met
                 ok = ok && join_states();
@@ -294,9 +293,9 @@ namespace nn {
 
         // Math makes a step's scores while pack does the vector row's work on the one
         // before; two rows take turns, and their values meet between the next two's.
-        // `there`: the keys that rows of the run see, whose steps have come; `slot`:
-        // where the block lies; `block`: its number among those the core works at.
-        bool attend(const Band& keys, uint32_t there, uint32_t slot, uint32_t block) {
+        // `there`: the keys that rows of the run see, whose steps have come;
+        // `block`: its number among those the core works at.
+        bool attend(const Band& keys, uint32_t there, uint32_t block) {
             NN_EVENT(kStarts, block);
             const uint32_t tokens = nn_up(there, kStep);
             // what of the block the head's keys seen have
@@ -307,7 +306,7 @@ namespace nn {
             first_ = keys.first;
             tiles_ = keys.count;
             there_ = there;
-            k_ = arena_ + p_.at_k + slot * slot_bytes(p_);
+            k_ = arena_ + p_.at_k + block % kKeySlots * slot_bytes(p_);
             masks_ = range_.general ? arena_ + mask_slot(p_, block) : 0;
             if (
                 (words_ && !has_tokens(compute_, ready_.words)) ||
