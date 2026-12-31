@@ -910,6 +910,13 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
 
 - Where a round ends within a head, its lines hand keys on to other lines each round, and a delay spreads through all of
   them: `NN_MIXED` of the work, more in causal calls. Lines that are a multiple of a head's pieces keep their partners.
+  Not where a run has one block of keys: the next run's then come while this one is worked on.
+- Of a causal chain the line with most work reads the keys and waits for nobody; those further on wait longer and have
+  less to do. So a chain ends with its first line or its last, whichever is later.
+- The second run of a pair sees keys that the first did not. They are asked for when the first has ended: each round has
+  that wait once (`NN_BETWEEN`, the reads, the way along the chain).
+  So does each run where L1 has a place for one run's queries only.
+- Where the lines are a multiple of a head's pieces, a line gets the same piece in every round, the largest too.
 - Where no line hands on, all cores read the same banks at the same time, which takes longer (`NN_CROWD`).
 
 - A causal row costs a pair of tiles for each key tile seen, and `NN_CAUSAL_END` for the last of them, seen in part. A

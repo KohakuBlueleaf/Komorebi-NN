@@ -283,7 +283,8 @@ namespace nn::plan {
         uint64_t least = ~uint64_t{0};
         Attention best = p;
         for (uint32_t keys = most; keys > 0; keys -= kStep) {
-            // with one place for queries a run's are read once the one before has ended
+            // with one place for queries nothing of a run is read before the last has
+            // ended
             for (const uint8_t slots : {2, 1}) {
                 uint32_t rows = std::min(p.rows, kTurnRows);
                 while (rows > 0) {
@@ -309,7 +310,11 @@ namespace nn::plan {
                     const uint32_t runs = nn_runs(&p, 0);
                     if (slots == 1) {
                         time += (
-                            uint64_t(runs - 1) * nn_moving(rows * p.head, NN_CORE_READS)
+                            uint64_t(runs - 1) *
+                            (
+                                nn_moving(rows * p.head, NN_CORE_READS) +
+                                nn_late(&shapes, &p, p.chain / 2)
+                            )
                         );
                     }
                     if (time < least) {

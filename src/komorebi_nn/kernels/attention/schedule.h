@@ -56,8 +56,12 @@ typedef struct {
 #define NN_PASS 1245u       /* a step's keys handed to the next line, */
 #define NN_PASS_TILE 39u    /* and each of their tiles */
 #define NN_NEXT 2278u       /* a further step that the short form waits for */
+/* From asking for keys till the first lands, and from a step that is there till the
+ * first score: what a run waits whose keys nobody could ask for before. */
+#define NN_BETWEEN 2600u
 /* Thousandths of its work that a line loses where a round ends within a head: it then
- * hands keys on to other lines each round, and waits for what those wait for. */
+ * hands keys on to other lines each round, and waits for what those wait for. Not where
+ * a run has one block of keys: the next one's then come while this one is worked on. */
 #define NN_MIXED 160u
 #define NN_MIXED_CAUSAL 280u
 /* % that reading takes longer where no line hands on: cores then read the same banks at
@@ -279,15 +283,38 @@ static inline nn_works nn_works_of(const nn_shapes* s, const nn_flow* p) {
         const uint32_t mixed = cut != whole * p->lines ? first : last;
         works.all += nn_most(mixed, last) + (uint64_t)(rounds - whole - 1u) * last;
     }
-    /* a line of several pieces does not get the largest each time */
+    /* A line of several pieces does not get the largest each time, but where every
+     * round begins with a head's first piece. */
     const uint32_t held = nn_up(s->rows, p->pieces);
     const uint32_t less = rounds * held - nn_up(rounds * s->rows, p->pieces);
-    if (!p->causal && left == 0u && held > 1u && less != 0u) {
+    const int same = p->lines % (nn_units(p, p->pieces) * p->share) == 0u;
+    if (!p->causal && left == 0u && held > 1u && less != 0u && !same) {
         works.all -= (
             (uint64_t)less * (first - nn_piece_time(s, p, part, 0u, held - 1u))
         );
     }
     return works;
+}
+
+/* Key tiles that a run waits for before it begins: a step's, or in the short form a
+ * block's, whose norms are looked at. */
+static inline uint32_t nn_begins(const nn_shapes* s, const nn_flow* p) {
+    const uint32_t part = nn_up(s->keys, p->across);
+    return nn_least(part, s->keys >= NN_SHORT_KEYS ? p->first_keys : NN_AT_ONCE);
+}
+
+/* ns for a step's keys to pass from one line to the next. */
+static inline uint32_t nn_hop(const nn_shapes* s, const nn_flow* p) {
+    const uint32_t part = nn_up(s->keys, p->across);
+    const uint32_t tiles = nn_least(part, NN_AT_ONCE) * (s->head + s->value);
+    return NN_PASS + tiles * NN_PASS_TILE;
+}
+
+/* ns that a run waits whose keys nobody could ask for before the one before had ended:
+ * they are read, and pass over `hops` lines. */
+static inline uint64_t nn_late(const nn_shapes* s, const nn_flow* p, uint32_t hops) {
+    const uint32_t tiles = nn_begins(s, p) * (s->head + s->value);
+    return NN_BETWEEN + nn_moving(tiles, NN_CORE_READS) + hops * nn_hop(s, p);
 }
 
 /* ns that a call takes, but for what all calls have. */
@@ -331,12 +358,8 @@ static inline uint64_t nn_time(
     /* every core of a line reads its rows' queries */
     const uint64_t queries = nn_moving((uint64_t)all * p->across * s->head, read);
     const uint64_t results = nn_moving((uint64_t)all * s->value, written);
-    /* Before any work come a run's queries and the keys it begins with: a step's, or
-     * in the short form a block's, whose norms are looked at. They pass half a chain
-     * from the core that read them; a causal one whole. */
-    const uint32_t begins = (
-        nn_least(part, s->keys >= NN_SHORT_KEYS ? p->first_keys : NN_AT_ONCE)
-    );
+    /* Before any work come a run's queries and the keys it begins with. */
+    const uint32_t begins = nn_begins(s, p);
     const uint32_t steps = nn_up(begins, NN_AT_ONCE);
     const uint32_t at_once = nn_up(p->lines, chain); /* chains */
     const uint64_t begin = (
@@ -346,23 +369,40 @@ static inline uint64_t nn_time(
                 (p->causal ? 1u : nn_least(steps, chain))
         )
     );
-    const uint64_t pass = (
-        (uint64_t)(p->causal ? chain - 1u : chain / 2u) *
-        (NN_PASS + nn_least(part, NN_AT_ONCE) * tiles * NN_PASS_TILE)
+    /* They pass half a chain from the core that read them. Of a causal chain the line
+     * with most work reads them, and it ends when that one does or the farthest, which
+     * waits for all others and has least to do. */
+    const uint64_t hop = nn_hop(s, p);
+    uint64_t pass = p->pairs ? 0u : (uint64_t)(chain / 2u) * hop;
+    if (p->causal && !p->pairs) {
+        const uint32_t pieces = p->pieces, far = pieces - nn_least(pieces, chain);
+        const uint32_t from = nn_part(s->rows, pieces, far);
+        const uint32_t to = nn_part(s->rows, pieces, far + 1u);
+        const uint32_t most = nn_part(s->rows, pieces, pieces - 1u);
+        const uint64_t ends = nn_piece_time(s, p, part, most, s->rows - most);
+        pass = (chain - 1u) * hop + nn_piece_time(s, p, part, from, to - from);
+        pass = pass > ends ? pass - ends : 0u;
+    }
+    /* The second run of a pair sees keys that the first does not. They are asked for
+     * once the first has ended, and pass from the line that reads them. */
+    const uint64_t between = (
+        p->pairs && nn_blocks(p, part) > 1u
+            ? (uint64_t)rounds * nn_late(s, p, chain - 1u)
+            : 0u
     );
     /* The short form waits for all steps of its first block, and soon for those of the
-     * second. */
+     * second; a causal chain's come from one line, faster than they are used. */
     const uint32_t second = (
         nn_least(part - nn_least(part, p->first_keys), p->block_keys)
     );
     const uint64_t next = (
-        s->keys >= NN_SHORT_KEYS
+        s->keys >= NN_SHORT_KEYS && !p->causal
             ? (uint64_t)(steps - 1u + second / NN_AT_ONCE) * NN_NEXT
             : 0u
     );
     const uint32_t each = units * s->share;
     const int mixed = (
-        chain > 1u && rounds > 1u &&
+        chain > 1u && rounds > 1u && nn_blocks(p, part) > 1u &&
         (p->lines % each != 0u || (left != 0u && rest != units))
     );
     const uint32_t lost = p->causal ? NN_MIXED_CAUSAL : NN_MIXED;
@@ -374,7 +414,7 @@ static inline uint64_t nn_time(
     const uint64_t memory = (
         queries + nn_moving(keys, read) * (100u + NN_CROWD / chain) / 100u + results
     );
-    const uint64_t work = first + works->all + spread + results / runs;
+    const uint64_t work = first + works->all + between + spread + results / runs;
     return work > memory + works->last / 4u ? work : memory + works->last / 4u;
 }
 
