@@ -73,7 +73,7 @@ def taken_too_far():
     return lies
 
 
-def main():
+def main(words=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=int, default=3000)
     parser.add_argument("--seed", type=int, default=1)
@@ -82,7 +82,7 @@ def main():
     parser.add_argument("--most", type=int, default=3000, help="elements of a tensor")
     parser.add_argument("--megabytes", type=int, default=1024)
     parser.add_argument("--card", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(words)
     began = time.time()
     base = card_base() if args.card else 4096
     memory = Memory(args.megabytes, base, args.cores, args.banks)
@@ -133,6 +133,10 @@ def main():
     far = taken_too_far()
     print(f"past 2^31 elements, wrong {far}")
     return bool(wrong or far)
+
+
+def test_moves_on_the_host():
+    assert not main(["--cases", "1500"])
 
 
 if __name__ == "__main__":

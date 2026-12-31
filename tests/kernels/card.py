@@ -119,8 +119,8 @@ class Memory:
     """`megabytes` of a card's DRAM from bank address `base` on, as the pages of 4096
     bytes of one tensor hold it, and the planners for it."""
 
-    def __init__(self, megabytes, base=0, cores=CORES, banks=BANKS):
-        self.lib, self.base = library(), base
+    def __init__(self, megabytes, base=0, cores=CORES, banks=BANKS, lib=None):
+        self.lib, self.base = lib or library(), base
         self.cores, self.banks = cores, banks
         self.image = np.zeros((megabytes * 256 // banks * banks, PAGE), np.uint32)
         self.next = 0  # bytes of each bank given

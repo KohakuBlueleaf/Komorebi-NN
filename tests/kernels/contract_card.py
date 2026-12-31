@@ -23,7 +23,7 @@ def library():
     lib = card.built("nn_contract", "contract_api.cpp", "movers.cpp")
     lib.nn_message.restype = ctypes.c_char_p
     lib.nn_pages.restype = ctypes.c_int64
-    lib.nn_run_blocks.restype = ctypes.c_char_p
+    lib.nn_run_blocks.restype = lib.nn_run_pages.restype = ctypes.c_char_p
     return lib
 
 
@@ -31,32 +31,15 @@ class Memory(card.Memory):
     """card.Memory whose commands are (kernel, cores, block, exclusive)."""
 
     def __init__(self, megabytes, base=0, cores=card.CORES, banks=card.BANKS):
-        self.lib, self.base = library(), base
-        self.cores, self.banks = cores, banks
-        self.image = np.zeros((megabytes * 256 // banks * banks, 1024), np.uint32)
-        self.next = 0
-        self.areas, self.asked = {}, np.zeros(7, np.uint64)
+        super().__init__(megabytes, base, cores, banks, library())
 
     def take(self, pages, page_bytes):
         return super().take(max(pages, 1), page_bytes)
 
     def plan(self, name, words, *more):
-        self.use()
-        start = -(-self.next // 4096) * 4096
-        scratch = ctypes.c_uint32(self.base + start)
-        count = getattr(self.lib, name)(self.words(words), *more, self.cores, scratch)
-        if count < 0:
-            raise ValueError(self.lib.nn_message().decode())
-        out, block = (ctypes.c_uint32 * 3)(), (ctypes.c_uint8 * 1024)()
-        commands, end = [], self.base + start
-        for i in range(count):
-            size = self.lib.nn_command(i, out, block)
-            command, end = [out[0], out[1], bytes(block[:size])], out[2]
-            if (end - self.base) * self.banks > self.image.nbytes:
-                raise MemoryError("the test's memory is full")
-            commands.append((*command, self.lib.nn_exclusive(i)))
-        self.next = end - self.base
-        return commands
+        commands = super().plan(name, words, *more)
+        alone = self.lib.nn_exclusive
+        return [(*command, alone(i)) for i, command in enumerate(commands)]
 
     def estimate(self):
         """Microseconds the last plan expects: whole, compute, DRAM, movers."""
@@ -65,22 +48,15 @@ class Memory(card.Memory):
         return [cycles / 1350 for cycles in out]
 
     def run_on_host(self, commands):
-        self.use()
         for kernel, cores, block, _ in commands:
-            if kernel == card.BLOCKS:
-                self.run_blocks(cores, block)
+            if kernel != PRODUCT:
+                super().run_on_host([(kernel, cores, block)])
                 continue
-            if kernel == PRODUCT and (
-                core := self.lib.nn_broadcasts_meet(cores, block)
-            ):
+            self.use()
+            if core := self.lib.nn_broadcasts_meet(cores, block):
                 raise RuntimeError(f"core {core - 1}'s broadcast meets another's")
-            failed = (
-                self.lib.nn_host_product(cores, block)
-                if kernel == PRODUCT
-                else self.lib.nn_host_run(kernel, cores, block, len(block))
-            )
-            if failed:
-                raise RuntimeError(f"kernel {kernel}, core {failed - 1} went wrong")
+            if failed := self.lib.nn_host_product(cores, block):
+                raise RuntimeError(f"a product's core {failed - 1} went wrong")
 
     def run_on_card(self, calls, name, repeat=1, card_index=0):
         """card.Memory.run_on_card through contract_on_card.py: (times, failures,
@@ -94,7 +70,7 @@ class Memory(card.Memory):
         for row, command in zip(blocks, flat, strict=True):
             row[: len(command[2])] = np.frombuffer(command[2], np.uint8)
         call = np.repeat(np.arange(len(calls)), [len(c) for c in calls])
-        sizes = [[k, n, len(b), alone] for k, n, b, alone in flat]
+        sizes = [[k, n, len(b), alone, self.rooms[b]] for k, n, b, alone in flat]
         np.savez(folder / "commands.npz", call=call, sizes=sizes, blocks=blocks)
         job = [sys.executable, str(HERE / "contract_on_card.py"), str(folder)]
         job += [hex(self.base), str(repeat)]

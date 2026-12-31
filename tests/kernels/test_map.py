@@ -42,7 +42,7 @@ def operations(args, memory):
     return bool(wrong)
 
 
-def main():
+def main(words=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=1)
@@ -54,7 +54,7 @@ def main():
     parser.add_argument("--ops", action="store_true", help="each operation, on a card")
     parser.add_argument("--steps", action="store_true", help="programs, on a card")
     parser.add_argument("--turns", action="store_true", help="turn_pairs, on a card")
-    args = parser.parse_args()
+    args = parser.parse_args(words)
     on_card = args.card or args.ops or args.steps or args.turns
     base = card_base() if on_card else 4096
     memory = Memory(args.megabytes, base, args.cores, args.banks)
@@ -87,6 +87,15 @@ def main():
     commands = sum(len(call) for call in calls)
     print(f"ran {len(cases)} cases, {commands} commands, wrong {wrong}")
     return bool(wrong)
+
+
+def test_maps_on_the_host():
+    assert not main(["--cases", "1000"])
+
+
+def test_a_core_of_many_pages():
+    """One core walks more pages than it keeps."""
+    assert not main(["--cases", "300", "--cores", "1", "--most", "100000"])
 
 
 if __name__ == "__main__":

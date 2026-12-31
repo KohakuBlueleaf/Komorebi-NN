@@ -12,34 +12,28 @@ import komorebi as km
 import numpy as np
 
 from komorebi_nn.kernels.kernels import Kernels
-from komorebi_nn.session import families
+from komorebi_nn.session import KERNELS, families
 
-PRODUCT = 4  # plan.hpp's Kernel
-HANDLERS = [
-    Kernels.copy,
-    Kernels.blocks,
-    Kernels.map,
-    Kernels.reduce,
-    Kernels.product,
-]
+PAGES = 26  # nn::plan::Kernel::move_pages, which the device tells `map` of by args[1]
 
 
 def submit(run, sizes, block, call, repeat, failed):
     """Runs one command `repeat` times; its best microseconds, None once a call failed."""
-    kernel, cores, size, alone = (int(value) for value in sizes)
+    kernel, cores, size, alone, room = (int(value) for value in sizes)
     best = None
     for _ in range(repeat):
         if len(failed) > 3 or call in failed:
             return None
         handle = run.submit(
-            HANDLERS[kernel],
+            KERNELS[kernel],  # by its name: it is given words
             (0, cores),
+            (room, int(kernel == PAGES)),
             block=block[:size].tobytes(),
             exclusive=bool(alone),
         )
         event = run.wait(handle, timeout=5.0)
         if event.kind != "done":
-            failed[call] = f"{HANDLERS[kernel].name}: {event}"
+            failed[call] = f"{KERNELS[kernel]}: {event}"
         elif best is None or event.microseconds < best:
             best = event.microseconds
     return best

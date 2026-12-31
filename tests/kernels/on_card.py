@@ -13,16 +13,6 @@ import numpy as np
 from komorebi_nn.kernels.local import Local, with_rare_steps
 from komorebi_nn.session import KERNELS
 
-NAMES = (
-    "copy",
-    "blocks",
-    "uneven_blocks",
-    "map",
-    "reduce",
-    "normalize",
-    "reduce_tiles",
-)
-HANDLERS = {n: getattr(Local, k) for n, k in enumerate(KERNELS) if k in NAMES}
 PAGES = 26  # nn::plan::Kernel::move_pages, which the device tells `map` of by args[1]
 
 
@@ -67,13 +57,13 @@ def main():
                 for _ in range(repeat):
                     if len(failed) > 3 or int(call) in failed:
                         break
-                    handler = HANDLERS[kernel]
+                    handler = KERNELS[kernel]  # by its name: it is given words
                     words = block[:size].tobytes()
                     group, args = (0, int(cores)), (int(room), int(kernel == PAGES))
                     handle = run.submit(handler, group, args, block=words)
                     event = run.wait(handle, timeout=5.0)
                     if event.kind != "done":
-                        failed[int(call)] = f"{handler.name}: {event}"
+                        failed[int(call)] = f"{handler}: {event}"
                         print(f"call {call} failed: {event}", flush=True)
                     elif best is None or event.microseconds < best:
                         best = event.microseconds

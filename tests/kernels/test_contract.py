@@ -7,7 +7,7 @@ import sys
 import time
 
 import numpy as np
-from card import BASE, CORES
+from card import CORES, card_base
 from contract_card import (
     Memory,
     draw_conv,
@@ -23,19 +23,20 @@ DRAWS = {
 }
 
 
-def main():
+def main(words=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=int, default=300)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--megabytes", type=int, default=256)
+    parser.add_argument("--megabytes", type=int, default=1024)
     parser.add_argument("--dtype", choices=["bf16", "fp32"])
-    parser.add_argument("--base", type=lambda text: int(text, 0), default=BASE)
     parser.add_argument("--only", choices=DRAWS)
     parser.add_argument("--card", action="store_true")
-    parser.add_argument("--limit", type=float, help="the error allowed, a power of 2")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--limit", type=float, help="the error allowed, a power of 2; the host's is -20"
+    )
+    args = parser.parse_args(words)
     rng = np.random.default_rng(args.seed)
-    memory = Memory(args.megabytes, args.base)
+    memory = Memory(args.megabytes, card_base() if args.card else 0)
     start, cases, found, failed = time.time(), [], [], {}
     for _ in range(args.cases):
         memory.cores = int(rng.choice([CORES, CORES - 3]))  # of two linked cards: 117
@@ -50,12 +51,13 @@ def main():
         _, failed, said = memory.run_on_card([c.commands for c in cases], "random")
         print(said["times"])
         found = [errors(case) for case in cases]
+    limit = args.limit if args.limit is not None else 99 if args.card else -20
     bad, worst = 0, {}
     for i, (case, (largest, rms)) in enumerate(zip(cases, found, strict=True)):
         phases = f" HiFi{case.said['phases']}" if case.said["dtype"] == "bf16" else ""
         kind = case.said["dtype"] + phases
         worst.setdefault(kind, []).append((largest, rms))
-        if i in failed or largest > 2.0 ** (args.limit or 99):
+        if i in failed or not largest <= 2.0**limit:
             bad += 1
             if bad <= 8:
                 print(
@@ -70,8 +72,12 @@ def main():
                 f"{kind}: {len(both)} cases, largest 2^{np.log2(top):.2f}, rms 2^{np.log2(rms):.2f}"
             )
     print(f"{bad} of {len(cases)} wrong")
-    sys.exit(bad != 0)
+    return bool(bad)
+
+
+def test_products_on_the_host():
+    assert not main(["--cases", "200"])
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
