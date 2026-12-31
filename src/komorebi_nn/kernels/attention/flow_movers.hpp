@@ -1,6 +1,8 @@
 // The two movers of an attention. Mover A reads the queries and those keys that the
 // core reads itself, mover B their values; what the lines beside it hand on comes by
 // itself. Mover B hands keys on, and the states up the trees, and writes the results.
+// Both prepare all that needs no other core and no operand, then wait for the commands
+// before. What a constructor does goes before that wait, what begin() does behind it.
 #pragma once
 
 #include <stddef.h>
@@ -437,6 +439,10 @@ namespace nn {
             }
         }
 
+        void begin() {
+            words_.set(kFlowFreed, freed_);
+        }
+
         bool done() const {
             return !uses_ && !takes_ && !ways_[kBefore].sends && !ways_[kAfter].sends;
         }
@@ -487,10 +493,7 @@ namespace nn {
             while (more && used_.queries) {
                 more = used_.next();
             }
-            if (more && freed_ != used_.block) {
-                freed_ = used_.block;
-                words_.set(kFlowFreed, freed_);
-            }
+            freed_ = more ? used_.block : freed_;
             return more;
         }
 
@@ -549,6 +552,7 @@ namespace nn {
                 }
             }
             uses_ = next_used();
+            words_.set(kFlowFreed, freed_);
             return true;
         }
 
@@ -787,6 +791,9 @@ namespace nn {
             runs_(p, here),
             going_(runs_.next()) {
             core.consume(made);
+        }
+
+        void begin() {
             make_room();
         }
 
@@ -907,45 +914,17 @@ namespace nn {
         uint32_t ends_ = 0;  // rows before this one that end here
     };
 
-    constexpr uint32_t kSeatWords = sizeof(FlowSeat) / 4;
-    constexpr uint32_t kSeatMade = (kFlowSeat + offsetof(nn_line, made)) / 4;
-
-    // Writes the core's line, that it is there last. All of it volatile: the compiler
-    // may put other stores behind a volatile one.
-    inline void put_seat(uint32_t flow, const FlowSeat& here) {
-        const uint32_t* const from = reinterpret_cast<const uint32_t*>(&here);
-        for (uint32_t i = 0; i < kSeatWords; ++i) {
-            l1_words(flow + kFlowSeat)[i] = from[i];
-        }
-        l1_words(flow)[kSeatMade] = 1;
-    }
-
-    // The core's part of the command, once its line is there; false: gave up.
-    template <typename Core>
-    bool take_seat(Core& core, uint32_t flow, FlowSeat& here) {
-        if (!core.wait([&] {
-            invalidate_l1_cache();
-            return l1_words(flow)[kSeatMade] != 0;
-        })) {
-            return false;
-        }
-        uint32_t* const to = reinterpret_cast<uint32_t*>(&here);
-        for (uint32_t i = 0; i < kSeatWords; ++i) {
-            to[i] = l1_words(flow + kFlowSeat)[i];
-        }
-        return true;
-    }
-
     // A command's words, for the next that has them.
     inline void clear_flow(uint32_t at) {
         for (uint32_t i = 0; i < kFlowLine / 4; ++i) {
             l1_words(at)[i] = 0;
         }
-        static_cast<void>(l1_words(at)[kSeatMade]);
+        static_cast<void>(l1_words(at)[kFlowLine / 4 - 1]);
     }
 
-    // Mover A's part. `flow`: the L1 of the words of this command.
-    template <typename Core>
+    // Mover A's part, once the arena is this command's. `flow`: the L1 of its words,
+    // which the command that had them before may use until `before` has returned.
+    template <typename Core, typename Before>
     __attribute__((noinline)) bool bring_keys(
         Core& core,
         const Attention& p,
@@ -953,21 +932,23 @@ namespace nn {
         uint32_t arena,
         uint32_t flow,
         uint32_t words,
-        uint32_t ready
+        uint32_t ready,
+        const Before& before
     ) {
         NN_PART();
         NN_EVENT(kCame, 0);
-        const FlowSeat here = nn_seat_of(&p, core.args().me);
-        put_seat(flow, here);
-        NN_EVENT(kCame, 1);
-        if (here.keys.count == 0) {
-            return give(core, words, at, flow + kFlowSeat) && core.wait([&] {
+        // compute's copy of the words and its settings take longer than what follows
+        if (!give(core, words, at)) {
+            return false;
+        }
+        const auto copied = [&] {
+            return core.wait([&] {
                 return unread(words) == 0;
             });
-        }
-        // before any read: compute's copy of the words and its settings take longer
-        if (!give(core, words, at, flow + kFlowSeat)) {
-            return false;
+        };
+        const FlowSeat here = nn_seat_of(&p, core.args().me);
+        if (here.keys.count == 0) {
+            return copied() && before();
         }
         FlowWords<Core> told(core, flow);
         FlowSights steps(p, here);
@@ -984,18 +965,6 @@ namespace nn {
             arena + p.at_row,
             arena + p.at_table
         );
-        if (p.weights.lengths) {
-            table.ask();
-        }
-        keys.begin();
-        if (p.weights.lengths) {
-            table.make();
-        }
-        if (!core.wait([&] {
-            return unread(words) == 0;
-        })) {
-            return false;
-        }
         MaskBlocks<Core, Attention, FlowBlocks> masks(
             core, p, FlowBlocks(p, here), 0, 0, arena, words
         );
@@ -1003,11 +972,23 @@ namespace nn {
         RowMasks<Core, Attention, FlowBlocks> rows(
             core, p, FlowBlocks(p, here), arena, p.at_row, kNoTiles, words, row
         );
-        return run_all(core, keys, masks, rows);
+        NN_EVENT(kCame, 1);
+        if (!before()) {
+            return false;
+        }
+        if (p.weights.lengths) {
+            table.ask();
+        }
+        keys.begin();
+        if (p.weights.lengths) {
+            table.make();
+        }
+        return copied() && run_all(core, keys, masks, rows);
     }
 
-    // Mover B's part.
-    template <typename Core>
+    // Mover B's part; `before` as above. It has the arena from the first: it ends a
+    // command when compute and mover A have left it.
+    template <typename Core, typename Before>
     __attribute__((noinline)) bool bring_values(
         Core& core,
         const Attention& p,
@@ -1016,25 +997,28 @@ namespace nn {
         uint32_t ready,
         uint32_t came,
         uint32_t given,
-        uint32_t made
+        uint32_t made,
+        const Before& before
     ) {
         NN_PART();
-        FlowSeat here;
-        if (!take_seat(core, flow, here)) {
-            return false;
-        }
+        const FlowSeat here = nn_seat_of(&p, core.args().me);
         if (here.keys.count == 0) {
-            return true;
+            return before();
         }
         FlowWords<Core> told(core, flow);
         using Values = Bringer<Core, true>;
         FlowSights steps(p, here);
         Values values(core, p, steps, told, arena, ready);
-        values.begin();
         Passer<Core, Values> passer(core, p, here, steps, told, values, arena, ready);
         Arrivals<Core> arrivals(core, p, here, told, came);
         Sender<Core> sender(core, p, here, told, arena, given);
         FlowResults<Core> results(core, p, here, told, arena, made);
+        if (!before()) {
+            return false;
+        }
+        values.begin();
+        passer.begin();
+        results.begin();
         return run_all(core, values, passer, arrivals, sender, results);
     }
 

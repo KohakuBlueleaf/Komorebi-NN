@@ -76,15 +76,20 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
     ended = produces = 0;
     set_interfaces();
     for (uint32_t n = 0; n < count; ++n) {
-        if (n >= nn::kFlowOpen) {  // the queue holds a command back until then
+#if CPU >= 3
+        // what the queue has a command wait for: the one that had its words
+        const auto before = [&] {
             wait_for(
                 [&] {
-                    return card->ended[n - nn::kFlowOpen] == 5 * mine->cores;
+                    return (
+                        n < nn::kFlowOpen ||
+                        card->ended[n - nn::kFlowOpen] == 5 * mine->cores
+                    );
                 },
                 "waits for the commands before"
             );
-        }
-#if CPU >= 3
+            return waited = true;
+        };
         km::Movement movement;
         const km_command_t command;
         if ((n + me) % 2 != 0) {
@@ -95,24 +100,24 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         const uint32_t words = base + kFlow + n % nn::kFlowOpen * nn::kFlowLine;
 #if CPU == 3
         if (
-            !nn::enter(movement, command, kLeftA) ||
-            !nn::bring_keys(movement, p, blocks[n], base, words, kWords, kReadyA) ||
-            !nn::leave(movement, kLeftA, kLeftB)
-        ) {
-            fail("gave up");
-        }
-#else
-        if (
-            !nn::enter(movement, command) ||
-            !nn::bring_values(
-                movement, p, base, words, kReadyB, kCame, kSummed, kMade
+            !nn::alone(movement, kLeftA) ||
+            !nn::bring_keys(
+                movement, p, blocks[n], base, words, kWords, kReadyA, before
             ) ||
             !nn::leave(movement, kLeftA, kLeftB)
         ) {
             fail("gave up");
         }
+#else
+        if (!nn::bring_values(
+            movement, p, base, words, kReadyB, kCame, kSummed, kMade, before
+        ) ||
+            !nn::leave(movement, kLeftA, kLeftB)) {
+            fail("gave up");
+        }
         nn::clear_flow(words);
 #endif
+        waited = false;
 #else
         km::Compute compute;
         if ((n + me) % 2 != 0) {
@@ -124,6 +129,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         };
         if (!nn::make_attention(
             compute,
+            me,
             base,
             {{kA16, kOthers}, {kB16, kOthers}, kOthers, kOthers, kSums},
             ready

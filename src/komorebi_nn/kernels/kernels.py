@@ -180,27 +180,29 @@ class Kernels(
     @km.handler
     def attention(self):
         """One nn::Attention, the command's block."""
+        rank = self.rank
         km.cxx(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/flow_movers.hpp"
-            if (!nn::enter(movement, command, left_a)) {
-                return false;
-            }
             const km::Block block = movement.block(command);
             const uint32_t at = reinterpret_cast<uint32_t>(block.words);
             if (block.bytes != sizeof(nn::Attention)) {
                 return false;
             }
             const nn::Attention p = *reinterpret_cast<const nn::Attention*>(at);
-            return nn::bring_keys(
+            const auto before = [&] {
+                return nn::wait_before(movement, command);
+            };
+            return nn::alone(movement, left_a) && nn::bring_keys(
                     movement,
                     p,
                     at,
                     get_write_ptr(arena),
                     get_write_ptr(flow) + command.a6 * nn::kFlowLine,
                     words,
-                    ready_a
+                    ready_a,
+                    before
                 ) && nn::leave(movement, left_a, left_b);
             """,
             takes=[
@@ -225,6 +227,7 @@ class Kernels(
             };
             nn::make_attention(
                 compute,
+                rank,
                 nn::address_of(arena),
                 kFormats,
                 kReady
@@ -247,15 +250,13 @@ class Kernels(
                 self.factor_a,
                 self.factor_b,
                 self.sums,
+                rank,
             ],
         )
         km.cxx(
             """
             #include "../../common/leave.hpp"
             #include "../../attention/flow_movers.hpp"
-            if (!nn::enter(movement, command)) {
-                return false;
-            }
             const km::Block block = movement.block(command);
             if (block.bytes != sizeof(nn::Attention)) {
                 return false;
@@ -263,6 +264,9 @@ class Kernels(
             const nn::Attention p = *reinterpret_cast<const nn::Attention*>(
                 reinterpret_cast<uint32_t>(block.words)
             );
+            const auto before = [&] {
+                return nn::wait_before(movement, command);
+            };
             const uint32_t words = get_write_ptr(flow) + command.a6 * nn::kFlowLine;
             if (!nn::bring_values(
                     movement,
@@ -272,7 +276,8 @@ class Kernels(
                     ready_b,
                     came,
                     summed,
-                    made
+                    made,
+                    before
                 ) || !nn::leave(movement, left_a, left_b)) {
                 return false;
             }

@@ -369,7 +369,7 @@ def test_every_mover_waits_for_the_calls_before():
     (nn::Way) and hands its wait to the reader, which calls it before its first read
     (tests/kernels/api.cpp and movers.cpp see to that); in every other it waits for what
     one that did so owes. A product's takes the arena, prepares and hands its wait on
-    (test_threads.py sees to that)."""
+    (test_threads.py sees to that), and so do both of an attention's (test_grid.py)."""
     folder = Path(__file__).resolve().parents[2] / "src/komorebi_nn/kernels"
     apart = {"clear", "settle", "poison", "send"}  # they read no storage, or wait
     ahead = {"map"}
@@ -396,6 +396,15 @@ def test_every_mover_waits_for_the_calls_before():
                     parts = source.index("nn::bring_a(")
                     waits = source.index("return nn::wait_before(movement, command);")
                     assert alone < parts < waits < source.index("nn::leave(")
+                elif made.name == "attention":
+                    prepares = True
+                    assert "return nn::wait_before(movement, command);" in source, on
+                    parts = source.index(
+                        "nn::bring_" + ("keys(" if on == "mover_a" else "values(")
+                    )
+                    assert parts < source.index("before\n", parts), on
+                    if on == "mover_a":
+                        assert source.index("nn::alone(movement, left_a)") < parts
                 else:
                     assert "nn::enter(" in source, (made.name, on)
                 if made.name in ahead:

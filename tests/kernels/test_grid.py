@@ -177,13 +177,24 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
             "words_.told(kFlowFreed) < at.block - (kKeySlots - 1)",
             "false",
         ),
-        # a core's line says that it is there before it is
+        # a mover does not wait for the commands before
         (
             "flow_movers.hpp",
-            "const uint32_t* const from = reinterpret_cast<const uint32_t*>(&here);",
-            "const uint32_t* const from = reinterpret_cast<const uint32_t*>(&here);\n"
-            "        l1_words(flow)[kSeatMade] = 1;\n"
-            "        std::this_thread::sleep_for(std::chrono::microseconds(50));",
+            "NN_EVENT(kCame, 1);\n        if (!before()) {",
+            "NN_EVENT(kCame, 1);\n        if (false) {",
+        ),
+        (
+            "flow_movers.hpp",
+            "if (!before()) {\n            return false;\n        }\n"
+            "        values.begin();",
+            "values.begin();",
+        ),
+        # it tells other cores of room while it prepares
+        (
+            "flow_movers.hpp",
+            "core.consume(made);\n        }\n\n        void begin() {\n",
+            "core.consume(made);\n            make_room();\n        }\n\n"
+            "        void begin() {\n            return;\n",
         ),
         # the keys past the last count
         ("attend.hpp", "tail_ = p_.rest;", ""),

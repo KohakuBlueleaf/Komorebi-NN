@@ -951,14 +951,18 @@ namespace nn {
     };
 
     __attribute__((noinline, noclone)) inline bool make_attention(
-        km::Compute& compute, uint32_t arena, const Formats& formats, const Ready& ready
+        km::Compute& compute,
+        uint32_t rank,
+        uint32_t arena,
+        const Formats& formats,
+        const Ready& ready
     ) {
         NN_PART();
         Attention p;
-        FlowSeat here;
-        if (!copy_words(compute, ready.words, p, here)) {
+        if (!copy_words(compute, ready.words, p)) {
             return false;
         }
+        const FlowSeat here = nn_seat_of(&p, rank);
         return (
             here.keys.count == 0 ||
             Attender(compute, p, here, arena, formats, ready).run()

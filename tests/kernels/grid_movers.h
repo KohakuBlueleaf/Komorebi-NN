@@ -67,7 +67,12 @@ inline uint64_t get_noc_addr(uint32_t address) {
     return address - base + grid::kL1 + uint64_t(me) * grid::kL1Bytes;
 }
 
+inline bool waited = false;  // for the commands before, in this one
+
 inline void send(bool read, const grid::Transfer& what) {
+    if (!waited) {
+        fail("reads or writes before it has waited for the commands before");
+    }
     grid::Noc& noc = my_noc();
     std::lock_guard held(noc.lock);
     if ((read ? noc.reading : noc.writing)[what.id]++ >= 255) {

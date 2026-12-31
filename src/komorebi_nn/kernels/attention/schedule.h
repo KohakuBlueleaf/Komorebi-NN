@@ -168,15 +168,6 @@ typedef struct {
     uint16_t line, at;
 } nn_seat;
 
-/* It as it lies in the core's L1: there once `made` is not 0. Beside it what the core's
- * two movers tell one another (flow.h). */
-typedef struct {
-    nn_seat seat;
-    uint32_t spare[10];
-    uint32_t own, freed;
-    uint32_t made;
-} nn_line;
-
 __attribute__((unused)) static nn_seat nn_seat_of(const nn_flow* p, uint32_t core) {
     nn_seat s = {{0, 0}, 0, 0};
     const uint32_t line = core / p->across, at = core - line * p->across;

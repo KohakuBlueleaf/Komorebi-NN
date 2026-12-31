@@ -891,6 +891,10 @@ the *lines* of cores in rounds: one a line and round, a head's one behind the ot
   waits for is counted in words of its own L1 (`FlowWord`), which other cores add to: steps that came from a side, blocks
   that have a place there, states that came, runs that can be taken. Each of eight commands in a row has words of its
   own (`KNQ_A_FLOW`), so a core may be in a later command than the one it hands a step to.
+- Both movers prepare while the commands before still run: the core's place, its runs, where each walk begins. Mover A
+  takes the arena first and gives compute its block. Then they wait (`nn::wait_before`). In `attention/flow_movers.hpp` a
+  constructor does what needs no other core, `begin()` what must stand behind the wait: the first reads, room told to
+  other cores, and every word of the command, which the one that had these words before may still use.
 - A mover follows several counts of the same steps. They share what is worked out of a run (`FlowSights`): divisions
   are slow on these cores.
 - A place is told of only to the side that the next step comes from, and only when that side does not know of it yet:

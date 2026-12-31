@@ -22,10 +22,6 @@ namespace nn {
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
     constexpr uint32_t kKeySlots = 2;  // blocks of keys a core holds
 
-    // A command's words in L1, and behind them the core's nn_line.
-    constexpr uint32_t kFlowSeat = 64, kFlowLine = 128;
-    static_assert(sizeof(nn_line) == 64);
-
     // A core's neighbours: its like in the line before, and in the one after.
     constexpr uint32_t kBefore = 0, kAfter = 1, kSides = 2;
 
@@ -34,13 +30,15 @@ namespace nn {
         kFlowRoom = kFlowCame + kSides,  // blocks that the core there can take
         kFlowStates = kFlowRoom + kSides,        // by round: runs' states that came
         kFlowReady = kFlowStates + kFlowRounds,  // by round: runs the core can take
-        kFlowWords = kFlowReady + kFlowRounds,
-        // of the core's own movers: steps of keys read by A; blocks freed by B
-        kFlowOwn = (kFlowSeat + offsetof(nn_line, own)) / 4,
-        kFlowFreed = (kFlowSeat + offsetof(nn_line, freed)) / 4,
+        // of the core's own movers: by A steps of keys read, by B blocks freed
+        kFlowOwn = kFlowReady + kFlowRounds,
+        kFlowFreed,
+        kFlowWords,
     };
 
-    static_assert(4 * kFlowWords <= kFlowSeat);
+    // A command's words in L1, bytes.
+    constexpr uint32_t kFlowLine = 80;
+    static_assert(4 * kFlowWords <= kFlowLine);
 
     using FlowSeat = nn_seat;
 
