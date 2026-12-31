@@ -492,6 +492,7 @@ namespace nn::plan {
         for (uint32_t rank = 1; rank < cores; ++rank) {
             command.exclusive |= shares.first(rank) % shares.each != 0;
         }
+        command.anywhere = !command.exclusive;
         commands.push_back(std::move(command));
         for (const auto& [result, output] : after) {
             plan_move(output.sizes, result, output, card, commands);
@@ -614,6 +615,7 @@ namespace nn::plan {
             const uint32_t first = shares.first(rank);
             command.exclusive |= shares.start_of(shares.bundle_of(first)) != first;
         }
+        command.anywhere = !command.exclusive;
         commands.push_back(std::move(command));
     }
 

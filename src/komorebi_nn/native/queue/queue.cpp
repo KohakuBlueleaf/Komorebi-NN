@@ -1,6 +1,7 @@
 #include "queue/queue.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -554,16 +555,6 @@ namespace knn {
         for (const auto& command : commands) {
             open.programs.push_back(command ? command->program : 0);
         }
-        for (size_t c = 0; c < cards_.size(); ++c) {
-            Card& card = cards_[c];
-            card.place = commands[c] ? place(card, *commands[c]) : 0;
-            if (timing_) {
-                open.cores.push_back({
-                    commands[c] ? commands[c]->first : 0,
-                    commands[c] ? commands[c]->cores + card.before() : 0
-                });
-            }
-        }
         open.reads.clear();
         open.writes.clear();
         for (const Named& one : reads) {
@@ -585,14 +576,24 @@ namespace knn {
                 lines = std::max(lines, lines_of(command->block.size()));
             }
         }
+        const bool idle = reaped_ + 1 == number;
         for (size_t c = 0; c < cards_.size(); ++c) {
+            const Command* const command = commands[c] ? &*commands[c] : nullptr;
+            Stand stand;
+            if (command) {
+                stand = place(static_cast<int>(c), *command, number, mask, idle);
+            }
+            if (open.timed) {
+                open.cores.push_back({stand.first, stand.cores});
+            }
             store(
                 static_cast<int>(c),
                 lines,
                 number,
                 mask,
                 cards,
-                commands[c] ? &*commands[c] : nullptr,
+                command,
+                stand,
                 open.timed
             );
         }
@@ -620,46 +621,106 @@ namespace knn {
         return before;
     }
 
+    // The first core of `count` side by side in number, from `at` on, none of them in
+    // `taken`; `cores`: there are none.
+    static uint32_t free_run(
+        const std::array<uint32_t, 32>& taken,
+        uint32_t columns,
+        uint32_t cores,
+        uint32_t at,
+        uint32_t count
+    ) {
+        for (uint32_t begin = at; at < cores;) {
+            const uint32_t x = at % columns, row = taken[at / columns] >> x;
+            if (row & 1) {
+                at += std::countr_one(row);
+                begin = at;
+                continue;
+            }
+            at = std::min(at + (row ? std::countr_zero(row) : columns - x), cores);
+            if (at - begin >= count) {
+                return begin;
+            }
+        }
+        return cores;
+    }
+
     // The core that ends a command is late in the next, in each again where it has a
-    // part: so to a place without cores of the last one, else to the other side.
-    uint32_t Queue::place(Card& card, const Command& command) {
-        const uint32_t columns = card.spec.columns;
-        const uint32_t rows = columns == 0 ? 0 : card.spec.cores / columns;
+    // part, and small commands that all begin at core 0 wait there for one another. So
+    // one that may moves to cores that the last one leaves free. Those that stay:
+    //   - any whose planner does not say `anywhere` or give a rectangle, as attention:
+    //     its cores may go by their own number and would write into strangers;
+    //   - an exclusive one without a rectangle, whatever is said: its cores do write to
+    //     one another;
+    //   - one with a first core of its own: the cores beside the links;
+    //   - a small one given to an idle card, or that waits for the last one: it would
+    //     not begin sooner elsewhere, and core 0 hears first that a command has ended.
+    Queue::Stand Queue::place(
+        int at, const Command& command, uint64_t call, uint32_t after, bool idle
+    ) {
+        Card& card = cards_[at];
+        Stand stand{command.first, command.cores, 0};
+        const uint32_t columns = card.spec.columns, all = workers(at);  // not all cores
+        const uint32_t rows = columns == 0 ? 0 : all / columns;
         if (columns > 32 || rows == 0 || rows > card.taken.size()) {
-            return 0;
+            return stand;
         }
         const auto last = std::exchange(card.taken, {});
-        if (command.wide == 0) {
-            uint32_t row = command.first / columns, x = command.first % columns;
-            for (uint32_t left = command.cores; left != 0; x = 0) {
-                const uint32_t many = std::min(left, columns - x);
-                card.taken[row++] = ~0u >> (32 - many) << x;
-                left -= many;
+        const uint64_t before = std::exchange(card.last, call);
+        if (command.wide != 0 && command.high <= rows) {
+            const uint32_t right = columns - command.wide, low = rows - command.high;
+            const uint32_t cores = ~0u >> (32 - command.wide);
+            const auto free = [&](uint32_t x, uint32_t y) {
+                uint32_t met = 0;
+                for (uint32_t row = y; row < y + command.high; ++row) {
+                    met |= last[row] & cores << x;
+                }
+                return met == 0;
+            };
+            uint32_t x = right, y = 0;
+            if (
+                !free(x, y) && !free(x = 0, y) && !free(x = right, y = low) &&
+                !free(x = 0, y)
+            ) {
+                x = card.moved ? 0 : right;
+                y = 0;
             }
-            return 0;
-        }
-        const uint32_t right = columns - command.wide, low = rows - command.high;
-        const uint32_t cores = ~0u >> (32 - command.wide);
-        const auto free = [&](uint32_t x, uint32_t y) {
-            uint32_t met = 0;
             for (uint32_t row = y; row < y + command.high; ++row) {
-                met |= last[row] & cores << x;
+                card.taken[row] = cores << x;
             }
-            return met == 0;
-        };
-        uint32_t x = right, y = 0;
-        if (
-            !free(x, y) && !free(x = 0, y) && !free(x = right, y = low) &&
-            !free(x = 0, y)
-        ) {
-            x = card.moved ? 0 : right;
-            y = 0;
+            card.moved = x + y != 0;
+            stand.cores += y * columns + x;  // those in front have no part
+            stand.place = x | y << 8;
+            return stand;
         }
-        for (uint32_t row = y; row < y + command.high; ++row) {
-            card.taken[row] = cores << x;
+        const uint32_t count = command.cores;
+        const bool waits = (
+            call - before < KNQ_WINDOW && after >> before % KNQ_WINDOW & 1
+        );
+        const bool small = (
+            command.anywhere && !(command.flags & KM_FLAG_EXCLUSIVE) &&
+            command.first == 0 && 2 * count <= all
+        );
+        if (small && idle) {
+            card.cursor = count;
+        } else if (small && !waits) {
+            uint32_t first = free_run(last, columns, all, card.cursor, count);
+            if (first == all) {
+                first = free_run(last, columns, all, 0, count);
+            }
+            if (first == all) {
+                first = card.cursor + count <= all ? card.cursor : 0;
+            }
+            stand.first = first;
+            card.cursor = first + count;
         }
-        card.moved = x + y != 0;
-        return x | y << 8;
+        uint32_t row = stand.first / columns, x = stand.first % columns;
+        for (uint32_t left = count; left != 0; x = 0) {
+            const uint32_t many = std::min(left, columns - x);
+            card.taken[row++] = ~0u >> (32 - many) << x;
+            left -= many;
+        }
+        return stand;
     }
 
     void Queue::store(
@@ -669,6 +730,7 @@ namespace knn {
         uint32_t after,
         uint32_t cards,
         const Command* command,
+        const Stand& stand,
         bool timed
     ) {
         Card& card = cards_[at];
@@ -722,17 +784,13 @@ namespace knn {
                 command->handler |
                     (command->flags & ~uint32_t{KM_FLAG_EXCLUSIVE}) << 8 |
                     command->program << 24);
-            put(
-                KNQ_E_GROUP,
-                (card.spec.first_core + command->first) |
-                    (command->cores + card.before()) << 16
-            );
+            put(KNQ_E_GROUP, (card.spec.first_core + stand.first) | stand.cores << 16);
             put(KNQ_E_BLOCK, static_cast<uint32_t>(command->block.size()));
             for (uint32_t i = 0; i < command->args.size(); ++i) {
                 put(KNQ_E_ARGUMENTS + i, command->args[i]);
             }
             if (command->wide != 0) {
-                put(KNQ_E_ARGUMENTS + KNQ_A_PLACE, card.place);
+                put(KNQ_E_ARGUMENTS + KNQ_A_PLACE, stand.place);
             }
             if (chained) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);

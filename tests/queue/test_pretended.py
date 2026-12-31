@@ -218,10 +218,10 @@ NEEDS = {SDXL: "diffusers", FLUX: "diffusers", QWEN: "transformers"}
 NEEDS[VIT_HUGE] = "transformers"
 
 
-def planned(script):
+def planned(script, opened=""):
     """In a process of its own: what goes wrong here may end it."""
     lines = ["import torch", "from pretended import open_pretended"]
-    lines += ["calls = open_pretended()", textwrap.dedent(script)]
+    lines += [f"calls = open_pretended({opened})", textwrap.dedent(script)]
     lines += ["torch.tt.synchronize()", "assert calls, 'none was given'"]
     lines += ["import komorebi_nn", "assert not komorebi_nn.fallback_counts()"]
     ran = subprocess.run(
@@ -440,7 +440,7 @@ PLACES = """
         for _ in range(6):
             call()
         torch.tt.synchronize()
-        return [(cores, place & 255, place >> 8) for cores, place in STANDS]
+        return [(cores, place & 255, place >> 8) for _, cores, place in STANDS]
     for mode in ("on", "off"):
         _C.keep_calls(mode)
         ends = stood(lambda: x @ x)
@@ -455,3 +455,76 @@ PLACES = """
 
 def test_a_product_stands_clear_of_the_command_before_it():
     planned(PLACES)
+
+
+# Small commands take turns over the grid, clear of the last one: at core 0 they would
+# wait there for one another. What must not move stays: one that waits for the last, one
+# on an idle card, one of more than half the cores, a kernel that does not say it may.
+SMALL = """
+    from pretended import HOLD, STANDS
+    from komorebi_nn import _C
+    def of(pages):
+        return torch.zeros(32, 32 * pages, device="tt", dtype=torch.bfloat16)
+    one, some, half, more, all = of(1), of(7), of(60), of(61), of(400)
+    def stood(call, times=9):
+        torch.tt.synchronize()
+        STANDS.clear()
+        HOLD.append(1)
+        kept = [call() for _ in range(times)]  # else a call waits for the last's memory
+        HOLD.clear()
+        call()  # its number says that all are done
+        torch.tt.synchronize()
+        return [(first, first + cores) for first, cores, _ in STANDS[:-1]]
+    for mode in ("on", "off"):
+        _C.keep_calls(mode)
+        for x in (one, some, half):
+            on = stood(lambda: x + 1)
+            assert len(on) == 9 and on[0][0] == 0, on
+            for (a, b), (c, d) in zip(on, on[1:]):
+                assert (d <= a or b <= c) and d <= 120, on
+        assert len(set(stood(lambda: some + 1, 17))) == 17
+        turns = stood(lambda: (all + 1, one + 1))
+        assert len(set(turns[1::2])) == 9 and set(turns[::2]) == {(0, 120)}, turns
+        def chain():
+            global last
+            last = last + 1
+            return last
+        last = one
+        assert stood(chain) == [(0, 1)] * 9
+        assert stood(lambda: more + 1) == [(0, 61)] * 9
+        rows = torch.zeros(64, 320, device="tt", dtype=torch.bfloat16)
+        on = stood(lambda: torch.softmax(rows, -1))
+        assert {first for first, _ in on} == {0}, on
+"""
+
+
+def test_small_commands_take_turns_over_the_grid():
+    planned(SMALL)
+
+
+# Of several cards each has 118 cores, no whole rows, and the last is for the links. A
+# command that goes past them is refused.
+LINKS = """
+    import itertools
+    from pretended import HOLD, STANDS
+    pages = (1, 2, 7, 16, 23, 40, 59, 60)
+    maps = [torch.zeros(32, 32 * n, device="tt", dtype=torch.bfloat16) for n in pages]
+    square = torch.zeros(128, 128, device="tt", dtype=torch.bfloat16)
+    turns = [lambda x=x: x + 1 for x in maps] + [lambda: square @ square] * 3
+    pairs = [call for pair in itertools.permutations(turns, 2) for call in pair]
+    given = turns * 11 + pairs
+    for at in range(0, len(given), 60):
+        HOLD.append(1)
+        kept = [call() for call in given[at : at + 60]]
+        HOLD.clear()
+        kept += [maps[0] + 1]  # its number says that all are done
+        torch.tt.synchronize()
+    on = [(first, cores) for first, cores, _ in STANDS if cores]
+    past = [(first, cores) for first, cores in on if first % 118 + cores > 117]
+    assert not past, past
+    assert len(on) > 400 and len({first for first, _ in on}) > 100, len(on)
+"""
+
+
+def test_no_command_stands_on_the_core_of_the_links():
+    planned(LINKS, "cards=2")

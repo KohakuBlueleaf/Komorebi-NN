@@ -83,6 +83,9 @@ namespace knn {
         // The sides of the rectangle from core 0 on that has every core with a part, of
         // a kernel that takes it anywhere: the queue says where (KNQ_A_PLACE). 0: here.
         uint8_t wide = 0, high = 0;
+        // Its cores go by their rank in it alone and write to no other core: a small
+        // one may begin at any core. Only for a kernel that says so (plan::Command).
+        bool anywhere = false;
         std::array<uint32_t, 10> args{};
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
@@ -114,6 +117,12 @@ namespace knn {
 
         uint32_t cores(int card) const {
             return cards_[card].spec.cores;
+        }
+
+        // Those of them that calls compute on, its first ones: of several cards the
+        // last core is kept for what crosses the links.
+        uint32_t workers(int card) const {
+            return cores(card) - (cards() > 1 ? 1 : 0);
         }
 
         const CardSpec& spec(int card) const {
@@ -228,15 +237,17 @@ namespace knn {
 
             std::array<Part, KNQ_WINDOW> parts{};
 
-            // The cores of its last command: a word a row, a bit a column.
+            // The last command: its call, and its cores, a word a row, a bit a column.
+            uint64_t last = 0;
             std::array<uint32_t, 32> taken{};
-            bool moved = false;  // the last that could stand elsewhere than at 0 does
-            uint32_t place = 0;  // of the one being given, as KNQ_A_PLACE
+            bool moved = false;   // the last product stands elsewhere than at 0
+            uint32_t cursor = 0;  // behind the last small command that chose a place
+        };
 
-            // The cores that `place` leaves out, by their numbers.
-            uint32_t before() const {
-                return (place >> 8) * spec.columns + (place & 0xFF);
-            }
+        // Where a command stands: its first core and how many the card gives it to, and
+        // where a product's rectangle begins among them, as KNQ_A_PLACE.
+        struct Stand {
+            uint32_t first = 0, cores = 0, place = 0;
         };
 
         struct Operand {
@@ -301,8 +312,11 @@ namespace knn {
         void gate(Lock& lock);
         // Waits until `calls` more fit in the list, whatever they are.
         void make_room(size_t calls, bool look, Lock& lock);
-        // Where a command stands that is the card's next, as KNQ_A_PLACE.
-        static uint32_t place(Card& card, const Command& command);
+        // Where call `call`'s command stands, the next of card `at`; it waits for the
+        // calls of `after` (KNQ_E_AFTER). `idle`: every call before it is done.
+        Stand place(
+            int at, const Command& command, uint64_t call, uint32_t after, bool idle
+        );
         void store(
             int card,
             uint32_t lines,
@@ -310,6 +324,7 @@ namespace knn {
             uint32_t after,
             uint32_t cards,
             const Command* command,
+            const Stand& stand,
             bool timed
         );
 

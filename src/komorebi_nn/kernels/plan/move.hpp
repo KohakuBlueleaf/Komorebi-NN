@@ -557,6 +557,7 @@ namespace nn::plan {
         const bool tables = blocks.way != kTurnTiles && blocks.nests == 0;
         command.kernel = tables ? Kernel::move_uneven : Kernel::move_blocks;
         command.cores = std::min(card.cores, blocks.count);
+        command.anywhere = true;
         command.reads = {blocks.from.side.address};
         command.writes = {blocks.to.side.address};
         command.block = packed(blocks, card);
@@ -837,6 +838,7 @@ namespace nn::plan {
         Command command;
         command.kernel = Kernel::move_copy;
         command.cores = cores;
+        command.anywhere = true;
         command.reads = {from.store.address};
         if (pick.limit) {
             command.reads.push_back(pick.view.store.address);

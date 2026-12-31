@@ -23,49 +23,62 @@ STORE = ctypes.CFUNCTYPE(
 )
 KEPT, LATE, SAID, ASKED = [], set(), [], []
 GIVEN = []  # of each command: its handler, its program
-STANDS = []  # and its count of cores, where a product stands (KNQ_A_PLACE)
+STANDS = []  # and its first core, its cores, a product's place (KNQ_A_PLACE)
+HOLD = []  # while it holds something no call is said to be done
 BLOCKS = None
 
 
-def open_pretended(memory=29 << 30, arena=None):
-    """Opens one card of `memory` bytes with the grid of a P150A, `arena` bytes of each
-    core for a command. Returns the list of the calls given to it, as numbers."""
-    host = mmap.mmap(-1, CHANNEL)
-    channel = np.frombuffer(host, np.uint8)
-    done = channel[STATUS : STATUS + 4].view(np.uint32)
-    channel[STATUS + STATE : STATUS + STATE + 4].view(np.uint32)[0] = 1  # it serves
-    calls, left, entry = [], 0, []
+def open_pretended(memory=29 << 30, arena=None, cards=1):
+    """Opens `cards` cards of `memory` bytes with the grid of a P150A, `arena` bytes of
+    each core for a command. Several have 118 cores each, for Komorebi keeps two of a
+    card for its links. Returns the list of the calls given to the first, as numbers;
+    the lists above hold what every card was given."""
+    hosts = [mmap.mmap(-1, CHANNEL) for _ in range(cards)]
+    channels = [np.frombuffer(host, np.uint8) for host in hosts]
+    status, calls = channels[0][STATUS:], []
 
-    def store(window, first, words, count):
-        nonlocal left
-        for line in range(count):
-            if BLOCKS is not None:
-                if not left:
-                    entry.clear()
-                entry.extend(words[16 * line + p + p // 3 + 1] for p in range(12))
-            if left:
-                left -= 1
-                if BLOCKS is not None and left == 0:
-                    BLOCKS.append(entry[18 : 18 + entry[6]])  # KNQ_E_BODY, _BLOCK
-                continue
-            kind, number = words[16 * line + 1], words[16 * line + 2]
-            left = max((kind >> 8 & 0xFF) - 1, 0)
-            calls.append(number)
-            header = words[16 * line + 6]
-            GIVEN.append((header & 0xFF, header >> 24))
-            STANDS.append((words[16 * line + 7] >> 16, words[16 * line + 13]))
-            if number in LATE:
-                record = channel[RECORDS + number % 2048 * 16 :][:8].view(np.uint32)
-                record[:] = number, 2  # KNQ_LATE
-            done[0] = number
+    def storing(card):
+        """What takes the lines that `card` is given."""
+        done = status[8 * card :][:4].view(np.uint32)
+        status[STATE + 16 * card :][:4].view(np.uint32)[0] = 1  # it serves
+        left, entry = 0, []
 
-    kept = STORE(store)
-    KEPT.append((host, channel, kept))
-    cores, columns, panels = 120, 12, (0, 7)
-    place = [ctypes.cast(kept, ctypes.c_void_p).value, 0, 0, cores]
-    place += [64 << 20, memory // 8, channel.ctypes.data, CHANNEL]
-    place += [300_000, 32 << 10, columns, sum(1 << p for p in panels)]
-    place += [arena or arena_bytes(1)]
+        def store(window, first, words, count):
+            nonlocal left
+            for line in range(count):
+                if BLOCKS is not None:
+                    if not left:
+                        entry.clear()
+                    entry.extend(words[16 * line + p + p // 3 + 1] for p in range(12))
+                if left:
+                    left -= 1
+                    if BLOCKS is not None and left == 0:
+                        BLOCKS.append(entry[18 : 18 + entry[6]])  # KNQ_E_BODY, _BLOCK
+                    continue
+                kind, number = words[16 * line + 1], words[16 * line + 2]
+                left = max((kind >> 8 & 0xFF) - 1, 0)
+                if card == 0:
+                    calls.append(number)
+                header = words[16 * line + 6]
+                GIVEN.append((header & 0xFF, header >> 24))
+                group, place = words[16 * line + 7], words[16 * line + 13]
+                STANDS.append((group & 0xFFFF, group >> 16, place))
+                if number in LATE:
+                    record = channels[card][RECORDS + number % 2048 * 16 :][:8]
+                    record.view(np.uint32)[:] = number, 2  # KNQ_LATE
+                if not HOLD:
+                    done[0] = number
+
+        return STORE(store)
+
+    cores, columns, panels, places = 120 if cards == 1 else 118, 12, (0, 7), []
+    for card in range(cards):
+        kept = storing(card)
+        KEPT.append((hosts, channels, kept))
+        place = [ctypes.cast(kept, ctypes.c_void_p).value, 0, card * cores, cores]
+        place += [64 << 20, memory // 8, channels[card].ctypes.data, CHANNEL]
+        place += [300_000, 32 << 10, columns, sum(1 << p for p in panels)]
+        places.append([*place, arena or arena_bytes(cards)])
     kernels = list(range(1, len(session.KERNELS) + 1))
 
     def quiet(card, program):
@@ -74,7 +87,7 @@ def open_pretended(memory=29 << 30, arena=None):
     ASKED.append(quiet)
     _C.open_cards(
         1 << 62,
-        [place],
+        places,
         8,
         50.0,
         20.0,

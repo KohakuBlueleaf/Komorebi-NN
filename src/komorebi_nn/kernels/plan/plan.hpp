@@ -62,6 +62,9 @@ namespace nn::plan {
         // The rectangle from core 0 on that holds its cores with a part, of a kernel
         // that goes by its command's place: the queue may move it. 0: it stays.
         uint8_t wide = 0, high = 0;
+        // A kernel says so whose cores go by their rank in the command alone and write
+        // to no other core: the queue may begin it at any core. Never where exclusive.
+        bool anywhere = false;
     };
 
     // A storage and how its shape's elements lie in it.

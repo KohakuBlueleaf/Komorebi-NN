@@ -62,10 +62,9 @@ namespace knn {
         // A new tensor in a layout given.
         Tensor make(DType dtype, Layout layout, const Dims& shape, Placement placement);
 
-        // The cores of a card that calls compute on, its first ones: of several cards
-        // the last core waits for what crosses the links.
+        // The cores of a card that calls compute on, its first ones.
         uint32_t workers(int card) const {
-            return queue_->cores(card) - (cards() > 1 ? 1 : 0);
+            return queue_->workers(card);
         }
 
         // Gives the maps held back that make one of these.

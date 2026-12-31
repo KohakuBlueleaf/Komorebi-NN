@@ -1533,6 +1533,7 @@ namespace nn::plan {
         MapHead head;
         std::memcpy(&head, command.block.data(), sizeof(head));
         command.room = batches_of(head, feed.reads, page_bytes);
+        command.anywhere = true;
         commands.push_back(std::move(command));
         for (const auto& [part, output] : after) {
             plan_move(sizes, part, output, card, commands);

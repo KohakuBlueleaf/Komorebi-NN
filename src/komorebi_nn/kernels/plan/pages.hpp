@@ -145,6 +145,7 @@ namespace nn::plan {
         }
         head.batch = head.pages <= kFewPages * card.cores ? kFewBatch : kMostBatch;
         command.cores = std::min(card.cores, head.pages);
+        command.anywhere = true;
         command.room = (kBatches * head.batch * bytes + 4095) / 4096 * 4096;
         command.block = bytes_of(head);
         const auto* const all = reinterpret_cast<const uint8_t*>(parts.data());

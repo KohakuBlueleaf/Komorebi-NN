@@ -147,6 +147,7 @@ namespace nn::plan {
         for (uint32_t rank = 0; rank < cores; ++rank) {
             command.exclusive |= shares.team(rank).count > 1;
         }
+        command.anywhere = !command.exclusive;
         commands.push_back(std::move(command));
         if (first < 0) {
             plan_move(output.sizes, made, output, card, commands);

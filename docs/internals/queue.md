@@ -72,13 +72,23 @@ A call that has no command on a card is looked through there: who waits for it w
 waited for; if that is another card, the thread waits until the call is done. Nobody can wait in a
 ring: a core waits only for commands before its own, and the oldest one can always go on.
 
-**Where a product stands.** The core that ends a command has yet to report it when the others go on, so in the next
+**Where a command stands.** Plans are made for cores 0 and on; `Queue::place` says where a command goes, from the cores that
+the card's last command was given. It does so as an entry is written, so calls planned, kept and replayed all pass it, and
+a kept call has no place of its own. Each card has its own. `test_pretended.py` holds the rules.
+
+*Products.* The core that ends a command has yet to report it when the others go on, so in the next
 command it begins some 3 us late. With a part in that one too it is the last again, and so on through a whole run of calls.
-So the queue keeps which cores a card's last command was given (`Queue::place`), and a product goes where none of them
-is: to the right end of the grid, its left end, the same two in the lowest rows. Is none free, it goes to the other
-end than the last one moved. This is done as an entry is written, so calls planned, kept and replayed all pass it, and
-a kept call has no place of its own. The place is an argument of the command (`KNQ_A_PLACE`); its count of cores grows by those
-in front, which have no part. Each card has its own. `test_pretended.py` holds the rule.
+So a product goes where none of them is: to the right end of the grid, its left end, the same two in the lowest rows. Is
+none free, it goes to the other end than the last one moved. The place is an argument of the command (`KNQ_A_PLACE`); its
+count of cores grows by those in front, which have no part.
+
+*Small commands*, up to half the grid: a third of a training step's commands have one core, and all on core 0 they
+wait there for one another. So they take turns: each begins at the first run of free cores behind the last small one, round the
+end of the grid; is there none, for the last command took all, right behind the last small one. One that waits for the last command
+begins at core 0, and so does one on an idle card: neither would begin sooner elsewhere, and the count of a command's cores
+is made up at core 0, so a chain of calls away from it took 0.1 to 0.4 us more a call. One tile, independent
+calls: 1.9 us instead of 2.7. A command moves so only if its planner says `anywhere`; everything else stays, for a kernel may take its rank for
+its core's number and write into strangers. `tests/queue/turns_in_torch.py` gives each kernel that moves at many places.
 
 `tests/queue/test_queue.py` runs the thread's own code on simulated cards that end commands in
 any order, each reading its inputs at one moment and writing its output in two later ones.
@@ -160,6 +170,9 @@ A new family is three places:
    loaded with the rest;
 2. the Device's method, with the planner's call inside `run` and all that it reads in the key;
 3. its views in `CardDevice::takes`.
+
+Its commands begin at core 0. If its cores go by `self.rank` alone and write to no other core, its planner may set
+`Command::anywhere`, and the queue lets small ones take turns over the grid.
 
 A call that has no kernel raises an error that names it. `mesh()`, `device()` and the first use of `"tt"` open Tenstorrent cards; with
 `KOMOREBI_NN_DEVICE=host` the calls run on the host reference.
@@ -305,6 +318,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/sorts_in_torch.py --cards 2` | sort and topk against the CPU, and what one costs |
 | `python tests/queue/scatters_in_torch.py --cards 2` | scatters, index writes and the gradient of the cross entropy against the CPU, and what one costs |
 | `python tests/queue/places_in_torch.py` | the same product again and again behind itself and behind calls on few and on many cores: at each place the same bits, and the CPU's values |
+| `python tests/queue/turns_in_torch.py --cards 2` | maps, moves and reductions on 1 to 60 cores in turns over the grid, between products, attention, norms and maps on all cores, with kept calls off and on: at each place the same bits, and the CPU's values |
 | `python tests/queue/folded_in_torch.py` | views that fold a product's result otherwise, read by calls of each family and written in part, against the CPU |
 | `python tests/queue/bits_in_torch.py` | whether a bf16 image passes a convolution at HiFi2 with all eight bits, for one channel and for many, bit for bit |
 | `python tests/queue/layouts_in_torch.py --cards 2` | the normalisations, a linear, a map and their gradients by how an image or rows lie in memory, against the CPU; `--only images --part 1/6` to `6/6` and `--only rows --part 1/2`, `2/2` take under a minute each |

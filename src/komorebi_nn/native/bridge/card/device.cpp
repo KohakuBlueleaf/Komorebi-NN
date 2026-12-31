@@ -280,6 +280,7 @@ namespace knn {
         command.indexed = from.indexed;
         command.wide = from.wide;
         command.high = from.high;
+        command.anywhere = from.anywhere;
         static_assert(nn::kFlowOpen == KNQ_FLOWS);
         command.flows = from.kernel == plan::Kernel::attention;
         command.args[0] = from.room;
@@ -555,6 +556,7 @@ namespace knn {
             fresh[i].cores == kept.cores && fresh[i].exclusive == kept.exclusive &&
             fresh[i].indexed == kept.indexed && fresh[i].room == kept.room &&
             fresh[i].wide == kept.wide && fresh[i].high == kept.high &&
+            fresh[i].anywhere == kept.anywhere &&
             fresh[i].block.size() == block.size_bytes() &&
             std::memcmp(fresh[i].block.data(), block.data(), block.size_bytes()) == 0
         );

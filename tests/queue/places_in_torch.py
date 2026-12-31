@@ -1,9 +1,12 @@
 """A product may stand anywhere on the grid, by what the command before it left free:
 the same product again and again, behind itself and behind calls on few and on many
 cores, must give the same bits each time, and the CPU's values. Ends with 1 when
-something is off."""
+something is off, or when a card did not give a shape all three places there are: the
+two upper corners and the lower right one."""
 
 import argparse
+import contextlib
+import os
 import sys
 
 import torch
@@ -31,13 +34,16 @@ SHAPES = [
 
 
 def between(x):
-    """Calls that leave other cores free: none, on 1, 4, 16 and all cores."""
+    """Calls that leave other cores free: none, on 1, 4, 16 and all cores. The norms
+    begin at core 0 always: that of 16 leaves neither upper corner."""
     few, rows = x[:32, :32], x[:128, :128]
+    long = x.repeat(4, 1)
     wide = torch.ones(512, 1280, device="tt", dtype=BF16)
     return (
         lambda: None,
         lambda: few + 1,
         lambda: F.layer_norm(rows, rows.shape[-1:]),
+        lambda: F.layer_norm(long, long.shape[-1:]),
         lambda: rows + 1,
         lambda: wide + 1,
     )
@@ -48,7 +54,9 @@ def main():
     parser.add_argument("--cards", type=int, default=1)
     parser.add_argument("--most", type=float, default=2e-2)
     options = parser.parse_args()
-    komorebi_nn.mesh(range(options.cards))
+    if options.cards > 1:
+        komorebi_nn.mesh(range(options.cards))
+    live = os.environ.get("KOMOREBI_NN_DEVICE", "cards") == "cards"
     torch.manual_seed(3)
     calls = between(torch.randn(128, 128, dtype=BF16).to("tt"))
     off = 0
@@ -60,10 +68,20 @@ def main():
             right = F.linear(a.float(), b.float(), bias.float() if biased else None)
             on = [t if t is None else t.to("tt") for t in (a, b, bias)]
             made = []
-            for _ in range(3):
-                for call in calls:
-                    call()
-                    made.append(F.linear(*on))
+            seen = komorebi_nn.profile() if live else contextlib.nullcontext()
+            with seen as profile:
+                for _ in range(3):
+                    for call in calls:
+                        call()
+                        made.append(F.linear(*on))
+            # Its cores and those before its place: another number at each place.
+            stood = [set() for _ in range(options.cards)] if live else []
+            for command in profile.commands if live else ():
+                if command.kernel == "matmul":
+                    stood[command.card].add(command.cores)
+            if any(len(places) < 3 for places in stood):
+                off += 1
+                print(f"{(*batch, rows, inner, columns)}, bias {biased}: only {stood}")
             made = [t.cpu() for t in made]
             other = sum(not torch.equal(t, made[0]) for t in made)
             away = float((made[0].float() - right).norm() / right.norm())
