@@ -27,7 +27,7 @@ from komorebi.program import thread
 from komorebi.session import process
 from komorebi.session.dispatch.left import DriverFile
 
-from komorebi_nn import stuck
+from komorebi_nn import _C, matched, stuck
 from komorebi_nn.kernels.kernels import kernels_for
 from komorebi_nn.kernels.local import arena_bytes, with_rare_steps
 
@@ -88,7 +88,8 @@ def _words(header):
     return found
 
 
-WORDS = _words(HERE / "native" / "queue" / "abi.h")
+ABI = HERE / "native" / "queue" / "abi.h"
+WORDS = _words(ABI)
 
 
 def families(opened):
@@ -105,7 +106,7 @@ def families(opened):
 def ports_file():
     """Where the module _cards of these sources is built."""
     source = HERE / "native" / "cards" / "cards.cpp"
-    used = [source, HERE / "native" / "queue" / "abi.h"]
+    used = [source, ABI]
     digest = hashlib.sha256(b"".join(file.read_bytes() for file in used)).hexdigest()
     return metal.cache_directory() / f"komorebi-nn-{digest[:16]}" / "_cards.abi3.so"
 
@@ -232,6 +233,22 @@ def refuse_held(cards):
             )
 
 
+def refuse_unmatched():
+    """Raises where the library was built from other headers than the kernels are."""
+    commands = Path(km.__file__).parents[1] / "komorebi_native" / "include"
+    if changed := matched.changed(_C.headers(), commands):
+        tree = HERE.parents[1]
+        command = "pip install --no-build-isolation --force-reinstall --no-deps "
+        command += "komorebi-nn's source tree"
+        if (tree / "setup.py").is_file():
+            command = f"cd {tree} && {sys.executable} setup.py build_ext --inplace"
+        raise RuntimeError(
+            "komorebi_nn: its library is not of the headers that the kernels are built "
+            f"from; since it was built, {', '.join(changed)} changed. The two would "
+            f"read each other's words wrong. Build the library again: {command}"
+        )
+
+
 @contextlib.contextmanager
 def uninterrupted():
     """Ctrl-C waits until the block ends, on the main thread: a card must not be left
@@ -269,6 +286,7 @@ class Cards:
         self.told = {}  # a card's last command whose cores' waits waited() told
         self.run = None
         self.like = {}  # a small tensor of each dtype, for described()
+        refuse_unmatched()
         if not mock.active():
             refuse_held(cards)
         self.log = Log(cards, log)
@@ -340,6 +358,8 @@ class Cards:
             sources=[THREAD],
             regions={"blocks": WORDS["KNQ_REGION_BYTES"]},
             handlers={"serve": WORDS["KNQ_HANDLER_SERVE"]},
+            # its image is kept by its own text and its defines, not by what it includes
+            defines={"KNQ_HEADER": f"0x{matched.digest(ABI)}"},
         )
         self._step(4, "compiling the kernels and loading them")
         bank, banks = self._room(memory)

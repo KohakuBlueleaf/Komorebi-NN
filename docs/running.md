@@ -25,6 +25,11 @@ where nothing was left to build. Run it again after the environment was moved or
 place. `kmr prebuild --cards 0 your_script.py` on a script that uses Komorebi-NN builds the same at the script's first
 use of a card and ends the script there.
 
+The library is built when the package is installed, the kernels where the cards are, from the headers beside the package
+and those of Komorebi. When one of the headers that both use has changed since the library was built (Komorebi was
+updated, or a source tree was), opening a card raises an error that names the header and the command that builds the
+library again, before the card is touched. A comment or a line break is no change.
+
 A [kernel of your own](own_kernels.md) that is a formula has nothing to build. One that is a class is built at its first
 call, about 4 s of compiling. `build` takes that ahead, and under `kmr prebuild` off the card, when it stands before the
 script's first tensor on `tt`:

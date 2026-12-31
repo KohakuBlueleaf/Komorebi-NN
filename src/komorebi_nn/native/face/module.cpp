@@ -1,5 +1,8 @@
 // The device as torch knows it (hooks, guard, autocast, what is not implemented), and
 // komorebi_nn._C, what the Python package calls.
+#include <map>
+#include <string>
+
 #include <ATen/autocast_mode.h>
 #include <ATen/detail/PrivateUse1HooksInterface.h>
 #include <ATen/native/CPUFallback.h>
@@ -387,6 +390,12 @@ namespace knn::face {
         at::RegisterPrivateUse1HooksInterface(&hooks);
         const auto free = py::call_guard<py::gil_scoped_release>();
 
+        // the headers it shares with the kernels, as they were (matched.py)
+        m.def("headers", [] {
+            return std::map<std::string, std::string>{
+#include "matched_headers.inc"
+            };
+        });
         // the host reference as the device: `cards` pretended ones of `memory` bytes
         m.def(
             "open_host",
