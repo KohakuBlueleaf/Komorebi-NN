@@ -80,7 +80,7 @@ P150A, microseconds of the card:
 | `F.rms_norm(x, (2048,), weight, eps)` | 54 | 105 |
 | written out, eager | 447 | 1,092 |
 
-`torch.compile` finds the form of `LlamaRMSNorm` and gives the one call for it ([graphs](internals/graphs.md)). In eager
+`torch.compile` finds the norm however it is written, in fp32 over the last dimension, and gives the one call for it ([graphs](internals/graphs.md)). In eager
 the device does not replace a module's code: write `F.rms_norm` where speed matters.
 
 ## Functions in fp32 between bf16 tensors

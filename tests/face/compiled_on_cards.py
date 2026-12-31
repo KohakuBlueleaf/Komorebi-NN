@@ -163,6 +163,25 @@ class WrittenOut(nn.Module):
         return first + second + other, more, self.weight * again + variance
 
 
+class Spelled(nn.Module):
+    """The same norm in other words, each one call: two casts, a root to divide by, a
+    weight before the cast back, a square as a product, and none of a weight."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.linspace(0.5, 2, 64))
+
+    def forward(self, x):
+        y = x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + 1e-6)
+        first = y.to(x.dtype) * self.weight
+        wide = (first + x).float()
+        y = self.weight * (wide / (wide.pow(2).mean((-1,), True) + 1e-6).sqrt())
+        second = y.to(x.dtype)
+        wide = (second - x).to(dtype=torch.float32)
+        y = (1e-6 + torch.mean(wide * wide, dim=2, keepdim=True)).rsqrt() * wide
+        return first, second, y.type_as(x)
+
+
 class Modulated(nn.Module):
     """Norms with a scale and a shift for each image, as a diffusion transformer has
     them, and with what else may follow one; a y that is read again stays."""
@@ -305,6 +324,8 @@ CASES = {
     "norms, trained": (norms, [(2, 4, 32, 32)], True),
     "RMS norms written out": (WrittenOut, [(4, 16, 64)], False),
     "RMS norms, trained": (WrittenOut, [(4, 16, 64)], True),
+    "RMS norms in other words": (Spelled, [(4, 16, 64)], False),
+    "RMS norms in other words, trained": (Spelled, [(4, 16, 64)], True),
     "norms and what follows": (Modulated, [(4, 32, 64)], False),
     "norms and what follows, trained": (Modulated, [(4, 32, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
