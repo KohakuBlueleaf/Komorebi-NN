@@ -77,16 +77,16 @@ namespace {
     }
 
     // What is wrong with the pages kept of `in` for the pages of `place`; null:
-    // nothing.
+    // nothing. share: the pages side by side of a core, by which they are chosen.
     const char* kept(
-        const Sizes& sizes, const View& in, const View& place, Found& all
+        const Sizes& sizes, const View& in, const View& place, int64_t share, Found& all
     ) {
         Move move;
         if (shape_move(sizes, in, place, {}, move) != Shape::direct) {
             return nullptr;
         }
         const int64_t pages = pages_of(place.store);
-        const Repeat repeat = repeat_of(move, pages);
+        const Repeat repeat = repeat_of(move, pages, share);
         if (repeat.turn == 0 || pages > kMostPages) {
             return nullptr;
         }
@@ -192,15 +192,28 @@ int main(int count, char** words) {
             as_period(axes)
         };
         const char* names[] = {"lanes", "rows", "runs", "tiles", "period"};
+        const auto look = [&](const char* name, const View& place) {
+            for (const int64_t share : {1, 12, 1000}) {
+                if (const char* what = kept(sizes, wide, place, share, pages)) {
+                    pages.add(name, what, sizes, given);
+                }
+            }
+        };
         for (size_t i = 0; i < 5; ++i) {
-            if (
-                spaces[i].groups == 0 || pages_from(wide, spaces[i].place, false) >= 0
-            ) {
-                continue;
+            if (spaces[i].groups != 0 && pages_from(wide, spaces[i].place, false) < 0) {
+                look(names[i], spaces[i].place);
             }
-            if (const char* what = kept(sizes, wide, spaces[i].place, pages)) {
-                pages.add(names[i], what, sizes, given);
-            }
+        }
+        // a map's: whole rows, and heads side by side, the last dims in one row
+        look("as it is", View::whole(Store{0, kFp32, true, sizes}));
+        if (rank > 1) {
+            Sizes rows(sizes.begin(), sizes.end() - 1);
+            rows.back() *= sizes.back();
+            View beside = View::whole(Store{0, kFp32, true, rows});
+            beside.sizes = sizes;
+            beside.strides.push_back(1);
+            beside.strides[rank - 2] = sizes.back();
+            look("side by side", beside);
         }
         const View x = View::whole(Store{0, kFp32, random() % 2 == 0, sizes});
         const bool variance = random() % 2 == 0;
