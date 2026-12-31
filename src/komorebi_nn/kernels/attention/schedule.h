@@ -34,20 +34,22 @@ typedef struct {
     uint32_t causal, cores;
 } nn_shapes;
 
-/* ns of a core's work, fitted to calls whose keys lay there. A step takes up to
- * NN_AT_ONCE key tiles of a row: */
+/* ns of a core's work, fitted to calls whose keys lay there; a block's and a run's as
+ * marks of single calls show them. A step takes up to NN_AT_ONCE key tiles of a row: */
 #define NN_AT_ONCE 3u
 #define NN_STEP_STATE 1177u /* its state, */
 #define NN_STEP_KEY 87u     /* each key tile */
 #define NN_STEP_HEAD 74u    /* and each tile across of it */
 #define NN_STEP_WHOLE 3930u /* from its begin until its state can be used */
-#define NN_BLOCK 2692u      /* a block of keys, */
+#define NN_BLOCK 1800u      /* a block of keys, */
+#define NN_BLOCK_STEP 600u  /* a step of it, whose values meet no other rows' steps */
 #define NN_BLOCK_ROW 26u    /* a row's values met in it */
 #define NN_BLOCK_SUM 31u    /* and each tile of the row's sums */
 /* From NN_SHORT_KEYS key tiles on, the scores are taken to be small (attend.hpp): */
 #define NN_SHORT_KEYS 16u
 #define NN_SHORT_STEP 465u  /* a step then has no state */
-#define NN_RUN 80u          /* a piece begun, the one before it left */
+#define NN_RUN 1400u        /* a piece begun, the one before it left */
+#define NN_SHORT_RUN 1200u  /* and in the short form its queries' norms */
 #define NN_HAND 132u        /* a state handed to another core */
 #define NN_JOIN 1657u       /* a tile of it added, */
 #define NN_SHORT_JOIN 798u  /* and where it has no v */
@@ -55,7 +57,6 @@ typedef struct {
 #define NN_CAUSAL_END 1197u /* the last key tile of a causal row */
 #define NN_PASS 1245u       /* a step's keys handed to the next line, */
 #define NN_PASS_TILE 39u    /* and each of their tiles */
-#define NN_NEXT 2278u       /* a further step that the short form waits for */
 /* From asking for keys till the first lands, and from a step that is there till the
  * first score: what a run waits whose keys nobody could ask for before. */
 #define NN_BETWEEN 2600u
@@ -200,6 +201,22 @@ static inline uint64_t nn_moving(uint64_t tiles, uint32_t rate) {
     return tiles * 2048u / rate;
 }
 
+/* ns from a run's last keys to the next one's first. */
+static inline uint32_t nn_run_begins(const nn_shapes* s) {
+    return NN_RUN + (s->keys >= NN_SHORT_KEYS ? NN_SHORT_RUN : 0u);
+}
+
+/* ns of one block of `keys` key tiles that `rows` rows see. */
+static inline uint32_t nn_block_time(const nn_shapes* s, uint32_t keys, uint32_t rows) {
+    const uint32_t steps = nn_up(keys, NN_AT_ONCE);
+    const uint32_t each = s->keys >= NN_SHORT_KEYS ? NN_SHORT_STEP : NN_STEP_STATE;
+    const uint32_t row = keys * (NN_STEP_KEY + NN_STEP_HEAD * s->head) + steps * each;
+    return (
+        NN_BLOCK + steps * NN_BLOCK_STEP +
+        rows * (row + NN_BLOCK_ROW + NN_BLOCK_SUM * (s->value + 1u))
+    );
+}
+
 /* ns of the fullest core for a piece of `count` rows from `first` on: `part` key tiles
  * of each row, or as many of them as it sees. */
 static inline uint32_t nn_piece_time(
@@ -237,7 +254,8 @@ static inline uint32_t nn_piece_time(
             : nn_most(rounds, nn_up(count * (p->across - 1u), p->across))
     );
     return (
-        NN_RUN + time + nn_blocks(p, most) * NN_BLOCK +
+        nn_run_begins(s) + time + nn_blocks(p, most) * NN_BLOCK +
+        nn_up(most, NN_AT_ONCE) * NN_BLOCK_STEP +
         joined * (s->value + 1u) * (is_short ? NN_SHORT_JOIN : NN_JOIN) +
         rounds * NN_HAND + nn_up(count, p->across) * s->value * NN_DIVIDE
     );
@@ -317,6 +335,68 @@ static inline uint64_t nn_late(const nn_shapes* s, const nn_flow* p, uint32_t ho
     return NN_BETWEEN + nn_moving(tiles, NN_CORE_READS) + hops * nn_hop(s, p);
 }
 
+/* A line on its way through the blocks of its runs, ns. */
+typedef struct {
+    uint64_t asked, there, begun, ended; /* of the last block */
+    uint64_t idle;                       /* it waited for keys, in all */
+} nn_way;
+
+/* Takes a line through a run of `rows` rows that sees `sees` key tiles. A block is
+ * asked for once the one before is there and the one before that is done with. It is
+ * read by one of `lines` lines a step, beside those of `chains` other chains, and its
+ * steps go over `hops` lines, one behind the other: a far line is behind once, not
+ * again with each block. The short form then needs all of the block, else a step. */
+static inline void nn_go(
+    const nn_shapes* s,
+    const nn_flow* p,
+    nn_way* way,
+    uint32_t sees,
+    uint32_t rows,
+    uint32_t hops,
+    uint32_t lines,
+    uint32_t chains,
+    uint32_t read
+) {
+    const uint32_t tiles = s->head + s->value, blocks = nn_blocks(p, sees);
+    const int is_short = s->keys >= NN_SHORT_KEYS;
+    for (uint32_t i = 0; i < blocks; ++i) {
+        const uint32_t from = nn_block_from(p, i);
+        const uint32_t most = i == 0u ? p->first_keys : p->block_keys;
+        const uint32_t keys = nn_least(sees - from, most);
+        const uint32_t steps = nn_up(keys, NN_AT_ONCE);
+        const uint32_t far = i == 0u ? hops : nn_least(hops, 1u);
+        const uint64_t one = (
+            nn_moving(keys * tiles, NN_CORE_READS) / nn_least(steps, lines)
+        );
+        const uint64_t all = nn_moving((uint64_t)chains * keys * tiles, read);
+        const uint64_t reads = nn_most(one, all);
+        const uint64_t work = nn_block_time(s, keys, rows);
+        const uint64_t ready = (
+            way->ended + (i == 0u && way->ended ? nn_run_begins(s) : 0u)
+        );
+        const uint64_t before = way->ended;
+        way->asked = way->there > way->begun ? way->there : way->begun;
+        way->there = (
+            way->asked + reads + (far ? (steps + far - 1u) * nn_hop(s, p) : 0u)
+        );
+        const uint64_t first = (
+            is_short ? way->there : way->asked + reads + far * nn_hop(s, p)
+        );
+        way->begun = ready > first ? ready : first;
+        way->idle += way->begun - ready;
+        way->ended = way->begun + work;
+        if (i == 2u && blocks > 5u) { /* those between are as this one */
+            const uint64_t each = way->ended - before, times = blocks - 4u;
+            way->idle += times * (way->begun - ready);
+            way->asked += times * each;
+            way->there += times * each;
+            way->begun += times * each;
+            way->ended += times * each;
+            i += times;
+        }
+    }
+}
+
 /* ns that a call takes, but for what all calls have. */
 static inline uint64_t nn_time(
     const nn_shapes* s, const nn_flow* p, const nn_works* works
@@ -358,48 +438,40 @@ static inline uint64_t nn_time(
     /* every core of a line reads its rows' queries */
     const uint64_t queries = nn_moving((uint64_t)all * p->across * s->head, read);
     const uint64_t results = nn_moving((uint64_t)all * s->value, written);
-    /* Before any work come a run's queries and the keys it begins with. */
-    const uint32_t begins = nn_begins(s, p);
-    const uint32_t steps = nn_up(begins, NN_AT_ONCE);
-    const uint32_t at_once = nn_up(p->lines, chain); /* chains */
-    const uint64_t begin = (
-        nn_most(
-            nn_moving((uint64_t)at_once * p->across * begins * tiles, read),
-            nn_moving(begins * tiles, NN_CORE_READS) /
-                (p->causal ? 1u : nn_least(steps, chain))
-        )
-    );
-    /* They pass half a chain from the core that read them. Of a causal chain the line
-     * with most work reads them, and it ends when that one does or the farthest, which
-     * waits for all others and has least to do. */
-    const uint64_t hop = nn_hop(s, p);
-    uint64_t pass = p->pairs ? 0u : (uint64_t)(chain / 2u) * hop;
+    /* The fullest line's way. A pair is two runs, and the line that has the keys of
+     * the first last reads those of the second, for which the others then wait: the way
+     * along the chain is in both. Of a causal head's pieces alone the fullest reads its
+     * keys; else the lines take turns, and keys pass half a chain. In the first round
+     * all chains read at once. */
+    const uint32_t at_once = nn_up(p->lines, chain) *
+        p->across; /* chains, by columns */
+    const uint32_t rows = nn_up(s->rows, p->pieces), lines = p->causal ? 1u : chain;
+    const uint32_t hops = p->pairs ? chain - 1u : p->causal ? 0u : chain / 2u;
+    const int two = p->pairs && p->pieces > 1u;
+    nn_way way = {0, 0, 0, 0, 0};
+    uint64_t waits = 0, idle = 0;
+    for (uint32_t i = 0; i < nn_least(rounds, 2u); ++i) {
+        const uint32_t chains_now = i == 0u ? at_once : 0u;
+        if (two) {
+            nn_go(s, p, &way, (part + 1u) / 2u, rows, hops, 1u, chains_now, read);
+        }
+        nn_go(s, p, &way, part, rows, hops, lines, two ? 0u : chains_now, read);
+        waits += (way.idle - idle) * (i == 0u ? 1u : rounds - 1u);
+        idle = way.idle;
+    }
+    /* A causal chain ends with the line that reads or with the farthest, which waits
+     * for all others and has least to do. */
     if (p->causal && !p->pairs) {
         const uint32_t pieces = p->pieces, far = pieces - nn_least(pieces, chain);
         const uint32_t from = nn_part(s->rows, pieces, far);
         const uint32_t to = nn_part(s->rows, pieces, far + 1u);
         const uint32_t most = nn_part(s->rows, pieces, pieces - 1u);
         const uint64_t ends = nn_piece_time(s, p, part, most, s->rows - most);
-        pass = (chain - 1u) * hop + nn_piece_time(s, p, part, from, to - from);
-        pass = pass > ends ? pass - ends : 0u;
+        const uint64_t late = (
+            (chain - 1u) * nn_hop(s, p) + nn_piece_time(s, p, part, from, to - from)
+        );
+        waits += late > ends ? late - ends : 0u;
     }
-    /* The second run of a pair sees keys that the first does not. They are asked for
-     * once the first has ended, and pass from the line that reads them. */
-    const uint64_t between = (
-        p->pairs && nn_blocks(p, part) > 1u
-            ? (uint64_t)rounds * nn_late(s, p, chain - 1u)
-            : 0u
-    );
-    /* The short form waits for all steps of its first block, and soon for those of the
-     * second; a causal chain's come from one line, faster than they are used. */
-    const uint32_t second = (
-        nn_least(part - nn_least(part, p->first_keys), p->block_keys)
-    );
-    const uint64_t next = (
-        s->keys >= NN_SHORT_KEYS && !p->causal
-            ? (uint64_t)(steps - 1u + second / NN_AT_ONCE) * NN_NEXT
-            : 0u
-    );
     const uint32_t each = units * s->share;
     const int mixed = (
         chain > 1u && rounds > 1u && nn_blocks(p, part) > 1u &&
@@ -410,11 +482,11 @@ static inline uint64_t nn_time(
         mixed ? works->all * lost * (rounds - 1u) / rounds / 1000u : 0u
     );
     /* Work goes on beside the reading of all else, but its last results. */
-    const uint64_t first = queries / runs + begin + pass + next;
+    const uint64_t first = queries / runs + waits;
     const uint64_t memory = (
         queries + nn_moving(keys, read) * (100u + NN_CROWD / chain) / 100u + results
     );
-    const uint64_t work = first + works->all + between + spread + results / runs;
+    const uint64_t work = first + works->all + spread + results / runs;
     return work > memory + works->last / 4u ? work : memory + works->last / 4u;
 }
 
@@ -528,14 +600,17 @@ static inline nn_flow nn_schedule(const nn_shapes* s, uint64_t* time) {
     p.lines = p.across = p.chain = 1;
     best = p;
     *time = ~0ull;
-    /* The short form looks at all keys of a block before it works on the first: a piece
-     * may begin with a step. */
-    const int steps = s->keys >= NN_SHORT_KEYS && s->block > NN_AT_ONCE;
+    /* All cores ask for a whole block at once, and the short form looks at all its keys
+     * before it works on the first: a piece may begin with a step. */
+    const int steps = s->block > NN_AT_ONCE;
     for (int step = 0; step <= steps; ++step) {
         p.first_keys = (uint8_t)(step ? NN_AT_ONCE : s->block);
         p.pairs = 0;
         nn_deal(s, &p, &best, time);
-        if (s->causal && s->rows > 1u) {
+        /* A pair begins with a step: a large first block is waited for in both runs,
+         * for nothing is left to do beside it, and no measured pair was better with
+         * one. */
+        if (s->causal && s->rows > 1u && step == steps) {
             p.pairs = 1;
             nn_deal(s, &p, &best, time);
         }

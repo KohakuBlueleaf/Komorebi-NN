@@ -917,11 +917,16 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
 - Where a round ends within a head, its lines hand keys on to other lines each round, and a delay spreads through all of
   them: `NN_MIXED` of the work, more in causal calls. Lines that are a multiple of a head's pieces keep their partners.
   Not where a run has one block of keys: the next run's then come while this one is worked on.
+- What a line waits for is one walk of the fullest line through the blocks of its runs (`nn_go`): a block is asked for once
+  the one before is there and its place is free, it is read, its steps pass over the lines of the chain one behind the
+  other, and the line begins with it when its own work is done. What it stood idle is what the call loses. So a large
+  block behind a small first one is dear: the small one hides little of its reading.
 - Of a causal chain the line with most work reads the keys and waits for nobody; those further on wait longer and have
   less to do. So a chain ends with its first line or its last, whichever is later.
-- The second run of a pair sees keys that the first did not. They are asked for when the first has ended: each round has
-  that wait once (`NN_BETWEEN`, the reads, the way along the chain).
-  So does each run where L1 has a place for one run's queries only.
+- In a pair the line that has the keys of the first run last reads those of the second, for which the others then wait: the
+  way along the chain is in both runs. A pair always begins with a block of one step: with a large one nothing is left
+  to do while it comes.
+- Where L1 has a place for one run's queries only, a run asks for nothing before the last has ended (`nn_late`).
 - Where the lines are a multiple of a head's pieces, a line gets the same piece in every round, the largest too.
 - Where no line hands on, all cores read the same banks at the same time, which takes longer (`NN_CROWD`).
 
@@ -942,8 +947,8 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
   added, which bound log2 of their product from above. An inf or a NaN in them fails the test. From the first block
   that fails on, the run goes on in the full form, with v. With fewer than 16 key tiles it is always the full form:
   the norms would cost as much as they save.
-- The short form's first score waits for all keys of its block. So a piece may begin with a block of one step
-  (`first_keys`); the planner chooses between that and a whole one.
+- The short form's first score waits for all keys of its block, and all cores ask for a whole block at once. So a piece
+  may begin with a block of one step (`first_keys`); the planner chooses between that and a whole one.
 - States whose v never moved are joined by adding their sums; others are first brought to the smaller power.
 - Only the rows of a tile that hold a query are worked on, in fours: one query costs an eighth of a tile's vector
   work, but where the logarithms are kept, which the gradients read for all rows.

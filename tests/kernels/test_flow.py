@@ -42,7 +42,7 @@ def test_every_core_ends_and_every_row_meets_its_keys(flow):
         # who hands a block on takes its own number of it for that of the core beside:
         # for its place there, or to know whether there is room
         ("places", "a core works on other keys than it means"),
-        ("numbers", "they wait for one another"),
+        ("numbers", "cores: "),  # it goes too early, or never: whichever comes first
         # it counts only the runs in which the two hand keys on to one another
         ("chains", "lands on one still in use"),
         # a block is read while the one two before is still in use
