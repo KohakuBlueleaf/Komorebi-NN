@@ -92,8 +92,137 @@ namespace nn::plan {
         return true;
     }
 
-    // Whether x and y, of one type or y in bf16, are rows of tiles, or one dense row,
-    // whose places it gives `p`.
+    // Where the tile rows of a view [.., rows, heads, W] lie that is a part of longer
+    // lines, heads side by side: those of one tile row of the storage, then the next.
+    struct Heads {
+        int64_t first, next;   // the first one's page, and from one to the next
+        int64_t beside, skip;  // of a line, and the pages more to the next line's
+        int64_t rows;          // tile rows of all
+        int64_t high;          // rows of a matrix
+        size_t down;           // the dimension that goes through these
+    };
+
+    inline std::optional<Heads> heads_in(const View& view) {
+        const Store& store = view.store;
+        const size_t rank = view.sizes.size();
+        const int64_t width = store.width(), height = store.height();
+        const int64_t wide = view.sizes[rank - 1];
+        if (
+            rank < 3 || !store.tiles || wide % 32 != 0 || view.strides[rank - 1] != 1 ||
+            store.count() == 0
+        ) {
+            return std::nullopt;
+        }
+        const Side side = side_of(store);
+        const int64_t column = view.offset % width;
+        const int64_t row = view.offset / width % height;
+        const bool tall = height % 32 == 0;  // tile rows go on in the next matrix
+        size_t d = rank - 1;
+        const auto next = [&] {  // the next dimension outwards of more than one
+            while (d > 0 && view.sizes[d - 1] == 1) {
+                --d;
+            }
+            return d > 0;
+        };
+        int64_t beside = 1, step = wide;
+        for (; next() && view.strides[d - 1] < width; --d) {
+            const int64_t size = view.sizes[d - 1], own = view.strides[d - 1];
+            if (own <= 0 || (beside != 1 && own != step * beside)) {
+                return std::nullopt;
+            }
+            step = beside == 1 ? own : step;
+            beside *= size;
+        }
+        if (!next() || view.strides[d - 1] != width) {
+            return std::nullopt;
+        }
+        const size_t down = d - 1;
+        const int64_t high = view.sizes[down];
+        if (
+            column % 32 != 0 || row % 32 != 0 || step % 32 != 0 ||
+            column + step * (beside - 1) + wide > width ||
+            (!tall && row + high > height)
+        ) {
+            return std::nullopt;
+        }
+        int64_t lines = (high + 31) / 32;
+        for (--d; next(); --d) {
+            const int64_t rows = view.strides[d - 1] / width;
+            const int64_t unit = tall ? 32 : height;
+            if (
+                view.strides[d - 1] % width != 0 || rows % unit != 0 ||
+                rows / unit * (tall ? 1 : side.matrix / side.wide) != lines
+            ) {
+                return std::nullopt;
+            }
+            lines *= view.sizes[d - 1];
+        }
+        return Heads{
+            view.offset / (width * height) * side.matrix + row / 32 * side.wide +
+                column / 32,
+            step / 32,
+            beside,
+            side.wide - beside * step / 32,
+            lines * beside,
+            high,
+            down
+        };
+    }
+
+    // The same of x, where y is a storage of its heads alone, side by side too.
+    inline std::optional<Heads> heads_as(const View& x, const View& y) {
+        const std::optional<Heads> from = heads_in(x), to = heads_in(y);
+        const bool alike = (
+            from && to && x.sizes == y.sizes && from->beside == to->beside &&
+            from->rows == to->rows && from->down == to->down && to->skip == 0 &&
+            to->next * 32 == y.sizes.back() && in_order(y)
+        );
+        return alike ? from : std::nullopt;
+    }
+
+    // A value a row of such heads as the kernel makes them, 32 of a tile row side by
+    // side, and `view` [.., rows, heads, 1] of the same: the whole tile rows', and
+    // those of the last one that ends early.
+    inline std::vector<std::pair<View, View>> lines_of_heads(
+        const Heads& heads, const View& view, const Card& card
+    ) {
+        const size_t rank = view.sizes.size(), down = heads.down;
+        View made{{0, kFp32, false, {heads.rows * 32}}, {}, {}, 0};
+        made.store.address = scratch_of(made.store, card);
+        const int64_t whole = heads.high / 32, rest = heads.high % 32;
+        std::vector<std::pair<View, View>> parts;
+        for (const bool last : {false, true}) {
+            if ((last ? rest : whole) == 0) {
+                continue;
+            }
+            View from = made, to{view.store, {}, {}, view.offset};
+            int64_t step = 32;  // of `from`, the innermost dimension first
+            const auto add = [&](int64_t size, int64_t in, int64_t out) {
+                from.sizes.insert(from.sizes.begin(), size);
+                from.strides.insert(from.strides.begin(), in);
+                to.sizes.insert(to.sizes.begin(), size);
+                to.strides.insert(to.strides.begin(), out);
+            };
+            for (size_t d = rank - 1; d-- > 0;) {
+                if (d != down) {
+                    add(view.sizes[d], step, view.strides[d]);
+                    step *= view.sizes[d];
+                    continue;
+                }
+                const int64_t row = view.strides[d];
+                add(last ? rest : 32, 1, row);
+                add(last ? 1 : whole, step, 32 * row);
+                from.offset += last ? whole * step : 0;
+                to.offset += last ? whole * 32 * row : 0;
+                step *= whole + (rest != 0);
+            }
+            parts.push_back({from, to});
+        }
+        return parts;
+    }
+
+    // Whether x and y, of one type or y in bf16, are rows of tiles, heads side by side
+    // among them, or one dense row, whose places it gives `p`.
     inline bool rows_of_tiles(const View& x, const View& y, RowNorm& p) {
         const uint8_t type = x.store.type;
         const size_t rank = x.sizes.size();
@@ -109,6 +238,7 @@ namespace nn::plan {
         p.y_type = y.store.type;
         p.width = x.sizes[rank - 1];
         p.parts = 1;
+        p.x_beside = UINT32_MAX;
         bool found = one_dense_row(x, y, p);
         if (!found && x.store.tiles && y.store.tiles) {
             const View place = View::whole({0, type, true, x.sizes});
@@ -122,6 +252,19 @@ namespace nn::plan {
             const int64_t high = x.sizes[rank - 2];
             p.bands = high <= 32 ? (high + 3) / 4 : 8;
             found = x_page >= 0 && y_page >= 0;
+        }
+        p.x_next = p.wide;
+        const std::optional<Heads> heads = found ? std::nullopt : heads_as(x, y);
+        if (heads) {
+            p.x_page = heads->first;
+            p.y_page = 0;
+            p.x_next = heads->next;
+            p.x_beside = heads->beside;
+            p.x_skip = heads->skip;
+            p.wide = p.width / 32;
+            p.rows = heads->rows;
+            p.bands = heads->high <= 32 ? (heads->high + 3) / 4 : 8;
+            found = true;
         }
         p.end = p.wide;
         return found;
@@ -249,7 +392,8 @@ namespace nn::plan {
         RowNorm p{}, other{};
         if (
             !rows_of_tiles(g, dx, p) || !rows_of_tiles(y, dx, other) || p.dense ||
-            p.y_type != p.type || other.y_type != other.type
+            p.y_type != p.type || other.y_type != other.type || p.x_skip != 0 ||
+            other.x_skip != 0 || p.x_next != p.wide || other.x_next != p.wide
         ) {
             return false;
         }
@@ -313,6 +457,12 @@ namespace nn::plan {
         if (std::min(of_weight, of_bias) != 0 && of_weight != of_bias) {
             return false;
         }
+        const std::optional<Heads> heads = (
+            p.x_beside != UINT32_MAX ? heads_in(x) : std::nullopt
+        );
+        if (heads && p.each != 0) {
+            return false;  // its rows are no matrix' rows
+        }
         const float over = 1.0 / double(p.width), least = eps;
         std::memcpy(&p.over, &over, 4);
         std::memcpy(&p.eps, &least, 4);
@@ -336,6 +486,12 @@ namespace nn::plan {
         std::vector<std::pair<View, View>> after;
         const auto kept = [&](const View* view, uint32_t& address) {
             if (view == nullptr) {
+                return;
+            }
+            if (heads) {
+                const auto parts = lines_of_heads(*heads, *view, card);
+                address = parts[0].first.store.address;
+                after.insert(after.end(), parts.begin(), parts.end());
                 return;
             }
             const View made = in_lines(*view, card);

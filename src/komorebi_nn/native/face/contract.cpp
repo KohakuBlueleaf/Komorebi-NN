@@ -463,18 +463,21 @@ namespace knn::face {
             return last(static_cast<size_t>(x.dim()), n);
         }
 
-        // Rows [.., W] for a normalisation over each. Where they are not the rows of
-        // matrices in tiles, which its kernels take, they are brought into one matrix
-        // [rows, W] first: a read and a write.
+        // Rows [.., W] for a normalisation over each. Where they are neither the rows
+        // of matrices in tiles nor heads side by side, which its kernels take, they are
+        // brought into one matrix [rows, W] first: a read and a write.
         class Rows {
         public:
-            // `ordered`: one matrix in the order of x's dims, whatever its own is.
-            explicit Rows(const T& x, bool ordered = false) : x_(x), seen_(x) {
+            // `ordered`: one matrix in the order of x's dims, whatever its own is;
+            // `heads`: what lies as heads side by side is taken so.
+            explicit Rows(const T& x, bool ordered = false, bool heads = false) :
+                x_(x), seen_(x) {
                 const bool turns = (
                     x.dim() > 1 && x.numel() && x.size(-1) >= 32 &&
                     (x.scalar_type() == at::kBFloat16 || x.scalar_type() == at::kFloat)
                 );
-                if (turns && (ordered || !in_tile_rows(input(x)))) {
+                heads = heads && turns && !ordered && bridge().takes_heads(input(x));
+                if (turns && !heads && (ordered || !in_tile_rows(input(x)))) {
                     const T one = matrix(x);
                     seen_ = one.defined() ? one : x;
                     alone_ = one.defined();
@@ -547,7 +550,7 @@ namespace knn::face {
             bool center = true,
             bool keep = true
         ) {
-            const Rows rows(x);
+            const Rows rows(x, false, true);
             const T& seen = rows.x();
             const auto [y, mean, rstd] = normalized(
                 seen, last(seen, 1), w, b, eps, center, nn::Tail::None, {}, false, keep
@@ -1780,7 +1783,7 @@ namespace knn::face {
             v = given(bias) ? v + m.f(*bias) : v;
             return {m.result(type, v), mean, rstd};
         }
-        const Rows rows(x, apart && turned);
+        const Rows rows(x, apart && turned, !apart);
         const T seen = apart ? rows.back(rows.x()) : rows.x();
         const auto flat = [&](const OptTensor& t) {
             return own(t) ? t : reshaped(t, {width});

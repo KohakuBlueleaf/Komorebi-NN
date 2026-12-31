@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "kernels/plan/map.hpp"
+#include "kernels/plan/row_norm.hpp"
 
 namespace knn {
     namespace {
@@ -385,6 +386,62 @@ namespace knn {
             (tall || high == whole) &&
             in.view.offset % (base.back() * (tall ? 32 : whole)) == 0
         );
+    }
+
+    std::pair<Dims, Placement> stored_at(
+        const Input& like, const Dims& shape, Placement at
+    ) {
+        const Dims stored = stored_as(like, shape);
+        if (at.kind != Placement::kSplit) {
+            return {stored, at};
+        }
+        const Dims steps = stored.strides(), own = shape.strides();
+        for (int i = 0; i < stored.size(); ++i) {  // the stored dim that `at` splits
+            if (stored[i] == shape[at.at] && steps[i] == own[at.at]) {
+                return {stored, Placement::split(i)};
+            }
+        }
+        return {shape, at};
+    }
+
+    bool heads_in_rows(const Input& in, Placement at, int cards) {
+        const Dims& shape = in.view.sizes;
+        if (shape.size() < 3 || in.base.layout != Layout::tile || !shape.count()) {
+            return false;
+        }
+        const Lies now = lies(in, cards);
+        const bool same = now.at == at;
+        if (!now.kept || !(same || now.at.kind == Placement::kSame)) {
+            return false;
+        }
+        const auto [stored, there] = stored_at(in, shape, at);
+        if (cards > 1 && part_empty(stored, there, cards)) {
+            return false;  // it would lie in rows
+        }
+        const auto type = static_cast<uint8_t>(in.base.dtype);
+        const auto list = [](const Dims& d) {
+            return std::vector<int64_t>(d.begin(), d.end());
+        };
+        const std::vector<View> from = same ? now.views : parts_of(in.view, at, cards);
+        const Tensor made{in.base.dtype, Layout::tile, there, stored, nullptr};
+        const std::vector<View> to = lies({made, View::whole(shape)}, cards).views;
+        for (int c = 0; c < cards; ++c) {
+            if (to.empty() || from[c].sizes.count() == 0) {
+                return false;
+            }
+            const auto seen = [&](const Tensor& t, const View& v) {
+                return nn::plan::View{
+                    {0, type, true, list(t.local(cards, c))},
+                    list(v.sizes),
+                    list(v.strides),
+                    v.offset
+                };
+            };
+            if (!nn::plan::heads_as(seen(in.base, from[c]), seen(made, to[c]))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     bool rows_apart(const Input& in) {

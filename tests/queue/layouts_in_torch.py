@@ -1,6 +1,6 @@
 """Normalisations by how their input lies in memory, with their gradients, against
 float64 on the CPU: images from a convolution, from the host, turned, cut, of 3 and of 5
-dims; rows in order, with two dims exchanged, cut, of matrices a few rows high. The
+dims; rows in order, with two dims exchanged, cut, of matrices a few rows high, heads. The
 gradient lies as the input, or in order. Ends with 1 when something is off. Without a
 card: KOMOREBI_NN_DEVICE=host."""
 
@@ -52,6 +52,15 @@ def rows(shape, dtype):
     yield "the last matrices", host(2 * n, s, w)[n:]
     yield "turned", host(n, w, s).transpose(1, 2)
     yield "4 dims", host(s, 2, n, w).permute(2, 1, 0, 3)
+    if w > 1024:
+        return
+    # heads side by side in a projection's lines: q of a q, k, v; of a projection of
+    # its own, before the heads are turned; each head's k; a part of the tokens
+    yield "q's heads", host(2, s, 9 * w).view(2, s, 3, 3, w).permute(2, 0, 3, 1, 4)[1]
+    yield "tokens' heads", host(2, s, 3 * w).view(2, s, 3, w)
+    yield "one of each head", host(2, s, 9 * w).view(2, s, 3, 3, w)[..., 1, :]
+    yield "heads of a slice", host(s + 32, 3 * w)[32:].view(s, 3, w).transpose(0, 1)
+    yield "heads of rows cut", host(s + 9, 3 * w)[9:].view(s, 3, w).transpose(0, 1)
 
 
 def layouts(shape, dtype):

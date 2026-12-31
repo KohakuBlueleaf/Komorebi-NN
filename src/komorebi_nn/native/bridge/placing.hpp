@@ -121,6 +121,14 @@ namespace knn {
     // Whether the rows of a view [.., W] are those of its base in tiles, one after the
     // other in some order of its dims: a normalisation over the last dim takes these.
     bool in_tile_rows(const Input& in);
+    // How fresh_as() stores a result of `shape` that lies as `like`, over the cards.
+    std::pair<Dims, Placement> stored_at(
+        const Input& like, const Dims& shape, Placement at
+    );
+    // Whether a normalisation over the last dim, run at `at`, reads a view [.., S, H,
+    // W] of heads side by side in longer lines where it lies, and its result lies so
+    // too.
+    bool heads_in_rows(const Input& in, Placement at, int cards);
     // Whether the rows that fill one tile of a view [.., L, C] come from so many tiles
     // of its base that a call reading them takes longer than a copy in order and it.
     bool rows_apart(const Input& in);

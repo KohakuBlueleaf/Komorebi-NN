@@ -216,7 +216,7 @@ namespace nn {
             const Band tiles = p_.batch(row.row, i);
             NN_EVENT(kBegun, begun_);
             noc_async_read_set_trid(tag(begun_));
-            const uint32_t page = p_.x_page + row.row * p_.wide;
+            const uint32_t page = p_.x_page_of(row.row);
             for (uint32_t t = tiles.first; t < tiles.first + tiles.count; ++t) {
                 read_tile(page, t, row.data + (t - p_.begin) * bytes);
                 if (p_.flags & kPaired) {

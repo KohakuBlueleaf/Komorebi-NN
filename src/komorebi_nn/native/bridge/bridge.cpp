@@ -576,22 +576,11 @@ namespace knn {
         const Input& like, DType dtype, const Dims& shape, Placement at
     ) {
         // whole numbers always lie in rows: that says something of bytes alone
-        const bool rows = like.base.layout == Layout::row &&
-            (is_float(like.dtype()) || dtype == DType::u8);
-        Dims stored = stored_as(like, shape);
-        Placement there = normal(at);
-        if (there.kind == Placement::kSplit) {  // the stored dim that `at` splits
-            const Dims steps = stored.strides(), own = shape.strides();
-            int i = 0;
-            while (
-                i < stored.size() &&
-                !(stored[i] == shape[at.at] && steps[i] == own[at.at])
-            ) {
-                ++i;
-            }
-            there = Placement::split(i < stored.size() ? i : at.at);
-            stored = i < stored.size() ? stored : shape;
-        }
+        const bool rows = (
+            like.base.layout == Layout::row &&
+            (is_float(like.dtype()) || dtype == DType::u8)
+        );
+        const auto [stored, there] = stored_at(like, shape, normal(at));
         return {fresh(dtype, stored, there, rows), View::whole(shape)};
     }
 
@@ -1657,6 +1646,14 @@ namespace knn {
         return image_of(out);
     }
 
+    bool Bridge::takes_heads(const Input& in) const {
+        const Input lie = permuted(in, order_of(in.view));
+        const Placement at = lies(lie, cards_).at;
+        const bool whole = at == kSame;
+        const bool split = at.kind == Placement::kSplit && lie.shape()[at.at] >= cards_;
+        return (whole || split) && heads_in_rows(lie, at, cards_);
+    }
+
     Input Bridge::rows(const Input& in) {
         const Dims& shape = in.shape();
         const int64_t wide = shape.back(), rows = shape.count() / wide;
@@ -2141,9 +2138,18 @@ namespace knn {
         }
         const auto bytes = static_cast<double>(bytes_of(like, shape.count()));
         const double work = seconds(2 * bytes);
-        const auto ways = (
-            normalize_ways(shape, dims, lies(x, cards_), cards_, stats.count(), work)
+        const Lies now = lies(x, cards_);
+        auto ways = normalize_ways(shape, dims, now, cards_, stats.count(), work);
+        const int rank = shape.size(), rows = rank - 2;
+        const bool heads = (
+            dims == 1u << (rank - 1) && !in_tile_rows(x) &&
+            heads_in_rows(x, now.at, cards_)
         );
+        if (heads) {  // read where they lie, so only where each card's are whole tiles
+            std::erase_if(ways, [&](const Way& way) {
+                return !heads_in_rows(x, way.out, cards_);
+            });
+        }
         const Placement at = choose(ways, {&x, 1}, work, bytes).out;
         Normalized out;
         if (at.kind == Placement::kSplit && (dims >> at.at & 1)) {
@@ -2209,10 +2215,9 @@ namespace knn {
         const Input y = fresh_as(x, to, shape, at);
         // over the last dim the rows' statistics are kept 32 rows to a line, those of a
         // matrix from a line's beginning, as a tile row's are made
-        const int rank = shape.size(), rows = rank - 2;
         Dims lines = stats;
         if (
-            rank > 1 && dims == 1u << (rank - 1) &&
+            rank > 1 && dims == 1u << (rank - 1) && !heads &&
             !(at.kind == Placement::kSplit && at.at == rows)
         ) {
             lines[rows] = (stats[rows] + 31) / 32 * 32;
@@ -2225,7 +2230,23 @@ namespace knn {
             }  // else a card would have other groups' than of x
         }
         const auto statistic = [&] {
-            return Input(fresh(f, lines, at, true), View{stats, lines.strides(), 0});
+            if (!heads) {
+                return Input(
+                    fresh(f, lines, at, true), View{stats, lines.strides(), 0}
+                );
+            }
+            // a head's rows side by side, 32 of them as the kernel makes them
+            int down = rows;
+            while (shape[down] == 1 || x.view.strides[down] != x.base.shape.back()) {
+                --down;
+            }
+            Dims order = plain_order(rank);
+            order.erase(down);
+            order.insert(rows, down);
+            const Tensor made = (
+                fresh(f, permuted(stats, order), permuted(at, order), true)
+            );
+            return seen(made, order);
         };
         const Input mean = center && keep ? statistic() : Input{};
         const Input rstd = keep ? statistic() : Input{};

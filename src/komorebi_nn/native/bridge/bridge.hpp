@@ -166,6 +166,9 @@ namespace knn {
         // Rows [.., W] as one matrix [rows, W] in tiles, a copy; null where the device
         // would not have it in tiles.
         Input rows(const Input& in);
+        // Whether normalize() over the last dim reads a view's rows where they lie as
+        // heads side by side, a part of a longer line each; its result lies so too.
+        bool takes_heads(const Input& in) const;
         // `in` in another dtype, itself when it has it: floats to integers drop the
         // fraction.
         Input cast(const Input& in, DType dtype);

@@ -1246,6 +1246,18 @@ One P150A, bf16, HiFi2, weight and bias, microseconds of a call in a chain, one 
 | 512 | | 20.0, 14.0 | | |
 | 1,024 | | 21.9, 18.8 | | |
 
+**Heads side by side.** Queries and keys that a model norms before its attention are heads of a projection:
+`x.view(B, S, 3, H, D).permute(2, 0, 3, 1, 4).unbind(0)`, or `x.view(B, S, H, D)`. Their tile rows are whole tiles, `x_beside`
+of them in each tile row of the projection, and mover A finds row r at `x_page_of(r)`: one step from head to head, and one
+more from line to line. So they are read where they lie, whatever S is, and y lies as they did, [B, S, H D] with the heads side
+by side (`heads_as`, plan/row_norm.hpp; `Rows`, face/contract.cpp). The maps behind it read whole tiles then, and so does the
+attention. Brought into one matrix [B H S, D] first, as other views still are, each head after the first would begin inside a
+tile where S is no multiple of 32, and all that follow would put their tiles together from pieces. The kept statistics are
+laid heads first, a head's rows side by side; the lines of 32 that the kernel makes are moved there, those of the last tile row
+apart. The gradient copies x and y's gradient into a matrix as before. One P150A, bf16, HiFi2, 2 x 24 x 4,396 x 128 split from
+a projection of q, k and v, milliseconds, before and now: the RMS norm 0.87 and 0.34, with its deviations kept 0.76 and 0.35;
+a rotary embedding as a formula of two halves behind it 1.31 and 0.71; the attention's copy of q or of k 0.52 and none.
+
 **A softmax's row dealt over cores.** The same, with one exchange. A core that waited for the row's greatest value and
 then for its sum would wait twice, so each scales by the greatest of its own tiles and tells that with its sum. When all
 are here a core knows the row's greatest g; core i's sum counts exp(g_i - g) times, and the core's own exponentials are

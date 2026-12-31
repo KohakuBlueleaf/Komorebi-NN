@@ -387,7 +387,40 @@ def test_a_norm_alone_is_one_kept_call():
     planned(NORMS_ALONE)
 
 
-SCRIPTS = [GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_PATCHES]
+# Heads as a projection leaves them, side by side, whose rows do not fill their last tile:
+# a norm reads them there, and the attention what a map made of it, with no copy. With a
+# gradient the norm's statistic is laid as torch sees it: two moves, of rows and the rest.
+HEADS = """
+    import torch.nn.functional as F
+    from pretended import GIVEN
+    WALK, MAP, ATTENTION, NORM = 1, 3, 6, 7  # handlers
+    def of(*shape):
+        return torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    def given(call):
+        torch.tt.synchronize()
+        GIVEN.clear()
+        made = call()
+        torch.tt.synchronize()
+        return made, [handler for handler, _ in GIVEN]
+    qkv, weight = of(2, 300, 3 * 512), of(64)
+    q, k, v = qkv.view(2, 300, 3, 8, 64).permute(2, 0, 3, 1, 4).unbind(0)
+    own = of(2, 300, 512).view(2, 300, 8, 64)
+    norm = lambda x: F.rms_norm(x, (64,), weight, 1e-6)
+    for x in (q, own):
+        y, kinds = given(lambda: norm(x))
+        assert kinds == [NORM], kinds
+        assert y.stride(-2) in (64, 512), y.stride()  # as the heads lay
+    y, kinds = given(lambda: norm(q) * of(1, 1, 300, 64))
+    assert kinds.count(WALK) == 0, kinds
+    _, kinds = given(lambda: F.scaled_dot_product_attention(y, norm(k), v))
+    assert kinds == [NORM, ATTENTION], kinds
+    weight.requires_grad_()
+    _, kinds = given(lambda: norm(q))
+    assert kinds[0] == NORM and len(kinds) == 3, kinds
+"""
+
+
+SCRIPTS = [HEADS, GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_PATCHES]
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

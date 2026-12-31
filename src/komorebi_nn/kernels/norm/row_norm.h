@@ -26,6 +26,9 @@ namespace nn {
     // The block. Places in the arena are in bytes from its start.
     struct RowNorm {
         uint32_t x, x_page, y, y_page;  // bank addresses, and the views' first pages
+        // Tile row r of x begins r x_next pages on, and x_skip more after each x_beside
+        // of them, which lie side by side: heads. y's follow one another.
+        uint32_t x_next, x_beside, x_skip;
         // dense, a value a column: the first element, and those from there to the
         // values of the next `each` tile rows; each 0: all rows have the same
         uint32_t weight, weight_first, weight_step;
@@ -53,10 +56,14 @@ namespace nn {
         // is the first row of tiles whose others mean nothing.
         uint8_t dense;
         uint8_t bands;  // of four rows, that a tile row has: 8 where any has all
-        uint8_t pad[5];
+        uint8_t pad[9];
 
         uint32_t page_bytes() const {
             return kPageItems << item_shift(type);
+        }
+
+        uint32_t x_page_of(uint32_t row) const {
+            return x_page + row * x_next + row / x_beside * x_skip;
         }
 
         uint32_t y_bytes() const {
