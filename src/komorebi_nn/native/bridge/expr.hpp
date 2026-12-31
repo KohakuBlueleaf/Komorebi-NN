@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,8 @@ namespace knn {
         // to (-im, re): column 2k takes -a's column 2k+1, column 2k+1 takes a's 2k. The
         // last dim is even.
         turn_pairs,
+        // -a in the first half of the output's last dim, a in the second.
+        neg_first,
         count_
     };
 
@@ -119,7 +122,9 @@ namespace knn {
     int arity(Op op);
 
     // One step on registers. An operand below kScalar is a register; from kScalar on it
-    // is scalar number (operand - kScalar). input and index: `a` is the number itself.
+    // is scalar number (operand - kScalar). input and index: `a` is the number itself;
+    // of an input `b` 1: not the element's own but the one half the last dim on or
+    // back.
     constexpr uint8_t kScalar = 0x80;
 
     struct Step {
@@ -177,6 +182,8 @@ namespace knn {
 
         // The draws, then the pairs as such.
         std::vector<Draw> drawn() const;
+        // Whether an element's value is made of others' of its row, half a row away.
+        bool halves() const;
     };
 
     class Expr;
@@ -205,6 +212,20 @@ namespace knn {
 
         // The value `op` gives; raises when the operands' kinds do not suit it.
         Value apply(Op op, Value a, Value b = {}, Value c = {});
+        // What `v` is half the last dim on, or back: the same of its inputs' elements
+        // there. Raises where it is made of places or of random numbers.
+        Value swapped(Value v);
+
+        // The outputs of a program over the values `in`. With `others`, what its
+        // inputs are half the last dim on, they stand for those, and the first `half`
+        // along dim `last` are found by their places.
+        std::vector<Value> continued(
+            const Program& program,
+            std::span<const Value> in,
+            std::span<const Value> others = {},
+            int64_t half = 0,
+            int last = 0
+        );
 
         // Makes `v` the next output.
         void output(Value v);
@@ -337,6 +358,11 @@ namespace knn {
     KNN_UNARY(bits_i, bits_i)
     KNN_UNARY(turn_pairs, turn_pairs)
 #undef KNN_UNARY
+
+    // (-b, a) of the halves (a, b) of the output's last dim, which is even.
+    inline Value turn_halves(Value v) {
+        return v.expr->apply(Op::neg_first, v.expr->swapped(v));
+    }
 
     // The value as an f or an i; itself when it is one.
     inline Value to_f(Value a) {

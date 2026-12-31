@@ -228,6 +228,60 @@ def heads(how):
     return wrong
 
 
+@komorebi_nn.kernel
+@km.tile_function
+def halves(x, c, s):
+    return x * c + komorebi_nn.turn_halves(x) * s
+
+
+@komorebi_nn.kernel
+@km.tile_function
+def pairs(x, c, s):
+    return x * c + komorebi_nn.turn_pairs(x) * s
+
+
+def turned(x, by_halves):
+    """(-b, a) of the halves of the last dim, or of each two columns."""
+    if by_halves:
+        a, b = x.chunk(2, -1)
+        return T.cat((-b, a), -1)
+    a, b = x.unflatten(-1, (-1, 2)).unbind(-1)
+    return T.stack((-b, a), -1).flatten(-2)
+
+
+def turns():
+    """Rotary embeddings that are off: heads side by side and apart, each of the inputs
+    split over the cards by each dim or whole."""
+    wrong = []
+    sizes = ((2, 300, 5, 128), (2, 2000, 3, 64), (1, 40, 2, 512), (2, 70, 4, 96))
+    for (b, s, h, d), dtype, dim in itertools.product(
+        sizes, FLOATS, (None, 0, 1, 2, 3)
+    ):
+        host = [
+            torch.randint(-40, 41, n).double() / 8
+            for n in ((b, s, h, d), *[(s, 1, d)] * 2)
+        ]
+        for apart in (False, True):
+            x, c, z = (t.to(dtype).to("tt") for t in host)
+            right = list(host)
+            if apart:
+                x, c, z = x.transpose(1, 2), c.transpose(0, 1), z.transpose(0, 1)
+                right = [
+                    host[0].transpose(1, 2),
+                    *(t.transpose(0, 1) for t in host[1:]),
+                ]
+                x = x.contiguous() + 0
+            x = komorebi_nn.replicate(x) if dim is None else komorebi_nn.shard(x, dim)
+            for by, call in ((True, halves), (False, pairs)):
+                exact = right[0] * right[1] + turned(right[0], by) * right[2]
+                if bad := off(call(x, c, z).cpu(), exact, 2):
+                    wrong.append(
+                        f"{[b, s, h, d]} by {dim}, {dtype}, {by, apart} ({bad})"
+                    )
+    print(f"turned: wrong {wrong}", flush=True)
+    return wrong
+
+
 def cost(count):
     """Microseconds of x + y: waited for, in a chain, and to give it."""
     for shape in ((32, 32), (1024, 1024)):
@@ -276,6 +330,7 @@ def main():
         wrong += casts(how)
         wrong += elements(how)
         wrong += heads(how)
+    wrong += turns()
     print(f"compared after {time.perf_counter() - began:.1f} s", flush=True)
     cost(options.count)
     print(komorebi_nn.counters())

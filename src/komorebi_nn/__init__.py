@@ -84,17 +84,20 @@ __all__ = [
     "shard",
     "storage_format",
     "synchronize",
+    "turn_halves",
+    "turn_pairs",
 ]
 
 
 def __getattr__(name):
-    """`kernel` when first asked for: it imports Komorebi, most of a second."""
-    if name != "kernel":
+    """`kernel` and the turns when first asked for: they import Komorebi, most of a
+    second."""
+    if name not in ("kernel", "turn_halves", "turn_pairs"):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from komorebi_nn.own import kernel  # noqa: PLC0415
+    from komorebi_nn import own, turns  # noqa: PLC0415
 
-    globals()[name] = kernel
-    return kernel
+    globals()[name] = getattr(own if name == "kernel" else turns, name)
+    return globals()[name]
 
 
 torch.utils.rename_privateuse1_backend("tt")

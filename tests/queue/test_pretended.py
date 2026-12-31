@@ -420,7 +420,59 @@ HEADS = """
 """
 
 
-SCRIPTS = [HEADS, GRADIENT_OF_ROWS_APART, TRAINING, ONE_ROW, WEIGHT_BY_TAPS, WEIGHT_BY_PATCHES]
+# Halves of a row turned: one map where they are whole tiles, heads side by side and apart,
+# its batches whole rows; in parts of tiles they are exchanged first.
+HALVES = """
+    import komorebi as km
+    import pretended
+    from pretended import BLOCKS, GIVEN
+    from komorebi_nn import kernel, turn_halves
+    MAP = 3  # the handler
+    @kernel
+    @km.tile_function
+    def turned(x, c, s):
+        return x * c + turn_halves(x) * s
+    def of(*shape):
+        return torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    def given(call):
+        torch.tt.synchronize()
+        GIVEN.clear()
+        pretended.BLOCKS = []
+        call()
+        torch.tt.synchronize()
+        heads = [(b[1] & 0xFF00) >> 8 for b in pretended.BLOCKS]
+        rows = [b[1] >> 24 for b in pretended.BLOCKS]
+        return [handler for handler, _ in GIVEN], heads, rows
+    for width in (64, 128, 256):
+        x = of(2, 300, 8 * width).view(2, 300, 8, width)
+        c, s = of(300, 1, width), of(300, 1, width)
+        for q in (x, x.transpose(1, 2).contiguous()):
+            c, s = (t.view(300, 1, width) for t in (c, s))
+            if q.shape[1] == 8:
+                c, s = c.transpose(0, 1), s.transpose(0, 1)
+            kinds, batch, rows = given(lambda: turned(q, c, s))
+            assert kinds == [MAP] and rows == [width // 32], (width, kinds, rows)
+            assert batch[0] % rows[0] == 0, batch
+    # so many operands that a batch has no room for the row: maps apart, not copies
+    x, c, *more = (of(300, 512) for _ in range(7))
+    call = torch.compile(lambda x, c, a, b, d, e, f: a + b + d + e + f + turned(x, c, c))
+    call(x, c, *more)
+    kinds, *_ = given(lambda: call(x, c, *more))
+    assert set(kinds) == {MAP} and len(kinds) > 1, kinds
+    kinds, *_ = given(lambda: turned(of(2, 300, 8, 96), of(300, 1, 96), of(300, 1, 96)))
+    assert kinds.count(MAP) >= 1 and len(kinds) > 1, kinds
+"""
+
+
+SCRIPTS = [
+    HALVES,
+    HEADS,
+    GRADIENT_OF_ROWS_APART,
+    TRAINING,
+    ONE_ROW,
+    WEIGHT_BY_TAPS,
+    WEIGHT_BY_PATCHES,
+]
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

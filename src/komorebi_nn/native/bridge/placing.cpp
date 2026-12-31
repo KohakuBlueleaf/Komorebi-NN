@@ -444,6 +444,14 @@ namespace knn {
         return true;
     }
 
+    bool halves_together(std::span<const DType> dtypes, int64_t width) {
+        int64_t bytes = 0;  // of L1 for a page of each
+        for (const DType dtype : dtypes) {
+            bytes += bytes_of(dtype, kPageElements);
+        }
+        return nn::plan::halves_together(width, bytes);
+    }
+
     bool rows_apart(const Input& in) {
         constexpr int64_t kSide = 32;
         constexpr int64_t kNear = 8;  // tiles; measured: a copy is no quicker up to here

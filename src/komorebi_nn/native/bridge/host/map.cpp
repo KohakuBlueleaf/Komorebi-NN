@@ -406,6 +406,11 @@ namespace knn::host {
                             for (int i = 0; i < shape.size(); ++i) {
                                 e += (x[l][i] - start[i]) * steps[s.a][i];
                             }
+                            if (s.b != 0) {  // no map splits a row whose halves turn
+                                const int64_t half = shape.back() / 2;
+                                const bool first = x[l][shape.size() - 1] < half;
+                                e += (first ? half : -half) * steps[s.a].back();
+                            }
                             if (s.kind == Kind::f) {
                                 r[s.dst][l].f = p.f(e);
                             } else {
@@ -436,6 +441,16 @@ namespace knn::host {
                         for (int l = 0; l < lanes; l += 2) {
                             r[s.dst][l].f = -was[l + 1].f;
                             r[s.dst][l + 1].f = was[l].f;
+                        }
+                        continue;
+                    }
+                    if (s.op == Op::neg_first) {
+                        for (int l = 0; l < lanes; ++l) {
+                            const float v = operand(s.a, s.kind, l).f;
+                            const bool first = (
+                                x[l][shape.size() - 1] < shape.back() / 2
+                            );
+                            r[s.dst][l].f = first ? -v : v;
                         }
                         continue;
                     }

@@ -8,6 +8,8 @@ import torch
 import torch.nn.functional as F
 
 import komorebi_nn as knn
+from komorebi_nn import compiled
+from komorebi_nn.turned_halves import turned_halves
 
 BF16, FP32 = torch.bfloat16, torch.float32
 
@@ -179,8 +181,8 @@ def test_whole_in_a_graph(close, name):
             y = call(h, g)
             y.square().sum().backward()
         got.append((y, h.grad, g.grad))
-    for eager, compiled in zip(*got, strict=True):
-        close(compiled, eager.detach().cpu())
+    for eager, whole in zip(*got, strict=True):
+        close(whole, eager.detach().cpu())
 
 
 def test_a_graph_outlives_its_kernel(close):
@@ -196,6 +198,125 @@ def test_a_graph_outlives_its_kernel(close):
         call = made()
         gc.collect()
         close(call(h.to("tt"), g.to("tt")), right(h, g))
+
+
+def half_turned(x):
+    a, b = x.chunk(2, -1)
+    return torch.cat((-b, a), -1)
+
+
+def pairs_turned(x):
+    a, b = x.unflatten(-1, (-1, 2)).unbind(-1)
+    return torch.stack((-b, a), -1).flatten(-2)
+
+
+TURNS = {knn.turn_halves: half_turned, knn.turn_pairs: pairs_turned}
+
+
+def rotary(turn):
+    """x cos + turned(x) sin as a kernel, its gradient too."""
+
+    @km.tile_function
+    def turned(x, c, s):
+        return x * c + turn(x) * s
+
+    @km.tile_function
+    def slope(d, x, c, s):
+        return d * c - turn(d * s), d * x, d * turn(x)
+
+    return knn.kernel(turned, grad=slope)
+
+
+# halves of whole tiles; of tiles in part; of more pages than a batch holds
+WIDTHS = [64, 128, 512, 2, 40, 96, 1088]
+
+
+@pytest.mark.parametrize("turn", TURNS, ids=lambda turn: turn.__name__)
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("beside", [True, False])
+def test_turned(close, turn, width, beside):
+    """A formula over heads side by side and apart, cosines equal for all heads; and
+    the turn of a whole tensor; on tt and on the CPU."""
+    x, c, s = (torch.randn(*n, width) for n in ((2, 40, 3), (40, 1), (40, 1)))
+    here = [t.to("tt") for t in (x, c, s)]
+    if not beside:
+        x, c, s = x.transpose(1, 2), c.transpose(0, 1), s.transpose(0, 1)
+        here = [here[0].transpose(1, 2).contiguous() + 0]
+        here += [t.to("tt") for t in (c, s)]
+    right, given = TURNS[turn], [t.requires_grad_() for t in (x.clone(), c, s)]
+    here = [t.detach().requires_grad_() for t in here]
+    y, z = rotary(turn)(*here), given[0] * c + right(given[0]) * s
+    d = torch.randn(z.shape)
+    y.backward(d.to("tt"))
+    z.backward(d)
+    for a, b in ((y, z), *((m.grad, t.grad) for m, t in zip(here, given, strict=True))):
+        close(a, b.detach(), 1e-5, 1e-5)
+    e = here[0].detach().requires_grad_()
+    turn(e).backward(d.to("tt"))
+    close(turn(e), right(x).detach(), 0, 0)
+    close(e.grad, -right(d), 0, 0)
+    assert torch.equal(turn(x), right(x))
+
+
+def by_slices(x):
+    h = x.shape[-1] // 2
+    return torch.cat((-x[..., h:], x[..., :h]), dim=-1)
+
+
+def by_split(x):
+    a, b = torch.split(x, x.shape[-1] // 2, dim=-1)
+    return torch.cat([b.neg(), a], x.dim() - 1)
+
+
+def of_rows(x):
+    a, b = x.chunk(2, -2)
+    return torch.cat((-b, a), -2)
+
+
+def turned_back(x):
+    a, b = x.chunk(2, -1)
+    return torch.cat((-a, b), -1)
+
+
+def written_between(x):
+    x = x * 1
+    h = x.shape[-1] // 2
+    minus = -x[..., h:]
+    x.mul_(2)
+    return torch.cat((minus, x[..., :h]), -1)
+
+
+@pytest.mark.parametrize(
+    ("turn", "found"),
+    [
+        *((turn, 1) for turn in (half_turned, by_slices, by_split)),
+        *((turn, 0) for turn in (of_rows, turned_back, written_between)),
+    ],
+)
+def test_a_graph_finds_turned_halves(close, monkeypatch, turn, found):
+    """In a graph the halves are turned by one step of a map, however they are taken;
+    what only looks like it stays."""
+    seen = []
+
+    def spied(module):
+        module = turned_halves(module)
+        seen.append(sum("formula" in str(node.target) for node in module.graph.nodes))
+        return module
+
+    monkeypatch.setattr(compiled, "turned_halves", spied)
+    torch._dynamo.reset()
+    x, c = torch.randn(2, 3, 40, 128), torch.randn(40, 128)
+
+    def call(x, c):
+        return x * c + turn(x * 1.5) * c.sin()
+
+    mine, right = (x.to("tt").requires_grad_(), x.clone().requires_grad_())
+    y, z = torch.compile(call)(mine, c.to("tt")), call(right, c)
+    y.square().sum().backward()
+    z.square().sum().backward()
+    assert seen == [found]
+    close(y, z.detach(), 1e-5, 1e-5)
+    close(mine.grad, right.grad, 1e-5, 1e-5)
 
 
 def test_what_is_refused():
@@ -221,6 +342,7 @@ def test_what_is_refused():
             lambda: knn.kernel(gated, grad=gated)(h, g),
         ),
         (TypeError, "dtype= and grad= alone", lambda: knn.kernel(gated, y=3)),
+        (RuntimeError, "even last dim", lambda: knn.turn_halves(h[:, :7])),
     ):
         with pytest.raises(error, match=words):
             call()

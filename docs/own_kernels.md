@@ -56,12 +56,23 @@ above, below = komorebi_nn.kernel(split)(x, 0.25)
 | functions | `km.exp`, `exp2`, `log`, `sqrt`, `rsqrt`, `reciprocal`, `sigmoid`, `silu`, `tanh`, `erf`, `relu`, `square`, `floor` |
 | two values | `km.maximum(a, b)`, `km.minimum(a, b)` |
 | a choice | `km.where(a > b, x, y)`, with `>` `<` `>=` `<=` `==` `!=` between values or a value and a number |
+| the partner in the row | `komorebi_nn.turn_halves(x)`, `komorebi_nn.turn_pairs(x)` |
 
 GELU, for one, is `0.5 * x * (1 + km.erf(x * 0.70710678))`. An `if` on a value is written with `km.where`; an `if` on
 something Python knows is an ordinary `if`. One formula may call another. The function runs once for each way of
 mixing tensors and numbers, to be read, and not again: a `print` in it prints once.
 
-A formula sees one element. A sum over a row, a product of matrices or a neighbour's value is not in it: use torch's
+A formula sees one element, and may look at one other: **its partner in the row**. `turn_halves(x)` is (-b, a) of the
+halves (a, b) of the last dimension, `torch.cat((-b, a), -1)`; `turn_pairs(x)` is (-b, a) of each two columns (a, b) side
+by side. They are the two ways a rotary embedding is written, transformers' models the first and diffusers' the second,
+and `x * cos + komorebi_nn.turn_halves(x) * sin` is then one command. The last dimension is that of the result, and
+even. The gradient of either is minus the same turn of the incoming one, so for `x` above it is
+`d * cos - komorebi_nn.turn_halves(d * sin)`. Both also take a whole tensor, outside a formula, and have their gradient
+there. Halves are turned within one command where they are whole tiles, the last dimension a multiple of 64 and at
+most 512; else they are exchanged by copies first, which is right but costs about what torch's operators do, and each
+tensor that is turned then counts twice among the 8.
+
+A sum over a row, a product of matrices or any other neighbour's value is not in a formula: use torch's
 operators beside it, or a class. Such a line is refused by name at the first call. One formula has at most 8 tensors, 4
 results and about 90 operations; a longer one is two formulas.
 

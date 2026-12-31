@@ -129,6 +129,10 @@ namespace knn {
     // W] of heads side by side in longer lines where it lies, and its result lies so
     // too.
     bool heads_in_rows(const Input& in, Placement at, int cards);
+    // Whether the cards take the two halves of a last dim of `width` together where a
+    // map with inputs and outputs of `dtypes` turns them: whole tiles that one batch
+    // holds.
+    bool halves_together(std::span<const DType> dtypes, int64_t width);
     // Whether the rows that fill one tile of a view [.., L, C] come from so many tiles
     // of its base that a call reading them takes longer than a copy in order and it.
     bool rows_apart(const Input& in);

@@ -137,6 +137,8 @@ namespace nn {
     }
 
     // One step on the registers dst, a, b, c.
+    // Halves of a row turned, `n` pages each: kInput's b is n where it takes the other
+    // half's page, kNegF's c where it is only of the first halves; else 0.
     struct MapStep {
         uint8_t code, dst, a, b, c;
         uint8_t halves;  // 1: a short step or a sign change writes the bf16 itself

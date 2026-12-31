@@ -51,6 +51,11 @@ small value that is broadcast is made by itself, not once more for each element.
   be bf16 and the weight fp32: y is cast to fp32 then, as the formula has it. Only that formula: another dimension, `1 + weight`, or a
   step that somebody else reads too stays as written. Its result is rounded to bf16 once, after the weight; written out
   it is rounded before the weight and again after. With `"join": False` the graph stays as it is.
+- **Turned halves**, `torch.cat((-b, a), -1)` of the halves (a, b) of one x's last dimension, are one step of a map
+  (`src/komorebi_nn/turned_halves.py`), so that a rotary embedding as transformers' models write it is one command with the
+  products around it. The halves are known by what they are, views of x that begin and stride as its halves do, however
+  they were taken: `chunk`, `split` or slices. Where x is written between the two reads of it all stays as it is. In
+  eager the five operators stay five commands; a formula with `turn_halves` is one there too.
 - **What stands behind a layer norm or an RMS norm** is made by its call (`src/komorebi_nn/norm_ends.py`): a product with
   a scale or with 1 + scale, a sum with a shift, and the cast to bf16 that autocast puts before a linear, once for each
   that reads y. Scale and shift have a row for each matrix, as a diffusion transformer computes them, or one for all.

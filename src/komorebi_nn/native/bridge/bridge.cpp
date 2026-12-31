@@ -1312,11 +1312,31 @@ namespace knn {
             return none;
         }
 
+        const bool halves = program.halves();
+        const int last = out_shape.size() - 1;
+        if (halves) {
+            require(
+                last >= 0 && out_shape[last] % 2 == 0,
+                "map: turn_halves takes an even last dim"
+            );
+            std::vector<DType> all(dtypes.begin(), dtypes.end());
+            for (const Input& in : inputs) {
+                all.push_back(in.dtype());
+            }
+            bool apart = !halves_together(all, out_shape[last]);
+            for (size_t k = 0; k < results; ++k) {
+                apart = apart || given(k);
+            }
+            if (apart) {
+                return map_halves_apart(program, inputs, dtypes, out_shape, into);
+            }
+        }
+
         // Weights by patches, and numbers: the matrices that they lie in, tile by tile.
         const auto patches_all = [&](const Input& in) {
             return in.shape() == out_shape && by_patches(in);
         };
-        const bool matrices = program.draws.empty() &&
+        const bool matrices = program.draws.empty() && !halves &&
             std::any_of(inputs.begin(), inputs.end(), patches_all) &&
             std::all_of(inputs.begin(),
                         inputs.end(),
@@ -1365,6 +1385,9 @@ namespace knn {
                 seam.reset();
             }
         }
+        if (halves && seam && seam->dim == last) {
+            seam.reset();
+        }
         for (Draw& draw : program.draws) {
             const uint64_t drawn = random_count(out_shape, draw.shares);
             require(
@@ -1411,9 +1434,21 @@ namespace knn {
             );
             lead = nullptr;
         }
+        // What is turned along a row lies as the values do, heads side by side too:
+        // what is equal over the heads is then made once for many of them.
+        const bool turns = pairs || halves;
+        if (turns && !placed) {
+            const auto plain = plain_order(out_shape.size());
+            const auto found = std::ranges::find_if(aligned, [&](const Input& in) {
+                return in.shape() == out_shape && in.base.layout == Layout::tile;
+            });
+            lead = found == aligned.end() ? nullptr : &*found;
+            const Dims own = lead ? order_of(lead->view) : plain;
+            lead = own == plain || own.back() != plain.back() ? nullptr : lead;
+        }
         const bool image = (
-            lead ? in_pixel_rows(*lead)
-                 : !placed && !pairs && over_pixels(aligned, out_shape)
+            !turns &&
+            (lead ? in_pixel_rows(*lead) : !placed && over_pixels(aligned, out_shape))
         );
         Dims order = (
             image
@@ -1422,7 +1457,7 @@ namespace knn {
                     ? order_of(lead->view)
                     : plain_order(out_shape.size())
         );
-        if (!lead && !image && !pairs && !placed) {  // a value a head: heads first
+        if (!lead && !image && !turns && !placed) {  // a value a head: heads first
             const Input* like = laying(aligned, out_shape, dtypes[0]);
             order = like ? order : largest_order(aligned, order.size());
             for (size_t n = 0; like && n < aligned.size() && order == plain_order(order.size()); ++n) {
@@ -1505,6 +1540,7 @@ namespace knn {
             ++counters_.calls;
         } else if (!inputs.empty()) {
             std::vector<Way> ways;
+            const int in_row = out_shape.size() - 1;
             auto way = [&](Placement p) {
                 Way w{{}, p};
                 for (const Input& in : aligned) {
@@ -1516,13 +1552,15 @@ namespace knn {
             if (cards_ > 1) {
                 for (const Input& in : aligned) {
                     const Lies now = lies(in, cards_);
-                    if (now.kept && !(now.at == kSame)) {
+                    const bool row = turns && now.at == Placement::split(in_row);
+                    if (now.kept && !(now.at == kSame) && !row) {
                         way(now.at);
                     }
                 }
                 for (int i = 0; i < out_shape.size(); ++i) {
                     const bool pixels = image && i > 0 && i + 1 < out_shape.size();
-                    if (out_shape[i] >= cards_ && !pixels) {
+                    const bool row = turns && i == in_row;
+                    if (out_shape[i] >= cards_ && !pixels && !row) {
                         way(Placement::split(i));
                         break;
                     }
@@ -1605,6 +1643,47 @@ namespace knn {
             }
         }
         return out;
+    }
+
+    std::vector<Input> Bridge::map_halves_apart(
+        const Program& program,
+        Inputs inputs,
+        std::span<const DType> dtypes,
+        const Dims& shape,
+        Inputs into
+    ) {
+        const int last = shape.size() - 1;
+        const int64_t half = shape[last] / 2;
+        Expr e;
+        std::vector<Input> from;
+        std::vector<Value> own(inputs.size()), others(inputs.size());
+        const auto input = [&](const Input& in) {
+            from.push_back(in);
+            return e.input(in.dtype());
+        };
+        for (const Step& s : program.steps) {
+            if (s.op != Op::input || (s.b == 0 ? own : others)[s.a].expr) {
+                continue;
+            }
+            const Input& in = inputs[s.a];
+            const int dim = in.shape().size() - 1;
+            if (s.b == 0 || dim < 0 || in.shape()[dim] == 1) {
+                Value& one = own[s.a];
+                one = one.expr ? one : input(in);
+                (s.b == 0 ? own : others)[s.a] = one;
+                continue;
+            }
+            Input parts[] = {in, in};
+            for (Input& part : parts) {
+                part.view.sizes[dim] = half;
+            }
+            parts[0].view.offset += half * in.view.strides[dim];
+            others[s.a] = input(concat(parts, dim));
+        }
+        for (const Value& v : e.continued(program, own, others, half, last)) {
+            e.output(v);
+        }
+        return map(e, from, dtypes, &shape, into);
     }
 
     Storage::Role Bridge::made_of(Inputs inputs) {

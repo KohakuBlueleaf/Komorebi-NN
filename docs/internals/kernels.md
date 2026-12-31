@@ -353,6 +353,20 @@ rows in vectors of their own, so a turn is two loads, a negation and two stores.
 as its values do, so the program turns none of its operands' orders into it. Flux's query of one
 image (1 x 4,608 x 24 x 128, bf16) takes 0.24 ms on one card, where the operators alone take 3.4.
 
+`turn_halves` turns (a, b), the halves of the last dim, to (-b, a). In an expression it is no
+operation of its own: the turn goes down to the inputs, each read a second time from the page half
+a row away (`Step::b` of an input), and `neg_first` negates the first half (`Expr::swapped`). Unpack
+finds both pages in the same batch, so nothing more is read from DRAM. For that a row's pages lie
+side by side in one batch and in one core's share (`MapHead::row`), as they do for heads side by
+side and apart; the result lies as its values do. It holds for halves of whole tiles in at most 16
+pages a row (`halves_together`). Else the bridge exchanges the halves of what is turned by copies
+first and finds the first half by its columns' numbers (`Bridge::map_halves_apart`): right for any
+even width,
+at some 16 times the time. A row is never split over cards. `x c + turned(x) s` for 2 x 4,396 x 24
+heads of 128 in bf16, in microseconds on one card: 411 as halves with heads side by side, 666 with heads
+apart, where no core meets a cosine twice, 355 as pairs, 6,489 for 32 heads of 96, and 7,779 for torch's
+operators on the first.
+
 One build runs every program: math reads the steps from the block, page by page. A step is a
 loop over the 32 vectors of a tile, so reading it costs little beside running it. The code of a
 rare step is in an overlay: the planner marks such a program (`kRareCode`), mover A loads the

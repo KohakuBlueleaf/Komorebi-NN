@@ -160,6 +160,15 @@ namespace knn {
             const Dims* shape = nullptr,
             Inputs into = {}
         );
+        // A map that turns halves whose tiles do not go together: the halves of what it
+        // turns are exchanged by copies first.
+        std::vector<Input> map_halves_apart(
+            const Program& program,
+            Inputs inputs,
+            std::span<const DType> dtypes,
+            const Dims& shape,
+            Inputs into
+        );
         // Images [N, C, ..] as in_pixel_tiles(): `in` itself where it lies so, or where
         // the device would not have them in tiles (few channels); else a copy.
         Input pixels(const Input& in);

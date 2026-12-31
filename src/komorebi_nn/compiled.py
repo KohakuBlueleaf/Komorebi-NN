@@ -19,6 +19,7 @@ from komorebi_nn import _C
 from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
 from komorebi_nn.norm_ends import end_layer_norms
 from komorebi_nn.rms_norms import rms_norms
+from komorebi_nn.turned_halves import turned_halves
 
 #: The recorded runs a graph keeps: one for each way its inputs lie.
 MOST_RUNS = 16
@@ -941,7 +942,7 @@ def backend(module, example_inputs, options=None):
 
     joins = (options or {}).get("join", True)
     build = functools.partial(compile_graph, joins=joins)
-    module = rms_norms(module) if joins else module
+    module = turned_halves(rms_norms(module)) if joins else module
 
     def infer(module, inputs):
         if joins:

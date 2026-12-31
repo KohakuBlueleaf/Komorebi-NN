@@ -27,7 +27,7 @@ from komorebi_nn import _C, auditing
 STEPS = {
     *("add", "sub", "mul", "div", "max", "min", "neg", "abs", "exp", "exp2"),
     *("sigmoid", "silu", "tanh", "erf", "log", "sqrt", "rsqrt", "recip", "relu"),
-    *("square", "where", "const", "tensor", "given"),
+    *("square", "where", "const", "tensor", "given", "turn_halves", "turn_pairs"),
 }
 INSTEAD = {
     "row": "give the operand with one row: it is broadcast over the others",
@@ -38,7 +38,14 @@ INSTEAD = {
 #: Kernels by name, for torch.compile: a trace takes a string for a constant, and an int
 #: that differs from the last one for a symbol.
 _KERNELS, _NUMBERS = weakref.WeakValueDictionary(), itertools.count()
-KEEPS = ("mul", "div", "neg", "abs")  # what keeps a relative error as it is
+KEEPS = (
+    "mul",
+    "div",
+    "neg",
+    "abs",
+    "turn_halves",
+    "turn_pairs",
+)  # what keeps a relative error as it is
 
 
 class Traced:
@@ -161,6 +168,10 @@ class Formula:
             return _Differentiable.apply(text, self.grad, call, *values)
         return _given(self._key, kinds, values)
 
+    def entry(self, kinds):
+        """The number that graphs have of this formula for these kinds of inputs."""
+        return self._call.entry(kinds)
+
     def build(self, *inputs):
         """Nothing: a formula is not compiled. A kernel of a class has the same call."""
         return self
@@ -170,8 +181,8 @@ class Formula:
 def _entry(key, kinds):
     """The number that graphs have of the kernel `key` for these kinds of inputs, and
     whether it gives several results."""
-    call = _KERNELS[key]._call
-    return call.entry(kinds), call.several(kinds)
+    kernel = _KERNELS[key]
+    return kernel.entry(kinds), kernel._call.several(kinds)
 
 
 def _given(key, kinds, values):

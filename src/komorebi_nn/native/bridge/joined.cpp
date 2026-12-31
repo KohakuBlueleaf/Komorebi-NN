@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 
+#include "bridge/placing.hpp"
 #include "kernels/plan/map.hpp"
 
 namespace knn {
@@ -43,41 +44,6 @@ namespace knn {
                 a.base.layout == b.base.layout && a.base.shape == b.base.shape &&
                 a.views == b.views
             );
-        }
-
-        // The outputs of a program over `in`, as values of `e`.
-        std::vector<Value> continued(Expr& e, const Program& p, std::span<Value> in) {
-            std::array<Value, kMapRegisters> held;
-            const auto operand = [&](uint8_t code, Kind kind) {
-                return (
-                    code < kScalar
-                        ? held[code]
-                        : e.scalar(p.scalars[code - kScalar], kind)
-                );
-            };
-            for (const Step& s : p.steps) {
-                if (s.op == Op::input) {
-                    held[s.dst] = in[s.a];
-                } else if (s.op == Op::index) {
-                    held[s.dst] = e.index(s.a);
-                } else if (s.op >= Op::draw_bits && s.op <= Op::draw_normal) {
-                    const int kind = (
-                        static_cast<int>(s.op) - static_cast<int>(Op::draw_bits)
-                    );
-                    held[s.dst] = e.draw(static_cast<RandomKind>(kind), p.draws[s.a]);
-                } else {
-                    const Kind first = s.op == Op::where ? Kind::i : s.kind;
-                    const Value a = operand(s.a, first);
-                    const Value b = arity(s.op) > 1 ? operand(s.b, s.kind) : Value{};
-                    const Value c = arity(s.op) > 2 ? operand(s.c, s.kind) : Value{};
-                    held[s.dst] = e.apply(s.op, a, b, c);
-                }
-            }
-            std::vector<Value> out;
-            for (size_t k = 0; k < p.outputs.size(); ++k) {
-                out.push_back(operand(p.outputs[k], p.output_kinds[k]));
-            }
-            return out;
         }
 
         // Whether a core would need both overlays of rare steps, which no map can have.
@@ -142,7 +108,12 @@ namespace knn {
                 }
                 in.push_back(given[at]);
             }
-            const std::vector<Value> out = continued(e, maps[k].program, in);
+            std::vector<Value> out;
+            try {
+                out = e.continued(maps[k].program, in);
+            } catch (const Error&) {  // turned halves of places
+                return std::nullopt;
+            }
             for (size_t i = 0; i < out.size(); ++i) {
                 const Operand& to = maps[k].outputs[i];
                 values.insert_or_assign(to.base.storage.get(), out[i]);
@@ -173,7 +144,22 @@ namespace knn {
                     return step.op == Op::index;
                 }
             );
-            if (placed || made.inputs.empty() || !made.program.draws.empty()) {
+            if (
+                placed || made.inputs.empty() || !made.program.draws.empty() ||
+                made.program.halves()
+            ) {
+                return std::nullopt;
+            }
+        }
+        if (maps.size() > 1 && made.program.halves()) {  // one alone is as it is
+            std::vector<DType> dtypes;
+            for (const auto* const all : {&made.inputs, &made.outputs}) {
+                for (const Operand& one : *all) {
+                    dtypes.push_back(one.dtype());
+                }
+            }
+            const int64_t width = maps.back().outputs[0].shape.back();
+            if (!halves_together(dtypes, width)) {
                 return std::nullopt;
             }
         }

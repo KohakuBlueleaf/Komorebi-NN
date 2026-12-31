@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <functional>
 #include <limits>
+#include <map>
 
 namespace knn {
     namespace {
@@ -91,6 +93,7 @@ namespace knn {
             {"bits_f", 1, Takes::i},
             {"bits_i", 1, Takes::f},
             {"turn_pairs", 1, Takes::f},
+            {"neg_first", 1, Takes::f},
         };
         static_assert(std::size(kOps) == static_cast<size_t>(Op::count_));
 
@@ -195,6 +198,95 @@ namespace knn {
             all.push_back({pair, 0});
         }
         return all;
+    }
+
+    bool Program::halves() const {
+        return std::ranges::any_of(steps, [](const Step& s) {
+            return s.op == Op::neg_first || (s.op == Op::input && s.b != 0);
+        });
+    }
+
+    Value Expr::swapped(Value v) {
+        std::map<int, Value> made;
+        const std::function<Value(int)> of = [&](int id) -> Value {
+            if (const auto found = made.find(id); found != made.end()) {
+                return found->second;
+            }
+            const Node n = nodes_[id];
+            Value out{this, id, n.kind};
+            if (n.op == Op::input && !n.is_scalar) {
+                Node other = n;
+                other.b = n.b == 1 ? 0 : 1;
+                const auto there = std::ranges::find_if(nodes_, [&](const Node& one) {
+                    return (
+                        one.op == Op::input && !one.is_scalar && one.a == n.a &&
+                        std::max(one.b, 0) == other.b
+                    );
+                });
+                out = there == nodes_.end()
+                    ? add(other)
+                    : Value{this, static_cast<int>(there - nodes_.begin()), n.kind};
+            } else if (n.op == Op::neg_first) {
+                out = apply(Op::neg, apply(Op::neg_first, of(n.a)));
+            } else if (arity(n.op) > 0) {
+                const Value b = n.b < 0 ? Value{} : of(n.b);
+                out = apply(n.op, of(n.a), b, n.c < 0 ? Value{} : of(n.c));
+            } else if (!n.is_scalar) {
+                throw Error("turn_halves of a place or of a random number");
+            }
+            made[id] = out;
+            return out;
+        };
+        return of(v.id);
+    }
+
+    std::vector<Value> Expr::continued(
+        const Program& p,
+        std::span<const Value> in,
+        std::span<const Value> others,
+        int64_t half,
+        int last
+    ) {
+        std::array<Value, kMapRegisters> held;
+        const auto operand = [&](uint8_t code, Kind kind) {
+            return (
+                code < kScalar ? held[code] : scalar(p.scalars[code - kScalar], kind)
+            );
+        };
+        for (const Step& s : p.steps) {
+            if (s.op == Op::input) {
+                held[s.dst] = (
+                    s.b == 0
+                        ? in[s.a]
+                        : others.empty()
+                            ? swapped(in[s.a])
+                            : others[s.a]
+                );
+            } else if (s.op == Op::index) {
+                held[s.dst] = index(s.a);
+            } else if (s.op >= Op::draw_bits && s.op <= Op::draw_normal) {
+                const int kind = (
+                    static_cast<int>(s.op) - static_cast<int>(Op::draw_bits)
+                );
+                held[s.dst] = draw(static_cast<RandomKind>(kind), p.draws[s.a]);
+            } else {
+                const Kind first = s.op == Op::where ? Kind::i : s.kind;
+                const Value a = operand(s.a, first);
+                if (s.op == Op::neg_first && !others.empty()) {
+                    const auto end = static_cast<double>(half);
+                    held[s.dst] = where(index(last) < end, -a, a);
+                    continue;
+                }
+                const Value b = arity(s.op) > 1 ? operand(s.b, s.kind) : Value{};
+                const Value c = arity(s.op) > 2 ? operand(s.c, s.kind) : Value{};
+                held[s.dst] = apply(s.op, a, b, c);
+            }
+        }
+        std::vector<Value> out;
+        for (size_t k = 0; k < p.outputs.size(); ++k) {
+            out.push_back(operand(p.outputs[k], p.output_kinds[k]));
+        }
+        return out;
     }
 
     Value Expr::apply(Op op, Value a, Value b, Value c) {
@@ -391,7 +483,8 @@ namespace knn {
                         leaf_node.op,
                         leaf_node.kind,
                         r,
-                        static_cast<uint8_t>(leaf_node.a)
+                        static_cast<uint8_t>(leaf_node.a),
+                        static_cast<uint8_t>(leaf_node.b == 1)
                     });
                     where[id] = r;
                 }

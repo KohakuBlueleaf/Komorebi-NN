@@ -57,6 +57,8 @@ namespace knn::face {
                 {"recip", &recip},
                 {"relu", &relu},
                 {"square", &square},
+                {"turn_halves", &turn_halves},
+                {"turn_pairs", &turn_pairs},
             };
             return all;
         }

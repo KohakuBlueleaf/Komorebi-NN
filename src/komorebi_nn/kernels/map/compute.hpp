@@ -62,10 +62,14 @@ namespace nn {
                     continue;  // a number: math has it from the block
                 }
                 const uint32_t bytes = kPageItems << item_shift(input.type);
+                uint32_t from = page;
+                if (step->b != 0) {
+                    from += (batch.first + page) / step->b & 1 ? -step->b : step->b;
+                }
                 const uint32_t at = (
                     walked(input.reading)
-                        ? batch.composed[step->a][page]
-                        : batch.data + areas_.inputs[step->a] + page * bytes
+                        ? batch.composed[step->a][from]
+                        : batch.data + areas_.inputs[step->a] + from * bytes
                 );
                 this->bring(at, width_of(input.type));
             }
@@ -83,7 +87,7 @@ namespace nn {
         void steps(uint32_t page) {
             const MapHead& head = *block_.head;
             PagePlace place{page * kPageItems, 0, 0, 0, head.tiles != 0};
-            if (head.placed && head.tiles) {
+            if ((head.asks & kPlaces) && head.tiles) {
                 const uint32_t plane = head.wide * head.high;
                 place.matrix = page / plane;
                 const uint32_t rest = page - place.matrix * plane;
@@ -118,6 +122,9 @@ namespace nn {
                         raise_half(step->dst);
                     }
                     continue;
+                }
+                if (step->code == kNegF && step->c != 0 && page / step->c & 1) {
+                    continue;  // a second half
                 }
                 if (!vectors) {
                     _llk_math_eltwise_sfpu_start_(0);

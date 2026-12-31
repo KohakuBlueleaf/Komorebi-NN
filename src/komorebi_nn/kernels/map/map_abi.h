@@ -27,6 +27,7 @@ namespace nn {
         kOneBank = 1,      // more than four registers: they are one bank, not two
         kRareCode = 2,     // a rare_step: its code loaded first
         kSpecialCode = 4,  // and it is a special_step's
+        kPlaces = 8,       // an element's place
     };
 
     // Which overlay after the first of a map's rare steps such a program has.
@@ -36,10 +37,11 @@ namespace nn {
 
     struct MapHead {
         uint8_t inputs, outputs, steps, scalars;
-        uint8_t asks;    // Ask, each a bit
-        uint8_t batch;   // pages that go through L1 together
-        uint8_t tiles;   // the outputs' layout
-        uint8_t placed;  // 1: a step asks for an element's place
+        uint8_t asks;   // Ask, each a bit
+        uint8_t batch;  // pages that go through L1 together
+        uint8_t tiles;  // the outputs' layout
+        // pages that go together in a batch and to a core: 1, or a row's
+        uint8_t row = 1;
         uint32_t pages;  // of each output
         uint32_t wide;   // tiles of one tile row (tiles)
         uint32_t high;   // tile rows of one matrix (tiles)
@@ -155,8 +157,9 @@ namespace nn {
 
     inline MapShare share_of(const MapHead& head, uint32_t rank, uint32_t size) {
         if (head.band == 0) {
-            const uint32_t first = head.pages * rank / size;
-            return {first, head.pages * (rank + 1) / size - first, 1, 0};
+            const uint32_t rows = head.pages / head.row, first = rows * rank / size;
+            const uint32_t count = rows * (rank + 1) / size - first;
+            return {first * head.row, count * head.row, 1, 0};
         }
         // the cores of one band share its tile rows
         const uint32_t bands = (head.wide + head.band - 1) / head.band;
