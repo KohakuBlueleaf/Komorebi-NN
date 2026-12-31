@@ -110,13 +110,14 @@ a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
 
 | | formula | `F.silu(h) * g` | the class below |
 |---|---|---|---|
-| 64 x 512 | 10 | 19 | 43 |
-| 512 x 1280 | 16 | 32 | 55 |
-| 2048 x 5120 | 161 | 304 | 233 |
-| 64 x 512, with the backward | 144 | 185 | 255 |
-| 2048 x 5120, with the backward | 1122 | 1150 | 1094 |
+| 64 x 512 | 10 | 9 | 9 |
+| 512 x 1280 | 12 | 27 | 17 |
+| 2048 x 5120 | 165 | 304 | 201 |
+| 64 x 512, with the backward | 141 | 118 | 175 |
+| 2048 x 5120, with the backward | 681 | 846 | 651 |
 
-The small ones are the host's time to give the command; the card is done sooner.
+The small ones are the host's time to give the command; the card is done sooner. The class follows itself here; between
+other calls it costs [12 to 15 µs more](own_classes.md).
 
 A formula is one of the device's own [maps](internals/kernels.md#a-map): it runs in the queue with every other operation,
 several cards share it as they share those, and `KOMOREBI_NN_DEVICE=host` runs it without a card. Written with torch's

@@ -1224,54 +1224,61 @@ namespace knn {
 
     static_assert(Device::kMostNorms == plan::kMostTensors);
 
-    // Its program's turn on every worker: loaded, run, and the device's loaded back.
+    // Its program's turn on every worker (Queue::own).
     void CardDevice::own(
         std::span<const OwnCall> each, std::span<const Tensor> inputs, const Tensor& out
     ) {
         count("own");
-        std::vector<Tensor> tensors(inputs.begin(), inputs.end());
-        tensors.push_back(out);
-        std::vector<std::vector<std::optional<Command>>> calls(5);
+        Turn::Commands runs;
         for (int c = 0; c < cards(); ++c) {
             const OwnCall& call = each[c];
-            const auto load_of = [&](const OwnCall::Loaded& program) {
-                Command load;
-                load.handler = KM_HANDLER_LOAD;
-                load.program = program.field;
-                load.cores = workers(c);
-                load.args[0] = program.record;
-                return load;
-            };
             Command run;
             run.handler = call.handler;
             run.program = call.own.field;
             run.cores = call.cores;
+            run.chained = run.bare = true;
             for (size_t i = 0; i < call.arguments.size(); ++i) {
                 const int64_t given = call.arguments[i];
+                const size_t tensor = -1 - given;
                 run.args.at(i) =
                     (
-                        given < 0
-                            ? address(tensors.at(-1 - given), c)
-                            : static_cast<uint32_t>(given)
+                        given >= 0
+                            ? static_cast<uint32_t>(given)
+                            : address(tensor < inputs.size() ? inputs[tensor] : out, c)
                     );
             }
-            const auto device = [&](uint32_t handler) {
-                Command command;
-                command.handler = handler;
-                command.program = call.device.field;
-                command.cores = workers(c);
-                return command;
-            };
-            // a load gives up where a buffer still holds a token
-            calls[0].push_back(device(call.settle));
-            calls[1].push_back(load_of(call.own));
-            calls[2].push_back(run);
-            calls[3].push_back(load_of(call.device));
-            calls[4].push_back(device(call.clear));
+            runs.push_back(run);
         }
+        const auto turn = [&] {
+            Turn made;
+            for (int c = 0; c < cards(); ++c) {
+                const OwnCall& call = each[c];
+                const auto of = [&](uint32_t handler, const OwnCall::Loaded& program) {
+                    Command command;
+                    command.handler = handler;
+                    command.program = program.field;
+                    command.cores = workers(c);
+                    command.chained = true;
+                    if (handler == KM_HANDLER_LOAD) {
+                        command.bare = true;
+                        command.args[0] = program.record;
+                    }
+                    return command;
+                };
+                Command settle = of(call.settle, call.device);
+                settle.flags = KM_FLAG_EXCLUSIVE;  // it waits for all before it
+                made.settle.push_back(settle);
+                made.load.push_back(of(KM_HANDLER_LOAD, call.own));
+                made.back.push_back(of(KM_HANDLER_LOAD, call.device));
+                if (call.clear != 0) {  // on every card: the class is the same
+                    made.clear.push_back(of(call.clear, call.device));
+                }
+            }
+            return made;
+        };
         Recorder::breaks("a class of one's own");
         before_reading(inputs);
-        queue_->alone("own", inputs, {&out, 1}, calls);
+        queue_->own("own", inputs, {&out, 1}, std::move(runs), turn);
     }
 
     void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {

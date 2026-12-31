@@ -759,35 +759,50 @@ namespace knn::face {
             std::array<uint32_t, 4>,
             std::array<uint32_t, 4>,
             std::vector<int64_t>>;
+
+        // Its call for tensors of some shapes, as each card is given it: made once.
+        struct OwnMade {
+            const char* name;
+            std::vector<OwnCall> cards;
+            Dims shape;
+            at::ScalarType dtype;
+        };
+
+        py::class_<OwnMade>(m, "OwnCall")
+            .def(
+                py::init([](
+                    const std::string& name,
+                    const std::vector<int64_t>& sizes,
+                    at::ScalarType dtype,
+                    std::vector<OwnWords> given  // a card
+                ) {
+                    OwnMade made{lasting(name), {}, dims(sizes), dtype};
+                    for (auto& [own, device, arguments] : given) {
+                        made.cards.push_back({
+                            {own[0], own[1]},
+                            {device[0], device[1]},
+                            own[2],
+                            own[3],
+                            device[2],
+                            device[3],
+                            std::move(arguments),
+                        });
+                    }
+                    return made;
+                })
+            );
         m.def(
             "own",
-            [](
-                const std::string& name,
-                const std::vector<at::Tensor>& tensors,
-                const std::vector<int64_t>& sizes,
-                at::ScalarType dtype,
-                std::vector<OwnWords> given  // a card
-            ) {
-                const naming::Scope scope(lasting(name));
-                std::vector<OwnCall> calls;
-                for (auto& [own, device, arguments] : given) {
-                    calls.push_back({
-                        {own[0], own[1]},
-                        {device[0], device[1]},
-                        own[2],
-                        own[3],
-                        device[2],
-                        device[3],
-                        std::move(arguments),
-                    });
-                }
+            [](const OwnMade& made, const std::vector<at::Tensor>& tensors) {
+                const naming::Scope scope(made.name);
                 std::vector<Input> in;
                 for (const at::Tensor& t : tensors) {
                     in.push_back(input(t));
                 }
+                const auto dtype = held_as(made.dtype);
                 return (
                     make(
-                        Input(bridge().own(calls, in, held_as(dtype), dims(sizes))), dtype
+                        Input(bridge().own(made.cards, in, dtype, made.shape)), made.dtype
                     )
                 );
             },

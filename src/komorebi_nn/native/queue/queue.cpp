@@ -391,13 +391,95 @@ namespace knn {
             barrier_ = {number, 1, several ? number : 0};
             bits = 1;
         }
-        for (size_t i = 0; calls.size() > 1 && i < calls.size(); ++i) {
-            auto& programs = open_[(next_ - 1 - i) % KNQ_LINES].programs;
-            for (size_t c = 0; c < cards_.size(); ++c) {
-                programs[c] = calls[1][c] ? calls[1][c]->program : 0;
-            }
-        }
         return barrier_.last;
+    }
+
+    uint64_t Queue::own(
+        const char* name,
+        std::span<const Tensor> reads,
+        std::span<const Tensor> writes,
+        Turn::Commands run,
+        const std::function<Turn()>& turn
+    ) {
+        Lent room;
+        const auto from = name_all(reads, room->reads);
+        const auto to = name_all(writes, room->writes);
+        Lock lock(mutex_);
+        make_room(3, true, lock);  // for all it gives: no other call comes between
+        const auto next = [&](const Turn::Commands& commands, Uses behind, bool wide) {
+            std::optional<Uses> after = behind;
+            const uint64_t number = (
+                give(name, from, to, commands, wide, after, lock, true)
+            );
+            open_[number % KNQ_LINES].programs = standing_->programs;
+            barrier_ = {number, 1, 0};
+        };
+        // By its cores a command waits for the one before: a load behind another class,
+        // and the class behind itself. Not a load behind settle, which has waited for
+        // all, nor the class behind a load: what its cores tell one another bears the
+        // command's number.
+        const auto wait = [](Turn::Commands& commands) {
+            for (auto& command : commands) {
+                if (command) {
+                    command->flags |= KM_FLAG_AFTER;
+                }
+            }
+        };
+        const auto same = [](const auto& command, uint32_t program) {
+            return !command || command->program == program;
+        };
+        if (
+            standing_ &&
+            std::equal(run.begin(), run.end(), standing_->programs.begin(), same)
+        ) {
+            wait(run);
+        } else {
+            Turn made = turn();
+            const uint64_t before = next_ - 1;
+            const bool first = !standing_;
+            if (!first && made.clear.empty()) {  // what another left to clear
+                made.clear = std::move(standing_->clear);
+            }
+            wait(made.back);
+            standing_ = {
+                name, current_op(), {}, std::move(made.back), std::move(made.clear)
+            };
+            for (const auto& command : made.load) {
+                standing_->programs.push_back(command->program);
+            }
+            if (first) {  // on every card: what crosses writes into other cards' cores
+                const bool several = cards_.size() > 1;
+                next(made.settle, {before, ~0u, several ? before : 0}, several);
+                for (auto& command : made.load) {
+                    command->args[1] = KM_LOAD_AT_ONCE;
+                }
+            } else {
+                wait(made.load);
+            }
+            next(made.load, barrier_, false);
+        }
+        next(run, barrier_, false);
+        return barrier_.last;
+    }
+
+    void Queue::put_back(Lock& lock) {
+        const Standing last = std::move(*standing_);
+        standing_.reset();
+        const char* const op = std::exchange(current_op(), last.op);
+        const auto next = [&](const Turn::Commands& commands) {
+            std::optional<Uses> after = barrier_;
+            const uint64_t number = give(
+                last.name, {}, {}, commands, false, after, lock, true
+            );
+            open_[number % KNQ_LINES].programs = last.programs;
+            // what crosses, of any card, waits for it on every one
+            barrier_ = {number, 1, cards_.size() > 1 ? number : 0};
+        };
+        next(last.back);
+        if (!last.clear.empty()) {
+            next(last.clear);
+        }
+        current_op() = op;
     }
 
     void Queue::hold(bool on) {
@@ -410,6 +492,11 @@ namespace knn {
         gate(lock);
         holder_ = std::this_thread::get_id();  // first: else others go on giving calls
         try {
+            // the session's commands are the device's
+            if (standing_ && lost_.empty()) {
+                make_room(2, true, lock);
+                put_back(lock);
+            }
             until(lock, [&] {
                 return reaped_ == next_ - 1;
             });
@@ -558,7 +645,8 @@ namespace knn {
         std::span<const std::optional<Command>> commands,
         bool crosses,
         std::optional<Uses>& after,
-        Lock& lock
+        Lock& lock,
+        bool of_turn
     ) {
         for (const auto& command : commands) {
             if (command && command->block.size() > KNQ_BLOCK_WORDS) {
@@ -569,7 +657,17 @@ namespace knn {
                 );
             }
         }
-        make_room(1, !after, lock);  // the first of a group: the lock may be let go
+        size_t room = 0;
+        do {  // the first of a group: the lock may be let go, and a class come to stand
+            room = standing_ && !of_turn ? 3 : 1;
+            make_room(room, !after, lock);
+        } while (standing_ && !of_turn && room == 1);
+        if (standing_ && !of_turn) {
+            put_back(lock);
+            if (after) {
+                after->merge(barrier_);
+            }
+        }
         const uint64_t number = next_++;
         const bool first = !after;  // of those that go together
         if (first) {
@@ -837,7 +935,7 @@ namespace knn {
             if (command->wide != 0) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_PLACE, stand.place);
             }
-            if (chained) {
+            if (chained && !command->bare) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);
             }
             if (flows) {
@@ -1228,6 +1326,10 @@ namespace knn {
         }
         std::exception_ptr interrupted;
         try {
+            if (standing_ && lost_.empty()) {
+                make_room(2, true, lock);
+                put_back(lock);
+            }
             until(lock, [&] {
                 return reaped_ == next_ - 1;
             });

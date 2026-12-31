@@ -75,7 +75,8 @@ program of a load at once: as three programs, each with its own slots, they took
   do so as well: both find their seat, their routes and their first chunk ahead of the wait, and
   `make_chunks` is told by its caller how to wait.
 - A program is loaded only when every buffer is even, so the handler `settle` comes before the
-  load of a class of the user's own, the one place where a program changes in a session.
+  load of a class of the user's own, the one place where a program changes in a session
+  ([queue.md](queue.md)).
 - Each handler's part of a mover is a function of its own that is not inlined: together their
   frames would not fit the CPU's stack.
 
@@ -606,7 +607,7 @@ movers cannot read this way is copied by a move first.
   | 1 x 320 x 256 x 256 | 24,015 | 484 |
   | 1 x 1280 x 32 x 32 | 1,837 | 57 |
   | 16 x 64 x 64 x 64 | 4,239 | 97 |
-- `clear` zeroes, once after the load, the words the cores write to one another.
+- `clear` zeroes, after the load and behind a class that had their place, the words the cores write to one another.
 
 Microseconds of a call in a chain of the same, bf16, HiFi2, with a bias, one P150A. "Products" is the time of the
 tile products alone on 120 cores, "DRAM" that of every operand read once and the result written, at

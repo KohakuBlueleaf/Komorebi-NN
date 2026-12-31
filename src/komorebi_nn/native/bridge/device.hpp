@@ -203,7 +203,8 @@ namespace knn {
 
         Loaded own, device;
         uint32_t handler = 0, cores = 0;  // its command
-        // the device's handlers after its load and before that of another
+        // the device's handlers after its load (0: the class left its words alone) and
+        // before that of another
         uint32_t clear = 0, settle = 0;
         // -1 - k: the address of tensor k on the card, the result behind the inputs
         std::vector<int64_t> arguments;

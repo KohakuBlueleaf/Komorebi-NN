@@ -67,7 +67,27 @@ writes acknowledged. A command whose cores write into one another's memory (`exc
 for all before it. A command that one of these has itself waited for is not asked for again
 (`Queue::before`). What is done on another card (rule 2) no core sees: for that the thread waits,
 and with it what comes after, while the cores still wait for this card's commands by themselves. So
-does it for a transfer, and for a program of one's own (`Queue::alone`), which waits for every call.
+does it for a transfer.
+
+**A class of the user's own.** Its program takes the place of the device's on the cores
+(`Queue::own`) and stays there until a call of the device's own is given, from whatever thread or list:
+`give` puts the load of the device's program before it (`put_back`), and so do `hold` and `close`, for
+the session's commands are the device's too. So a class called again is one command. When it comes, four
+are chained, and no one waits in the thread:
+
+1. `settle`, the device's: waits for every command before it, on several cards on every one, and
+   takes the tokens a core still owes, for a load wants every buffer empty;
+2. the class's load, at once behind it on each core (`KM_LOAD_AT_ONCE`): nobody has anything to come;
+3. the class's command. It begins on a core while others still load; what its cores tell one another
+   bears the command's number, in words that no load touches;
+4. before the next call of the device's, its load. This one the cores take when all have left the
+   class (`KM_FLAG_AFTER`), and so does a class behind itself, or another's load behind it: a class's
+   handler has no line that waits, so the runtime does it for the one command before.
+
+Every call after the last of these waits for it. The words that commands leave for the next (`cells`,
+`mail`, `flow`, mover A's own) outlive this, for a class's buffers lie from the arena on; only behind a
+class that takes nearly all of a core's memory `clear` sets them to zero (`free_bytes` in `own.py`).
+
 A call that has no command on a card is looked through there: who waits for it waits for what it
 waited for; if that is another card, the thread waits until the call is done. Nobody can wait in a
 ring: a core waits only for commands before its own, and the oldest one can always go on.
@@ -221,7 +241,8 @@ looks there when the command is done: the call fails as soon as it is done, and 
 of its result raises, naming the operator, the index and the size. A gather and a scatter alone
 are looked after (`KNQ_INDEXED`).
 
-A command has 20 s (`session.Cards(deadline=)`). At their end the dispatcher reads where each of its
+A command has 20 s (`session.Cards(deadline=)`) from when it is the oldest on its card, however long those
+before it took. At their end the dispatcher reads where each of its
 cores waits, and asks them to leave. When they do, the call is given up and the queue goes on: the
 error names the operator, the cores and what they waited for, and for a class of the user's the line of
 the class (`stuck.py`). The queue sees it at its next call or wait, whichever thread's, and says it on stderr
