@@ -116,7 +116,9 @@ namespace knn::face {
             const T r = (
                 face::nansum(self, dim, keep, dtype ? *dtype : out.scalar_type())
             );
-            fit(out, r.sizes(), sum_type(self, dtype));
+            // of integers it is torch's sum, which takes any result
+            const bool whole = c10::isIntegralType(self.scalar_type(), true);
+            fit(out, r.sizes(), whole ? out.scalar_type() : sum_type(self, dtype));
             return out.copy_(r);
         }
 
