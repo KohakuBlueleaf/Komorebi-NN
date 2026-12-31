@@ -48,8 +48,10 @@ def _reduce_tensor(self, proto):
 
 
 def _compile_graph(self, graph, inputs):
-    """torch.compile's default backend: for a graph with tt tensors, tt's."""
-    held = [*inputs, *graph.parameters(), *graph.buffers()]
+    """torch.compile's default backend: for a graph with tt tensors, tt's, be they given
+    to it or made in it."""
+    made = (node.meta.get("example_value") for node in graph.graph.nodes)
+    held = [*inputs, *graph.parameters(), *graph.buffers(), *made]
     if any(isinstance(t, torch.Tensor) and t.device.type == "tt" for t in held):
         return backend(graph, inputs)
     return _compile(self, graph, inputs)
