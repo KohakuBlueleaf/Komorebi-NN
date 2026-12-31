@@ -36,6 +36,9 @@ namespace nn {
         TTI_SFPIADD(kStep, 1, 1, kSame | sfpi::SFPIADD_MOD1_ARG_IMM);
     }
 
+    constexpr uint32_t kOddRounds = 20;  // instructions of odd_rounds()
+
+    // The four rounds that come twice.
     inline __attribute__((always_inline)) void odd_rounds() {
         mix<13>();
         mix<15>();
@@ -43,45 +46,48 @@ namespace nn {
         mix<6>();
     }
 
-    constexpr uint32_t kOddRounds = 20;  // instructions of odd_rounds()
-
-    // odd_rounds(), into the first slots of the replay buffer too.
-    __attribute__((noinline)) void record_rounds() {
-        TTI_REPLAY(0, kOddRounds, 1, 1);
-        odd_rounds();
-    }
-
     // The rounds, the key's first words added to the counter's before; the key's three
-    // are in the registers from kKey on. kReplayed: with what record_rounds() left;
-    // `first`: it is called here.
-    template <uint32_t kKey, bool kReplayed = false>
-    inline __attribute__((always_inline)) void rounds(bool first = false) {
-        const auto odd = [&](bool record) __attribute__((always_inline)) {
-            if constexpr (!kReplayed) {
-                odd_rounds();
-            } else if (record) {
-                record_rounds();
-            } else {
-                TTI_REPLAY(0, kOddRounds, 0, 0);
-            }
-        };
-        odd(first);
+    // are in the registers from kKey on. odd(): odd_rounds().
+    template <uint32_t kKey, typename Odd>
+    inline __attribute__((always_inline)) void rounds(Odd odd) {
+        odd();
         add_key<kKey, 1>();
         mix<17>();
         mix<29>();
         mix<16>();
         mix<24>();
         add_key<kKey, 2>();
-        odd(false);
+        odd();
         add_key<kKey, 3>();
         mix<17>();
     }
 
-    // The same as a function. A loop over tiles has rounds() in itself: a call goes to
-    // and fro in the CPU's instruction cache.
     template <uint32_t kKey>
     __attribute__((noinline)) void threefry() {
-        rounds<kKey>();
+        rounds<kKey>([]() __attribute__((always_inline)) {
+            odd_rounds();
+        });
+    }
+
+    // The same without a call.
+    template <uint32_t kKey>
+    inline __attribute__((always_inline)) void threefry_inside() {
+        rounds<kKey>([]() __attribute__((always_inline)) {
+            odd_rounds();
+        });
+    }
+
+    // Before a threefry(): the replay buffer's first slots take odd_rounds(), its first
+    // instructions, for each threefry_replayed() after it.
+    inline __attribute__((always_inline)) void record_rounds() {
+        TTI_REPLAY(0, kOddRounds, 1, 1);
+    }
+
+    template <uint32_t kKey>
+    inline __attribute__((always_inline)) void threefry_replayed() {
+        rounds<kKey>([]() __attribute__((always_inline)) {
+            TTI_REPLAY(0, kOddRounds, 0, 0);
+        });
     }
 
 }  // namespace nn

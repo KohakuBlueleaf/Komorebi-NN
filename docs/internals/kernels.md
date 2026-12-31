@@ -391,8 +391,8 @@ the variance is 1.00004 and the fourth moment 2.9993 (of the exact numbers 0.999
 beyond 3, 4 and 5 lie 131,386, 2,961 and 27 (131,691, 2,943 and 27). An fp32 result has the full functions.
 
 Microseconds a call in a row on one card, 4,096 x 1,024 elements, before and now: dropout of bf16
-152 and 56, of fp32 146 and 108, of a turned view of bf16 201 and 181; `bernoulli_` 128 and 75,
-`uniform_` 74 and 60, `normal_` of bf16 195 and 90, of fp32 200 and 148.
+152 and 57, of fp32 146 and 108, of a turned view of bf16 201 and 148; `bernoulli_` 128 and 75,
+`uniform_` 74 and 60, `normal_` of bf16 195 and 89, of fp32 200 and 162.
 
 How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's pages
 is read as it lies, and any other view is composed by the walk of a move, copied by the pack CPU.

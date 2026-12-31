@@ -880,37 +880,25 @@ namespace nn {
         return to_f(word + more) * 0x1p-24f;
     }
 
-    // sin of 2 pi turns, its sign turned by `sign`: what a normal number's radius is
-    // taken times.
-    sfpi_inline vFloat turned(vFloat turns, vInt sign) {
-        return sine(turns * 6.283185307179586f, sign);
-    }
-
-    // `body` for each vector, or for each two that follow each other.
+    // `body` for each `by` vectors, 1 or 2.
     template <typename Body>
-    inline __attribute__((always_inline)) void each_pair(bool two, Body body) {
+    inline __attribute__((always_inline)) void each_by(uint32_t by, Body body) {
 #pragma GCC unroll 0
-        for (uint32_t i = 0; i < kVectors; i += two ? 2 : 1) {
+        for (uint32_t i = 0; i < kVectors; i += by) {
             body();
-            TT_INCRWC(0, (two ? 2 : 1) * kRows, 0, 0);
+            TT_INCRWC(0, by * kRows, 0, 0);
         }
         ckernel::math::clear_dst_reg_addr();
     }
 
-    // Box-Muller of the pairs store_pair() left. beside: a pair is two vectors that
-    // follow each other, with one radius, the first the cosine's.
-    __attribute__((noinline)) void box_muller(
-        uint32_t dst, uint32_t spare, bool beside
+    enum class Part { cosine, sine, by_word };
+
+    // The radius in `from` times the cosine or the sine of the angle whose word is in
+    // `spare`; by_word: its last bit says which.
+    __attribute__((noinline)) void by_angle(
+        uint32_t from, uint32_t to, uint32_t spare, Part part, uint32_t by
     ) {
-        log_constants();
-        each_pair(beside, [&]() __attribute__((always_inline)) {
-            store(dst, sfpi::setsgn(log_of(unit_of(dst, 1)) * -2.0f, 0));
-        });
-        lib::sqrt_init<false>();
-        each_pair(beside, [&]() __attribute__((always_inline)) {
-            store(dst, lib::_calculate_sqrt_body_(load_f(dst)));
-        });
-        each_pair(beside, [&]() __attribute__((always_inline)) {
+        each_by(by, [&]() __attribute__((always_inline)) {
             // in turns, exact: a half turn off changes the sign, and the cosine is the
             // sine of what is left to a quarter
             vFloat turns = unit_of(spare, 0);
@@ -923,17 +911,35 @@ namespace nn {
                 sign = sfpi::as<vInt>(vUInt(0x80000000u));
             }
             v_endif;
-            if (beside) {
-                store(dst + 1, load_f(dst) * turned(turns, sign));
-                turns = 0.25f - sfpi::setsgn(turns, 0);
-            } else {
-                v_if((load_i(spare) & 1) == 0) {
-                    turns = 0.25f - sfpi::setsgn(turns, 0);
-                }
-                v_endif;
+            vInt odd = part == Part::sine ? 1 : 0;
+            if (part == Part::by_word) {
+                odd = load_i(spare) & 1;
             }
-            store(dst, load_f(dst) * turned(turns, sign));
+            v_if(odd == 0) {
+                turns = 0.25f - sfpi::setsgn(turns, 0);
+            }
+            v_endif;
+            store(to, load_f(from) * sine(turns * 6.283185307179586f, sign));
         });
+    }
+
+    // Box-Muller of the pairs pair_tail() left. by 2: a pair is two vectors that
+    // follow each other, with one radius, the first the cosine's.
+    __attribute__((noinline)) void box_muller(
+        uint32_t dst, uint32_t spare, uint32_t by
+    ) {
+        log_constants();
+        each_by(by, [&]() __attribute__((always_inline)) {
+            store(dst, sfpi::setsgn(log_of(unit_of(dst, 1)) * -2.0f, 0));
+        });
+        lib::sqrt_init<false>();
+        each_by(by, [&]() __attribute__((always_inline)) {
+            store(dst, lib::_calculate_sqrt_body_(load_f(dst)));
+        });
+        if (by == 2) {
+            by_angle(dst, dst + 1, spare, Part::sine, by);
+        }
+        by_angle(dst, dst, spare, by == 2 ? Part::cosine : Part::by_word, by);
     }
 
     // A number that is a bf16, for SFPLOADI.
@@ -1073,7 +1079,7 @@ namespace nn {
                 short_radius(dst, beside);
                 short_turn(dst, spare, beside, step.halves);
             } else {
-                box_muller(dst, spare, beside);
+                box_muller(dst, spare, beside ? 2 : 1);
             }
             return;
         }
