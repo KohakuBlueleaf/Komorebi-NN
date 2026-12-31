@@ -248,58 +248,61 @@ inline void reconfig_data_format_srca(uint32_t now) {
     grid::source = now;
 }
 
-template <MathFidelity>
-void mm_no_mop_init_short_fidelity(
-    uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t
-) {
-}
+namespace nn::matrix {  // attention/matrix.hpp
 
-// Dst[to + i across + j] += tile a + i inner of `left`, i of `down`, times tile b + j
-// of `right`, turned or not.
-template <MathFidelity>
-void matmul_block_no_mop_fidelity(
-    uint32_t left,
-    uint32_t right,
-    uint32_t a,
-    uint32_t b,
-    uint32_t to,
-    bool turned,
-    uint32_t across,
-    uint32_t down,
-    uint32_t inner
-) {
-    if (grid::source != right) {
-        fail("multiplies tiles of another format");
+    inline void begin(uint32_t, uint32_t, bool, uint32_t, uint32_t, uint32_t) {
     }
-    UNPACK(({
-        grid::Unpacked what;
-        for (uint32_t i = 0; i < down; ++i) {
-            const uint32_t at = interfaces[left].fifo_rd_ptr + (a + i * inner) * 2048;
-            what.a.push_back(grid::load(at, left));
+
+    // Dst[to + i across + j] += tile a + i inner of `left`, i of `down`, times tile b +
+    // j of `right`, turned or not.
+    inline void product(
+        uint32_t left,
+        uint32_t right,
+        uint32_t a,
+        uint32_t b,
+        uint32_t to,
+        bool turned,
+        uint32_t across,
+        uint32_t down,
+        uint32_t inner,
+        uint32_t
+    ) {
+        if (grid::source != right) {
+            fail("multiplies tiles of another format");
         }
-        for (uint32_t j = 0; j < across; ++j) {
-            const uint32_t at = interfaces[right].fifo_rd_ptr + (b + j) * 2048;
-            what.b.push_back(grid::load(at, right));
-        }
-        put(std::move(what));
-    }));
-    MATH(({
-        const grid::Unpacked what = got();
-        for (uint32_t t = 0; t < down * across; ++t) {
-            const grid::Tile &x = what.a.at(t / across), &y = what.b.at(t % across);
-            float* const sum = grid::dst()[to + t];
-            for (uint32_t r = 0; r < 32; ++r) {
-                for (uint32_t k = 0; k < 32; ++k) {
-                    for (uint32_t c = 0; c < 32; ++c) {
-                        sum[r * 32 + c] += (
-                            x[r * 32 + k] * (turned ? y[c * 32 + k] : y[k * 32 + c])
-                        );
+        UNPACK(({
+            grid::Unpacked what;
+            for (uint32_t i = 0; i < down; ++i) {
+                const uint32_t at = (
+                    interfaces[left].fifo_rd_ptr + (a + i * inner) * 2048
+                );
+                what.a.push_back(grid::load(at, left));
+            }
+            for (uint32_t j = 0; j < across; ++j) {
+                const uint32_t at = interfaces[right].fifo_rd_ptr + (b + j) * 2048;
+                what.b.push_back(grid::load(at, right));
+            }
+            put(std::move(what));
+        }));
+        MATH(({
+            const grid::Unpacked what = got();
+            for (uint32_t t = 0; t < down * across; ++t) {
+                const grid::Tile &x = what.a.at(t / across), &y = what.b.at(t % across);
+                float* const sum = grid::dst()[to + t];
+                for (uint32_t r = 0; r < 32; ++r) {
+                    for (uint32_t k = 0; k < 32; ++k) {
+                        for (uint32_t c = 0; c < 32; ++c) {
+                            sum[r * 32 + c] += (
+                                x[r * 32 + k] * (turned ? y[c * 32 + k] : y[k * 32 + c])
+                            );
+                        }
                     }
                 }
             }
-        }
-    }));
-}
+        }));
+    }
+
+}  // namespace nn::matrix
 
 inline void copy_init(uint32_t, uint32_t = 0, uint32_t = 0) {
 }

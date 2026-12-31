@@ -235,3 +235,13 @@ def test_a_check_fails_what_reads_the_value():
             ours(good * 2)[0].cpu()
     else:  # torch 2.10 and 2.11 leave the check out of what they compile, on any device
         assert torch.equal(ours(good * 2)[0].cpu(), ours(good.cpu() * 2)[0])
+
+
+def test_a_graph_that_makes_its_tensors_is_the_devices():
+    """The default backend takes a graph no tensor on tt is given to."""
+
+    def masked(n):
+        mask = torch.ones(2, 64, dtype=torch.bool, device="tt")
+        return torch.arange(64, device="tt") * n if mask.all() else mask
+
+    assert torch.equal(torch.compile(masked)(3).cpu(), torch.arange(64) * 3)

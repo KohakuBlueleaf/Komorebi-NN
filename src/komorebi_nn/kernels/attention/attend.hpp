@@ -260,11 +260,9 @@ namespace nn {
                 tile_regs_acquire_math_clear();
                 read_at(left_, from + tile * kBf16Tile);
                 read_at(right_, from + tile * kBf16Tile);
-                begin_common(true, 1, head);
+                product_begin(true, 1, head);
                 for (uint32_t h = 0; h < head; ++h) {
-                    product_at<MathFidelity::HiFi2>(
-                        h * stride, h * stride, 0, true, 1, head
-                    );
+                    product_exact(h * stride, h * stride, 0, true, 1, head);
                 }
                 tile_regs_commit();
                 tile_regs_wait();
@@ -763,11 +761,9 @@ namespace nn {
             if (values != count) {
                 read_at(left_, powers(part.at, at));
                 read_at(right_, arena_ + p_.at_ones);
-                begin_common(false, 1, p_.block_keys, rows);
+                product_begin(false, 1, p_.block_keys, rows);
                 for (uint32_t i = 0; i < keys; ++i) {
-                    product_at<MathFidelity::HiFi2>(
-                        i, 0, values, false, 1, p_.block_keys, rows
-                    );
+                    product_exact(i, 0, values, false, 1, p_.block_keys, rows);
                 }
             }
         }
