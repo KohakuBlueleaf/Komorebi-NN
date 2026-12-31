@@ -1038,6 +1038,16 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
   added, which bound log2 of their product from above. An inf or a NaN in them fails the test. From the first block
   that fails on, the run goes on in the full form, with v. With fewer than 16 key tiles it is always the full form:
   the norms would cost as much as they save.
+- *A step's norm goes with it.* The core that reads a step makes the |k|^2 of its keys and mover B hands it on behind
+  them (`NormPlace`), so a chain makes it once and not once a core. Mover A tells compute of each step it has read
+  itself (`OwnStep`); compute makes the norms of the next block after its first two rows of this one, early enough
+  that the cores beside do not wait. A step goes on only when its norm's place bears the block's number. A core that
+  has left the short form still answers, with `kNotMade`: whoever needs the norm then makes it. Not for a causal head,
+  whose rows see parts of a step, nor for a core of one or two rows, which would be waited for (`hands_norms`).
+- In the short form two rows that see the same keys share one pass for the sums of P, where P v leaves Dst no room for
+  them, and pack tells of a row once a block, not once a step: nobody waits for a step of it.
+- The functions of a run or a block that are seldom entered are built for size (`optimize("Os")`), `begin_other` as
+  cold. Those that every row enters are not: that costs small calls 1 to 3 %.
 - The short form's first score waits for all keys of its block, and all cores ask for a whole block at once. So a piece
   may begin with a block of one step (`first_keys`); the planner chooses between that and a whole one.
 - States whose v never moved are joined by adding their sums; others are first brought to the smaller power.

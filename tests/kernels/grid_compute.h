@@ -254,7 +254,8 @@ void mm_no_mop_init_short_fidelity(
 ) {
 }
 
-// Dst[to + j] += tile a of `left` times tile b + j of `right`, turned or not.
+// Dst[to + i across + j] += tile a + i inner of `left`, i of `down`, times tile b + j
+// of `right`, turned or not.
 template <MathFidelity>
 void matmul_block_no_mop_fidelity(
     uint32_t left,
@@ -264,15 +265,18 @@ void matmul_block_no_mop_fidelity(
     uint32_t to,
     bool turned,
     uint32_t across,
-    uint32_t,
-    uint32_t
+    uint32_t down,
+    uint32_t inner
 ) {
     if (grid::source != right) {
         fail("multiplies tiles of another format");
     }
     UNPACK(({
         grid::Unpacked what;
-        what.a.push_back(grid::load(interfaces[left].fifo_rd_ptr + a * 2048, left));
+        for (uint32_t i = 0; i < down; ++i) {
+            const uint32_t at = interfaces[left].fifo_rd_ptr + (a + i * inner) * 2048;
+            what.a.push_back(grid::load(at, left));
+        }
         for (uint32_t j = 0; j < across; ++j) {
             const uint32_t at = interfaces[right].fifo_rd_ptr + (b + j) * 2048;
             what.b.push_back(grid::load(at, right));
@@ -281,9 +285,9 @@ void matmul_block_no_mop_fidelity(
     }));
     MATH(({
         const grid::Unpacked what = got();
-        for (uint32_t j = 0; j < across; ++j) {
-            const grid::Tile &x = what.a.at(0), &y = what.b.at(j);
-            float* const sum = grid::dst()[to + j];
+        for (uint32_t t = 0; t < down * across; ++t) {
+            const grid::Tile &x = what.a.at(t / across), &y = what.b.at(t % across);
+            float* const sum = grid::dst()[to + t];
             for (uint32_t r = 0; r < 32; ++r) {
                 for (uint32_t k = 0; k < 32; ++k) {
                     for (uint32_t c = 0; c < 32; ++c) {

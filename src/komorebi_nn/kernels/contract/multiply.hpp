@@ -33,6 +33,7 @@ namespace nn {
         uint32_t bias_a = 0;            // the bias where mover A makes it
         uint32_t plus = 0;
         uint32_t selected = 0;  // and then `words` tells of source tiles
+        uint32_t owned = 0;     // of an attention: a step of keys that it read itself
     };
 
     constexpr uint32_t kDstTiles = 4;  // fp32, half of Dst

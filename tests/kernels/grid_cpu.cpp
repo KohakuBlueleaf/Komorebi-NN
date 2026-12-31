@@ -103,7 +103,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
         if (
             !nn::alone(movement, kLeftA) ||
             !nn::bring_keys(
-                movement, p, blocks[n], base, words, kWords, kReadyA, before
+                movement, p, blocks[n], base, words, kWords, kReadyA, kOwned, before
             ) ||
             !nn::leave(movement, kLeftA, kLeftB)
         ) {
@@ -126,7 +126,20 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
             ends_command();
         }
         nn::Ready ready{
-            kWords, kReadyA, kReadyB, kPacked, kSummed, kCame, kMade, kStepped
+            kWords,
+            kReadyA,
+            kReadyB,
+            kPacked,
+            kSummed,
+            kCame,
+            kMade,
+            kStepped,
+            0,
+            0,
+            0,
+            0,
+            0,
+            kOwned
         };
         if (!nn::make_attention(
             compute,

@@ -121,14 +121,14 @@ namespace nn {
             }
         }
 
-        // ---- products into Dst from tile `to` on ----
+        // ---- products into Dst from tile `to` on: `down` rows, `across` columns ----
 
         // Math's part is that of the call's phases; unpack's is the same for all.
         // HiFi2's is inline, the others a call away.
         template <MathFidelity phases>
-        void begin_at(bool turned, uint32_t across, uint32_t inner) {
+        void begin_at(bool turned, uint32_t across, uint32_t inner, uint32_t down = 1) {
             mm_no_mop_init_short_fidelity<phases>(
-                left_, right_, turned, across, 1, inner
+                left_, right_, turned, across, down, inner
             );
         }
 
@@ -139,21 +139,22 @@ namespace nn {
             uint32_t to,
             bool turned,
             uint32_t across,
-            uint32_t inner
+            uint32_t inner,
+            uint32_t down = 1
         ) {
             matmul_block_no_mop_fidelity<phases>(
-                left_, right_, a, b, to, turned, across, 1, inner
+                left_, right_, a, b, to, turned, across, down, inner
             );
         }
 
         // One for all products: it is far longer than a call.
         __attribute__((noinline, noclone)) void begin_common(
-            bool turned, uint32_t across, uint32_t inner
+            bool turned, uint32_t across, uint32_t inner, uint32_t down = 1
         ) {
-            begin_at<MathFidelity::HiFi2>(turned, across, inner);
+            begin_at<MathFidelity::HiFi2>(turned, across, inner, down);
         }
 
-        __attribute__((noinline, noclone)) void begin_other(
+        __attribute__((noinline, noclone, cold)) void begin_other(
             bool turned, uint32_t across, uint32_t inner
         ) {
             if (fidelity_ == kHiFi3) {

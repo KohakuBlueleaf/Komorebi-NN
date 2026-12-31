@@ -238,6 +238,11 @@ namespace nn::plan {
 
     // Lays `p` out in `arena` bytes; false: it does not fit.
     inline bool lay_out(Attention& p, uint32_t arena) {
+        // Not of a causal head, whose rows see different parts of a step, nor where a
+        // core has so few rows that the ones beside would wait for it.
+        p.hands_norms = (
+            p.short_limit >= 0 && !p.causal && p.chain > 1 && p.block_rows > 2
+        );
         uint64_t at = 0;
         const auto place = [&](uint32_t& where, uint64_t bytes) {
             where = static_cast<uint32_t>(at);
@@ -262,6 +267,7 @@ namespace nn::plan {
         place(p.at_lse, p.lse != 0 ? rows * kSumBytes : 0);
         place(p.at_line, p.lse != 0 ? rows * kLineBytes : 0);
         place(p.at_norm, kSumBytes);
+        place(p.at_norms, kNormPlaces * sizeof(NormPlace));
         return at <= arena;
     }
 

@@ -22,7 +22,8 @@ class Kernels(
 
     # The command's block; of an attention, then blocks of its mask.
     words: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
-    # Tokens: parts of a, of b; a bias, by which mover makes it; sums packed, whole (an
+    # Tokens: parts of a, of b; a bias, by which mover makes it (an attention's `bias_a`:
+    # a step of keys that mover A read, not a core beside); sums packed, whole (an
     # attention's: a row's state, to be handed on), come; a chunk that compute selected
     # for its row (`words` says that its source tiles are here); what is added; an
     # attention's result (of its gradients, one of the two places for them); a product's
@@ -30,7 +31,7 @@ class Kernels(
     ready_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
     ready_b: km.L1[km.u32, 16, 4] = km.own(push="mover_b", raw=True)
     bias: km.L1[km.u32, 2, 4] = km.own(push="mover_b", raw=True)
-    bias_a: km.L1[km.u32, 2, 4] = km.own(push="mover_a", raw=True)
+    bias_a: km.L1[km.u32, 16, 4] = km.own(push="mover_a", raw=True)
     packed: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
     stepped: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
     selected: km.L1[km.u32, 2, 4] = km.own(push="pack", raw=True)
@@ -202,6 +203,7 @@ class Kernels(
                     get_write_ptr(flow) + command.a6 * nn::kFlowLine,
                     words,
                     ready_a,
+                    bias_a,
                     before
                 ) && nn::leave(movement, left_a, left_b);
             """,
@@ -210,6 +212,7 @@ class Kernels(
                 self.flow,
                 self.words,
                 self.ready_a,
+                self.bias_a,
                 self.left_a,
                 self.left_b,
             ],
@@ -223,7 +226,8 @@ class Kernels(
                 {a_bf16, factor_a}, {b_bf16, factor_b}, b_bfp8, b_bfp4, sums
             };
             static constexpr nn::Ready kReady{
-                words, ready_a, ready_b, packed, summed, came, made, stepped
+                words, ready_a, ready_b, packed, summed, came, made, stepped,
+                0, 0, 0, 0, 0, bias_a
             };
             nn::make_attention(
                 compute,
@@ -238,6 +242,7 @@ class Kernels(
                 self.words,
                 self.ready_a,
                 self.ready_b,
+                self.bias_a,
                 self.packed,
                 self.stepped,
                 self.summed,

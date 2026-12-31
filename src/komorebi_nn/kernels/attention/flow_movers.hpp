@@ -39,6 +39,10 @@ namespace nn {
         noc_async_read_set_trid(0);
     }
 
+    inline volatile tt_l1_ptr NormPlace& norm_at(uint32_t at) {
+        return *reinterpret_cast<volatile tt_l1_ptr NormPlace*>(at);
+    }
+
     // The words cores wake one another with, those of this command.
     template <typename Core>
     class FlowWords {
@@ -88,12 +92,14 @@ namespace nn {
             FlowSights& steps,
             FlowWords<Core>& words,
             uint32_t arena,
-            uint32_t ready
+            uint32_t ready,
+            uint32_t owned = 0
         ) :
             p_(p),
             words_(words),
             arena_(arena),
             ready_(ready),
+            owned_(owned),
             asked_(steps),
             landed_(steps),
             told_(steps),
@@ -101,6 +107,9 @@ namespace nn {
             lands_(next_own(landed_)),
             tells_(next(told_)) {
             core.produce(ready);
+            if (!kValues) {
+                core.produce(owned);
+            }
         }
 
         bool done() const {
@@ -112,6 +121,12 @@ namespace nn {
 
         // Asks for all there is a place for, before compute is told of any.
         void begin() {
+            if (!kValues && p_.hands_norms) {
+                for (uint32_t i = 0; i < kNormPlaces; ++i) {
+                    norm_at(arena_ + norm_place(p_, i)).block = 0;
+                }
+                tell_owned({});
+            }
             while (asks_ && ask()) {
                 ;
             }
@@ -317,8 +332,25 @@ namespace nn {
             if (!kValues) {
                 words_.set(kFlowOwn, own_);  // for mover B
             }
+            const Band& keys = at.keys;
+            const bool last = (
+                keys.first + keys.count == p_.keys &&
+                (at.step + 1) * kStep >= keys.count
+            );
+            const OwnStep own{keys.count, at.step, last, 0};
             lands_ = next_own(landed_);
+            tell_owned(own);
             return true;
+        }
+
+        // Compute makes the norm of the step; and where the next one is.
+        void tell_owned(OwnStep own) {
+            if (!kValues && p_.hands_norms) {
+                own.next = lands_ ? landed_.block : kNoBlock;
+                *l1_words(get_write_ptr(owned_)) = own.word();
+                invalidate_l1_cache();
+                cb_push_back(owned_, 1);  // two blocks' steps have room
+            }
         }
 
         static uint32_t tag_of(const FlowSteps& at) {
@@ -396,7 +428,7 @@ namespace nn {
 
         const Attention& p_;
         FlowWords<Core>& words_;
-        const uint32_t arena_, ready_;
+        const uint32_t arena_, ready_, owned_;
         FlowSteps asked_, landed_, told_;
         bool asks_, lands_, tells_;
         uint32_t at_ = 0;                       // tiles asked for of what is next
@@ -508,6 +540,12 @@ namespace nn {
             return side == kBefore ? rank_ - p_.across : rank_ + p_.across;
         }
 
+        __attribute__((noinline)) void write(
+            uint32_t side, uint32_t from, uint32_t to, uint32_t bytes
+        ) const {
+            noc_async_write(from, words_.noc_of(beside(side), to), bytes);
+        }
+
         bool hand_on(uint32_t side) {
             Way& way = ways_[side];
             const FlowSteps& at = way.at;
@@ -517,27 +555,33 @@ namespace nn {
             }
             if (!way.sent) {
                 // as soon as it is there itself, whatever comes from this side
+                const uint32_t norm = (
+                    arena_ + norm_place(p_, at.place() * kBlockSteps + at.step)
+                );
                 const bool there = (
                     at.mine
-                        ? values_.own() >= at.own && words_.told(kFlowOwn) >= at.own
+                        ? values_.own() >= at.own && words_.told(kFlowOwn) >= at.own &&
+                            (!p_.hands_norms || norm_at(norm).block == at.block + 1)
                         : words_.told(kFlowCame + kSides - 1 - side) >= way.came
                 );
                 const uint32_t number = at.number_at(side);
                 if (!there || words_.told(kFlowRoom + side) <= number) {
                     return false;
                 }
-                const uint32_t from = arena_ + step_place(p_, at.place(), at.step);
-                const uint32_t to = (
-                    arena_ + step_place(p_, number % kKeySlots, at.step)
-                );
+                const uint32_t slot = number % kKeySlots;
                 const uint32_t keys = step_keys(at.keys.count, at.step * kStep);
                 NN_EVENT(kCast, at.number);
                 noc_async_write_set_trid(kTagPass);
-                noc_async_write(
-                    from,
-                    words_.noc_of(beside(side), to),
+                write(
+                    side,
+                    arena_ + step_place(p_, at.place(), at.step),
+                    arena_ + step_place(p_, slot, at.step),
                     keys * (uint32_t(p_.head) + p_.value) * kBf16Tile
                 );
+                if (p_.hands_norms) {
+                    const uint32_t place = slot * kBlockSteps + at.step;
+                    write(side, norm, arena_ + norm_place(p_, place), 4);
+                }
                 noc_async_write_set_trid(0);
                 way.sent = true;
                 return true;
@@ -944,6 +988,7 @@ namespace nn {
         uint32_t flow,
         uint32_t words,
         uint32_t ready,
+        uint32_t owned,
         const Before& before
     ) {
         NN_PART();
@@ -963,7 +1008,7 @@ namespace nn {
         }
         FlowWords<Core> told(core, flow);
         FlowSights steps(p, here);
-        Bringer<Core, false> keys(core, p, steps, told, arena, ready);
+        Bringer<Core, false> keys(core, p, steps, told, arena, ready, owned);
         const auto heads = [&](uint32_t number) {
             nn_run run;
             nn_run_of(&p, here.line, number, &run);

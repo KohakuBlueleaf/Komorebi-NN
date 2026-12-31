@@ -104,6 +104,22 @@ namespace nn {
         }
     };
 
+    // One line of the chain reads a step. Of a causal head that whose rows see most:
+    // all that need the step lie beside it. Else the steps of a block are read all
+    // along the chain, by other lines in each block. `block`: of the run.
+    inline uint32_t reader_of(
+        const Flow& p, const FlowRun& run, uint32_t block, uint32_t step
+    ) {
+        const uint32_t many = run.high - run.low;
+        if (p.causal) {
+            return nn_falls(&p, run.number) ? run.low : run.high - 1;
+        }
+        const uint32_t in = (
+            many / 2 + block + nn_part(many, p.block_keys / kStep, step)
+        );
+        return run.low + in % many;
+    }
+
     // A core's runs, and the keys that the lines beside it see of them. A mover's walks
     // over the steps share these: to work a run out takes longer than to take a step.
     class FlowSights {
@@ -200,7 +216,6 @@ namespace nn {
             } else if (++step * kStep >= keys.count) {
                 step = 0;
                 ++block;
-                turn_ = turn_ + 1 == run.high - run.low ? 0 : turn_ + 1;
                 keys = all_.keys.block(block - first_[kSides]);
             }
             queries = false;
@@ -238,24 +253,15 @@ namespace nn {
             }
             queries = true;
             at_ = 0;
-            turn_ = (run.high - run.low) / 2;
             ends = seen_[kSides] == 0;
             return true;
         }
 
-        // One line of the chain reads a step. Of a causal head that whose rows see
-        // most: all that need the step lie beside it. Else the steps of a block are
-        // read all along the chain, by other lines in each block.
         void find_reader() {
-            const Flow& p = all_.keys.p;
-            const uint32_t many = run.high - run.low, line = all_.keys.here.line;
-            uint32_t reader = run.low;
-            if (p.causal) {
-                reader = nn_falls(&p, run.number) ? run.low : run.high - 1;
-            } else if (many > 1) {
-                const uint32_t in = turn_ + nn_part(many, p.block_keys / kStep, step);
-                reader += in < many ? in : in - many;
-            }
+            const uint32_t line = all_.keys.here.line;
+            const uint32_t reader = (
+                reader_of(all_.keys.p, run, block - first_[kSides], step)
+            );
             mine = reader == line;
             own += mine;
             from[kBefore] = reader < line;
@@ -265,9 +271,8 @@ namespace nn {
         }
 
         FlowSights& all_;
-        uint32_t next_ = 0;  // run
-        uint32_t turn_ = 0;  // the line of a chain that a block begins with
-        uint32_t at_ = 0;    // key tile of the core's that the step begins
+        uint32_t next_ = 0;               // run
+        uint32_t at_ = 0;                 // key tile of the core's that the step begins
         uint32_t seen_[kSides + 1] = {};  // of them, by the sides and here
         // by the sides and here, the number of the run's first block, and the next's
         uint32_t first_[kSides + 1] = {}, after_[kSides + 1] = {};

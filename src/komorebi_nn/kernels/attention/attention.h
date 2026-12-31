@@ -144,7 +144,8 @@ namespace nn {
         Weights weights;
         uint8_t head, value;  // tiles across: of q and k, of v
         uint8_t fidelity;
-        uint8_t slots_q;  // runs whose queries are held
+        uint8_t slots_q;      // runs whose queries are held
+        uint8_t hands_norms;  // a step's keys go along a chain with their norm
 
         // L1, in bytes from the arena's start.
         uint32_t at_q, at_k, at_p, at_state, at_sum, at_out;
@@ -155,12 +156,46 @@ namespace nn {
         uint32_t at_kept, at_masks;  // P after dropout; two slots of mask tiles
         uint32_t at_table, at_row;   // with a raw mask: its heads' RowTable; its rows
         uint32_t at_norm;            // a tile the largest norm of rows is read from
+        uint32_t at_norms;           // NormPlaces
         // The short form takes a block of keys while the bits of the largest |q row|^2
         // and |k row|^2, fp32 shifted right by 8, add to at most this; -1: never.
         int32_t short_limit;
     };
 
     static_assert(sizeof(Attention) <= kBlockBytes);
+
+    // The largest |row|^2 of a step of keys, by slot and step.
+    struct NormPlace {
+        uint32_t bits;     // fp32, or kNotMade
+        uint32_t block;    // the core made it: of its block of that number, and 1
+        uint32_t none[2];  // a write to another core needs 16 bytes' alignment
+    };
+
+    constexpr uint32_t kNormPlaces = kKeySlots * kBlockSteps;
+    constexpr uint32_t kNotMade = 0x7FFFFFFF;  // who needs it makes it
+
+    // What mover A tells compute of a step of keys that the core has read itself.
+    struct OwnStep {
+        uint32_t keys, step;  // of its block; which of its steps
+        bool last;            // it has the head's last key
+        uint32_t next;        // the block of the next such step, by its number
+
+        uint32_t word() const {
+            return keys | step << 4 | uint32_t(last) << 8 | next << 16;
+        }
+
+        static OwnStep of(uint32_t word) {
+            return {word & 15, word >> 4 & 15, (word >> 8 & 1) != 0, word >> 16};
+        }
+    };
+
+    constexpr uint32_t kNoBlock = 0xFFFF;
+    static_assert(kStep * kBlockSteps < 16);
+
+    // Place `place`: slot kBlockSteps + step.
+    inline uint32_t norm_place(const Attention& p, uint32_t place) {
+        return p.at_norms + place * sizeof(NormPlace);
+    }
 
     constexpr uint32_t kTurnBytes = 8 * kBf16Tile;  // a slot's turn tiles
 

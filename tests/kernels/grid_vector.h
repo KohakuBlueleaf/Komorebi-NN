@@ -88,7 +88,9 @@ namespace nn::vec {
         for (uint32_t i = 0; i < 128 * bands; ++i) {
             const float v = fixed ? kUnity : grid::dst()[3][i / 32 * 32];
             float& s = grid::dst()[tile][i];
-            s = power_of(std::min(s * mine->scale + v, 700.0f));
+            // as the kernel's two ways: only that of few rows has a bound above
+            const bool most = bounded || bands <= kBands / 2;
+            s = power_of(std::min(s * mine->scale + v, most ? 700.0f : INFINITY));
         }
     }
 

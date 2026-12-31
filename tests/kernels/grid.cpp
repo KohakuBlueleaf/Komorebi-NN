@@ -158,6 +158,8 @@ namespace {
         uint32_t heads, queries, keys;
         bool causal = false, with_lse = false, drops = false;
         uint32_t cores = kMost;
+        uint32_t width = 64;
+        bool chained = false;  // norms go along its chains
     };
 
     // Calls that models make, on a whole grid. The first trials.
@@ -174,6 +176,21 @@ namespace {
 
     // From this trial on: every small call, on few cores and on a whole grid.
     constexpr uint32_t kSmall = 100000;
+
+    // From this one on: heads whose keys' norms go from core to core, some of whose
+    // cores have queries too large for the short form.
+    constexpr uint32_t kChained = 200000;
+
+    Given chained_call(uint32_t at) {
+        std::mt19937 random(at);
+        Given g{1 + uint32_t(random() % 3)};
+        g.queries = 32 * (4 + random() % 9) - random() % 32;
+        g.keys = 32 * (16 + random() % 20) - random() % 32;
+        g.width = random() % 3 != 0 ? 128 : 64;
+        g.cores = 4 + random() % 20;
+        g.chained = true;
+        return g;
+    }
 
     Given small_call(uint32_t at) {
         const auto one_of = [&](std::initializer_list<uint32_t> of) {
@@ -234,7 +251,7 @@ namespace {
         c.queries = one_of({1, 1, 7, 32, 64, 77, 130, 200});
         c.keys = one_of({1, 20, 32, 77, 96, 128, 300, 512, 700, 1024, 4096});
         c.width = one_of({32, 64, 40});
-        c.value = one_of({32, 64, 64, 96});
+        c.value = one_of({32, 64, 64, 96, 128});
         c.kind = Call::Kind(random() % Call::kKinds);
         c.with_lse = random() % 2;
         c.drops = random() % 4 == 0;
@@ -243,7 +260,7 @@ namespace {
             c.heads = usual->heads;
             c.queries = usual->queries;
             c.keys = usual->keys;
-            c.width = c.value = 64;
+            c.width = c.value = usual->width;
             c.kind = usual->causal ? Call::kCausal : Call::kPlain;
             c.with_lse = usual->with_lse;
             c.drops = usual->drops;
@@ -264,12 +281,25 @@ namespace {
         const float size = one_of({1, 1, 3});
         fill(c.q, c.batch, size, random);
         fill(c.k, c.batch, size, random);
-        if (random() % 3 == 0) {  // one key's scores are large: a core of many has it
+        // One key's scores are large: a core of many has it. Where norms go along
+        // chains its powers are past fp32 in the short form.
+        const bool chained = usual != nullptr && usual->chained;
+        if (random() % 3 == 0 || (chained && random() % 2 == 0)) {
+            const float times = chained ? 400 : 40;
             const uint32_t token = random() % c.keys;
             for (uint32_t i = 0; i < c.width; ++i) {
                 uint8_t* const at = c.k.at(0, 0, token, i);
-                const uint32_t bits = std::bit_cast<uint32_t>(40 * read16(at));
+                const uint32_t bits = std::bit_cast<uint32_t>(times * read16(at));
                 std::memcpy(at, reinterpret_cast<const uint8_t*>(&bits) + 2, 2);
+            }
+        }
+        if (chained) {
+            for (uint32_t i = random() % c.queries; i < c.queries; ++i) {
+                for (uint32_t d = 0; d < c.width; ++d) {
+                    uint8_t* const at = c.q.at(0, 0, i, d);
+                    const uint32_t bits = std::bit_cast<uint32_t>(6 * read16(at));
+                    std::memcpy(at, reinterpret_cast<const uint8_t*>(&bits) + 2, 2);
+                }
             }
         }
         fill(c.v, c.batch, 1, random);
@@ -338,6 +368,11 @@ namespace {
         if (usual == nullptr && random() % 3 != 0) {
             recut(c.p, cores, random);
         }
+        if (chained) {
+            do {
+                recut(c.p, cores, random);
+            } while (!c.p.hands_norms || c.p.lines < 3 || c.p.pieces < 3);
+        }
         if (c.p.weights.masked) {  // what a map makes of the mask before
             const uint32_t wide = (c.keys + 31) / 32;
             const uint32_t rows = c.kind == Call::kFull ? c.queries : 32;
@@ -387,7 +422,7 @@ namespace {
                         const double want = sum == 0 ? 0 : row[d] / sum * times;
                         const double got = read16(c.out.at(b, h, i, d));
                         const double off = std::fabs(got - want);
-                        most = off <= most ? most : off;  // a NaN stays
+                        most = off > most || off != off ? off : most;  // a NaN stays
                     }
                     if (c.p.lse != 0) {
                         const uint32_t line = (b * c.heads + h) * c.p.rows + i / 32;
@@ -403,7 +438,7 @@ namespace {
                         const double off = (
                             sum == 0 ? got != 1e30f : std::fabs(got - want) / 10
                         );
-                        most = off <= most ? most : off;
+                        most = off > most || off != off ? off : most;
                     }
                 }
             }
@@ -539,7 +574,7 @@ int main(int count, char** given) {
         std::mt19937 random(first + trial);
         g_next = 4096;
         const uint32_t at = first + trial;
-        const Given few = small_call(at - kSmall);
+        const Given few = (at >= kChained ? chained_call(at) : small_call(at - kSmall));
         const Given* usual = (
             at >= kSmall
                 ? &few

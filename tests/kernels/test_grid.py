@@ -105,6 +105,8 @@ def test_the_rings_hold_what_is_waited_for():
         *[(0, 5), (5, 5), (10, 10), (20, 10), (30, 10)],
         # small calls as they are dealt: on a whole grid, on one core and on a few
         *[(100000, 64), (100256, 64), (100512, 64), (101280, 64)],
+        # norms of keys that go from core to core, not needed by all of them
+        *[(200000, 40), (200100, 40)],
     ],
 )
 def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
@@ -195,6 +197,8 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
         ),
         # the keys past the last count
         ("attend.hpp", "tail_ = p_.rest;", ""),
+        # two rows that do not see the same keys share their sums of P
+        ("attend.hpp", "parts[0].end == parts[1].end", "true"),
         # compute is told of values whose rows past the last key are not zeroed yet
         (
             "flow_movers.hpp",
@@ -209,4 +213,30 @@ def test_every_cpu_ends_and_every_number_is_right(made, first, trials):
 )
 def test_it_sees_a_wait_that_is_missing(made, tmp_path, file, text, other):
     code, said = ran(build(tmp_path, (file, text, other), made), 200)
+    assert code == 1, said
+
+
+@pytest.mark.parametrize(
+    "file, text, other",
+    [
+        # a core that has left the short form makes no norm, and tells nobody
+        (
+            "attend.hpp",
+            "while (owned_next_ == block) {",
+            "while (owned_next_ == block && short_) {",
+        ),
+        # it says that the keys it has not looked at are small
+        ("attend.hpp", "word = kNotMade;", "word = 0;"),
+        # a step goes on before its norm is made
+        ("flow_movers.hpp", "norm_at(norm).block == at.block + 1", "true"),
+        # the norm of an earlier block's step in the same place is taken for its own
+        (
+            "flow_movers.hpp",
+            "norm_at(norm).block == at.block + 1",
+            "norm_at(norm).block",
+        ),
+    ],
+)
+def test_it_sees_a_norm_that_is_missing(made, tmp_path, file, text, other):
+    code, said = ran(build(tmp_path, (file, text, other), made), 200, 200000)
     assert code == 1, said
