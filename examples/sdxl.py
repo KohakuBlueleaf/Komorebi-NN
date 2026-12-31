@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--model", default="KBlueLeaf/Kohaku-XL-Zeta")
     parser.add_argument("--steps", type=int, default=28)
     parser.add_argument(
-        "--compile", action="store_true", help="torch.compile the U-Net"
+        "--compile", action="store_true", help="torch.compile the U-Net's blocks"
     )
     args = parser.parse_args()
 
@@ -25,7 +25,7 @@ def main():
         args.model, dtype=torch.bfloat16
     ).to(args.device)
     if args.compile:
-        pipe.unet = torch.compile(pipe.unet)
+        pipe.unet.compile_repeated_blocks()  # traced once a kind, not once a block
 
     for seed in range(2):
         began = time.perf_counter()

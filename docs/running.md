@@ -69,6 +69,21 @@ Load a checkpoint into new tensors, or start again. `torch.tt.synchronize()` rai
 When the cores do not leave the kernel, or the next kernels cannot be loaded, the run is over: a line says so, and every
 later call raises. A program that makes no call and waits for none is not told before its next one.
 
+## The first step of a compiled model
+
+`torch.compile` traces the whole model at its first call, and for a large one that is most of the wait: of 20 s for
+SDXL's U-Net the device's own part is half a second. A model made of many blocks of one kind need not be traced whole.
+diffusers' `compile_repeated_blocks()` compiles each such block, and those that are alike share one trace; in a model of
+your own call `block.compile()` on each. SDXL's U-Net in bf16, a step with guidance at 1024 x 1024, one P150A:
+
+| | First step, s | Every other, ms |
+|---|---:|---:|
+| eager | 0.4 | 173 |
+| `torch.compile(unet)` | 20 | 146 |
+| `unet.compile_repeated_blocks()` | 2.1 | 142 |
+
+What lies between the blocks runs in eager then, and nothing is joined over a block's end.
+
 ## An RMS norm written out
 
 Many models write their RMS norm in single steps, transformers' `LlamaRMSNorm` among them. In eager each step is a call
