@@ -113,7 +113,7 @@ a, b = (t.detach().cpu().double().requires_grad_() for t in (h, g))
 | 64 x 512 | 10 | 9 | 9 |
 | 512 x 1280 | 12 | 27 | 17 |
 | 2048 x 5120 | 165 | 304 | 201 |
-| 64 x 512, with the backward | 141 | 118 | 175 |
+| 64 x 512, with the backward | 95 | 75 | 104 |
 | 2048 x 5120, with the backward | 681 | 846 | 651 |
 
 The small ones are the host's time to give the command; the card is done sooner. The class follows itself here; between
