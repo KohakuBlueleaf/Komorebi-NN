@@ -23,8 +23,8 @@ namespace nn {
         NN_SPAN_OF(kTaken, command.sequence);
         for (uint32_t left = command.a5; left != 0; left &= left - 1) {
             const uint32_t back = __builtin_ctz(left);
-            NN_SPAN_OF(kBefore, command.sequence - back);
-            if (!km::wait_left(core, command.sequence - back)) {
+            NN_SPAN_OF(kBefore, km::sequence_before(command.sequence, back));
+            if (!km::wait_left(core, command, back)) {
                 return false;
             }
         }

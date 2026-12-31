@@ -13,6 +13,7 @@ extern "C" {
 #include "kmx.h"
 #include "kmx_layout.h"
 }
+#include "komorebi/device/core/km_command.hpp"
 #include "../../../src/komorebi_nn/native/queue/abi.h"
 #include "../kernels/calls/calls.h"
 #include "../../../src/komorebi_nn/kernels/exchange/exchange.h"
@@ -53,8 +54,9 @@ namespace {
         km_command_t command;
         uint32_t handle;
         int step = 0;
-        uint32_t turn = 0;  // which command it is, from 1
-        int slow = 0;       // turns it still sleeps
+        uint32_t turn = 0;    // which command it is, from 1
+        uint32_t number = 0;  // the dispatcher's for it
+        int slow = 0;         // turns it still sleeps
         std::vector<uint8_t> out;
         uint32_t result = 0;
         bool late = false;
@@ -66,6 +68,10 @@ namespace {
     std::deque<kmx_event> events;
     uint32_t own;  // the program of a class (CALL_OWN on) on the cores; 0: the others
     uint32_t next_handle, given;
+    constexpr uint32_t kDepth = 32;  // the ring's
+    uint32_t number;                 // the last command's
+    uint32_t others;                 // the session's commands counted in it
+    uint32_t left[kDepth];           // a slot's: the last command there that all left
     alignas(64) uint8_t blocks[KNQ_REGION_BYTES];
 
     uint8_t* page(uint32_t card, uint32_t address, uint32_t bytes, uint64_t number) {
@@ -225,10 +231,21 @@ namespace {
                 handler != CALL_STAMP
             )
         );
-        return chains && std::any_of(jobs.begin(), jobs.end(), [&](const Job& one) {
-            const uint32_t back = job.turn - one.turn;
-            return one.turn < job.turn && back < 32 && c.a5 >> back & 1;
-        });
+        for (uint32_t bits = chains ? c.a5 : 0; bits != 0; bits &= bits - 1) {
+            const uint32_t before = (
+                km::sequence_before(job.number, __builtin_ctz(bits))
+            );
+            const uint32_t word = left[before % kDepth];
+            if (word != before && word != km::sequence_in_slot(before, kDepth)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // An event's word of a command's number.
+    uint32_t told(const Job& job) {
+        return (job.number & KM_EVENT_SEQUENCE_MASK) << KM_EVENT_SEQUENCE_SHIFT;
     }
 
     void advance() {
@@ -264,6 +281,7 @@ namespace {
         if (job.step == 0 && (load ? at != 0 : theirs != own)) {
             const uint32_t why = load ? KMX_REJECT_BUSY : 13u;  // as the dispatcher's
             events.push_back({job.handle, KM_EVENT_REJECTED, why, 0});
+            left[job.number % kDepth] = job.number;
             jobs.erase(jobs.begin() + at);
             return;
         }
@@ -274,8 +292,7 @@ namespace {
         if (job.step == 0 && (deaf || (load && program < CALL_OWN && sim->stuck))) {
             sim->failed = 1;   // no command runs any more
             if (dice() % 2) {  // its last word, which the thread may not read
-                const uint32_t number = (job.turn + 5) << KM_EVENT_SEQUENCE_SHIFT;
-                events.push_back({job.handle, KM_EVENT_TIMEOUT, number, 0});
+                events.push_back({job.handle, KM_EVENT_TIMEOUT, told(job), 0});
             }
             return;
         }
@@ -290,8 +307,8 @@ namespace {
         if (++job.step == 4) {
             const uint32_t kind = job.late ? KM_EVENT_TIMEOUT : KM_EVENT_DONE;
             const bool result = (job.command.hdr >> 8) & KM_FLAG_RESULT;
-            const uint32_t number = (job.turn + 5) << KM_EVENT_SEQUENCE_SHIFT;
-            events.push_back({job.handle, kind, number, result ? job.result : 77});
+            events.push_back({job.handle, kind, told(job), result ? job.result : 77});
+            left[job.number % kDepth] = job.number;
             jobs.erase(jobs.begin() + at);
         }
     }
@@ -328,13 +345,25 @@ void kmx_command(
 }
 
 int kmx_submit(const km_command_t* command, uint32_t* handle) {
-    if (jobs.size() >= 32) {
+    if (jobs.size() >= kDepth) {
         return KMX_FULL;
     }
+    for (; others != sim->others; ++others) {  // the session's, done meanwhile
+        number = km::sequence_after(number);
+        left[number % kDepth] = number;
+    }
+    const uint32_t next = km::sequence_after(number);
     *handle = ++next_handle;
+    for (const Job& one : jobs) {
+        if (one.number % kDepth == next % kDepth) {  // its slot is not free: refused
+            events.push_back({*handle, KM_EVENT_REJECTED, KMX_REJECT_BUSY, 0});
+            return KMX_OK;
+        }
+    }
     jobs.emplace_back().command = *command;
     jobs.back().handle = *handle;
     jobs.back().turn = ++given + sim->others;
+    jobs.back().number = number = next;
     // often long enough for the host to give the next ones meanwhile
     jobs.back().slow = dice() % 4 == 0 ? dice() % 100000 : 0;
     return KMX_OK;
@@ -365,6 +394,11 @@ void kmx_progress(uint32_t) {
 uint32_t sim_card(SimCard* card) {
     sim = card;
     dice.seed(card->seed);
+    number = card->first_number;
+    for (uint32_t back = 0; back < kDepth; ++back) {
+        const uint32_t before = back == 0 ? number : km::sequence_before(number, back);
+        left[before % kDepth] = before;
+    }
     km_command_t serve = {};
     const auto status = reinterpret_cast<uint64_t>(card->status);
     serve.hdr = KNQ_HANDLER_SERVE;

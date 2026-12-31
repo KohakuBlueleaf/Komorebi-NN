@@ -348,7 +348,12 @@ static int others_done(const queue_t* queue, entry_t* entry) {
 static int start(queue_t* queue) {
     const uint32_t last = queue->taken;
     for (uint32_t number = queue->done + 1u; number != last + 1u; number++) {
-        if (queue->waiting == 0u || queue->running >= queue->most) {
+        /* one call less than the ring has places: where the numbers of the commands go
+         * round one place is left out, and a command finds its own taken else */
+        if (
+            queue->waiting == 0u || queue->running >= queue->most ||
+            number - queue->done >= KNQ_WINDOW
+        ) {
             return KMX_OK;
         }
         entry_t* entry = &queue->entry[number % KNQ_WINDOW];
@@ -393,6 +398,24 @@ static int start(queue_t* queue) {
     return KMX_OK;
 }
 
+/* Whether a command's number (its low bits, of the event) says that it is the `turn`-th
+ * that this thread gave: so many are ahead of it as of every other. Where the count of
+ * 32 bits goes round the dispatcher leaves 0 out, one more is ahead of those that
+ * follow, and some of those before may end after them. */
+static int in_turn(queue_t* queue, uint32_t number, uint32_t turn) {
+    const uint32_t mask = KM_EVENT_SEQUENCE_MASK, ahead = (number - turn) & mask;
+    if (
+        queue->ahead == ~0u ||
+        (number - 1u < FLIGHT && ahead == ((queue->ahead + 1u) & mask))
+    ) {
+        queue->ahead = ahead;
+    }
+    return (
+        ahead == queue->ahead ||
+        (number > mask - FLIGHT && ahead == ((queue->ahead - 1u) & mask))
+    );
+}
+
 /* Takes one event if there is one: KMX_OK, KMX_NONE, or KMX_BAD (broken). */
 static int event(queue_t* queue) {
     kmx_event got;
@@ -421,12 +444,10 @@ static int event(queue_t* queue) {
         /* another's command between ours, or one of ours not taken: the distances that
          * the cores go by are wrong */
         const uint32_t turn = queue->entry[number % KNQ_WINDOW].turn;
-        const uint32_t ahead = (
-            ((got.auxiliary >> KM_EVENT_SEQUENCE_SHIFT) - turn) & KM_EVENT_SEQUENCE_MASK
+        const uint32_t low = (
+            (got.auxiliary >> KM_EVENT_SEQUENCE_SHIFT) & KM_EVENT_SEQUENCE_MASK
         );
-        if (queue->ahead == ~0u) {
-            queue->ahead = ahead;
-        } else if (queue->ahead != ahead) {
+        if (!in_turn(queue, low, turn)) {
             return broken(queue, KNQ_BROKEN_ORDER, number);
         }
     }

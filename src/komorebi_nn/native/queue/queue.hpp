@@ -251,13 +251,13 @@ namespace knn {
             uint64_t peak = 0;
             std::deque<Span> spans;
             uint64_t span_id = 0;   // the first of `spans`
-            uint32_t commands = 0;  // given to this card
+            uint64_t commands = 0;  // given to this card
             uint32_t flows = 0;     // of them, those whose cores wake one another
             uint64_t flow_calls[KNQ_FLOWS] = {};  // the last calls of these
 
             // What this card did in call n, at n % KNQ_WINDOW.
             struct Part {
-                uint32_t turn = 0;   // which of its commands; 0: none
+                uint64_t turn = 0;   // which of its commands; 0: none
                 uint32_t after = 0;  // none: the calls it waited for, as KNQ_E_AFTER
                 // bit d: the card's d-th command before it is left by all its cores
                 // once this one is (0 where the thread waited: not known here)

@@ -33,7 +33,7 @@ a card only when these are done:
 2. the same calls on **every** card, when *n* itself works on other cards' memory, or when one
    of them did (so no card uses pages that another is still writing);
 3. every earlier call that used memory now part of a storage *n* writes for the first time;
-4. call *n* - 32 and all before it, on that card.
+4. call *n* - 31 and all before it, on that card.
 
 Everything else may run at the same time and end in any order. The
 unit is the storage: two calls that write different parts of one storage run one after
@@ -63,7 +63,10 @@ every core takes them one after another by itself (Komorebi's `ordered=True`). A
 (`nn::wait_before`); what is the core's own they prepare before that. The queue writes into the
 command which of the card's commands before it those are, as distances: bit *d* for the *d*-th
 before it. A core reads from the first core of its row whether every core has left that command, its
-writes acknowledged. A command whose cores write into one another's memory (`exclusive`) waits so
+writes acknowledged. The dispatcher numbers the commands in 32 bits and leaves out 0 when they go round,
+after some hours of a full queue; `km::wait_left` counts the distance across that, the thread's check of the
+order (`in_turn`) too, and since a place of the ring is left out with the number, one call less than the ring
+has places is in flight (rule 4). A command whose cores write into one another's memory (`exclusive`) waits so
 for all before it. A command that one of these has itself waited for is not asked for again
 (`Queue::before`). What is done on another card (rule 2) no core sees: for that the thread waits,
 and with it what comes after, while the cores still wait for this card's commands by themselves. So

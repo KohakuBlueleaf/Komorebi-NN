@@ -39,6 +39,28 @@ def test_random_calls_equal_their_replay(made, cards, seed, first):
     queue.close()
 
 
+@pytest.mark.parametrize("cards", [1, 2])
+def test_the_numbers_go_round_under_a_full_window(made, cards):
+    """As many commands in flight as there can be where the dispatcher's count of 32 bits
+    goes round: it leaves 0 out, and with it a place of its ring."""
+    probe, library, folder = made
+    for seed in range(8):
+        queue = builds.simulated(
+            probe, library, folder, cards, seed, 2**32 - 100, bank=1 << 19
+        )
+        outs = [queue.empty(1, True) for _ in range(40)]
+        for word in range(400):
+            queue.fill(outs[word % 40], word)
+        queue.wait(queue.last())
+        got = np.empty(1024, np.uint32)
+        for at, out in enumerate(outs):
+            queue.download(out, 0, got.view(np.uint8))
+            assert out.failure() is None and (got == 360 + at).all()
+        assert queue.lost() == ""
+        outs.clear()
+        queue.close()
+
+
 def test_several_threads_give_calls(made):
     """Four host threads with tensors of their own on one queue: each one's replay."""
     probe, library, folder = made

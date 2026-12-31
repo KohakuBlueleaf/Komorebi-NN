@@ -433,6 +433,7 @@ namespace {
             card.most = most;
             card.first_call = static_cast<uint32_t>(first_call);
             card.first_line = first_line;
+            card.first_number = card.first_call + 5;
             card.seed = seed + c;
             card.stop = &sim->stop;
             sim->cards[0].dram[c] = sim->room(8 * bank_bytes);

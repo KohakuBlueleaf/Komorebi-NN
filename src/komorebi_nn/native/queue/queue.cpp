@@ -752,7 +752,7 @@ namespace knn {
             const Card::Part& part = card.parts[place];
             if (part.turn != 0) {
                 // cores that write into one another's memory: all must have left it
-                const uint32_t turn = card.commands + 1 - part.turn;
+                const auto turn = static_cast<uint32_t>(card.commands + 1 - part.turn);
                 if ((all || after >> place & 1) && !(before.behind >> turn & 1)) {
                     before.turns |= 1u << turn;
                     before.behind |= 1u << turn | part.behind << turn;
@@ -1103,6 +1103,12 @@ namespace knn {
             failure += log_;
             if (late && unsaid_.empty()) {
                 unsaid_ = failure;
+            }
+            for (const Card& card : cards_) {  // read: the number comes again, 2^32 on
+                uint8_t* const records = card.spec.channel + card.spec.records;
+                const auto low = static_cast<uint32_t>(call);
+                volatile uint8_t* const record = records + KNQ_RECORD(low);
+                *reinterpret_cast<volatile uint32_t*>(record + 4) = 0;
             }
         }
         for (const Operand& read : open.reads) {

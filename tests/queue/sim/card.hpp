@@ -13,6 +13,7 @@ struct SimCard {
     uint8_t* list;        // the thread's lines
     uint32_t most;        // commands in flight
     uint32_t first_call, first_line;
+    uint32_t first_number;  // the dispatcher's of the last command before the queue's
     uint64_t seed;
     volatile uint32_t* stop;
     // The dispatcher ends at a late command that its cores do not leave, and says so

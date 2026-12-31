@@ -353,8 +353,14 @@ namespace km {
         }
     };
 
+    inline uint32_t sequence_before(uint32_t sequence, uint32_t back) {
+        return sequence - back;  // a grid's few commands
+    }
+
     // Until every core has left the commands up to that one, both movers of it.
-    inline bool wait_left(const Movement& core, uint32_t sequence) {
+    template <typename Command>
+    inline bool wait_left(const Movement& core, const Command& command, uint32_t back) {
+        const uint32_t sequence = sequence_before(command.sequence, back);
         return core.wait([&] {
             return std::all_of(
                 machine->cores,
