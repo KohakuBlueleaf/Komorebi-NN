@@ -3,13 +3,17 @@
 
 #include <stdint.h>
 
-#include "api/compute/experimental/matmul_custom.h"
 #include "api/compute/experimental/reg_api.h"
 #include "../contract/multiply.hpp"
 #include "attention.h"
+#include "matrix.hpp"
 #include "vector.hpp"
 
 namespace nn {
+
+    constexpr uint8_t phases_of(uint8_t fidelity) {
+        return fidelity == kLoFi ? 1 : fidelity + 2;
+    }
 
     // What both directions of an attention do with a core's compute.
     class AttentionUnit {
@@ -23,7 +27,7 @@ namespace nn {
         ) :
             compute_(compute),
             arena_(arena),
-            fidelity_(fidelity),
+            phases_(phases_of(fidelity)),
             ready_(ready),
             left_(formats.a[0]),
             right_(formats.b[0]),
@@ -123,74 +127,11 @@ namespace nn {
 
         // ---- products into Dst from tile `to` on: `down` rows, `across` columns ----
 
-        // Math's part is that of the call's phases; unpack's is the same for all.
-        // HiFi2's is inline, the others a call away.
-        template <MathFidelity phases>
-        void begin_at(bool turned, uint32_t across, uint32_t inner, uint32_t down = 1) {
-            mm_no_mop_init_short_fidelity<phases>(
-                left_, right_, turned, across, down, inner
-            );
-        }
-
-        template <MathFidelity phases>
-        void product_at(
-            uint32_t a,
-            uint32_t b,
-            uint32_t to,
-            bool turned,
-            uint32_t across,
-            uint32_t inner,
-            uint32_t down = 1
-        ) {
-            matmul_block_no_mop_fidelity<phases>(
-                left_, right_, a, b, to, turned, across, down, inner
-            );
-        }
-
         // One for all products: it is far longer than a call.
-        __attribute__((noinline, noclone)) void begin_common(
+        __attribute__((noinline, noclone)) void product_begin(
             bool turned, uint32_t across, uint32_t inner, uint32_t down = 1
         ) {
-            begin_at<MathFidelity::HiFi2>(turned, across, inner, down);
-        }
-
-        __attribute__((noinline, noclone, cold)) void begin_other(
-            bool turned, uint32_t across, uint32_t inner
-        ) {
-            if (fidelity_ == kHiFi3) {
-                begin_at<MathFidelity::HiFi3>(turned, across, inner);
-            } else if (fidelity_ == kHiFi4) {
-                begin_at<MathFidelity::HiFi4>(turned, across, inner);
-            } else {
-                begin_at<MathFidelity::LoFi>(turned, across, inner);
-            }
-        }
-
-        __attribute__((noinline, noclone)) void product_other(
-            uint32_t a,
-            uint32_t b,
-            uint32_t to,
-            bool turned,
-            uint32_t across,
-            uint32_t inner
-        ) {
-            if (fidelity_ == kHiFi3) {
-                product_at<MathFidelity::HiFi3>(a, b, to, turned, across, inner);
-            } else if (fidelity_ == kHiFi4) {
-                product_at<MathFidelity::HiFi4>(a, b, to, turned, across, inner);
-            } else {
-                product_at<MathFidelity::LoFi>(a, b, to, turned, across, inner);
-            }
-        }
-
-        void product_begin(bool turned, uint32_t across, uint32_t inner) {
-#if defined(TRISC_MATH)
-            if (fidelity_ != kHiFi2) {
-                begin_other(turned, across, inner);
-                return;
-            }
-#endif
-            begin_common(turned, across, inner);
+            matrix::begin(left_, right_, turned, across, down, inner);
         }
 
         void product(
@@ -201,13 +142,20 @@ namespace nn {
             uint32_t across,
             uint32_t inner
         ) {
-#if defined(TRISC_MATH)
-            if (fidelity_ != kHiFi2) {
-                product_other(a, b, to, turned, across, inner);
-                return;
-            }
-#endif
-            product_at<MathFidelity::HiFi2>(a, b, to, turned, across, inner);
+            matrix::product(left_, right_, a, b, to, turned, across, 1, inner, phases_);
+        }
+
+        // One at HiFi2 whatever the call's.
+        void product_exact(
+            uint32_t a,
+            uint32_t b,
+            uint32_t to,
+            bool turned,
+            uint32_t across,
+            uint32_t inner,
+            uint32_t down = 1
+        ) {
+            matrix::product(left_, right_, a, b, to, turned, across, down, inner, 2);
         }
 
         // -1e30 into Dst tile `to`, where a row's last key tile needs any.
@@ -272,7 +220,7 @@ namespace nn {
 
         km::Compute& compute_;
         const uint32_t arena_;
-        const uint8_t fidelity_;
+        const uint8_t phases_;  // of a product
         const Ready ready_;
         const uint32_t left_, right_, wide_;  // buffers of a format: bf16, bf16, fp32
         bool packs_wide_ = false, packs_add_ = false;

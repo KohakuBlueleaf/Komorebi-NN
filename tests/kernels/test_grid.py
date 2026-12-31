@@ -45,6 +45,7 @@ def build(folder, changed=None, made=None):
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
     shutil.copy(HERE / "grid_vector.h", kernels / "attention" / "vector.hpp")
+    (kernels / "attention" / "matrix.hpp").write_text("")  # grid_compute.h has it
     (kernels / "contract" / "vector.hpp").write_text(VECTOR)
     (kernels / "map" / "short.hpp").write_text(SHORT)
     wanted = range(5)

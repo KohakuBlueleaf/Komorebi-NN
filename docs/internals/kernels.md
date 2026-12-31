@@ -1058,6 +1058,9 @@ work, fitted to measured calls. It is plain C: the planner, the cores and the ho
 - Only the rows of a tile that hold a query are worked on, in fours: one query costs an eighth of a tile's vector
   work, but where the logarithms are kept, which the gradients read for all rows.
 - The matrix unit's products take the phases `numerics(fidelity=)` says; the rest is fp32 whatever it says.
+  A product is one recorded image, run once a phase, and set up alike for any number of them (`attention/matrix.hpp`).
+  Cycles for a pair of tiles, 2 x 24 heads of 4,396 x 128, one P150A: LoFi 602, HiFi2 616, HiFi3 682, HiFi4 763. LoFi
+  gains 14 where a phase is 128: up to HiFi2 a pair waits for more than its products. Its error is eight times HiFi2's.
 
 **The logarithm that is kept.** Where a gradient may be asked, the second result of
 `_scaled_dot_product_fused_attention_overrideable` is one fp32 a query: the logarithm of the row's sum of
