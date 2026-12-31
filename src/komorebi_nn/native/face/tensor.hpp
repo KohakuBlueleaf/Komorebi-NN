@@ -148,8 +148,19 @@ namespace knn::face {
         const std::function<Value(Value, Value)>& f
     );
 
-    // Resizes an out= argument as torch does.
+    // Resizes an out= argument as torch does; throws InputResized where it is an input
+    // of the call as well, which may be still to be read.
     void fit(const at::Tensor& out, at::IntArrayRef sizes);
+
+    struct InputResized {};
+
+    // Whether a tensor is an input of the call under way on this thread.
+    struct Reads {
+        bool (*among)(const void* args, const at::Tensor& t) = nullptr;
+        const void* args = nullptr;
+    };
+
+    Reads& current_reads();
 
     // Reduced dims as the bridge's bits; no dims: all.
     uint32_t dim_bits(at::OptionalIntArrayRef dim, int64_t rank);

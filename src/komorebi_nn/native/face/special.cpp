@@ -190,6 +190,7 @@ namespace knn::face {
         }
 
         T& cross_out(const T& a, const T& b, int64_t dim, T& out) {
+            fit(out, at::infer_size(a.sizes(), b.sizes()));
             const T u = a.expand_as(out), v = b.expand_as(out);
             const auto at = [&](const T& t, int64_t k) {
                 return t.select(dim, k);

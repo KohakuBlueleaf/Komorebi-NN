@@ -649,12 +649,18 @@ namespace knn::face {
             T& indices
         ) {
             if (self.dim() == 0) {
+                fit(values, {});
+                fit(indices, {});
                 values.copy_(self);
                 indices.fill_(0);
                 return {values, indices};
             }
             const int d = static_cast<int>(at::maybe_wrap_dim(dim, self.dim()));
             TORCH_CHECK(k >= 0 && k <= self.size(d), "selected index k out of range");
+            std::vector<int64_t> sizes = self.sizes().vec();
+            sizes[d] = k;
+            fit(values, sizes);
+            fit(indices, sizes);
             if (values.numel()) {
                 const auto [v, i] = bridge().sort(input(self), d, largest, k);
                 settle(values, v);

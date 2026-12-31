@@ -176,6 +176,19 @@ namespace knn::face {
 
         // ---- two inputs ----
 
+        // A result computed as `common`: before it is stored in another dtype it is
+        // wrapped to that one's width.
+        Value computed(Value v, at::ScalarType common, const T& out) {
+            const auto type = out.scalar_type();
+            if (
+                type == common || type == at::kBool ||
+                !c10::isIntegralType(common, true)
+            ) {
+                return v;
+            }
+            return common == at::kByte ? to_i(v) & 255 : stored(v, common);
+        }
+
         // Of the promoted dtype of both; `flt`: as reals whatever they are.
         T& binary(const T& self, const T& other, T& out, Fn2 fn, bool flt) {
             fit(out, at::infer_size(self.sizes(), other.sizes()));
@@ -183,7 +196,7 @@ namespace knn::face {
             Map m(out);
             const Value a = flt ? m.f(self) : m.as(self, common);
             const Value b = flt ? m.f(other) : m.as(other, common);
-            m.to(out, fn(a, b));
+            m.to(out, flt ? fn(a, b) : computed(fn(a, b), common, out));
             m.run();
             return out;
         }
@@ -307,7 +320,7 @@ namespace knn::face {
             if (!alpha.equal(1)) {
                 b = b * m.number(alpha, common);
             }
-            m.to(out, sign < 0 ? a - b : a + b);
+            m.to(out, computed(sign < 0 ? a - b : a + b, common, out));
             m.run();
             return out;
         }

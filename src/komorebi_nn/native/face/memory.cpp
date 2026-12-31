@@ -198,14 +198,22 @@ namespace knn::face {
             );
         }
 
+        // As torch, a result of `count` elements keeps the shape it was given.
+        void fit_count(const T& out, int64_t count) {
+            if (out.numel() != count) {
+                fit(out, {count});
+            }
+        }
+
         // From the nearer end, as torch: the last element is `end` itself.
         T& linspace_out(
             const at::Scalar& a, const at::Scalar& b, int64_t steps, T& out
         ) {
             TORCH_CHECK(steps >= 0, "number of steps must be non-negative");
-            fit(out, {steps});
-            if (steps && !out.is_floating_point()) {
-                return out.copy_(at::linspace(a, b, steps, out.scalar_type()));
+            fit_count(out, steps);
+            if (steps && (!out.is_floating_point() || out.dim() != 1)) {
+                const T line = at::linspace(a, b, steps, out.scalar_type());
+                return out.copy_(line.view(out.sizes()));
             }
             if (steps) {
                 const double from = a.toDouble(), to = b.toDouble();
@@ -231,9 +239,9 @@ namespace knn::face {
             const at::Scalar& a, const at::Scalar& b, int64_t steps, double base, T& out
         ) {
             // On the host: float32 powers of large exponents lose digits.
-            fit(out, {steps});
+            fit_count(out, steps);
             const auto type = out.is_floating_point() ? at::kDouble : out.scalar_type();
-            return out.copy_(at::logspace(a, b, steps, base, type));
+            return out.copy_(at::logspace(a, b, steps, base, type).view(out.sizes()));
         }
 
         T& eye_m_out(int64_t n, int64_t k, T& out) {
@@ -713,6 +721,28 @@ namespace knn::face {
             return t.is_same(self) ? self.clone() : t;
         }
 
+        // The sizes of these joined along `dim`.
+        std::vector<int64_t> joined_sizes(const std::vector<T>& tensors, int64_t dim) {
+            if (tensors.empty()) {
+                return {0};
+            }
+            for (size_t k = 0; k < tensors.size(); ++k) {
+                TORCH_CHECK(
+                    tensors[k].dim() > 0,
+                    "zero-dimensional tensor (at position ",
+                    k,
+                    ") cannot be concatenated"
+                );
+            }
+            std::vector<int64_t> sizes = tensors[0].sizes().vec();
+            dim = at::maybe_wrap_dim(dim, tensors[0].dim());
+            sizes[dim] = 0;
+            for (const T& t : tensors) {
+                sizes[dim] += t.size(dim);
+            }
+            return sizes;
+        }
+
         T& cat_out(const at::ITensorListRef& tensors, int64_t dim, T& out) {
             std::vector<T> kept;
             std::vector<Input> parts;
@@ -726,6 +756,7 @@ namespace knn::face {
                     );
                 }
             }
+            fit(out, joined_sizes(kept, dim));
             if (kept.empty() || out.numel() == 0) {
                 return out;
             }
