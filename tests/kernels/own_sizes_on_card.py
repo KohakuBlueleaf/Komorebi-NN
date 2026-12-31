@@ -1,7 +1,8 @@
 """Classes of a user's own on tensors of any size, on a card: a product, a gated
-product, a residual and a handler's gate on drawn shapes, some with batch dims. The
-inputs are logarithms, so that past their edges they hold what the logarithm of the
-zeros there gave, -inf. Each result against float64 and torch's own calls.
+product, a residual and a handler's gate on drawn shapes, some with batch dims, and
+threads and a handler of two results each. The inputs are logarithms, so that past their
+edges they hold what the logarithm of the zeros there gave, -inf. Each result against
+float64 and torch's own calls.
 
     KOMOREBI_NN_CARDS=1 kmr prebuild --cards 0 tests/kernels/own_sizes_on_card.py
     KOMOREBI_NN_CARDS=1 python tests/kernels/own_sizes_on_card.py  # --seed another draw
@@ -11,6 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
+import komorebi as km
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -21,6 +23,70 @@ sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[2] / "exa
 from own_kernel_thread import product, residual  # noqa: E402
 from own_on_card import Gate, MatMul  # noqa: E402
 
+
+class Both(km.Program):
+    """y = r + (x w) silu(x v) g and z = x w - r, of two sums, own tiles and one row."""
+
+    K = km.constant()
+    x: km.Tensor
+    w: km.Tensor
+    v: km.Tensor
+    r: km.Tensor
+    g: km.Tensor
+    y: km.Tensor
+    z: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        """A tile of each."""
+        up = km.Held[km.fp32, 32, 32]()
+        gate = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            up += self.x.tiles[i, k] @ self.w.tiles[k, j]
+            gate += self.x.tiles[i, k] @ self.v.tiles[k, j]
+        r = self.r.tiles[i, j]
+        self.y.tiles[i, j] = r + up * km.silu(gate) * self.g.tiles[0, j].row()
+        self.z.tiles[i, j] = up - r
+
+
+class Sums(km.Program):
+    """y = x w and z = x v, each a sum as it is."""
+
+    K = km.constant()
+    x: km.Tensor
+    w: km.Tensor
+    v: km.Tensor
+    y: km.Tensor
+    z: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        """A tile of each."""
+        one = km.Held[km.fp32, 32, 32]()
+        other = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            one += self.x.tiles[i, k] @ self.w.tiles[k, j]
+            other += self.x.tiles[i, k] @ self.v.tiles[k, j]
+        self.z.tiles[i, j] = other
+        self.y.tiles[i, j] = one
+
+
+class Parts(km.Program):
+    """y = silu(h) g and z = h + g."""
+
+    @km.handler
+    def parts(self, h: km.Tensor, g: km.Tensor, y: km.Tensor, z: km.Tensor):
+        """A core's part of both."""
+        mine = self.partition(y.pages)
+        first = km.Stream(y[mine], write=True, block=4)
+        for a, b in zip(km.Stream(h[mine], block=4), km.Stream(g[mine], block=4)):
+            first.push(km.silu(a) * b)
+        second = km.Stream(z[mine], write=True, block=4)
+        for a, b in zip(km.Stream(h[mine], block=4), km.Stream(g[mine], block=4)):
+            second.push(a + b)
+
+
+HANDLERS = ("gate", "a handler's two")
 BATCHES = ((), (1,), (2,), (3,), (2, 2), (5,))
 matmul = komorebi_nn.kernel(
     MatMul,
@@ -28,6 +94,19 @@ matmul = komorebi_nn.kernel(
     K=lambda x, w: -(-x.shape[-1] // 32),
 )
 gate = komorebi_nn.kernel(Gate, y=lambda h, g: h.shape)
+
+
+def as_product(x, w, *_):
+    return (*x.shape[:-1], w.shape[-1])
+
+
+def begun(x, *_):
+    return -(-x.shape[-1] // 32)
+
+
+both = komorebi_nn.kernel(Both, y=as_product, z=as_product, K=begun)
+sums = komorebi_nn.kernel(Sums, y=as_product, z=as_product, K=begun)
+parts = komorebi_nn.kernel(Parts, y=lambda h, g: h.shape, z=lambda h, g: h.shape)
 CASES = {  # the kernel, the same in torch, its inputs' shapes
     "product": (
         matmul,
@@ -49,6 +128,21 @@ CASES = {  # the kernel, the same in torch, its inputs' shapes
         lambda h, g: F.silu(h) * g,
         lambda b, n, k, m: [(*b, n, m), (*b, n, m)],
     ),
+    "two results": (
+        both,
+        lambda x, w, v, r, g: (r + (x @ w) * F.silu(x @ v) * g, x @ w - r),
+        lambda b, n, k, m: [(*b, n, k), (k, m), (k, m), (*b, n, m), (1, m)],
+    ),
+    "two sums": (
+        sums,
+        lambda x, w, v: (x @ w, x @ v),
+        lambda b, n, k, m: [(*b, n, k), (k, m), (k, m)],
+    ),
+    "a handler's two": (
+        parts,
+        lambda h, g: (F.silu(h) * g, h + g),
+        lambda b, n, k, m: [(*b, n, m), (*b, n, m)],
+    ),
 }
 
 
@@ -58,7 +152,7 @@ def draw(count, seed):
     out = [("product", torch.bfloat16, ((), 1, 1, 1))]
     while len(out) < count:
         name = list(CASES)[len(out) % len(CASES)]
-        kind = (torch.bfloat16, torch.float32)[name == "gate" and rng.integers(2)]
+        kind = (torch.bfloat16, torch.float32)[name in HANDLERS and rng.integers(2)]
         sides = (int(np.exp(rng.uniform(0, np.log(most)))) for most in (400, 700, 900))
         out.append((name, kind, (BATCHES[rng.integers(len(BATCHES))], *sides)))
     return out
@@ -72,14 +166,20 @@ def inputs(name, kind, sizes, seed):
 
 
 def off(got, want):
-    """The root mean square error, of the values'."""
-    return float((got.double() - want).norm() / want.norm().clamp(min=1e-30))
+    """The largest root mean square error of a result, of its values'."""
+    got, want = (each if isinstance(each, tuple) else (each,) for each in (got, want))
+    if [each.shape for each in got] != [each.shape for each in want]:
+        return float("inf")
+    return max(
+        float((one.cpu().double() - w).norm() / w.norm().clamp(min=1e-30))
+        for one, w in zip(got, want, strict=True)
+    )
 
 
 def main():
     """Builds every case, then runs them; says how many are wrong."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--shapes", type=int, default=40)
+    parser.add_argument("--shapes", type=int, default=42)
     parser.add_argument("--seed", type=int, default=5)
     given = parser.parse_args()
     cases = draw(given.shapes, given.seed)
@@ -91,8 +191,7 @@ def main():
         kernel, plain, _ = CASES[name]
         on = inputs(name, kind, sizes, number)
         want = plain(*(each.cpu().double() for each in on))
-        got, beside = kernel(*on).cpu(), off(plain(*on).cpu(), want)
-        error = off(got, want) if got.shape == want.shape else float("inf")
+        error, beside = off(kernel(*on), want), off(plain(*on), want)
         bad = not error < max(2 * beside, 6e-3 if kind == torch.bfloat16 else 1e-3)
         wrong += bad
         said = "WRONG " if bad else ""

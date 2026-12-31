@@ -202,9 +202,12 @@ namespace knn {
         // Element k of the result, an fp32: the term of all elements of inputs[k], at
         // most Device::kMostNorms, none empty and all of one float dtype.
         Tensor norms(NormTerm term, std::span<const Input> inputs);
-        // The result of a class of the user's own, of tensors whole on every card.
-        Tensor own(
-            std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
+        // The results of a class of the user's own, of tensors whole on every card.
+        std::vector<Tensor> own(
+            std::span<const OwnCall> each,
+            Inputs inputs,
+            DType dtype,
+            std::span<const Dims> shapes
         );
         Input softmax(const Input& in, int dim, bool log, DType dtype);
         Input softmax_backward(

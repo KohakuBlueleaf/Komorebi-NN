@@ -764,7 +764,7 @@ namespace knn::face {
             [](
                 const std::string& name,
                 const std::vector<at::Tensor>& tensors,
-                const std::vector<int64_t>& sizes,
+                const std::vector<std::vector<int64_t>>& sizes,  // a result
                 at::ScalarType dtype,
                 std::vector<OwnWords> given  // a card
             ) {
@@ -785,11 +785,15 @@ namespace knn::face {
                 for (const at::Tensor& t : tensors) {
                     in.push_back(input(t));
                 }
-                return (
-                    make(
-                        Input(bridge().own(calls, in, held_as(dtype), dims(sizes))), dtype
-                    )
-                );
+                std::vector<Dims> shapes;
+                for (const std::vector<int64_t>& each : sizes) {
+                    shapes.push_back(dims(each));
+                }
+                std::vector<at::Tensor> outs;
+                for (Tensor& out : bridge().own(calls, in, held_as(dtype), shapes)) {
+                    outs.push_back(make(Input(std::move(out)), dtype));
+                }
+                return outs;
             },
             free
         );

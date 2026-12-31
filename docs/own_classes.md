@@ -145,7 +145,16 @@ row for all, read once:
         self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
 ```
 
-[own_kernel_thread.py](../examples/own_kernel_thread.py) runs both, and
+It may store more than one result, all of one shape, and what they share is made once:
+
+```python
+        self.y.tiles[i, j] = gated(up, gate)
+        self.z.tiles[i, j] = gate
+```
+
+`komorebi_nn.kernel(..., y=shape, z=shape)` then gives a tuple of both.
+
+[own_kernel_thread.py](../examples/own_kernel_thread.py) runs the first two, and
 [Komorebi's page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/reference/thread-programs.md#regular-threads)
 has the whole form. Microseconds a call, one job, the three in turns; "alone" is the thread's own command in
 Komorebi, without what a call of a class has around it, here 45 to 85 µs:
@@ -191,8 +200,7 @@ A handler says itself which tiles it reads, so only one that is seen to go eleme
 over `self.partition(y.pages)` of tensors of one shape, and tile functions without a product, a sum or a `.row()`. Any
 other is refused with the dimension and the line that stands against it.
 
-What a thread cannot say is a sum along a row of its result, several results, or anything kept from one call to the
-next. That is a handler.
+What a thread cannot say is a sum along a row of its result, or anything kept from one call to the next. That is a handler.
 
 ## Dividing the work
 

@@ -1226,11 +1226,13 @@ namespace knn {
 
     // Its program's turn on every worker: loaded, run, and the device's loaded back.
     void CardDevice::own(
-        std::span<const OwnCall> each, std::span<const Tensor> inputs, const Tensor& out
+        std::span<const OwnCall> each,
+        std::span<const Tensor> inputs,
+        std::span<const Tensor> outs
     ) {
         count("own");
         std::vector<Tensor> tensors(inputs.begin(), inputs.end());
-        tensors.push_back(out);
+        tensors.insert(tensors.end(), outs.begin(), outs.end());
         std::vector<std::vector<std::optional<Command>>> calls(5);
         for (int c = 0; c < cards(); ++c) {
             const OwnCall& call = each[c];
@@ -1271,7 +1273,7 @@ namespace knn {
         }
         Recorder::breaks("a class of one's own");
         before_reading(inputs);
-        queue_->alone("own", inputs, {&out, 1}, calls);
+        queue_->alone("own", inputs, outs, calls);
     }
 
     void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {

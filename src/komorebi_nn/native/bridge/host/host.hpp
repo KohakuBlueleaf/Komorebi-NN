@@ -88,7 +88,7 @@ namespace knn::host {
         void reduce(ReduceOp, const Operand&, uint32_t, double, const Tensor&) override;
         void norms(NormTerm, Operands, const Tensor&) override;
         void own(
-            std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
+            std::span<const OwnCall>, std::span<const Tensor>, std::span<const Tensor>
         ) override;
         void softmax(const Operand&, int, bool, const Tensor&) override;
         void softmax_backward(

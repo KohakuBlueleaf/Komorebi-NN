@@ -95,7 +95,7 @@ namespace knn {
         void own(
             std::span<const OwnCall> each,
             std::span<const Tensor> inputs,
-            const Tensor& out
+            std::span<const Tensor> outs
         ) override;
         void softmax(const Operand& in, int dim, bool log, const Tensor& out) override;
         void softmax_backward(

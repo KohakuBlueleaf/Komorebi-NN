@@ -33,14 +33,15 @@ def check(kernel, form, sides):
             )
     if form.any_size is None:
         return
-    result = sides[kernel.result][0]
+    result = next(iter(kernel.shapes))
+    given = sides[result][0]
     for name, (shape, _) in sides.items():
         for dim in (-1, -2):
             if shape[dim] % TILE == 0:
                 continue
             why = form.any_size()
-            if why is None and shape != result:
-                why = f"it is not of {kernel.result}'s shape, {list(result)}"
+            if why is None and shape != given:
+                why = f"it is not of {result}'s shape, {list(given)}"
             if why is not None:
                 raise ValueError(
                     f"{kernel!r}: {name} is {list(shape)}, and dim {dim} is no "

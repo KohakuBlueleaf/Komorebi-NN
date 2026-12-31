@@ -2010,8 +2010,11 @@ namespace knn {
         return partial ? combined(out, dtype, open) : out;
     }
 
-    Tensor Bridge::own(
-        std::span<const OwnCall> each, Inputs inputs, DType dtype, const Dims& shape
+    std::vector<Tensor> Bridge::own(
+        std::span<const OwnCall> each,
+        Inputs inputs,
+        DType dtype,
+        std::span<const Dims> shapes
     ) {
         ++counters_.calls;
         if (static_cast<int>(each.size()) != cards_) {
@@ -2021,7 +2024,7 @@ namespace knn {
         const auto tiles = [&](DType type, const Dims& of) {
             return fresh_sum({type, Layout::tile, kSame, of, nullptr}, type);
         };
-        std::vector<Tensor> from;  // whole on every card, as the result
+        std::vector<Tensor> from, outs;  // whole on every card
         for (const Input& in : inputs) {
             const Operand at = operand(in, kSame, Call::reduce, 0);
             if (at.whole() && at.base.layout == Layout::tile) {
@@ -2033,9 +2036,11 @@ namespace knn {
                 device_->move(at, from.back());
             });
         }
-        const Tensor out = tiles(dtype, shape);
-        device_->own(each, from, out);
-        return out;
+        for (const Dims& shape : shapes) {
+            outs.push_back(tiles(dtype, shape));
+        }
+        device_->own(each, from, outs);
+        return outs;
     }
 
     Tensor Bridge::norms(NormTerm term, std::span<const Input> inputs) {
