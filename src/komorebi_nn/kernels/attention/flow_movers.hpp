@@ -141,6 +141,8 @@ namespace nn {
 #endif
 
     private:
+        // Values have no queries: their mover passes over those, and has no code for
+        // them.
         static bool next(FlowSteps& at) {
             bool more = at.next();
             while (kValues && more && at.queries) {
@@ -167,7 +169,7 @@ namespace nn {
             if (at.block > told_.block) {
                 return false;
             }
-            if (at.queries) {
+            if (!kValues && at.queries) {
                 if (at_ == 0 && turn_ >= p_.slots_q) {
                     const uint32_t there = turn_ - p_.slots_q;  // the run in its place
                     if (ended_ <= there || !used(ends_[there % kMostHeld])) {
@@ -263,7 +265,7 @@ namespace nn {
             if (unread(ready_) >= kReady) {
                 return false;
             }
-            if (at.queries) {
+            if (!kValues && at.queries) {
                 if (turn_ == queries_told_ || !read(kTagQuery, query_zeros_, [&] {
                     finish_queries();
                 })) {
