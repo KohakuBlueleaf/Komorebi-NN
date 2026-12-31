@@ -84,6 +84,7 @@ namespace nn {
         uint32_t words,
         uint32_t selected,
         uint32_t ready,
+        uint32_t bias,
         uint32_t made,
         Before before
     ) {
@@ -100,6 +101,7 @@ namespace nn {
         const Route a = route_of(p, here, arena, cells, true);
         const Route b = route_of(p, here, arena, cells, false);
         Receiver<Core> chunks(core, a, parts_of(p, true), ready);
+        Biases<Core> biases(core, p, here, arena, bias, 0);
         Results<Core> results(core, p, here, arena, made, true);
         return make_chunks(
             core,
@@ -112,6 +114,7 @@ namespace nn {
             arena,
             {words, selected},
             chunks,
+            biases,
             results
         ) &&
             core.flushed(km::kFlushAtomics, km::kStReader);
@@ -137,7 +140,7 @@ namespace nn {
         const Route a = route_of(p, here, arena, cells, true);
         const Route b = route_of(p, here, arena, cells, false);
         Receiver<Core> chunks(core, b, parts_of(p, false), ready);
-        Biases<Core> biases(core, p, here, arena, tokens.bias);
+        Biases<Core> biases(core, p, here, arena, tokens.bias, 1);
         Shares<Core> shares(core, p, here, arena, cells, tokens);
         Added<Core> added(core, p, here, arena, tokens.plus, chunks);
         Results<Core> results(core, p, here, arena, tokens.made, false);

@@ -144,6 +144,8 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
         ("multiply.hpp", "core = from_place(p, core, place);", ""),
         # the casts of a moved product go to where it would stand unmoved
         ("product.h", "group->x = small(group->x + left);", ""),
+        # compute looks for the bias from the mover that reads the weight
+        ("multiply.hpp", "bias_by_a(p, here, core) ? ready.bias_a : ", ""),
         # mover A does not take what a map that it left early still owes
         (
             "../common/ahead.h",

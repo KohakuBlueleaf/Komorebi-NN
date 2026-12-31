@@ -89,6 +89,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
     const nn::Formats formats{{kA16, kA32}, {kB16, kB32}, kB8, kB4, kSums};
     nn::Ready ready{kWords, kReadyA, kReadyB, kPacked, kSummed, kCame, kMade};
     ready.bias = kBias;
+    ready.bias_a = kBiasA;
     ready.made_a = kMadeA;
     ready.plus = kPlus;
     ready.selected = kSelected;
@@ -144,6 +145,7 @@ extern "C" __attribute__((visibility("default"))) void cpu_runs(
                     kWords,
                     kSelected,
                     kReadyA,
+                    kBiasA,
                     kMadeA,
                     [&] {
                         return nn::wait_before(movement, command);

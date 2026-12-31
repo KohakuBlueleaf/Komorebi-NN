@@ -470,6 +470,9 @@ movers cannot read this way is copied by a move first.
 - The planner takes a cut that leaves room for the same product beside it where that costs less than meeting the
   last command's cores again (`in_a_row`): 256 x 256 by 256 goes to 4 x 8 cores and not to 8 x 8. For a single call
   the larger rectangle would do; behind other calls it is the slower one. From some 18 us on it makes no difference.
+- The tiles of a bias, one more channel times ones, are made in every core by mover B, or by mover A where B
+  casts an operand there and A does not (`bias_by_a`): they take a mover 3 to 5 us, and all cores of a row waited so
+  much longer for the weight. 2 x 1,024 x 1,280 to 1,280 went from 62.4 us to 57.7 with that.
 - Where a card's DRAM lies cuts a row's broadcast in two (`Product::panels`), and which columns those are
   differs from card to card: a plan made with other columns can lay a rectangle the other way round.
 - Bands of columns begin with different blocks of the result (`Seat::first_block`): with blocks one tile
@@ -511,13 +514,13 @@ columns of the grid. (`tests/kernels/contract_times.py` measures single plans.)
 
 | Linear, batch x rows x inputs to outputs | Products | DRAM | Before | Now |
 |---|---:|---:|---:|---:|
-| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 36 |
+| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 32 |
 | 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 804 |
 | 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 30 |
 | 1 x 1,024 x 1,280 to 1,280 | 10 | 17 | - | 45 |
-| 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 63 |
+| 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 58 |
 | 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 266 |
-| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 155 |
+| 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 148 |
 | 2 x 4,096 x 640 to 5,120 | 162 | 204 | 569 | 293 |
 | 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 165 |
 

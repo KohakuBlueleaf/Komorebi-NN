@@ -30,6 +30,7 @@ namespace nn {
         uint32_t words, a, b, packed, summed, came, made;
         uint32_t stepped = 0;  // of an attention: pack's powers of one step are in L1
         uint32_t bias = 0, made_a = 0;  // a product's: then `made` is mover B's
+        uint32_t bias_a = 0;            // the bias where mover A makes it
         uint32_t plus = 0;
         uint32_t selected = 0;  // and then `words` tells of source tiles
     };
@@ -103,6 +104,7 @@ namespace nn {
             here_(here),
             arena_(arena),
             ready_(ready),
+            told_(bias_by_a(p, here, core) ? ready.bias_a : ready.bias),
             formats_(formats),
             ends_(p.tail != Tail::None || p.pairs != 0),
             feed_a_(ready.a, p.block_m * p.block_t * p.block_c, p.parts_a),
@@ -169,7 +171,7 @@ namespace nn {
             }
             if (
                 plus && number % serves == 0 &&
-                !NN_TIMED(kToken, has_tokens(compute_, ready_.bias))
+                !NN_TIMED(kToken, has_tokens(compute_, told_))
             ) {
                 return false;
             }
@@ -205,7 +207,7 @@ namespace nn {
                 }
             }
             if (plus && (number + 1) % serves == 0) {
-                cb_pop_front(ready_.bias, 1);
+                cb_pop_front(told_, 1);
             }
             return (
                 (straight_ || add_up(block)) && (early || room(by_a)) &&
@@ -916,6 +918,7 @@ namespace nn {
         const Seat& here_;
         const uint32_t arena_;
         const Ready& ready_;
+        const uint32_t told_;  // the bias' token
         const Formats& formats_;
         uint8_t a_, b_, out_;
         uint8_t in0_, in1_;  // of these, what SrcB takes, and SrcA

@@ -16,7 +16,7 @@
 namespace nn {
 
     struct Tokens {
-        uint32_t bias;    // mover B: the next bias is here
+        uint32_t bias;    // the next bias is here, where mover B makes it
         uint32_t summed;  // pack: this core's sums of a block are whole
         uint32_t came;    // mover B: the others' sums are here
         uint32_t made;    // pack: a block's result is ready to be written
@@ -33,7 +33,8 @@ namespace nn {
             const Product& p,
             const Seat& here,
             uint32_t arena,
-            uint32_t token
+            uint32_t token,
+            uint32_t mover
         ) :
             p_(p),
             here_(here),
@@ -42,7 +43,12 @@ namespace nn {
             tiles_(ones_ + (p.joined ? kOnesBytes : 0)),
             raw_(tiles_ + bias_places(p) * p.block_n * tile_bytes(p.bias.type)),
             token_(token),
-            total_(p.biased && here.share == 0 ? blocks_of(p) / bias_serves(p) : 0),
+            total_(
+                p.biased && here.share == 0 &&
+                    bias_by_a(p, here, core.args().me) == (mover == 0)
+                    ? blocks_of(p) / bias_serves(p)
+                    : 0
+            ),
             state_(p.joined ? kClean : kRead) {
             core.produce(token);
         }
@@ -163,22 +169,25 @@ namespace nn {
         }
 
         void lay_out() {
-            const bool lies = p_.biased == kBiasLine;
+            const bool lies = p_.biased == kBiasLine, flipped = p_.flipped;
             for (uint32_t j = 0; j < block_.columns.count; ++j) {
                 if (!p_.joined) {
                     spread_line(tile(j), lies);
                     continue;
                 }
-                const uint32_t to = tile(j), from = raw(j);
-                for (uint32_t i = 0; i < 32; ++i) {
-                    const uint32_t at = edge_item(i, p_.b.turned);
-                    const uint32_t value = halves(from)[i + (lies || i < 16 ? 0 : 16)];
-                    if (p_.flipped) {
-                        const uint32_t last = last_bit(value);
-                        halves(to)[at] = value - (last != 0);
-                        halves(to)[at + 1] = last;
-                    } else {
-                        halves(to)[at] = value;
+                const uint32_t step = p_.b.turned ? 16 : 1;
+                for (uint32_t side = 0; side < 2; ++side) {
+                    auto* to = halves(tile(j)) + edge_item(16 * side, p_.b.turned);
+                    const auto* from = halves(raw(j)) + (lies ? 16 : 32) * side;
+                    for (const auto* const end = from + 16; from != end; to += step) {
+                        const uint32_t value = *from++;
+                        if (flipped) {
+                            const uint32_t last = last_bit(value);
+                            to[0] = value - (last != 0);
+                            to[1] = last;
+                        } else {
+                            to[0] = value;
+                        }
                     }
                 }
             }

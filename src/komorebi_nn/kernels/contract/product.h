@@ -568,6 +568,31 @@ namespace nn {
         return page;
     }
 
+    // Whether mover `mover` of core `core` reads and casts pages of a (`left`) or b.
+    inline bool casts(
+        const Product& p, const Seat& here, uint32_t core, bool left, uint32_t mover
+    ) {
+        const uint32_t lane = mover ^ (left ? p.swapped : 1 ^ p.swapped);
+        return (
+            lane < (left ? p.lanes_a : p.lanes_b) &&
+            (left ? here.a : here.b).caster(mover, p.grid_x) == core
+        );
+    }
+
+    // Whether mover A makes the bias' tiles in core `core`: where mover B casts, and A
+    // does not or all blocks wait for what B casts.
+    inline bool bias_by_a(const Product& p, const Seat& here, uint32_t core) {
+        const auto busy = [&](uint32_t mover) {
+            return (
+                casts(p, here, core, true, mover) || casts(p, here, core, false, mover)
+            );
+        };
+        return (
+            p.biased && p.gather == kNone && busy(1) &&
+            (!busy(0) || (p.swapped ? p.held_a : p.held_b))
+        );
+    }
+
     // Column `j` of the sums of batch `run` in b, or in the bias: which pages it is of,
     // and which one of them.
     struct Column {

@@ -33,6 +33,7 @@ enum Buffer : uint32_t {
     kMade,
     kMadeA,
     kBias,
+    kBiasA,
     kPlus,
     kLeftA,
     kLeftB,
@@ -52,7 +53,7 @@ enum Buffer : uint32_t {
 
 // The rings' pages, as kernels.py has them.
 constexpr uint32_t kPages[kBuffers] = {
-    1, 2, 16, 16, 2, 2, 1, 1, 16, 16, 2, 1, 1, 1, 2, 4, 1, 32
+    1, 2, 16, 16, 2, 2, 1, 1, 16, 16, 2, 2, 1, 1, 1, 2, 4, 1, 32
 };
 
 // What the map before a product leaves behind (threads_cpu.cpp).
