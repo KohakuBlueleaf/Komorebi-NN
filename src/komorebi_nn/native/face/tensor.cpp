@@ -945,7 +945,16 @@ namespace knn::face {
         return reads;
     }
 
-    void fit(const at::Tensor& out, at::IntArrayRef sizes) {
+    void fit(
+        const at::Tensor& out, at::IntArrayRef sizes, std::optional<at::ScalarType> type
+    ) {
+        TORCH_CHECK(
+            !type || at::canCast(*type, out.scalar_type()),
+            "result type ",
+            *type,
+            " can't be cast to the desired output type ",
+            out.scalar_type()
+        );
         const Reads& reads = current_reads();
         if (
             out.sizes() != sizes && reads.among != nullptr &&

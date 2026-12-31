@@ -167,7 +167,7 @@ namespace knn::face {
         }
 
         T& mvlgamma_out(const T& x, int64_t p, T& out) {
-            fit(out, x.sizes());
+            fit(out, x.sizes(), at::kFloat);
             const auto d = static_cast<double>(p);
             T sum = at::full_like(x, d * (d - 1) / 4 * std::log(M_PI), at::kFloat);
             for (int64_t k = 0; k < p; ++k) {
@@ -177,7 +177,7 @@ namespace knn::face {
         }
 
         std::tuple<T&, T&> frexp_out(const T& x, T& mantissa, T& exponent) {
-            fit(mantissa, x.sizes());
+            fit(mantissa, x.sizes(), x.scalar_type());
             fit(exponent, x.sizes());
             Map m(x.sizes());
             const Value v = m.f(x), bits = bits_i(v);

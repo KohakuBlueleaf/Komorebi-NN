@@ -12,6 +12,7 @@
 #include <torch/library.h>
 
 #include "face/kept.hpp"
+#include "face/outs.hpp"
 #include "face/tensor.hpp"
 
 namespace knn::face {
@@ -105,8 +106,9 @@ namespace knn::face {
             const Reads read;
 
             explicit Scope(const char* op, Reads reads = {}) :
-                before(std::exchange(current_op(), op)),
-                read(std::exchange(current_reads(), reads)) {
+                before(std::exchange(current_op(), op)), read(current_reads()) {
+                reads.within = read.among != nullptr;
+                current_reads() = reads;
             }
 
             ~Scope() {
@@ -185,15 +187,39 @@ namespace knn::face {
         };
     }
 
+    // The kernel f. A call that is given its results is checked first, where f runs for
+    // it (not for a kept one) and nothing of ours or torch's has checked it before.
+    template <class R, class Numbers, class... Args, class F>
+    void add_kernel(torch::Library& m, const char* name, F f) {
+        if constexpr ((std::is_same_v<Args, at::Tensor&> || ...)) {
+            if (outs::given(name)) {
+                const auto ask = (
+                    reinterpret_cast<R (*)(Args...)>(
+                        outs::asked(name, typeid(R(Args...)))
+                    )
+                );
+                const auto checked = [f, ask](Args... args) -> R {
+                    if (!current_reads().within) {
+                        outs::check(ask, args...);
+                    }
+                    return f(std::forward<Args>(args)...);
+                };
+                m.impl(name, named<R, Numbers, Args...>(name, checked));
+                return;
+            }
+        }
+        m.impl(name, named<R, Numbers, Args...>(name, f));
+    }
+
     // Numbers: which arguments are of a draw.
     template <class R, class... Args, class Numbers = kept::Drawn<>>
     void op(torch::Library& m, const char* name, R (*f)(Args...), Numbers = {}) {
-        m.impl(name, named<R, Numbers, Args...>(name, f));
+        add_kernel<R, Numbers, Args...>(m, name, f);
     }
 
     template <class F, class R, class C, class... Args>
     void op_functor(torch::Library& m, const char* name, F f, R (C::*)(Args...) const) {
-        m.impl(name, named<R, kept::Drawn<>, Args...>(name, f));
+        add_kernel<R, kept::Drawn<>, Args...>(m, name, f);
     }
 
     // A lambda, with captures or without.
@@ -253,7 +279,7 @@ namespace knn::face {
     void op_out(torch::Library& m, const char* name, at::Tensor (*f)(A...)) {
         op(m, name, [f](A... args, at::Tensor& out) -> at::Tensor& {
             const at::Tensor r = f(std::forward<A>(args)...);
-            fit(out, r.sizes());
+            fit(out, r.sizes(), r.scalar_type());
             return out.copy_(r);
         });
     }

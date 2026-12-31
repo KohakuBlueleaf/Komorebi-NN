@@ -194,6 +194,14 @@ namespace knn::face {
             const int64_t inner = a.size(0) * a.size(2);
             const T rows = a.transpose(0, 1).reshape({a.size(1), inner});
             const T columns = b.reshape({inner, b.size(2)});
+            TORCH_CHECK(
+                out.scalar_type() == a.scalar_type(),
+                "self and batch1 must have the same dtype, but got ",
+                out.scalar_type(),
+                " and ",
+                a.scalar_type()
+            );
+            fit(out, {a.size(1), b.size(2)});
             return add_product(self, rows, columns, beta, alpha, out);
         }
 

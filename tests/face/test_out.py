@@ -4,7 +4,9 @@ torch's samples of all operators make, backward too.
 """
 
 import functools
+import re
 import warnings
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -160,7 +162,22 @@ def _on(device, x):
     return tree_map(move, x)
 
 
-KINDS = ["nothing", "another shape", "gaps", "a part to grow", "an input"]
+#: torch is not asked: it writes past the end of some.
+ALONE = {"an input", "one element shown often"}
+KINDS = [
+    "nothing",
+    "another shape",
+    "gaps",
+    "a part to grow",
+    "an input",
+    "another type",
+    "one element shown often",
+]
+OTHER = {
+    torch.float32: torch.int32,
+    torch.int64: torch.float32,
+    torch.bool: torch.int32,
+}
 ERRORS = (RuntimeError, IndexError, ValueError, TypeError)
 
 
@@ -176,6 +193,10 @@ def _result(kind, like, device):
         return full(*like.shape, 2)
     if kind == "gaps":
         return full(*like.shape, 2)[..., 0]
+    if kind == "another type":
+        return full(*like.shape).to(OTHER.get(like.dtype, torch.complex64))
+    if kind == "one element shown often":
+        return full(*(1 for _ in like.shape)).expand(like.shape)
     return full(like.numel() + 8)[2:4]
 
 
@@ -217,20 +238,28 @@ def _faults(name, kernel, call):
             yield f"the plain form is refused: {error}"
         return
     for kind in KINDS:
-        torchs = None
+        torchs, refused = None, False
         try:
-            if kind != "an input":  # torch resizes that and reads past its end
+            if kind not in ALONE:
                 torchs = _give(kernel, call, kind, "cpu", want)
         except ERRORS:
-            continue
+            refused = True
         try:
             made = _give(kernel, call, kind, "tt", want)
         except ERRORS as error:
-            if "refer to a single memory location" not in str(error):
+            # the operators that call the private ones check it
+            private = name.startswith("_") and kind == "another type"
+            if not refused and not private and kind not in ALONE:
                 yield f"{kind}: refused: {error}"
             continue
+        if kind == "one element shown often" and any(t.numel() > 1 for t in want):
+            yield f"{kind}: accepted"
+            continue
         for k, t in enumerate(made or []):
-            right = _same(t, mine[k]) or (torchs and _same(t, torchs[k]))
+            if torchs is None and not torch.can_cast(mine[k].dtype, t.dtype):
+                yield f"{kind}: {mine[k].dtype} written into {t.dtype}"
+                continue
+            right = _same(t, mine[k].to(t.dtype)) or (torchs and _same(t, torchs[k]))
             if name in RANDOM:
                 right = t.shape == mine[k].shape
             if not right and name not in SCRATCH:
@@ -252,6 +281,45 @@ def test_a_given_result(part):
             if found:
                 faults[name] = sorted(found)
     assert not faults, "\n".join(f"{n}: {f}" for n, f in faults.items())
+
+
+def test_torch_is_asked_for_every_structured_operator():
+    """torch checks a call of these in what a kernel of ours replaces (outs.cpp)."""
+    yaml = pytest.importorskip("yaml")
+    packaged = Path(pytest.importorskip("torchgen").__file__).parent / "packaged"
+    listed = packaged / "ATen/native/native_functions.yaml"
+    functions = yaml.safe_load(listed.read_text())
+    structured = {f["func"].partition("(")[0] for f in functions if f.get("structured")}
+    source = Path(__file__).parents[2] / "src/komorebi_nn/native/face/outs.cpp"
+    asked = set(re.findall(r"add<at::_ops::(\w+)>", source.read_text()))
+    ours = {n.replace(".", "_") for n in _kernels() if n in structured}
+    assert ours == asked
+
+
+def test_arguments_are_checked():
+    x, whole = torch.randn(3, 4, device="tt"), torch.ones(
+        3, 4, dtype=torch.int32, device="tt"
+    )
+    column = x[:, :1].clone()
+    for call in (
+        lambda: torch.logcumsumexp(x[:0], 5),
+        lambda: torch.kthvalue(x[0, 0], 3),
+        lambda: torch.nn.functional.gelu(x, approximate="other"),
+        lambda: x[:1].expand(3, 4).copy_(x),
+        lambda: torch.mul(whole, 2.5, out=whole),
+        lambda: torch.add(column, x[:, 0], out=column),
+    ):
+        with pytest.raises((RuntimeError, IndexError)):
+            call()
+    assert torch.nn.functional.hardtanh(whole * 9, -1.5, 6.5).eq(6).all()
+
+
+def test_nothing_is_added(close):
+    """torch's own check of index_add takes no empty source on every device."""
+    at, x = torch.empty(0, dtype=torch.int64), torch.ones(5)
+    out = torch.empty(0, device="tt")
+    torch.index_add(x.to("tt"), 0, at.to("tt"), torch.empty(0, device="tt"), out=out)
+    close(out, x)
 
 
 def test_a_joined_result_is_sized(close):
@@ -279,11 +347,9 @@ def test_what_cannot_be_joined():
     assert torch.cat([a[:0, 0], a[:0, 0]], out=out).shape == (0,)
 
 
-@pytest.mark.parametrize(
-    "op, args", [("add", (torch.ones(5),)), ("mean", (1,)), ("max", ())]
-)
+@pytest.mark.parametrize("op, args", [("mean", (1,)), ("max", ())])
 def test_an_input_that_takes_the_result(op, args, close):
-    """torch reads it after it has resized it, or raises."""
+    """torch reads it after it has resized it."""
     x = torch.randn(5, 1)
     ours, call = x.to("tt"), getattr(torch, op)
     assert call(ours, *_on("tt", args), out=ours) is ours

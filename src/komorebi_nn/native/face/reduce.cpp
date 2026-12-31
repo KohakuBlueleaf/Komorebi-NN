@@ -88,9 +88,11 @@ namespace knn::face {
         }
 
         T& mean_out(
-            const T& self, OptInts dim, bool keep, std::optional<Type>, T& out
+            const T& self, OptInts dim, bool keep, std::optional<Type> dtype, T& out
         ) {
-            into(ReduceOp::mean, self, dim_bits(dim, self.dim()), keep, out);
+            const uint32_t dims = dim_bits(dim, self.dim());
+            fit(out, left(self, dims, keep), dtype.value_or(self.scalar_type()));
+            into(ReduceOp::mean, self, dims, keep, out);
             return out;
         }
 
@@ -114,7 +116,7 @@ namespace knn::face {
             const T r = (
                 face::nansum(self, dim, keep, dtype ? *dtype : out.scalar_type())
             );
-            fit(out, r.sizes());
+            fit(out, r.sizes(), sum_type(self, dtype));
             return out.copy_(r);
         }
 
@@ -440,7 +442,7 @@ namespace knn::face {
         }
 
         T& norm_to(const T& self, double p, uint32_t dims, bool keep, T& out) {
-            fit(out, left(self, dims, keep));
+            fit(out, left(self, dims, keep), at::kFloat);
             if (out.numel() == 1 && norms_run(self, p) && self.is_privateuseone()) {
                 const T one[] = {self};
                 return out.copy_(norms_of(one, p).reshape(out.sizes()));
@@ -605,6 +607,7 @@ namespace knn::face {
 
         // log of the running sum of exponentials, from the running maximum.
         T logcumsumexp(const T& self, int64_t dim) {
+            dim = at::maybe_wrap_dim(dim, self.dim());
             if (self.dim() == 0 || self.numel() == 0) {
                 return self.clone();
             }
@@ -685,13 +688,13 @@ namespace knn::face {
             const T& self, int64_t k, int64_t dim, bool keep, T& values, T& indices
         ) {
             TORCH_CHECK(
-                self.dim() == 0 || (k > 0 && k <= self.size(dim)),
+                k > 0 && k <= (self.dim() == 0 ? 1 : self.size(dim)),
                 "kthvalue(): selected number k out of range for dimension ",
                 dim
             );
             const auto [v, i] = kth(self, k, dim, keep);
-            fit(values, v.sizes());
-            fit(indices, i.sizes());
+            fit(values, v.sizes(), v.scalar_type());
+            fit(indices, i.sizes(), i.scalar_type());
             values.copy_(v);
             indices.copy_(i);
             return {values, indices};
@@ -733,8 +736,8 @@ namespace knn::face {
             const T& self, int64_t dim, bool keep, T& values, T& indices
         ) {
             const auto [v, i] = median_of(self, dim, keep, ignore);
-            fit(values, v.sizes());
-            fit(indices, i.sizes());
+            fit(values, v.sizes(), v.scalar_type());
+            fit(indices, i.sizes(), i.scalar_type());
             values.copy_(v);
             indices.copy_(i);
             return {values, indices};

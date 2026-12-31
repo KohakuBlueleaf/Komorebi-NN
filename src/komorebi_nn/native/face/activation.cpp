@@ -14,7 +14,7 @@ namespace knn::face {
         // out = fn(map, ..) in fp32 over `like`'s sizes.
         template <class F>
         T& each(const T& like, T& out, F fn) {
-            fit(out, like.sizes());
+            fit(out, like.sizes(), like.scalar_type());
             Map m(out);
             m.to(out, fn(m));
             m.run();
@@ -71,6 +71,10 @@ namespace knn::face {
         }
 
         T& gelu_out(const T& x, std::string_view approximate, T& out) {
+            TORCH_CHECK(
+                approximate == "none" || approximate == "tanh",
+                "approximate argument must be either none or tanh."
+            );
             const bool half = in_halves(x, out);
             return each(x, out, [&](Map& m) {
                 const Value v = m.f(x);
@@ -136,7 +140,7 @@ namespace knn::face {
         T& glu_backward_out(const T& grad, const T& x, int64_t dim, T& out) {
             const int64_t n = x.size(dim) / 2;
             const T a = x.narrow(dim, 0, n), b = x.narrow(dim, n, n);
-            fit(out, x.sizes());
+            fit(out, x.sizes(), x.scalar_type());
             T da = out.narrow(dim, 0, n), db = out.narrow(dim, n, n);
             Map m(a.sizes());
             const Value g = m.f(grad), s = sigmoid(m.f(b));
@@ -161,6 +165,9 @@ namespace knn::face {
         }
 
         T& hardtanh_out(const T& x, const S& low, const S& high, T& out) {
+            if (c10::isIntegralType(x.scalar_type(), true)) {
+                return at::clamp_out(out, x, low.toLong(), high.toLong());
+            }
             return at::clamp_out(out, x, low, high);
         }
 
@@ -318,7 +325,7 @@ namespace knn::face {
         template <class F>
         T& loss(at::IntArrayRef sizes, int64_t reduction, T& out, F fn) {
             if (reduction == at::Reduction::None) {
-                fit(out, sizes);
+                fit(out, sizes, at::kFloat);
                 Map m(out);
                 m.to(out, fn(m));
                 m.run();
@@ -327,7 +334,7 @@ namespace knn::face {
             Map m(sizes);
             const Input values = m.held(DType::fp32, fn(m));
             const bool mean = reduction == at::Reduction::Mean;
-            fit(out, {});
+            fit(out, {}, at::kFloat);
             settle(
                 out,
                 bridge().reduce(
@@ -346,7 +353,7 @@ namespace knn::face {
         T& loss_backward(
             const T& grad, at::IntArrayRef sizes, int64_t reduction, T& out, F fn
         ) {
-            fit(out, sizes);
+            fit(out, sizes, at::kFloat);
             Map m(out);
             const double by = (
                 reduction == at::Reduction::Mean
@@ -541,14 +548,14 @@ namespace knn::face {
             const T each = m.result(at::kFloat, m.f(picked) * m.f(w));
             fit(total, {});
             if (reduction == at::Reduction::None) {
-                fit(out, target.sizes());
+                fit(out, target.sizes(), at::kFloat);
                 out.copy_(each.reshape(target.sizes()));
                 total.fill_(0);
                 return {out, total};
             }
             const T sum = each.sum(), kept = w.sum().neg();
             total.copy_(kept);
-            fit(out, {});
+            fit(out, {}, at::kFloat);
             out.copy_(reduction == at::Reduction::Mean ? sum / kept : sum);
             return {out, total};
         }

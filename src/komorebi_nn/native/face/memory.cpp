@@ -3,6 +3,7 @@
 #include <numeric>
 
 #include <ATen/ExpandUtils.h>
+#include <ATen/MemoryOverlap.h>
 #include <ATen/ops/_reshape_alias_native.h>
 #include <ATen/ops/_to_copy_native.h>
 #include <ATen/ops/as_strided_native.h>
@@ -395,6 +396,7 @@ namespace knn::face {
                 );
                 return self;
             }
+            at::assert_no_internal_overlap(self);
             if (self.is_conj() || self.is_neg()) {
                 T plain = self.is_conj() ? self.conj() : self._neg_view();
                 plain.copy_(self.is_conj() ? src.conj() : src.neg());

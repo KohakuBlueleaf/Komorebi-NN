@@ -355,7 +355,7 @@ namespace knn::face {
             T& out
         ) {
             const Pool p = pooling(x, kernel, stride, padding, {}, ceil, n);
-            fit(out, x.sizes());
+            fit(out, x.sizes(), x.scalar_type());
             if (x.numel() == 0) {
                 return out;
             }
@@ -397,8 +397,8 @@ namespace knn::face {
         ) {
             const Pool p = pooling(x, kernel, stride, padding, dilation, ceil, n);
             const Sizes sizes = with_spatial(x, p.out);
-            fit(out, sizes);
-            fit(places, sizes);
+            fit(out, sizes, x.scalar_type());
+            fit(places, sizes, at::kLong);
             if (out.numel()) {
                 const bool one = x.dim() == n + 1;
                 const T in = batched(x, n);
@@ -486,7 +486,7 @@ namespace knn::face {
             const T& places,
             T& out
         ) {
-            fit(out, x.sizes());
+            fit(out, x.sizes(), x.scalar_type());
             return unpool(grad, places, n, out);
         }
 
@@ -494,14 +494,14 @@ namespace knn::face {
         T& adaptive_max_backward_out(
             const T& grad, const T& x, const T& places, T& out
         ) {
-            fit(out, x.sizes());
+            fit(out, x.sizes(), x.scalar_type());
             return unpool(grad, places, n, out);
         }
 
         // The last of the values given for a place stays.
         T& max_unpool_to(const T& x, const T& places, Ints size, T& out) {
             const auto n = static_cast<int64_t>(size.size());
-            fit(out, with_spatial(x, size));
+            fit(out, with_spatial(x, size), x.scalar_type());
             T flat = at::zeros(out.sizes(), out.options());
             T to = flat.flatten(-n);
             to.scatter_(-1, places.flatten(-n), x.flatten(-n));
@@ -544,7 +544,7 @@ namespace knn::face {
             }
             // Every window laid out on its own, shorter ones repeating their last
             // element.
-            fit(out, with_spatial(x, size));
+            fit(out, with_spatial(x, size), x.scalar_type());
             fit(places, out.sizes());
             T laid = x;
             const int64_t lead = x.dim() - n;
@@ -646,7 +646,7 @@ namespace knn::face {
 
         // x's last dims weighed at once, or one product with a matrix a dim.
         void resample(const T& x, const Resizing& by, const T& out) {
-            fit(out, with_spatial(x, by.to));
+            fit(out, with_spatial(x, by.to), x.scalar_type());
             Sizes key = by.key;
             key.push_back(by.back);
             if (by_taps(x, static_cast<int64_t>(by.to.size()), key, out, [&] {
@@ -955,7 +955,7 @@ namespace knn::face {
                 t = at[k].defined() ? t.index_select(d, at[k]) : t;
             }
             t = t.permute(sizes_of(back));
-            fit(out, t.sizes());
+            fit(out, t.sizes(), t.scalar_type());
             t.is_alias_of(x) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
@@ -977,7 +977,7 @@ namespace knn::face {
                 }
             }
             t = t.permute(sizes_of(back));
-            fit(out, t.sizes());
+            fit(out, t.sizes(), t.scalar_type());
             t.is_alias_of(grad) ? void(out.copy_(t)) : settle(out, input(t));
         }
 
@@ -1087,7 +1087,7 @@ namespace knn::face {
 
         template <bool exact>
         T& enlarge(const T& x, Ints size, const std::vector<Factor>& by, T& out) {
-            fit(out, with_spatial(x, size));
+            fit(out, with_spatial(x, size), x.scalar_type());
             if (shown_by_taps<exact>(x, x.sizes(), size, by, false, out)) {
                 return out;
             }
@@ -1117,7 +1117,7 @@ namespace knn::face {
             place_of(made);  // stored as `lies`, not as the view that is written
             write_into(made.view(wide), WriteOp::put, input(shown));
             const T t = made.view(joined).permute(sizes_of(back));
-            fit(out, t.sizes());
+            fit(out, t.sizes(), t.scalar_type());
             settle(out, input(t));
             return out;
         }
@@ -1149,7 +1149,7 @@ namespace knn::face {
                                .sum(shown)
                 .permute(sizes_of(back))
             );
-            fit(out, t.sizes());
+            fit(out, t.sizes(), t.scalar_type());
             settle(out, input(t));
             return out;
         }

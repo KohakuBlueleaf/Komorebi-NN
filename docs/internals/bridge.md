@@ -300,6 +300,23 @@ view in its `Input`. `into` names a map writing in place.
 Without a kernel for scatter (`Device::runs`), a sum of floats along an index, an embedding's gradient among
 them, is a matmul with a matrix of zeros and ones, one row for each place of the result.
 
+### A result that is given
+
+A kernel registered for an `out=` form replaces all that torch's own does around it: that sizes the result, looks
+whether its dtype can hold what comes and whether it overlaps an input, and checks the arguments. Here every kernel
+sizes its results by `fit(out, sizes, type)`. For the checks of the 226 structured operators `face/outs.cpp` asks
+torch's own function (`at::meta::cat_outf` and so on) with the call's tensors as they are but without values.
+
+It is asked only where the kernel runs and nothing has checked the call before: not for a kept call, nor for a
+functional form, which torch or `whole.cpp` has checked. A call with `out=` or in place that is made anew takes 1 to 6
+us longer so, of about 40.
+
+A result that is an input as well and takes other sizes, where torch lets it, is made into a new tensor first
+(`made_anew`): torch resizes the input and then reads past its end.
+
+`tests/face/test_out.py` goes through every registered kernel that is given its results, with the calls that torch's
+samples make of it, and holds a structured operator that torch is not asked about for a fault.
+
 ## The old bridge's calls
 
 What the torch side of Kohaku-TT calls, and what it becomes.

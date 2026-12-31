@@ -45,8 +45,10 @@ namespace knn::face {
 
         // `fn` of real tensors, `cfn` of complex ones.
         void both(torch::Library& m, const char* name, Fn1 fn, Fn1c cfn) {
-            op(m, name, [fn, cfn](const T& self, T& out) -> T& {
-                fit(out, self.sizes());
+            const bool real = std::string_view(name) == "abs.out";
+            op(m, name, [fn, cfn, real](const T& self, T& out) -> T& {
+                const auto type = self.scalar_type();
+                fit(out, self.sizes(), real ? c10::toRealValueType(type) : type);
                 Map map(out);
                 if (self.is_complex()) {
                     const auto [re, im] = map.pair(self);
@@ -67,7 +69,7 @@ namespace knn::face {
             std::optional<double> neg,
             T& out
         ) {
-            fit(out, self.sizes());
+            fit(out, self.sizes(), self.scalar_type());
             Map m(out);
             Value x = m(self);
             if (x.kind == Kind::f) {
@@ -100,7 +102,7 @@ namespace knn::face {
         }
 
         T& logit_out(const T& self, std::optional<double> eps, T& out) {
-            fit(out, self.sizes());
+            fit(out, self.sizes(), at::kFloat);
             Map m(out);
             Value x = m.f(self);
             x = eps ? where(x < *eps, *eps, min(x, 1 - *eps)) : x;
@@ -169,7 +171,7 @@ namespace knn::face {
         }
 
         T& angle_out(const T& self, T& out) {
-            fit(out, self.sizes());
+            fit(out, self.sizes(), at::kFloat);
             settle(out, cast(angle_of(self), DType::fp32));
             return out;
         }
@@ -454,6 +456,8 @@ namespace knn::face {
         }
 
         T& floor_divide_out(const T& self, const T& other, T& out) {
+            const auto sizes = at::infer_size(self.sizes(), other.sizes());
+            fit(out, sizes, at::result_type(self, other));
             return div_mode_out(self, other, "floor", out);
         }
 
@@ -556,6 +560,7 @@ namespace knn::face {
             const auto base = (
                 at::scalar_tensor(self, at::dtype(at::result_type(self, exponent)))
             );
+            fit(out, exponent.sizes(), base.scalar_type());
             return pow_out(base, exponent, out);
         }
 
@@ -593,7 +598,8 @@ namespace knn::face {
                 out,
                 at::infer_size(
                     cond.sizes(), at::infer_size(self.sizes(), other.sizes())
-                )
+                ),
+                at::result_type(self, other)
             );
             const auto common = out.scalar_type();
             Map m(out);
@@ -784,7 +790,15 @@ namespace knn::face {
         // ---- complex ----
 
         T& complex_out(const T& re, const T& im, T& out) {
-            fit(out, at::infer_size(re.sizes(), im.sizes()));
+            TORCH_CHECK(
+                re.scalar_type() == im.scalar_type(),
+                "Expected object of scalar type ",
+                re.scalar_type(),
+                " but got scalar type ",
+                im.scalar_type(),
+                " for second argument"
+            );
+            fit(out, at::infer_size(re.sizes(), im.sizes()), at::kComplexFloat);
             Map m(out);
             m.to(out, m.f(re), m.f(im));
             m.run();
@@ -792,7 +806,7 @@ namespace knn::face {
         }
 
         T& polar_out(const T& abs, const T& angle, T& out) {
-            fit(out, at::infer_size(abs.sizes(), angle.sizes()));
+            fit(out, at::infer_size(abs.sizes(), angle.sizes()), at::kComplexFloat);
             Map m(out);
             const Value r = m.f(abs), t = m.f(angle);
             m.to(out, r * cos(t), r * sin(t));

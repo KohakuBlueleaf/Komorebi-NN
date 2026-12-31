@@ -219,7 +219,7 @@ namespace knn::face {
 
         T& normal_tensors_out(const T& mean, const T& std, Gen gen, T& out) {
             const auto sizes = at::infer_size(mean.sizes(), std.sizes());
-            fit(out, sizes);
+            fit(out, sizes, at::kFloat);
             return drawn(out, RandomKind::normal, gen, [&](Map& m, Value z) {
                 return z * m.f(std) + m.f(mean);
             });
