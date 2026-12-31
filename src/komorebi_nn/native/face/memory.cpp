@@ -4,6 +4,7 @@
 
 #include <ATen/ExpandUtils.h>
 #include <ATen/MemoryOverlap.h>
+#include <ATen/native/TypeProperties.h>
 #include <ATen/ops/_reshape_alias_native.h>
 #include <ATen/ops/_to_copy_native.h>
 #include <ATen/ops/as_strided_native.h>
@@ -774,8 +775,25 @@ namespace knn::face {
             return out;
         }
 
-        // torch's own concatenates along the first dim and views the result: on several
-        // cards that is mostly the dim they are split on.
+        // The strides of torch's stack: it joins the tensors along `dim`, in the memory
+        // format they have in common, and views the result in `sizes`.
+        std::vector<int64_t> stacked_strides(
+            at::TensorList tensors, int64_t dim, at::IntArrayRef sizes
+        ) {
+            auto format = tensors[0].suggest_memory_format();
+            for (const T& t : tensors) {
+                if (t.suggest_memory_format() != format) {
+                    format = at::MemoryFormat::Contiguous;
+                }
+            }
+            std::vector<int64_t> joined = tensors[0].sizes().vec();
+            joined[dim] *= static_cast<int64_t>(tensors.size());
+            const auto on = at::TensorOptions(at::kMeta).memory_format(format);
+            return at::empty(joined, on).view(sizes).strides().vec();
+        }
+
+        // Not joined as torch does it: on several cards the first dim is mostly the one
+        // they are split on.
         T stack(at::TensorList tensors, int64_t dim) {
             TORCH_CHECK(!tensors.empty(), "stack expects a non-empty TensorList");
             std::vector<T> parts;
@@ -789,7 +807,17 @@ namespace knn::face {
                 );
                 parts.push_back(t.unsqueeze(dim));
             }
-            return at::cat(parts, dim);
+            dim = at::maybe_wrap_dim(dim, parts[0].dim());
+            if (dim == tensors[0].dim()) {
+                return at::cat(parts, dim);
+            }
+            std::vector<int64_t> sizes = parts[0].sizes().vec();
+            sizes[dim] = static_cast<int64_t>(tensors.size());
+            T out = blank(sizes, at::native::result_type(tensors));
+            out.unsafeGetTensorImpl()->set_sizes_and_strides(
+                sizes, stacked_strides(tensors, dim, sizes)
+            );
+            return cat_out(parts, dim, out);
         }
 
         // ---- as the bridge's dtypes ----

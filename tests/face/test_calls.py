@@ -1,6 +1,7 @@
 """The package's own calls: packed attention, block floats, decoding, statistics."""
 
 import importlib
+import itertools
 import sys
 
 import pytest
@@ -194,6 +195,22 @@ def test_reductions_of_what_lies_in_another_order(close, keep):
             values, places = b.max(dim, keep)
             close(values, a.max(dim, keep)[0])
             assert torch.equal(places.cpu(), a.max(dim, keep)[1])
+
+
+@pytest.mark.parametrize("sizes", [(2, 2, 2), (2, 2, 2, 2), (3, 5, 1, 2)])
+def test_joined_tensors_have_torchs_strides(close, sizes):
+    """Of pieces of a permuted tensor: view() and is_contiguous() ask for them."""
+    x = torch.arange(float(torch.Size(sizes).numel())).reshape(sizes)
+    y, rank = x.to("tt"), len(sizes)
+    for order in itertools.permutations(range(rank)):
+        for dim in range(rank):
+            for pieces in (lambda t, d: t.unbind(d), lambda t, d: t.chunk(1, d)):
+                a, b = pieces(x.permute(order), dim), pieces(y.permute(order), dim)
+                for join in (torch.stack, torch.cat):
+                    at = min(dim, a[0].dim() - 1)
+                    right, ours = join(a, at), join(b, at)
+                    assert ours.stride() == right.stride(), (order, dim)
+                    close(ours, right)
 
 
 @pytest.mark.parametrize(
