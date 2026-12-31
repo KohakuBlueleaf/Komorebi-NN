@@ -464,8 +464,51 @@ HALVES = """
 """
 
 
+# What a compiled graph makes of plain torch: a rotary embedding of heads side by side is
+# one map, a norm with a weight and a shift one command, a gate no more than products.
+ENDS = """
+    import torch.nn.functional as F
+    from pretended import GIVEN
+    MAP, PRODUCT, NORM = 3, 5, 7  # handlers
+    def of(*shape):
+        return torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    def given(call, *tensors):
+        ours = torch.compile(call)
+        for _ in range(2):
+            ours(*tensors)
+        torch.tt.synchronize()
+        GIVEN.clear()
+        ours(*tensors)
+        torch.tt.synchronize()
+        return [handler for handler, _ in GIVEN][::cards]
+    cards = 1
+    cards = len(given(torch.neg, of(2, 64)))  # each is given its own
+    def rotated(x, c, s):
+        a, b = x.chunk(2, -1)
+        return x * c + torch.cat((-b, a), -1) * s
+    w, half = of(64), of(512)
+    for rows in (256, 300):
+        x, shift = of(2, rows, 512), of(1, 512)
+        q = x.view(2, rows, 8, 64).transpose(1, 2)
+        kinds = given(rotated, q, of(1, 1, rows, 64), of(1, 1, rows, 64))
+        assert kinds == [MAP], (rows, kinds)
+        kinds = given(lambda q: F.rms_norm(q, (64,), w, 1e-6), q)
+        assert kinds == [NORM], (rows, kinds)
+        kinds = given(lambda x, b: F.rms_norm(x, (512,), half, 1e-6) + b, x, shift)
+        assert kinds == [NORM], (rows, kinds)
+    for first in (0, 1):
+        def gate(x, w):
+            parts = F.linear(x, w).chunk(2, -1)
+            return parts[first] * F.gelu(parts[1 - first])
+        for size, more in ((1024, 4096), (32, 64)):
+            kinds = given(gate, of(2, size, size), of(2 * more, size))
+            assert len(kinds) == len(set(kinds)) and set(kinds) <= {PRODUCT, MAP}, kinds
+"""
+
+
 SCRIPTS = [
     HALVES,
+    ENDS,
     HEADS,
     GRADIENT_OF_ROWS_APART,
     TRAINING,
@@ -478,6 +521,10 @@ SCRIPTS = [
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_a_script_is_planned(script):
     planned(script)
+
+
+def test_what_a_graph_ends_is_planned_on_two_cards():
+    planned(ENDS, "cards=2")
 
 
 def test_a_close_lets_go_of_the_session():

@@ -83,6 +83,15 @@ P150A, microseconds of the card:
 `torch.compile` finds the form of `LlamaRMSNorm` and gives the one call for it ([graphs](internals/graphs.md)). In eager
 the device does not replace a module's code: write `F.rms_norm` where speed matters.
 
+## Functions in fp32 between bf16 tensors
+
+Below HiFi4 the device makes `tanh`, `sigmoid`, `exp`, `silu` and `gelu` of a bf16 tensor as exact as a bf16 needs, and
+sooner than of an fp32 one. `torch.compile` does the same where a script casts to fp32 before such a function and back
+to bf16 behind it, with only factors and signs between them ([the rule](internals/graphs.md#maps-joined)); what is
+summed, compared, returned or kept in fp32 has the full function. `komorebi_nn.numerics(fidelity="HiFi4")` around the
+call makes all of them the full ones, and so does `torch.compile(model, backend="tt", options={"join": False})` for
+these casts, at the price of every joined call.
+
 ## The host's clock
 
 The calls of a training step are given by two threads in turns, yours and the one autograd runs `backward()` in. Each is

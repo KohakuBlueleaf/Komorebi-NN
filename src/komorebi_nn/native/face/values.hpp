@@ -4,16 +4,17 @@
 #include <ATen/core/Tensor.h>
 
 #include "bridge/expr.hpp"
+#include "bridge/hints.hpp"
 #include "bridge/numerics.hpp"
 
 namespace knn {
 
     // Whether a function of `x` written to `out` takes its short form.
     inline bool shortens(const at::Tensor& x, const at::Tensor& out) {
-        return (
-            x.scalar_type() == at::kBFloat16 && out.scalar_type() == at::kBFloat16 &&
-            numerics::shortens()
+        const bool half = (
+            x.scalar_type() == at::kBFloat16 && out.scalar_type() == at::kBFloat16
         );
+        return (half || hints().shortens) && numerics::shortens();
     }
 
     inline Value sigmoid(Value x) {

@@ -330,7 +330,8 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
 - `silu_short`, `gelu_short`, `gelu_tanh_short` and the gradients `silu_grad_short`,
   `gelu_grad_short` and `gelu_tanh_grad_short` (a gradient times the derivative at a value) are
   right to 2^-11, for values that come from bf16 and go to bf16; the face takes them there and
-  the full functions elsewhere. 2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for
+  the full functions elsewhere, unless a compiled graph [tells
+  it](graphs.md#maps-joined) that an fp32 result ends in a bf16. 2 x 1,024 x 5,120 elements on one card at HiFi2 take 0.12 ms for
   gelu, 0.11 for silu, 0.17 for gelu's backward and 0.15 for silu's (by the full functions 0.75
   for gelu by way of `erfc`, 0.72 and 1.2 for the two backwards). 128 x 256 x 1,024 elements of
   the tanh form take 0.37 ms, the time of a copy of them, and 0.55 for its backward (by the full
@@ -792,7 +793,7 @@ neither the sums are written nor read again. `_C.product` from Python; eager cal
 - The functions are those of a map for a bf16 result (`map/short.hpp`). An fp32 result with a silu or gelu
   is made by a product and an exact map.
 - Where the estimate says that a product and a map are sooner done, the bridge calls those
-  (`plan::ends_sooner`).
+  (`plan::ends_sooner`). Two halves of one weight are one product then, whichever of them is the gate.
 
 **With a second weight**, `out = (a b + bias) f(a gate + gate_bias)`: GEGLU's two halves of one weight, or the two
 tensors of a SwiGLU. A gate is a matrix as b, of its dtype. Its columns lie between b's (`Product::pairs`):
@@ -1346,8 +1347,8 @@ so long that even dealt they are slower than all cores on pieces of them.
 
 y may be bf16 of an fp32 x: the vector unit rounds it, and its pages, half as long, lie in L1 behind those of x that are
 read again. The weight and the bias may have a row for each matrix, or for several: mover A then reads them for each tile row
-it holds, from any place that begins on 32 elements, and `kOnes` adds 1 to the weight. A slice of a tensor in tiles, as a
-diffusion transformer cuts six of one product, is read from a copy of that tensor in rows, made once and kept beside it
+it holds, from any place that begins on 32 elements, and `kOnes` adds 1 to the weight. One in tiles, a row for all too or a
+slice, as a diffusion transformer cuts six of one product, is read from a copy of that tensor in rows, made once and kept beside it
 (`Bridge::kInRows`). Where x lies with its first dims exchanged such rows are no longer a matrix', and x is brought into
 order first.
 

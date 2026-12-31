@@ -1,7 +1,7 @@
 """torch.compile against eager on the cards, bit for bit: each case four times, with new
 values each time, so that the lists of its first run are given again.
 
-    python tests/face/compiled_on_cards.py"""
+    python tests/face/compiled_on_cards.py [CASE ...]"""
 
 import collections
 import sys
@@ -184,6 +184,48 @@ class Modulated(nn.Module):
         return third(y) + fourth(y) + last(again), again.sum(-1)
 
 
+class Plain(nn.Module):
+    """A transformer's block as its script writes it: heads whose rotary embedding turns
+    their halves, a norm with a weight and a shift behind it, gates of one layer in both
+    orders and of two, and one written out in fp32, once returned too."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.linspace(0.5, 2, 64))
+        self.shift = nn.Parameter(torch.linspace(-1, 1, 64))
+        self.heads = nn.Parameter(torch.linspace(0.5, 2, 32))
+        self.qkv, self.out = nn.Linear(64, 192, bias=False), nn.Linear(64, 64)
+        self.up = nn.ModuleList(nn.Linear(64, 256) for _ in range(4))
+        self.pair = nn.ModuleList(nn.Linear(64, 128, bias=False) for _ in range(2))
+        self.down = nn.ModuleList(nn.Linear(128, 64) for _ in range(5))
+
+    def turned(self, x, at):
+        a, b = x.chunk(2, -1)
+        return x * at.cos() + torch.cat((-b, a), -1) * at.sin()
+
+    def forward(self, x):
+        b, n, c = x.shape
+        y = F.rms_norm(x, (64,), self.weight, 1e-6) + self.shift * 0.1
+        q, k, v = self.qkv(y).view(b, n, 3, 2, 32).permute(2, 0, 3, 1, 4)
+        at = torch.arange(n, device=x.device)[:, None] / 10.0
+        at = (at * torch.ones(32, device=x.device)).to(q.dtype)
+        q, k = (self.turned(F.rms_norm(t, (32,), self.heads, 1e-6), at) for t in (q, k))
+        a = F.scaled_dot_product_attention(q, k, v)
+        x = x + self.out(a.transpose(1, 2).reshape(b, n, c))
+        first, second, third, last = (up(x) for up in self.up)
+        h, g = first.chunk(2, -1)
+        x = x + self.down[0](h * F.gelu(g))
+        g, h = second.chunk(2, -1)
+        x = x + self.down[1](F.silu(g) * h)
+        gate, up = self.pair
+        x = x + self.down[2](F.silu(gate(x)) * up(x))
+        h, g = third.float().chunk(2, -1)
+        y = 4 * torch.tanh(g / 4) * torch.sigmoid(g) * (25 * torch.tanh(h / 25))
+        x = x + self.down[3](y.to(third.dtype))
+        wide = torch.tanh(last.float() / 4)
+        return x + self.down[4](wide.to(last.dtype)[..., :128]), wide
+
+
 class Sums(nn.Module):
     """Products with an add behind: alone, through views and a factor of 1, two of one
     add, on an image, and those that keep it: read twice, broadcast, by a factor."""
@@ -242,6 +284,8 @@ CASES = {
     "norms and what follows, trained": (Modulated, [(4, 32, 64)], True),
     "sums in products": (Sums, [(4, 16, 64)], False),
     "sums in products, trained": (Sums, [(4, 16, 64)], True),
+    "a block of plain torch": (Plain, [(4, 32, 64)], False),
+    "a block of plain torch, trained": (Plain, [(4, 32, 64)], True),
     "no elements": (lambda: empty, [(4, 16, 64)], False),
     "other shapes": (lambda: Attention(0.0), [(4, 16, 64), (2, 40, 64)], False),
 }
@@ -537,7 +581,7 @@ def main():
 
     compiled.Graph.__init__ = noted
     wrong = 0
-    for name in CASES:
+    for name in sys.argv[1:] or CASES:
         for dtype in (torch.float32, torch.bfloat16):
             eager = run(name, dtype, lambda f: f)
             GRAPHS.clear()

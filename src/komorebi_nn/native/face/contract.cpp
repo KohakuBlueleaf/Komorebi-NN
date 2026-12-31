@@ -1767,7 +1767,8 @@ namespace knn::face {
         double eps,
         at::ScalarType type,
         bool ones,
-        bool center
+        bool center,
+        bool keep
     ) {
         const int64_t width = x.size(-1);
         const auto own = [&](const OptTensor& t) {
@@ -1779,7 +1780,7 @@ namespace knn::face {
         const bool turned = !std::is_sorted(order.begin(), order.end());
         const bool whole = in_tile_rows(input(x)) && !turned;
         if (apart && !whole && x.size(-2) % 32 != 0) {
-            const auto [y, mean, rstd] = over_rows(x, {}, {}, eps, center);
+            const auto [y, mean, rstd] = over_rows(x, {}, {}, eps, center, keep);
             Map m(x.sizes());
             Value v = m.f(y);
             if (given(weight)) {
@@ -1803,7 +1804,8 @@ namespace knn::face {
                 center,
                 nn::Tail::None,
                 type,
-                ones
+                ones,
+                keep
             )
         );
         if (apart) {

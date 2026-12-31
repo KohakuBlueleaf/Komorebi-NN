@@ -8,6 +8,7 @@
 #include <numeric>
 #include <string_view>
 
+#include "bridge/hints.hpp"
 #include "bridge/numerics.hpp"
 #include "bridge/placing.hpp"
 #include "bridge/recorder.hpp"
@@ -1475,6 +1476,7 @@ namespace knn {
             lead = found == aligned.end() ? nullptr : &*found;
             const Dims own = lead ? order_of(lead->view) : plain;
             lead = own == plain || own.back() != plain.back() ? nullptr : lead;
+            lead = lead && hints().heads_first && whole_tiles(*lead) ? nullptr : lead;
         }
         const bool image = (
             !turns &&
@@ -2355,12 +2357,10 @@ namespace knn {
                 return Operand{};
             }
             const Placement there = beside(in.shape(), at);
-            const int64_t count = in.shape().count();
             if (
-                in.base.layout == Layout::tile && count != in.shape().back() &&
-                in.base.count() <= 16 * count && !grouped(shape, dims)
-            ) {  // rows of their own: a slice of what one
-                                          // product made for many norms
+                in.base.layout == Layout::tile &&
+                in.base.count() <= 16 * in.shape().count() && !grouped(shape, dims)
+            ) {  // a slice, too, of what one product made for many norms
                 return operand(
                     Input(kept(in.base, in.base.placement, {}, kInRows), in.view),
                     there,
@@ -2966,21 +2966,28 @@ namespace knn {
             );
         };
         const bool halves = gate && goes_on(b, gate) && goes_on(bias, gate_bias);
+        const bool turned = (  // the gate's half is the first
+            gate && !halves && static_cast<bool>(bias) == static_cast<bool>(gate_bias) &&
+            goes_on(gate, b) && goes_on(gate_bias, bias)
+        );
         // The result by products that end nothing, of two halves by one, and a map.
         const auto ended_by_map = [&] {
             std::vector<Input> made;
-            if (halves) {
+            if (halves || turned) {
                 const auto both = [](Input half) {
                     if (half) {
                         half.view.sizes[half.view.sizes.size() - 1] *= 2;
                     }
                     return half;
                 };
-                const Input whole = matmul(a, both(b), both(bias), dtype);
+                const Input whole = matmul(
+                    a, both(turned ? gate : b), both(turned ? gate_bias : bias), dtype
+                );
                 for (int64_t i = 0; i < 2; ++i) {
                     made.push_back(whole);
                     made[i].view.sizes[col] = shape[col];
-                    made[i].view.offset += i * shape[col] * whole.view.strides.back();
+                    const int64_t at = turned ? 1 - i : i;
+                    made[i].view.offset += at * shape[col] * whole.view.strides.back();
                 }
             } else {
                 made.push_back(matmul(a, b, bias, dtype, false, plus));
@@ -3059,7 +3066,7 @@ namespace knn {
         const Operand from_a = operand(a, way.inputs[0], Call::matmul, 0);
         const auto ends = [&] {
             const int64_t n = way.out == on_col ? share(shape[col]) : shape[col];
-            const int products = !gate ? 0 : halves ? 1 : 2;
+            const int products = !gate ? 0 : halves || turned ? 1 : 2;
             return (
                 device_->ends_sooner(
                     from_a, n, dtype, static_cast<bool>(bias), tail, products

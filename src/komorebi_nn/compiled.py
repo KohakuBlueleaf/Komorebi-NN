@@ -18,8 +18,10 @@ from torch import fx
 from komorebi_nn import _C
 from komorebi_nn.constants import ATTENTION, ITS_GRADIENT, make_once
 from komorebi_nn.norm_ends import end_layer_norms
+from komorebi_nn.product_ends import end_products, ended_linear
 from komorebi_nn.rms_norms import rms_norms
-from komorebi_nn.turned_halves import turned_halves
+from komorebi_nn.short_forms import short_forms
+from komorebi_nn.turned_halves import turned_halves, turns_beside_maps
 
 #: The recorded runs a graph keeps: one for each way its inputs lie.
 MOST_RUNS = 16
@@ -93,6 +95,7 @@ CALLS = {
     _C.linear_gradients,
     _C.convolution_gradients,
     _linear_plus,
+    ended_linear,
 }
 
 #: A dropout of a trace, and its gradient, which draws the numbers again.
@@ -223,6 +226,17 @@ class Graph:
             for i, node in enumerate(self.nodes)
             if node.target is ATTENTION and any(n.args[1] == 1 for n in node.users)
         }
+        #: What a call is told that it cannot see (_C.hint), where there is something.
+        self.hints = {
+            i: hint
+            for i, node in enumerate(self.nodes)
+            if any(
+                hint := (
+                    node.meta.get("short", False),
+                    node.meta.get("heads_first", False),
+                )
+            )
+        }
         self.runs = deque(maxlen=MOST_RUNS)
         self.moving = set()  # inputs that lie in another place of a tensor each time
         self._boxed_call = True  # what torch looks for: the arguments come as one list
@@ -287,6 +301,12 @@ class Graph:
                     return node.target(*args, **kwargs)
                 finally:
                     _C.keep_sums(outer)
+            if i in self.hints:
+                outer = _C.hint(*self.hints[i])
+                try:
+                    return node.target(*args, **kwargs)
+                finally:
+                    _C.hint(*outer)
             return CALLED.get(node.target, node.target)(*args, **kwargs)
         except Exception as error:
             if self.where[i] and hasattr(error, "add_note"):
@@ -893,8 +913,11 @@ def compile_graph(module, example_inputs, joins=True, backward=False):
         _end_norms(graph)
         end_layer_norms(graph)
         _drop_ones(graph)
+        end_products(graph)
         _sums_in_products(graph)
         _wide_gradients(graph)
+        short_forms(graph)
+        turns_beside_maps(graph, _is_map)
         _maps_together(graph)
     return Graph(module, joins, backward)
 

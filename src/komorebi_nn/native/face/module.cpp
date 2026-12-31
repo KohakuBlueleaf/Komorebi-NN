@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "bridge/card/device.hpp"
+#include "bridge/hints.hpp"
 #include "bridge/host/host.hpp"
 #include "bridge/numerics.hpp"
 #include "face/formula.hpp"
@@ -727,6 +728,12 @@ namespace knn::face {
             },
             free
         );
+        // Sets the calling thread's hints and gives those that were set.
+        m.def("hint", [](bool shortens, bool heads_first) {
+            const Hints before = hints();
+            hints() = {shortens, heads_first};
+            return std::pair(before.shortens, before.heads_first);
+        });
         m.def(
             "norm_of_rows",
             [](
@@ -736,10 +743,11 @@ namespace knn::face {
                 double eps,
                 at::ScalarType type,
                 bool ones,
-                bool center
+                bool center,
+                bool keep
             ) {
                 const naming::Scope scope("layer_norm");
-                return norm_of_rows(x, weight, bias, eps, type, ones, center);
+                return norm_of_rows(x, weight, bias, eps, type, ones, center, keep);
             },
             free
         );

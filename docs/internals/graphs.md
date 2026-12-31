@@ -55,13 +55,34 @@ small value that is broadcast is made by itself, not once more for each element.
   (`src/komorebi_nn/turned_halves.py`), so that a rotary embedding as transformers' models write it is one command with the
   products around it. The halves are known by what they are, views of x that begin and stride as its halves do, however
   they were taken: `chunk`, `split` or slices. Where x is written between the two reads of it all stays as it is. In
-  eager the five operators stay five commands; a formula with `turn_halves` is one there too.
+  eager the five operators stay five commands; a formula with `turn_halves` is one there too. A turn alone lies as what
+  it reads, heads side by side where a projection has made them, and the products beside it lie heads first, so the two
+  would not join. Where maps of its shape alone read the turn it is told to lie heads first too (`turns_beside_maps`,
+  `Hints::heads_first`). What reads the embedding then finds it as it always did.
 - **What stands behind a layer norm or an RMS norm** is made by its call (`src/komorebi_nn/norm_ends.py`): a product with
   a scale or with 1 + scale, a sum with a shift, and the cast to bf16 that autocast puts before a linear, once for each
-  that reads y. Scale and shift have a row for each matrix, as a diffusion transformer computes them, or one for all.
+  that reads y. Scale and shift have a row for each matrix, as a diffusion transformer computes them, or one for all. A
+  shift is taken behind a norm that has a weight and no bias too; a scale behind a weight is not.
   Where somebody else reads the norm's own result, as DiT's backward does, all stays as it is. The result is rounded to
   bf16 once. One card, wall ms, without and with it: DiT of `examples/diffusion.py`, 128 images, forward 16.9 and 14.2;
   a Llama of 4 layers, 1,024 wide, on 2 x 1,024 tokens under autocast 9.1 and 8.7, its training step 30.5 and 30.1.
+- **A norm's mean and deviation** are made where something reads them, as a gradient does; else y is all that the call
+  makes.
+- **A linear layer ends with silu, gelu or relu** where that function alone reads it, and `a * gelu(b)` of its two
+  halves, in either order, or `silu(gate(x)) * up(x)` of two layers of one x, is one call
+  (`src/komorebi_nn/product_ends.py`). All of it is bf16, and nobody else reads what stands between. Whether a product
+  makes it or a product and a map is the bridge's choice, as for `_C.product` anywhere. Left as they are: the tanh form
+  of gelu, halves of two sizes, two layers of which one has a bias.
+- **Functions right for a bf16** (`src/komorebi_nn/short_forms.py`). Between two bf16 `tanh`, `sigmoid`, `exp`, `silu`
+  and `gelu` take their [short forms](kernels.md#a-map). A script that casts to float32 first and back at the end would
+  have the full ones. The graph sees both casts, and takes the short form where all of this holds: the argument is made of bf16
+  tensors and numbers by casts, factors, signs, sums and views (`h + 1` counts, another function does not); every way
+  from the result ends in a bf16, with factors, signs and views alone between; the functions behind one such bf16 are off by 2^-10 of it at most
+  together, four of 2^-12 or two of 2^-11, where a bf16 itself is off by up to 2^-8. So a value that is summed,
+  compared or returned in float32, or kept for a gradient, has the full function. The forms hold for arguments
+  between the bf16 values: 2^-12.8 at worst over 2^24 of them for each range. At HiFi4 none is taken.
+- **A division by a number** is a product with its reciprocal: by a power of two anywhere, which is exact, and by
+  another number where the result ends in a bf16 as above or in the argument of such a function.
 - **What needs no input** is made once, when the graph is compiled, and kept by it (`src/komorebi_nn/constants.py`): up
   to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. It ends with the device, as weights
   do: a function compiled before `mesh()` opens other cards is compiled again. A call that stands twice in the graph is

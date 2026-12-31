@@ -332,7 +332,8 @@ namespace knn::face {
 
     // A layer norm over the last dim, or without `center` an RMS norm, and its mean and
     // 1 / std; y is of `type`. The weight and the bias broadcast with x: a row for each
-    // matrix too. With `ones` the weight is 1 and what is given.
+    // matrix too. With `ones` the weight is 1 and what is given; without `keep` y is
+    // all that is made.
     std::tuple<at::Tensor, at::Tensor, at::Tensor> norm_of_rows(
         const at::Tensor& x,
         const std::optional<at::Tensor>& weight,
@@ -340,7 +341,8 @@ namespace knn::face {
         double eps,
         at::ScalarType type,
         bool ones,
-        bool center
+        bool center,
+        bool keep
     );
 
 }  // namespace knn::face

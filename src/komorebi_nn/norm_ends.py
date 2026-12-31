@@ -5,7 +5,9 @@
     y = y.to(torch.bfloat16)
 
 A scale and a shift have x's width and one row for each matrix, or for all: so a
-diffusion transformer has them. x is fp32 and y bf16 under autocast."""
+diffusion transformer has them; a shift also follows a norm with a weight and no bias.
+x is fp32 and y bf16 under autocast. The mean and the deviation, which a gradient
+reads, are made where something reads them."""
 
 import operator
 
@@ -75,9 +77,10 @@ def _taken_in(graph, node, place):
         x, shape, weight, bias, eps = node.args
     else:
         (x, shape, weight, eps), bias = node.args, None
+        eps = torch.finfo(torch.float32).eps if eps is None else eps
     of = _value(x)
     results = {n.args[1]: n for n in node.users if n.target is operator.getitem}
-    if len(shape) != 1 or of.dim() < 2 or eps is None or of.dtype not in TYPES:
+    if len(shape) != 1 or of.dim() < 2 or of.dtype not in TYPES:
         return
     if len(results) != len(node.users) or 0 not in results:
         return
@@ -88,6 +91,7 @@ def _taken_in(graph, node, place):
         if weight is not None:
             chain += [weight, by]  # the first if it is the sum with 1
             last, (weight, ones) = by, _less_one(weight)
+    if bias is None:
         by = _alone(last)
         bias = _other(by, aten.add.Tensor, last, of)
         if bias is not None:
@@ -109,19 +113,21 @@ def _taken_in(graph, node, place):
         chain.append(by)
         last = by
     kind = _value(last).dtype
-    if last is results[0] or (kind != of.dtype and kind != torch.bfloat16):
+    if kind not in (of.dtype, torch.bfloat16):
         return
     # where the norm stands, or if what it takes in is made later, where y is
     rows = [n for n in (weight, bias) if n is not None]
     where = node if all(place[n] < place[node] for n in rows) else last
     rest = [n for i, n in results.items() if i]
+    if last is results[0] and rest:
+        return
     if any(place[reader] < place[where] for n in rest for reader in n.users):
         return
     with graph.inserting_before(where):
-        given = (x, weight, bias, eps, kind, ones, centred)
+        given = (x, weight, bias, eps, kind, ones, centred, bool(rest))
         whole = graph.call_function(_C.norm_of_rows, given)
         statistics = [n.meta["val"] for i, n in sorted(results.items()) if i]
-        whole.meta = {**node.meta, "tail": last}
+        whole.meta = {**node.meta, **({"tail": last} if chain else {})}
         whole.meta["val"] = (_value(last), *statistics)
         y = graph.call_function(operator.getitem, (whole, 0))
         y.meta = {**last.meta}
