@@ -372,17 +372,27 @@ first and its word n & 1, the word's halves changing places where n & 16. It is 
 (word >> 8) 2^-24 < 1 - p, 24 bits deciding. The first 8 bits that decide one element of a word
 are the last 8 of the other's, so the two are as good as independent: over 1.2 x 10^8 pairs at
 p = 0.001, 5 x 10^7 at 0.1 and 2.5 x 10^7 at 0.5 both are dropped as often as p^2 says, within
-1.4 sigma. In a tile the two lie in its left and right
-half, so one counter serves four vectors.
+1.4 sigma. In a tile the two lie in its left and right half, so one counter serves four vectors.
 
 - A uniform draw that only a comparison with a number reads is one step with it (`kDrawBelow`):
   the word's bits are compared as an integer. Nothing is NaN there, and no float is made.
 - `where(draw < 1 - p, x s, 0)` over shared words is one step (`kDropout`), the rounding to bf16 in
   it: half a unit is added and the rest cut off, so a tie goes away from 0.
-- What follows the words of a counter is recorded at the first and replayed.
+- What follows the words of a counter is recorded at the first and replayed. So are, but in a
+  dropout, the four rounds that Threefry has twice: the replay buffer gives the vector unit its
+  instructions faster than the CPU does (`uniform_` by a fifth).
+
+A normal number is Box-Muller of a counter's two words. Where the two of a pair lie side by side,
+the radius is made once. For a bf16 result (`Draw::halves`) the functions are shorter: -2 log u by
+a polynomial of degree 3, its root by a guess from the bits and one step, sine and cosine by
+polynomials of degree 2 with no case apart. Against float64, 5 x 10^7 numbers: at most 0.85 of a bf16's
+last place (0.66 beyond |x| = 4; rounding alone is 0.5), 11 % differ from the exact number rounded,
+the variance is 1.00004 and the fourth moment 2.9993 (of the exact numbers 0.9998 and 2.9983), and
+beyond 3, 4 and 5 lie 131,386, 2,961 and 27 (131,691, 2,943 and 27). An fp32 result has the full functions.
 
 Microseconds a call in a row on one card, 4,096 x 1,024 elements, before and now: dropout of bf16
-152 and 54, of fp32 147 and 105, of a turned view of bf16 201 and 181; `bernoulli_` 128 and 88.
+152 and 56, of fp32 146 and 108, of a turned view of bf16 201 and 181; `bernoulli_` 128 and 75,
+`uniform_` 74 and 60, `normal_` of bf16 195 and 90, of fp32 200 and 148.
 
 How it runs: mover A reads the inputs of up to 16 pages. An input whose pages are the output's pages
 is read as it lies, and any other view is composed by the walk of a move, copied by the pack CPU.

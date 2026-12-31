@@ -1074,12 +1074,12 @@ namespace nn {
         load_value(6, scalars[kCounterLow]);
         const uint32_t length = (
             code == kDrawNormal
-                ? (paired ? 8 : 6)
-                : word_length(code, halves) * (paired ? 2 : 1) + 1
+                ? (paired ? 7 : 5)
+                : word_length(code, halves) * (paired ? 2 : 1)
         );
-        // the first counter's, recorded, the move to the next vectors too
+        // the first counter's, recorded after the rounds
         const auto record = [&]() __attribute__((noinline)) {
-            TT_REPLAY(0, length, 1, 1);
+            TT_REPLAY(kOddRounds, length, 1, 1);
             if (code == kDrawNormal) {
                 TTI_SFPSHFT(-1 & 0xFFF, 1, 1, 5);
                 TTI_SFPSHFT(1, 1, 1, 5);
@@ -1097,7 +1097,6 @@ namespace nn {
                     store_word(code, 1, dst + 1, halves);
                 }
             }
-            TT_INCRWC(0, (paired ? 2 : 1) * kRows, 0, 0);
         };
 #pragma GCC unroll 0
         for (uint32_t vector = 0; vector < kVectors; vector += paired ? 2 : 1) {
@@ -1114,7 +1113,7 @@ namespace nn {
                 TTI_SFPIADD(0, 6, 0, kSame);
             }
             load_value(1, scalars[kCounterHigh]);
-            rounds<kKeyAt>();
+            rounds<kKeyAt, true>(vector == 0);
             if (!paired && code != kDrawNormal) {
                 // 0 = 4 ? 1 : 0
                 TTI_SFPIADD(
@@ -1128,10 +1127,11 @@ namespace nn {
                 TTI_SFPXOR(0, 1, 0, 0);
             }
             if (vector != 0) {
-                TT_REPLAY(0, length, 0, 0);
+                TT_REPLAY(kOddRounds, length, 0, 0);
             } else {
                 record();
             }
+            TT_INCRWC(0, (paired ? 2 : 1) * kRows, 0, 0);
         }
         ckernel::math::clear_dst_reg_addr();
     }

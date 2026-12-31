@@ -36,21 +36,44 @@ namespace nn {
         TTI_SFPIADD(kStep, 1, 1, kSame | sfpi::SFPIADD_MOD1_ARG_IMM);
     }
 
+    inline __attribute__((always_inline)) void odd_rounds() {
+        mix<13>();
+        mix<15>();
+        mix<26>();
+        mix<6>();
+    }
+
+    constexpr uint32_t kOddRounds = 20;  // instructions of odd_rounds()
+
+    // odd_rounds(), into the first slots of the replay buffer too.
+    __attribute__((noinline)) void record_rounds() {
+        TTI_REPLAY(0, kOddRounds, 1, 1);
+        odd_rounds();
+    }
+
     // The rounds, the key's first words added to the counter's before; the key's three
-    // are in the registers from kKey on.
-    template <uint32_t kKey>
-    inline __attribute__((always_inline)) void rounds() {
-        const auto four = []<int kA, int kB, int kC, int kD, int kStep>()
-                              __attribute__((always_inline)) {
-                                  mix<kA>();
-                                  mix<kB>();
-                                  mix<kC>();
-                                  mix<kD>();
-                                  add_key<kKey, kStep>();
-                              };
-        four.template operator()<13, 15, 26, 6, 1>();
-        four.template operator()<17, 29, 16, 24, 2>();
-        four.template operator()<13, 15, 26, 6, 3>();
+    // are in the registers from kKey on. kReplayed: with what record_rounds() left;
+    // `first`: it is called here.
+    template <uint32_t kKey, bool kReplayed = false>
+    inline __attribute__((always_inline)) void rounds(bool first = false) {
+        const auto odd = [&](bool record) __attribute__((always_inline)) {
+            if constexpr (!kReplayed) {
+                odd_rounds();
+            } else if (record) {
+                record_rounds();
+            } else {
+                TTI_REPLAY(0, kOddRounds, 0, 0);
+            }
+        };
+        odd(first);
+        add_key<kKey, 1>();
+        mix<17>();
+        mix<29>();
+        mix<16>();
+        mix<24>();
+        add_key<kKey, 2>();
+        odd(false);
+        add_key<kKey, 3>();
         mix<17>();
     }
 

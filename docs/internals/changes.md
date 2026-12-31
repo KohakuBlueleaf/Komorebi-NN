@@ -50,7 +50,7 @@ over: the tinygrad device, the command line tools.
 - Two cards: parameters stay on both, a tensor sent to the other card is kept there until it is written, and work is
   split where that takes less time. Random numbers are made on the cards and do not depend on how many there are.
   Between versions a seed's numbers stay, but for dropout's: these changed once, when each word came to serve two
-  elements.
+  elements. A normal number of bf16 may differ in its last place, its functions being shorter now.
 - An embedding used for inference is read out of a copy of its weight in rows, made at its second lookup: 512 tokens of
   32,000 x 1,024 take 12 us and not 52. The copy takes the weight's size again: 64 MB for 32,000 x 1,024 in bf16, 311 MB
   for the 151,936 x 1,024 of Qwen3-0.6B. It goes when the weight is written, and first of all when a card has no room.

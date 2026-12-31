@@ -118,10 +118,11 @@ SHAPES = (
 
 def numbers():
     wrong = 0
-    rng = torch.Generator("tt")
+    rng, twin = torch.Generator("tt"), torch.Generator("tt")
     for i, (told, shape, make) in enumerate(views()):
         seed = (0x9E3779B97F4A7C15 * (i + 1)) % 2**63
         rng.manual_seed(seed)
+        twin.manual_seed(seed)  # draws the same where it lies plainly
         offset = 0
         for kind, dtype in (
             ("bits", torch.int32),
@@ -132,20 +133,32 @@ def numbers():
         ):
             got = drawn(kind, make(dtype=dtype, device="tt"), rng).cpu()
             right = defined(kind, seed, offset, shape, dtype)
+            plain = torch.empty(shape, dtype=dtype, device="tt")
+            same = torch.equal(drawn(kind, plain, twin).cpu(), got)
             offset += int(np.prod(shape[:-1], dtype=np.int64)) * (
                 (shape[-1] + 1) // 2 * 2
             )
             if kind == "normal":
-                error = float((got.double() - right).abs().max())
-                fine = error < (3e-6 if dtype == torch.float32 else 1.6e-2)
+                error = float(normal_error(got, right))
+                fine = error < (3e-6 if dtype == torch.float32 else 0.85)
             else:
                 error = int((got != right).sum())
                 fine = error == 0
-            wrong += not fine
-            if not fine:
-                print(f"{told} {shape} {kind} {str(dtype)[6:]}: {error}", flush=True)
+            wrong += not (fine and same)
+            if not (fine and same):
+                where = f"{told} {shape} {kind} {str(dtype)[6:]}"
+                print(f"{where}: {error}, as laid plainly: {same}", flush=True)
     print(f"numbers of {i + 1} shapes, wrong {wrong}", flush=True)
     return wrong
+
+
+def normal_error(got, right):
+    """The largest error: of an fp32 as it is, of a bf16 in units of its last place, one
+    below 2^-10 in that number's."""
+    error = (got.double() - right).abs()
+    if got.dtype == torch.bfloat16:
+        error /= 2.0 ** (right.abs().clamp(min=2.0**-10).log2().floor() - 7)
+    return error.max()
 
 
 def far(got, x, kept, by):

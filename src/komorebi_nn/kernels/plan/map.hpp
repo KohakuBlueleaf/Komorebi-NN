@@ -287,7 +287,7 @@ namespace nn::plan {
                         0,
                         0
                     });
-                    short_f[step.dst] = draw.halves;
+                    short_f[step.dst] = draw.halves && step.op != Op::draw_normal;
                     bytes[step.dst] = false;
                     continue;
                 }
@@ -544,7 +544,8 @@ namespace nn::plan {
                     const uint8_t code = steps[i].code;
                     if (
                         !(code >= kSiluShort && code <= kGeluTanhShort) &&
-                        !(code >= kSiluGradShort && code <= kGeluTanhGradShort)
+                        !(code >= kSiluGradShort && code <= kGeluTanhGradShort) &&
+                        !(code == kDrawNormal && scalars[steps[i].a + kHalves])
                     ) {
                         return false;
                     }

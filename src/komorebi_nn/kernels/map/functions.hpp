@@ -936,6 +936,124 @@ namespace nn {
         });
     }
 
+    // A number that is a bf16, for SFPLOADI.
+    constexpr uint32_t upper_of(float x) {
+        return __builtin_bit_cast(uint32_t, x) >> 16;
+    }
+
+    // `body`, of `length` instructions, for each vector or each two: recorded at the
+    // first and replayed.
+    template <typename Body>
+    inline __attribute__((always_inline)) void replayed_pairs(
+        uint32_t length, bool two, Body body
+    ) {
+        TT_REPLAY(0, length + 1, 1, 1);
+        body();
+        TT_INCRWC(0, (two ? 2 : 1) * kRows, 0, 0);
+#pragma GCC unroll 0
+        for (uint32_t i = two ? 2 : 1; i < kVectors; i += two ? 2 : 1) {
+            TT_REPLAY(0, length + 1, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
+    // box_muller()'s radius to a bf16's accuracy: sqrt(-2 log u), u = ((word >> 8) + 1)
+    // 2^-24 = m 2^-e, m in 0.75 .. 1.5: -2 log m = t p(t), t = m - 1; the root by a
+    // guess from the bits and one step.
+    __attribute__((noinline)) void short_radius(uint32_t dst, bool beside) {
+        constexpr uint32_t kOne = p_sfpu::LCONST_1, kZero = p_sfpu::LCONST_0;
+        constexpr uint32_t kGuess = 12, kStep = 13, kExponent = 14;
+        sfpi::vConstIntPrgm0 = 0x5F0B6000;  // these two: no bias in the variance
+        sfpi::vConstFloatPrgm1 = 1.8908f;
+        sfpi::vConstIntPrgm2 = 0xFF800000;
+        load_value(3, 0x3F400000 + 0x7FFFFF);
+        load_value(4, __builtin_bit_cast(uint32_t, 0x1.62e430p-23f));  // 2 log 2
+        load_value(5, __builtin_bit_cast(uint32_t, -0x1.62p-1f));
+        load_value(6, __builtin_bit_cast(uint32_t, 0x1.02p+0f));
+        load_value(7, __builtin_bit_cast(uint32_t, -0x1.ffea8cp+0f));
+        replayed_pairs(24, beside, [&]() __attribute__((always_inline)) {
+            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_INT32, ADDR_MOD_7, dst * kRows);
+            TTI_SFPSHFT(-8 & 0xFFF, 0, 0, 5);
+            TTI_SFPIADD(1, 0, 0, kSame | sfpi::SFPIADD_MOD1_ARG_IMM);
+            TTI_SFPCAST(0, 0, 0);
+            TTI_SFPDIVP2(-24 & 0xFFF, 0, 0, 1);
+            TTI_SFPMOV(0, 0, 1, 0);
+            TTI_SFPIADD(0, 3, 1, kSame | sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST);
+            TTI_SFPAND(0, kExponent, 1, 0);  // 1 = e << 23
+            TTI_SFPIADD(0, 1, 0, kSame);     // 0 = m
+            TTI_SFPCAST(1, 1, 0);
+            TTI_SFPMAD(0, kOne, kOne, 0, 2);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, upper_of(0x1.82p-2f));
+            TTI_SFPMAD(2, 0, 5, 2, 0);
+            TTI_SFPMAD(2, 0, 6, 2, 0);
+            TTI_SFPMAD(2, 0, 7, 2, 0);
+            TTI_SFPMAD(2, 0, kZero, 2, 0);
+            TTI_SFPMAD(1, 4, 2, 1, 0);  // 1 = x, whose root is taken
+            TTI_SFPNOP;
+            TTI_SFPSHFT(-1 & 0xFFF, 1, 0, 5);
+            TTI_SFPIADD(0, kGuess, 0, kSame | sfpi::SFPIADD_MOD1_ARG_2SCOMP_LREG_DST);
+            TTI_SFPMAD(1, 0, kZero, 2, 0);
+            TTI_SFPMAD(0, 2, kStep, 0, 1);
+            TTI_SFPMAD(2, 0, kZero, 0, 0);
+            TT_SFPSTORE(0, sfpi::SFPSTORE_MOD0_FMT_FP32, ADDR_MOD_7, dst * kRows);
+        });
+    }
+
+    // The radius in dst times the cosine and the sine of the angle whose word is in
+    // `spare`: of s = turns - 1/2, a = |s|, the sine is s (1/2 - a) p(a (1/2 - a)), the
+    // cosine d q(d^2), d = 1/4 - a.
+    __attribute__((noinline)) void short_turn(
+        uint32_t dst, uint32_t spare, bool beside, bool halves
+    ) {
+        constexpr uint32_t kZero = p_sfpu::LCONST_0, kQuarter = 6;
+        const uint32_t at = dst * kRows, word = spare * kRows;
+        const Written end(halves);
+        load_value(4, __builtin_bit_cast(uint32_t, 0x1p-24f));
+        load_value(5, __builtin_bit_cast(uint32_t, -0.5f));
+        load_value(kQuarter, __builtin_bit_cast(uint32_t, 0.25f));
+        load_value(7, __builtin_bit_cast(uint32_t, -0x1.92p+5f));
+        sfpi::vConstFloatPrgm0 = -0x1.920a9ap+3f;
+        sfpi::vConstFloatPrgm1 = 0x1.495ccep+5f;
+        sfpi::vConstFloatPrgm2 = -0x1.9215a4p+2f;
+        replayed_pairs(beside ? 26 : 29, beside, [&]() __attribute__((always_inline)) {
+            TT_SFPLOAD(0, sfpi::SFPLOAD_MOD0_FMT_INT32, ADDR_MOD_7, word);
+            TTI_SFPSHFT(-8 & 0xFFF, 0, 0, 5);
+            TTI_SFPCAST(0, 0, 0);
+            TTI_SFPMAD(0, 4, 5, 0, 0);
+            TTI_SFPABS(0, 0, 1, sfpi::SFPABS_MOD1_FLOAT);
+            TTI_SFPMAD(1, p_sfpu::LCONST_1, kQuarter, 1, 1);  // 1 = d
+            TTI_SFPMAD(1, p_sfpu::LCONST_1, kQuarter, 2, 0);  // 1/2 - a
+            TTI_SFPMAD(0, 2, kZero, 0, 0);
+            TTI_SFPABS(0, 0, 3, sfpi::SFPABS_MOD1_FLOAT);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, upper_of(-0x1.32p+6f));
+            TTI_SFPMAD(2, 3, 7, 2, 0);
+            TTI_SFPMAD(2, 3, 12, 2, 0);
+            TTI_SFPMAD(0, 2, kZero, 0, 0);  // 0 = the sine
+            TTI_SFPMAD(1, 1, kZero, 3, 0);
+            TTI_SFPLOADI(2, sfpi::SFPLOADI_MOD0_FLOATB, upper_of(-0x1.2ap+6f));
+            TTI_SFPMAD(2, 3, 13, 2, 0);
+            TTI_SFPMAD(2, 3, 14, 2, 0);
+            TTI_SFPMAD(1, 2, kZero, 1, 0);  // 1 = the cosine
+            TT_SFPLOAD(3, sfpi::SFPLOAD_MOD0_FMT_FP32, ADDR_MOD_7, at);
+            TTI_SFPMAD(0, 3, kZero, 0, 0);
+            TTI_SFPMAD(1, 3, kZero, 1, 0);
+            if (!beside) {  // the word's last bit: the sine's element
+                TT_SFPLOAD(2, sfpi::SFPLOAD_MOD0_FMT_INT32, ADDR_MOD_7, word);
+                TTI_SFPSHFT(31, 0, 2, 1);
+                TTI_SFPSETCC(0, 2, 0, sfpi::SFPSETCC_MOD1_LREG_LT0);
+                TTI_SFPMOV(0, 0, 1, 0);
+                TTI_SFPENCC(3, 0, 0, 10);
+            }
+            TT_SFPLOADI(2, sfpi::SFPLOADI_MOD0_USHORT, end.half);
+            TTI_SFPIADD(0, 2, 1, kSame);
+            TT_SFPSTORE(1, end.format, ADDR_MOD_7, at);
+            if (beside) {
+                TTI_SFPIADD(0, 2, 0, kSame);
+                TT_SFPSTORE(0, end.format, ADDR_MOD_7, at + kRows);
+            }
+        });
+    }
+
     // ---- the steps ----
 
 // As in ops.hpp.
@@ -949,7 +1067,14 @@ namespace nn {
     inline void run_rare(const MapStep& step, const uint32_t* scalars) {
         const uint32_t dst = step.dst * kVectors, spare = step.c * kVectors;
         if (step.code == kDrawNormal) {
-            box_muller(dst, spare, pairs_beside(scalars + step.a));
+            const uint32_t* const drawn = scalars + step.a;
+            const bool beside = pairs_beside(drawn);
+            if (drawn[kHalves]) {
+                short_radius(dst, beside);
+                short_turn(dst, spare, beside, step.halves);
+            } else {
+                box_muller(dst, spare, beside);
+            }
             return;
         }
         const Operand a(step.a, scalars), b(step.b, scalars);

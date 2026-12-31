@@ -149,7 +149,8 @@ namespace knn {
     // places where n & 16. A dropout of p keeps n where (word >> 8) 2^-24 < 1 - p.
     struct Draw {
         uint64_t seed, offset;
-        bool halves = false;  // uniform: rounded down to a bf16
+        // uniform: rounded down to a bf16; normal: to a bf16's accuracy
+        bool halves = false;
         bool shares = false;
         Dims steps = {};      // e's along each dim of the output; the bridge's to set
     };
