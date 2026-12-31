@@ -99,6 +99,7 @@ namespace nn::plan {
         // A bf16 tile cast down a column, along a row's run, over a rectangle's; sent.
         double down = 64, along = 70, over = 108, sent = 40;
         double link = 111;    // for each copy that a link of the grid passes on
+        double relay = 400;   // the least that a relay is to gain (Product::relays)
         double hot = 0.4365;  // of the reads that wait in one bank
         // Of the DRAM's time, what a gather's makers wait beside `read`.
         double serial = 0.3;
@@ -423,11 +424,13 @@ namespace nn::plan {
         double a = 0, b = 0;
     };
 
-    inline Sends sends_of(const Product& p, const Card& card, const Costs& costs) {
+    inline Sends sends_of(
+        const Product& p, const Card& card, const Costs& costs, bool relays = false
+    ) {
         const auto most = [&](uint32_t wide) {
             uint32_t runs = 1;
             for (uint32_t x = 0; x + wide <= p.cells_x * p.cell_x; x += wide) {
-                runs = std::max(runs, runs_across(x, wide, card));
+                runs = std::max(runs, relays ? 1 : runs_across(x, wide, card));
             }
             return runs;
         };
@@ -1036,6 +1039,14 @@ namespace nn::plan {
                 if (now.cycles < time.cycles) {
                     time = now;
                     best = p;
+                    // Weighed for this cut alone: what a relay gains by the estimate
+                    // is no reason for another one. With eight places some were slower.
+                    const Sends relayed = sends_of(p, card, costs, true);
+                    best.relays = (
+                        p.slots_a < 8 && p.slots_b < 8 &&
+                        now.cycles - costs.relay >=
+                            estimate(p, card, costs, share.hot, relayed, copies).cycles
+                    );
                 }
             }
             p.stages_b = stages;

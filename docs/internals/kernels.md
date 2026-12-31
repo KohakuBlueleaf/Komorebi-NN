@@ -492,6 +492,18 @@ movers cannot read this way is copied by a move first.
 - The tiles of a bias, one more channel times ones, are made in every core by mover B, or by mover A where B
   casts an operand there and A does not (`bias_by_a`): they take a mover 3 to 5 us, and all cores of a row waited so
   much longer for the weight. 2 x 1,024 x 1,280 to 1,280 went from 62.4 us to 57.7 with that.
+- **A part is sent on where a column of DRAM parts a row** (`Product::relays`, `each_cast`). A broadcast covers one
+  rectangle, so a row of 12 cores needs two, both from the caster at the row's end, on the links that also bring the
+  DRAM's tiles to it. With a relay the caster sends to its own rectangle alone, and the core there that lies before the
+  other one sends the part on, from where it arrived. The place of a part is told free only when it has left that core
+  too (`Receiver::passed`). The relaying core's mover waits for nothing but the part and the NoC, so no circle closes: a
+  part is sent only when every core has freed its place. 160 tiles are at all cores of ten rows after 14.8 us, not 27.5,
+  by a program that does only this. In a product less is left of it: 2 x 1,024 x 1,280 to 1,280 went from 56.5 us to 54.0.
+- The planner chooses the cut without it, then marks it where its estimate gains 0.3 us (`Costs::relay`). A product
+  with eight places for an operand is not marked: some of those took a tenth longer in a row of calls, though not alone;
+  why is not known. Of 53 marked products drawn at random 27 were over 1 % faster, by up to 11 %, and 9 over 1 %
+  slower, by up to 2.7 %. One that waits for the matrix unit gains nothing: 2 x 4,096 x 2,560 to 640 takes 161 us, not
+  159. A product without a relay pays 0.1 to 0.3 us for the question whether it has one.
 - Where a card's DRAM lies cuts a row's broadcast in two (`Product::panels`), and which columns those are
   differs from card to card: a plan made with other columns can lay a rectangle the other way round.
 - Bands of columns begin with different blocks of the result (`Seat::first_block`): with blocks one tile
@@ -533,12 +545,12 @@ columns of the grid. (`tests/kernels/contract_times.py` measures single plans.)
 
 | Linear, batch x rows x inputs to outputs | Products | DRAM | Before | Now |
 |---|---:|---:|---:|---:|
-| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 32 |
+| 1 x 1,024 x 1,024 to 1,024 | 6 | 13 | 42 | 30 |
 | 1 x 4,096 x 4,096 to 4,096 | 414 | 203 | 692 | 804 |
 | 2 x 77 x 2,048 to 1,280 | 3 | 13 | 42 | 30 |
 | 1 x 1,024 x 1,280 to 1,280 | 10 | 17 | - | 45 |
-| 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 58 |
-| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 266 |
+| 2 x 1,024 x 1,280 to 1,280 | 20 | 28 | 72 | 55 |
+| 2 x 1,024 x 1,280 to 10,240 | 162 | 148 | 421 | 264 |
 | 2 x 1,024 x 5,120 to 1,280 | 81 | 79 | 204 | 148 |
 | 2 x 4,096 x 640 to 5,120 | 162 | 204 | 569 | 293 |
 | 2 x 4,096 x 2,560 to 640 | 81 | 112 | 303 | 165 |
@@ -833,6 +845,9 @@ two cores that can be on their way together may pass one router of one NoC:
   packets, to one rectangle or several, take one channel and queue behind one another: the word
   after a part arrives after it, and no packet waits in a circle. A part is sent only to places
   known to be free, so none waits for a receiver.
+
+A core that sends a part on (`Product::relays`) begins where the broadcast that brought it ends, and sends away from
+it: the two share no link.
 
 The broadcasts of two calls cannot meet: only exclusive commands cast, and one begins when every
 core has left all commands before it, its writes acknowledged (`leave`).

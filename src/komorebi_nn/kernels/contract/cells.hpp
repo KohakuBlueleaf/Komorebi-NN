@@ -17,13 +17,14 @@ namespace nn {
         kSend = kMostPlaces,  // the word each lane casts, and each hands on
         kFree = kSend + 4,    // words: cores that freed a part's place, by lane
         kUsed = kFree + kMostPlaces / 2,  // parts whose places this core has freed
-        kSide,                            // of one operand; b's follow a's
-        kArrived = 2 * kSide,             // sums of the block that have come
-        kEmptied,     // cores whose place for this core's sums is free
-        kParts,       // of a reduction: parts of bundles that have come
-        kSumsAcross,  // norm/sums.h: a bit for each core whose part has come
-        kSumsDown,    // and for each group whose piece has
-        kTeams,       // norm/group_norm.h: the same, of four turns
+        kPassed,  // of each lane: the last part sent on to the next rectangle, + 1
+        kSide = kPassed + 2,   // of one operand; b's follow a's
+        kArrived = 2 * kSide,  // sums of the block that have come
+        kEmptied,              // cores whose place for this core's sums is free
+        kParts,                // of a reduction: parts of bundles that have come
+        kSumsAcross,           // norm/sums.h: a bit for each core whose part has come
+        kSumsDown,             // and for each group whose piece has
+        kTeams,                // norm/group_norm.h: the same, of four turns
         kCells = kTeams + 16
     };
 

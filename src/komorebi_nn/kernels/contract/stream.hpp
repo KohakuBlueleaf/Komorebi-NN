@@ -29,6 +29,7 @@ namespace nn {
         uint32_t lanes;         // casters: one for every so many-th part, on its mover
         uint32_t hands;         // movers of a core that make parts, the lanes' first
         uint32_t noc;           // of lane 0; lane 1's is the other
+        bool relays;            // Product::relays
         uint32_t cells;
 
         // Parts a maker has under way at most, whatever the plan says: a Fill keeps so
@@ -60,6 +61,14 @@ namespace nn {
                 stages == 0
                     ? caster(part % lanes)
                     : group.core(part / hands % group.count(), grid_x)
+            );
+        }
+
+        // Whether core `me` sends on what comes on a lane; its caster has it already.
+        bool sends_on(uint32_t lane, uint32_t me) const {
+            return (
+                relays && caster(lane) != me &&
+                nn::sends_on(group, panels, grid_x, noc ^ lane, me)
             );
         }
 
@@ -98,6 +107,7 @@ namespace nn {
             lanes,
             lanes,
             1,
+            false,
             cells
         };
     }
@@ -110,8 +120,11 @@ namespace nn {
             core_(core), route_(route), total_(total), tokens_(tokens) {
             core.produce(tokens);
             room_ = get_local_cb_interface(tokens).fifo_num_pages;
+            const uint32_t me = core.args().me;
             for (uint32_t lane = 0; lane < route.lanes; ++lane) {
-                casters_[lane] = core.core_noc(route.caster(lane), 0);
+                const uint32_t caster = route.caster(lane);
+                casters_[lane] = core.core_noc(caster, 0);
+                passes_[lane] = route.sends_on(lane, me);
             }
         }
 
@@ -135,6 +148,9 @@ namespace nn {
                 set_cell(route_.cells, kValid + place, 0);
             }
             set_cell(route_.cells, kUsed, 0);
+            for (uint32_t lane = 0; route_.relays && lane < 2; ++lane) {
+                set_cell(route_.cells, kPassed + lane, 0);
+            }
         }
 
 #if defined(NN_WATCH)
@@ -163,13 +179,19 @@ namespace nn {
             return true;
         }
 
+        // Whether part `part` has left this core for the next rectangle, if it is to.
+        bool passed(uint32_t part) const {
+            const uint32_t lane = part % route_.lanes;
+            return !passes_[lane] || cell(route_.cells, kPassed + lane) > part;
+        }
+
         // Tells the maker of a place's next part that this core has freed it.
         __attribute__((noinline)) bool release() {
             const uint32_t used = next_ - unread(tokens_);
-            if (freed_ == used) {
+            if (freed_ == used || !passed(freed_)) {
                 return false;
             }
-            for (; freed_ != used; ++freed_) {
+            for (; freed_ != used && passed(freed_); ++freed_) {
                 const uint32_t later = freed_ + route_.places();
                 if (later >= total_) {
                     continue;
@@ -193,31 +215,41 @@ namespace nn {
         uint32_t room_;
         uint32_t next_ = 0, freed_ = 0;  // parts arrived, used by compute
         uint64_t casters_[2] = {};       // each lane's
+        bool passes_[2] = {};  // whether this core sends on what comes on a lane
     };
 
-    // A lane's caster: sends the parts that are with it to the group's other cores, a
-    // broadcast for each run of those that touch. No other caster's may meet it on its
-    // way: the caster is the core where its NoC enters the group.
+    // Sends a lane's parts to other cores of the group, a broadcast for each run of
+    // those that touch: its caster those that are with it, or a core of its rectangle
+    // those that came, to the next one (each_cast). No other core's broadcast may meet
+    // it on its way: the caster is the core where its NoC enters the group.
     template <typename Core>
     class Caster {
     public:
         Caster(Core& core, const Route& route, uint32_t lane, uint32_t total) :
             core_(core), route_(route), lane_(lane), total_(total), next_(lane) {
-            if (
-                lane >= route.lanes || route.group.count() == 1 ||
-                route.caster(lane) != core.args().me
-            ) {
-                next_ = total_;
-                return;
-            }
-            each_run(
-                route.group,
-                route.panels,
-                route.grid_x,
-                [&](uint32_t first, uint32_t wide, uint32_t high) {
-                    add_run(first, wide, high);
+            const uint32_t me = core.args().me;
+            if (lane < route.lanes && route.group.count() > 1) {
+                first_ = route.caster(lane) == me;
+                if (first_ || route.sends_on(lane, me)) {
+                    each_cast(
+                        route.group,
+                        route.panels,
+                        route.grid_x,
+                        route.noc ^ lane,
+                        route.relays,
+                        [&](
+                            uint32_t from, uint32_t first, uint32_t wide, uint32_t high
+                        ) {
+                            if (from == me) {
+                                add_run(first, wide, high);
+                            }
+                        }
+                    );
                 }
-            );
+            }
+            if (!first_ && runs_ == 0) {
+                next_ = total_;
+            }
         }
 
         bool done() const {
@@ -230,8 +262,8 @@ namespace nn {
         // The part to cast next, where it is here; else ~0.
         __attribute__((noinline)) uint32_t next() {
             if (state_ == kWord && ncrisc_noc_nonposted_writes_sent(noc_index)) {
-                // Only now may compute use it here, and give its place back.
-                set_cell(route_.cells, valid_, next_ + 1);
+                // Only now may compute use it here, or its place be given back.
+                set_cell(route_.cells, first_ ? valid_ : kPassed + lane_, next_ + 1);
                 NN_EVENT(kCast, next_);
                 state_ = kNone;
                 next_ += route_.lanes;
@@ -240,7 +272,8 @@ namespace nn {
                 return ~0u;
             }
             valid_ = kValid + route_.place(next_);
-            return cell(route_.cells, valid_) == (kHanded | (next_ + 1)) ? next_ : ~0u;
+            const uint32_t here = (first_ ? kHanded : 0) | (next_ + 1);
+            return cell(route_.cells, valid_) == here ? next_ : ~0u;
         }
 
         // Begins to cast it, its bytes at `part`.
@@ -332,6 +365,7 @@ namespace nn {
         const Route& route_;
         const uint32_t lane_, total_;
         uint32_t next_, valid_ = 0, runs_ = 0;
+        bool first_ = false;  // it is the lane's caster
 
         enum State : uint32_t { kNone, kData, kWord } state_ = kNone;
 

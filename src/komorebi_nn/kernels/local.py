@@ -39,7 +39,7 @@ class Local(
     drained: km.L1[km.u32, 4, 16] = km.own(push="pack", raw=True)  # lists read
     ready: km.L1[km.u32, 66, 16] = km.own(push="mover_a", raw=True)  # pages to write
     freed: km.L1[km.u32, 66, 16] = km.own(push="mover_b", raw=True)  # slots to use
-    cells: km.L1[km.u32, 1, 320] = km.own(push=None, raw=True)  # contract/cells.hpp
+    cells: km.L1[km.u32, 1, 352] = km.own(push=None, raw=True)  # contract/cells.hpp
     left_a: km.L1[km.u32, 1, 16] = km.own(push="mover_a", raw=True)  # common/leave.hpp
     left_b: km.L1[km.u32, 1, 16] = km.own(push="mover_b", raw=True)
     # A buffer's pointers live in the CPUs that use it: one pair of CPUs a buffer, in

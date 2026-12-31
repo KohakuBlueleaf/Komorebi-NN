@@ -115,6 +115,9 @@ namespace nn {
         // An area's rectangles in groups of share_x x share_y: b's chunks are read once
         // for the cores of a group that have the same columns.
         uint8_t share_x, share_y;
+        // 1: where a column of DRAM parts a row's cores, the first part sends on to the
+        // next (each_cast); 0: the caster sends to each.
+        uint8_t relays;
         // Parts to be handed to the caster that each core of a group makes; 0: the
         // caster reads all, each into its own place.
         uint8_t stages_a, stages_b;
@@ -260,6 +263,57 @@ namespace nn {
                 each(g.core(row * g.across + column, grid_x), end - column, high);
             }
         }
+    }
+
+    // Calls each(core, first core, columns, rows) for every broadcast of a group on NoC
+    // `noc`, `core` the one that sends it: the caster. With `relays`, rectangles side
+    // by side, which only a column of DRAM parts, get a part one from the other: the
+    // caster sends to its own alone, and the core there before the next one sends it
+    // on.
+    template <typename Each>
+    inline void each_cast(
+        const Group& g,
+        const uint8_t* panels,
+        uint32_t grid_x,
+        uint32_t noc,
+        bool relays,
+        const Each& each
+    ) {
+        const bool beside = relays && g.step_x == 1 && (g.step_y == 1 || g.down == 1);
+        const uint32_t caster = g.caster(noc, grid_x);
+        each_run(g, panels, grid_x, [&](uint32_t first, uint32_t wide, uint32_t high) {
+            const uint32_t x = first % grid_x;
+            uint32_t core = caster;
+            if (beside && noc == 0 && x != g.x) {
+                core = first - 1;
+            } else if (beside && noc != 0 && x + wide != uint32_t(g.x) + g.across) {
+                core = first + (high - 1) * grid_x + wide;
+            }
+            each(core, first, wide, high);
+        });
+    }
+
+    // Whether core `core` of a group, not its caster, sends on to the next rectangle
+    // what comes on NoC `noc` (each_cast with `relays`): it lies before a cut, in the
+    // caster's row.
+    __attribute__((noinline)) inline bool sends_on(
+        const Group& g,
+        const uint8_t* panels,
+        uint32_t grid_x,
+        uint32_t noc,
+        uint32_t core
+    ) {
+        const uint32_t next = core % grid_x + (noc == 0);  // where the rectangle ends
+        const uint32_t row = g.y + (noc == 0 ? 0 : (g.down - 1) * g.step_y);
+        if (g.step_x != 1 || (g.step_y != 1 && g.down != 1) || core / grid_x != row) {
+            return false;
+        }
+        for (uint32_t i = 0; i < kPanels; ++i) {
+            if (panels[i] == next && next > g.x && next < uint32_t(g.x) + g.across) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // The number of core `core` counted from a product's place on the grid
@@ -579,8 +633,8 @@ namespace nn {
         );
     }
 
-    // Whether mover A makes the bias' tiles in core `core`: where mover B casts, and A
-    // does not or all blocks wait for what B casts.
+    // Whether mover A makes the bias' tiles in core `core`: where mover B casts, or may
+    // send on, and A does not cast or all blocks wait for what B casts.
     inline bool bias_by_a(const Product& p, const Seat& here, uint32_t core) {
         const auto busy = [&](uint32_t mover) {
             return (
@@ -588,8 +642,12 @@ namespace nn {
             );
         };
         return (
-            p.biased && p.gather == kNone && busy(1) &&
-            (!busy(0) || (p.swapped ? p.held_a : p.held_b))
+            p.biased && p.gather == kNone &&
+            (
+                busy(0)
+                    ? busy(1) && (p.swapped ? p.held_a : p.held_b)
+                    : busy(1) || p.relays
+            )
         );
     }
 

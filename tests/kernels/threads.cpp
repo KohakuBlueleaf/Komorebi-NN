@@ -334,6 +334,8 @@ int main(int, char** given) {
         if (found == commands.end()) {
             return std::puts("no command is a product"), 2;
         }
+        // Three of four send on where a row is parted, whatever the planner thinks of it.
+        reinterpret_cast<Product*>(found->block.data())->relays = i % 4 != 0;
         std::memcpy(&g_product, found->block.data(), sizeof(Product));
         const Product& p = g_product;
         // Told first: a CPU that fails ends the program.

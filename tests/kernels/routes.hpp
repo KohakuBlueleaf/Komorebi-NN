@@ -69,18 +69,29 @@ namespace routes {
         const uint8_t* panels,
         uint32_t grid_x,
         uint32_t noc,
-        uint32_t lanes
+        uint32_t lanes,
+        bool relays
     ) {
         for (uint32_t lane = 0; lane < lanes && group.count() > 1; ++lane) {
-            const uint32_t on = noc ^ lane, core = group.caster(on, grid_x);
-            nn::each_run(
+            const uint32_t on = noc ^ lane;
+            nn::each_cast(
                 group,
                 panels,
                 grid_x,
-                [&](uint32_t first, uint32_t wide, uint32_t high) {
-                    if (wide * high > 1) {
-                        const uint32_t last = first + (high - 1) * grid_x + wide - 1;
-                        casts.push_back(cast(on, core, first, last, grid_x));
+                on,
+                relays,
+                [&](uint32_t core, uint32_t first, uint32_t wide, uint32_t high) {
+                    if (wide * high == 1) {
+                        return;
+                    }
+                    const uint32_t last = first + (high - 1) * grid_x + wide - 1;
+                    casts.push_back(cast(on, core, first, last, grid_x));
+                    if (core != group.caster(on, grid_x)) {
+                        // The broadcast that brought it ends at the core that sends it
+                        // on: that one leaves the router to the core, this one on.
+                        casts.back().routers.erase(
+                            row(core, grid_x) * kWide + column(core, grid_x)
+                        );
                     }
                 }
             );
@@ -112,10 +123,18 @@ namespace routes {
             }
             // each group once, by its first core
             if (here.a.core(0, p.grid_x) == core) {
-                add(casts, here.a, p.panels, p.grid_x, p.swapped, p.lanes_a);
+                add(casts, here.a, p.panels, p.grid_x, p.swapped, p.lanes_a, p.relays);
             }
             if (here.b.core(0, p.grid_x) == core) {
-                add(casts, here.b, p.panels, p.grid_x, 1 ^ p.swapped, p.lanes_b);
+                add(
+                    casts,
+                    here.b,
+                    p.panels,
+                    p.grid_x,
+                    1 ^ p.swapped,
+                    p.lanes_b,
+                    p.relays
+                );
             }
         }
         return meet(casts);
@@ -143,7 +162,7 @@ namespace routes {
                 ));
             } else {
                 const uint8_t none[nn::kPanels] = {0xFF, 0xFF, 0xFF, 0xFF};
-                add(casts, group, none, p.grid_x, 1, p.lanes);
+                add(casts, group, none, p.grid_x, 1, p.lanes, false);
             }
         }
         return meet(casts);

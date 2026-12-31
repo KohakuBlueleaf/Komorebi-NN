@@ -34,8 +34,9 @@ namespace nn {
 """
 
 
-def build(folder, changed=None):
-    """The program and its libraries; `changed`: (file of contract/, text, other)."""
+def build(folder, *changed):
+    """The program and its libraries; each of `changed`: (file of contract/, text,
+    other)."""
     compiler = shutil.which("g++") or pytest.skip("no C++ compiler")
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
@@ -45,11 +46,11 @@ def build(folder, changed=None):
     text, silent = watch.read_text(), "#define NN_EVENT(which, number)\n"
     assert text.count(silent) == 1
     watch.write_text(text.replace(silent, silent[:-1] + " event(#which, number)\n"))
-    if changed:
-        path = kernels / "contract" / changed[0]
+    for file, old, new in changed:
+        path = kernels / "contract" / file
         text = path.read_text()
-        assert text.count(changed[1]) == 1
-        path.write_text(text.replace(*changed[1:]))
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
     for name in (
         "cb_api.h",
         "compute_kernel_api.h",
@@ -144,6 +145,19 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
         ("multiply.hpp", "core = from_place(p, core, place);", ""),
         # the casts of a moved product go to where it would stand unmoved
         ("product.h", "group->x = small(group->x + left);", ""),
+        # a core sends a part on to the next rectangle before it has come
+        (
+            "stream.hpp",
+            "const uint32_t here = (first_ ? kHanded : 0) | (next_ + 1);",
+            "const uint32_t here = (first_ ? kHanded : 0) | (next_ + 1);\n"
+            "            if (!first_) { return next_; }",
+        ),
+        # it does not send on the last one
+        (
+            "stream.hpp",
+            "return next_ >= total_;",
+            "return next_ + (first_ ? 0 : route_.lanes) >= total_;",
+        ),
         # compute looks for the bias from the mover that reads the weight
         ("multiply.hpp", "bias_by_a(p, here, core) ? ready.bias_a : ", ""),
         # mover A does not take what a map that it left early still owes
@@ -156,4 +170,20 @@ WAITS = """            if (this->staged_ && this->own_ < this->total_ && !issuin
 )
 def test_it_sees_what_hangs_a_card(tmp_path, file, text, other):
     code, said = ran(build(tmp_path, (file, text, other)))
+    assert code == 1, said
+
+
+def test_a_part_keeps_its_place_until_it_is_sent_on(tmp_path):
+    # a core that falls behind with what it sends on to the next rectangle
+    late = (
+        "stream.hpp",
+        "const uint32_t here = (first_ ? kHanded : 0) | (next_ + 1);",
+        "static thread_local uint32_t turn = 0;\n"
+        "            if (!first_ && ++turn % 512 != 0) { return ~0u; }\n"
+        "            const uint32_t here = (first_ ? kHanded : 0) | (next_ + 1);",
+    )
+    code, said = ran(build(tmp_path / "late", late))
+    assert code == 0, said
+    early = ("stream.hpp", "return !passes_[lane] ||", "return true ||")
+    code, said = ran(build(tmp_path / "early", late, early))
     assert code == 1, said

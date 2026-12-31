@@ -34,6 +34,7 @@ namespace nn {
             lanes,
             p.gather == (left ? kOfA : kOfB) ? p.hands : lanes,
             uint32_t(left ? p.swapped : 1 ^ p.swapped),
+            p.relays != 0,
             left ? cells : cell_at(cells, kSide)
         };
     }
