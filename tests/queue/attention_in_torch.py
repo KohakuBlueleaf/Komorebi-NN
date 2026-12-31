@@ -27,8 +27,10 @@ SHAPES = [
 MASKS = ["causal", "padding", "bool", "float", "low", "infinite"]
 # The most rms of the difference over that of the result, bf16 against fp32. The matrix
 # unit cuts a factor's low bits: in one phase (LoFi) most of them, in two (HiFi2) enough
-# to leave a gradient that nearly cancels about 1.7e-2 off.
-MOST = {"LoFi": 8e-2, "HiFi2": 2e-2, "HiFi3": 1.5e-2, "HiFi4": 1.5e-2}
+# to leave a gradient that nearly cancels about 1.7e-2 off. LoFi's bound is what its cut
+# gives: with each product's left factor cut to 7 bits and its right one to 5, float64
+# has dq of tokens that share a part up to 9.8e-2 off, the card within 3e-3 of that.
+MOST = {"LoFi": 1e-1, "HiFi2": 2e-2, "HiFi3": 1.5e-2, "HiFi4": 1.5e-2}
 
 
 def mask_of(kind, shape, dice):
