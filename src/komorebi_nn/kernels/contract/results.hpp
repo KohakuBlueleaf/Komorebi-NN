@@ -39,9 +39,11 @@ namespace nn {
             p_(p),
             here_(here),
             self_(core.core_noc(core.args().me, 0)),
+            bytes_(tile_bytes(p.bias.type)),
+            places_(bias_places(p)),
             ones_(arena + p.at_bias),
             tiles_(ones_ + (p.joined ? kOnesBytes : 0)),
-            raw_(tiles_ + bias_places(p) * p.block_n * tile_bytes(p.bias.type)),
+            raw_(tiles_ + places_ * p.block_n * bytes_),
             token_(token),
             total_(
                 p.biased && here.share == 0 &&
@@ -70,7 +72,7 @@ namespace nn {
                     state_ = kCleaned;
                     return true;
                 case kRead:
-                    if (unread(token_) == bias_places(p_)) {
+                    if (unread(token_) == places_) {
                         return false;
                     }
                     read();
@@ -130,39 +132,33 @@ namespace nn {
             noc_async_read_set_trid(0);
         }
 
-        uint32_t tile(uint32_t j) const {
-            const uint32_t place = number_ % bias_places(p_);
-            return tiles_ + (place * p_.block_n + j) * tile_bytes(p_.bias.type);
-        }
-
-        uint32_t raw(uint32_t j) const {
-            return raw_ + (number_ % bias_places(p_) * p_.block_n + j) * kRawBytes;
+        // Of the next bias, its first column: which tile of all in L1.
+        uint32_t first() const {
+            return number_ % places_ * p_.block_n;
         }
 
         void read() {
-            block_ = ProductBlock(p_, here_, number_ * bias_serves(p_));
-            const uint32_t bytes = tile_bytes(p_.bias.type);
+            block_ = block_of(p_, here_, number_ * bias_serves(p_));
+            // Of a page: all; row 0 of the upper faces; or a line of it.
+            const bool line = p_.biased == kBiasLine;
+            const uint32_t some = line ? bytes_ / 32 : p_.joined ? 32 : bytes_;
+            const uint32_t step = p_.joined ? kRawBytes : bytes_;
+            uint32_t to = (p_.joined ? raw_ : tiles_) + first() * step;
             noc_async_read_set_trid(kTagBias);
-            for (uint32_t j = 0; j < block_.columns.count; ++j) {
+            for (uint32_t j = 0; j < block_.columns.count; ++j, to += step) {
                 const auto [address, page] = (
                     column_of(
                         p_, p_.bias, p_.gate_bias, block_.run, block_.columns.first + j
                     )
                 );
-                const uint32_t to = p_.joined ? raw(j) : tile(j);
-                if (p_.biased == kBiasLine) {
-                    const uint32_t some = bytes / 32, in = page % 32 * some;
-                    noc_async_read_one_packet(
-                        page_noc(address, page / 32, bytes, in), to, some
-                    );
-                    continue;
-                }
-                const uint64_t from = page_noc(address, page, bytes, 0);
-                if (p_.joined) {  // row 0 of the upper faces
-                    noc_async_read_one_packet(from, to, 32);
-                    noc_async_read_one_packet(from + 512, to + 64, 32);
-                } else {
-                    noc_async_read_one_packet(from, to, bytes);
+                uint64_t from = (
+                    line
+                        ? page_noc(address, page / 32, bytes_, page % 32 * some)
+                        : page_noc(address, page, bytes_, 0)
+                );
+                for (uint32_t side = 0; side < (p_.joined && !line ? 2 : 1); ++side) {
+                    noc_async_read_one_packet(from, to + 64 * side, some);
+                    from += 512;
                 }
             }
             noc_async_read_set_trid(0);
@@ -170,26 +166,27 @@ namespace nn {
 
         void lay_out() {
             const bool lies = p_.biased == kBiasLine, flipped = p_.flipped;
+            const uint32_t step = p_.b.turned ? 16 : 1;
+            const uint32_t lower = edge_item(16, p_.b.turned);
+            uint32_t tile = tiles_ + first() * bytes_, raw = raw_ + first() * kRawBytes;
             for (uint32_t j = 0; j < block_.columns.count; ++j) {
                 if (!p_.joined) {
-                    spread_line(tile(j), lies);
-                    continue;
+                    spread_line(tile, lies);
                 }
-                const uint32_t step = p_.b.turned ? 16 : 1;
-                for (uint32_t side = 0; side < 2; ++side) {
-                    auto* to = halves(tile(j)) + edge_item(16 * side, p_.b.turned);
-                    const auto* from = halves(raw(j)) + (lies ? 16 : 32) * side;
+                for (uint32_t side = 0; p_.joined && side < 2; ++side) {
+                    auto* to = halves(tile) + lower * side;
+                    const auto* from = halves(raw) + (lies ? 16 : 32) * side;
                     for (const auto* const end = from + 16; from != end; to += step) {
                         const uint32_t value = *from++;
+                        const uint32_t last = flipped ? last_bit(value) : 0;
+                        to[0] = value - (last != 0);
                         if (flipped) {
-                            const uint32_t last = last_bit(value);
-                            to[0] = value - (last != 0);
                             to[1] = last;
-                        } else {
-                            to[0] = value;
                         }
                     }
                 }
+                tile += bytes_;
+                raw += kRawBytes;
             }
         }
 
@@ -222,9 +219,10 @@ namespace nn {
         const Product& p_;
         const Seat& here_;
         const uint64_t self_;
+        const uint32_t bytes_, places_;  // of a tile; of biases in L1
         const uint32_t ones_, tiles_, raw_, token_, total_;
         uint32_t number_ = 0;
-        ProductBlock block_{p_, here_, 0};
+        ProductBlock block_;
         State state_;
     };
 
@@ -330,7 +328,7 @@ namespace nn {
     private:
         // To each core of the band the sums of its share of the block's tiles.
         void send() {
-            const ProductBlock block(p_, here_, number_);
+            const ProductBlock block = block_of(p_, here_, number_);
             for (uint32_t s = 0; s < here_.shares; ++s) {
                 if (s == here_.share) {
                     continue;
@@ -396,7 +394,7 @@ namespace nn {
                 if (unread(token_) != 0) {
                     return false;
                 }
-                block_ = ProductBlock(p_, here_, number_);
+                block_ = block_of(p_, here_, number_);
                 const Band own = results_of(p_, block_, here_.shares, here_.share);
                 tile_ = own.first;
                 own_ = own.count;
@@ -472,7 +470,7 @@ namespace nn {
         const Receiver<Core>& chunks_;
         const uint32_t at_, token_, total_;
         uint32_t number_ = 0;
-        ProductBlock block_{p_, here_, 0};
+        ProductBlock block_;
         uint32_t tile_ = 0, own_ = 0, end_ = 0, to_ = 0;
         State state_ = kFree;
     };
@@ -568,7 +566,7 @@ namespace nn {
         }
 
         void begin() {
-            block_ = ProductBlock(p_, here_, number_);
+            block_ = block_of(p_, here_, number_);
             const Band own = results_of(p_, block_, here_.shares, here_.share);
             tile_ = own.first;
             end_ = own.first + own.count;
@@ -638,7 +636,7 @@ namespace nn {
         const uint32_t at_, places_, made_, total_;
         const bool by_a_;
         uint32_t number_ = 0, written_ = 0;  // blocks of all, of this mover's
-        ProductBlock block_{p_, here_, 0};
+        ProductBlock block_;
         uint32_t tile_ = 0, end_ = 0, from_ = 0;
         State state_ = kMade;
         bool landed_ = false;  // all results are in the DRAM

@@ -296,7 +296,7 @@ namespace nn {
     // Whether core `core` of a group, not its caster, sends on to the next rectangle
     // what comes on NoC `noc` (each_cast with `relays`): it lies before a cut, in the
     // caster's row.
-    __attribute__((noinline)) inline bool sends_on(
+    inline bool sends_on(
         const Group& g,
         const uint8_t* panels,
         uint32_t grid_x,
@@ -409,6 +409,8 @@ namespace nn {
         uint32_t run, row_block, column_block;
         Band rows, columns;  // count 0: past the core's band
 
+        ProductBlock() = default;
+
         ProductBlock(const Product& p, const Seat& here, uint32_t at) {
             const uint32_t each = uint32_t(p.down) * p.across;
             const uint32_t turn = at / each;
@@ -432,6 +434,14 @@ namespace nn {
         }
     };
 
+    // ProductBlock(p, here, at), not inline, for what needs it once a block: a program
+    // lies in L1. Where parts are asked for the call took 2 us of a product's 70.
+    __attribute__((noinline)) inline ProductBlock block_of(
+        const Product& p, const Seat& here, uint32_t at
+    ) {
+        return ProductBlock(p, here, at);
+    }
+
     // Of a gathered b the makers of a group take turns, and each walks down channels
     // (source rows) of its own, side by side, to keep the rows that its next chunk
     // needs too: how many walk, and the group of channels of a block's chunk `at`.
@@ -452,6 +462,8 @@ namespace nn {
         ProductBlock block;
         uint32_t piece;  // of the chunks of its group of channels
         Band channels, taps;
+
+        Chunk() = default;
 
         Chunk(const Product& p, const Seat& here, uint32_t at) :
             Chunk(p, here, at / (uint32_t(p.groups) * p.pieces), at) {
@@ -636,18 +648,15 @@ namespace nn {
     // Whether mover A makes the bias' tiles in core `core`: where mover B casts, or may
     // send on, and A does not cast or all blocks wait for what B casts.
     inline bool bias_by_a(const Product& p, const Seat& here, uint32_t core) {
-        const auto busy = [&](uint32_t mover) {
-            return (
-                casts(p, here, core, true, mover) || casts(p, here, core, false, mover)
-            );
-        };
+        if (!p.biased || p.gather != kNone) {
+            return false;
+        }
+        bool busy[2] = {};
+        for (uint32_t i = 0; i < 4; ++i) {
+            busy[i >> 1] |= casts(p, here, core, (i & 1) != 0, i >> 1);
+        }
         return (
-            p.biased && p.gather == kNone &&
-            (
-                busy(0)
-                    ? busy(1) && (p.swapped ? p.held_a : p.held_b)
-                    : busy(1) || p.relays
-            )
+            busy[0] ? busy[1] && (p.swapped ? p.held_a : p.held_b) : busy[1] || p.relays
         );
     }
 

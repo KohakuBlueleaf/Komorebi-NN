@@ -162,7 +162,7 @@ namespace nn {
     private:
         bool make(uint32_t number) {
             const uint32_t chunks = p_.groups * p_.pieces, serves = bias_serves(p_);
-            const ProductBlock block(p_, here_, number);
+            const ProductBlock block = block_of(p_, here_, number);
             const bool by_a = written_by_a(p_, number);
             const bool early = p_.in_place || straight_;  // the last result is written
             const bool plus = p_.biased && here_.share == 0;

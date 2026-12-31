@@ -65,7 +65,7 @@ namespace nn {
         }
 
         // Whether core `me` sends on what comes on a lane; its caster has it already.
-        bool sends_on(uint32_t lane, uint32_t me) const {
+        __attribute__((noinline)) bool sends_on(uint32_t lane, uint32_t me) const {
             return (
                 relays && caster(lane) != me &&
                 nn::sends_on(group, panels, grid_x, noc ^ lane, me)
@@ -188,9 +188,7 @@ namespace nn {
         // Tells the maker of a place's next part that this core has freed it.
         __attribute__((noinline)) bool release() {
             const uint32_t used = next_ - unread(tokens_);
-            if (freed_ == used || !passed(freed_)) {
-                return false;
-            }
+            const uint32_t before = freed_;
             for (; freed_ != used && passed(freed_); ++freed_) {
                 const uint32_t later = freed_ + route_.places();
                 if (later >= total_) {
@@ -204,6 +202,9 @@ namespace nn {
                 } else {
                     count_at(core_, route_.maker(later), word);
                 }
+            }
+            if (freed_ == before) {
+                return false;
             }
             set_cell(route_.cells, kUsed, freed_);
             return true;
@@ -230,7 +231,7 @@ namespace nn {
             const uint32_t me = core.args().me;
             if (lane < route.lanes && route.group.count() > 1) {
                 first_ = route.caster(lane) == me;
-                if (first_ || route.sends_on(lane, me)) {
+                if (first_ || route.relays) {
                     each_cast(
                         route.group,
                         route.panels,

@@ -29,8 +29,7 @@ namespace nn {
             each_(part_tiles(
                 (left ? p.block_m : p.block_n) * p.block_t * p.block_c, parts_
             )),
-            served_(served(p, left ? p.held_a : p.held_b)),
-            chunk_(p, here, 0) {
+            served_(served(p, left ? p.held_a : p.held_b)) {
         }
 
         // Whether a maker may have several parts under way.
@@ -101,7 +100,7 @@ namespace nn {
         const bool left_;
         const uint32_t tile_, parts_, each_, served_;
         Chunk chunk_;  // number at_, of the last part begun
-        uint32_t at_ = 0;
+        uint32_t at_ = ~0u;
         uint32_t sized_ = ~0u, size_ = 0;  // a chunk and its tiles, of the last cast
     };
 
