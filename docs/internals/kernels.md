@@ -343,9 +343,12 @@ steps as fit the 1,024 bytes of a block (about 150 with one input).
   step (`factors`). A product or a sum with a product, of a short form's result, writes its bf16
   itself (`halved`). tanh is t N(t^2) / D(t^2), t = |b x| no larger than 5, N and D of degree 2.
   exp is 2^n times a cubic, y = b x / log 2 cut at -127 and 128 where it is 0 and inf; sigmoid is
-  1 / (1 + 2^-y) in the same code. Softplus, mish, logsigmoid and glu and the gradients of all but
-  mish are made of them: log1p(e) / e, e = exp(-|x|), is a polynomial of degree 4. The gradient of
-  mish keeps the full functions: near its zero at -1.19 the short ones would be 7 places off.
+  1 / (1 + 2^-y) in the same code. A result below 2^-126 (1 + 2^-15) may be 0, which of tanh in
+  bf16 is only the least normal number's: 1 / D comes out as 1 - 2^-16 for D = 1. Where f or b x
+  is 0 for being that small, so is c f(b x). Softplus, mish, logsigmoid and glu and the gradients
+  of all but mish are made of them: log1p(e) / e, e = exp(-|x|), is a polynomial of degree 4. The
+  gradient of mish keeps the full functions: near its zero at -1.19 the short ones would be 7
+  places off.
   A reduction's own program holds these three (`basic_step`), so compiled, a sum of them is one
   command.
   2 x 1,024 x 8,192 elements in bf16 on one card, microseconds, by the full functions and now:
