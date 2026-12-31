@@ -164,7 +164,7 @@ what a formula cannot say, or to try an order of work of your own.
 and what each refusal means; [Komorebi's documentation](https://github.com/KohakuBlueleaf/Komorebi) explains the language.
 
 ```python
-matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (x.shape[0], w.shape[1]), K=lambda x, w: x.shape[1] // 32)
+matmul = komorebi_nn.kernel(MatMul, y=lambda x, w: (*x.shape[:-1], w.shape[-1]), K=lambda x, w: -(-x.shape[-1] // 32))
 ```
 
 A sum along a row reads the row's tiles together: a stream of `row=` tiles, and a tile function whose parameter is the
@@ -196,17 +196,26 @@ A core holds eight such rows of the input at once, so a row has at most 32 tiles
 are fewer rows than cores, let several cores take a part each and add their sums up:
 `self.total.write(squares(row))`, then `km.all_reduce(self.total, group=cores)`.
 
-- `kernel` is told which tensor is the result, by a function that gives its shape, and the class's constants. `grad=` is a
-  Python function, with the arguments a formula's has.
-- Its tensors are `bfloat16` or `float32` in whole tiles: the last two dimensions are multiples of 32. It gives one
-  result.
+- `kernel` is told which tensors are results, each by a function that gives its shape, and the class's constants. `grad=`
+  is a Python function, with the arguments a formula's has.
+- Its tensors are `bfloat16` or `float32` of two dimensions or more, and what a thread multiplies is `bfloat16`. A class
+  with a thread takes any size. A handler does where it goes element by element, as the gate does; one that picks its
+  tiles itself takes last two dimensions that are multiples of 32
+  ([sizes](own_classes.md#sizes-that-are-not-whole-tiles)).
+- **Several results**: name each, `kernel(Both, y=..., z=...)`, and a call gives a tuple in that order; `grad=` then takes
+  the gradient of each first, as a formula's does. [own_kernel_results.py](../examples/own_kernel_results.py) has a class
+  of two results in a model.
+- In a compiled model a class's call is no operator of the graph: it runs between two graphs, as it does without
+  `torch.compile`, with its gradient.
 - It is built at its first call, about 4 s; [`build`](running.md#building-before-a-card-is-taken) takes that ahead. A class
   with a thread is built for each set of shapes, one with a handler for the types alone (and for a tensor's width, where
   it reads rows of tiles).
 - Some 45 of them are held at once, in 4 MiB of each of a card's DRAM banks; of threads over large tensors fewer, since
   their tables lie in the cores' memory. The next one takes the place of the one not used for longest; when that is
   called again it is put back in 0.2 s, on two cards 0.5 s, and nothing is compiled.
-- On several cards each card computes the whole result from whole inputs, wherever those were.
+- On several cards each card computes the whole of every result from whole inputs. Inputs that are split over the cards,
+  or summed on each in part, are brought together first, and the results are whole on every card. So a class is right
+  there and refuses nothing more, but two cards take as long as one, and an exchange longer where an input was split.
 - Without a card it gives no numbers: `KOMOREBI_NN_DEVICE=host` runs the device's own operators and formulas, and a
   class is refused there. What can be had before a card is taken: `kmr prebuild` compiles it, and a class that could not
   run is refused with its line; and a tile function of it that works element by element gives its numbers as a formula,

@@ -1479,7 +1479,9 @@ namespace knn {
 
     // Its program's turn on every worker (Queue::own).
     void CardDevice::own(
-        std::span<const OwnCall> each, std::span<const Tensor> inputs, const Tensor& out
+        std::span<const OwnCall> each,
+        std::span<const Tensor> inputs,
+        std::span<const Tensor> outs
     ) {
         count("own");
         Turn::Commands runs;
@@ -1492,13 +1494,13 @@ namespace knn {
             run.chained = run.bare = true;
             for (size_t i = 0; i < call.arguments.size(); ++i) {
                 const int64_t given = call.arguments[i];
-                const size_t tensor = -1 - given;
+                if (given >= 0) {
+                    run.args.at(i) = static_cast<uint32_t>(given);
+                    continue;
+                }
+                const size_t tensor = -1 - given, first = inputs.size();
                 run.args.at(i) =
-                    (
-                        given >= 0
-                            ? static_cast<uint32_t>(given)
-                            : address(tensor < inputs.size() ? inputs[tensor] : out, c)
-                    );
+                    address(tensor < first ? inputs[tensor] : outs[tensor - first], c);
             }
             runs.push_back(run);
         }
@@ -1531,7 +1533,7 @@ namespace knn {
         };
         Recorder::breaks("a class of one's own");
         before_reading(inputs);
-        queue_->own("own", inputs, {&out, 1}, std::move(runs), turn);
+        queue_->own("own", inputs, outs, std::move(runs), turn);
     }
 
     void CardDevice::norms(NormTerm term, Operands inputs, const Tensor& out) {

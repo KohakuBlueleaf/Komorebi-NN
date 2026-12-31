@@ -140,7 +140,7 @@ class GatedProduct(km.Program):
         self.y.tiles[i, j] = gated(up, gate)
 
 product = komorebi_nn.kernel(
-    GatedProduct, y=lambda x, a, b: (x.shape[0], a.shape[1]), K=lambda x, a, b: x.shape[1] // 32)
+    GatedProduct, y=lambda x, a, b: (*x.shape[:-1], a.shape[-1]), K=lambda x, a, b: -(-x.shape[-1] // 32))
 ```
 
 What the cores share follows from the indices. `x.tiles[i, k]` does not name `j`, so one core reads it and hands it to
@@ -155,33 +155,61 @@ row for all, read once:
         self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
 ```
 
-[own_kernel_thread.py](../examples/own_kernel_thread.py) runs both, and
+It may store more than one result, all of one shape, and what they share is made once:
+
+```python
+        self.y.tiles[i, j] = gated(up, gate)
+        self.z.tiles[i, j] = gate
+```
+
+`komorebi_nn.kernel(..., y=shape, z=shape)` then gives a tuple of both.
+
+[own_kernel_thread.py](../examples/own_kernel_thread.py) runs the first two, and
 [Komorebi's page](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/reference/thread-programs.md#regular-threads)
-has the whole form. Microseconds a call, one job, the three in turns; "alone" is the thread's own command in
-Komorebi, without what a call of a class has around it, here 45 to 85 µs:
+has the whole form. Microseconds a call, one job, the three in turns, each behind itself; "alone" is the thread's own
+command in Komorebi, without what a call of a class has around it, here 3 to 26 µs:
 
 | `x` | weights | the thread | alone | [by hand](#dividing-the-work) | `(x @ a) * F.silu(x @ b)` |
 |---|---|---|---|---|---|
-| 64 x 1,024 | 1,024 x 2,048 | 121 | 66 | 149 | **59** |
-| 320 x 1,024 | 1,024 x 2,048 | 115 | 69 | 149 | **86** |
-| 1,024 x 1,024 | 1,024 x 2,048 | **139** | 90 | 176 | 159 |
-| 4,096 x 1,024 | 1,024 x 2,048 | **312** | 267 | **311** | 451 |
-| 16,384 x 1,024 | 1,024 x 2,048 | **1,091** | 1,026 | **1,091** | 1,585 |
-| 4,096 x 512 | 512 x 4,096 | **445** | 397 | 449 | 809 |
-| 320 x 2,048 | 2,048 x 640 | 85 | 39 | 161 | **59** |
+| 64 x 1,024 | 1,024 x 2,048 | 79 | 66 | 109 | **58** |
+| 320 x 1,024 | 1,024 x 2,048 | **74** | 69 | 108 | 84 |
+| 1,024 x 1,024 | 1,024 x 2,048 | **97** | 89 | 136 | 156 |
+| 4,096 x 1,024 | 1,024 x 2,048 | 282 | 267 | **272** | 458 |
+| 16,384 x 1,024 | 1,024 x 2,048 | **1,045** | 1,026 | **1,045** | 1,582 |
+| 4,096 x 512 | 512 x 4,096 | **403** | 397 | 405 | 807 |
+| 320 x 2,048 | 2,048 x 640 | **44** | 38 | 124 | 58 |
 
 | `r + (x @ w) * g`, weights 1,024 x 2,048, rows of `x` | 64 | 320 | 1,024 | 4,096 | 16,384 |
 |---|---|---|---|---|---|
-| the thread | 86 | 90 | **101** | **214** | **708** |
-| alone | 43 | 44 | 57 | 167 | 625 |
-| torch's calls | **37** | **58** | 123 | 390 | 1,334 |
+| the thread | 46 | **50** | **61** | **181** | **651** |
+| alone | 43 | 44 | 57 | 165 | 625 |
+| torch's calls | **36** | 57 | 122 | 391 | 1,322 |
 
-The thread is as fast as the class by hand or faster at each of these sizes. Below some 500 rows torch's calls win. Part
-of that is the call: at 320 rows the thread alone takes less than torch's calls. At 64 it does not, for want of cores: 2
-rows of tiles by 64 columns go on 2 x 10 of them, and those 20 read all of both weights.
+The thread is as fast as the class by hand or faster but for 4,096 rows, where it takes 4 % more. Torch's calls win at 64
+rows, for want of cores: 2 rows of tiles by 64 columns go on 2 x 10 of them, and those 20 read all of both weights.
 
-What a thread cannot say is a sum along a row of its result, several results, or anything kept from one call to the
-next. That is a handler.
+### Sizes that are not whole tiles
+
+`x` may be `[.., n, c]` with any `n` and `c`, as torch's matmul takes it. Each matrix of a batch lies in tiles of its
+own, one after another, and `i` goes over the rows of tiles of all of them. Two things are the class's to say: `K` counts
+the tiles begun, `-(-c // 32)`, and the result's shape is the tensor's, not the tiles'.
+
+What the last tiles hold past a tensor's edge is not defined, here as in the device's own kernels, and may be infinite.
+It is kept out of the sum: the last tile of the weights gets zeros there after it is read. What would bring it in is
+refused with its sizes: a `K` that leaves the last tile out, a residual with fewer rows than the result, weights with
+leading dimensions (give `w` or `w[0]`, one matrix for all).
+
+| the gated product, weights 3,072 x 8,192 | the thread | `(x @ a) * F.silu(x @ b)` |
+|---|---|---|
+| `x` of 2 x 4,384 x 3,072, whole tiles | **4,443** | 6,256 |
+| `x` of 2 x 4,396 x 3,072 | **4,446** | 7,013 |
+| `x` of 1 x 77 x 100, weights 100 x 50 | **13** | 24 |
+
+A handler says itself which tiles it reads, so only one that is seen to go element by element takes any size: streams
+over `self.partition(y.pages)` of tensors of one shape, and tile functions without a product, a sum or a `.row()`. Any
+other is refused with the dimension and the line that stands against it.
+
+What a thread cannot say is a sum along a row of its result, or anything kept from one call to the next. That is a handler.
 
 ## Dividing the work
 
@@ -327,7 +355,8 @@ reason and mostly what to write instead. The ones met first:
 | `the lines do not say which of them goes with a tile of the stream` | the field has several tiles and the stream is not as wide | a rectangle as wide as the field, or a field of one tile |
 | `is a name of the function around ...` | a handler sees its module's names and its class's | the tile function in the class's body, called as `self.f(...)` |
 | `its buffers take ... B, ... left` | the blocks and fields are more than a core's memory; the largest are named with their lines | a smaller `block=` or field; a row shared by several cores |
-| `its last two dims are whole tiles, multiples of 32` | a class works on tiles | a tensor padded to 32, or a formula, which takes any shape |
+| `dim -2 is no multiple of 32. A handler takes such a size where it goes element by element` | a handler picks its tiles itself, and what is past the edge would be in the result | a thread, or a formula, which take any size; or a tensor padded to 32 |
+| `turns leave out the last ... columns` | `K=c // 32` rounds down | the tiles begun, `-(-c // 32)` |
 
 A class can be right in its lines and still wait for something for ever: a core that arrives at a cast nobody makes.
 That is [given up after 20 s](running.md#a-kernel-that-does-not-end), with a line that says where its cores waited.

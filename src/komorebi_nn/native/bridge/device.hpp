@@ -391,11 +391,12 @@ namespace knn {
         // partial gets this card's term.
         static constexpr size_t kMostNorms = 72;
         virtual void norms(NormTerm term, Operands inputs, const Tensor& out) = 0;
-        // A class of the user's own in Komorebi, its tensors whole and in tiles.
+        // A class of the user's own in Komorebi, its tensors whole and in tiles; its
+        // arguments number the inputs, then the results.
         virtual void own(
             std::span<const OwnCall> each,
             std::span<const Tensor> inputs,
-            const Tensor& out
+            std::span<const Tensor> outs
         ) = 0;
         virtual void softmax(
             const Operand& in, int dim, bool log, const Tensor& out

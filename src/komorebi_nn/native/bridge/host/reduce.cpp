@@ -112,7 +112,7 @@ namespace knn::host {
     }
 
     void HostDevice::own(
-        std::span<const OwnCall>, std::span<const Tensor>, const Tensor&
+        std::span<const OwnCall>, std::span<const Tensor>, std::span<const Tensor>
     ) {
         throw Unsupported("a class of your own runs on a card, not on the host");
     }

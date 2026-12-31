@@ -744,7 +744,7 @@ namespace knn::face {
         struct OwnMade {
             const char* name;
             std::vector<OwnCall> cards;
-            Dims shape;
+            std::vector<Dims> shapes;  // a result
             at::ScalarType dtype;
         };
 
@@ -752,11 +752,14 @@ namespace knn::face {
             .def(
                 py::init([](
                     const std::string& name,
-                    const std::vector<int64_t>& sizes,
+                    const std::vector<std::vector<int64_t>>& sizes,  // a result
                     at::ScalarType dtype,
                     std::vector<OwnWords> given  // a card
                 ) {
-                    OwnMade made{lasting(name), {}, dims(sizes), dtype};
+                    OwnMade made{lasting(name), {}, {}, dtype};
+                    for (const std::vector<int64_t>& each : sizes) {
+                        made.shapes.push_back(dims(each));
+                    }
                     for (auto& [own, device, arguments] : given) {
                         made.cards.push_back({
                             {own[0], own[1]},
@@ -780,11 +783,11 @@ namespace knn::face {
                     in.push_back(input(t));
                 }
                 const auto dtype = held_as(made.dtype);
-                return (
-                    make(
-                        Input(bridge().own(made.cards, in, dtype, made.shape)), made.dtype
-                    )
-                );
+                std::vector<at::Tensor> outs;
+                for (Tensor& out : bridge().own(made.cards, in, dtype, made.shapes)) {
+                    outs.push_back(make(Input(std::move(out)), made.dtype));
+                }
+                return outs;
             },
             free
         );
