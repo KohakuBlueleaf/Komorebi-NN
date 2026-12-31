@@ -4,6 +4,9 @@ threads and a handler of two results each. The inputs are logarithms, so that pa
 edges they hold what the logarithm of the zeros there gave, -inf. Each result against
 float64 and torch's own calls.
 
+On two cards each input is split along a drawn dim or whole, and both cards' copies of
+a result are looked at.
+
     KOMOREBI_NN_CARDS=1 kmr prebuild --cards 0 tests/kernels/own_sizes_on_card.py
     KOMOREBI_NN_CARDS=1 python tests/kernels/own_sizes_on_card.py  # --seed another draw
 """
@@ -162,7 +165,23 @@ def inputs(name, kind, sizes, seed):
     """The case's inputs on the card, -inf past their edges."""
     rng = torch.Generator().manual_seed(seed)
     values = (2 * torch.rand(s, generator=rng) - 1 for s in CASES[name][2](*sizes))
-    return [torch.log(torch.exp(each).to(kind).to("tt")) for each in values]
+    made = [torch.log(torch.exp(each).to(kind).to("tt")) for each in values]
+    dims = (int(torch.randint(-1, each.dim(), (), generator=rng)) for each in made)
+    return [
+        each if dim < 0 or each.shape[dim] < 2 else komorebi_nn.shard(each, dim)
+        for each, dim in zip(made, dims, strict=True)
+    ]
+
+
+def alike(made):
+    """Whether every card holds the same results: a split one is a part of each's."""
+    made = made if isinstance(made, tuple) else (made,)
+    return all(
+        torch.equal(komorebi_nn.shard(each, dim).cpu(), each.cpu())
+        for each in made
+        for dim in range(each.dim())
+        if each.shape[dim] > 1
+    )
 
 
 def off(got, want):
@@ -186,17 +205,22 @@ def main():
     for name, kind, sizes in cases:
         kernel, _, shapes = CASES[name]
         kernel.build(*((shape, kind) for shape in shapes(*sizes)))
-    wrong = 0
+    wrong = split = 0
     for number, (name, kind, sizes) in enumerate(cases):
         kernel, plain, _ = CASES[name]
         on = inputs(name, kind, sizes, number)
         want = plain(*(each.cpu().double() for each in on))
-        error, beside = off(kernel(*on), want), off(plain(*on), want)
-        bad = not error < max(2 * beside, 6e-3 if kind == torch.bfloat16 else 1e-3)
+        split += sum("Sharded" in komorebi_nn.placement(each) for each in on)
+        made = kernel(*on)
+        whole = [komorebi_nn.replicate(each) for each in on]
+        error, beside = off(made, want), off(plain(*whole), want)
+        bad = not alike(made) or not error < max(
+            2 * beside, 6e-3 if kind == torch.bfloat16 else 1e-3
+        )
         wrong += bad
         said = "WRONG " if bad else ""
         print(f"{said}{name} {sizes} {kind}: {error:.1e}, torch's calls {beside:.1e}")
-    print(f"{len(cases) - wrong} of {len(cases)} right")
+    print(f"{len(cases) - wrong} of {len(cases)} right; {split} inputs were split")
     return wrong > 0
 
 
