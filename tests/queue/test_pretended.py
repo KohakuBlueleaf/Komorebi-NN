@@ -244,7 +244,7 @@ LOADS = """
     LOAD, SETTLE, CLEAR, OWN = 240, 101, 102, 103  # handlers; program 5 is the user's
     def own(x, program=5, clear=0):
         words = ((program, 64, OWN, 4), (0, 128, clear, SETTLE), [-1, -2])
-        return _C.own(_C.OwnCall("own", list(x.shape), x.dtype, [words]), [x])
+        return _C.own(_C.OwnCall("own", [list(x.shape)], x.dtype, [words]), [x])[0]
     def given(call):  # a map behind it: the device's program is back at the end
         torch.tt.synchronize()
         GIVEN.clear()
