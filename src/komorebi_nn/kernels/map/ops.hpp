@@ -845,6 +845,17 @@ namespace nn {
         TTI_SFPSETCC(0, 2, 0, sfpi::SFPSETCC_MOD1_LREG_LT0);
     }
 
+    // Whether the pairs of a draw's elements lie side by side, in two vectors that
+    // follow each other, on every page of it.
+    inline bool pairs_beside(const uint32_t* scalars) {
+        uint32_t odd = scalars[kRowStep] | scalars[kFirst];
+        const uint32_t* outer = scalars + kDrawScalars;
+        for (uint32_t i = scalars[kOuter]; i != 0; --i, outer += 2) {
+            odd |= outer[1];
+        }
+        return scalars[kColumnStep] == 1 && (odd & 1) == 0;
+    }
+
     // How a page's elements are numbered in a draw: the lanes' numbers from the
     // vector's first in register 3.
     struct Numbers {
@@ -876,7 +887,7 @@ namespace nn {
             return base + rows * row_step + right + (vector & 1) * step;
         }
 
-        // Whether pairs of elements lie side by side, in the two vectors of a group.
+        // pairs_beside() of this page.
         bool paired() const {
             return step == 1 && ((row_step | base) & 1) == 0;
         }
@@ -1055,7 +1066,7 @@ namespace nn {
             return;
         }
         // where a pair lies side by side, one counter serves two vectors
-        const bool paired = numbers.paired();
+        const bool paired = pairs_beside(scalars);
         if (paired) {
             TTI_SFPSHFT(-1 & 0xFFF, 3, 3, 5);
         }

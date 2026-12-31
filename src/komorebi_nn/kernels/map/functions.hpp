@@ -880,17 +880,37 @@ namespace nn {
         return to_f(word + more) * 0x1p-24f;
     }
 
-    // Box-Muller of the pairs store_pair() left.
-    __attribute__((noinline)) void box_muller(uint32_t dst, uint32_t spare) {
+    // sin of 2 pi turns, its sign turned by `sign`: what a normal number's radius is
+    // taken times.
+    sfpi_inline vFloat turned(vFloat turns, vInt sign) {
+        return sine(turns * 6.283185307179586f, sign);
+    }
+
+    // `body` for each vector, or for each two that follow each other.
+    template <typename Body>
+    inline __attribute__((always_inline)) void each_pair(bool two, Body body) {
+#pragma GCC unroll 0
+        for (uint32_t i = 0; i < kVectors; i += two ? 2 : 1) {
+            body();
+            TT_INCRWC(0, (two ? 2 : 1) * kRows, 0, 0);
+        }
+        ckernel::math::clear_dst_reg_addr();
+    }
+
+    // Box-Muller of the pairs store_pair() left. beside: a pair is two vectors that
+    // follow each other, with one radius, the first the cosine's.
+    __attribute__((noinline)) void box_muller(
+        uint32_t dst, uint32_t spare, bool beside
+    ) {
         log_constants();
-        each([&]() __attribute__((always_inline)) {
+        each_pair(beside, [&]() __attribute__((always_inline)) {
             store(dst, sfpi::setsgn(log_of(unit_of(dst, 1)) * -2.0f, 0));
         });
         lib::sqrt_init<false>();
-        each([&]() __attribute__((always_inline)) {
+        each_pair(beside, [&]() __attribute__((always_inline)) {
             store(dst, lib::_calculate_sqrt_body_(load_f(dst)));
         });
-        each([&]() __attribute__((always_inline)) {
+        each_pair(beside, [&]() __attribute__((always_inline)) {
             // in turns, exact: a half turn off changes the sign, and the cosine is the
             // sine of what is left to a quarter
             vFloat turns = unit_of(spare, 0);
@@ -903,11 +923,16 @@ namespace nn {
                 sign = sfpi::as<vInt>(vUInt(0x80000000u));
             }
             v_endif;
-            v_if((load_i(spare) & 1) == 0) {
+            if (beside) {
+                store(dst + 1, load_f(dst) * turned(turns, sign));
                 turns = 0.25f - sfpi::setsgn(turns, 0);
+            } else {
+                v_if((load_i(spare) & 1) == 0) {
+                    turns = 0.25f - sfpi::setsgn(turns, 0);
+                }
+                v_endif;
             }
-            v_endif;
-            store(dst, load_f(dst) * sine(turns * 6.283185307179586f, sign));
+            store(dst, load_f(dst) * turned(turns, sign));
         });
     }
 
@@ -924,7 +949,7 @@ namespace nn {
     inline void run_rare(const MapStep& step, const uint32_t* scalars) {
         const uint32_t dst = step.dst * kVectors, spare = step.c * kVectors;
         if (step.code == kDrawNormal) {
-            box_muller(dst, spare);
+            box_muller(dst, spare, pairs_beside(scalars + step.a));
             return;
         }
         const Operand a(step.a, scalars), b(step.b, scalars);
