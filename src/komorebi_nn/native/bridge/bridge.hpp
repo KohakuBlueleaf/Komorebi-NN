@@ -555,9 +555,10 @@ namespace knn {
         );
         // Its kept copy, as conv() takes a weight or a bias.
         Operand phases(const Input& in, const Phases& by, int bits);
-        // Writes part `at` of `from`, rounded to `bits` bits (0: not), to part `to`.
+        // Writes part `at` of `from`, rounded to `bits` bits (0: not), to part `to` of
+        // `out`, which is then the tensor written: another where the write moves it.
         void put(
-            const Tensor& out,
+            Tensor& out,
             const View& to,
             const Tensor& from,
             const View& at,
