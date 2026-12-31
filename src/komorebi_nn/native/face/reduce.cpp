@@ -23,6 +23,8 @@ namespace knn::face {
             return sizes;
         }
 
+        T& truth_out(const T& self, uint32_t dims, bool keep, T& out, bool any);
+
         // `self` reduced into `out`, computed in `as`.
         void into(
             ReduceOp op,
@@ -32,10 +34,15 @@ namespace knn::face {
             const T& out,
             double correction = 1
         ) {
+            const bool adds = op == ReduceOp::sum || op == ReduceOp::prod;
+            if (adds && out.scalar_type() == at::kBool) {  // as torch: of truths
+                T truth = out;
+                truth_out(self, dims, keep, truth, op == ReduceOp::sum);
+                return;
+            }
             fit(out, left(self, dims, keep));
             const DType held = held_as(out.scalar_type());
             const bool float_in = is_float(held_as(self.scalar_type()));
-            const bool adds = op == ReduceOp::sum || op == ReduceOp::prod;
             // as torch: whole numbers are made of the elements, not of their sum
             const bool cut = adds && float_in && !is_float(held);
             const T from = cut ? self.to(out.scalar_type()) : self;

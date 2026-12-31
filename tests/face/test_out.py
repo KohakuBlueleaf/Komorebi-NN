@@ -303,6 +303,28 @@ def test_whole_numbers_of_a_sum_are_of_its_elements(name, whole, dtype):
         assert torch.equal(op(x.to("tt"), dim=1, out=out).cpu(), want)
 
 
+@pytest.mark.parametrize(
+    "name, dtype",
+    [
+        (n, d)
+        for n in ("sum", "prod", "nansum")
+        for d in (torch.float32, torch.int32, torch.uint8, torch.bool)
+    ],
+)
+def test_a_sum_asked_for_as_bool_is_of_truths(name, dtype):
+    """Whether any element is not 0, whatever they add up to; of a product, all."""
+    op = getattr(torch, name)
+    wraps = torch.tensor([[2, 128], [1, 255], [0, 4], [0, 0]])
+    for x in (torch.ones(3, 256), wraps, torch.tensor([[1, -1, 0], [2, 3, -5]])):
+        x = x.abs().to(dtype) if dtype == torch.uint8 else x.to(dtype)
+        for dim in (0, 1):
+            want, y = op(x, dim, dtype=torch.bool), x.to("tt")
+            assert torch.equal(op(y, dim, dtype=torch.bool).cpu(), want)
+            out = torch.empty(0, dtype=torch.bool, device="tt")
+            assert torch.equal(op(y, dim, dtype=torch.bool, out=out).cpu(), want)
+        assert op(y, dtype=torch.bool).item() == op(x, dtype=torch.bool).item()
+
+
 def test_a_result_is_of_the_inputs_type_first():
     """A sum of bytes goes round at 256, whatever it is then stored in."""
     x = torch.tensor([200, 7], dtype=torch.uint8)
