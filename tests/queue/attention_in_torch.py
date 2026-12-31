@@ -192,7 +192,8 @@ def main():
     p.add_argument("--part", default="1/1", help="I/N: every Nth case from the Ith on")
     args = p.parse_args()
     first, step = (int(n) for n in args.part.split("/"))
-    komorebi_nn.mesh(range(args.cards), split_from=16)
+    if args.cards > 1:  # one card is the first that the process sees
+        komorebi_nn.mesh(range(args.cards), split_from=16)
     wrong, cases = 0, 0
     most = MOST[komorebi_nn.current_numerics().fidelity]
     # by the kernel, and composed, which a mask with causal gets
