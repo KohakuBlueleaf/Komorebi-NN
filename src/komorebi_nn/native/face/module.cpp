@@ -658,35 +658,15 @@ namespace knn::face {
                 const at::Tensor& b,
                 const std::optional<at::Tensor>& bias,
                 const std::optional<at::Tensor>& plus,
-                const std::optional<std::string>& tail,
-                const std::optional<at::Tensor>& gate,
-                const std::optional<at::Tensor>& gate_bias,
                 std::optional<at::ScalarType> dtype,
                 const std::optional<at::Tensor>& scale
             ) {
-                const auto of = (
-                    !tail
-                        ? nn::Tail::None
-                        : *tail == "silu"
-                            ? nn::Tail::Silu
-                            : *tail == "gelu"
-                                ? nn::Tail::Gelu
-                                : nn::Tail::Relu
-                );
-                TORCH_CHECK(
-                    of != nn::Tail::Relu || *tail == "relu",
-                    "a product ends with silu, gelu or relu, not ",
-                    *tail
-                );
-                return product(a, b, bias, plus, of, gate, gate_bias, dtype, scale);
+                return product(a, b, bias, plus, dtype, scale);
             },
             py::arg("a"),
             py::arg("b"),
             py::arg("bias") = py::none(),
             py::arg("plus") = py::none(),
-            py::arg("tail") = py::none(),
-            py::arg("gate") = py::none(),
-            py::arg("gate_bias") = py::none(),
             py::arg("dtype") = py::none(),
             py::arg("scale") = py::none(),
             free

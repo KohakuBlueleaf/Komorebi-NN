@@ -267,8 +267,7 @@ namespace knn {
         // a [.., m, k] b [.., k, n] + bias, leading dims broadcast; ranks 2 and up. A
         // transposed operand is a view. bias (null: none): [n]. b may be a block float.
         // plus (null: none), bf16 or fp32 and of the result's shape, is added in fp32
-        // before the result is rounded. With a `tail`, that function of it all;
-        // with a gate, as b a matrix [k, n], (a b + bias) tail(a gate + gate_bias).
+        // before the result is rounded.
         // `scale`, a row [n] or one for each matrix, [.., 1, n]: (a b + bias) scale +
         // plus, plus given.
         // `totals`, of matrices and nothing else: set to the sums of a's rows [m] where
@@ -280,9 +279,6 @@ namespace knn {
             DType dtype,
             bool open = false,
             const Input& plus = {},
-            nn::Tail tail = nn::Tail::None,
-            const Input& gate = {},
-            const Input& gate_bias = {},
             Tensor* totals = nullptr,
             const Input& scale = {}
         );

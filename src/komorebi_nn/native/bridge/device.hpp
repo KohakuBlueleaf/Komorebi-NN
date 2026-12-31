@@ -172,16 +172,11 @@ namespace knn {
         }
     };
 
-    // What a product's result is made before it is written: `tail` of it. With a
-    // `gate`, a second [k, n] beside b, of its dtype, and `gate_bias` beside bias: what
-    // the first two make, times `tail` of what these make of the same a. `totals`: a
-    // new tensor [m], beside a product that ends nothing: the sums of a's rows, those
-    // of bf16 within 2^-10 of the sum of their sizes. `scale` [.., 1, n], bf16, a row
-    // for each matrix of the result or for all: its columns are taken times that before
-    // `plus` is added.
+    // What a product makes beside its result, or of it. `totals`: a new tensor [m], of
+    // a product alone: the sums of a's rows, those of bf16 within 2^-10 of the sum of
+    // their sizes. `scale` [.., 1, n], bf16, a row for each matrix of the result or for
+    // all: its columns are taken times that before `plus` is added.
     struct Ending {
-        nn::Tail tail = nn::Tail::None;
-        Operand gate{}, gate_bias{};
         Tensor totals{};
         Operand scale{};
     };
@@ -466,18 +461,11 @@ namespace knn {
             const Tensor& out
         ) = 0;
 
-        // Whether matmul() of a [.., m, k], as each card has it, and matrices [k, n]
-        // ends its result sooner than a map after it would. `gates`: 0 without a gate,
-        // else how many products make the two factors for the map. `scaled`: 1: with a
-        // row of factors and a sum behind it instead, 2: the row is copied first.
-        virtual bool ends_sooner(
-            const Operand& a,
-            int64_t n,
-            DType out,
-            bool biased,
-            nn::Tail tail,
-            int gates,
-            int scaled
+        // Whether matmul() of a [.., m, k], as each card has it, and a matrix [k, n] of
+        // type `b` takes a row of factors before a sum sooner than a product and a map
+        // would. `copied`: the row has to be laid out first.
+        virtual bool scales_sooner(
+            const Operand& a, DType b, int64_t n, DType out, bool biased, bool copied
         ) {
             return true;
         }

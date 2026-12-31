@@ -22,6 +22,8 @@
 
 namespace knn {
 
+    class Recorder;
+
     class CardDevice : public CardMemory {
     public:
         // kernels: for each nn::plan::Kernel in order, its handler | program field
@@ -61,14 +63,8 @@ namespace knn {
             const Ending& end,
             const Tensor& out
         ) override;
-        bool ends_sooner(
-            const Operand& a,
-            int64_t n,
-            DType out,
-            bool biased,
-            nn::Tail tail,
-            int gates,
-            int scaled
+        bool scales_sooner(
+            const Operand& a, DType b, int64_t n, DType out, bool biased, bool copied
         ) override;
         bool totals_sooner(const Operand& a, const Operand& b, DType out) override;
         void conv(
@@ -234,6 +230,49 @@ namespace knn {
             Operands outputs,
             const std::optional<Fold>& fold = {}
         );
+        // Holds a product of a graph being recorded, for the maps that read it.
+        bool put_off(
+            const Operand& a,
+            const Operand& b,
+            const Operand& bias,
+            const Operand& plus,
+            const Ending& end,
+            const Tensor& out
+        );
+        HeldMaps& held_of(Recorder& recorder);
+
+        // The formula that a product ends with, and its second matrix and that one's
+        // bias, where each result is of two sums.
+        struct Formed {
+            const nn::plan::Formula* formula = nullptr;
+            Operand gate{}, gate_bias{};
+        };
+
+        void matmul_now(
+            const Operand& a,
+            const Operand& b,
+            const Operand& bias,
+            const Operand& plus,
+            const Ending& end,
+            const Formed& formed,
+            const Tensor& out
+        );
+        // The products ended with a map of their results, by one call; false: the map
+        // is no such formula, or two calls are sooner done.
+        bool end_products(
+            std::span<const HeldProduct* const> products, const Joint& map
+        );
+        // plan::ends_sooner(), kept by its arguments.
+        bool ends_sooner(
+            const Operand& a,
+            DType b,
+            int64_t n,
+            DType out,
+            bool biased,
+            const nn::plan::Formula* formula,
+            int gates,
+            int scaled
+        );
         // made_of() with its calls kept, if they can be.
         Tensor keep_making(
             const Tensor& from, const CallKey& key, const std::function<Tensor()>& make
@@ -287,6 +326,7 @@ namespace knn {
             Commands& commands
         )>;
 
+        void give_held(std::span<const Tensor> operands, const Tensor& out);
         // run() for matmul and conv, whose plans and tables are kept.
         void product(
             const char* name,

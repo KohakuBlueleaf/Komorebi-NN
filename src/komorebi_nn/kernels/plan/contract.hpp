@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "../common/groups.h"
+#include "../contract/ends.h"
 #include "../contract/product.h"
 #include "move.hpp"
 #include "source.hpp"
@@ -65,8 +66,6 @@ namespace nn::plan {
         double turn = 90;     // a tile of a transposed in L1
         double finish = 98;   // a tile of sums to its result
         double begin = 64;    // a tile that a sum begins with, or that is added to it
-        // A tile with its tail, by Tail: of pack, which drives the vector unit for it.
-        double tails[4] = {0, 2000, 2150, 300};
         double early = 10800;  // from asking for what is added to a block to its use
         double flip = 250;     // a tile of a flipped product's result, turned
         double scale = 320;    // a tile of sums times its columns' factors
@@ -444,16 +443,15 @@ namespace nn::plan {
         if (p.scaled) {
             cycles += sums / shares * costs.scale;
         }
-        // Pack ends tiles beside the products of the next ones. Where the sums went by
-        // way of L1 it does so between two blocks: this core's chunks wait, and with
-        // them those of all cores that share them.
+        // Pack ends tiles beside the products of the next ones; where the sums went by
+        // way of L1, between two blocks.
         const double tail = (
-            sums / shares / (1 + p.pairs) * costs.tails[static_cast<int>(p.tail)]
+            sums / shares / (1 + p.pairs) * p.ends * kEndsUnit
         );
         if (straight(p)) {
             return std::max(cycles, tail == 0 ? 0 : tail + chunks_of(p) * costs.chunk);
         }
-        return cycles + tail * (2 - 1.0 / blocks_of(p));
+        return cycles + tail;
     }
 
     // The multicasts of `wide` columns of the grid from `first` on.
@@ -886,15 +884,19 @@ namespace nn::plan {
         return e;
     }
 
+    constexpr uint32_t kDstRegisters = 4;  // fp32, of half of Dst
+
     // The largest subblock Dst's four fp32 tiles hold, for a block of m x n.
     inline void subblock(Product& p) {
         const uint32_t m = p.block_m, n = p.block_n;
         p.sub_m = m >= 2 && n >= 2 ? 2 : m >= 4 ? 4 : m;
         p.sub_n = m >= 2 && n >= 2 ? 2 : m >= 2 ? 1 : std::min(n, 4u);
-        // A gelu alone takes one of the tiles.
-        if (p.tail == Tail::Gelu && p.pairs == 0 && straight(p)) {
-            p.sub_m = m >= 3 ? 3 : m >= 2 && n < 3 ? 2 : 1;
-            p.sub_n = p.sub_m > 1 ? 1 : std::min(n, 3u);
+        // Fewer where a formula takes some; a pair of sums lies side by side.
+        if (p.spares != 0 && straight(p)) {
+            const uint32_t most = (kDstRegisters - p.spares) >> p.pairs;
+            const uint32_t wide = n >> p.pairs;
+            p.sub_m = m >= most ? most : m >= 2 && wide < most ? 2 : 1;
+            p.sub_n = (p.sub_m > 1 ? 1 : std::min(wide, most)) << p.pairs;
         }
     }
 
@@ -2219,6 +2221,14 @@ namespace nn::plan {
         join(p.bias);
     }
 
+    // What a product makes of each result, of its sum or a pair of them, before it is
+    // written (formula_of, ends.hpp).
+    struct Formula {
+        std::vector<uint8_t> block;  // an Ends and what is behind it
+        uint8_t cost = 0;            // of a result, in kEndsUnit cycles
+        uint8_t spares = 0;          // of Dst's tiles, beside the sums
+    };
+
     // A second weight, and its bias where the first has one: views of the first ones'
     // shapes. Where their pages lie otherwise than those, all are copied.
     struct Gate {
@@ -2322,7 +2332,7 @@ namespace nn::plan {
     ) {
         const size_t last = scale.sizes.size() - 1;
         const int64_t n = scale.sizes[last];
-        const bool ends = p.flipped || p.pairs || p.tail != Tail::None;
+        const bool ends = p.flipped || p.ends != 0;
         if (!p.adds || ends || scale.store.type != kBf16) {
             throw std::invalid_argument(
                 "matmul: a row of factors is bf16 and stands before a sum alone"
@@ -2369,7 +2379,7 @@ namespace nn::plan {
     inline void set_total(Product& p, const Store& total) {
         if (
             total.tiles || total.type != p.out.type || p.runs != 1 ||
-            p.rows != p.matrix || p.biased || p.adds || p.pairs || p.tail != Tail::None
+            p.rows != p.matrix || p.biased || p.adds || p.ends != 0
         ) {
             throw std::invalid_argument(
                 "matmul: the sums of a's rows are a dense line of the result's type "
@@ -2407,7 +2417,6 @@ namespace nn::plan {
         const View& b,
         const View* bias,
         const View* plus,
-        Tail tail,
         const Store& out,
         const Store* total,
         Fidelity fidelity,
@@ -2416,7 +2425,6 @@ namespace nn::plan {
         std::vector<Command>& commands
     ) {
         Product p{};
-        p.tail = tail;
         const int64_t k = a.sizes[2];
         p.each = up(k, 32);
         // [t, k, lines] with the tile rows of all matrices evenly apart
@@ -2459,16 +2467,16 @@ namespace nn::plan {
     }
 
     // out [.., m, n] = a [.., m, k] b [.., k, n] + bias [n] + plus [.., m, n], out in
-    // tiles, or `tail` of that; one matrix of several of a and b: their sum.
-    // `fidelity`: the phases where none is fp32. With a gate, a matrix as b is: (a b +
-    // bias) `tail`(a gate + its bias). total (null: none) [m]: as set_total() says.
-    // With `scale` [.., 1, n] (a b + bias) scale + plus.
+    // tiles, or `formula` (null: none) of that; one matrix of several of a and b: their
+    // sum. `fidelity`: the phases where none is fp32. With a gate, a matrix as b is:
+    // `formula` of a b + bias and of a gate + its bias. total (null: none) [m]: as
+    // set_total() says. With `scale` [.., 1, n] (a b + bias) scale + plus.
     inline Estimate plan_matmul(
         View a,
         View b,
         const View* bias,
         const View* plus,
-        Tail tail,
+        const Formula* formula,
         const Gate& gate,
         const Store& out,
         const Store* total,
@@ -2491,9 +2499,12 @@ namespace nn::plan {
             );
         }
         if (a.sizes.size() > rank) {
+            if (formula) {
+                throw std::invalid_argument("matmul: a sum ends with no formula");
+            }
             return (
                 plan_summed(
-                    a, b, bias, plus, tail, out, total, fidelity, card, products, commands
+                    a, b, bias, plus, out, total, fidelity, card, products, commands
                 )
             );
         }
@@ -2513,7 +2524,10 @@ namespace nn::plan {
             return all;
         };
         Product p{};
-        p.tail = tail;
+        if (formula) {
+            p.ends = formula->cost;
+            p.spares = formula->spares;
+        }
         if (!whole_pages(spread(b), p.b)) {
             whole_pages(spread(View::whole(kept(b, card, commands))), p.b);
         }
@@ -2583,11 +2597,16 @@ namespace nn::plan {
         if (scale) {
             set_scale(p, *scale, card, commands);
         }
-        return (
+        const Estimate time = (
             plan_product(
                 p, rows ? &source : nullptr, fidelity, card, products, commands
             )
         );
+        if (formula) {
+            std::vector<uint8_t>& block = commands.back().block;
+            block.insert(block.end(), formula->block.begin(), formula->block.end());
+        }
+        return time;
     }
 
     // Whether a product [.., m, k] by [k, n] that ends itself, with a gate or without,
@@ -2597,10 +2616,11 @@ namespace nn::plan {
         const std::vector<int64_t>& rows,  // of a: its sizes but the last
         int64_t k,
         int64_t n,
-        uint8_t type,
+        uint8_t type,    // a's
+        uint8_t type_b,  // and b's
         uint8_t out,
         bool biased,
-        Tail tail,
+        const Formula* formula,
         int gates,  // 0, or the products that make the two factors for the map
         int scaled,
         Fidelity fidelity,
@@ -2616,8 +2636,9 @@ namespace nn::plan {
             return sizes;
         };
         const View a = View::whole({0, type, true, sized(k)});
-        const auto cycles = [&](int64_t wide, Tail end, bool pairs, bool ends = false) {
-            const View b = View::whole({0, type, true, {k, wide}});
+        const auto cycles = [&](int64_t wide, bool ends) {
+            const bool pairs = ends && gates != 0;
+            const View b = View::whole({0, type_b, true, {k, wide}});
             const View bias = View::whole({0, type, false, {wide}});
             const View* const line = biased ? &bias : nullptr;
             const Gate gate{pairs ? &b : nullptr, pairs ? line : nullptr};
@@ -2635,7 +2656,7 @@ namespace nn::plan {
                     b,
                     line,
                     sums ? &plus : nullptr,
-                    end,
+                    ends ? formula : nullptr,
                     gate,
                     to,
                     nullptr,
@@ -2653,15 +2674,17 @@ namespace nn::plan {
         for (const int64_t size : rows) {
             bytes *= size;
         }
+        // Or its steps, on all cores.
+        double steps = formula ? formula->cost * kEndsUnit * double(up(n, 32)) : 0;
+        for (size_t d = 0; d < rows.size(); ++d) {
+            steps *= d + 1 == rows.size() ? double(up(rows[d], 32)) : double(rows[d]);
+        }
+        const double map = std::max(bytes / (0.48 * Costs{}.dram), steps / card.cores);
         const double apart = (
-            gates == 1
-                ? cycles(2 * n, Tail::None, false)
-                : std::max(gates, 1) * cycles(n, Tail::None, false)
+            gates == 1 ? cycles(2 * n, false) : std::max(gates, 1) * cycles(n, false)
         );
-        const double one = (
-            cycles(n, tail, gates != 0, true) + (scaled == 2 ? Costs{}.start : 0)
-        );
-        return one < apart + bytes / (0.48 * Costs{}.dram);
+        const double one = cycles(n, true) + (scaled == 2 ? Costs{}.start : 0);
+        return one < apart + map;
     }
 
     // Whether the sums of the rows of a [m, k], columns of its storage, are sooner made
@@ -2689,7 +2712,7 @@ namespace nn::plan {
                 b,
                 nullptr,
                 nullptr,
-                Tail::None,
+                nullptr,
                 {},
                 to,
                 total,

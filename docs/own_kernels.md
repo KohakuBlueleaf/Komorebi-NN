@@ -143,6 +143,11 @@ fp32 ones of the vector unit at every fidelity.
 | the formula, model compiled | 112 | 554 | 122 | 438 |
 | `F.silu(h * 0.5) * g`, model compiled | 107 | 514 | 118 | 428 |
 
+Where a formula alone reads a linear layer's result, or the two halves of one (`gate(*up(x).chunk(2, -1))`), in bf16 and of
+short functions, products and sums, the layer's product [ends with it](internals/kernels.md#a-product-that-ends-its-result):
+one command, and nothing is written between. There is nothing to write for it. In training the product is kept for the
+backward, and it stays two.
+
 A fraction given to a formula is a constant of the graph: each new value compiles another, and torch gives up after eight.
 One that changes from step to step is given as a tensor on the card, `gate(h, torch.tensor(k, device="tt"))`, for one graph.
 A gradient that is a function in Python is traced as what it calls: torch's operators, sums among them, and other kernels.

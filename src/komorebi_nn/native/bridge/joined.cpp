@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -28,15 +29,6 @@ namespace knn {
             );
         }
 
-        // Whether two operands are the same elements in the same order.
-        bool same(const Operand& a, const Operand& b) {
-            return (
-                a.base.storage == b.base.storage && a.base.offset == b.base.offset &&
-                a.base.dtype == b.base.dtype && a.shape == b.shape &&
-                a.placement == b.placement && a.views == b.views
-            );
-        }
-
         // Whether two outputs have an element of the same place in the same page.
         bool alike(const Operand& a, const Operand& b) {
             return (
@@ -44,6 +36,12 @@ namespace knn {
                 a.base.layout == b.base.layout && a.base.shape == b.base.shape &&
                 a.views == b.views
             );
+        }
+
+        // Adds a call to those that are made as one.
+        void add(Whose& whose, const auto& call) {
+            whose.op += (whose.op.empty() ? "" : "+") + call.op;
+            whose.nodes.push_back(call.node);
         }
 
         // Whether a core would need both overlays of rare steps, which no map can have.
@@ -64,6 +62,14 @@ namespace knn {
         }
 
     }  // namespace
+
+    bool same(const Operand& a, const Operand& b) {
+        return (
+            a.base.storage == b.base.storage && a.base.offset == b.base.offset &&
+            a.base.dtype == b.base.dtype && a.shape == b.shape &&
+            a.placement == b.placement && a.views == b.views
+        );
+    }
 
     std::optional<Joint> joined(
         std::span<const HeldMap> maps,
@@ -191,7 +197,24 @@ namespace knn {
         return group;
     }
 
+    bool HeldMaps::may_end(const HeldMap& map) const {
+        const bool full = std::ranges::any_of(map.program.steps, [](const Step& step) {
+            return step.op >= Op::sqrt && step.op <= Op::round;
+        });
+        return !full && !map.fold && map.outputs.size() == 1 &&
+            std::ranges::all_of(map.inputs, [&](const Operand& in) {
+                return product_of(in.base) != products_.size() || has_maker(in.base);
+            });
+    }
+
     void HeldMaps::hold(HeldMap map) {
+        if (!may_end(map)) {  // the products it reads need not wait
+            for (const Operand& in : map.inputs) {
+                if (const size_t k = product_of(in.base); k != products_.size()) {
+                    give_product(k);
+                }
+            }
+        }
         Group group;
         for (const Operand& in : map.inputs) {
             const size_t k = maker(in.base);
@@ -244,6 +267,120 @@ namespace knn {
         }
     }
 
+    void HeldMaps::hold(HeldProduct product) {
+        products_.push_back(std::move(product));
+        if (products_.size() > kMostHeld) {
+            give_product(0);
+        }
+    }
+
+    size_t HeldMaps::product_of(const Tensor& tensor) const {
+        size_t k = 0;
+        while (k < products_.size() && products_[k].out.storage != tensor.storage) {
+            ++k;
+        }
+        return k;
+    }
+
+    void HeldMaps::give_product(size_t k) {
+        const HeldProduct product = std::move(products_[k]);
+        products_.erase(products_.begin() + static_cast<std::ptrdiff_t>(k));
+        Whose whose;
+        add(whose, product);
+        give_product_(product, whose);
+    }
+
+    void HeldMaps::give_products(Group& group, const std::set<const Storage*>& held) {
+        const auto is_held = [&](const Tensor& tensor) {
+            return held.contains(tensor.storage.get());
+        };
+        // The longest formula of products alone first: its last map is the latest.
+        for (size_t last = group.size(); last-- > 0 && !products_.empty();) {
+            std::vector<bool> of(group.size(), false);  // the maps that it is made of
+            std::vector<size_t> products;
+            bool whole = !group[last].fold && group[last].outputs.size() == 1;
+            of[last] = true;
+            for (size_t k = last + 1; k-- > 0 && whole;) {
+                if (!of[k]) {
+                    continue;
+                }
+                for (const Operand& in : group[k].inputs) {
+                    const size_t product = product_of(in.base);
+                    size_t maker = 0;
+                    while (maker < k && !makes(group[maker], in.base)) {
+                        ++maker;
+                    }
+                    if (maker < k) {
+                        of[maker] = true;
+                    } else if (product == products_.size()) {
+                        whole = false;
+                    } else if (std::ranges::count(products, product) == 0) {
+                        products.push_back(product);
+                    }
+                }
+            }
+            // What stands between is read by these maps alone.
+            const auto between = [&](const Tensor& tensor) {
+                bool alone = !is_held(tensor);
+                for (size_t k = 0; k < group.size(); ++k) {
+                    alone = alone && (of[k] || !reads(group[k], tensor));
+                }
+                return alone;
+            };
+            for (size_t k = 0; k < last && whole; ++k) {
+                for (const Operand& out : group[k].outputs) {
+                    whole = whole && (!of[k] || between(out.base));
+                }
+            }
+            std::vector<const HeldProduct*> sums;
+            for (const size_t k : products) {
+                whole = whole && between(products_[k].out);
+                sums.push_back(&products_[k]);
+            }
+            if (!whole || sums.empty() || sums.size() > 2) {
+                continue;
+            }
+            Group some;
+            Whose whose;
+            for (const HeldProduct* const product : sums) {
+                add(whose, *product);
+            }
+            for (size_t k = 0; k <= last; ++k) {
+                if (of[k]) {
+                    some.push_back(group[k]);
+                    add(whose, group[k]);
+                }
+            }
+            const auto made = joined(some, [&](const Tensor& out) {
+                return makes(group[last], out);
+            });
+            if (!made || !give_ended_(sums, *made, whose)) {
+                continue;
+            }
+            std::ranges::sort(products, std::greater<>());
+            for (const size_t k : products) {
+                products_.erase(products_.begin() + static_cast<std::ptrdiff_t>(k));
+            }
+            for (size_t k = last + 1; k-- > 0;) {
+                if (of[k]) {
+                    group.erase(group.begin() + static_cast<std::ptrdiff_t>(k));
+                }
+            }
+            last = group.size();
+        }
+        for (size_t k = 0; k < products_.size();) {
+            const bool read = std::ranges::any_of(group, [&](const HeldMap& map) {
+                return reads(map, products_[k].out);
+            });
+            if (read) {
+                give_product(k);
+                k = 0;
+            } else {
+                ++k;
+            }
+        }
+    }
+
     void HeldMaps::give(Group group) {
         // The results that somebody but the group holds: they are read later.
         std::map<const Storage*, long> here;
@@ -255,13 +392,20 @@ namespace knn {
             }
         }
         std::set<const Storage*> held;
+        const auto others = [&](const Tensor& out, long own) {
+            if (out.storage.use_count() > here[out.storage.get()] + own) {
+                held.insert(out.storage.get());
+            }
+        };
         for (const HeldMap& map : group) {
             for (const Operand& out : map.outputs) {
-                if (out.base.storage.use_count() > here[out.base.storage.get()]) {
-                    held.insert(out.base.storage.get());
-                }
+                others(out.base, 0);
             }
         }
+        for (const HeldProduct& product : products_) {
+            others(product.out, 1);
+        }
+        give_products(group, held);
         // The fold that alone needs a map, or none.
         const size_t none = group.size();
         std::vector<size_t> fold(group.size(), none);
@@ -318,14 +462,12 @@ namespace knn {
                     throw Error("a map that was held is more than a program holds");
                 }
                 ++to;
-                std::string op;
-                std::vector<int> nodes;
+                Whose whose;
                 for (size_t k = from; k < to; ++k) {
-                    op += (op.empty() ? "" : "+") + line[k].op;
-                    nodes.push_back(line[k].node);
+                    add(whose, line[k]);
                 }
                 if (!made->outputs.empty()) {
-                    give_(*made, op, nodes);
+                    give_(*made, whose);
                 }
                 from = to;
             }
@@ -336,9 +478,24 @@ namespace knn {
         if (const size_t k = maker(tensor); k != held_.size()) {
             give(taken(k));
         }
+        if (const size_t k = product_of(tensor); k != products_.size()) {
+            give_product(k);
+        }
     }
 
     void HeldMaps::give_readers(const Tensor& tensor) {
+        const auto of = [&](const Operand& in) {
+            return in && in.base.storage == tensor.storage;
+        };
+        for (size_t k = 0; k < products_.size();) {
+            const HeldProduct& one = products_[k];
+            if (of(one.a) || of(one.b) || of(one.bias)) {
+                give_product(k);
+                k = 0;
+            } else {
+                ++k;
+            }
+        }
         for (size_t k = 0; k < held_.size();) {
             const Group& group = held_[k];
             if (std::any_of(group.begin(), group.end(), [&](const HeldMap& map) {
@@ -355,6 +512,9 @@ namespace knn {
     void HeldMaps::give_all() {
         while (!held_.empty()) {
             give(taken(0));
+        }
+        while (!products_.empty()) {
+            give_product(0);
         }
     }
 

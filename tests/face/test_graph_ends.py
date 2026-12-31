@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from komorebi_nn import _C, compiled, kernel, turn_halves
-from komorebi_nn.product_ends import ended_linear, gated_sum
+from komorebi_nn.product_ends import gated_sum
 
 HALF, WIDE = torch.bfloat16, torch.float32
 FORMULA = torch.ops.komorebi_nn.formula.default
@@ -111,86 +111,6 @@ def weights(n=64, m=128, bias=True):
     return on(m, n, seed=3) / 8, on(m, seed=4) if bias else None
 
 
-def gated(order, function, cut="chunk", dim=-1):
-    def call(x, w, b):
-        h = F.linear(x, w, b)
-        n = h.shape[-1] // 2
-        one, two = h.chunk(2, dim) if cut == "chunk" else (h[..., :n], h[..., n:])
-        return one * function(two) if order == "last" else function(one) * two
-
-    return call
-
-
-@pytest.mark.parametrize("bias", [True, False], ids=["bias", ""])
-@pytest.mark.parametrize("cut", ["chunk", "slices"])
-@pytest.mark.parametrize("order", ["first", "last"])
-@pytest.mark.parametrize("function", [F.gelu, F.silu, F.relu])
-def test_two_halves_of_a_product(graph_of, function, order, cut, bias):
-    nodes = graph_of(gated(order, function, cut), on(2, 40, 64), *weights(bias=bias))
-    (whole,) = [n for n in nodes if n.op == "call_function"]
-    assert whole.target is ended_linear
-    assert whole.args[3] == function.__name__
-    assert whole.args[-1] == (order == "last")
-
-
-@pytest.mark.parametrize("bias", ["both", "neither", "one"])
-def test_two_products_of_one_x(graph_of, bias):
-    (gate, b), up = weights(), on(128, 64, seed=5) / 8
-    b, c = b if bias != "neither" else None, b * 2 if bias == "both" else None
-
-    def call(x, gate, up, b, c):
-        return F.silu(F.linear(x, gate, b)) * F.linear(x, up, c)
-
-    nodes = graph_of(call, on(2, 40, 64), gate, up, b, c)
-    (whole,) = [n for n in nodes if n.target is ended_linear]
-    products = sum(n.target is torch.ops.aten.mul.Tensor for n in nodes)
-    assert (len(whole.args), products) == ((4, 1) if bias == "one" else (7, 0))
-
-
-@pytest.mark.parametrize("function", [F.gelu, F.silu, F.relu])
-def test_a_function_of_a_product(graph_of, function):
-    nodes = graph_of(
-        lambda x, w, b: function(F.linear(x, w, b)), on(40, 64), *weights()
-    )
-    assert [n.target for n in nodes if n.op == "call_function"] == [ended_linear]
-
-
-def kept_product(x, w, b):
-    h = F.linear(x, w, b)
-    return F.gelu(h), h
-
-
-def kept_gate(x, w, b):
-    one, two = F.linear(x, w, b).chunk(2, -1)
-    return one * F.gelu(two), two
-
-
-def uneven(x, w, b):
-    one, two = F.linear(x, w, b).split((32, 96), -1)
-    return one[..., :1] * F.gelu(two)
-
-
-def two_inputs(x, w, b):
-    return F.silu(F.linear(x, w, b)) * F.linear(x + 1, w)
-
-
-LEFT_PRODUCTS = {
-    "the product is read again": kept_product,
-    "the gate is read again": kept_gate,
-    "parts of two sizes": uneven,
-    "rows, not columns": gated("last", F.gelu, dim=-2),
-    "the other gelu": gated("last", lambda x: F.gelu(x, approximate="tanh")),
-    "another function": gated("last", torch.tanh),
-    "one half twice": lambda x, w, b: (h := F.linear(x, w, b)[..., :64]) * F.gelu(h),
-}
-
-
-@pytest.mark.parametrize("name", LEFT_PRODUCTS)
-def test_what_a_product_leaves(graph_of, name):
-    nodes = graph_of(LEFT_PRODUCTS[name], on(2, 40, 64), *weights())
-    assert not any(n.target is ended_linear for n in nodes)
-
-
 GATED = {
     "the gate last": lambda x, y, g: x + y * g,
     "the gate first": lambda x, y, g: x + g * y,
@@ -270,7 +190,7 @@ def test_a_gate_whose_gradient_follows_is_left(graph_of):
 def test_a_product_with_a_gate_in_fp32(types):
     x, h, (w, b) = on(2, 40, 128, seed=6), on(2, 40, 64), weights()
     gate, plus = on(2, 1, 128, seed=7).to(types[0]), x.to(types[1])
-    ours = _C.product(h, w.t(), b, plus, None, scale=gate)
+    ours = _C.product(h, w.t(), b, plus, scale=gate)
     far = (ours.float() - (plus + F.linear(h, w, b) * gate).float()).abs().max()
     assert ours.dtype == HALF and far < 0.07  # rounded once and twice
 
@@ -279,21 +199,8 @@ def test_a_product_with_a_gate_in_fp32(types):
 def test_a_product_with_what_is_no_row(sizes):
     x, h, (w, b) = on(2, 40, 128, seed=6), on(2, 40, 64), weights()
     gate = on(*sizes, seed=7)
-    ours = _C.product(h, w.t(), b, x, None, scale=gate)
+    ours = _C.product(h, w.t(), b, x, scale=gate)
     assert (ours - (x + F.linear(h, w, b) * gate)).abs().max() < 0.07
-
-
-def test_products_of_two_inputs_end_apart(graph_of):
-    nodes = graph_of(two_inputs, on(2, 40, 64), *weights())
-    (whole,) = [n for n in nodes if n.target is ended_linear]
-    assert len(whole.args) == 4  # its function alone
-    assert sum(n.target is torch.ops.aten.mul.Tensor for n in nodes) == 1
-
-
-def test_a_product_of_fp32_is_left(graph_of):
-    x, w = on(40, 64, dtype=WIDE), on(128, 64, dtype=WIDE)
-    nodes = graph_of(gated("last", F.gelu), x, w, None)
-    assert not any(n.target is ended_linear for n in nodes)
 
 
 # ---- short forms ----

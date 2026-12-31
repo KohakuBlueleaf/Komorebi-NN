@@ -1,9 +1,11 @@
 // Maps of a graph held back while it is recorded: one that reads another's result
 // continues its program, and a sum may end one. What nobody else reads is not written.
+// Products are held for the maps that read them: one may end with these.
 #pragma once
 
 #include <functional>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -32,6 +34,9 @@ namespace knn {
         std::optional<Fold> fold;
     };
 
+    // Whether two operands are the same elements in the same order.
+    bool same(const Operand& a, const Operand& b);
+
     // Several maps as one: `outputs` are those of the maps' that `wanted` names.
     struct Joint {
         Program program;
@@ -46,15 +51,38 @@ namespace knn {
         const std::function<bool(const Tensor& output)>& wanted
     );
 
+    // A product a b + bias of matrices b, rounded to `out`, a whole new tensor.
+    struct HeldProduct {
+        Operand a, b, bias;
+        Tensor out;
+        std::string op;
+        int node = -1;
+    };
+
+    // Whose steps a call's are: the operators' names and their nodes.
+    struct Whose {
+        std::string op;
+        std::vector<int> nodes;
+    };
+
     class HeldMaps {
     public:
-        // Gives one map; `nodes`: whose it is.
-        using Give = std::function<void(
-            const Joint& map, const std::string& op, const std::vector<int>& nodes
+        // Gives a product alone.
+        using GiveProduct = std::function<void(const HeldProduct&, const Whose&)>;
+        // Gives one, or two of the same a, that ends with a map of one result, if that
+        // is right and sooner than both; false: it is not.
+        using GiveEnded = std::function<bool(
+            std::span<const HeldProduct* const>, const Joint&, const Whose&
         )>;
+        using Give = std::function<void(const Joint& map, const Whose&)>;
 
-        explicit HeldMaps(Give give) : give_(std::move(give)) {
+        HeldMaps(Give give, GiveProduct product, GiveEnded ended) :
+            give_(std::move(give)),
+            give_product_(std::move(product)),
+            give_ended_(std::move(ended)) {
         }
+
+        void hold(HeldProduct product);
 
         // Holds `map`, joined to those it reads. Its outputs are whole new tensors.
         void hold(HeldMap map);
@@ -63,9 +91,9 @@ namespace knn {
             return maker(tensor) != held_.size();
         }
 
-        // Gives the maps that make `tensor`, before another call reads it.
+        // Gives what makes `tensor`, before another call reads it.
         void give_maker(const Tensor& tensor);
-        // Gives the maps that read `tensor`, before another call writes it.
+        // Gives what reads `tensor`, before another call writes it.
         void give_readers(const Tensor& tensor);
         void give_all();
 
@@ -75,15 +103,27 @@ namespace knn {
         // Gives a group, in parts where one program cannot hold it. A fold takes the
         // maps that nobody else needs, the others come before it.
         void give(Group group);
+        // Gives the products that a group reads, those that can with some of its maps,
+        // which are taken out of it. `held`: the results that others read.
+        void give_products(Group& group, const std::set<const Storage*>& held);
+        void give_product(size_t k);
+        // Whether products that a map reads might end with it: it has no function that
+        // is right to an fp32, and reads nothing but what is held.
+        bool may_end(const HeldMap& map) const;
+        // The number of the product that makes the tensor; their count: none does.
+        size_t product_of(const Tensor& tensor) const;
         // A group taken out of `held_`.
         Group taken(size_t k);
         // The number of the group that makes the tensor; their count: none does.
         size_t maker(const Tensor& tensor) const;
 
-        static constexpr size_t kMostHeld = 16;  // groups
+        static constexpr size_t kMostHeld = 16;  // groups, and products
 
         Give give_;
+        GiveProduct give_product_;
+        GiveEnded give_ended_;
         std::vector<Group> held_;
+        std::vector<HeldProduct> products_;
     };
 
 }  // namespace knn

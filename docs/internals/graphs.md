@@ -70,11 +70,11 @@ small value that is broadcast is made by itself, not once more for each element.
   a Llama of 4 layers, 1,024 wide, on 2 x 1,024 tokens under autocast 9.1 and 8.7, its training step 30.5 and 30.1.
 - **A norm's mean and deviation** are made where something reads them, as a gradient does; else y is all that the call
   makes.
-- **A linear layer ends with silu, gelu or relu** where that function alone reads it, and `a * gelu(b)` of its two
-  halves, in either order, or `silu(gate(x)) * up(x)` of two layers of one x, is one call
-  (`src/komorebi_nn/product_ends.py`). All of it is bf16, and nobody else reads what stands between. Whether a product
-  makes it or a product and a map is the bridge's choice, as for `_C.product` anywhere. Left as they are: the tanh form
-  of gelu, halves of two sizes, two layers of which one has a bias.
+- **A linear layer ends with the formula behind it** where that alone reads it: a silu, `a * gelu(b)` of its two halves in
+  either order, `silu(gate(x)) * up(x)` of two layers of one x, or any product of short functions, written in torch or as a
+  [kernel of one's own](../own_kernels.md). No pass looks for it: the device does it as the graph is recorded
+  ([how](kernels.md#a-product-that-ends-its-result)), and takes a product and a map where those are sooner done. The result
+  is bf16. Left as they are: the tanh form of gelu, erf, halves of two sizes, a product that the backward reads.
 - **A residual with a gate** is one call of its product: `x + linear(y) * g`, its terms and factors in either order, or
   `torch.addcmul(x, linear(y), g)` ([how](kernels.md#a-gate-before-the-sum)). g is a row of the result's width, for all
   matrices or for each, as a diffusion transformer computes it. All of it is bf16, though the weight may be a block

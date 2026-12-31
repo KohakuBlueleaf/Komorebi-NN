@@ -14,6 +14,7 @@
 #include "../common/tokens.hpp"
 #include "../common/watch.hpp"
 #include "../map/short.hpp"
+#include "ends.hpp"
 #include "product.h"
 #include "vector.hpp"
 
@@ -98,7 +99,8 @@ namespace nn {
             uint32_t core,
             uint32_t arena,
             const Formats& formats,
-            const Ready& ready
+            const Ready& ready,
+            uint32_t steps
         ) :
             compute_(compute),
             p_(p),
@@ -107,7 +109,8 @@ namespace nn {
             ready_(ready),
             told_(bias_by_a(p, here, core) ? ready.bias_a : ready.bias),
             formats_(formats),
-            ends_(p.tail != Tail::None || p.pairs != 0 || p.scaled != 0),
+            steps_(steps),
+            ends_(p.ends != 0 || p.scaled != 0),
             feed_a_(ready.a, p.block_m * p.block_t * p.block_c, p.parts_a),
             feed_b_(ready.b, p.block_n * p.block_t * p.block_c, p.parts_b) {
             a_ = formats.a[p.a.type == kFp32];
@@ -276,8 +279,8 @@ namespace nn {
             read_at(in, from);
             write_at(out, to);
             const uint32_t pairs = ends ? p_.pairs : 0;
-            const bool spare = ends && p_.tail == Tail::Gelu && pairs == 0;
-            const uint32_t most = kDstTiles - spare;
+            const uint32_t spares = ends ? p_.spares : 0;
+            const uint32_t most = (kDstTiles - spares) >> pairs << pairs;
             for (uint32_t at = 0; at < count; at += most) {
                 const uint32_t n = count - at < most ? count - at : most;
                 if (turned) {
@@ -305,13 +308,10 @@ namespace nn {
             }
         }
 
-        // `tail` of the first `tiles` tiles of the half of Dst that math has handed to
-        // pack, by pack: math multiplies into the other half meanwhile. A gelu needs
-        // the last tile for itself. With pairs each other tile is made
-        // its product with `tail` of the next one.
+        // The formula of the first `tiles` tiles of the half of Dst that math handed
+        // to pack, by pack: math multiplies into the other half meanwhile.
         void end(uint32_t tiles) {
 #if defined(TRISC_PACK)
-            const Tail tail = p_.tail;
             TTI_SEMWAIT(
                 p_stall::STALL_SFPU | p_stall::STALL_SYNC,
                 semaphore::t6_sem(semaphore::MATH_PACK),
@@ -320,23 +320,7 @@ namespace nn {
             ckernel::math::set_dst_write_addr<
                 DstTileShape::Tile32x32,
                 UnpackDestination::SrcRegs>(0);
-            for (uint8_t i = 0; i < tiles; i += 1 + p_.pairs) {
-                const Operand y(i + p_.pairs, nullptr);
-                if (tail == Tail::Gelu && p_.pairs != 0) {
-                    times_gelu(i * kVectors, y.at);
-                    continue;
-                }
-                if (tail == Tail::Gelu) {
-                    gelu_short(y.at, y, (kDstTiles - 1) * kVectors, false);
-                } else if (tail == Tail::Silu) {
-                    silu_short(y.at, y, false);
-                } else if (tail == Tail::Relu) {
-                    relu_short(y.at);
-                }
-                if (p_.pairs != 0) {
-                    times(i * kVectors, y.at);
-                }
-            }
+            run_ends(steps_, tiles >> p_.pairs);
             TTI_STALLWAIT(
                 p_stall::STALL_SYNC | p_stall::STALL_PACK, p_stall::WAIT_SFPU
             );
@@ -991,7 +975,8 @@ namespace nn {
         uint8_t a_, b_, out_;
         uint8_t in0_, in1_;  // of these, what SrcB takes, and SrcA
         bool straight_;
-        const bool ends_;  // the result is a function of the sums
+        const uint32_t steps_;  // where a formula's are, in L1
+        const bool ends_;       // the result is a function of the sums
         Feed feed_a_, feed_b_;
         uint32_t shape_ = 0;     // the units are set for these subblocks
         uint32_t bias_ = 0;      // the block's, in L1
@@ -1000,13 +985,14 @@ namespace nn {
     };
 
     // Copies a command's words from where mover A's token says they are, an address for
-    // each of `words`, on all three CPUs; the token goes when each has them.
+    // each of `words`, on all three CPUs; the token goes when each has them. Gives
+    // where the first lay; 0: gave up.
     template <typename... Words>
-    inline bool copy_words(km::Compute& compute, uint32_t buffer, Words&... words) {
+    inline uint32_t copy_words(km::Compute& compute, uint32_t buffer, Words&... words) {
         constexpr uint32_t count = sizeof...(Words);
         uint32_t at[count] = {};
         if (!has_tokens(compute, buffer)) {
-            return false;
+            return 0;
         }
         UNPACK((invalidate_l1_cache()));
         for (uint32_t i = 0; i < count; ++i) {
@@ -1029,7 +1015,7 @@ namespace nn {
         UNPACK((compute.handed(ckernel::ThreadId::MathThreadId)));
         UNPACK((compute.handed(ckernel::ThreadId::PackThreadId)));
         cb_pop_front(buffer, 1);
-        return true;
+        return at[0];
     }
 
     // `core`: this core's number on its card; `place`: where the product lies (Seat).
@@ -1043,13 +1029,16 @@ namespace nn {
     ) {
         NN_PART();
         Product p;
-        if (!copy_words(compute, ready.words, p)) {
+        const uint32_t at = copy_words(compute, ready.words, p);
+        if (at == 0) {
             return false;
         }
         core = from_place(p, core, place);  // so do its groups' cores here
         const Seat here(p, core);
         return (
-            !here.in || Multiplier(compute, p, here, core, arena, formats, ready).run()
+            !here.in ||
+            Multiplier(compute, p, here, core, arena, formats, ready, at + sizeof(p))
+                .run()
         );
     }
 

@@ -144,11 +144,17 @@ class Case:
         return made, as_floats(words, dtype)
 
 
-TAILS = {  # by common/tail.h's Tail
+def sigmoid(x):
+    return 1 / (1 + np.exp(np.clip(-x, None, 700)))
+
+
+ENDS = {  # by contract_api.cpp's program_of
     0: lambda x: x,
-    1: lambda x: x / (1 + np.exp(np.clip(-x, None, 700))),
+    1: lambda x: x * sigmoid(x),
     2: lambda x: torch.nn.functional.gelu(torch.from_numpy(np.array(x))).numpy(),
     3: lambda x: np.maximum(x, 0),
+    4: lambda x: 25 * np.tanh(x / 25) * sigmoid(x),
+    5: lambda x: x / 2 - 3,
 }
 
 
@@ -246,17 +252,18 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         case.want, case.scale = case.want.sum(0), case.scale.sum(0)
     case.want = (case.want + bias) * scale + more
     case.scale = (case.scale + np.abs(bias)) * np.abs(scale) + np.abs(more)
-    # A silu and a gelu as exact as a bf16: the bridge asks for no others.
-    tail = int(rng.choice([0, 0, 1, 2, 3] if out_type == "bf16" else [0, 3]))
-    tail = 0 if scaled else tail
+    # Functions as exact as a bf16: the bridge asks for no others.
+    tail = int(rng.choice([0, 0, 1, 2, 3, 4, 5] if out_type == "bf16" else [0, 3]))
+    tail = (0 if scaled or summed else tail) or 3 * int(bool(gate_kind))
     if gate_kind:
         first, second = case.want, a @ gate + gate_bias
-        case.want = first * TAILS[tail](second)
+        case.want = first * ENDS[tail](second)
         much = np.abs(a) @ np.abs(gate) + np.abs(gate_bias)
-        case.scale = case.scale * (np.abs(second) + 1) + np.abs(first) * much
+        case.scale = case.scale * (np.abs(second) + 3) + np.abs(first) * much
         more_words = [*gate_words, *more_bias]
     else:
-        case.want = TAILS[tail](case.want)
+        case.want = ENDS[tail](case.want)
+        case.scale = case.scale + 3 * (tail == 5)
     said["tail"] = tail
     phases = int(rng.choice(3)) if phases is None else phases
     said["phases"] = phases + 2

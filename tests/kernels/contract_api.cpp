@@ -4,6 +4,7 @@
 
 #include "../../src/komorebi_nn/kernels/attention/backward.h"
 #include "../../src/komorebi_nn/kernels/plan/contract.hpp"
+#include "../../src/komorebi_nn/kernels/plan/ends.hpp"
 #include "routes.hpp"
 
 constexpr uint32_t noc_index = 0;
@@ -193,11 +194,56 @@ namespace {
 
 extern "C" {
 
+// The formulas that the tests end a product with: contract_card.py's ENDS.
+static Program program_of(int number, bool two) {
+    constexpr uint8_t kS = 0x80;  // a scalar's number
+    Program made;
+    const auto step = [&](Op op, uint8_t dst, uint8_t a, uint8_t b = 0, uint8_t c = 0) {
+        made.steps.push_back({op, false, dst, a, b, c});
+        return dst;
+    };
+    uint8_t last = step(Op::input, 0, 0);
+    if (two) {
+        last = step(Op::input, 1, 1);
+    }
+    // As the bridge's: a step writes over what no later one reads.
+    switch (number) {
+        case 1:
+            step(Op::silu_short, last, last);
+            break;
+        case 2:
+            step(Op::gelu_short, last, last);
+            break;
+        case 3:
+            made.scalars = {0};
+            step(Op::max, last, last, kS);
+            break;
+        case 4:  // 25 tanh(x / 25) sigmoid(x)
+            made.scalars = {0.04, 25};
+            step(Op::mul, 2, last, kS);
+            step(Op::tanh_short, 2, 2);
+            step(Op::mul, 2, 2, kS | 1);
+            step(Op::sigmoid_short, last, last);
+            step(Op::mul, last, 2, last);
+            break;
+        default:  // x / 2 - 3
+            made.scalars = {0.5, 3};
+            step(Op::mul, last, last, kS);
+            step(Op::sub, last, last, kS | 1);
+    }
+    if (two) {
+        last = step(Op::mul, 0, 0, last);
+    }
+    made.outputs = {last};
+    made.integer = {false};
+    return made;
+}
+
 int nn_plan_matmul(
     const int64_t* words,
     int with_bias,
     int with_plus,  // 2: and a row of factors before it
-    int tail,
+    int tail,       // the number of a formula of program_of()
     int with_gate,
     int with_total,
     int fidelity,
@@ -219,14 +265,19 @@ int nn_plan_matmul(
             const View* row = with_bias ? &bias : nullptr;
             const View* sum = with_plus ? &plus : nullptr;
             const auto how = static_cast<nn::Fidelity>(fidelity);
-            const auto end = static_cast<nn::Tail>(tail);
+            const auto end = tail == 0 ? std::nullopt : (
+                formula_of(program_of(tail, with_gate), false)
+            );
+            if (tail != 0 && !end) {
+                throw std::logic_error("a product cannot end with this formula");
+            }
             return (
                 plan_matmul(
                     a,
                     b,
                     row,
                     sum,
-                    end,
+                    end ? &*end : nullptr,
                     gate,
                     to,
                     with_total ? &total.store : nullptr,
@@ -337,6 +388,82 @@ int nn_strips_meet(uint32_t strip, uint32_t strips, uint32_t lanes, int far) {
     p.lanes = lanes;
     p.runs = p.rows = p.share = 1;
     return routes::meet_down<nn::BackwardSeat>(p, 120, far);
+}
+
+// The formula behind a product, of result `at` of a half of Dst: its sum, or its two.
+static double ended(const uint8_t* block, uint32_t at, double one, double two) {
+    nn::Ends ends;
+    std::memcpy(&ends, block, sizeof(ends));
+    const uint8_t* const scalars = block + sizeof(ends);
+    const uint8_t* const steps = scalars + ends.scalars * 4;
+    const bool pair = !std::isnan(two);
+    double held[4] = {NAN, NAN, NAN, NAN};  // what a step of another result reads
+    held[at << pair] = one;
+    if (pair) {
+        held[at * 2 + 1] = two;
+    }
+    const auto value = [&](uint8_t r) -> double {
+        if (!(r & nn::kScalarBit)) {
+            return held[r];
+        }
+        float scalar;
+        std::memcpy(&scalar, scalars + (r & ~nn::kScalarBit) * 4, 4);
+        return scalar;
+    };
+    const auto gelu = [](double x) {
+        return x * std::erfc(x * -std::sqrt(0.5)) / 2;
+    };
+    for (uint32_t i = 0; i < ends.steps; ++i) {
+        nn::MapStep step;
+        std::memcpy(&step, steps + (at * ends.steps + i) * sizeof(step), sizeof(step));
+        const double a = value(step.a), b = value(step.b), c = value(step.c);
+        double& to = held[step.dst];
+        switch (step.code) {
+            case nn::kReluHere:
+                to = std::max(to, 0.0);
+                break;
+            case nn::kTimesGelu:
+                to *= gelu(a);
+                break;
+            case nn::kSiluShort:
+                to = a / (1 + std::exp(-a));
+                break;
+            case nn::kGeluShort:
+                held[step.c] = NAN;  // it works there
+                to = gelu(a);
+                break;
+            case nn::kTanhShort:
+                to = c * std::tanh(b * a);
+                break;
+            case nn::kSigmoidShort:
+                to = c / (1 + std::exp2(b * a));
+                break;
+            case nn::kExpShort:
+                to = c * std::exp2(b * a);
+                break;
+            case nn::kAddF:
+                to = a + b;
+                break;
+            case nn::kSubF:
+                to = a - b;
+                break;
+            case nn::kMulF:
+                to = a * b;
+                break;
+            case nn::kMulAdd:
+                to = a * b + c;
+                break;
+            case nn::kMulSub:
+                to = a * b - c;
+                break;
+            case nn::kSubMul:
+                to = c - a * b;
+                break;
+            default:
+                return NAN;
+        }
+    }
+    return held[at << pair];
 }
 
 // Runs a product on the host card; 0: done, else 1 + the core that went wrong.
@@ -506,18 +633,6 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
         }
         return value;
     };
-    const auto ended = [&](double value) {
-        switch (p.tail) {
-            case nn::Tail::Silu:
-                return value / (1 + std::exp(-value));
-            case nn::Tail::Gelu:
-                return value * std::erfc(value * -std::sqrt(0.5)) / 2;
-            case nn::Tail::Relu:
-                return value < 0 ? 0 : value;
-            default:
-                return value;
-        }
-    };
     for (size_t tile = 0; tile < inner.size(); ++tile) {
         if (inner[tile] != p.channels * p.taps) {
             return -1;
@@ -567,9 +682,18 @@ int nn_host_product(uint32_t cores, const uint8_t* block) {
                         )
                     );
                 }
-                const float result = (
-                    p.pairs ? value * ended(sum_at(tile + 1, r, c)) : ended(value)
-                );
+                if (p.ends != 0) {  // as any result of a half of Dst
+                    const uint32_t most = (4 - p.spares) >> p.pairs;
+                    value = (
+                        ended(
+                            block + sizeof(p),
+                            tile / (1 + p.pairs) % most,
+                            value,
+                            p.pairs ? sum_at(tile + 1, r, c) : NAN
+                        )
+                    );
+                }
+                const float result = value;
                 uint32_t word;
                 std::memcpy(&word, &result, 4);
                 if (p.out.type == nn::kBf16) {

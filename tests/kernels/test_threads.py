@@ -21,14 +21,17 @@ namespace nn {
 }
 """
 SHORT = """#pragma once
-#include "../common/tail.h"
+#include <stdint.h>
 namespace nn {
     constexpr uint32_t kVectors = 32;
-    struct Operand { uint32_t at; Operand(uint32_t i, void*) : at(i) {} };
+    struct Operand { uint32_t at; Operand(uint32_t i, const uint32_t*) : at(i) {} };
     template <class... T> void gelu_short(T...) {}
     template <class... T> void silu_short(T...) {}
     template <class... T> void times_gelu(T...) {}
-    inline void times(uint32_t, uint32_t) {}
+    template <class... T> void tanh_short(T...) {}
+    template <class... T> void exp_short(T...) {}
+    template <class... T> void arithmetic(T...) {}
+    template <class... T> void multiply_add(T...) {}
     inline void relu_short(uint32_t) {}
 #if CPU == 2 && !defined(NN_GRID)
     inline void times_columns(uint32_t at, uint32_t by, uint32_t band) {
