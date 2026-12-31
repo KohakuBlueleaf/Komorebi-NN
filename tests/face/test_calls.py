@@ -82,6 +82,28 @@ def test_a_block_float_is_the_nearest(name, bits):
     assert knn.storage_format(on) == name
 
 
+def test_a_weight_an_embedding_shares_stays():
+    class Tied(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.table = nn.Embedding(40, 32)
+            self.first, self.second = nn.Linear(32, 32), nn.Linear(32, 32)
+            self.second.weight = self.first.weight
+            self.head = nn.Linear(32, 40, bias=False)
+            self.head.weight = self.table.weight
+
+    model = Tied().to("tt")
+    assert model.head.weight is model.table.weight
+    assert knn.block_float_linears(model) == ["first", "second"]
+    assert knn.storage_format(model.first.weight) == "bfp8"
+    assert knn.storage_format(model.table.weight) != "bfp8"
+    # another tensor over the same memory
+    model.head.weight = nn.Parameter(model.table.weight.detach())
+    assert "head" not in knn.block_float_linears(model)
+    knn.block_float_(model.head.weight)
+    assert knn.storage_format(model.table.weight) == "bfp8"
+
+
 def test_a_block_float_is_not_split_along_its_rows():
     layer = nn.Linear(64, 64).to("tt")
     knn.block_float_(layer.weight.detach())

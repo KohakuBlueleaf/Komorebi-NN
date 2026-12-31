@@ -10,7 +10,7 @@ A weight is held in bfloat16, 16 bits an element, unless you ask for less:
 ```python
 import komorebi_nn as knn
 
-names = knn.block_float_linears(model)              # every nn.Linear's weight, as bfp8
+names = knn.block_float_linears(model)              # the nn.Linears' weights, as bfp8
 knn.block_float_linears(model, skip=("head",))      # but for some
 knn.block_float_(layer.weight, "bfp4")              # one tensor
 knn.storage_format(layer.weight)                    # "bfp4"
@@ -41,6 +41,10 @@ behind it, on one card and on several.
 **What takes a copy in full**, made for the call: everything else. A sum, a print, an embedding, a convolution, a slice
 that does not begin at a multiple of 32, the first factor of a product. The numbers are right, but nothing is
 saved there, so convert the weights of linears and leave the others.
+
+**A weight that an embedding shares** (`lm_head` of many language models) is left alone by `block_float_linears`, and its
+name is not returned: the embedding would take that copy at every call, 57 ms for a table of 151,936 x 1,024. If you
+want it all the same, for the memory: `knn.block_float_(model.lm_head.weight)`.
 
 **What stores it in full again**: any write into it, an optimizer's step too. Convert a model that you run, not one
 that you train.

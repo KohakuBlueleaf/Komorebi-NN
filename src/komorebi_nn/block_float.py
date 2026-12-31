@@ -23,11 +23,22 @@ def storage_format(tensor):
 
 def block_float_linears(module, format="bfp8", skip=()):
     """Stores the weight of every nn.Linear in `module` as block floats, but for those
-    whose name begins with an entry of `skip`. Returns the names it converted."""
+    whose name begins with an entry of `skip`, and those whose memory another kind of
+    module holds too: an embedding would read a tied one by a copy in full, each call.
+    block_float_ on the tensor converts such a one. Returns the names it converted."""
+    linears, others = {}, set()
+    for name, m in module.named_modules():
+        if isinstance(m, torch.nn.Linear):
+            linears[name] = m
+            continue
+        for held in (*m._parameters.values(), *m._buffers.values()):
+            if held is not None:
+                others.add(held.untyped_storage()._cdata)
     names = [
         name
-        for name, m in module.named_modules()
-        if isinstance(m, torch.nn.Linear) and not name.startswith(tuple(skip))
+        for name, m in linears.items()
+        if not name.startswith(tuple(skip))
+        and m.weight.untyped_storage()._cdata not in others
     ]
     for name in names:
         block_float_(module.get_submodule(name).weight, format)
