@@ -896,11 +896,34 @@ namespace knn::face {
         to.everywhere = from.everywhere;
     }
 
+    void check_holds(at::ScalarType type, const at::Scalar& v) {
+        if (type == at::kByte) {
+            v.to<uint8_t>();
+        } else if (type == at::kChar) {
+            v.to<int8_t>();
+        } else if (type == at::kShort) {
+            v.to<int16_t>();
+        }
+    }
+
     void settle(const at::Tensor& dst, const Input& given) {
         if (dst.numel() == 0) {
             return;
         }
         Bridge& b = bridge();
+        if (dst.is_complex() && given.shape().count() == dst.numel()) {
+            // a real result: pairs with 0
+            Input real = b.closed(given);
+            const View wanted = View::whole(dims(dst.sizes()));
+            if (!(real.shape() == wanted.sizes)) {
+                const auto other = composed(real, wanted);
+                real = other ? *other : Input(b.move(real), wanted);
+            }
+            Map m(dst);
+            m.to(dst, m(real));
+            m.run();
+            return;
+        }
         const DType held = held_as(dst.scalar_type());
         Input value = given;
         if (
@@ -1188,7 +1211,7 @@ namespace knn::face {
     }
 
     void Map::to(const at::Tensor& dst, Value v) {
-        dst.is_complex() ? to(dst, v, f(0.0)) : whole(dst, v);
+        dst.is_complex() ? to(dst, to_f(v), f(0.0)) : whole(dst, v);
     }
 
     void Map::to(const at::Tensor& dst, Value re, Value im) {

@@ -973,6 +973,18 @@ namespace knn::face {
             return search(s, self, out_int32, side ? *side == "right" : right);
         }
 
+        // A number to search for: among integers a fraction is where the next one is.
+        T sought(const at::Scalar& v, const T& sorted, bool right) {
+            if (!v.isFloatingPoint() || sorted.is_floating_point()) {
+                return at::full({}, v, sorted.options());
+            }
+            const double whole = (
+                right ? std::floor(v.toDouble()) : std::ceil(v.toDouble())
+            );
+            const auto type = sorted.options().dtype(at::kInt);
+            return at::full({}, std::clamp(whole, -2147483648.0, 2147483647.0), type);
+        }
+
         T searchsorted_scalar(
             const T& sorted,
             const at::Scalar& self,
@@ -981,13 +993,11 @@ namespace knn::face {
             std::optional<std::string_view> side,
             const OptTensor& sorter
         ) {
-            return face::searchsorted(
-                sorted,
-                at::full({}, self, sorted.options()),
-                out_int32,
-                right,
-                side,
-                sorter
+            const bool above = side ? *side == "right" : right;
+            return (
+                face::searchsorted(
+                    sorted, sought(self, sorted, above), out_int32, right, side, sorter
+                )
             );
         }
 
@@ -998,8 +1008,8 @@ namespace knn::face {
         T bucketize_scalar(
             const at::Scalar& self, const T& boundaries, bool out_int32, bool right
         ) {
-            return search(
-                boundaries, at::full({}, self, boundaries.options()), out_int32, right
+            return (
+                search(boundaries, sought(self, boundaries, right), out_int32, right)
             );
         }
 

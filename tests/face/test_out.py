@@ -400,3 +400,38 @@ def test_a_result_is_of_the_inputs_type_first():
         op(x, x + 1, out=out)
         op(x.to("tt"), x.to("tt") + 1, out=ours)
         assert ours.tolist() == out.tolist()
+
+
+def test_a_number_that_a_small_integer_type_lacks_is_refused():
+    x, mask = (
+        torch.ones(3, dtype=torch.uint8, device="tt"),
+        torch.ones(3, device="tt") > 0,
+    )
+    for write in (
+        lambda: torch.where(mask, x, 300),
+        lambda: x.fill_(256),
+        lambda: x.masked_fill_(mask, 300),
+    ):
+        with pytest.raises(RuntimeError, match="without overflow"):
+            write()
+    assert x.cpu().tolist() == [1, 1, 1]
+
+
+@pytest.mark.parametrize("right", [False, True])
+def test_a_fraction_is_searched_among_integers(right):
+    x = torch.tensor([-3, 0, 2, 2, 1 << 25, (1 << 25) + 1])
+    for v in (-3.5, -0.5, 2, 2.5, 1e12, -1e12, float("inf")):
+        want = torch.searchsorted(x, v, right=right)
+        assert torch.searchsorted(x.to("tt"), v, right=right).cpu() == want, v
+        assert torch.bucketize(v, x.to("tt"), right=right).cpu() == want, v
+    # torch rounds this one to float32
+    among = torch.searchsorted(x.to("tt"), (1 << 25) + 0.5, right=right)
+    assert among.item() == 5
+
+
+def test_inputs_and_results_of_every_dtype():
+    """What differs from torch, and why, is listed in dtypes_on_cards.py."""
+    import dtypes_on_cards as every  # noqa: PLC0415 (it imports this file)
+
+    found, _ = every.faults(every.expected())
+    assert not found, "\n".join(f"{k}: {v[:3]}" for k, v in found.items())

@@ -316,6 +316,7 @@ a card is taken, with the options of the run to come: `kmr prebuild --cards 0,1 
 | `python tests/queue/attention_in_torch.py --cards 2 --part 1/2`, `2/2` | attention under masks and dropout, its output and gradients, against the CPU |
 | `python tests/queue/randoms_in_torch.py --cards 2` | random numbers against their definition, into tensors split along each dimension too |
 | `python tests/face/operators_on_cards.py run DIR --cards 2` | torch's own samples of every operator and their gradients against the CPU (`expect` first; before a release) |
+| `python tests/face/dtypes_on_cards.py run FILE` | every kernel of an `out=` form with inputs, results and `dtype=` of each dtype against the CPU (`expect FILE` first), 20 s |
 | `python tests/queue/norms_in_torch.py --cards 2` | the norms, softmax and their gradients at a model's shapes against the CPU, and what one costs |
 
 **Which script holds a call over several cards.** That a script takes `--cards 2` says little: a small tensor

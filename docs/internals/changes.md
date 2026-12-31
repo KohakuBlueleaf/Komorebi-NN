@@ -70,7 +70,11 @@ over: the tinygrad device, the command line tools.
 - float16 is held as bfloat16 and float64 as float32.
 - The gradient of `ctc_loss` with respect to its input is the plain one. The CPU gives it as it is behind a
   `log_softmax`; behind one, both agree.
-- Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 20.
+- Resized uint8 images are rounded from float32. The CPU's own integer path differs from that by up to 26.
+- A number that a small integer type lacks is compared by its value: `x > -3` is true for every uint8. The CPU takes it
+  modulo 256 first, so that nothing is.
+- `pow` and `addcmul` of small integers into a wider integer `out=` are computed in 32 bits. The CPU's wrap in the
+  type of the inputs first; without `out=` both agree.
 - A `scale_factor` that leaves a dimension's size as it was changes nothing in it for the linear, the antialiased and
   the two-dimensional nearest resizings, and does for the others, as on the CPU; a doubled size is just doubled by the
   two-dimensional nearest one. The gradient here is that of this
@@ -90,6 +94,9 @@ over: the tinygrad device, the command line tools.
 - In a grouped convolution of fp32, a NaN or an inf in one channel may make NaN in the others of its 32. Finite values
   are as exact as ever.
 - bf16 subnormals come out of a max pool and of a nearest resizing as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
+
+`torch.fft.ihfft2` and `ihfftn` over one dimension leave their `out=` as it was, here as on the CPU: torch 2.15 gives
+the inner call its two tensors the wrong way round.
 
 ## Not there
 

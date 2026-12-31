@@ -61,6 +61,9 @@ namespace knn::face {
 
     // Raises, naming it, for an integer that 32 bits do not hold.
     void check_fits(int64_t v);
+    // Raises, as torch does, for a number to be written that `type`, a small integer
+    // type, does not hold.
+    void check_holds(at::ScalarType type, const at::Scalar& v);
     // Raises NotImplementedError for `what`.
     [[noreturn]] void unsupported(const std::string& what);
     // Raises for a device other than tt:0.

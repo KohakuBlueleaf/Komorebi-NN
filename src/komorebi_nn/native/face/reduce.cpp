@@ -81,11 +81,9 @@ namespace knn::face {
 
         T& sum_out(const T& self, OptInts dim, bool keep, std::optional<Type>, T& out) {
             const uint32_t dims = dim_bits(dim, self.dim());
-            if (out.is_complex()) {
+            if (self.is_complex()) {
                 fit(out, left(self, dims, keep));
-                const T pairs = (
-                    at::view_as_real(self.is_complex() ? self : self.to(out.dtype()))
-                );
+                const T pairs = at::view_as_real(self);
                 settle(
                     out,
                     bridge().reduce(
@@ -127,8 +125,10 @@ namespace knn::face {
             const T r = (
                 face::nansum(self, dim, keep, dtype ? *dtype : out.scalar_type())
             );
-            // of integers it is torch's sum, which takes any result
-            const bool whole = c10::isIntegralType(self.scalar_type(), true);
+            // of integers it is torch's sum, which takes any result, as of nothing
+            const bool whole = (
+                c10::isIntegralType(self.scalar_type(), true) || self.numel() == 0
+            );
             fit(out, r.sizes(), whole ? out.scalar_type() : sum_type(self, dtype));
             return out.copy_(r);
         }
@@ -151,7 +151,9 @@ namespace knn::face {
         }
 
         // Of the truth of each element: any is their maximum, all their minimum.
-        T& truth_out(const T& self, uint32_t dims, bool keep, T& out, bool any) {
+        T& truth_out(const T& given, uint32_t dims, bool keep, T& out, bool any) {
+            // torch asks for the truth of uint8 elements for a uint8 result
+            const T self = out.scalar_type() == at::kByte ? given.to(at::kByte) : given;
             fit(out, left(self, dims, keep));
             if (out.numel() == 0) {
                 return out;

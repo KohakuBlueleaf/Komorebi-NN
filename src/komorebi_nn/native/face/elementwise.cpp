@@ -594,6 +594,11 @@ namespace knn::face {
         // ---- three inputs ----
 
         T& where_out(const T& cond, const T& self, const T& other, T& out) {
+            for (const T& t : {self, other}) {
+                if (const auto n = number(t)) {
+                    check_holds(at::result_type(self, other), *n);
+                }
+            }
             fit(
                 out,
                 at::infer_size(
@@ -762,6 +767,7 @@ namespace knn::face {
                 mask.scalar_type() == at::kBool,
                 "masked_fill_ only supports boolean masks"
             );
+            check_holds(self.scalar_type(), value);
             Map m(self);
             const Value c = m(mask);
             if (self.is_complex()) {

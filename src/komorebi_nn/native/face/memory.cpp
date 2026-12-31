@@ -118,6 +118,7 @@ namespace knn::face {
             if (self.numel() == 0) {
                 return self;
             }
+            check_holds(self.scalar_type(), value);
             overwritten(self);
             if (!self.is_complex() && hold_constant(self, value.toDouble())) {
                 return self;
