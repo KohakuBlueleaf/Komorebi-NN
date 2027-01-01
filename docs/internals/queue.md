@@ -88,6 +88,9 @@ who calls the device says anything of it.
   reads it is. A call given to several cards at once has a mask a card.
 - What the thread waits for (rule 2, a transfer) it still waits for before it gives the command at all: there
   nothing comes sooner.
+- Where nothing is under way any more there is nothing to gain, and a mover may lose by it: it fills its room with the one
+  operand before it asks for the other. `nn::has_left` tells by one look whether all have left what this command waits
+  for. A yes holds. A no may be out of date, and then the waits answer as ever.
 - Bit 0 says that the mask is there. Without it `wait_early` waits for everything, so a kernel that a planner
   gave no name is slow and not wrong.
 

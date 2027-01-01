@@ -58,7 +58,9 @@ void km_program(km::Reader& reader, const km_command_t& command) {
         };
         const uint32_t end = mine.start + mine.len;
         const uint32_t sooner = mine.start + (mine.len < 4 ? mine.len : 4);
-        if (!nn::wait_early(reader, command)) {
+        // where all is left the look alone lets it read: a wrong yes is a wrong sum
+        const bool left = nn::has_left(reader, command);
+        if (!left && !nn::wait_early(reader, command)) {
             return;
         }
         for (uint32_t page = mine.start; page < sooner; page++) {
@@ -66,7 +68,7 @@ void km_program(km::Reader& reader, const km_command_t& command) {
                 return;
             }
         }
-        if (!nn::wait_before(reader, command)) {
+        if (!left && !nn::wait_before(reader, command)) {
             return;
         }
         for (uint32_t page = mine.start; page < end; page++) {

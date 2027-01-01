@@ -377,4 +377,14 @@ namespace km {
             );
         });
     }
+
+    template <typename Command>
+    inline bool has_left(const Movement&, const Command& command, uint32_t back) {
+        const uint32_t sequence = sequence_before(command.sequence, back);
+        return std::all_of(
+            machine->cores, machine->cores + machine->count, [&](const Shared& each) {
+                return each.left[0] >= sequence && each.left[1] >= sequence;
+            }
+        );
+    }
 }  // namespace km

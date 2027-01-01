@@ -47,11 +47,22 @@ namespace nn {
     template <typename Core>
     inline bool wait_early(Core& core, const km_command_t& command) {
         const bool named = (command.a4 & 1) != 0;
-        return (
-            named
-                ? wait_for(core, command, command.a4 & ~1u)
-                : wait_before(core, command)
-        );
+        const uint32_t those = named ? command.a4 & ~1u : command.a5;
+        return wait_for(core, command, those);
+    }
+
+    // Whether all that wait_before() waits for has been left already, by one look: then
+    // there is nothing to read early. A yes holds, and wait_before() finds it in this
+    // core's own words; a no may be out of date. Before this command's first read, for
+    // the look ends only when every read of its NoC has landed.
+    template <typename Core>
+    __attribute__((noinline)) bool has_left(Core& core, const km_command_t& command) {
+        for (uint32_t those = command.a5; those != 0; those &= those - 1) {
+            if (!km::has_left(core, command, __builtin_ctz(those))) {
+                return false;
+            }
+        }
+        return true;
     }
 
 #if defined(COMPILE_FOR_BRISC)

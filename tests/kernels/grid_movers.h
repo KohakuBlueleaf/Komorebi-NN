@@ -198,4 +198,9 @@ namespace km {
     bool wait_left(Core&, const Command&, uint32_t) {
         return true;
     }
+
+    template <typename Core, typename Command>
+    bool has_left(Core&, const Command&, uint32_t) {
+        return true;
+    }
 }  // namespace km
