@@ -224,10 +224,7 @@ namespace knn::face {
         return draws;
     }
 
-    std::optional<Listed::Storages> Listed::give(
-        Given given, const Tensors& numbers, std::vector<Draw>& draws
-    ) const {
-        Storages outside(ids_.size());
+    bool Listed::lay_inputs(Given given, Storages& outside) const {
         for (size_t k = 0; k < given.size(); ++k) {
             if (place_[k] == kNone) {
                 continue;
@@ -235,9 +232,57 @@ namespace knn::face {
             auto& storage = outside[place_[k]];
             const auto& held = storage_of(*given[k]).base.base.storage;
             if (storage != nullptr && storage != held) {
-                return std::nullopt;  // one storage then, two now
+                return false;
             }
             storage = held;
+        }
+        return true;
+    }
+
+    void Listed::lay_copies(Storages& outside) const {
+        for (size_t k = 0; k < copies_.size(); ++k) {
+            const Recorder::Copy& copy = copies_[k].copy;
+            Tensor base = copy.base;
+            base.storage = outside[copies_[k].of];
+            const Tensor made = (
+                bridge().kept(base, copy.at, copy.order, copy.bits, copy.by)
+            );
+            outside[ids_.size() - copies_.size() + k] = made.storage;
+        }
+    }
+
+    bool Listed::is_single() const {
+        const size_t result = place_.empty() ? kNone : place_.back();
+        return (
+            list_.steps.size() == 1 && outputs_.size() == 1 && result != kNone &&
+            std::find(place_.begin(), place_.end() - 1, result) == place_.end() - 1 &&
+            drawn_.empty() && told_.empty() && looked_.empty() &&
+            std::ranges::all_of(list_.inside, [](uint64_t bytes) {
+                return bytes == 0;
+            })
+        );
+    }
+
+    std::optional<Listed::Storages> Listed::outside_of(Given given) const {
+        Storages outside(ids_.size());
+        if (!lay_inputs(given, outside)) {
+            return std::nullopt;
+        }
+        try {
+            lay_copies(outside);
+        } catch (const OutOfMemory&) {
+            return std::nullopt;
+        }
+        return outside;
+    }
+
+    std::optional<Listed::Storages> Listed::give(
+        Given given, const Tensors& numbers, std::vector<Draw>& draws
+    ) const {
+        waiting::give();
+        Storages outside(ids_.size());
+        if (!lay_inputs(given, outside)) {
+            return std::nullopt;
         }
         auto* const generator = (
             static_cast<Generator*>(default_generator().unsafeGetGeneratorImpl())
@@ -253,15 +298,7 @@ namespace knn::face {
             }
         }
         try {
-            for (size_t k = 0; k < copies_.size(); ++k) {
-                const Recorder::Copy& copy = copies_[k].copy;
-                Tensor base = copy.base;
-                base.storage = outside[copies_[k].of];
-                const Tensor made = (
-                    bridge().kept(base, copy.at, copy.order, copy.bits, copy.by)
-                );
-                outside[ids_.size() - copies_.size() + k] = made.storage;
-            }
+            lay_copies(outside);
             Queue& queue = static_cast<CardMemory&>(bridge().device()).queue();
             for (size_t k = 0; k < outputs_.size(); ++k) {
                 if (place_[inputs_.size() + k] == kNone) {

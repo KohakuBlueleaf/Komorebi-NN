@@ -3,6 +3,7 @@
 // (kept.hpp).
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <span>
@@ -83,6 +84,33 @@ namespace knn::face {
             return list_.steps.size();
         }
 
+        // ---- for a list of one call with one new result (line.hpp) ----
+
+        using Storages = std::vector<std::shared_ptr<Storage>>;
+
+        // The storages outside, the result's missing; none: there is no room.
+        std::optional<Storages> outside_of(Given given) const;
+
+        const Recording& list() const {
+            return list_;
+        }
+
+        const Note& result() const {
+            return outputs_[0];
+        }
+
+        // Where the storage of this id is among those outside; their count: nowhere.
+        size_t place_of(uint64_t id) const {
+            return std::find(ids_.begin(), ids_.end(), id) - ids_.begin();
+        }
+
+        size_t outside() const {
+            return ids_.size();
+        }
+
+        // Whether it is that, and no lookup and no draw is in it.
+        bool is_single() const;
+
         // Of the host's memory, and in each bank of the cards what the list holds.
         size_t bytes() const;
         size_t table_bytes() const;
@@ -110,14 +138,16 @@ namespace knn::face {
         std::vector<Lying> values() const;
 
     private:
-        using Storages = std::vector<std::shared_ptr<Storage>>;
-
         static constexpr size_t kNone = SIZE_MAX;  // of a tensor with no element
 
         // Gives the calls; each storage outside. None: no room, nothing done.
         std::optional<Storages> give(
             Given given, const Tensors& numbers, std::vector<Draw>& draws
         ) const;
+        // Sets the inputs' storages; false: one of then is two now.
+        bool lay_inputs(Given given, Storages& outside) const;
+        // The kept copies', made where there is none. May throw OutOfMemory.
+        void lay_copies(Storages& outside) const;
         // The list's draws at this run.
         std::vector<Draw> drawn(Generator& generator, const Tensors& numbers) const;
         // The outputs over the memory they were given.

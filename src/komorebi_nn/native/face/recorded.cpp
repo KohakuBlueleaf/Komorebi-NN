@@ -6,6 +6,7 @@
 
 #include "bridge/recorder.hpp"
 #include "face/kept.hpp"
+#include "face/line.hpp"
 #include "face/listed.hpp"
 #include "face/recorded.hpp"
 #include "face/tensor.hpp"
@@ -119,6 +120,8 @@ namespace knn::face {
         // call itself; returns what it was. The counts are of this process.
         m.def("keep_calls", &kept::set_mode);
         m.def("kept_calls", &kept::counts);
+        // Whether eager's calls are held back and joined; returns what it was.
+        m.def("hold_calls", &line::set_on, free);
         m.def("note", &Note::of);
         m.def("is_part", &is_part);
         m.def("small_parts", &small_parts);

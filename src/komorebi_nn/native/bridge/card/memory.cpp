@@ -7,6 +7,7 @@
 #include "bridge/bridge.hpp"
 #include "bridge/card/pages.hpp"
 #include "bridge/expr.hpp"
+#include "bridge/waiting.hpp"
 #include "bridge/recorder.hpp"
 #include "kernels/exchange/exchange.h"
 
@@ -103,6 +104,7 @@ namespace knn {
     }
 
     void CardMemory::upload(const void* data, const Tensor& out) {
+        waiting::give();  // they may read what is written here
         Recorder::breaks("values from the host");
         const auto* whole = static_cast<const uint8_t*>(data);
         for (int c = 0; c < cards(); ++c) {
@@ -119,6 +121,7 @@ namespace knn {
     }
 
     void CardMemory::before_reading(std::span<const Tensor> tensors) {
+        waiting::give();
         Recorder* const recorder = Recorder::current();
         for (const Tensor& tensor : tensors) {
             if (recorder != nullptr && recorder->held != nullptr) {
@@ -665,18 +668,24 @@ namespace knn {
     // ---- the calls' ends, memory, counts ----
 
     void CardMemory::close() {
+        if (waiting::any) {
+            waiting::ender();
+        }
         queue_->close();
     }
 
     void CardMemory::wait() {
+        waiting::give();
         queue_->wait(queue_->last());
     }
 
     void CardMemory::synchronize() {
+        waiting::give();
         queue_->synchronize();
     }
 
     uint64_t CardMemory::event() {
+        waiting::give();
         return queue_->last();
     }
 
@@ -685,18 +694,22 @@ namespace knn {
     }
 
     void CardMemory::hold(bool on) {
+        waiting::give();
         queue_->hold(on);
     }
 
     void CardMemory::wait(uint64_t event) {
+        waiting::give();
         queue_->wait(event);
     }
 
     Memory CardMemory::memory() {
+        waiting::give();
         return queue_->memory();
     }
 
     void CardMemory::reset_peak() {
+        waiting::give();
         queue_->reset_peak();
     }
 
@@ -711,6 +724,7 @@ namespace knn {
     }
 
     std::vector<Timed> CardMemory::time(bool on) {
+        waiting::give();
         return queue_->time(on);
     }
 

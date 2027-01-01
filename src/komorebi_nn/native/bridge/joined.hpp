@@ -3,11 +3,13 @@
 // Products are held for the maps that read them: one may end with these.
 #pragma once
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "bridge/device.hpp"
@@ -57,7 +59,40 @@ namespace knn {
         Tensor out;
         std::string op;
         int node = -1;
+        Operand plus{};  // added to it; HeldMaps holds none with one
     };
+
+    // A convolution, its result `out` all of a new tensor.
+    struct HeldWindow {
+        Operand x, w, bias, plus, out;
+        Window window;
+        std::string op;
+        int node = -1;
+    };
+
+    // What one command was made of.
+    using Piece = std::variant<HeldMap, HeldProduct, HeldWindow>;
+
+    // f(tensor) of each tensor that it reads, then of its results.
+    template <class F>
+    void each_tensor(Piece& piece, const F& f) {
+        const auto of = [&](Operand& one) {
+            if (one.base) {
+                f(one.base);
+            }
+        };
+        if (auto* const map = std::get_if<HeldMap>(&piece)) {
+            std::ranges::for_each(map->inputs, of);
+            std::ranges::for_each(map->outputs, of);
+        } else if (auto* const product = std::get_if<HeldProduct>(&piece)) {
+            of(product->a), of(product->b), of(product->bias), of(product->plus);
+            f(product->out);
+        } else {
+            HeldWindow& window = std::get<HeldWindow>(piece);
+            of(window.x), of(window.w), of(window.bias), of(window.plus);
+            of(window.out);
+        }
+    }
 
     // Whose steps a call's are: the operators' names and their nodes.
     struct Whose {

@@ -11,6 +11,7 @@
 #include <c10/core/impl/TorchDispatchModeTLS.h>
 
 #include "bridge/numerics.hpp"
+#include "face/line.hpp"
 #include "face/random.hpp"
 #include "face/recorded.hpp"
 #include "kernels/plan/recent.hpp"
@@ -19,7 +20,8 @@ namespace knn::face::kept {
 
     struct Call {
         std::vector<uint64_t> words;
-        std::unique_ptr<const Listed> list;  // null: it cannot be kept
+        std::shared_ptr<const Listed> list;  // null: it cannot be kept
+        std::shared_ptr<const line::Single> single;  // null: it cannot be held
         // Each result: one of the list's, a number of a draw, or no tensor.
         enum class Kind : uint8_t { none, listed, drawn };
         std::vector<Kind> results;
@@ -338,13 +340,18 @@ namespace knn::face::kept {
     bool forget() {
         Store& in = store();
         std::vector<Store::Calls::Generation> dropped;
+        const bool lists = line::forget();
         const std::lock_guard hold(in.lock);
-        const bool any = in.calls.clear();
+        const bool any = in.calls.clear() || lists;
         dropped = in.calls.dropped();
         return any;
     }
 
     bool give(const Call& call, const Words& words, Outputs outputs, bool held) {
+        if (call.single && !held && line::hold(call.single, words.inputs(), outputs[0])) {
+            ++store().given;
+            return true;
+        }
         const bool done = (
             call.list->run_into(words.inputs(), outputs, held, words.drawn())
         );
@@ -353,6 +360,12 @@ namespace knn::face::kept {
     }
 
     std::optional<std::vector<at::Tensor>> give(const Call& call, const Words& words) {
+        if (call.single) {
+            if (auto result = line::hold(call.single, words.inputs())) {
+                ++store().given;
+                return std::vector<at::Tensor>{std::move(*result)};
+            }
+        }
         auto made = call.list->run_new(words.inputs(), words.drawn());
         if (!made) {
             return std::nullopt;
@@ -553,12 +566,16 @@ namespace knn::face::kept {
 
     std::vector<std::pair<std::string, int64_t>> counts() {
         const Store& in = store();
-        return {
+        std::vector<std::pair<std::string, int64_t>> all{
             {"given", in.given},
             {"kept", in.kept},
             {"refused", in.refused},
             {"unchecked", in.unchecked}
         };
+        for (auto& one : line::counts()) {
+            all.push_back(std::move(one));
+        }
+        return all;
     }
 
     // ---- keeping one ----
@@ -659,10 +676,13 @@ namespace knn::face::kept {
         }
         if (keeps) {
             call->list = (
-                std::make_unique<const Listed>(
+                std::make_shared<const Listed>(
                     *recorder, std::move(inputs_), std::move(notes), drawn
                 )
             );
+            if (held_.empty() && outputs.size() == 1) {
+                call->single = line::single_of(call->list, *recorder);
+            }
         }
         ++(keeps ? store().kept : store().refused);
         put_away(std::move(call), words_.hash());

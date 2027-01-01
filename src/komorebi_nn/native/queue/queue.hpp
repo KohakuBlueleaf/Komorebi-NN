@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "bridge/device.hpp"
+#include "bridge/waiting.hpp"
 #include "queue/abi.h"
 #include "queue/arena.hpp"
 #include "queue/uses.hpp"
@@ -156,6 +157,15 @@ namespace knn {
         // Memory of `bytes[c]` bytes in every bank of card c (0: none there).
         std::shared_ptr<CardStorage> allocate(std::span<const uint64_t> bytes);
 
+        // The same without an address until place(), for the result of a call that is
+        // given later; null: now is no time for it. behind: the calls that have to be
+        // open at least.
+        std::shared_ptr<CardStorage> promise(
+            std::span<const uint64_t> bytes, size_t behind
+        );
+        // Gives a promised storage its memory; OutOfMemory: it stays promised.
+        void place(CardStorage& storage);
+
         // Queues a call, commands[c] on card c, or nothing there; returns its number.
         // crosses: it works on other cards' parts of them. A tensor may be null.
         uint64_t call(
@@ -258,6 +268,7 @@ namespace knn {
             Arena arena;
             uint32_t line;           // the next line
             uint64_t allocated = 0;  // bytes in every bank
+            uint64_t promised = 0;   // and those to come
             uint64_t peak = 0;
             std::deque<Span> spans;
             uint64_t span_id = 0;   // the first of `spans`
@@ -436,6 +447,7 @@ namespace knn {
         std::optional<Staging> stage(int card, uint64_t bytes);
         void unstage(int card, uint64_t id);
         void release(CardStorage& storage);
+        void take(CardStorage& storage, std::span<const uint64_t> bytes, Lock& lock);
 
         std::mutex mutex_;
         std::optional<std::thread::id> holder_;
@@ -492,6 +504,8 @@ namespace knn {
         std::vector<Part> parts;
         const uint32_t banks;
         const uint64_t id = next_id();  // of this storage alone, ever
+        // Its parts have bytes and no address yet (Queue::promise).
+        std::atomic<bool> promised{false};
 
     private:
         friend class Queue;
@@ -505,6 +519,12 @@ namespace knn {
     // of pages in every bank).
     inline uint32_t address(const Tensor& tensor, int card) {
         const auto& storage = static_cast<const CardStorage&>(*tensor.storage);
+        if (storage.promised.load(std::memory_order_acquire)) {
+            waiting::give(false);
+            if (storage.promised) {
+                throw Error("a result is asked for while it is being given");
+            }
+        }
         return (
             static_cast<uint32_t>(
                 storage.parts[card].address +

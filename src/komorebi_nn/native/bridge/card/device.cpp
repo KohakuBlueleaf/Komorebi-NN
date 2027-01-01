@@ -514,6 +514,7 @@ namespace knn {
         if (kept->list.steps.empty()) {
             return make();
         }
+        before_reading({&from, 1});
         Tensor made = kept->made;
         made.storage = queue_->allocate(kept->bytes);
         const std::shared_ptr<Storage> outside[] = {from.storage, made.storage};
@@ -860,19 +861,10 @@ namespace knn {
             });
     }
 
-    void CardDevice::map(const Program& program, Operands inputs, Operands outputs) {
-        if (!put_off(program, inputs, outputs)) {
-            map_now(program, inputs, outputs);
-        }
-    }
+    namespace {
 
-    // What the thread's graph holds back.
-    HeldMaps& CardDevice::held_of(Recorder& recorder) {
-        if (recorder.held != nullptr) {
-            return *recorder.held;
-        }
         // `call`, whose steps are those of several operators.
-        const auto as = [](const Whose& whose, const auto& call) {
+        void as(const Whose& whose, const std::function<void()>& call) {
             Recorder& to = *Recorder::current();
             const size_t first = to.steps();
             const std::string where = std::exchange(to.where, {});
@@ -883,9 +875,42 @@ namespace knn {
             if (to.steps() != first) {
                 to.together.push_back({first, to.steps(), whose.nodes});
             }
-        };
+        }
+
+        // For a kept call: what its command is made of.
+        void tell(const std::function<Piece(std::string op)>& piece) {
+            Recorder* const recorder = Recorder::current();
+            if (recorder != nullptr && recorder->eager) {
+                const char* const op = current_op();
+                recorder->pieces.push_back(piece(op != nullptr ? op : "call"));
+            }
+        }
+
+    }  // namespace
+
+    void CardDevice::map(const Program& program, Operands inputs, Operands outputs) {
+        if (!put_off(program, inputs, outputs)) {
+            tell([&](std::string op) {
+                return HeldMap{
+                    program,
+                    {inputs.begin(), inputs.end()},
+                    {outputs.begin(), outputs.end()},
+                    std::move(op),
+                    -1,
+                    {}
+                };
+            });
+            map_now(program, inputs, outputs);
+        }
+    }
+
+    // What the thread's graph holds back.
+    HeldMaps& CardDevice::held_of(Recorder& recorder) {
+        if (recorder.held != nullptr) {
+            return *recorder.held;
+        }
         recorder.held = std::make_unique<HeldMaps>(
-            [this, as](const Joint& map, const Whose& whose) {
+            [this](const Joint& map, const Whose& whose) {
                 as(whose, [&] {
                     if (map.fold) {
                         reduce_now(*map.fold, map.program, map.inputs, map.outputs[0]);
@@ -894,12 +919,12 @@ namespace knn {
                     }
                 });
             },
-            [this, as](const HeldProduct& one, const Whose& whose) {
+            [this](const HeldProduct& one, const Whose& whose) {
                 as(whose, [&] {
                     matmul_now(one.a, one.b, one.bias, {}, {}, {}, one.out);
                 });
             },
-            [this, as](
+            [this](
                 std::span<const HeldProduct* const> products,
                 const Joint& map,
                 const Whose& whose
@@ -1190,6 +1215,11 @@ namespace knn {
         const Tensor& out
     ) {
         if (!put_off(a, b, bias, plus, end, out)) {
+            if (!plus && !end.totals && !end.scale) {
+                tell([&](std::string op) {
+                    return HeldProduct{a, b, bias, out, std::move(op)};
+                });
+            }
             matmul_now(a, b, bias, plus, end, {}, out);
         }
     }
@@ -1486,6 +1516,158 @@ namespace knn {
         return true;
     }
 
+    namespace {
+
+        // Whether a map is x + y of two tensors of its result's shape.
+        bool is_sum(const HeldMap& map) {
+            const std::vector<Step>& steps = map.program.steps;
+            return (
+                steps.size() == 3 && steps[0].op == Op::input &&
+                steps[1].op == Op::input && steps[2].op == Op::add &&
+                map.inputs.size() == 2 && map.outputs.size() == 1 &&
+                map.program.outputs.size() == 1 && !map.fold &&
+                steps[0].a != steps[1].a && map.outputs[0].whole() &&
+                std::ranges::all_of(map.inputs, [&](const Operand& in) {
+                    const DType type = in.dtype();
+                    return in.shape == map.outputs[0].shape &&
+                        in.placement == map.outputs[0].placement &&
+                        (type == DType::bf16 || type == DType::fp32);
+                })
+            );
+        }
+
+        // Makes the sum that alone reads a product or a convolution a part of it, in
+        // the sum's place: what it adds is there.
+        void sums_in_products(
+            std::vector<Piece>& pieces,
+            const std::function<bool(const Tensor& out)>& wanted
+        ) {
+            const auto readers = [&](const Tensor& out) {
+                int count = -1;  // itself
+                for (Piece& piece : pieces) {
+                    each_tensor(piece, [&](const Tensor& t) {
+                        count += t.storage == out.storage;
+                    });
+                }
+                return count;
+            };
+            for (size_t k = 1; k < pieces.size(); ++k) {
+                const auto* const map = std::get_if<HeldMap>(&pieces[k]);
+                if (map == nullptr || !is_sum(*map)) {
+                    continue;
+                }
+                const Operand to = map->outputs[0];
+                for (size_t i = k; i-- > 0;) {  // the later of two first
+                    auto* const product = std::get_if<HeldProduct>(&pieces[i]);
+                    auto* const window = std::get_if<HeldWindow>(&pieces[i]);
+                    if (product == nullptr && window == nullptr) {
+                        continue;
+                    }
+                    const Operand made = (
+                        product != nullptr
+                            ? Operand(product->out, to.views.size())
+                            : window->out
+                    );
+                    const size_t term = same(map->inputs[0], made) ? 0 : 1;
+                    if (
+                        !same(map->inputs[term], made) ||
+                        (product != nullptr ? product->plus : window->plus) ||
+                        made.base.layout != to.base.layout ||
+                        !(made.base.shape == to.base.shape) ||
+                        to.placement.kind == Placement::kPartial ||
+                        wanted(made.base) || readers(made.base) != 1
+                    ) {
+                        continue;
+                    }
+                    Piece whole = pieces[i];
+                    std::visit(
+                        [&](auto& one) {
+                            if constexpr (requires { one.plus; }) {
+                                one.plus = map->inputs[1 - term];
+                                one.op += "+" + map->op;
+                                if constexpr (requires { one.out.base; }) {
+                                    one.out = to;
+                                } else {
+                                    one.out = to.base;
+                                }
+                            }
+                        },
+                        whole
+                    );
+                    pieces[k] = std::move(whole);
+                    pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(i));
+                    --k;
+                    break;
+                }
+            }
+        }
+
+    }  // namespace
+
+    void CardDevice::join(
+        std::vector<Piece> pieces,
+        const std::function<bool(const Tensor& out)>& wanted
+    ) {
+        for (size_t k = 0; k < pieces.size(); ++k) {
+            std::visit(
+                [&](auto& one) {
+                    one.node = static_cast<int>(k);
+                },
+                pieces[k]
+            );
+        }
+        std::vector<std::pair<const Storage*, int>> made;  // by the maps
+        for (const Piece& piece : pieces) {
+            if (const auto* const map = std::get_if<HeldMap>(&piece)) {
+                made.emplace_back(map->outputs[0].base.storage.get(), map->node);
+            }
+        }
+        sums_in_products(pieces, wanted);
+        HeldMaps& held = held_of(*Recorder::current());
+        const auto whose = [&](const auto& one, const Tensor& out) {
+            Whose of{one.op, {one.node}};
+            for (const auto& [storage, node] : made) {
+                if (one.plus && storage == out.storage.get()) {
+                    of.nodes.push_back(node);
+                }
+            }
+            return of;
+        };
+        for (Piece& piece : pieces) {
+            if (auto* const map = std::get_if<HeldMap>(&piece)) {
+                held.hold(std::move(*map));
+            } else if (auto* const product = std::get_if<HeldProduct>(&piece)) {
+                const Tensor& out = product->out;
+                if (
+                    !product->plus && product->b.shape.size() == 2 &&
+                    product->a.shape.size() == out.shape.size() &&
+                    out.dtype == DType::bf16 && out.layout == Layout::tile &&
+                    out.placement.kind != Placement::kPartial
+                ) {
+                    held.hold(std::move(*product));
+                    continue;
+                }
+                as(whose(*product, out), [&] {
+                    matmul_now(
+                        product->a,
+                        product->b,
+                        product->bias,
+                        product->plus,
+                        {},
+                        {},
+                        out
+                    );
+                });
+            } else {
+                const HeldWindow& window = std::get<HeldWindow>(piece);
+                as(whose(window, window.out.base), [&] {
+                    conv_now(window);
+                });
+            }
+        }
+        held.give_all();
+    }
+
     void CardDevice::conv(
         const Operand& x,
         const Operand& w,
@@ -1494,6 +1676,19 @@ namespace knn {
         const Window& window,
         const Operand& out
     ) {
+        const HeldWindow one{x, w, bias, plus, out, window, {}};
+        if (!plus) {
+            tell([&](std::string op) {
+                HeldWindow told = one;
+                told.op = std::move(op);
+                return told;
+            });
+        }
+        conv_now(one);
+    }
+
+    void CardDevice::conv_now(const HeldWindow& one) {
+        const auto& [x, w, bias, plus, out, window, op, node] = one;
         const plan::Window how = window_of(window);
         product(
             "conv",

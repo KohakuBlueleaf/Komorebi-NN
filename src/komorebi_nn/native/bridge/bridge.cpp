@@ -585,6 +585,10 @@ namespace knn {
         }
     }
 
+    void Bridge::with_room_for(const std::function<void()>& call) {
+        with_room(call);
+    }
+
     Tensor Bridge::fresh(
         DType dtype, const Dims& shape, Placement placement, bool rows
     ) {

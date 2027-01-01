@@ -91,6 +91,8 @@ namespace knn {
 
         // Drops the calls that are kept whole, which the bridge does not know of.
         bool (*forget_calls)() = nullptr;
+        // `call`, which takes memory, again after each thing dropped to make room.
+        void with_room_for(const std::function<void()>& call);
 
         int cards() const {
             return cards_;

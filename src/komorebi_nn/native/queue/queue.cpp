@@ -185,14 +185,23 @@ namespace knn {
 
     std::shared_ptr<CardStorage> Queue::allocate(std::span<const uint64_t> bytes) {
         auto storage = std::make_shared<CardStorage>(shared_from_this());
+        storage->parts.resize(cards_.size());
         Lock lock(mutex_);
+        take(*storage, bytes, lock);
+        return storage;
+    }
+
+    // With no room it throws, the lock let go; the storage keeps the parts it has.
+    void Queue::take(
+        CardStorage& storage, std::span<const uint64_t> bytes, Lock& lock
+    ) {
         for (size_t c = 0; c < cards_.size(); ++c) {
             Card& card = cards_[c];
-            auto& part = storage->parts.emplace_back();
+            auto& part = storage.parts[c];
             if (bytes[c] == 0) {
                 continue;
             }
-            const auto address = card.arena.take(bytes[c], storage->reads_);
+            const auto address = card.arena.take(bytes[c], storage.reads_);
             if (!address) {
                 const std::string message = (
                     "card " + std::to_string(c) + " has no room for " +
@@ -202,14 +211,63 @@ namespace knn {
                     std::to_string(card.arena.largest() * banks_) + ", of " +
                     std::to_string(card.spec.arena_bytes * banks_)
                 );
-                lock.unlock();  // the storage gives back the parts it has
+                lock.unlock();
                 throw OutOfMemory(message);
             }
             part = {*address, Arena::rounded(bytes[c])};
             card.allocated += part.bytes;
             card.peak = std::max(card.peak, card.allocated);
         }
+    }
+
+    std::shared_ptr<CardStorage> Queue::promise(
+        std::span<const uint64_t> bytes, size_t behind
+    ) {
+        constexpr uint64_t kSpare = 8;  // of the memory: one part stays free
+        {
+            Lock lock(mutex_);
+            if (
+                closed_ || timing_ || !lost_.empty() || next_ - 1 - arrived() < behind
+            ) {
+                return nullptr;
+            }
+            for (size_t c = 0; c < cards_.size(); ++c) {
+                const Card& card = cards_[c];
+                const uint64_t asked = Arena::rounded(bytes[c]) + card.promised;
+                if (card.arena.free() < asked + card.spec.arena_bytes / kSpare) {
+                    return nullptr;
+                }
+            }
+            for (size_t c = 0; c < cards_.size(); ++c) {
+                cards_[c].promised += Arena::rounded(bytes[c]);
+            }
+        }
+        auto storage = std::make_shared<CardStorage>(shared_from_this());
+        for (const uint64_t some : bytes) {
+            storage->parts.push_back({0, some == 0 ? 0 : Arena::rounded(some)});
+        }
+        storage->promised = true;
         return storage;
+    }
+
+    void Queue::place(CardStorage& storage) {
+        std::vector<uint64_t> bytes;
+        for (const CardStorage::Part& part : storage.parts) {
+            bytes.push_back(part.bytes);
+        }
+        // whole or not at all: another holds what is taken until then
+        const std::shared_ptr<CardStorage> taken = allocate(bytes);
+        Lock lock(mutex_);
+        std::swap(storage.parts, taken->parts);
+        std::swap(storage.reads_, taken->reads_);
+        for (CardStorage::Part& part : taken->parts) {
+            part = {};
+        }
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            cards_[c].promised -= bytes[c];
+        }
+        storage.promised = false;
+        lock.unlock();  // before `taken` goes
     }
 
     void Queue::release(CardStorage& storage) {
@@ -219,7 +277,9 @@ namespace knn {
         uses.merge(storage.writes_);
         for (size_t c = 0; c < storage.parts.size(); ++c) {
             const auto& part = storage.parts[c];
-            if (part.bytes != 0) {
+            if (storage.promised) {
+                cards_[c].promised -= part.bytes;
+            } else if (part.bytes != 0) {
                 cards_[c].arena.give(part.address, part.bytes, uses);
                 cards_[c].allocated -= part.bytes;
             }

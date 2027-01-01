@@ -39,6 +39,13 @@ namespace knn {
         ) const override;
         int weight_bits() const override;
 
+        // Gives the calls, numbered by their nodes, to the thread's recorder, those
+        // together that can be. wanted: somebody else reads the result.
+        void join(
+            std::vector<Piece> pieces,
+            const std::function<bool(const Tensor& out)>& wanted
+        );
+
         bool joins_groups() const override {
             return true;
         }
@@ -257,6 +264,7 @@ namespace knn {
             const Tensor& out
         );
         HeldMaps& held_of(Recorder& recorder);
+        void conv_now(const HeldWindow& one);
 
         // The formula that a product ends with, and its second matrix and that one's
         // bias, where each result is of two sums.
