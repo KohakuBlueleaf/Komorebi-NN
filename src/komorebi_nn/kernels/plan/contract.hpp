@@ -2406,6 +2406,34 @@ namespace nn::plan {
         p.columns += 1;
     }
 
+    // The rows [.., m, k] of a view as one matrix, by a copy where they do not lie so.
+    inline View rows_together(
+        const View& view, const Card& card, std::vector<Command>& commands
+    ) {
+        const size_t last = view.sizes.size() - 1;
+        int64_t rows = 1, step = view.sizes[last];  // of a copy
+        bool even = true;
+        int64_t each = step;  // the stride of what is joined, the innermost first
+        std::vector<int64_t> strides(last + 1, 1);
+        for (size_t i = last; i-- > 0;) {
+            strides[i] = step;
+            step *= view.sizes[i];
+            if (view.sizes[i] != 1) {
+                each = rows == 1 ? view.strides[i] : each;
+                even = even && view.strides[i] == each * rows;
+                rows *= view.sizes[i];
+            }
+        }
+        const std::vector<int64_t> sizes{rows, view.sizes[last]};
+        if (even) {
+            return {view.store, sizes, {each, view.strides[last]}, view.offset};
+        }
+        Store store{0, view.store.type, true, sizes};
+        store.address = scratch_of(store, card);
+        plan_move(view.sizes, view, {store, view.sizes, strides, 0}, card, commands);
+        return View::whole(store);
+    }
+
     // Plans a product whose result is written to `out`: into tiles, which are moved
     // where `out` lies in dense rows (a tensor of one row does).
     template <typename Plan>

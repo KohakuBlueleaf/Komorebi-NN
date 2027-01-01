@@ -325,12 +325,14 @@ namespace knn {
         )>;
 
         void give_held(std::span<const Tensor> operands, const Tensor& out);
-        // run() for matmul and conv, whose plans and tables are kept.
+        // run() for matmul and conv, whose plans and tables are kept. With `together`
+        // the planner's `out` is one matrix of all rows of a dense one.
         void product(
             const char* name,
             std::initializer_list<const Operand*> inputs,
             const Tensor& out,
-            const ProductPlanner& plan
+            const ProductPlanner& plan,
+            bool together = false
         );
         nn::plan::Card estimated() const;
         uint32_t keep(const std::vector<uint32_t>& words, int card);

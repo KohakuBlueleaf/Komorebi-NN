@@ -532,7 +532,36 @@ ENDS = """
 """
 
 
+# Matrices of few rows lie dense: by one weight they are one matrix, here of 128 tile
+# rows, and not 512 of a tile each.
+SHORT = """
+    import pretended
+    import torch.nn.functional as F
+    PRODUCT = 5
+    def block(call, *tensors):
+        for _ in range(2):
+            torch.tt.synchronize()
+            pretended.GIVEN.clear()
+            pretended.BLOCKS = []
+            call(*tensors)
+            torch.tt.synchronize()
+        kinds = [handler for handler, _ in pretended.GIVEN]
+        assert kinds.count(PRODUCT) == 1, kinds
+        return pretended.BLOCKS[kinds.index(PRODUCT)]
+    of = lambda *shape: torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    w, b = of(96, 64), of(96)
+    for lead in ((512, 8), (64, 8, 8), (8, 64, 8)):
+        x = of(*lead, 64)
+        plain, short = block(F.linear, of(4096, 64), w, b), block(F.linear, x, w, b)
+        turned = block(F.linear, x.transpose(0, 1).contiguous().transpose(0, 1), w, b)
+        for other in (short, turned):  # all but where its operands lie
+            assert len(other) == len(plain), lead
+            assert sum(p != q for p, q in zip(plain, other)) <= 4, lead
+"""
+
+
 SCRIPTS = [
+    SHORT,
     HALVES,
     ENDS,
     HEADS,

@@ -539,6 +539,11 @@ taps and channels, and a's rows for a tap are other rows of its storage, which t
 by a table the planner made. No line of the kernels asks which of the two it runs. An operand the
 movers cannot read this way is copied by a move first.
 
+Many matrices of few rows lie dense, and a product reads and writes tiles. By one matrix b all their rows are one matrix
+(`rows_together`), for dense rows lie the same however they are parted: 8,192 x 8 go through tiles as 65,536 rows and
+not as 8,192 tile rows a quarter full. One card, bf16, us before and after: 8,192 x 8 x 1,280 to 320 4,826 and 1,769,
+2,048 x 8 x 640 to 640 934 and 374, 512 x 7 x 7 x 64 to 64 187 and 69, 256 x 1 x 4,096 to 1,024 625 and 76.
+
 - Cores that need the same chunks of a or of b are a group: each chunk is read or made once and
   cast to the others. The planner cuts the work by an estimate of the time (`plan/contract.hpp`).
   Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
