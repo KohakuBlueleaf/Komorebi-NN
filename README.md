@@ -74,14 +74,14 @@ operators has 663 entries, of which 580 run; what has no kernel raises an error 
 
 **How fast it is**, beside a V100:
 
-| Program | One card | Two cards | V100 |
-|---|---:|---:|---:|
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **181&nbsp;ms** | | 299&nbsp;ms |
-| The same with its blocks compiled | **153&nbsp;ms** | | |
-| SDXL VAE, decoding 1024 x 1024 | **174&nbsp;ms** | | 262&nbsp;ms |
-| An SDXL picture, 28 steps, from the prompt to the host | **5.2&nbsp;s** | | 9.1&nbsp;s |
-| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 66&nbsp;ms | **41&nbsp;ms** | 61&nbsp;ms |
-| The same with 32.6 M parameters | 184&nbsp;ms | **109&nbsp;ms** | 178&nbsp;ms |
+| Program | One card | V100 |
+|---|---:|---:|
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **181&nbsp;ms** | 299&nbsp;ms |
+| The same with its blocks compiled | **153&nbsp;ms** | |
+| SDXL VAE, decoding 1024 x 1024 | **174&nbsp;ms** | 262&nbsp;ms |
+| An SDXL picture, 28 steps, from the prompt to the host | **5.2&nbsp;s** | 9.1&nbsp;s |
+| Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 66&nbsp;ms | 61&nbsp;ms |
+| The same with 32.6 M parameters | 184&nbsp;ms | 178&nbsp;ms |
 
 **Pictures are made faster on one card than on a V100. In training the two are about level:** a step on one card takes
 from as long to 8 % longer. [Where the time of a step goes](#python-runs-ahead) says why, and [Results](#results) has the
