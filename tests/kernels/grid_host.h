@@ -29,6 +29,7 @@ namespace {
     );
     constexpr uint32_t kMost = 120, kBankBytes = 64 << 20;  // cores
     CpuRuns g_cpus[kMost][5];
+    constexpr uint64_t kEnded = ~0ull;  // Core::still of a CPU that is done
     grid::Card g_card;
     uint32_t g_next = 4096;
 
@@ -93,14 +94,103 @@ namespace {
         return 0;
     }
 
-    // Lets the cores' transfers land.
+    void lands(const grid::Transfer& now) {
+        if (now.bytes == 0) {
+            reinterpret_cast<std::atomic<uint32_t>*>(place(now.to))->fetch_add(now.by);
+        } else {
+            std::memcpy(place(now.to), place(now.from), now.bytes);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+        }
+    }
+
+    // Whether a write to the card's memory, and with it those its mover gave later,
+    // stays in L1 for now.
+    bool stays(const grid::Noc& noc) {
+        return !noc.writes.empty() && (noc.writes.front().to & grid::kDram) != 0;
+    }
+
+    // Finds when no CPU can go on and nothing is under way but the writes that stay:
+    // then those land, as late as they may. Is there none, the grid is stuck. Every CPU
+    // must have looked since all had: one may have left another a word without a count.
+    class Latest {
+    public:
+        Latest(grid::Core* cores, uint32_t count) : cores_(cores), count_(count) {
+        }
+
+        void look() {
+            const uint64_t moves = g_card.moves;
+            if (!all_still(moves)) {
+                return;
+            }
+            rounds_ = moves == last_ ? rounds_ + 1 : 1;
+            last_ = moves + 1;
+            if (rounds_ >= 2 && land_all()) {
+                rounds_ = 0;
+            }
+            g_card.stuck = rounds_ >= 20;
+            ++g_card.moves;
+        }
+
+    private:
+        // Every CPU, and at least one of them waits: the others are done.
+        bool all_still(uint64_t moves) const {
+            bool waits = false;
+            for (uint32_t i = 0; i < count_; ++i) {
+                for (const auto& still : cores_[i].still) {
+                    const uint64_t at = still;
+                    if (at != moves && at != kEnded) {
+                        return false;
+                    }
+                    waits = waits || at == moves;
+                }
+                for (grid::Noc& noc : cores_[i].noc) {
+                    std::lock_guard held(noc.lock);
+                    if (!noc.reads.empty() || (!noc.writes.empty() && !stays(noc))) {
+                        return false;
+                    }
+                }
+            }
+            return waits;
+        }
+
+        bool land_all() {
+            bool any = false;
+            for (uint32_t i = 0; i < 2 * count_; ++i) {
+                grid::Noc& noc = cores_[i / 2].noc[i % 2];
+                std::lock_guard held(noc.lock);
+                for (; stays(noc); noc.writes.pop_front()) {
+                    lands(noc.writes.front());
+                    --noc.writing[noc.writes.front().id];
+                    --noc.open;
+                    any = true;
+                }
+            }
+            return any;
+        }
+
+        grid::Core* const cores_;
+        const uint32_t count_;
+        uint64_t last_ = 0;
+        uint32_t rounds_ = 0;
+    };
+
+    // Lets the cores' transfers land: with `latest` a write to the card's memory only
+    // when that says so.
     void land(
-        grid::Core* cores, uint32_t count, std::atomic<bool>& over, uint32_t seed
+        grid::Core* cores,
+        uint32_t count,
+        std::atomic<bool>& over,
+        uint32_t seed,
+        bool latest
     ) {
         std::mt19937 random(seed);
         const uint32_t slow = seed / 2 % count;  // its transfers land late
+        Latest last(cores, count);
         while (!over) {
             bool any = false;
+            if (seed % 2 == 0) {  // one of the two threads
+                last.look();
+            }
             for (uint32_t i = 0; i < 2 * count; ++i) {
                 grid::Noc& noc = cores[i / 2].noc[i % 2];
                 if (noc.open == 0 || random() % (i / 2 == slow ? 32 : 4) == 0) {
@@ -113,7 +203,7 @@ namespace {
                 for (uint32_t some = random() % 16; some != 0; --some) {
                     const bool read = random() % 2;
                     auto& list = read ? noc.reads : noc.writes;
-                    if (list.empty()) {
+                    if (list.empty() || (!read && latest && stays(noc))) {
                         continue;
                     }
                     const size_t at = lands_next(list, read, random);
@@ -121,16 +211,11 @@ namespace {
                         continue;
                     }
                     const grid::Transfer now = list[at];
-                    if (now.bytes == 0) {
-                        reinterpret_cast<std::atomic<uint32_t>*>(place(now.to))
-                            ->fetch_add(now.by);
-                    } else {
-                        std::memcpy(place(now.to), place(now.from), now.bytes);
-                        std::atomic_thread_fence(std::memory_order_seq_cst);
-                    }
+                    lands(now);
                     list.erase(list.begin() + at);
                     --(read ? noc.reading : noc.writing)[now.id];
                     --noc.open;
+                    ++g_card.moves;
                     any = true;
                 }
             }
@@ -193,7 +278,8 @@ namespace {
         }
     }
 
-    // Runs the commands at `blocks` of each core on all of them, to their end.
+    // Runs the commands at `blocks` of each core on all of them, to their end. Every
+    // other seed's writes to the card's memory land as late as they may.
     void run_all(
         grid::Core* cores,
         uint32_t count,
@@ -203,22 +289,32 @@ namespace {
         for (auto& ended : g_card.ended) {
             ended = 0;
         }
+        for (uint32_t core = 0; core < count; ++core) {
+            for (auto& still : cores[core].still) {
+                still = 0;
+            }
+        }
         std::atomic<bool> over = false;
         std::vector<std::thread> nocs, cpus;
         for (uint32_t i = 0; i < 2; ++i) {
-            nocs.emplace_back(land, cores, count, std::ref(over), seed * 2 + i);
+            nocs.emplace_back(
+                land, cores, count, std::ref(over), seed * 2 + i, seed % 2 == 0
+            );
         }
         for (uint32_t core = 0; core < count; ++core) {
             for (uint32_t cpu = 0; cpu < 5; ++cpu) {
-                cpus.emplace_back(
-                    g_cpus[core][cpu],
-                    &cores[core],
-                    &g_card,
-                    core,
-                    grid::kL1 + core * grid::kL1Bytes,
-                    blocks[core].data(),
-                    blocks[core].size()
-                );
+                cpus.emplace_back([&, core, cpu] {
+                    g_cpus[core][cpu](
+                        &cores[core],
+                        &g_card,
+                        core,
+                        grid::kL1 + core * grid::kL1Bytes,
+                        blocks[core].data(),
+                        blocks[core].size()
+                    );
+                    cores[core].still[cpu] = kEnded;
+                    ++g_card.moves;
+                });
             }
         }
         for (std::thread& cpu : cpus) {

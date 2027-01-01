@@ -1,6 +1,7 @@
 """The gradients of attentions of the real planner, in one command and in two, with and
 without that of the scores, run by the product's own movers and compute as test_grid.py
-runs an attention: every CPU must end, every number be float64's."""
+runs an attention: every CPU must end, every number be float64's. In every other call
+a write to the card's memory lands only when nobody can go on without it."""
 
 import pytest
 from test_grid import build, ran
@@ -37,5 +38,5 @@ def test_every_cpu_ends_and_every_gradient_is_right(made, first):
 )
 def test_it_sees_what_is_missing(made, tmp_path, file, text, other):
     changed = (file, text, other)
-    code, said = ran(build(tmp_path, changed, made, program="backward"), 120)
+    code, said = ran(build(tmp_path, changed, made, program="backward"), 20)
     assert code == 1, said

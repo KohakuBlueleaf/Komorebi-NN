@@ -2,6 +2,8 @@
 // five CPUs of every core, each a library of its own so that its globals are its own.
 // Writes and reads land late and in no order but that of one sender's writes; Dst has
 // two halves, unpack is at most two operations ahead of math; tiles are computed.
+// Nothing here goes by the clock but how long a CPU sleeps between two looks: the grid
+// counts its changes, and a CPU says at which count it looked and could not go on.
 #pragma once
 
 #include <stdint.h>
@@ -77,7 +79,8 @@ namespace grid {
         std::condition_variable moved;
         std::deque<Unpacked> sources;  // unpack's for math
         float dst[2][4][1024];
-        uint32_t full = 0;  // halves of Dst that pack has or may take
+        uint32_t full = 0;               // halves of Dst that pack has or may take
+        std::atomic<uint64_t> still[5];  // Card::moves when a CPU last could not go on
         uint32_t cores = 0;
         float scale = 0;  // of the vector unit's constants
     };
@@ -85,7 +88,8 @@ namespace grid {
     struct Card {
         uint8_t* bank[kBanks];
         uint32_t bank_bytes;
-        std::atomic<bool> failed;
+        std::atomic<bool> failed, stuck;  // stuck: nobody can go on any more
+        std::atomic<uint64_t> moves;      // changes of the grid, so far
         std::atomic<uint32_t> ended[32];  // CPUs that are done with a command
     };
 }  // namespace grid
@@ -108,14 +112,42 @@ inline const char* doing = "";
     }
 }
 
+// Until ready(), which may do a part of the work each time; rest(i) sleeps. A CPU is
+// still once it has looked `looks` times since the grid last changed.
+template <class Ready, class Rest>
+void wait_still(Ready ready, uint32_t looks, Rest rest, const char* why) {
+    if (ready()) {
+        return;
+    }
+    uint64_t last = ++card->moves;  // what this CPU did before is a change for others
+    for (uint32_t i = 0, times = 0;; ++i) {
+        const uint64_t moves = card->moves;
+        if (ready()) {
+            break;
+        }
+        times = moves == last ? times + 1 : 1;
+        last = moves;
+        if (times >= looks) {
+            mine->still[CPU] = moves;
+        }
+        if (card->stuck) {
+            fail(why);
+        }
+        rest(i);
+    }
+    mine->still[CPU] = 0;
+}
+
 template <class Ready>
 void wait_for(Ready ready, const char* why) {
-    for (int i = 0; !ready(); ++i) {
-        if (i > 400000) {
-            fail(why);  // 20 seconds
-        }
-        usleep(i < 50 ? 0 : 50);
-    }
+    wait_still(
+        ready,
+        16,
+        [](uint32_t i) {
+            usleep(i < 50 ? 0 : 50);
+        },
+        why
+    );
 }
 
 #define tt_l1_ptr
@@ -164,6 +196,7 @@ inline void ring_push(uint32_t buffer, uint32_t pages) {
         fail("pushes into a full ring");
     }
     mine->received[buffer] += pages;
+    ++card->moves;
     produces |= 1u << buffer;
 }
 
@@ -173,6 +206,7 @@ inline void ring_pop(uint32_t buffer, uint32_t pages) {
         fail("pops what is not there");
     }
     mine->acked[buffer] += pages;
+    ++card->moves;
 }
 
 #include "live.h"
