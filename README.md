@@ -433,8 +433,13 @@ The others fall into a few families, each with one kernel or two. Attention come
 three calls and is one.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/attention-rows-dark.svg">
-  <img src="docs/images/attention-rows-light.svg" width="100%" alt="The call scaled_dot_product_attention on a P150A: 60 strips of two cores, each with 68 or 69 of the 4,096 rows of query tiles. One head is drawn larger: its eight rows dealt to cores 26 and 38 in turn, with eight key tiles above that meet the rows three at a time.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/deal-plain-dark.svg">
+  <img src="docs/images/deal-plain-light.svg" width="100%" alt="An attention of 8 heads with 1,024 queries and keys, dealt to the 120 cores of a P150A: 56 lines of two cores, each head cut in seven pieces that lie side by side. A closer look at three lines of head 0, cores 8 to 13: each line has four or five tile rows of queries, its first core the keys 0 to 15 and its second the keys 16 to 31. The middle line reads a step of keys from DRAM and hands it to the lines above and below; each core has room for two blocks of keys; the two cores of a line send each other the sums of the rows that the other writes. The command has 100 words, the same for all cores.">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/deal-causal-dark.svg">
+  <img src="docs/images/deal-causal-light.svg" width="100%" alt="The triangle of scores of a causal head, 32 by 32 tiles, cut in six pieces of rows for three cores. Each core has a piece near the top and one near the bottom: 176, 160 and 192 tiles of scores. One piece a core would be 15 to 177.">
 </picture>
 
 <picture>
@@ -452,7 +457,8 @@ three calls and is one.
   <img src="docs/images/attention-times-light.svg" width="100%" alt="Times of four attentions, forward and backward, as one kernel and as a product, a softmax and another product: the one kernel is several times as fast in each.">
 </picture>
 
-*The attention of the same model. A row of queries stays on one core and the keys come to it, so the matrix of scores is
+*Above, one attention of 8 heads and 1,024 tokens, and head 0 of a causal one of 2 x 16 heads; then the attention of
+the example's model. A row of queries stays on one core and the keys come to it, so the matrix of scores is
 never stored. For the example's shape that takes a sixth of the time of a matrix product, a softmax and another
 product. Grey is those calls, its bar always as long.*
 
@@ -462,6 +468,17 @@ matters is one weighted sum of the values for each query. So the kernel turns th
 one core, and all keys and values of its head are brought to it, a few at a time. The scores are made in the registers,
 turned into weights in the same registers, used, and forgotten. Where there are fewer rows than cores, several cores
 share the keys of a row, and their sums are added up at the end.
+
+**Nobody hands the work out.** The command has 100 words, and they are the same for every core: how many heads, in how
+many pieces each is cut, how many cores make a line. From them and its own number a core works out which rows are its
+own, which keys it reads from DRAM, which come from a neighbour and whom it hands them to. No thread and no host is asked
+while the attention runs. Lines that work on one head at the same time form a chain: one of them reads a step of keys
+and the others get it from core to core, so DRAM gives it once for all of them. In the next block of keys other lines
+read. While a core works on one block the next one is already coming in beside it.
+
+**A causal head is cut in pairs.** Its first rows see few keys and its last rows all of them. So where each core gets
+two pieces, it is one from the top and one from the bottom: in the figure 160 to 192 tiles of scores a core, where single
+pieces would be 15 to 177.
 
 **A softmax needs a sum it does not have yet.** The weights must be divided by the sum over all keys, and the last keys
 have not come when the first are used. The kernel adds up both, the weighted values and the weights, and divides once at

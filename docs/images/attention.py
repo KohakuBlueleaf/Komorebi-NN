@@ -6,11 +6,7 @@ import measured
 from card import (
     BOX_X,
     RIGHT,
-    Frag,
-    card_tiles,
     code_rows,
-    core_at,
-    dram_name,
     lines,
     panel_frame,
     write_panels,
@@ -23,138 +19,6 @@ Q, KV, S = "l", "e", "m"  # queries, keys and values, scores and what they give
 PLAN = measured.ATTENTION
 STRIP = 14  # the strip shown
 HEAD = 121  # a head it makes
-
-
-def strip_cores(number):
-    """The cores of a strip, one under the other."""
-    down, across = divmod(number, 12)
-    return [12 * (down * PLAN["strip"] + k) + across for k in range(PLAN["strip"])]
-
-
-def owners():
-    """The core of each query row of HEAD: STRIP's rows are dealt out in turn."""
-    rows = PLAN["heads"] * PLAN["rows"]
-    first = rows * STRIP // PLAN["strips"]
-    last = rows * (STRIP + 1) // PLAN["strips"]
-    mine = range(HEAD * PLAN["rows"], (HEAD + 1) * PLAN["rows"])
-    assert first <= mine[0] and mine[-1] < last
-    return [strip_cores(STRIP)[(row - first) % PLAN["strip"]] for row in mine]
-
-
-def frame(s, frag, cores, hue, sw=1.6):
-    """A frame round cores that lie one under the other."""
-    a, b = frag.box(*core_at(cores[0])), frag.box(*core_at(cores[-1]))
-    high = b[1] + b[3] - a[1] + 3
-    s.rect(a[0] - 1.5, a[1] - 1.5, a[2] + 3, high, "none", s.c[hue][0], 4, sw, layer=2)
-
-
-def panel_rows(s, y):
-    """The strips on the card, and one head on its two cores."""
-    c = s.c
-    top = y + 122
-    frag = Frag(s, LEFT + 20, top, list(range(17)), list(range(12)), pitch=24, tile=21)
-    height = frag.bottom + 64 - y
-    said = "a query row stays on one core, and its head's keys come to it"
-    panel_frame(s, y, height, said, "examples/diffusion.py", S)
-    split = "q, k, v = self.qkv(x).view(b, n, 3, self.heads, -1).permute(2, 0, 3, 1, 4)"
-    call = "x = F.scaled_dot_product_attention(q, k, v)"
-    code_rows(
-        s,
-        LEFT + 10,
-        y + 36,
-        S,
-        lines(
-            "examples/diffusion.py",
-            (split, False),
-            (call, True, "one kernel", "128 images x 4 heads, 256 tokens each"),
-        ),
-        limit=END,
-    )
-    s.text(LEFT, y + 98, "60 strips of 2 cores", 12, None, True)
-    s.text(
-        LEFT + 136, y + 98, "each has 68 or 69 of the 4,096 tile rows", 12, c["mute"]
-    )
-
-    cores = strip_cores(STRIP)
-    reader, other = (frag.box(*core_at(k)) for k in cores)
-    banks = {f"D{HEAD % 4 * 2 + k}" for k in range(2)}
-    for tile in ((0, 4), (0, 5)):
-        assert dram_name(*tile) in banks
-    for row, box in ((4, reader), (5, other)):  # each core's own queries
-        bank = frag.box(0, row)
-        s.line(bank[0] + 21, bank[1] + 6, box[0] - 2, box[1] + 6, Q, 2)
-    bank = frag.box(0, 4)
-    s.line(bank[0] + 21, bank[1] + 15, reader[0] - 2, reader[1] + 15, KV, 2.2)
-    x = reader[0] + 15
-    s.line(x, reader[1] + 14, x, other[1] + 15, KV, 2.4)
-    hot = {core_at(k): S for k in range(120)}
-    hot[(8, 3)] = S
-    soft = {
-        core_at(k) for n in range(0, 60) if (n + n // 12) % 2 for k in strip_cores(n)
-    }
-    strong = {core_at(k) for k in cores}
-    card_tiles(s, frag, hot, strong=strong - soft, soft=soft - strong, compact=True)
-    for n in range(PLAN["strips"]):
-        frame(s, frag, strip_cores(n), S, 2.6 if n == STRIP else 0.9)
-    s.text(
-        LEFT,
-        frag.bottom + 24,
-        "Page p lies in bank p % 8, so q, k and v of a head",
-        12,
-        c["mute"],
-    )
-    s.text(
-        LEFT,
-        frag.bottom + 42,
-        "are in two banks: of head 121, D2 and D3.",
-        12,
-        c["mute"],
-    )
-
-    # the head, larger
-    x0, side = frag.right + 26, 23
-    s.text(x0, y + 98, f"head {HEAD} of {PLAN['heads']}", 12, None, True)
-    s.text(x0 + 98, y + 98, f"on cores {cores[0]} and {cores[1]}", 12, c["mute"])
-    gx, gy = x0 + 76, top + 62
-    wide = PLAN["keys"] * side
-    for k in range(PLAN["keys"]):
-        s.rect(gx + k * side, top + 18, side - 2, 24, c[KV][1], c[KV][0], rx=2)
-        s.text(
-            gx + k * side + side / 2 - 1, top + 34, str(k), 12, None, anchor="middle"
-        )
-    s.text(gx, top + 11, "k and v, a block of 8 key tiles, 64 KB", 12, c[KV][0], True)
-    for at, some in ((0, 3), (3, 3), (6, 2)):  # the steps through Dst
-        a, b = gx + at * side + 2, gx + (at + some) * side - 4
-        s.line(a, top + 50, b, top + 50, KV, 1.6, head=False)
-        s.line((a + b) / 2, top + 50, (a + b) / 2, gy - 2, KV, 1.8)
-    for row, core in enumerate(owners()):
-        ry = gy + row * side
-        mine = core == cores[0]
-        s.rect(x0 + 44, ry, side, side - 2, c[Q][1], c[Q][0], rx=2)
-        s.text(x0 + 40, ry + 16, f"q {row}", 12, c[Q][0], True, anchor="end")
-        for k in range(PLAN["keys"]):
-            fill = c[S][1] if mine else c[S][2]
-            s.rect(gx + k * side, ry, side - 2, side - 2, fill, c[S][0], rx=2, sw=0.7)
-        s.line(gx + wide, ry + 11.5, gx + wide + 13, ry + 11.5, S, 1.6)
-        s.rect(gx + wide + 16, ry, side, side - 2, c[S][0], rx=2)
-        s.text(gx + wide + 47, ry + 16, str(core), 12, None, mine)
-    s.text(END + 8, gy - 8, "core", 12, c["mute"], anchor="end")
-    s.text(gx + wide + 16, gy - 8, "out", 12, c[S][0], True)
-    s.text(
-        x0,
-        gy + 8 * side + 18,
-        "Three key tiles at a time meet a row. The sum under",
-        12,
-        c["mute"],
-    )
-    s.text(
-        x0,
-        gy + 8 * side + 36,
-        "its softmax is the row's, so no core waits for it.",
-        12,
-        c["mute"],
-    )
-    return height
 
 
 def tiles(s, x, y, names, hue, shade=1, side=44):
@@ -396,14 +260,6 @@ def micro(us):
 
 
 FIGURES = {
-    "attention-rows": (
-        panel_rows,
-        "How the rows of queries of an attention are dealt to the cores",
-        [
-            (Q, "queries, read by their core"),
-            (KV, "keys and values, read by one, cast to both"),
-        ],
-    ),
     "attention-registers": (
         panel_registers,
         "Scores made, used and forgotten in the registers",
