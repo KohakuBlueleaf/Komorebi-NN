@@ -27,6 +27,7 @@
 #include "kernels/plan/recode.hpp"
 #include "kernels/plan/reduce.hpp"
 #include "kernels/plan/scan.hpp"
+#include "kernels/plan/solve.hpp"
 #include "kernels/plan/scatter.hpp"
 #include "kernels/plan/sort.hpp"
 #include "kernels/plan/window.hpp"
@@ -722,6 +723,7 @@ namespace knn {
             case Call::scan:
             case Call::nonzero:
             case Call::nms:
+            case Call::solve:
             case Call::max_pool:
             case Call::weigh:
             case Call::map:
@@ -2169,6 +2171,20 @@ namespace knn {
             [&](Views& see, const plan::Card& at, Commands& commands) {
                 plan::plan_sort(
                     see(in), dim, descending, see(values), see(places), at, commands
+                );
+            });
+    }
+
+    void CardDevice::solve(
+        const Operand& a, const Operand& b, bool upper, bool unit, const Tensor& out
+    ) {
+        static_assert(kSolveRows == nn::kSolveMost);
+        run("solve",
+            {a.base, b.base, out},
+            CallKey::of(upper, unit, a, b, out),
+            [&](Views& see, auto&... at) {
+                plan::plan_solve(
+                    see(a), see(b), upper, unit, see(out), at...
                 );
             });
     }

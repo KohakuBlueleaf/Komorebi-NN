@@ -438,6 +438,8 @@ namespace knn {
         Tensor nonzero(const Input& in);
         // Of `boxes` [4, n] fp32 in order, which stay (Device::nms): [n], i32.
         Tensor nms(const Input& boxes, double threshold);
+        // X of a X = b, of b's shape, a triangular: Device::solve().
+        Tensor solve(const Input& a, const Input& b, bool upper, bool unit);
 
         // ---- random ----
 

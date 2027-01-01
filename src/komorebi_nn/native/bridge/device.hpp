@@ -93,8 +93,11 @@ namespace knn {
         sort,
         nonzero,
         nms,
+        solve,
         count_
     };
+
+    constexpr int64_t kSolveRows = 64;  // the most of a system that solve() takes
 
     // Whether the cards have a kernel for `call`: the one list, also for the host
     // device, which has them all and tells where a card would raise.
@@ -619,6 +622,12 @@ namespace knn {
         // [n] i32: 1 where no earlier box that stays overlaps it more than `threshold`.
         virtual void nms(
             const Operand& boxes, double threshold, const Tensor& flags
+        ) = 0;
+        // out = X of a X = b, a [.., n, n] triangular, n at most kSolveRows, all fp32.
+        // a's batch is b's, or 1 in some dims; its other triangle, and with `unit` its
+        // diagonal, hold anything.
+        virtual void solve(
+            const Operand& a, const Operand& b, bool upper, bool unit, const Tensor& out
         ) = 0;
         // `in` written to `out`, of its shape and placement: one is a block float, the
         // other a bf16 or fp32. A block float rounds to nearest, ties to even; back it

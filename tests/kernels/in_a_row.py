@@ -214,6 +214,19 @@ def running(draw):
     return f"cumprod along {dim}", shape, [sizes], call
 
 
+def triangular(draw):
+    """The same of triangular systems: few matrices, and more than there are cores."""
+    shape = (draw.of(1, draw.upto(9), 300), draw.upto(64), draw.upto(200))
+    upper, unit = draw.of(False, True), draw.of(False, True)
+    a = torch.randn(shape[0], shape[1], shape[1]) / 64 + 2 * torch.eye(shape[1])
+
+    def call(x, a):
+        how = {"upper": upper, "unitriangular": unit}
+        return torch.linalg.solve_triangular(a, x, **how)
+
+    return f"solve_triangular{' upper' * upper}", shape, [a], call
+
+
 def best(draw):
     """The same of a topk of a few long lines or of many short ones: its values, and
     what lies at its places."""
@@ -337,6 +350,7 @@ KINDS = {
     "attention": attention,
     "reduction": reduction,
     "running sum": running,
+    "triangular solve": triangular,
     "topk": best,
     "norm": normalisation,
     "pool": pooling,

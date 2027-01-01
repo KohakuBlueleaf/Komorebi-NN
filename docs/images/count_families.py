@@ -27,7 +27,7 @@ ORDER = {
     "product": ("matmul", "conv"),
     "normalize": ("normalize", "softmax"),
     "sort": ("sort",),
-    "scan": ("scan", "max_pool"),
+    "scan": ("scan", "max_pool", "solve"),
     "scatter": ("scatter",),
     "reduce": ("reduce",),
     "map": ("map",),

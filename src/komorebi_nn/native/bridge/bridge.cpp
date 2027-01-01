@@ -4135,6 +4135,43 @@ namespace knn {
         return flags;
     }
 
+    Tensor Bridge::solve(const Input& a, const Input& b, bool upper, bool unit) {
+        const Dims &shape = b.shape(), &factors = a.shape();
+        const int row = shape.size() - 2;
+        require(
+            factors.size() == shape.size() && shape[row] <= kSolveRows,
+            "solve: shapes that it does not take"
+        );
+        std::vector<Way> ways;
+        for (int i = 0; i < shape.size(); ++i) {  // all but the rows are independent
+            if (i != row && shape[i] >= cards_) {
+                const Placement at = Placement::split(i);
+                ways.push_back(
+                    {{i < row ? beside(factors, at) : kSame, at}, at, share(shape[i])}
+                );
+            }
+        }
+        ways.push_back({{kSame, kSame}, kSame});
+        const auto made = static_cast<double>(bytes_of(DType::fp32, shape.count()));
+        // a product of half of a with b, as the vector unit does it
+        constexpr double kTimesSlower = 10;
+        const double work = kTimesSlower * shape.count() * shape[row] / 2;
+        const double bytes = 2 * made + bytes_of(a.dtype(), factors.count());
+        const Input inputs[] = {a, b};
+        const Way way = choose(ways, inputs, seconds(bytes, work), made);
+        const Tensor out = fresh(DType::fp32, shape, way.out);
+        if (out.count()) {
+            device_->solve(
+                operand(a, way.inputs[0], Call::solve, 0),
+                operand(b, way.inputs[1], Call::solve, 1),
+                upper,
+                unit,
+                out
+            );
+        }
+        return out;
+    }
+
     // ---- random ----
 
     uint64_t Bridge::random_count(const Dims& shape, bool shares) {

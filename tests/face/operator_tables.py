@@ -86,7 +86,6 @@ MISSING = {
     "chalf",
     "cholesky",  # of torch before 2.15, as "qr"
     "cholesky_inverse",
-    "cholesky_solve",
     "geqrf",
     "grid_sampler_2d",
     "hash_tensor",
@@ -127,7 +126,6 @@ MISSING = {
     "linalg.polar",
     "linalg.qr",
     "linalg.slogdet",
-    "linalg.solve_triangular",
     "linalg.svd",
     "linalg.svdvals",
     "linalg.tensorinv",
@@ -173,7 +171,6 @@ MISSING = {
     "to_sparse",
     "torch.ops.aten._scaled_dot_product_flash_attention_for_cpu",
     "qr",
-    "triangular_solve",
     # of integers
     "nn.functional.avg_pool1d",
     "nn.functional.avg_pool2d",

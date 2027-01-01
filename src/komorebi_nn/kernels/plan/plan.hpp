@@ -43,7 +43,8 @@ namespace nn::plan {
         attention_long_backward,
         move_pages,   // the map's movers alone
         move_uneven,  // blocks, by tables
-        recode
+        recode,
+        solve
     };
 
     constexpr uint32_t kCoresAtMost = 256;  // of a card: a share is pages * a rank

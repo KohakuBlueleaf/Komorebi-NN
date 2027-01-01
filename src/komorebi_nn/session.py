@@ -69,6 +69,7 @@ KERNELS = [
     "map",  # of whole pages: what the movers do alone
     "uneven_blocks",
     "recode",
+    "solve",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
 # The arena is one stretch of every bank whatever its page. Komorebi's own transfers

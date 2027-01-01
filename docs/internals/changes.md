@@ -58,6 +58,9 @@ over: the tinygrad device, the command line tools.
 - `x.data = y` works between the CPU and tt, so `module.to()` keeps its parameters the same objects and the offloading
   of diffusers and accelerate runs; `torch.accelerator` works on tt.
 - `torch.linalg.solve` runs on the device, some calls a column: for the small systems of samplers.
+- `torch.linalg.solve_triangular` has a kernel, with gradients, and with it `torch.triangular_solve` and
+  `torch.cholesky_solve` run: what the gated delta layers of Qwen 3-Next, Qwen 3.5 and OLMo hybrid stop on without it. It
+  also takes bf16, which torch's CPU refuses: the system is solved in fp32 and the result rounded. complex64 is refused.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
 - `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
   is the device's attention kernel. A call the kernel does not take (on the cards: a mask of a row a query beside
@@ -103,7 +106,7 @@ the inner call its two tensors the wrong way round.
 ## Not there
 
 [operators.md](operators.md) lists what raises `NotImplementedError`, written by a script that tries torch's own table of
-operators: matrix decompositions and solvers but `torch.linalg.solve` (without a gradient), most special polynomials and many operators
+operators: matrix decompositions and solvers but `torch.linalg.solve` (without a gradient) and the triangular ones, most special polynomials and many operators
 on complex64. `KOMOREBI_NN_CPU_FALLBACK=1` runs a missing operator on the CPU and `fallback_counts()` says which; on the
 host device it counts what a card would lack. Sparse, quantized and nested tensors and the float8 dtypes are not held,
 also not with the fallback.

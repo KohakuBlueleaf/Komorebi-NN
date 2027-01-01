@@ -238,6 +238,7 @@ namespace knn::face {
         whole<at::_ops::threshold>(m, &made::threshold);
         whole<at::_ops::threshold_backward>(m, &made::threshold_backward);
         whole<at::_ops::topk>(m, &made::topk_symint);
+        whole<at::_ops::triangular_solve>(m, &made::triangular_solve);
         whole<at::_ops::tril>(m, &made::tril_symint);
         whole<at::_ops::triu>(m, &made::triu_symint);
         whole<at::_ops::trunc>(m, &made::trunc);

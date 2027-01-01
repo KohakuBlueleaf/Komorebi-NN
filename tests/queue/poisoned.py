@@ -454,6 +454,27 @@ def places(draw):
     return f"nonzero {sizes}", [x], lambda x: [(x > 0).nonzero()]
 
 
+def solves(draw):
+    """Triangular systems, in tiles of their own or not, lying as they are or turned."""
+    lead = draw.choice(([], [3], [2, 5]))
+    n, width = draw.choice((1, 30, 32, 50, 64, 100)), draw.choice((1, 33, 128, 200))
+    dtype, upper, unit = floats(draw), draw.random() < 0.5, draw.random() < 0.5
+    a = values([*lead, n, n], dtype) / 64 + torch.eye(n, dtype=dtype)
+    turned = draw.random() < 0.5
+
+    def call(a, b):
+        a = a.mT if turned else a
+        how = {"upper": upper, "unitriangular": unit}
+        if a.device.type == "cpu":  # which has it for wider floats only
+            wide = torch.promote_types(a.dtype, F32)
+            x = torch.linalg.solve_triangular(a.to(wide), b.to(wide), **how)
+            return [x.to(a.dtype)]
+        return [torch.linalg.solve_triangular(a, b, **how)]
+
+    what = f"solve_triangular {[*lead, n, width]}{' upper' * upper}{' unit' * unit}"
+    return what + " turned" * turned, [a, values([*lead, n, width], dtype)], call
+
+
 def pools(draw):
     sizes = [2, draw.choice((1, 3, 32, 40)), *shape(draw, 2, sizes=(8, 15, 16, 33, 64))]
     k, last = draw.choice((2, 3)), draw.random() < 0.5
@@ -550,6 +571,7 @@ FAMILIES = {
     "scan": scans,
     "tile scan": tile_scans,
     "nonzero": places,
+    "solve": solves,
     "pool": pools,
     "resize": resizings,
     "shuffle": shuffles,

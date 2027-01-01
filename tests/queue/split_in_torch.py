@@ -97,6 +97,12 @@ def attention(q, k, v):
     return F.scaled_dot_product_attention(q, k, v, is_causal=q.shape[2] > 1)
 
 
+def solved(x, a, left):
+    """Against a triangle of a's: at least 1 on the diagonal, the rest small."""
+    a = a.tril(-1) / 64 + (1 + a.abs()).tril().triu()
+    return torch.linalg.solve_triangular(a, x, upper=False, left=left)
+
+
 def resized(x, mode):
     corners = {} if mode == "nearest" else {"align_corners": False}
     return F.interpolate(x, scale_factor=2, mode=mode, **corners)
@@ -128,6 +134,11 @@ ROWS = {
     "cumsum, last": (nothing, lambda x: x.cumsum(-1)),
     "cumprod": (nothing, lambda x: (1 + x / 64).cumprod(-1)),
     "cummax": (nothing, lambda x: x.cummax(1).values),
+    "solve_triangular": (weights(("0", "1", "1")), lambda x, a: solved(x, a, True)),
+    "solve_triangular, right": (
+        weights(("0", "2", "2")),
+        lambda x, a: solved(x, a, False),
+    ),
     "sort, last": (nothing, lambda x: x.sort(stable=True, dim=-1).values),
     "sort, first": (nothing, lambda x: x.sort(stable=True, dim=0).values),
     "topk 5": (nothing, lambda x: largest(x, 5)),

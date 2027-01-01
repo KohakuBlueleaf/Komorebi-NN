@@ -1,5 +1,7 @@
-// Systems of linear equations, as schedulers solve small ones: LU with row exchanges,
-// a few calls a column.
+// Systems of linear equations: triangular ones by a kernel of their own; others as
+// schedulers solve small ones, LU with row exchanges, a few calls a column.
+#include <ATen/native/LinearAlgebraUtils.h>
+
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -143,9 +145,115 @@ namespace knn::face {
             return {out, lu, pivots, info};
         }
 
+        // ---- triangular ----
+
+        // X of A X = B, both of one rank, B's batch that of the result.
+        T solved(const T& A, const T& B, bool upper, bool unit) {
+            const int64_t n = B.size(-2);
+            if (n <= kSolveRows) {
+                return make(bridge().solve(input(A), input(B), upper, unit), B.scalar_type());
+            }
+            // Halves, of whole blocks: the second one's rows less the first one's part.
+            const int64_t top = (n + 2 * kSolveRows - 1) / (2 * kSolveRows) * kSolveRows;
+            const int64_t rest = n - top;
+            const auto block = [&](int64_t row, int64_t column) {
+                return (
+                    A.narrow(-2, row, row ? rest : top)
+                        .narrow(-1, column, column ? rest : top)
+                );
+            };
+            const T above = B.narrow(-2, 0, top), below = B.narrow(-2, top, rest);
+            if (upper) {
+                const T last = solved(block(top, top), below, upper, unit);
+                const T left = above - at::matmul(block(0, top), last);
+                return at::cat({solved(block(0, 0), left, upper, unit), last}, -2);
+            }
+            const T first = solved(block(0, 0), above, upper, unit);
+            const T left = below - at::matmul(block(top, 0), first);
+            return at::cat({first, solved(block(top, top), left, upper, unit)}, -2);
+        }
+
+        T solve_triangular(
+            const T& A, const T& B, bool upper, bool left, bool unit
+        ) {
+            at::native::checkInputsSolver(A, B, left, "linalg.solve_triangular");
+            TORCH_CHECK(
+                A.scalar_type() == B.scalar_type(),
+                "linalg.solve_triangular: Expected A and B to have the same dtype, but "
+                "found A of type ",
+                A.scalar_type(),
+                " and B of type ",
+                B.scalar_type(),
+                " instead"
+            );
+            at::native::checkFloatingOrComplex(A, "linalg.solve_triangular");
+            if (A.is_complex()) {
+                unsupported("linalg.solve_triangular in complex64");
+            }
+            if (A.scalar_type() == at::kBFloat16 || A.scalar_type() == at::kHalf) {
+                // which torch's CPU refuses: as fp32, and only X is rounded
+                return solve_triangular(
+                           A.to(at::kFloat), B.to(at::kFloat), upper, left, unit
+                )
+                    .to(A.scalar_type());
+            }
+            if (!left) {  // X A = B is A^T X^T = B^T
+                return solve_triangular(A.mT(), B.mT(), !upper, true, unit)
+                    .mT()
+                    .contiguous();
+            }
+            const auto batch = (
+                at::infer_size(
+                    A.sizes().slice(0, A.dim() - 2), B.sizes().slice(0, B.dim() - 2)
+                )
+            );
+            auto sizes = batch;
+            sizes.insert(sizes.end(), B.sizes().end() - 2, B.sizes().end());
+            if (c10::multiply_integers(sizes) == 0) {
+                return at::empty(sizes, B.options());
+            }
+            T factors = A;
+            while (factors.dim() < static_cast<int64_t>(sizes.size())) {
+                factors = factors.unsqueeze(0);
+            }
+            return solved(factors, B.expand(sizes), upper, unit);
+        }
+
+        std::tuple<T&, T&> triangular_solve_out(
+            const T& B, const T& A, bool upper, bool transpose, bool unit, T& X, T& M
+        ) {
+            if (A.is_complex()) {
+                unsupported("triangular_solve in complex64");
+            }
+            give(
+                X,
+                solve_triangular(
+                    transpose ? A.mT() : A, B, upper != transpose, true, unit
+                )
+            );
+            give(M, A.expand(M.sizes()));
+            return {X, M};
+        }
+
+        // X of A X = B from A's factor: L L^T, or U^T U.
+        T cholesky_solve(const T& B, const T& factor, bool upper) {
+            if (B.is_complex()) {
+                unsupported("cholesky_solve in complex64");
+            }
+            const T turned = factor.mT();
+            const T first = (
+                solve_triangular(upper ? turned : factor, B, false, true, false)
+            );
+            return solve_triangular(upper ? factor : turned, first, true, true, false);
+        }
+
     }  // namespace
 
     KNN_OPS(m) {
+        op(m, "linalg_solve_triangular", &solve_triangular);
+        op_out(m, "linalg_solve_triangular.out", &solve_triangular);
+        op(m, "triangular_solve.X", &triangular_solve_out);
+        op(m, "_cholesky_solve_helper", &cholesky_solve);
         op(m, "_linalg_solve_ex.result", &solve_out);
     }
 

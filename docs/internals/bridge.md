@@ -299,6 +299,7 @@ view in its `Input`. `into` names a map writing in place.
 | scan | `cumsum` |
 | scan, gather and map | `masked_scatter` |
 | sort | `sort` `topk` |
+| solve, and with more than 64 rows matmul between two halves | `linalg_solve_triangular` `triangular_solve` `_cholesky_solve_helper` |
 | nonzero | `nonzero` |
 | sort, nms and nonzero | torchvision's `nms` |
 | gather and reduce | torchvision's `roi_align` |

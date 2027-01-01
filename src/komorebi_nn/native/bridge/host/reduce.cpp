@@ -459,4 +459,40 @@ namespace knn::host {
         upload(stays.data(), flags);
     }
 
+    void HostDevice::solve(
+        const Operand& a, const Operand& b, bool upper, bool unit, const Tensor& out
+    ) {
+        count("solve");
+        tell(Call::solve);
+        const int rank = b.shape.size();
+        for (int c = 0; c < cards_; ++c) {
+            const Dims& shape = b.local(c);
+            const int64_t n = shape[rank - 2], m = shape[rank - 1];
+            const std::vector<double> A = read(a, c);
+            std::vector<double> x = read(b, c);
+            const Dims steps = spread(a.local(c), [&] {
+                Dims all = shape;
+                all[rank - 1] = n;
+                return all;
+            }());
+            Dims systems = shape;
+            systems[rank - 2] = systems[rank - 1] = n && m ? 1 : 0;
+            each<2>(systems, {steps, shape.strides()}, [&](int64_t, auto at) {
+                const double* const f = A.data() + at[0];
+                double* const v = x.data() + at[1];
+                for (int64_t turn = 0; turn < n; ++turn) {
+                    const int64_t i = upper ? n - 1 - turn : turn;
+                    for (int64_t j = 0; j < m; ++j) {
+                        double& to = v[i * m + j];
+                        for (int64_t k = upper ? i + 1 : 0; k < (upper ? n : i); ++k) {
+                            to -= f[i * n + k] * v[k * m + j];
+                        }
+                        to = unit ? to : to / f[i * n + i];
+                    }
+                }
+            });
+            store(out, cards_, c, x);
+        }
+    }
+
 }  // namespace knn::host
