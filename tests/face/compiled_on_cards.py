@@ -84,6 +84,20 @@ def joined(x):
     return y, y[:, 1:3], y.transpose(-1, -2)
 
 
+class Placed(nn.Module):
+    """A rotary embedding of a linear's heads: maps that wait for one product."""
+
+    def __init__(self):
+        super().__init__()
+        self.project = nn.Linear(64, 64)
+
+    def forward(self, x):
+        h = self.project(x).unflatten(-1, (4, 16)).transpose(1, 2)
+        angle = x[:, None, :, :16]
+        a, b = h.chunk(2, -1)
+        return h * angle.cos() + torch.cat((-b, a), -1) * angle.sin()
+
+
 def scaled(x):
     """Maps in a row: one between them read again later, one broadcast, one on
     integers and truths."""
@@ -316,6 +330,8 @@ CASES = {
     "dropouts": (Dropouts, [(4, 16, 64)], False),
     "dropouts, trained": (Dropouts, [(4, 16, 64)], True),
     "joined": (lambda: joined, [(4, 16, 64)], False),
+    "one token placed": (Placed, [(4, 1, 64)], False),
+    "tokens placed": (Placed, [(4, 16, 64)], False),
     "scaled": (lambda: scaled, [(4, 16, 64)], False),
     "functions of two overlays": (lambda: special, [(4, 16, 64)], False),
     "written after a map": (lambda: rewritten, [(4, 16, 64)], False),
