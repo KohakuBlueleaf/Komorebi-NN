@@ -25,6 +25,8 @@ namespace knn {
             std::vector<Place> places;
             // Words that are others at each replay: `slot` is its place in those given.
             std::vector<Place> given;
+            // With Command::early: that operand waits for the steps so many before.
+            std::vector<uint8_t> early;
         };
 
         struct Named {
@@ -59,8 +61,8 @@ namespace knn {
         std::vector<Step> steps;
         std::vector<uint64_t> inside;  // bytes of that storage
 
-        // Sets `offset`, `inside` and `after`: a value's room is used again once its
-        // last reader is given, by a call that waits for it.
+        // Sets `offset`, `inside`, `after` and `early`: a value's room is used again
+        // once its last reader is given, by a call that waits for it.
         void lay_out();
     };
 

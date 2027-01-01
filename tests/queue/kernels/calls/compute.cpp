@@ -1,4 +1,4 @@
-// The test's calls: ADD adds the pages of its two buffers in fp32.
+// The test's calls: ADD and TAKE add the pages of its two buffers in fp32.
 #include <stdint.h>
 
 #include "api/compute/cb_api.h"
@@ -10,7 +10,7 @@
 #include "komorebi/device/core/km_program.hpp"
 
 void km_program(km::Compute& compute, const km_command_t& command) {
-    if (km::handler(command) != CALL_ADD) {
+    if (km::handler(command) != CALL_ADD && km::handler(command) != CALL_TAKE) {
         return;
     }
     const km::Partition mine = (

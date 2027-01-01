@@ -58,6 +58,8 @@ namespace {
         uint32_t number = 0;  // the dispatcher's for it
         int slow = 0;         // turns it still sleeps
         std::vector<uint8_t> out;
+        bool read = false;  // of CALL_TAKE, its operand
+        std::vector<uint8_t> operand;
         uint32_t result = 0;
         bool late = false;
     };
@@ -94,6 +96,53 @@ namespace {
     // The list of a send; read only by one that has one.
     const nn::Stretch* pieces(const km_command_t& c) {
         return reinterpret_cast<const nn::Stretch*>(blocks + c.a7 % sizeof(blocks));
+    }
+
+    bool takes(const km_command_t& c) {
+        return c.hdr >> 24 == 0 && (c.hdr & 0xFF) == CALL_TAKE;
+    }
+
+    const uint32_t* words_of(const km_command_t& c) {
+        return reinterpret_cast<const uint32_t*>(blocks + c.a7);
+    }
+
+    // The bytes of each bank, first and end, that a command writes on this card.
+    std::pair<uint64_t, uint64_t> written(const km_command_t& c) {
+        const uint32_t program = c.hdr >> 24, handler = c.hdr & 0xFF;
+        const auto span = [](uint64_t at, uint64_t first, uint64_t n, uint64_t bytes) {
+            const uint64_t end = (first + n + sim->banks - 1) / sim->banks;
+            return std::pair{at + first / sim->banks * bytes, at + end * bytes};
+        };
+        if (handler == KM_HANDLER_PULL) {
+            return span(c.a0, c.a2, c.a3, c.a1);
+        }
+        if (takes(c)) {
+            return span(words_of(c)[0], 0, words_of(c)[1], CALL_PAGE);
+        }
+        const bool fills = (
+            program != 1 && program != 2 &&
+            (handler == CALL_FILL || handler == CALL_ADD || handler == CALL_SUM)
+        );
+        return fills ? span(c.a0, 0, c.a1, CALL_PAGE) : std::pair<uint64_t, uint64_t>{};
+    }
+
+    // CALL_TAKE reads its operand, with the commands before it still under way.
+    void read_operand(size_t at) {
+        Job& job = jobs[at];
+        const uint32_t* const words = words_of(job.command);
+        const uint64_t first = words[3];
+        const uint64_t end = (
+            first + (words[1] + sim->banks - 1) / sim->banks * CALL_PAGE
+        );
+        bool unwritten = false;
+        for (size_t i = 0; i < at; ++i) {
+            const auto [from, to] = written(jobs[i].command);
+            unwritten |= from < end && first < to;
+        }
+        sim->sooner = sim->sooner + (at != 0);
+        sim->unwritten = sim->unwritten + unwritten;
+        job.operand = read(sim->card, words[3], CALL_PAGE, 0, words[1]);
+        job.read = true;
     }
 
     // The bytes a command writes, from memory as it is now.
@@ -149,6 +198,14 @@ namespace {
             const auto other = read(sim->card, c.a3, CALL_PAGE, 0, c.a1);
             auto* to = reinterpret_cast<float*>(job.out.data());
             const auto* from = reinterpret_cast<const float*>(other.data());
+            for (size_t i = 0; i < job.out.size() / 4; ++i) {
+                to[i] += from[i];
+            }
+        } else if (handler == CALL_TAKE) {
+            const uint32_t* const words = words_of(c);
+            job.out = read(sim->card, words[2], CALL_PAGE, 0, words[1]);
+            auto* to = reinterpret_cast<float*>(job.out.data());
+            const auto* from = reinterpret_cast<const float*>(job.operand.data());
             for (size_t i = 0; i < job.out.size() / 4; ++i) {
                 to[i] += from[i];
             }
@@ -209,9 +266,12 @@ namespace {
         for (
             uint64_t p = second ? pages / 2 : 0; p < (second ? pages : pages / 2); ++p
         ) {
-            const nn::PageAt to = send
-                ? nn::place_of(c, pieces(c), true, p, 1)
-                : nn::PageAt{c.a0, static_cast<uint32_t>(first + p), 1};
+            const nn::PageAt to = send ? nn::place_of(c, pieces(c), true, p, 1)
+                                       : nn::PageAt{
+                                             takes(c) ? words_of(c)[0] : c.a0,
+                                             static_cast<uint32_t>(first + p),
+                                             1
+                                         };
             std::memcpy(
                 page(send ? c.a3 : sim->card, to.address, bytes, to.page),
                 &job.out[p * bytes],
@@ -221,17 +281,19 @@ namespace {
     }
 
     // As the kernels do (nn::enter): whether a command that this one names is not done.
-    bool waits(const Job& job) {
+    // early: as nn::wait_early.
+    bool waits(const Job& job, bool early = false) {
         const km_command_t& c = job.command;
         const uint32_t handler = c.hdr & 0xFF, program = c.hdr >> 24;
         const bool chains = (
             program == 2 ||
             (
-                program == 0 && handler >= CALL_FILL && handler <= CALL_ALONE &&
+                program == 0 && handler >= CALL_FILL && handler <= CALL_TAKE &&
                 handler != CALL_STAMP
             )
         );
-        for (uint32_t bits = chains ? c.a5 : 0; bits != 0; bits &= bits - 1) {
+        const uint32_t named = early && (c.a4 & 1) != 0 ? c.a4 & ~1u : c.a5;
+        for (uint32_t bits = chains ? named : 0; bits != 0; bits &= bits - 1) {
             const uint32_t before = (
                 km::sequence_before(job.number, __builtin_ctz(bits))
             );
@@ -257,6 +319,16 @@ namespace {
         if (job.slow > 0) {
             --job.slow;
             return;
+        }
+        if (job.step == 0 && takes(job.command) && !job.read && !waits(job, true)) {
+            const bool begins = own == 0 &&
+                std::none_of(jobs.begin(), jobs.begin() + at, [](const Job& one) {
+                    return (one.command.hdr & 0xFF) == KM_HANDLER_LOAD;
+                });
+            if (begins) {
+                read_operand(at);
+                return;
+            }
         }
         if (job.step == 0 && waits(job)) {
             return;
@@ -300,6 +372,9 @@ namespace {
             own = theirs;
         }
         if (job.step == 0) {
+            if (takes(job.command) && !job.read) {
+                read_operand(at);
+            }
             look(job);
         } else if (job.step < 3) {
             write(job, job.step == 2);

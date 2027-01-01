@@ -74,6 +74,9 @@ program of a load at once: as three programs, each with its own slots, they took
   `ahead.cpp` runs this order too, with cores that write into one another's arena. A product's movers
   do so as well: both find their seat, their routes and their first chunk ahead of the wait, and
   `make_chunks` is told by its caller how to wait.
+- One operand may be read sooner: the planner names it (`Command::early`), and `nn::wait_early` waits for its writers
+  alone ([queue.md](queue.md)). Until `nn::wait_before` has come back only its pages are read, into the command's own
+  room. `km::wait_left` looks whether every read of its NoC has landed, so the second wait ends no sooner than these.
 - A program is loaded only when every buffer is even, so the handler `settle` comes before the
   load of a class of the user's own, the one place where a program changes in a session
   ([queue.md](queue.md)).

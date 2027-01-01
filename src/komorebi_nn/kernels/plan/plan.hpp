@@ -66,6 +66,9 @@ namespace nn::plan {
         // A kernel says so whose cores go by their rank in the command alone and write
         // to no other core: the queue may begin it at any core. Never where exclusive.
         bool anywhere = false;
+        // Which of `reads` a mover reads before the rest of what this command waits for
+        // is done (nn::wait_early). -1: none.
+        int early = -1;
     };
 
     // A storage and how its shape's elements lie in it.

@@ -53,6 +53,12 @@ def test_every_command_ends_and_reads_what_was_written(ahead):
         ("sent", "still in use"),
         # a page is read before the commands that it waits for are left
         ("early", "read before it is written"),
+        # an operand is read before its own writer is left
+        ("operand", "an operand is read before it is written"),
+        # mover A reads it into room that the command before still uses
+        ("claims", "still in use"),
+        # mover B does, for it ended that command before compute had left the room
+        ("joins", "still in use"),
         # a core writes to others that have not left the commands before
         ("casts", ""),
         # a word that others count up is cleared at the command's begin

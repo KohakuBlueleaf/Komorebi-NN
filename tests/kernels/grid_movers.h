@@ -6,7 +6,7 @@
 constexpr uint32_t noc_index = CPU == 3 ? 0 : 1;
 
 struct km_command_t {
-    uint32_t sequence = 0, a5 = 0, a6 = 0, a7 = 0, a8 = 0;
+    uint32_t sequence = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0, a8 = 0;
 };
 
 inline grid::Noc& my_noc() {

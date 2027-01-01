@@ -92,6 +92,9 @@ namespace knn {
         // Its cores go by their rank in it alone and write to no other core: a small
         // one may begin at any core. Only for a kernel that says so (plan::Command).
         bool anywhere = false;
+        // Which of the call's reads its cores read before the rest of what they wait
+        // for is done (KNQ_A_EARLY). -1: none.
+        int early = -1;
         std::array<uint32_t, 10> args{};
         // at most KNQ_BLOCK_WORDS words the cores read as the command's block, whose
         // address and length take the place of args 7 and 8
@@ -318,6 +321,7 @@ namespace knn {
             std::vector<uint64_t> numbers;
             std::vector<std::vector<uint32_t>> blocks;
             std::vector<std::optional<Command>> commands;
+            std::vector<Uses> early;
         };
 
         // A thread's Scratch, its own as long as this lives: a wait inside may run
@@ -329,7 +333,8 @@ namespace knn {
         );
 
         // The device's own program is back on the cores before the call, unless it is
-        // `of_turn`, of own() or put_back().
+        // `of_turn`, of own() or put_back(). early: with `after` given, what each
+        // card's command waits for with the operand it reads early; none: with `after`.
         uint64_t give(
             const char* name,
             std::span<const Named> reads,
@@ -338,7 +343,8 @@ namespace knn {
             bool crosses,
             std::optional<Uses>& after,
             Lock& lock,
-            bool of_turn = false
+            bool of_turn = false,
+            std::span<const Uses> early = {}
         );
         // Gives the load of the device's own program, where a class's stands.
         void put_back(Lock& lock);
@@ -356,6 +362,7 @@ namespace knn {
             uint32_t lines,
             uint64_t call,
             uint32_t after,
+            uint32_t early,
             uint32_t cards,
             const Command* command,
             const Stand& stand,

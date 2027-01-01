@@ -43,7 +43,15 @@ def calls_program(number=0):
             "fp32_dest_acc_en": True,
             "unpack_to_dest_mode": dict.fromkeys((0, 1), "UnpackToDestFp32"),
         },
-        handlers={"fill": 1, "add": 2, "fail": 3, "hang": 4, "sum": 5, "stamp": 6},
+        handlers={
+            "fill": 1,
+            "add": 2,
+            "fail": 3,
+            "hang": 4,
+            "sum": 5,
+            "stamp": 6,
+            "take": 8,
+        },
     )
 
 

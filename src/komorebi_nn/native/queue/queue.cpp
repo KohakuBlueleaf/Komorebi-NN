@@ -546,10 +546,11 @@ namespace knn {
         };
         const size_t cards = cards_.size();
         Lent room;
-        auto& [reads, writes, numbers, blocks, commands] = *room.operator->();
+        auto& [reads, writes, numbers, blocks, commands, early] = *room.operator->();
         numbers.resize(list.steps.size());
         blocks.resize(cards);
         commands.resize(cards);
+        early.resize(cards);
         const auto name_all = [&](
             const std::vector<Recording::Named>& from, std::vector<Named>& named
         ) {
@@ -583,12 +584,25 @@ namespace knn {
             }
             name_all(step.reads, reads);
             name_all(step.writes, writes);
+            const auto steps_before = [&](const std::vector<uint8_t>& backs, Uses& to) {
+                for (const uint8_t back : backs) {
+                    Uses one;
+                    one.add(numbers[i - back], false);
+                    to.merge(one);
+                }
+            };
             std::optional<Uses> after = barrier_;
             after->merge(before);
-            for (const uint8_t back : step.after) {
-                Uses one;
-                one.add(numbers[i - back], false);
-                after->merge(one);
+            steps_before(step.after, *after);
+            for (size_t c = 0; c < cards; ++c) {
+                early[c] = {};
+                if (commands[c] && commands[c]->early >= 0) {
+                    const size_t k = commands[c]->early;
+                    steps_before(step.parts[c]->early, early[c]);
+                    if (!list.slots[step.reads[k].slot].inside()) {
+                        early[c].merge(reads[k].storage->writes_);
+                    }
+                }
             }
             for (size_t k = 0; k < reads.size(); ++k) {
                 if (!list.slots[step.reads[k].slot].inside()) {
@@ -604,7 +618,9 @@ namespace knn {
             current_op() = step.op;
             try {
                 numbers[i] = (
-                    give(step.name, reads, writes, commands, false, after, lock)
+                    give(
+                        step.name, reads, writes, commands, false, after, lock, false, early
+                    )
                 );
             } catch (...) {
                 current_op() = op;
@@ -646,9 +662,15 @@ namespace knn {
         bool crosses,
         std::optional<Uses>& after,
         Lock& lock,
-        bool of_turn
+        bool of_turn,
+        std::span<const Uses> early
     ) {
         for (const auto& command : commands) {
+            if (command && command->early >= static_cast<int>(reads.size())) {
+                throw Error(
+                    std::string(name) + ": it reads early what it does not name"
+                );
+            }
             if (command && command->block.size() > KNQ_BLOCK_WORDS) {
                 throw Error(
                     std::string(name) + ": a block of " +
@@ -685,7 +707,23 @@ namespace knn {
             (after->crossed > reaped_ || (crosses && after->last > reaped_))
         );
         const uint32_t cards = over_cards ? ~0u >> (32 - cards_.size()) : 0;
-        const uint32_t mask = after->last > reaped_ ? after->before(number) : 0;
+        const auto masked = [&](const Uses& uses) {
+            return uses.last > reaped_ ? uses.before(number) : 0;
+        };
+        const uint32_t mask = masked(*after);
+        // by card, from what the operand's writers are before this call is one of them
+        std::array<uint32_t, KNQ_CARDS> early_of{};
+        for (size_t c = 0; c < cards_.size(); ++c) {
+            if (commands[c] && commands[c]->early >= 0) {
+                Uses uses = barrier_;
+                if (first) {
+                    uses.merge(reads[commands[c]->early].storage->writes_);
+                } else {
+                    uses.merge(early.empty() ? *after : early[c]);
+                }
+                early_of[c] = masked(uses);
+            }
+        }
 
         Open& open = open_[number % KNQ_LINES];
         open.name = name;
@@ -734,6 +772,7 @@ namespace knn {
                 lines,
                 number,
                 mask,
+                early_of[c],
                 cards,
                 command,
                 stand,
@@ -871,6 +910,7 @@ namespace knn {
         uint32_t lines,
         uint64_t call,
         uint32_t after,
+        uint32_t early,
         uint32_t cards,
         const Command* command,
         const Stand& stand,
@@ -899,8 +939,12 @@ namespace knn {
         const bool chained = command && command->chained;
         const bool exclusive = command && command->flags & KM_FLAG_EXCLUSIVE;
         Before before;
+        uint32_t sooner = 0;  // as KNQ_A_EARLY
         if (chained) {
             before = Queue::before(card, call, after, exclusive);
+            if (command->early >= 0) {
+                sooner = Queue::before(card, call, early, false).turns | 1;
+            }
             kind |= KNQ_CHAINED;
         } else if (exclusive) {
             after = ~0u;
@@ -937,6 +981,9 @@ namespace knn {
             }
             if (chained && !command->bare) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_BEFORE, before.turns);
+                if (sooner != 0) {
+                    put(KNQ_E_ARGUMENTS + KNQ_A_EARLY, sooner);
+                }
             }
             if (flows) {
                 put(KNQ_E_ARGUMENTS + KNQ_A_FLOW, flow);

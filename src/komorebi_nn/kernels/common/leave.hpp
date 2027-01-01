@@ -9,6 +9,20 @@
 
 namespace nn {
 
+    // Until every core has left the `back`-th command before this one, for each bit
+    // `back` of `those`.
+    template <typename Core>
+    inline bool wait_for(Core& core, const km_command_t& command, uint32_t those) {
+        for (uint32_t left = those; left != 0; left &= left - 1) {
+            const uint32_t back = __builtin_ctz(left);
+            NN_SPAN_OF(kBefore, km::sequence_before(command.sequence, back));
+            if (!km::wait_left(core, command, back)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Until every core has left the commands before this one that it needs
     // (KNQ_A_BEFORE): neither mover reads an operand, casts or writes earlier, nor looks
     // at a word that other cores write.
@@ -21,14 +35,23 @@ namespace nn {
     template <typename Core>
     inline bool wait_before(Core& core, const km_command_t& command) {
         NN_SPAN_OF(kTaken, command.sequence);
-        for (uint32_t left = command.a5; left != 0; left &= left - 1) {
-            const uint32_t back = __builtin_ctz(left);
-            NN_SPAN_OF(kBefore, km::sequence_before(command.sequence, back));
-            if (!km::wait_left(core, command, back)) {
-                return false;
-            }
-        }
-        return true;
+        return wait_for(core, command, command.a5);
+    }
+
+    // Until what the operand that this command names (plan::Command::early) waits for
+    // has been left: its last writer, mostly long ago. Then its pages may be asked for,
+    // into room that is this command's, and nothing else of the above is done before
+    // wait_before(). Mover A has that room from alone() or claim() on; mover B from its
+    // first line, for it ends a command last of its core, and no other core writes to
+    // one that has left a command. Where none is named it waits for all.
+    template <typename Core>
+    inline bool wait_early(Core& core, const km_command_t& command) {
+        const bool named = (command.a4 & 1) != 0;
+        return (
+            named
+                ? wait_for(core, command, command.a4 & ~1u)
+                : wait_before(core, command)
+        );
     }
 
 #if defined(COMPILE_FOR_BRISC)

@@ -84,6 +84,12 @@ inline void leaves(const Sent& one) {
         );
         return;
     }
+    // The next command of a core may use its room at once (nn::wait_early).
+    const Shared& there = machine->cores[core_at(one.coordinate)];
+    const uint32_t after = shared->left[CPU - 3] + 1;
+    if (there.left[0] >= after || there.left[1] >= after) {
+        fail("writes to a core that has left the command");
+    }
     uint8_t* const to = on(core_at(one.coordinate), one.to);
     if (one.bytes == 0) {
         reinterpret_cast<std::atomic<uint32_t>*>(to)->fetch_add(1);
@@ -274,7 +280,7 @@ inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
 }
 
 struct km_command_t {
-    uint32_t a5, a7, a8, sequence;
+    uint32_t a5, a7, a8, sequence, a4 = 0;
 };
 
 constexpr uint32_t KM_BLOCK_BANK_SHIFT = 24;

@@ -1,10 +1,13 @@
-// The test's calls: ADD reads this core's share of both inputs; HANG never returns.
+// The test's calls: ADD reads this core's share of both inputs, TAKE too, of b what
+// has room before it waits for more than b's writers; HANG never returns.
 #include <stdint.h>
 
 #include "api/dataflow/dataflow_api.h"
 #include "calls.h"
 #include "komorebi/device/core/km_program.hpp"
 #include "komorebi/device/tensors/km_ask.hpp"
+// behind the runtime, which it takes as it is
+#include "../../../../src/komorebi_nn/kernels/common/leave.hpp"
 
 void km_program(km::Reader& reader, const km_command_t& command) {
     const uint32_t handler = km::handler(command);
@@ -33,6 +36,47 @@ void km_program(km::Reader& reader, const km_command_t& command) {
             noc_async_write_barrier();
         }
         notes[3 + 2 * command.a0] = km::wall();
+        return;
+    }
+    if (handler == CALL_TAKE) {
+        const km::Block block = reader.block(command);
+        const km::Partition mine = (
+            km::partition(
+                block.words[1], reader.me() - km::first(command), km::count(command)
+            )
+        );
+        const km::SizedTensor a(block.words[2], CALL_PAGE),
+            b(block.words[3], CALL_PAGE);
+        const auto reads = [&](const auto& from, uint32_t buffer, uint32_t page) {
+            const bool fine = (
+                reader.reserve(buffer, 1) &&
+                km::read_pages(reader, command, from, page, 1, get_write_ptr(buffer))
+            );
+            noc_async_read_barrier();
+            cb_push_back(buffer, 1);
+            return fine;
+        };
+        const uint32_t end = mine.start + mine.len;
+        const uint32_t sooner = mine.start + (mine.len < 4 ? mine.len : 4);
+        if (!nn::wait_early(reader, command)) {
+            return;
+        }
+        for (uint32_t page = mine.start; page < sooner; page++) {
+            if (!reads(b, CALL_B, page)) {
+                return;
+            }
+        }
+        if (!nn::wait_before(reader, command)) {
+            return;
+        }
+        for (uint32_t page = mine.start; page < end; page++) {
+            if (
+                !reads(a, CALL_A, page) ||
+                (page + 4 < end && !reads(b, CALL_B, page + 4))
+            ) {
+                return;
+            }
+        }
         return;
     }
     if (handler != CALL_ADD) {

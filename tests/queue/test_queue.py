@@ -116,7 +116,10 @@ def test_a_program_of_its_own_runs_alone(made, cards, idle):
         queue.own(own, int.from_bytes(value, "little"), turn % 2)
         if idle:  # the class stays on the cores until the next call
             queue.wait(queue.last())
-        queue.add(total, one, own)
+        gives = (
+            queue.take if turn % 4 < 2 else queue.add
+        )  # the class's result read early
+        gives(total, one, own)
         queue.download(total, 0, got)
         assert own.failure() is None and total.failure() is None
         assert (got.view(np.float32) == 2 * turn).all()
@@ -391,6 +394,47 @@ def test_lists_given_again_equal_the_host_reference(made, cards, first):
         queue = builds.simulated(probe, library, folder, cards, seed, bank=8 << 20)
         assert probe.lists(queue, seed, 120, 6) == ""
         assert queue.lost() == "" and queue.allocated() == 0
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+@pytest.mark.parametrize("first", [1, 2**32 - 1500])
+def test_an_operand_is_read_before_the_rest_is_done(made, cards, first):
+    """Each sum names the input that its cores read early (Command::early): call by
+    call, by kept plans and as lists (random_early.hpp), while others fill what is
+    freed.
+    It is read with commands before it under way, and never while one of them still
+    writes it, in memory that was another tensor's a moment before too."""
+    probe, library, folder = made
+    for seed in range(4):
+        lists = builds.simulated(
+            probe, library, folder, cards, 300 + seed, first, bank=1 << 19
+        )
+        assert probe.takes(lists, seed, 60, 3, False) == "" and lists.lost() == ""
+        early, unwritten = lists.sooner()
+        assert early > 100 and unwritten == 0, (early, unwritten)
+        queue = builds.simulated(probe, library, folder, cards, 300 + seed, first)
+        replay = Replay(probe, queue, seed, live=12, most=8)
+        replay.run(1500, bad=[700])
+        assert replay.wrong == [] and queue.lost() == ""
+        early, unwritten = queue.sooner()
+        assert early > 100 and unwritten == 0, (early, unwritten)
+
+
+@pytest.mark.parametrize("wrong", ["names another operand", "a list forgets"])
+def test_an_operand_read_too_early_is_found(made, wrong):
+    """The same where the call names its other input, and where a list does not say what
+    the named one waits for: pages are read that a command before is still to write."""
+    probe, library, folder = made
+    queue = builds.simulated(probe, library, folder, 1, 310, bank=1 << 19)
+    if wrong == "a list forgets":
+        assert probe.takes(queue, 1, 60, 3, True) == ""
+    else:
+        queue.named = 0
+        replay = Replay(probe, queue, 1, live=12, most=8)
+        replay.run(1500)
+        assert replay.wrong
+    early, unwritten = queue.sooner()
+    assert early > 20 and unwritten > 5, (early, unwritten)
 
 
 def test_every_mover_waits_for_the_calls_before():

@@ -72,6 +72,30 @@ for all before it. A command that one of these has itself waited for is not aske
 and with it what comes after, while the cores still wait for this card's commands by themselves. So
 does it for a transfer.
 
+**One operand sooner.** What a command waits for is mostly the one result that the call before it still
+writes, while its other operand, a weight, depends on nothing under way. So a planner may name one of its
+`reads` (`Command::early`), and the queue writes a second mask beside the first (`KNQ_A_EARLY`): what that
+operand alone waits for by rule 1, its writers, with the barrier that every call has. A mover waits for that
+(`nn::wait_early`), asks for the operand's pages, and only then waits for the rest (`nn::wait_before`). Nobody
+who calls the device says anything of it.
+
+- It is a mask and not one bit for "nothing under way". The host knows late that a call is done, and in a list it
+  knows distances alone: behind an optimizer's step, or with a factor made in the list, a bit would be off for
+  up to 31 calls though the writer has long left. Asking for a command that all have left costs the core one look.
+- The readers of a storage do not hold up one who reads it. Where its memory was another's a moment ago,
+  its writer has waited for all who used that (rule 3), and who waits for the writer waits for them.
+- A list keeps the distances of the named operand apart (`Recording::Part::early`), a kept plan which of the
+  reads it is. A call given to several cards at once has a mask a card.
+- What the thread waits for (rule 2, a transfer) it still waits for before it gives the command at all: there
+  nothing comes sooner.
+- Bit 0 says that the mask is there. Without it `wait_early` waits for everything, so a kernel that a planner
+  gave no name is slow and not wrong.
+
+Between the two waits a mover does nothing that another core can see: it reads DRAM into room of its own. That
+room is the command's from `alone` or `claim` on for mover A, and from its first line for mover B, which the
+runtime lets end a command only behind compute and mover A. No other core writes there: a core leaves a
+command only when all that others send it has come, which a map behind a product counts on as well.
+
 **A class of the user's own.** Its program takes the place of the device's on the cores
 (`Queue::own`) and stays there until a call of the device's own is given, from whatever thread or list:
 `give` puts the load of the device's program before it (`put_back`), and so do `hold` and `close`, for
@@ -115,7 +139,9 @@ its core's number and write into strangers. `tests/queue/turns_in_torch.py` give
 
 `tests/queue/test_queue.py` runs the thread's own code on simulated cards that end commands in
 any order, each reading its inputs at one moment and writing its output in two later ones.
-Leaving out any one of the four parts of the rule makes it fail.
+Leaving out any one of the four parts of the rule makes it fail. Half of its sums read one input early,
+by plans, kept plans and lists too, and the simulated card tells when a command before is still to write what is
+read: so it does where a call names its other input, or a list forgets the distances.
 
 ## From a call to the queue
 
