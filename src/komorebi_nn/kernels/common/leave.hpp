@@ -12,7 +12,9 @@ namespace nn {
     // Until every core has left the `back`-th command before this one, for each bit
     // `back` of `those`.
     template <typename Core>
-    inline bool wait_for(Core& core, const km_command_t& command, uint32_t those) {
+    __attribute__((noinline)) bool wait_for(
+        Core& core, const km_command_t& command, uint32_t those
+    ) {
         for (uint32_t left = those; left != 0; left &= left - 1) {
             const uint32_t back = __builtin_ctz(left);
             NN_SPAN_OF(kBefore, km::sequence_before(command.sequence, back));
