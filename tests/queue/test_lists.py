@@ -170,14 +170,76 @@ def _said(calls=RIGHT, values=PLACES):
 def test_it_sees_each_fault():
     a, b, c = RIGHT
     assert not _said()
-    assert "which nothing has written" in _said([(*b[:4], []), a, c])
-    assert "reads 1 while call 0 writes" in _said([a, (*b[:4], []), c])
+    assert "call 0 (b) reads 1, which call 1 (a) writes after it" in _said(
+        [(*b[:4], []), a, c]
+    )
+    assert "call 1 (b) reads 1 while call 0 (a) writes" in _said([a, (*b[:4], []), c])
     assert "has the address of 3" in _said([a, b, (*c[:2], [], *c[3:])])
     again = [a, b, ("c", [0], [1], [0, 1], [])]
-    assert "writes 1 while call 0 runs" in _said(again)
+    assert "call 2 (c) writes 1 while call 0 (a) runs" in _said(again)
     over = [*PLACES[:2], (False, [(4, 12)]), PLACES[3]]
-    assert "lie in one place at once" in _said(values=over)
+    assert "call 1 (b) writes 2 over 1, which call 1 (b) still reads" in _said(
+        values=over
+    )
     late = [*PLACES[:3], (False, [(0, 8)])]
     assert not _said(values=late)
     unasked = ("c", [0], [3], [0, 3], [])
-    assert "where 1 is still used" in _said([a, b, unasked], late)
+    assert "call 2 (c) writes 3 over 1 while call 1 (b) runs" in _said(
+        [a, b, unasked], late
+    )
+
+
+# A list as it is kept, and the same with one call put behind the next: a product is
+# given after a map that reads it, a value written over before its reader has it.
+TURNED = """
+    import lists, types
+    import torch.nn.functional as F
+    def of(*shape):
+        return torch.zeros(*shape, device="tt", dtype=torch.bfloat16) + 0
+    def kept(call, *given):
+        run = torch.compile(call, backend="tt")
+        run(*given)
+        return lists.LAST
+    def put_behind(calls, i):
+        waits = [{k - n for n in after} for k, (*_, after) in enumerate(calls)]
+        order = [*range(i), i + 1, i, *range(i + 2, len(calls))]
+        place = {k: to for to, k in enumerate(order)}
+        return [
+            (*calls[k][:4], [to - place[n] for n in waits[k] if place[n] < to])
+            for to, k in enumerate(order)
+        ]
+"""
+
+
+def test_a_product_behind_its_reader_is_refused():
+    planned(TURNED + """
+    x, w, a, b = of(2, 64, 64), of(64, 64), of(2, 64, 64), of(2, 32, 64)
+    def call(x, w):
+        h = F.linear(x, w)
+        return h * a.cos(), h[:, :32] * b.sin()
+    _, stretch = kept(call, x, w)
+    calls, values = stretch.listed.calls, stretch.listed.values
+    (i,) = [k for k, (op, *_) in enumerate(calls) if op.startswith("linear")]
+    turned = types.SimpleNamespace(calls=put_behind(calls, i), values=values)
+    found = " ".join(lists.faults(turned))
+    assert f"call {i} (" in found and f"call {i + 1} (linear" in found, found
+    assert "writes after it" in found, found
+""")
+
+
+def test_a_write_before_the_older_value_is_read_is_refused():
+    planned(TURNED + """
+    x, at = of(2, 64, 64), torch.arange(8, device="tt")
+    def call(x):
+        y = x.cos()
+        return y[:, :32] * 2, y.index_fill(1, at, 0.5)
+    graph, stretch = kept(call, x)
+    assert graph.dies and not lists.turned_round(graph, stretch)
+    (i,) = graph.dies
+    made = {one.place: one for one in stretch.made if one.commands}
+    (reader,) = [one for k, one in made.items() if k < i and "mul" in one.node.name]
+    writer = made[i]
+    reader.commands, writer.commands = writer.commands, reader.commands
+    (found,) = lists.turned_round(graph, stretch)
+    assert "reads the older value" in found and "wrong side" in found, found
+""")

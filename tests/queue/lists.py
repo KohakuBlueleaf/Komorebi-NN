@@ -6,6 +6,7 @@ from komorebi_nn import compiled
 
 WINDOW = 32  # calls that are under way at once: queue/abi.h's KNQ_WINDOW
 SEEN = {"lists": 0, "calls": 0}
+LAST = []  # the graph and the stretch of it that the last list is of
 
 
 def _waits(calls):
@@ -28,19 +29,22 @@ def faults(listed):
     writes, the later waits; a place has a second value when the first is done with."""
     calls, values = listed.calls, listed.values
     found, waits = [], _waits(calls)
+    told = [f"call {i} ({op})" for i, (op, *_) in enumerate(calls)]
     reads, writes = ([[] for _ in values] for _ in range(2))  # the calls, by value
-    for i, (op, read, written, named, _) in enumerate(calls):
+    for i, (_, read, written, named, _) in enumerate(calls):
         for v in sorted(set(named) - {*read, *written}):
-            found.append(f"call {i}, {op}, has the address of {v} and does not say so")
+            found.append(f"{told[i]} has the address of {v} and does not say so")
         for v in sorted(set(read)):
             if not values[v][0] and not writes[v]:
-                found.append(f"call {i}, {op}, reads {v}, which nothing has written")
+                later = [told[k] for k in range(i, len(calls)) if v in calls[k][2]]
+                makes = f"{later[0]} writes after it" if later else "no call writes"
+                found.append(f"{told[i]} reads {v}, which {makes}")
             early = [k for k in writes[v][-WINDOW:] if not waits(k, i)]
-            found += [f"call {i}, {op}, reads {v} while call {k} writes" for k in early]
+            found += [f"{told[i]} reads {v} while {told[k]} writes" for k in early]
         for v in sorted(set(written)):
             before = {*reads[v][-WINDOW:], *writes[v][-WINDOW:]}
             early = [k for k in sorted(before) if not waits(k, i)]
-            found += [f"call {i}, {op}, writes {v} while call {k} runs" for k in early]
+            found += [f"{told[i]} writes {v} while {told[k]} runs" for k in early]
         for v in set(read):
             reads[v].append(i)
         for v in set(written):
@@ -58,11 +62,19 @@ def faults(listed):
                 if begin >= end:
                     break
                 one, two = sorted((v, w), key=lambda u: touched[u][0])
-                then = touched[two][0]
-                if touched[one][-1] >= then:
-                    found.append(f"{one} and {two} lie in one place at once")
-                elif not all(waits(k, then) for k in touched[one][-WINDOW:]):
-                    found.append(f"call {then} writes {two} where {one} is still used")
+                last, then = touched[one][-1], touched[two][0]
+                open_ = [k for k in touched[one][-WINDOW:] if k < then]
+                open_ = [k for k in open_ if not waits(k, then)]
+                if last >= then:
+                    found.append(
+                        f"{told[then]} writes {two} over {one}, which {told[last]} "
+                        "still reads"
+                    )
+                elif open_:
+                    found.append(
+                        f"{told[then]} writes {two} over {one} while {told[open_[-1]]} "
+                        "runs"
+                    )
     return found
 
 
@@ -76,9 +88,9 @@ def _written(graph, i):
 
 
 def turned_round(graph, stretch):
-    """The nodes that read a value before or after another writes into it, and whose
-    calls come on the other side of that."""
-    found, first = [], stretch.nodes.start
+    """The calls of nodes that read a value before or after another writes into it, and
+    come on the other side of that."""
+    found, first, ops = [], stretch.nodes.start, [op for op, *_ in stretch.listed.calls]
     calls = {made.place: made.commands for made in stretch.made if made.commands}
     for i in stretch.nodes:
         into = _written(graph, i) if graph.nodes[i].op == "call_function" else None
@@ -88,10 +100,13 @@ def turned_round(graph, stretch):
             reads = {graph.root[graph.place[n]] for n in graph.nodes[k].all_input_nodes}
             if k == i or k < first or into not in reads:
                 continue
-            early = k < i and max(calls[k]) > max(calls[i])
-            if early or (k > i and max(calls[k]) < max(calls[i])):
-                names = graph.nodes[k].name, graph.nodes[i].name
-                found.append("{} and {}, which writes, are turned round".format(*names))
+            read, written = max(calls[k]), max(calls[i])
+            if (k < i and read > written) or (k > i and read < written):
+                side = "older" if k < i else "newer"
+                found.append(
+                    f"call {read} ({ops[read]}) reads the {side} value of what call "
+                    f"{written} ({ops[written]}) writes, on the wrong side of it"
+                )
     return found
 
 
@@ -106,6 +121,7 @@ def watch():
         if stretch.listed is not None:
             SEEN["lists"] += 1
             SEEN["calls"] += stretch.listed.steps
+            LAST[:] = graph, stretch
             found = faults(stretch.listed) + turned_round(graph, stretch)
             assert not found, "a list is out of order:\n" + "\n".join(found[:20])
         return whole

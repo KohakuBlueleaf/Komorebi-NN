@@ -15,6 +15,9 @@ from torch import nn
 import komorebi_nn as knn
 from komorebi_nn import compiled
 
+sys.path.append(str(Path(__file__).parents[1] / "queue"))
+import lists as orders  # noqa: E402
+
 GRAPHS = []
 
 
@@ -644,6 +647,7 @@ def main():
         GRAPHS.append(graph)
 
     compiled.Graph.__init__ = noted
+    orders.watch()  # each list is asked whether it is in order
     wrong = 0
     for name in sys.argv[1:] or CASES:
         for dtype in (torch.float32, torch.bfloat16):
@@ -690,6 +694,7 @@ def main():
     print(f"a class that there is not is told: {classes}")
     parts = names_all_its_lines()
     print(f"a joined call names the lines of its parts: {parts}")
+    print(f"lists asked for their order: {orders.SEEN['lists']}")
     knn.close()
     right = told, fits, parts, stays, reaches, sizes, classes
     return int(wrong != 0 or not all(right))
