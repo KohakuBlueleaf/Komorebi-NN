@@ -96,11 +96,12 @@ small value that is broadcast is made by itself, not once more for each element.
 - **A division by a number** is a product with its reciprocal: by a power of two anywhere, which is exact, and by
   another number where the result ends in a bf16 as above or in the argument of such a function.
 - **What needs no input** is made once, when the graph is compiled, and kept by it (`src/komorebi_nn/constants.py`): up
-  to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. It ends with the device, as weights
-  do: a function compiled before `mesh()` opens other cards is compiled again. A call that stands twice in the graph is
-  made once a run. A mask made so that proves to be causal becomes `is_causal`. transformers builds one under
-  torch.compile from the positions, since it cannot read there that they are 0, 1, 2, ..: for a Llama of 4 layers,
-  1,024 wide, with 2 x 1,024 tokens, 7.1 ms instead of 11.0, and eager's 10.5.
+  to 64 MiB, not what the script itself gets or writes, nor a tensor of one number. `x.new_zeros(..)` and
+  `zeros_like(x)` need of x its type alone, so the mask of shifted windows that Swin writes part by part is made once.
+  It ends with the device, as weights do: a function compiled before `mesh()` opens other cards is compiled again. A
+  call that stands twice in the graph is made once a run. A mask made so that proves to be causal becomes `is_causal`.
+  transformers builds one under torch.compile from the positions, since it cannot read there that they are 0, 1, 2,
+  ..: for a Llama of 4 layers, 1,024 wide, with 2 x 1,024 tokens, 7.1 ms instead of 11.0, and eager's 10.5.
 - **A write** into what a held map reads gives that map first. Nothing is held past the end of a list.
 
 Values between joined maps stay float32, so the results are not eager's to the bit: they are rounded less often.

@@ -16,9 +16,12 @@ ITS_GRADIENT = aten._scaled_dot_product_fused_attention_overrideable_backward.de
 #: Where these take the mask, and whether they are causal.
 MASKED = {ATTENTION: (3, 5), ITS_GRADIENT: (4, 13)}
 
+#: Calls that take of their first argument its type, its place and its shape alone.
+LIKE = {"new_full", "new_ones", "new_zeros", "new_empty"}
+LIKE |= {"full_like", "ones_like", "zeros_like", "empty_like"}
+
 #: Calls that fill a tensor with one number, which is made where it is read.
-FILLS = {"full", "ones", "zeros", "scalar_tensor", "new_full", "new_ones", "new_zeros"}
-FILLS |= {"full_like", "ones_like", "zeros_like", "empty", "new_empty", "empty_like"}
+FILLS = {"full", "ones", "zeros", "scalar_tensor", "empty"} | LIKE
 
 #: The bytes that a graph keeps between its calls at most.
 KEPT = 64 << 20
@@ -26,6 +29,12 @@ KEPT = 64 << 20
 
 def _name(node):
     return node.target._schema.name.removeprefix("aten::")
+
+
+def _reads(node):
+    """The nodes whose values its own depends on."""
+    like = node.args[0] if _name(node) in LIKE else None
+    return [read for read in node.all_input_nodes if read is not like]
 
 
 def _is_constant(node, constants):
@@ -40,7 +49,7 @@ def _is_constant(node, constants):
         and not node.target._schema.is_mutable
         and torch.Tag.nondeterministic_seeded not in node.target.tags
         and _name(node) not in {"empty", "new_empty", "empty_like"}
-        and all(read in constants for read in node.all_input_nodes)
+        and all(read in constants for read in _reads(node))
     )
 
 
@@ -96,9 +105,17 @@ def _made(nodes):
     """Their values."""
     values = {}
 
+    def alike(read, sizes):
+        """One number of `read`'s type, seen in such a shape."""
+        of = read.meta["val"]
+        return torch.zeros((), dtype=of.dtype, device=of.device).expand(sizes)
+
     def value(node):
         if node not in values:
-            args = fx.node.map_arg(node.args, value)
+            args = node.args
+            if _name(node) in LIKE:
+                args = (alike(args[0], node.meta["val"].shape), *args[1:])
+            args = fx.node.map_arg(args, value)
             values[node] = node.target(*args, **fx.node.map_arg(node.kwargs, value))
         return values[node]
 
