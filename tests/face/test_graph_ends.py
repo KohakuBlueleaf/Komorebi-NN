@@ -109,6 +109,30 @@ def weights(n=64, m=128, bias=True):
     return on(m, n, seed=3) / 8, on(m, seed=4) if bias else None
 
 
+WINDOWS = {  # of 16 x 16 tokens, as a transformer of windows puts them back
+    "as it lies": lambda y: y,
+    "windows put back": lambda y: (
+        y.view(-1, 4, 4, 4, 4, y.shape[-1]).transpose(2, 3).reshape(-1, 16, 16, 64)
+    ),
+}
+
+
+@pytest.mark.parametrize("through", WINDOWS)
+@pytest.mark.parametrize("rows, one", [((16,), True), ((4, 4), False)], ids=str)
+def test_a_sum_where_the_product_lies_in_tiles(graph_of, rows, one, through):
+    """Matrices of 4 rows lie dense, and a product is made in tiles: a sum in it would
+    bring what is added there first."""
+
+    def call(x, h, w, b):
+        return x + WINDOWS[through](F.linear(h, w, b))
+
+    h, (w, b) = on(40 * 16, *rows, 64), weights(m=64)
+    x = on(*WINDOWS[through](h).shape, seed=6)
+    nodes = graph_of(call, x, h, w, b)
+    adds = sum(n.target is torch.ops.aten.add.Tensor for n in nodes)
+    assert adds == (0 if one else 1)
+
+
 GATED = {
     "the gate last": lambda x, y, g: x + y * g,
     "the gate first": lambda x, y, g: x + g * y,

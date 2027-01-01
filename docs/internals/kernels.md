@@ -771,8 +771,10 @@ two reads and the write of a map. `plus` has the result's shape and is bf16 or f
 - Compute adds them to the finished sums in L1, in fp32, before the result is rounded. So the
   result is rounded once, where a product and a map round twice: at HiFi2 the error against float64
   is 0.0029 of the result for 0.0032, at HiFi4 0.0017 for 0.0022.
-- `plus` has to lie as the result does. Where it does not, the planner copies it first; that too
-  was quicker than two calls for each of the four shapes tried, by 49 to 277 us at HiFi2.
+- `plus` has to lie as the result does. Where it does not, the planner copies it first. Of 198 sums that 51 models
+  make behind a product or a convolution, 172 were sooner as one call, the permuted ones among them, by up to 6 times.
+- Not so where the result lies dense: made in tiles, it is moved after the product, and `plus` would be before it, while
+  a map reads both as they lie. So a graph leaves such a sum to a map (`_lies_dense` in `compiled.py`).
 - The result may be written over `plus`: a page of it is read by the core that later writes it.
 - A product without `plus` takes what it took before.
 
