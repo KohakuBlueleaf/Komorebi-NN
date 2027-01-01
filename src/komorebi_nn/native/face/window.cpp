@@ -13,6 +13,8 @@
 
 #include "bridge/placing.hpp"
 #include "face/convolution.hpp"
+#include "kernels/plan/recent.hpp"
+#include "queue/recording.hpp"
 
 namespace knn::face {
     namespace {
@@ -57,20 +59,25 @@ namespace knn::face {
             const std::function<std::vector<Weighing::Axis>()>& make,
             int64_t each = 0
         ) {
-            constexpr size_t kMost = 1024;
+            using Kept = nn::plan::Recent<Sizes, std::shared_ptr<const Weighing>>;
+            constexpr size_t kBytes = 32 << 20;  // of a generation
             static std::mutex lock;
-            static std::map<Sizes, std::shared_ptr<const Weighing>> made;
+            static Kept made({kBytes});
             static int64_t last = 0;
+            std::vector<Kept::Generation> dropped;  // freed after the lock is
             const std::lock_guard hold(lock);
-            const auto found = made.find(key);
-            if (found != made.end()) {
-                return found->second;
-            }
-            if (made.size() >= kMost) {
-                made.clear();
+            const auto* const found = made.find(key);
+            if (found != nullptr) {
+                dropped = made.dropped();
+                return *found;
             }
             const auto how = std::make_shared<Weighing>(Weighing{++last, make(), each});
-            made.emplace(key, how);
+            size_t bytes = held_by(key) + sizeof(Weighing) + held_by(how->axes);
+            for (const Weighing::Axis& axis : how->axes) {
+                bytes += held_by(axis.from) + held_by(axis.weight);
+            }
+            made.put(key, how, {bytes});
+            dropped = made.dropped();
             return how;
         }
 

@@ -694,22 +694,35 @@ namespace nn::plan {
         explicit Windows(Keep keep) : keep_(std::move(keep)) {
         }
 
-        size_t count() const {
-            return made_.size();
+        bool clear() {
+            return made_.clear();
         }
 
-        void clear() {
-            made_.clear();
+        // As Products::dropped().
+        std::vector<uint32_t> dropped() {
+            std::vector<uint32_t> tables;
+            for (const auto& generation : made_.dropped()) {
+                for (const auto& [key, held] : generation) {
+                    if (held.value.address != 0) {
+                        tables.push_back(held.value.address);
+                    }
+                }
+            }
+            return tables;
         }
 
         // The table that `make` makes, once a key.
         template <typename Make>
         WindowTable& of(const Key& key, Make make) {
-            auto found = made_.find(key);
-            if (found == made_.end()) {
-                found = made_.emplace(key, make()).first;
+            if (WindowTable* const found = made_.find(key)) {
+                return *found;
             }
-            return found->second;
+            WindowTable table = make();
+            Weight weight{sizeof(table) + table.lines.size() * sizeof(WindowRow)};
+            for (const auto& pattern : table.patterns) {
+                weight.card += pattern.size();
+            }
+            return made_.put(key, std::move(table), weight);
         }
 
         // Puts a table into the card's memory, where it is not there yet.
@@ -738,7 +751,8 @@ namespace nn::plan {
 
     private:
         Keep keep_;
-        std::map<Key, WindowTable> made_;
+        static constexpr Weight kEach{32 << 20, 128 << 20};  // of a generation
+        Recent<Key, WindowTable> made_{kEach};
     };
 
     // Whether a core holds what a row of a channel tile needs, whatever the cut.

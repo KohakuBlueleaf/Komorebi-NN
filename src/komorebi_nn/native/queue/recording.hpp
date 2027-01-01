@@ -13,6 +13,13 @@
 
 namespace knn {
 
+    // What a list takes of the host's memory beside itself.
+    template <class T>
+    size_t held_by(const std::vector<T>& list) {
+        constexpr size_t kBeside = 16;  // of an allocation
+        return list.empty() ? 0 : list.size() * sizeof(T) + kBeside;
+    }
+
     struct Recording {
         // A word of a block that is a storage's address and what it holds already.
         struct Place {
@@ -64,6 +71,9 @@ namespace knn {
         // Sets `offset`, `inside`, `after` and `early`: a value's room is used again
         // once its last reader is given, by a call that waits for it.
         void lay_out();
+
+        // Of the host's memory, with what an allocation takes beside its bytes.
+        size_t bytes() const;
     };
 
 }  // namespace knn

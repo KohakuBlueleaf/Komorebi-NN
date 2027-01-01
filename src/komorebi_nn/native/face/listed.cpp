@@ -155,6 +155,32 @@ namespace knn::face {
         list_ = from.list(ids_);
     }
 
+    size_t Listed::bytes() const {
+        size_t all = (
+            sizeof(*this) + list_.bytes() + held_by(ids_) + held_by(place_) +
+            held_by(copies_) + held_by(drawn_) + held_by(told_) + held_by(looked_)
+        );
+        for (const auto* const notes : {&inputs_, &outputs_}) {
+            all += held_by(*notes);
+            for (const Note& note : *notes) {
+                all += (
+                    held_by(note.sizes) + held_by(note.strides) + held_by(note.bytes)
+                );
+            }
+        }
+        return all;
+    }
+
+    size_t Listed::table_bytes() const {
+        size_t all = 0;
+        for (const Recording::Slot& slot : list_.slots) {
+            for (const uint64_t bytes : slot.bytes) {
+                all += slot.fixed ? bytes : 0;
+            }
+        }
+        return all;
+    }
+
     bool Listed::fits(const Tensors& given) const {
         if (given.size() != inputs_.size() || owner_.lock() != bridge_if_open()) {
             return false;

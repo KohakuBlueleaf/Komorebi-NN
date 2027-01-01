@@ -490,13 +490,16 @@ namespace knn {
         std::shared_ptr<const KeptMaking> kept;
         bool seen = false;
         {
+            std::vector<Makings::Generation> dropped;  // freed after the lock is
             const std::lock_guard hold(makings_lock_);
-            if (makings_.size() >= kMostMakings) {
-                makings_.clear();
+            const auto* const at = makings_.find(all.words());
+            seen = at != nullptr;
+            if (seen) {
+                kept = *at;
+            } else {
+                makings_.put(all.words(), nullptr, {held_by(all.words())});
             }
-            const auto [at, fresh] = makings_.try_emplace(all.words());
-            seen = !fresh;
-            kept = at->second;
+            dropped = makings_.dropped();
         }
         if (!seen) {  // many come once
             return make();
@@ -547,8 +550,13 @@ namespace knn {
                 kept->bytes.push_back(part.bytes);
             }
         }
+        const size_t bytes = (
+            held_by(key.words()) + sizeof(KeptMaking) + kept->list.bytes()
+        );
+        std::vector<Makings::Generation> dropped;
         const std::lock_guard hold(makings_lock_);
-        makings_.insert_or_assign(key.words(), std::move(kept));
+        makings_.put(key.words(), std::move(kept), {bytes});
+        dropped = makings_.dropped();
         return made;
     }
 
@@ -972,10 +980,25 @@ namespace knn {
     }
 
     // The products and windows that a card has planned, and their tables.
-    void CardDevice::forget(int card) {
-        products_[card].clear();
-        windows_[card].clear();
-        tables_[card].clear();
+    void CardDevice::free_tables(int card) {
+        for (
+            const auto& dropped : {products_[card].dropped(), windows_[card].dropped()}
+        ) {
+            for (const uint32_t at : dropped) {
+                tables_[card].erase(at);
+            }
+        }
+    }
+
+    bool CardDevice::forget_plans() {
+        const std::lock_guard lock(products_lock_);
+        bool any = false;
+        for (int c = 0; c < cards(); ++c) {
+            any = products_[c].clear() || any;
+            any = windows_[c].clear() || any;
+            free_tables(c);
+        }
+        return any;
     }
 
     // ---- products ----
@@ -996,7 +1019,6 @@ namespace knn {
         const ProductPlanner& plan,
         bool together
     ) {
-        constexpr size_t kMostPlans = 1024;
         const Operand whole(out, cards());
         std::vector<Tensor> operands{out};
         for (const Operand* in : inputs) {
@@ -1007,9 +1029,7 @@ namespace knn {
         give_held(operands, out);
         const std::lock_guard lock(products_lock_);  // until the calls hold the tables
         for (int c = 0; c < cards(); ++c) {
-            if (products_[c].count() >= kMostPlans) {
-                forget(c);
-            }
+            free_tables(c);
         }
         run(name,
             std::move(operands),
@@ -2030,7 +2050,6 @@ namespace knn {
         const std::function<plan::WindowTable()>& make,
         int64_t each
     ) {
-        constexpr size_t kMostWindows = 256;
         std::vector<Tensor> operands{x.base, out.base};
         if (places.base) {
             operands.push_back(places.base);
@@ -2038,9 +2057,7 @@ namespace knn {
         give_held(operands, out.base);
         const std::lock_guard lock(products_lock_);  // until the call holds the table
         for (int c = 0; c < cards(); ++c) {
-            if (windows_[c].count() >= kMostWindows) {
-                forget(c);
-            }
+            free_tables(c);
             if (!plan::holds(windows_[c].of(key, make), queue_->spec(c).core_arena)) {
                 return false;
             }

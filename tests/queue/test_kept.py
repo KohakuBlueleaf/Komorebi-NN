@@ -134,3 +134,30 @@ CLOSING = """
 
 def test_closing_while_threads_give_calls():
     planned(CLOSING)
+
+
+# More calls in turn than any count of them would hold: from the third turn on each is
+# given from the kept ones, from two threads at once too.
+TURNS = """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from komorebi_nn import _C
+    def given():
+        return dict(_C.kept_calls())["given"]
+    SIZES = [(rows, columns) for rows in range(1, 61) for columns in range(1, 101)]
+    x = torch.zeros(60, 100, device="tt", dtype=torch.bfloat16)
+    def turn(scale):
+        for rows, columns in SIZES:
+            x[:rows, :columns].mul(scale)
+    for scales in ((2,), (3, 4)):
+        with ThreadPoolExecutor(len(scales)) as threads:
+            for k in range(4):
+                before = given()
+                list(threads.map(turn, scales))
+                more = given() - before
+                assert k < 2 or more == len(SIZES) * len(scales), (scales, k, more)
+"""
+
+
+def test_calls_in_turn_stay():
+    planned(TURNS)

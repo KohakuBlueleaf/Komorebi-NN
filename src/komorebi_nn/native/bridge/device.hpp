@@ -296,6 +296,11 @@ namespace knn {
         // "map", ..), and what the implementation wants to show.
         virtual std::vector<std::pair<std::string, int64_t>> counts() const = 0;
 
+        // Drops the plans that hold tables in a card's memory; false: there are none.
+        virtual bool forget_plans() {
+            return false;
+        }
+
         // ---- storage ----
 
         // A tensor with undefined contents, in a layout of the device's choice; `rows`:

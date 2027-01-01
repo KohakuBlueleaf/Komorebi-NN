@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "queue/queue.hpp"
+#include "queue/recording.hpp"
 
 namespace knn {
 
@@ -211,17 +212,19 @@ namespace knn {
     // ---- what is kept ----
 
     size_t KeptPlan::bytes() const {
-        size_t all = sizeof(*this) + key.size() * 8 + scratch.size() * sizeof(Scratch);
+        size_t all = (
+            sizeof(*this) + held_by(key) + held_by(scratch) + held_by(tables) +
+            held_by(steps)
+        );
         for (const Step& step : steps) {
-            all += sizeof(step) + step.parts.size() * sizeof(step.parts[0]);
-            all += (step.reads.size() + step.writes.size()) * 4;
+            all += held_by(step.parts) + held_by(step.reads) + held_by(step.writes);
             for (const auto& part : step.parts) {
-                all += (
-                    part
-                        ? part->block.size() * 4 + part->places.size() * 8 +
-                            part->numbers.size() * 8
-                        : 0
-                );
+                if (part) {
+                    all += (
+                        held_by(part->block) + held_by(part->places) +
+                        held_by(part->numbers)
+                    );
+                }
             }
         }
         return all;
@@ -367,19 +370,23 @@ namespace knn {
 
     std::shared_ptr<const KeptPlan> KeptPlans::find(const CallKey& key) {
         const uint64_t hash = key.hash();
+        std::vector<Plans::Generation> dropped;  // freed after the lock is
         const std::lock_guard hold(lock_);
-        const auto found = plans_.find(hash);
-        return (
-            found != plans_.end() && found->second->key == key.words()
-                ? found->second
-                : nullptr
-        );
+        const auto* const found = plans_.find(hash);
+        dropped = plans_.dropped();
+        return found != nullptr && (*found)->key == key.words() ? *found : nullptr;
     }
 
     bool KeptPlans::again(const CallKey& key) {
         const uint64_t hash = key.hash();
+        decltype(seen_.dropped()) dropped;
         const std::lock_guard hold(lock_);
-        return seen_.again(hash);
+        const bool seen = seen_.find(hash) != nullptr;
+        if (!seen) {
+            seen_.put(hash, {}, {1});
+        }
+        dropped = seen_.dropped();
+        return seen;
     }
 
     void KeptPlans::add(std::shared_ptr<KeptPlan> plan, const CallKey& key) {
@@ -388,11 +395,11 @@ namespace knn {
             plan->learned = false;
         }
         plan->key = key.words();
+        const size_t bytes = plan->bytes();
+        std::vector<Plans::Generation> dropped;
         const std::lock_guard hold(lock_);
-        if (plans_.size() >= kMost) {
-            plans_.clear();
-        }
-        plans_[key.hash()] = std::move(plan);
+        plans_.put(key.hash(), std::move(plan), {bytes});
+        dropped = plans_.dropped();
     }
 
 }  // namespace knn

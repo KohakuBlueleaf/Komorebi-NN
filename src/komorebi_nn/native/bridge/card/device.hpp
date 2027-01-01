@@ -151,6 +151,8 @@ namespace knn {
             const std::function<Tensor()>& make
         ) override;
 
+        bool forget_plans() override;
+
         bool keeps_calls() const override {
             return poison_ < 0 && !check_plans_ && cards() == 1;
         }
@@ -339,7 +341,8 @@ namespace knn {
         );
         nn::plan::Card estimated() const;
         uint32_t keep(const std::vector<uint32_t>& words, int card);
-        void forget(int card);
+        // Frees the tables of dropped plans: before a call is planned.
+        void free_tables(int card);
         bool windowed(
             const char* name,
             const Operand& x,
@@ -367,10 +370,13 @@ namespace knn {
             std::vector<uint64_t> bytes;
         };
 
-        static constexpr size_t kMostMakings = 1024;
+        using Makings = nn::plan::
+            Recent<std::vector<uint64_t>, std::shared_ptr<const KeptMaking>>;
+
+        static constexpr size_t kMakingBytes = 16 << 20;  // of a generation
         std::mutex makings_lock_;
         // By their keys. Null: seen once; with no calls: they cannot be kept.
-        std::map<std::vector<uint64_t>, std::shared_ptr<const KeptMaking>> makings_;
+        Makings makings_{{kMakingBytes}};
         std::atomic<int64_t> poison_{-1};       // the word; negative: none
         std::atomic<int64_t> poison_only_{-1};  // the one command; negative: all
         std::atomic<int64_t> poisonable_{0};    // the commands since
