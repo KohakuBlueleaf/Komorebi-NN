@@ -7,6 +7,7 @@ each command's block, once it is a list."""
 import ctypes
 import mmap
 
+import lists
 import numpy as np
 
 from komorebi_nn import _C, session
@@ -34,6 +35,7 @@ def open_pretended(memory=29 << 30, arena=None, cards=1, host_clock=0):
     card for its links. `host_clock` as KOMOREBI_NN_HOST_CLOCK. Returns the list of the
     calls given to the first, as numbers; the lists above hold what every card was
     given."""
+    lists.watch()  # every list of a compiled graph is asked whether it is in order
     hosts = [mmap.mmap(-1, CHANNEL) for _ in range(cards)]
     channels = [np.frombuffer(host, np.uint8) for host in hosts]
     status, calls = channels[0][STATUS:], []

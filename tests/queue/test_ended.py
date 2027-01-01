@@ -126,15 +126,15 @@ def test_a_held_product_that_the_next_call_reads(last):
     )
 
 
-# Two maps that are not one wait for a product: the second must not be given before it.
+# Two maps of other sizes wait for a product: the second must not be given before it.
 def test_a_held_product_that_two_maps_read_is_given_first():
     planned(
         GIVEN
         + """
-    a, b = of(2, 1024, 2048), of(2, 2048, 1024)
+    a, b = of(2, 1024, 2048), of(2, 512, 2048)
     def call(x, w):
         h = F.linear(x, w)
-        return h * a.cos(), h.view(2, 2048, 1024) * b.sin()
+        return h * a.cos(), h[:, :512] * b.sin()
     given(call)
     sizes = [len(block) for block in pretended.BLOCKS]
     assert sizes.count(PRODUCT) == 1 and sizes[-3] == PRODUCT, sizes

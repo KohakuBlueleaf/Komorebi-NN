@@ -209,6 +209,10 @@ memory and the queue run over it as over a real card, at any size and in seconds
 it keeps no tiles and would take hours. It has no values, so it finds a crash, a missing kernel or a lack of memory, never
 a wrong number; `test_pretended.py` plans SDXL, Flux, Qwen3 and a ViT-H with it, forward and training.
 
+Every list that a compiled graph keeps there is asked whether it is in order (`tests/queue/lists.py`): no call reads what
+none before it has written, and none writes where another is still at work. `test_lists.py` asks it of graphs drawn at
+random. A wrong order gives wrong values on a card and no error.
+
 `tests/queue/same_commands.py` writes down every command that four whole models give such a card and compares two trees:
 run it before a change of a planner is committed. A change that should not touch a plan differs in none; a constant
 that hid another of the same name once changed 13 commands of a kernel nobody had meant.

@@ -137,7 +137,29 @@ namespace knn::face {
             ).def("fits", &Listed::fits, free).def("run", &Listed::run, free)
             .def("moved", &Listed::moved, free)
             .def_property_readonly("steps", &Listed::steps)
-            .def_property_readonly("inside", &Listed::inside);
+            .def_property_readonly("inside", &Listed::inside)
+            .def_property_readonly(
+                "calls",
+                [](const Listed& l) {
+                    using Seen = std::vector<uint32_t>;
+                    std::vector<
+                        std::tuple<std::string, Seen, Seen, Seen, std::vector<int>>>
+                        all;
+                    for (const Listed::Seen& one : l.calls()) {
+                        all.emplace_back(
+                            one.op, one.reads, one.writes, one.named, one.after
+                        );
+                    }
+                    return all;
+                }
+            ).def_property_readonly("values", [](const Listed& l) {
+                std::vector<std::pair<bool, std::vector<std::pair<uint64_t, uint64_t>>>>
+                    all;
+                for (const Listed::Lying& one : l.values()) {
+                    all.emplace_back(one.given, one.at);
+                }
+                return all;
+            });
     }
 
 }  // namespace knn::face

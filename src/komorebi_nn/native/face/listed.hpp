@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -85,6 +86,24 @@ namespace knn::face {
         std::vector<uint64_t> inside() const {
             return list_.inside;
         }
+
+        // A call of the list as a test sees it: what it reads and writes and whose
+        // addresses its blocks have, by the values' numbers, and what it waits for.
+        struct Seen {
+            std::string op;
+            std::vector<uint32_t> reads, writes, named;
+            std::vector<int> after;
+        };
+
+        // A value: whether it holds something before the list, and where its bytes are
+        // in the list's storage on each card; none there: it lies elsewhere.
+        struct Lying {
+            bool given;
+            std::vector<std::pair<uint64_t, uint64_t>> at;  // from, to
+        };
+
+        std::vector<Seen> calls() const;
+        std::vector<Lying> values() const;
 
     private:
         using Storages = std::vector<std::shared_ptr<Storage>>;

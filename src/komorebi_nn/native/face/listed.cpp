@@ -287,6 +287,48 @@ namespace knn::face {
         return run_new(pointers(given), numbers);
     }
 
+    std::vector<Listed::Seen> Listed::calls() const {
+        std::vector<Seen> all;
+        for (const Recording::Step& step : list_.steps) {
+            Seen& one = all.emplace_back();
+            one.op = step.op;
+            for (const Recording::Named& read : step.reads) {
+                one.reads.push_back(read.slot);
+            }
+            for (const Recording::Named& written : step.writes) {
+                one.writes.push_back(written.slot);
+            }
+            for (const auto& part : step.parts) {
+                for (size_t k = 0; part && k < part->places.size(); ++k) {
+                    one.named.push_back(part->places[k].slot);
+                }
+            }
+            one.after.assign(step.after.begin(), step.after.end());
+        }
+        return all;
+    }
+
+    std::vector<Listed::Lying> Listed::values() const {
+        std::vector<bool> given(ids_.size(), false);
+        for (size_t k = 0; k < inputs_.size(); ++k) {
+            if (place_[k] != kNone) {
+                given[place_[k]] = true;
+            }
+        }
+        for (size_t k = 0; k < copies_.size(); ++k) {  // their ids are the last
+            given[ids_.size() - 1 - k] = true;
+        }
+        std::vector<Lying> all;
+        for (const Recording::Slot& slot : list_.slots) {
+            Lying& one = all.emplace_back();
+            one.given = slot.fixed || (slot.outside >= 0 && given[slot.outside]);
+            for (size_t c = 0; slot.inside() && c < slot.bytes.size(); ++c) {
+                one.at.emplace_back(slot.offset[c], slot.offset[c] + slot.bytes[c]);
+            }
+        }
+        return all;
+    }
+
     Listed::Tensors Listed::made(const Storages& outside) const {
         Tensors all;
         for (size_t k = 0; k < outputs_.size(); ++k) {
