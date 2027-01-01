@@ -1,6 +1,10 @@
 // Special functions, Fourier transforms and distances.
 #include <ATen/ExpandUtils.h>
 
+#include <tuple>
+#include <utility>
+#include <vector>
+
 #include "face/op.hpp"
 
 namespace knn::face {
@@ -255,14 +259,23 @@ namespace knn::face {
         std::pair<T, T> waves(int64_t n, int64_t from, int64_t to, const T& like) {
             const T c = at::empty({from, to}, at::kFloat),
                     s = at::empty({from, to}, at::kFloat);
+            // j k goes round: there are n of them, and libm takes 20 ns for each.
+            std::vector<std::pair<float, float>> round(n);
+            for (int64_t i = 0; i < n; ++i) {
+                const double a = (
+                    2 * M_PI * static_cast<double>(i) / static_cast<double>(n)
+                );
+                round[i] = {
+                    static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a))
+                };
+            }
+            float *cosines = c.data_ptr<float>(), *sines = s.data_ptr<float>();
             for (int64_t j = 0; j < from; ++j) {
+                int64_t at = 0;
                 for (int64_t k = 0; k < to; ++k) {
-                    const double a = (
-                        2 * M_PI * static_cast<double>(j * k % n) /
-                        static_cast<double>(n)
-                    );
-                    c.data_ptr<float>()[j * to + k] = static_cast<float>(std::cos(a));
-                    s.data_ptr<float>()[j * to + k] = static_cast<float>(std::sin(a));
+                    std::tie(*cosines++, *sines++) = round[at];
+                    at += j % n;
+                    at -= at >= n ? n : 0;
                 }
             }
             return {c.to(like.device()), s.to(like.device())};
