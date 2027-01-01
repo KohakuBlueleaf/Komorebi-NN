@@ -497,6 +497,12 @@ ENDS = """
     def rotated(x, c, s):
         a, b = x.chunk(2, -1)
         return x * c + torch.cat((-b, a), -1) * s
+    for images in (1, 2):  # the stride of one image says nothing
+        q, c = of(images, 300, 512).view(images, 300, 8, 64), of(1, 300, 1, 64)
+        kinds = given(lambda q, c, s: rotated(q, c, s).transpose(1, 2), q, c, c)
+        assert kinds == [MAP], (images, kinds)
+        kinds = given(rotated, q.transpose(1, 2), c.transpose(1, 2), c.transpose(1, 2))
+        assert kinds == [MAP], (images, kinds)
     w, half = of(64), of(512)
     for rows in (256, 300):
         x, shift = of(2, rows, 512), of(1, 512)

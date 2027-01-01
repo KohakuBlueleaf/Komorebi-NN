@@ -1272,7 +1272,9 @@ namespace knn {
                     one.placement == two.placement && one.base.shape == two.base.shape
                 );
                 for (size_t c = 0; c < one.views.size() && is; ++c) {
-                    is = one.views[c].strides == two.views[c].strides;
+                    View there = two.views[c];
+                    there.offset = one.views[c].offset;
+                    is = one.views[c] == there;
                 }
                 return is;
             };

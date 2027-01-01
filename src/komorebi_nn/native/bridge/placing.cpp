@@ -709,18 +709,6 @@ namespace knn {
         return x.low <= y.high && y.low <= x.high;
     }
 
-    bool same_places(const View& a, const View& b) {
-        if (!(a.sizes == b.sizes) || a.offset != b.offset) {
-            return false;
-        }
-        for (int i = 0; i < a.sizes.size(); ++i) {
-            if (a.sizes[i] != 1 && a.strides[i] != b.strides[i]) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     Rounds rounds_of(const View& view) {
         std::vector<int> dims;
         for (int i = 0; i < view.sizes.size(); ++i) {

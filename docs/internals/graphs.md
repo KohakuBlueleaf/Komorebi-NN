@@ -29,7 +29,8 @@ For each node of the graph the list has the commands it became, its operands' ty
 A map that reads what another map has just made continues its program (`native/bridge/joined.hpp`): the result between
 them is not written when nobody else reads it, and is a second result of the one command when somebody does. While a
 graph is recorded a map is held back until another kind of call reads it. The formulas are the operators' own. Joined
-are maps whose results have the same places in the same pages, up to 8 inputs, 4 results and what a program holds; a
+are maps whose results have the same places in the same pages (the stride of a dim of one element, a batch of one
+image, is not asked: `View::operator==`), up to 8 inputs, 4 results and what a program holds; a
 small value that is broadcast is made by itself, not once more for each element.
 
 - **A sum or a mean ends a program** when it alone reads what the maps before it make: the elements are summed as they
