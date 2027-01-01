@@ -10,7 +10,8 @@ The [README](../README.md#results) shows the main numbers. This page has all of 
 Unless a section says otherwise:
 
 - **The card** is one Blackhole P150A, 120 cores, in bfloat16, a product at HiFi2. Its clock was 1,350 MHz in
-  nearly every reading while it worked. In the SDXL steps and pictures it fell, to 1,131 at the lowest.
+  nearly every reading while it worked. Heavy work lowers it after a quarter of a
+  second: to 1,131 in the SDXL steps and pictures, and to 800 in one large product over and over.
 - **The V100** has 32 GB. It is measured in float16, its fastest format that gives right answers. It has no bfloat16 of
   its own and emulates it: a training step of the diffusion transformer takes 227 ms (7.4 M parameters) and 665 ms
   (32.6 M)
@@ -33,11 +34,11 @@ A number in bold is the fastest of its row. "Not measured yet" stands where a nu
 ## Models
 
 ```
-python docs/measure/models.py --device tt unet vae vit1 vit32 --steps 10
-python docs/measure/models.py --device tt --compile unet --steps 10
-python docs/measure/models.py --device tt dit dit-large classifier resnet language
+python docs/measure/models.py --device tt unet vae --steps 40
+python docs/measure/models.py --device tt --compile unet --steps 40
+python docs/measure/models.py --device tt dit dit-large classifier resnet language vit32 vit1 --steps 100
 python docs/measure/models.py --device cuda --dtype float16 ...
-python docs/measure/models.py --device tt --cards 2 dit dit-large classifier language
+python docs/measure/models.py --device tt --cards 2 dit dit-large classifier language --steps 100
 python docs/measure/models.py --device tt --cards 2 --batches 32,512 dit
 ```
 
@@ -45,15 +46,15 @@ Milliseconds a step.
 
 | Program | Batch | One card | Two cards | V100, fp16 | Card / V100 | TT-NN | tt-xla |
 |---|---|---:|---:|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | **172.0** | not measured yet | 298.9 | 0.58 | not measured yet | not measured yet |
-| SDXL U-Net, its blocks compiled | 2 latents | **143.3** | not measured yet | not measured yet | - | not measured yet | not measured yet |
-| SDXL VAE, decoding | 1 latent | **187.5** | not measured yet | 262.3 | 0.71 | not measured yet | not measured yet |
-| ViT-B/16, 32 images | 32 images | **18.6** | not measured yet | 24.6 | 0.76 | not measured yet | not measured yet |
+| SDXL U-Net, a step with guidance | 2 latents | **178.3** | not measured yet | 298.9 | 0.60 | not measured yet | not measured yet |
+| SDXL U-Net, its blocks compiled | 2 latents | **150.7** | not measured yet | not measured yet | - | not measured yet | not measured yet |
+| SDXL VAE, decoding | 1 latent | **191.6** | not measured yet | 262.3 | 0.73 | not measured yet | not measured yet |
+| ViT-B/16, 32 images | 32 images | **19.0** | not measured yet | 24.6 | 0.77 | not measured yet | not measured yet |
 | ViT-B/16, one image | 1 image | **2.4** | not measured yet | 8.5 | 0.28 | not measured yet | not measured yet |
-| Diffusion transformer, 7.4 M | 128 images | 66.0 | **40.7** | 60.8 | 1.09 | not measured yet | not measured yet |
-| Diffusion transformer, 32.6 M | 128 images | 184.4 | **109.8** | 178.3 | 1.03 | not measured yet | not measured yet |
-| Vision transformer, 4.8 M | 256 images | 25.7 | **17.9** | 26.0 | 0.99 | not measured yet | not measured yet |
-| Language model, 4.8 M | 64 x 256 characters | 27.7 | **18.5** | 26.1 | 1.06 | not measured yet | not measured yet |
+| Diffusion transformer, 7.4 M | 128 images | 65.8 | **40.6** | 60.8 | 1.08 | not measured yet | not measured yet |
+| Diffusion transformer, 32.6 M | 128 images | 184.5 | **109.2** | 178.3 | 1.03 | not measured yet | not measured yet |
+| Vision transformer, 4.8 M | 256 images | 25.7 | **17.8** | 26.0 | 0.99 | not measured yet | not measured yet |
+| Language model, 4.8 M | 64 x 256 characters | 27.9 | **18.5** | 26.1 | 1.07 | not measured yet | not measured yet |
 | ResNet-18, 11.2 M | 128 images | 19.5 | not measured yet | **18.9** | 1.03 | not measured yet | not measured yet |
 
 - The SDXL model is Kohaku-XL Zeta at 1024 x 1024. A step with guidance runs two latents at once. The U-Net's and the
@@ -61,7 +62,7 @@ Milliseconds a step.
   inputs are random numbers here; the pictures below are real ones.
 - **Its blocks compiled** is `unet.compile_repeated_blocks()` of diffusers; the first step, 1.7 s, holds the tracing.
   The V100
-  has not run it so: 143 ms against its 299 compares a compiled step with one that is not.
+  has not run it so: 151 ms against its 299 compares a compiled step with one that is not.
 - ViT-B/16 is `transformers`' model at 224 x 224, with weights drawn at random.
 - The trainings are those of [examples](../examples) on random data: forward, backward, the clipping of the gradients
   and
@@ -69,7 +70,7 @@ Milliseconds a step.
   usual
   one for images of 32 x 32, with batch norm.
 - **Two cards** are measured as one is, and each time is the median of three runs: of the diffusion transformer of 7.4 M
-  from 40.6 to 41.2, of 32.6 M from 109.2 to 109.8, of the vision transformer from 17.8 to 17.9, of the language model
+  from 40.6 to 41.4, of 32.6 M from 109.0 to 109.4, of the vision transformer from 17.6 to 17.9, of the language model
   from 18.4 to 18.5.
 - **Does float16 learn as well?** The 7.4 M diffusion transformer trained 600 steps on a V100, the batches of
   `docs/measure/losses.py` in both formats: the loss
@@ -117,11 +118,9 @@ result there. The 32 calls need nothing of one another; [by size](#by-size) has 
   after.
   Before 2027 the trace held one call, whose start added some 7 µs to each. Each time is
   the median of three runs or more.
-- **A long product of TT-NN's heats the card**: at 4096 cubed its clock fell to some 960 to 1,160 MHz when the ways ran
-  one
-  after another, and TT-NN's time rose from 777 to as much as 1,046 µs. The table has both sides with the card idle for
-  6 s before each
-  (`--rest 6`): TT-NN at 1,300 to 1,318 MHz, ours at 1,343 to 1,350; ours takes as long either way.
+- **This table is of a card that was not busy before**: each row is over within a quarter of a second, as the V100's
+  are. Under heavy work the clock falls after that; [after three seconds](#after-three-seconds) has the rows it
+  changes. For the product of 4096 cubed both sides began on a card idle for 6 s (`--rest 6`).
 - A difference under 3 % is no difference here: runs differ by as much.
 - Images are given to a convolution as a convolution before it leaves them, and to the V100 in its faster layout.
 - **What costs us most today**: an embedding takes 7.6 times the least, a product of 32 rows 1.4 times.
@@ -152,7 +151,7 @@ result there. The 32 calls need nothing of one another; [by size](#by-size) has 
 | embedding 8 x 512 of 32000 x 1024 | 256.1 | 33.9 | 13 % | 42.5 | 38.8 | **24.0** |
 | gather 1024 of 8 x 32000, dim 1 | 55.6 | - | - | 340.8 | 179.6 | **14.0** |
 | sort 8 x 32000 | 778.3 | - | - | 3,156 | 2,830 | **109.6** |
-| topk 50 of 8 x 32000 | 108.5 | - | - | 177.7 | 173.6 | **104.9** |
+| topk 50 of 8 x 32000 | 108.5 | - | - | 177.9 | 173.6 | **104.9** |
 
 How far each answer is from float64 (the rms of the difference over the rms of the answer; bfloat16's own rounding is
 1.7e-03), and the setting TT-NN's fastest time needs:
@@ -197,6 +196,34 @@ faster than ours, with the sums held in bf16 or the function approximated:
 | softmax 8 x 1024 x 1024 | 90.4 | 1.7e-03 | 72.2 | 1.4e-02 | L1, HiFi2, traced |
 | gelu 2 x 1024 x 5120 | 110.2 | 1.7e-03 | 26.1 | 1.7e-02 | L1 blocks, approximate, traced |
 
+### After three seconds
+
+The supply of the cores is limited. Heavy work runs at 1,350 MHz for about a quarter of a second, then the card lowers
+its clock for some two seconds and stays there. So the calls were given for three seconds before the timing, on both
+sides. These rows take longer then; all others keep their clock and their time. The ratio is ours over TT-NN's in
+DRAM.
+
+```
+python docs/measure/operators.py --device tt --after 3 --out times
+python docs/measure/operators.py --device ttnn --best --after 3 --out times
+```
+
+| Operator, after 3 s | Komorebi-NN | MHz | TT-NN, in DRAM | MHz | TT-NN, fastest | MHz | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| matmul 1024 x 1024 x 1024 | 31.4 | 1331 | 32.2 | 1262 | 23.1 | 1118 | even |
+| matmul 2048 x 2048 x 2048 | 156.2 | 968 | 170.3 | 893 | 170.3 | 893 | 0.92 |
+| matmul 4096 x 4096 x 4096 | 1,110 | 800 | 1,269 | 837 | 1,269 | 837 | 0.87 |
+| conv2d 3x3, 320 ch, 64 x 64 | 100.2 | 1206 | 96.8 | 1225 | 85.5 | 1112 | 1.04 |
+| conv2d 3x3, 512 ch, 64 x 64 | 215.4 | 1087 | 187.8 | 1056 | 169.1 | 975 | 1.15 |
+| conv2d 3x3, 1280 ch, 32 x 32 | 277.5 | 950 | 268.6 | 962 | 257.7 | 900 | 1.03 |
+| conv2d 3x3, 320 ch, 128 x 128 | 337.2 | 937 | 340.9 | 1087 | 294.1 | 975 | even |
+| attention 1 x 8 x 4096 x 64 | 535.8 | 1150 | 2,230 | 1350 | 2,230 | 1350 | 0.24 |
+
+One call over and over is the worst case. The steps of a model mix heavy calls with light ones and are timed for as
+long as a model runs ([Models](#models)): the U-Net's rise from 164 ms to about 179 in two seconds and stay. TT-NN's
+product of 4096 cubed went up to some 2,200 µs in two of six runs, at about 990 MHz; we do not know why, and the
+median is given.
+
 ### By size
 
 How the two compare changes with the size, so here are a few operators from 32 rows to 16,384, 1,280 wide.
@@ -213,48 +240,48 @@ python docs/measure/operators.py --device ttnn --set sizes --out times
 |---|---:|---:|---:|---:|---:|
 | linear | 32 | 18.7 | 18.7 | 11.4 | 1.64 |
 | linear | 256 | 24.3 | 24.2 | 22.0 | 1.10 |
-| linear | 1,024 | 39.1 | 39.1 | 38.6 | even |
+| linear | 1,024 | 39.2 | 39.2 | 39.7 | even |
 | linear | 4,096 | 78.2 | 78.6 | 112.7 | 0.70 |
-| linear | 16,384 | 251.8 | 251.9 | 374.4 | 0.67 |
+| linear | 16,384 | 251.8 | 251.6 | 374.1 | 0.67 |
 | gelu | 32 | 4.2 | 5.0 | 5.9 | 0.85 |
 | gelu | 256 | 5.8 | 9.1 | 8.5 | 1.07 |
 | gelu | 1,024 | 15.1 | 20.2 | 26.1 | 0.78 |
-| gelu | 4,096 | 58.1 | 61.5 | 89.5 | 0.69 |
+| gelu | 4,096 | 58.2 | 62.0 | 89.5 | 0.69 |
 | gelu | 16,384 | 218.7 | 241.8 | 347.2 | 0.70 |
-| add | 32 | 4.9 | 4.9 | 6.0 | 0.82 |
-| add | 256 | 5.8 | 9.0 | 6.6 | 1.36 |
-| add | 1,024 | 19.4 | 24.6 | 23.9 | 1.03 |
-| add | 4,096 | 77.8 | 93.7 | 72.4 | 1.29 |
-| add | 16,384 | 307.6 | 340.6 | 281.3 | 1.21 |
-| sum | 32 | 6.4 | - | 11.0 | 0.58 |
+| add | 32 | 4.3 | 4.6 | 6.0 | 0.77 |
+| add | 256 | 5.7 | 9.0 | 6.7 | 1.35 |
+| add | 1,024 | 19.2 | 24.6 | 23.8 | 1.03 |
+| add | 4,096 | 78.1 | 93.7 | 72.5 | 1.29 |
+| add | 16,384 | 307.6 | 340.5 | 281.4 | 1.21 |
+| sum | 32 | 6.4 | - | 11.1 | 0.58 |
 | sum | 256 | 7.8 | - | 12.2 | 0.64 |
-| sum | 1,024 | 7.8 | - | 15.3 | 0.51 |
+| sum | 1,024 | 8.1 | - | 15.4 | 0.53 |
 | sum | 4,096 | 32.5 | - | 40.0 | 0.81 |
-| sum | 16,384 | 113.4 | - | 126.7 | 0.90 |
+| sum | 16,384 | 113.5 | - | 127.4 | 0.89 |
 | layer norm | 32 | 10.4 | 10.4 | 16.4 | 0.63 |
 | layer norm | 256 | 12.5 | 12.5 | 16.6 | 0.75 |
-| layer norm | 1,024 | 20.9 | 20.9 | 26.9 | 0.78 |
-| layer norm | 4,096 | 65.8 | 65.8 | 98.3 | 0.67 |
-| layer norm | 16,384 | 217.9 | 217.1 | 240.0 | 0.90 |
-| softmax | 32 | 11.8 | 11.8 | 59.4 | 0.20 |
-| softmax | 256 | 13.2 | 13.2 | 59.7 | 0.22 |
-| softmax | 1,024 | 26.8 | 26.8 | 64.4 | 0.42 |
-| softmax | 4,096 | 74.1 | 74.8 | 139.3 | 0.54 |
-| softmax | 16,384 | 220.3 | 222.1 | 322.6 | 0.69 |
-| concat two | 32 | 4.9 | - | 3.8 | 1.29 |
+| layer norm | 1,024 | 20.9 | 20.9 | 26.9 | 0.77 |
+| layer norm | 4,096 | 65.7 | 65.8 | 98.2 | 0.67 |
+| layer norm | 16,384 | 217.1 | 217.1 | 240.0 | 0.90 |
+| softmax | 32 | 11.8 | 11.8 | 59.3 | 0.20 |
+| softmax | 256 | 13.1 | 13.1 | 59.8 | 0.22 |
+| softmax | 1,024 | 26.8 | 26.8 | 64.6 | 0.41 |
+| softmax | 4,096 | 73.1 | 74.8 | 139.2 | 0.54 |
+| softmax | 16,384 | 220.8 | 222.1 | 323.0 | 0.69 |
+| concat two | 32 | 4.9 | - | 3.8 | 1.27 |
 | concat two | 256 | 7.0 | - | 8.6 | 0.81 |
 | concat two | 1,024 | 24.9 | - | 28.7 | 0.87 |
-| concat two | 4,096 | 97.5 | - | 107.3 | 0.91 |
-| concat two | 16,384 | 381.5 | - | 421.8 | 0.90 |
-| transpose | 32 | 5.7 | - | 3.3 | 1.71 |
-| transpose | 256 | 8.6 | - | 5.9 | 1.47 |
+| concat two | 4,096 | 97.0 | - | 107.2 | 0.90 |
+| concat two | 16,384 | 381.3 | - | 421.9 | 0.90 |
+| transpose | 32 | 5.7 | - | 3.3 | 1.69 |
+| transpose | 256 | 8.7 | - | 5.9 | 1.47 |
 | transpose | 1,024 | 18.7 | - | 14.6 | 1.28 |
 | transpose | 4,096 | 65.8 | - | 56.9 | 1.16 |
 | transpose | 16,384 | 223.8 | - | 217.4 | even |
-| attention | 32 | 9.8 | 9.8 | 6.1 | 1.61 |
+| attention | 32 | 9.8 | 9.8 | 6.0 | 1.62 |
 | attention | 256 | 24.2 | 27.4 | 38.8 | 0.71 |
-| attention | 1,024 | 95.5 | 108.5 | 385.0 | 0.28 |
-| attention | 4,096 | 1,099 | 1,125 | 4,442 | 0.25 |
+| attention | 1,024 | 95.5 | 108.5 | 384.8 | 0.28 |
+| attention | 4,096 | 1,099 | 1,125 | 4,441 | 0.25 |
 
 The layout of an image. "As made" is torch's own order, channels first. The first convolution of a network meets it
 once;
@@ -363,7 +390,7 @@ Milliseconds a training step.
 | Diffusion transformer, 7.4 M | 16 | 13.1 | 21.4 | 0.61 |
 | Diffusion transformer, 7.4 M | 32 | 21.8 | 22.2 | 0.98 |
 | Diffusion transformer, 7.4 M | 64 | 37.0 | 34.6 | 1.07 |
-| Diffusion transformer, 7.4 M | 128 | 66.0 | 59.6 | 1.11 |
+| Diffusion transformer, 7.4 M | 128 | 65.8 | 59.6 | 1.10 |
 | Diffusion transformer, 7.4 M | 256 | 124.0 | 107.0 | 1.16 |
 | Diffusion transformer, 7.4 M | 512 | 239.0 | 205.4 | 1.16 |
 | Diffusion transformer, 7.4 M | 1024 | 467.9 | 400.6 | 1.17 |
@@ -384,8 +411,8 @@ The most memory held by tensors during the steps of [Models](#models), from `max
 | SDXL U-Net, a step with guidance | 2 latents | 5,882 | 5,221 |
 | SDXL U-Net, its blocks compiled | 2 latents | 5,847 | not measured yet |
 | SDXL VAE, decoding | 1 latent | 1,902 | 2,607 |
-| ViT-B/16, 32 images | 32 images | 302 | 293 |
-| ViT-B/16, one image | 1 image | 171 | 177 |
+| ViT-B/16, 32 images | 32 images | 332 | 293 |
+| ViT-B/16, one image | 1 image | 202 | 177 |
 | Diffusion transformer, 7.4 M | 128 images | 2,610 | 2,624 |
 | Diffusion transformer, 32.6 M | 128 images | 7,750 | 7,758 |
 | Vision transformer, 4.8 M | 256 images | 999 | 1,084 |

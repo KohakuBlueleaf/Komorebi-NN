@@ -1757,19 +1757,19 @@ called from Python, TT-NN's with its tensors in DRAM called from Python or as a 
 |---|---:|---:|
 | 32 rows | 23 / 79 | 62 / 334 |
 | 512 rows | 23 / 81 | 62 / 333 |
-| 2,048 rows | 24 / 82 | 63 / 337 |
-| 16,384 rows | 82 / 394 | 283 / 1,660 |
+| 2,048 rows | 24 / 82 | 64 / 337 |
+| 16,384 rows | 83 / 394 | 282 / 1,660 |
 
 What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over dense rows):
 
 | One P150A, us of a call in a row, ours / TT-NN's | 1 x 32,000 | 1 x 151,936 | 8 x 32,000 | 8 x 151,936 |
 |---|---:|---:|---:|---:|
-| topk 50, bf16 | 87 / 161 | 109 / 697 | 109 / 178 | 194 / 715 |
-| topk 50, fp32 | 96 / 9,192 | 118 / 43,567 | 117 / 9,192 | 193 / 43,559 |
-| sort, descending, bf16 | 306 / 3,154 | 735 / 64,094 | 778 / 3,156 | 2,142 / 64,100 |
-| sort, descending, fp32 | 376 / 7,707 | 878 / 71,894 | 922 / 7,704 | 2,848 / 71,854 |
-| cumsum, bf16 | 35 / 411 | 72 / 1,935 | 85 / 411 | 260 / 1,938 |
-| cumsum, fp32 | 29 / 30,459 | 62 / 144,454 | 69 / 30,933 | 214 / 146,857 |
+| topk 50, bf16 | 87 / 165 | 109 / 698 | 108 / 178 | 194 / 715 |
+| topk 50, fp32 | 96 / 9,191 | 119 / 43,562 | 117 / 9,196 | 194 / 43,556 |
+| sort, descending, bf16 | 306 / 3,155 | 734 / 64,093 | 778 / 3,157 | 2,146 / 64,097 |
+| sort, descending, fp32 | 375 / 7,705 | 878 / 71,893 | 922 / 7,706 | 2,850 / 71,887 |
+| cumsum, bf16 | 35 / 410 | 72 / 1,936 | 85 / 411 | 260 / 1,938 |
+| cumsum, fp32 | 29 / 30,476 | 62 / 144,454 | 69 / 30,934 | 214 / 146,854 |
 
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.

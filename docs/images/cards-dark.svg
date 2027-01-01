@@ -728,20 +728,20 @@
 <text x="142.0" y="1509.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">128 images</text>
 <text x="292.0" y="1509.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="end" xml:space="preserve">66</text>
 <text x="360.0" y="1509.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">41</text>
-<rect x="386.0" y="1496.0" width="287.0" height="17.0" rx="2" fill="#db61a2" stroke="none" stroke-width="1"/>
-<text x="665.0" y="1509.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0d1117" text-anchor="end" xml:space="preserve">1.62 x</text>
+<rect x="386.0" y="1496.0" width="286.9" height="17.0" rx="2" fill="#db61a2" stroke="none" stroke-width="1"/>
+<text x="664.9" y="1509.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0d1117" text-anchor="end" xml:space="preserve">1.62 x</text>
 <text x="30.0" y="1534.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">language.py</text>
 <text x="142.0" y="1534.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">64 texts</text>
 <text x="292.0" y="1534.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="end" xml:space="preserve">28</text>
 <text x="360.0" y="1534.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">18</text>
-<rect x="386.0" y="1521.0" width="265.0" height="17.0" rx="2" fill="#db61a2" stroke="none" stroke-width="1"/>
-<text x="643.0" y="1534.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0d1117" text-anchor="end" xml:space="preserve">1.50 x</text>
+<rect x="386.0" y="1521.0" width="266.9" height="17.0" rx="2" fill="#db61a2" stroke="none" stroke-width="1"/>
+<text x="644.9" y="1534.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0d1117" text-anchor="end" xml:space="preserve">1.51 x</text>
 <text x="30.0" y="1559.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">classifier.py</text>
 <text x="142.0" y="1559.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">256 images</text>
 <text x="292.0" y="1559.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="end" xml:space="preserve">26</text>
 <text x="360.0" y="1559.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">18</text>
-<rect x="386.0" y="1546.0" width="254.1" height="17.0" rx="2" fill="#db61a2" stroke="none" stroke-width="1"/>
-<text x="632.1" y="1559.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0d1117" text-anchor="end" xml:space="preserve">1.44 x</text>
+<rect x="386.0" y="1546.0" width="255.6" height="17.0" rx="2" fill="#db61a2" stroke="none" stroke-width="1"/>
+<text x="633.6" y="1559.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0d1117" text-anchor="end" xml:space="preserve">1.44 x</text>
 <text x="30.0" y="1584.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">diffusion.py</text>
 <text x="142.0" y="1584.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">32 images</text>
 <text x="292.0" y="1584.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="end" xml:space="preserve">22</text>

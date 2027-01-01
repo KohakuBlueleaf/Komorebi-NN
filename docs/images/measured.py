@@ -4,15 +4,15 @@
 # filled begins
 # One card, two, a V100 in fp16: ms a step.
 MODELS_MS = {
-    "SDXL U-Net, a step with guidance": (172.0, None, 298.9),
-    "SDXL U-Net, its blocks compiled": (143.3, None, None),
-    "SDXL VAE, decoding": (187.5, None, 262.3),
-    "ViT-B/16, 32 images": (18.6, None, 24.6),
+    "SDXL U-Net, a step with guidance": (178.3, None, 298.9),
+    "SDXL U-Net, its blocks compiled": (150.7, None, None),
+    "SDXL VAE, decoding": (191.6, None, 262.3),
+    "ViT-B/16, 32 images": (19.0, None, 24.6),
     "ViT-B/16, one image": (2.4, None, 8.5),
-    "Diffusion transformer, 7.4 M": (66.0, 40.7, 60.8),
-    "Diffusion transformer, 32.6 M": (184.4, 109.8, 178.3),
-    "Vision transformer, 4.8 M": (25.7, 17.9, 26.0),
-    "Language model, 4.8 M": (27.7, 18.5, 26.1),
+    "Diffusion transformer, 7.4 M": (65.8, 40.6, 60.8),
+    "Diffusion transformer, 32.6 M": (184.5, 109.2, 178.3),
+    "Vision transformer, 4.8 M": (25.7, 17.8, 26.0),
+    "Language model, 4.8 M": (27.9, 18.5, 26.1),
     "ResNet-18, 11.2 M": (19.5, None, 18.9),
 }
 # Ours, TT-NN's fastest, a V100 in fp16: us a call.
@@ -55,9 +55,9 @@ FOUR_IMAGES = (9.6, 1.9, 0.0, 6.3, 1.1)
 # two cards: how many, the least, the most.
 GAIN = [
     ("diffusion.py", "512 images", 239.0, 129.5),
-    ("diffusion.py", "128 images", 66.0, 40.7),
-    ("language.py", "64 texts", 27.7, 18.5),
-    ("classifier.py", "256 images", 25.7, 17.9),
+    ("diffusion.py", "128 images", 65.8, 40.6),
+    ("language.py", "64 texts", 27.9, 18.5),
+    ("classifier.py", "256 images", 25.7, 17.8),
     ("diffusion.py", "32 images", 21.8, 20.3),
 ]
 SMALL_SPREAD = (3, 20, 21)

@@ -21,15 +21,15 @@ with the times where a V100 or TT-NN is faster in red.*
 
 | Program | One card | Two cards | V100 |
 |---|---:|---:|---:|
-| SDXL U-Net, a step with guidance, 1024 x 1024 | **172&nbsp;ms** | | 299&nbsp;ms |
-| The same with its blocks compiled | **143&nbsp;ms** | | |
-| SDXL VAE, decoding 1024 x 1024 | **188&nbsp;ms** | | 262&nbsp;ms |
+| SDXL U-Net, a step with guidance, 1024 x 1024 | **178&nbsp;ms** | | 299&nbsp;ms |
+| The same with its blocks compiled | **151&nbsp;ms** | | |
+| SDXL VAE, decoding 1024 x 1024 | **192&nbsp;ms** | | 262&nbsp;ms |
 | An SDXL picture, 28 steps, from the prompt to the host | **5.2&nbsp;s** | | 9.1&nbsp;s |
 | Training a diffusion transformer, 7.4 M parameters, a step of 128 images | 66&nbsp;ms | **41&nbsp;ms** | 61&nbsp;ms |
-| The same with 32.6 M parameters | 184&nbsp;ms | **110&nbsp;ms** | 178&nbsp;ms |
+| The same with 32.6 M parameters | 184&nbsp;ms | **109&nbsp;ms** | 178&nbsp;ms |
 
 **Pictures are made faster on one card than on a V100. In training the two are about level:** a step on one card takes
-from as long to 9 % longer, and two cards are ahead. [Where the time of a step goes](#python-runs-ahead) says why, and
+from as long to 8 % longer, and two cards are ahead. [Where the time of a step goes](#python-runs-ahead) says why, and
 [Results](#results) has the rows we lose, against TT-NN too. A product's answer is less exact than it was: it takes two
 passes now and not three, as TT-NN's do here.
 
@@ -352,7 +352,7 @@ komorebi_nn.mesh([0, 1])
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">
-  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two: with 512 images the work on the images falls from 236 to 124 milliseconds, with 128 from 64 to 37, while the norm, AdamW and the average take about 1 on one card and on two and the exchanges 1; a step of 4 images on two cards takes 19 milliseconds, of which the cards wait 6 for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.44 for the classifier, 1.62 with 128 images, 1.50 for the language model, 1.07 with 32.">
+  <img src="docs/images/cards-light.svg" width="880" alt="Five panels. First: two P150A cards side by side, 118 cores of each at work, one core that names what is exchanged and two link cores, four links between the cards; below, each card holds 64 of the 128 images, all 7.4 million parameters and the gradients of its images. Second: the sum of the gradients in three steps: each card sends the half it does not add up, adds up its own half in float32 and sends the sums back. Third: the operators of a step that exchange: one exchange sums the gradients of all weights, 19 of the 26 megabytes, and 14 gather small tensors. Fourth: where the time of a step goes on one card and on two: with 512 images the work on the images falls from 236 to 124 milliseconds, with 128 from 64 to 37, while the norm, AdamW and the average take about 1 on one card and on two and the exchanges 1; a step of 4 images on two cards takes 19 milliseconds, of which the cards wait 6 for Python. Fifth: two cards against one: 1.85 times as fast with 512 images, 1.44 for the classifier, 1.62 with 128 images, 1.51 for the language model, 1.07 with 32.">
 </picture>
 
 *Two cards, joined by four links, on the same training step: each takes half of the images, and the gradients of all
@@ -436,27 +436,27 @@ are here too. All of it, with the commands, the versions and the machine's load:
 
 | Program, ms a step | Batch | One card | Two cards | V100 | Card / V100 |
 |---|---|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | **172.0** | – | 298.9 | 0.58 |
-| SDXL U-Net, its blocks compiled | 2 latents | **143.3** | – | – | – |
-| SDXL VAE, decoding | 1 latent | **187.5** | – | 262.3 | 0.71 |
-| ViT-B/16, 32 images | 32 images | **18.6** | – | 24.6 | 0.76 |
+| SDXL U-Net, a step with guidance | 2 latents | **178.3** | – | 298.9 | 0.60 |
+| SDXL U-Net, its blocks compiled | 2 latents | **150.7** | – | – | – |
+| SDXL VAE, decoding | 1 latent | **191.6** | – | 262.3 | 0.73 |
+| ViT-B/16, 32 images | 32 images | **19.0** | – | 24.6 | 0.77 |
 | ViT-B/16, one image | 1 image | **2.4** | – | 8.5 | 0.28 |
-| Diffusion transformer, 7.4 M | 128 images | 66.0 | **40.7** | 60.8 | 1.09 |
-| Diffusion transformer, 32.6 M | 128 images | 184.4 | **109.8** | 178.3 | 1.03 |
-| Vision transformer, 4.8 M | 256 images | 25.7 | **17.9** | 26.0 | 0.99 |
-| Language model, 4.8 M | 64 x 256 characters | 27.7 | **18.5** | 26.1 | 1.06 |
+| Diffusion transformer, 7.4 M | 128 images | 65.8 | **40.6** | 60.8 | 1.08 |
+| Diffusion transformer, 32.6 M | 128 images | 184.5 | **109.2** | 178.3 | 1.03 |
+| Vision transformer, 4.8 M | 256 images | 25.7 | **17.8** | 26.0 | 0.99 |
+| Language model, 4.8 M | 64 x 256 characters | 27.9 | **18.5** | 26.1 | 1.07 |
 | ResNet-18, 11.2 M | 128 images | 19.5 | – | **18.9** | 1.03 |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/results-models-dark.svg">
-  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 172 ms on one card and 299 on a V100, the VAE 188 and 262, ViT-B/16 on 32 images 18.6 and 24.6, on one image 2.4 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 66.0 ms on one card, 40.7 on two, 60.8 on the V100; of 32.6 M 184, 110 and 178; a vision transformer 25.7, 17.9 and 26.0, a language model 27.7, 18.5 and 26.1, ResNet-18 20 and 18.9. One SDXL picture from the prompt to the host: 5.23 s on the card, 9.08 on the V100.">
+  <img src="docs/images/results-models-light.svg" width="880" alt="Three panels of bars. One step forward: the SDXL U-Net takes 178 ms on one card and 299 on a V100, the VAE 192 and 262, ViT-B/16 on 32 images 19.0 and 24.6, on one image 2.4 and 8.5. One training step: the diffusion transformer of 7.4 M parameters 65.8 ms on one card, 40.6 on two, 60.8 on the V100; of 32.6 M 184, 109 and 178; a vision transformer 25.7, 17.8 and 26.0, a language model 27.9, 18.5 and 26.1, ResNet-18 20 and 18.9. One SDXL picture from the prompt to the host: 5.23 s on the card, 9.08 on the V100.">
 </picture>
 
 *A step, its result waited for. The SDXL model is Kohaku-XL Zeta at 1024 x 1024; the trainings run forward, backward,
 the clipping and AdamW. A dash: not measured yet.*
 
 One card is ahead on the SDXL models and on ViT-B/16. In training it is even with a V100 on the vision transformer, 3 %
-behind on the larger diffusion transformer and on ResNet-18, 6 % on the language model and 9 % on the small diffusion
+behind on the larger diffusion transformer and on ResNet-18, 7 % on the language model and 8 % on the small diffusion
 transformer; two cards are ahead on all that were measured. The V100 has not run the U-Net with compiled blocks.
 
 | Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
@@ -508,15 +508,16 @@ more than 3 %.*
 | embedding 8 x 512 of 32000 x 1024 | 256.1 | 42.5 | 38.8 | **24.0** |
 | gather 1024 of 8 x 32000, dim 1 | 55.6 | 340.8 | 179.6 | **14.0** |
 | sort 8 x 32000 | 778.3 | 3,156 | 2,830 | **109.6** |
-| topk 50 of 8 x 32000 | 108.5 | 177.7 | 173.6 | **104.9** |
+| topk 50 of 8 x 32000 | 108.5 | 177.9 | 173.6 | **104.9** |
 
-With both in DRAM, TT-NN is faster at an embedding, six times, and by 17 to 19 % at a convolution of 512 channels and a
-product of 32 rows; six more are within 5 %, and we are faster at the other 16. With its tensors in the cores' memory
-TT-NN is faster at 13 of the 25. The smaller the call, the better TT-NN does: at 32 rows it is ahead at
-products, `cat`, transposes and attention. And it has an attention that is faster than ours, by 11 to 28 %, if an error
-of 2.4 %
-instead of 0.6 % will do. [Measured](docs/measured.md#operators) has both tables. What is furthest from what the card
-could do is an embedding.
+With both in DRAM, TT-NN is faster at an embedding, six times, and by 17 to 19 % at a convolution of 512 channels and
+a product of 32 rows; six more are within 5 %, and we are faster at the other 16. With its tensors in the cores'
+memory TT-NN is faster at 13 of the 25. The smaller the call, the better TT-NN does: at 32 rows it is ahead at
+products, `cat`, transposes and attention. And it has an attention that is faster than ours, by 11 to 28 %, if an
+error of 2.4 % instead of 0.6 % will do. All this is of a card that was not busy before. Seconds of heavy work lower
+its clock: large products and convolutions then take 1.1 to 1.7 times as long, TT-NN's too, and of the convolution
+that we do faster in DRAM the two are even. [Measured](docs/measured.md#operators) has both tables. What is furthest
+from what the card could do is an embedding.
 
 ### Where a step's time goes
 
@@ -526,7 +527,8 @@ could do is an embedding.
 </picture>
 
 *By the card's own clock, at the begin and the end of every command. Below, the longest calls with the shapes of their
-tensors, the number of commands in brackets, in the colour of the family that takes most of the call.*
+tensors, the number of commands in brackets, in the colour of the family that takes most of the call. One step on a
+card that was not busy before; the table above has steps over several seconds.*
 
 | ms | Step | Commands | product | map | attention | normalize | reduce | move | nothing runs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
