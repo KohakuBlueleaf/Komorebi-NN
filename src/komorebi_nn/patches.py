@@ -172,7 +172,6 @@ def _known_to_trainer(module):
     arguments._setup_devices.__set_name__(arguments, "_setup_devices")
 
 
-#: What is changed in a module of a library when a script imports it.
 CHUNK_BYTES = 64 << 20  # of a chunk's logits in fp32
 
 
@@ -195,6 +194,7 @@ def _with_wide_chunks(module):
     module._linear_cross_entropy_batch_chunked_accumulator = accumulate
 
 
+#: What is changed in a module of a library when a script imports it.
 LATER = {
     "kernels._internals.layer.kernelize": _known_to_kernels,
     "torch.nn.modules.linear_cross_entropy": _with_wide_chunks,
