@@ -349,12 +349,16 @@ namespace nn {
                         return false;
                     }
                 } else if (call_.place == kAtRow) {
+                    // those of its sections that are in the block
                     const uint32_t group = (l * tile_rows + (x >> 5)) * call_.parts;
-                    add(
-                        group + part,
-                        x & 31,
-                        call_.source_first + u * call_.run + part * 1024
+                    uint32_t from = (
+                        call_.source_first + u * call_.run + part * call_.piece
                     );
+                    add(group + part, x & 31, from);
+                    for (; part + 1 != call_.parts && n != 1; --n) {
+                        from += call_.piece;
+                        add(group + ++part, x & 31, from);
+                    }
                 } else {
                     const uint32_t done = part * kPageItems;
                     const uint32_t length = least(kPageItems, call_.run - done);
@@ -445,8 +449,8 @@ namespace nn {
                 return call_.run < kPageItems ? call_.run : kPageItems;
             }
             const uint32_t group = call_.first_group + (key >> kPageShift);
-            const uint32_t left = call_.run - group % call_.parts * kPageItems;
-            return left < kPageItems ? left : kPageItems;
+            const uint32_t left = call_.run - group % call_.parts * call_.piece;
+            return left < call_.piece ? left : call_.piece;
         }
 
         // Their units are summed here: each such row goes on as one entry, its sum
@@ -467,7 +471,7 @@ namespace nn {
                 }
             }
             // the rows with the most units
-            uint32_t chosen[kHotRows];
+            uint32_t chosen[kMostHot];
             uint32_t n = 0;
             for (uint32_t j = 0; j < kHotTable; ++j) {
                 if (table[j].count < kHotCount) {
@@ -475,37 +479,57 @@ namespace nn {
                 }
                 uint32_t i = n;
                 for (; i != 0 && table[chosen[i - 1]].count < table[j].count; --i) {
-                    if (i < kHotRows) {
+                    if (i < call_.hot) {
                         chosen[i] = chosen[i - 1];
                     }
                 }
-                if (i < kHotRows) {
+                if (i < call_.hot) {
                     chosen[i] = j;
-                    n += n < kHotRows;
+                    n += n < call_.hot;
                 }
             }
             if (n == 0) {
                 return true;
             }
+            // no more of an owner than it has places for
+            uint32_t m = 0;
             for (uint32_t i = 0; i < n; ++i) {
-                table[chosen[i]].count = kSummed | i;
+                const uint32_t g = table[chosen[i]].key >> kPageShift;
+                uint8_t& sums = hot_of_[g - number_of(g) * call_.owners];
+                if (sums < call_.partials) {
+                    ++sums;
+                    chosen[m] = chosen[i];
+                    table[chosen[m]].count = kSummed | m;
+                    ++m;
+                }
             }
+            n = m;
 
-            RowSumJob* job = (
+            // two jobs and two halves of the stage: pack adds one while the other is
+            // read
+            RowSumJob* const jobs = (
                 reinterpret_cast<RowSumJob*>(
                     uintptr_t(arena_ + call_.at_hot + kHotTableBytes)
                 )
             );
             const uint32_t stage = arena_ + call_.at_hot + kHotTableBytes + kJobBytes;
             const uint32_t item = item_shift(call_.type), bytes = kPageItems << item;
-            const uint32_t longest = call_.run < kPageItems ? call_.run : kPageItems;
+            const uint32_t longest = call_.run < call_.piece ? call_.run : call_.piece;
             const uint32_t row_bytes = ((longest << item) + 127) & ~63u;
-            const uint32_t most = least(kRowsAtOnce, kStageBytes / row_bytes);
-            job->rows = 1;
-            job->fresh = n;
-            job->wide = 0;
-            job->sums = outbox(held) + call_.sums_at;
-            job->stride = call_.partial_bytes;
+            const uint32_t most = least(kRowsAtOnce, kStageBytes / 2 / row_bytes);
+            uint32_t side = 0, fresh = n;
+            const auto add_staged = [&](uint32_t count) {
+                jobs[side].rows = 1;
+                jobs[side].count = count;
+                jobs[side].fresh = fresh;
+                jobs[side].sums = outbox(held) + call_.sums_at;
+                jobs[side].stride = call_.partial_bytes;
+                jobs[side].wide = 0;
+                const bool first = fresh != 0;
+                fresh = 0;
+                side ^= 1;
+                return run_pack(&jobs[side ^ 1], first);
+            };
             uint32_t kept = 0, staged = 0;
             for (uint32_t k = 0; k < count_; ++k) {
                 const uint32_t key = keys[k], at = seen_at(table, key);
@@ -519,8 +543,10 @@ namespace nn {
                 --counts_[whose[k]];
                 uint32_t from = values[k];
                 const uint32_t length = length_of(key), skew = (from << item) & 63;
-                uint32_t to = stage + staged * row_bytes + skew;
-                job->row[staged] = {to, table[at].count & ~kSummed, length};
+                uint32_t to = (
+                    stage + side * (kStageBytes / 2) + staged * row_bytes + skew
+                );
+                jobs[side].row[staged] = {to, table[at].count & ~kSummed, length};
                 for (uint32_t left = length; left != 0;) {
                     const uint32_t in = from & (kPageItems - 1);
                     const uint32_t part = least(left, kPageItems - in);
@@ -534,14 +560,14 @@ namespace nn {
                     left -= part;
                 }
                 if (++staged == most) {
-                    if (!run_pack(job, staged)) {
+                    if (!add_staged(staged)) {
                         return false;
                     }
-                    job->fresh = 0;
                     staged = 0;
                 }
             }
-            if (staged != 0 && !run_pack(job, staged)) {
+            uint32_t word = 0;
+            if ((staged != 0 && !add_staged(staged)) || !take(core_, drained_, word)) {
                 return false;
             }
             for (uint32_t i = 0; i < n; ++i) {
@@ -551,33 +577,33 @@ namespace nn {
                 values[kept] = call_.sums_at + i * call_.partial_bytes;
                 whose[kept] = owner;
                 ++counts_[owner];
-                ++hot_of_[owner];
                 ++kept;
             }
             count_ = kept;
             return true;
         }
 
-        // The staged rows added by pack; their place is free again when it has.
-        bool run_pack(RowSumJob* job, uint32_t count) {
-            job->count = count;
-            if (!core_.flushed(km::kFlushReads, km::kStReader)) {
+        // The staged rows go to pack, once it is done with the job before.
+        bool run_pack(RowSumJob* job, bool first) {
+            uint32_t word = 0;
+            if (
+                !core_.flushed(km::kFlushReads, km::kStReader) ||
+                (!first && !take(core_, drained_, word))
+            ) {
                 return false;
             }
             invalidate_l1_cache();
-            uint32_t word = 0;
             return (
                 give(
                     core_,
                     ready_,
                     static_cast<uint32_t>(reinterpret_cast<uintptr_t>(job)) | kSumJob
-                ) &&
-                take(core_, drained_, word)
+                )
             );
         }
 
         static constexpr uint32_t kHotTableBytes = kHotTable * sizeof(Seen);
-        static constexpr uint32_t kJobBytes = (sizeof(RowSumJob) + 63) / 64 * 64;
+        static constexpr uint32_t kJobBytes = (2 * sizeof(RowSumJob) + 63) / 64 * 64;
 
         __attribute__((noinline)) bool sort(uint32_t b, uint32_t held) {
             if (call_.hot && count_ >= kHotCount && !sum_hot(held)) {

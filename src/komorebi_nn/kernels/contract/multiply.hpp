@@ -15,6 +15,7 @@
 #include "../common/watch.hpp"
 #include "../map/short.hpp"
 #include "ends.hpp"
+#include "phases.hpp"
 #include "product.h"
 #include "vector.hpp"
 
@@ -396,7 +397,7 @@ namespace nn {
                     const uint32_t wide = some < kDstTiles ? some : kDstTiles;
                     if (wide != shape) {
                         shape = wide;
-                        set_units(left, right, 2, 0, wide, 1, 1);
+                        set_units(left, right, {2, 1}, 0, wide, 1, 1);
                     }
                     tile_regs_acquire();
                     for (uint32_t k = 0; k < count; ++k) {
@@ -528,13 +529,9 @@ namespace nn {
             }
             shape_ = shape;
             const uint32_t turned = p_.flipped || p_.b.turned;
-            uint32_t phases = p_.fidelity != kHiFi4 ? 3 : 4;
-            if (p_.fidelity == kHiFi2 && !all) {
-                phases = 2;
-            }
             uint32_t left = in0_, right = in1_;
             MATH((left = a_, right = b_));
-            set_units(left, right, phases, turned, wide, high, inner);
+            set_units(left, right, phases_of(p_, all), turned, wide, high, inner);
         }
 
         // For products of buffer `left`, in SrcB, and `right`, in SrcA, whose next line
@@ -542,7 +539,7 @@ namespace nn {
         __attribute__((noinline, noclone)) static void set_units(
             uint32_t left,
             uint32_t right,
-            uint32_t phases,
+            Phases phases,
             uint32_t turned,
             uint32_t wide,
             uint32_t high,
@@ -550,19 +547,10 @@ namespace nn {
         ) {
             UNPACK((llk_unpack_AB_matmul_init(left, right, turned, wide, high, inner)));
             UNPACK((llk_unpack_AB_matmul_set_in1_column_stride(right, inner)));
-            if (phases == 2) {
-                MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
-                    left, right, turned, wide, high
-                )));
-            } else if (phases == 3) {
-                MATH((llk_math_matmul_init<MathFidelity::HiFi3, MM_THROTTLE>(
-                    left, right, turned, wide, high
-                )));
-            } else {
-                MATH((llk_math_matmul_init<MathFidelity::HiFi4, MM_THROTTLE>(
-                    left, right, turned, wide, high
-                )));
-            }
+            MATH((llk_math_matmul_init<MathFidelity::HiFi2, MM_THROTTLE>(
+                left, right, turned, wide, high
+            )));
+            MATH((set_phases(phases)));
         }
 
         // The formats of these, packed to buffer `out`.

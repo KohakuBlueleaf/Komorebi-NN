@@ -54,8 +54,8 @@ def main(words=None):
     limit = args.limit if args.limit is not None else 99 if args.card else -20
     bad, worst = 0, {}
     for i, (case, (largest, rms)) in enumerate(zip(cases, found, strict=True)):
-        phases = f" HiFi{case.said['phases']}" if case.said["dtype"] == "bf16" else ""
-        kind = case.said["dtype"] + phases
+        kind, phases = case.said["dtype"], case.said["phases"]
+        kind += "" if kind != "bf16" else f" HiFi{phases}" if phases > 1 else " LoFi"
         worst.setdefault(kind, []).append((largest, rms))
         if i in failed or not largest <= 2.0**limit:
             bad += 1

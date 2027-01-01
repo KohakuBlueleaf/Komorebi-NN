@@ -19,8 +19,7 @@ namespace nn {
     constexpr uint32_t kSumBytes = 4096;   // a tile of sums, fp32
     constexpr uint32_t kZeroBytes = 1024;  // sixteen rows of a face, fp32
 
-    // What multiplies: the matrix unit in 2 to 4 phases, or the vector unit in fp32;
-    // in 1 phase, kLoFi, attention's alone.
+    // What multiplies: the matrix unit in 1 to 4 phases, or the vector unit in fp32.
     enum Fidelity : uint8_t { kHiFi2, kHiFi3, kHiFi4, kVector, kLoFi };
 
     // Tiles as whole pages: tile row i and column j of tap t of batch n is page first +
@@ -555,6 +554,20 @@ namespace nn {
     // Columns of b that lie in the DRAM, and of the result in `out`.
     inline uint32_t stored_columns(const Product& p) {
         return p.columns - p.totals;
+    }
+
+    struct Phases {
+        uint32_t count, step;
+    };
+
+    // The matrix unit's phases, each `step` after the last: the even ones take SrcA's
+    // low bits, which bfp4 and ones do not have, those from the 3rd on SrcB's last.
+    inline Phases phases_of(const Product& p, bool ones = false) {
+        if (!p.flipped && (ones || p.b.type == kBfp4)) {
+            const bool last = ones || p.fidelity == kHiFi3 || p.fidelity == kHiFi4;
+            return {1u + last, 2};
+        }
+        return {p.fidelity == kLoFi ? 1u : 2u + p.fidelity, 1};
     }
 
     // Whether the band's or the block's last column is that of ones.

@@ -300,8 +300,9 @@ Microseconds a call in a row on a P150A, bf16, random indices, by the walk befor
 | 4,096 | 299, 73 | 313, 254 | 12,972, 253 | 15,502, 734 |
 | 16,384 | 1,154, 258 | 1,208, 627 | 51,397, 902 | 61,788, 3,543 |
 
-Out of 32,000 rows that lie in rows, bf16, before and now. A weight that is looked up again has a copy that lies so
-([bridge](bridge.md)):
+A scattered row of tiles is a request for every 32 elements: 4,096 rows of 1,024 are 131,072 requests, which eight banks
+serve in some 250 us whatever the cores do, and out of rows they are 4,096. So a table that is looked up again has a copy
+that lies in rows ([bridge](bridge.md)). Out of 32,000 rows that lie so, bf16, before and now:
 
 | Rows | 64 wide | 1,024 | 4,096 |
 |---|---|---|---|
@@ -586,8 +587,18 @@ movers cannot read this way is copied by a move first.
   of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
-- Products asked for LoFi run at HiFi2. One phase was tried and was hardly quicker, at three to six times
-  the error: with four fp32 tiles in Dst, unpack brings a new tile for every product.
+- The unit's phases (`phases_of`): the 1st takes 5 bits of the factor in SrcA, which is b, and 7 of that in SrcB; the
+  2nd SrcA's low bits; the 3rd and 4th the same with SrcB's last. A bfp4 b has no low bits: it takes the 1st alone up to
+  HiFi2, the 1st and 3rd above it, and the sums are the same to the bit. A column of ones, whose sums have all bits of a,
+  takes these two at any fidelity. In a flipped product a bf16 a lies in SrcA: it keeps its phases.
+  Only convolutions at HiFi2 are flipped, by how the weight's copy is laid (`weight_bits`) and never by an estimate. At
+  LoFi b is always in SrcA.
+- The unit is set up for two phases, and `set_phases` (`contract/phases.hpp`) then writes how often its loop goes round
+  and, for the 1st and 3rd, how far the phase moves. One set-up in place of one for each fidelity: 2,304 bytes of L1.
+- In one phase unpack decides: 16 cycles for each tile it brings. Each product of a subblock needs a new one of one
+  operand, each line one of the other, so a 2 x 2 subblock takes 24 cycles a product, one of 1 x 4 takes 20, and two phases
+  take 32 in any. The least for a subblock is 56 cycles, 70 in two phases (`plan::step_of`). Fitted to the times of
+  138 plans at the clock measured beside them, where the estimate is then off by 7 % (rms), on average by nothing.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
   with the weight until the weight is written. The input's gradient takes the same tiles, each turned, for
@@ -1001,12 +1012,20 @@ the *lines* of cores in rounds: one a line and round, a head's one behind the ot
 - Each core of a line has a part of the keys: one core has all of them, or up to 64 share them. So one row of queries
   with many keys uses many cores too.
 - A causal head's pieces are dealt alone, or in pairs (`pairs`): its first and last to one line, the second and the last
-  but one to the next, a light one and a heavy one, two *runs* of the core. Pairs even the work out where all lines are
-  busy; alone, a head's pieces have twice the lines.
+  but one to the next, a light one and then a heavy one, two *runs* of the core. Pairs even the work out where all lines
+  are busy; alone, a head's pieces have twice the lines.
 - The last heads may be cut finer, so that the last round has work for all lines.
 - The lines that have pieces of one head in a round are beside one another. Up to `chain` of them read its keys
-  together: each *step* of three key tiles is read by one line and handed on to both sides, as far as rows see it.
-  Of a causal head the line whose rows see most reads them all; keys that no row of a core sees do not come to it.
+  together: each *step* of three key tiles is read by one line and handed on, as far as rows see it. Of a causal head the
+  line whose rows see most reads them all; keys that no row of a core sees do not come to it. Of another head either the
+  last line of the chain reads them all (`one_reads`), or the steps of a block are read all along it, each block's by
+  other lines, and handed on to both sides.
+- Which of the two is a matter of the NoC. One mover hands keys on, and its NoC runs one way round each row of the grid: to
+  the line before a core it is one step, to the line after it the whole round, and all such passes of a row share its
+  links. With three key tiles 512 wide (196 KB) a block took 9.8 us in a chain of 40 lines whose last line reads, which is
+  its work, and 37 us where the middle or the first one does. Heads 64 wide have an eighth of the bytes: there
+  the turns are cheaper, for the lines then also share the making of the keys' norms, 0.9 us a step. In pairs the light
+  run goes the long way round and the heavy one the short.
 
 **Why nobody waits in a circle** (`attention/flow.h`). A core holds two blocks of keys.
 
@@ -1043,18 +1062,24 @@ the *lines* of cores in rounds: one a line and round, a head's one behind the ot
   written.
 
 **How it is chosen** (`attention/schedule.h`). `nn_time` estimates a call alone from its shape, the pieces, the lines,
-the cores of a line and the lines of a chain, and `nn_schedule` takes the least. A model's attention waits for the product that makes its
+the cores of a line and the lines of a chain, and `nn_schedule` takes the least of the cuts that fit: the planner tells it
+how many rows a core has room for by the rounds of its line's trees, whose states need room too. Of heads 512 wide a core
+holds two rows, with three cores a line only one. A model's attention waits for the product that makes its
 queries, so its cores begin at the same time and share the memory, as those of a call alone do. Independent calls in a
 row overlap and would do better with shorter chains; they are not what is chosen for. The costs are ns of one core's
 work, fitted to measured calls. It is plain C: the planner, the cores and the host's tests use the same file.
 
 - Where a round ends within a head, its lines hand keys on to other lines each round, and a delay spreads through all of
-  them: `NN_MIXED` of the work, more in causal calls. Lines that are a multiple of a head's pieces keep their partners.
+  them: `NN_MIXED` of the work, more in causal calls, and nothing seen of it where the last line reads. Lines that are a multiple of a head's pieces keep their partners.
   Not where a run has one block of keys: the next run's then come while this one is worked on.
 - What a line waits for is one walk of the fullest line through the blocks of its runs (`nn_go`): a block is asked for once
   the one before is there and its place is free, it is read, its steps pass over the lines of the chain one behind the
   other, and the line begins with it when its own work is done. What it stood idle is what the call loses. So a large
   block behind a small first one is dear: the small one hides little of its reading.
+- A block is not there before its passes have gone over the links (`nn_round`): twelve cores' of a row the long way
+  round, else those of a line's cores, whose neighbours are so many cores away. They take twice their bytes at 63 a ns.
+  Where the last line of each chain reads, the next block is read while this one is worked on, and a far line is behind
+  once a call. Chains then are long: few cores read, and their reads meet fewer passes (`NN_MEETS`).
 - Of a causal chain the line with most work reads the keys and waits for nobody; those further on wait longer and have
   less to do. So a chain ends with its first line or its last, whichever is later.
 - In a pair the line that has the keys of the first run last reads those of the second, for which the others then wait: the
@@ -1157,6 +1182,20 @@ as a model's calls wait for one another:
 | 16 x 2048 x 2048, causal | 209.2 | 190.3 | 194.8 |
 
 The rms error over the rms of the float64 result, normal inputs, is 5e-3 to 6e-3.
+
+Few wide heads, as an image decoder's one head of 512 over all its pixels; us a call in a row that need nothing of one
+another, by the card's clock, queries and keys of one length:
+
+| Heads x wide | 1,024 | 4,096 | 16,384 | 16,384, causal |
+|---|---:|---:|---:|---:|
+| 1 x 128 | 34 | 122 | 1,207 | 995 |
+| 1 x 256 | 47 | 274 | 2,389 | 2,053 |
+| 1 x 512 | 99 | 448 | 5,060 | 3,345 |
+| 4 x 256 | 79 | 635 | 7,547 | 4,777 |
+| 4 x 512 | 144 | 1,504 | 15,500 | 10,225 |
+
+Heads of more than 640 do not fit a core and are composed of matmul and softmax, which is far slower: one head 1,024
+wide over 1,024 rows takes 2,314 us, over 16,384 half a second.
 
 **Its gradients.** The three, for g, are one command (`nn::AttentionBackward`, `attention/backward.h`), or two for
 long keys (`nn::LongBackward`, `attention/long.h`). The planner estimates both and takes the cheaper.
@@ -1686,14 +1725,23 @@ dense target, elements along its last dim, and in tiles whole rows or columns of
 other target is moved to rows of its own and back.
 
 The data go from where the index lies to the core that owns their place in the target. The target is cut into groups
-that are read and written together, a page, or for a matrix in tiles 32 tiles side by side, and a group belongs to one
-core, so no two cores write one page. Every core takes an even share of the updates, in blocks of at most 4,096: mover A
-reads a block's index and, for single elements, its source, sorts the updates by owner and tells every owner with a write
-of 16 bytes. An owner takes its part of every block out of the sender's L1, in the blocks' order, so the updates of a
-place are applied in the order of the index: the last of several puts wins, and a sum's bits are the same every run.
-Then it reads the groups that have updates, pack adds in 32 bits, and mover B writes them. A row of a matrix is read from
-the source by its owner, so it crosses the network once. A block of sums, largest or smallest whose elements crowd at
-most 8 pages is summed by its sender into pages of sums, which cross instead of the updates.
+that are read and written together, a page, or for a matrix in tiles a section of a tile row, and a group belongs to
+one core, so no two cores write one page. A section is 32 tiles side by side, or fewer where that spreads the groups
+over more cores (`section_of`): of the widths with which an owner has at most two groups, the one with the fewest
+tiles for the busiest owner, but none under 3 tiles, as each section of an update is work for its sender. 1,024 rows
+of 8 tiles are 32 groups when whole, and 96 in sections of 3, 3 and 2 tiles. Every core takes an even share of the
+updates, in blocks of at most 4,096: mover A reads a block's index and, for single elements, its source, sorts the
+updates by owner and tells every owner with a write of 16 bytes. An owner takes its part of every block out of the
+sender's L1, in the blocks' order, so the updates of a place are applied in the order of the index: the last of
+several puts wins, and a sum's bits are the same every run. Then it reads the groups that have updates, pack adds in
+32 bits, and mover B writes them. A row of a matrix is read from the source by its owner, so it crosses the network
+once. A block of sums, largest or smallest whose elements crowd at most 8 pages is summed by its sender into pages of
+sums, which cross instead of the updates; so are the rows that most of a block's updates reach, at most 8 of them, or
+64 sections.
+
+Where an owner's groups fit its L1 and its updates come in several rounds, the groups stay there until the end, and pack
+adds the first updates while the next blocks come: an owner reads the rows of one piece, at most 32 KB, while pack adds
+the piece before. A sum of bf16 is so rounded once. For fp32 this is done with at most four groups an owner.
 
 A sender waits only for its two blocks to be taken, and an owner whose memory is full applies what it holds, which needs
 no other core, so nothing waits in a ring. A core leaves once every owner has taken its blocks. A place outside the
@@ -1706,11 +1754,18 @@ counters in the kernels:
 |---|---|---|
 | an embedding's gradient, 4,096 rows of 1,024 bf16 into 32,000 | 610 | pack's adds into the rows, then the reads of their groups |
 | 2^20 numbers into 2^24 places | 1,360 | the per-update work: senders sort, owners chain and apply; DRAM carries 134 MB and is not full |
+| 32,768 rows of 256 bf16 into 1,024 | 830 | 120 to lay the source in rows, 180 until the first updates are with their owners, then pack's adds |
 | 2^20 numbers into one page of them | 1,080 | the senders' partial sums, then the one owner that adds them |
 | 4,096 rows into 65 of the 32,000 | 7,140 | the vector unit of the few cores that own them, about 4 cycles an element added |
 
-Rows that many updates reach are not summed by their senders: a few hot rows, or one, are added one after another by
-their owner (4,096 rows of 1,024 into one row: 13.9 ms).
+Microseconds a call in a row, bf16 in tiles, in groups of 32 tiles whose owner read and added in turns, and now:
+
+| updates | 128 | 1,024 | 4,096 | 8,192 | 32,768 |
+|---|---|---|---|---|---|
+| into 1,024 x 256 | 52, 46 | 127, 89 | 272, 154 | | 1,390, 842 |
+| into 512 x 512 | | | | 1,233, 420 | |
+| into 1,024 x 1,024 | | | | 1,403, 614 | |
+| into 256 x 4,096 | | | 2,438, 965 | | |
 
 `tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
 of the cross entropy with the CPU's, and prints what they cost.
@@ -1993,6 +2048,7 @@ takes: on a card a difference is a hang.
 `tests/kernels/test_flow.py` runs the waits of `attention/flow.h` for whole grids and several commands in a row, with
 writes and wakes that land late: how an attention's rows and keys are dealt to cores, and whom each wakes. The deal is
 that of `attention/schedule.h`, worked out from measured costs.
+`tests/kernels/test_cuts.py` holds the cut that is picked against every cut that fits, for 1 to 10 heads, 64 to 640 wide.
 `tests/kernels/test_grid.py` runs the attention kernel's own code for whole grids, a thread for each CPU of each core,
 with reads, writes and wakes that land late, and compares the results with float64. The grid is that of a second card,
 where a core's rank among all cards is not its rank on its own. Its second part takes waits out of the code one at a

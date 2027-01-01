@@ -53,7 +53,7 @@ four times as much. float16 and float64 are judged as what the device holds them
 | | |
 |---|---|
 | `rounding` | within what rounding explains: 5 times it over all elements, 30 times at the worst one. The calls of a step of SDXL's U-Net stay below 1.3 and 12 |
-| `fidelity` | too far off, and right when it is made again at HiFi4: `numerics(fidelity="HiFi4")` around it mends it |
+| `fidelity` | too far off, and right when it is made again at HiFi4: `numerics(fidelity="HiFi4")` around it mends it. At LoFi most products are |
 | `changes` | too far off, and right when it is made again by itself: a fault that depends on what runs beside it, or on how its inputs lie |
 | `fault` | too far off, and so again at HiFi4: please report it, with these lines |
 

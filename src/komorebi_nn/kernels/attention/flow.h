@@ -17,7 +17,7 @@ namespace nn {
     // A core may be in the eighth command after another's, and wakes it in words that
     // belong to a command: its number mod 8. The queue keeps no more of them open.
     constexpr uint32_t kFlowOpen = 8;
-    constexpr uint32_t kFlowRounds = 6;  // of a tree: 64 cores of a line at most
+    constexpr uint32_t kFlowRounds = NN_MOST_ROUNDS;
 
     constexpr uint32_t kStep = 3;  // key tiles at once in Dst, the row's state a fourth
     constexpr uint32_t kKeySlots = 2;  // blocks of keys a core holds
@@ -105,14 +105,17 @@ namespace nn {
     };
 
     // One line of the chain reads a step. Of a causal head that whose rows see most:
-    // all that need the step lie beside it. Else the steps of a block are read all
-    // along the chain, by other lines in each block. `block`: of the run.
+    // all that need the step lie beside it. Else the last, or the steps of a block are
+    // read all along the chain, by other lines in each block. `block`: of the run.
     inline uint32_t reader_of(
         const Flow& p, const FlowRun& run, uint32_t block, uint32_t step
     ) {
         const uint32_t many = run.high - run.low;
         if (p.causal) {
             return nn_falls(&p, run.number) ? run.low : run.high - 1;
+        }
+        if (p.one_reads) {
+            return run.high - 1;
         }
         const uint32_t in = (
             many / 2 + block + nn_part(many, p.block_keys / kStep, step)
@@ -284,11 +287,7 @@ namespace nn {
         uint32_t across, at;
 
         uint32_t rounds() const {
-            uint32_t n = 0;
-            while ((1u << n) < across) {
-                ++n;
-            }
-            return n;
+            return nn_rounds(across);
         }
 
         // This core's place in the tree of row `row` of a run.

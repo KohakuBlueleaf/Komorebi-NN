@@ -231,6 +231,7 @@ namespace {
         );
         p.lines = std::min(cores / p.across, units);
         p.chain = 1 + random() % 8;
+        p.one_reads = p.causal == 0 && random() % 2 != 0;
         p.block_keys = kStep * (1 + random() % kBlockSteps);
         p.first_keys = kStep * (1 + random() % (p.block_keys / kStep));
         p.slots_q = 1 + random() % 2;

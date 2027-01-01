@@ -59,9 +59,14 @@ namespace knn {
         std::vector<Copy> copies() const;
 
         // A lookup in `table`, one that the calls are given: whether in rows, `now` or
-        // as the first one was.
-        bool looks_up(const Tensor& table, bool now);
-        std::map<uint64_t, bool> looked;  // by the storage's id
+        // as the first one was. `share`: of a copy's cost (Bridge::looked_up).
+        struct Looked {
+            bool rows;
+            float share;
+        };
+
+        bool looks_up(const Tensor& table, bool now, float share);
+        std::map<uint64_t, Looked> looked;  // by the storage's id
 
         // Numbers that the calls draw, which are others at every run: the next `count`
         // of the default generator, or those that the host has in the numbers so many

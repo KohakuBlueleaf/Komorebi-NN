@@ -175,13 +175,17 @@ A tensor gathered for a call is kept beside the split one and serves later calls
 tensor is written, or a card has no room: then the copies go first, the one used longest ago
 before the others.
 
-A weight that is looked up by an index gets a copy in rows, which the lookup reads faster (`Bridge::table`):
+A table that is looked up by an index gets a copy in rows, which the lookup reads faster (`Bridge::table`):
 
-- A module's parameter or a tensor placed by `shard`, of 256 rows or more; a slice of it with that many reads the same
-  copy. A smaller table takes as long from tiles, and any other tensor may be gone before a copy has paid for itself.
-- The second lookup makes it. A write drops it, and from then on it takes 32 lookups without a write, so that a weight in
-  training has none: one that is looked up twice in a step, or in several steps before the optimizer's, gets one copy, in
-  the first step.
+- A table of 256 rows or more; a slice of it with that many reads the same copy. A smaller one takes as long from tiles.
+- Of a module's parameter or a tensor placed by `shard` the second lookup makes it. A write drops it, and from then on it
+  takes 32 lookups without a write, so that a weight in training has none: one that is looked up twice in a step, or in
+  several steps before the optimizer's, gets one copy, in the first step.
+- Any other tensor may be gone before a copy has paid for itself, so its lookups pay first. A row out of tiles takes about
+  four times what laying one in rows takes: once the lookups since the last write have read a quarter as many rows as the
+  table has, and some for the copy's own command, they have cost what a copy costs, and the next one makes it. So the
+  lookups of a tensor take at most about twice what they would if their number were known. 4,096 rows of 32,000 x 1,024
+  make it at the third lookup: 250 us each before, 550 once, then 50; 616 rows at the 15th.
 - It is dropped before all other copies, and made only where there is room without dropping one; where there is none the
   lookup reads the tiles.
 - Kept calls and a graph's lists hold which way they were made (`Storage::by_rows`) and are given again only to a weight

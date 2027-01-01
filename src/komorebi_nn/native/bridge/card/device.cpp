@@ -1758,17 +1758,14 @@ namespace knn {
         return (attends(dtype, q, v, plain) && plan::fits_backward(q[1], v[1]));
     }
 
-    nn::Fidelity CardDevice::attention_phases() {
-        return numerics::current().fidelity == Fidelity::lofi ? nn::kLoFi : phases();
-    }
-
     int CardDevice::weight_bits() const {
         return phases() == nn::kHiFi2 ? 7 : 0;  // nn::Product, `flipped`
     }
 
     nn::Fidelity CardDevice::phases() {
-        // LoFi is built for attention alone: products run at the least there is.
         switch (numerics::current().fidelity) {
+            case Fidelity::lofi:
+                return nn::kLoFi;
             case Fidelity::hifi3:
                 return nn::kHiFi3;
             case Fidelity::hifi4:
@@ -1813,7 +1810,7 @@ namespace knn {
                     lse ? &sums : nullptr,
                     how.scale,
                     weighing(how, q, see, mask),
-                    attention_phases(),
+                    phases(),
                     at,
                     commands
                 );
@@ -1870,7 +1867,7 @@ namespace knn {
                     see(lse),
                     how.scale,
                     weighing(how, q, see, mask),
-                    attention_phases(),
+                    phases(),
                     see(dq),
                     see(dk),
                     see(dv),

@@ -139,7 +139,7 @@ namespace nn {
                     }
                     const uint32_t at = (entries_used_ + 1) & ~1u;
                     const uint32_t mine = count & 0xFFFFF, sums = count >> 20;
-                    if (at + mine > call_.store || sums_coming + sums > free_sums()) {
+                    if (at + mine > store_end() || sums_coming + sums > free_sums()) {
                         break;
                     }
                     if (mine != 0) {
@@ -190,8 +190,20 @@ namespace nn {
                     return false;
                 }
                 next += n;
+                // pack adds the first while the next come
+                const uint32_t least_of = (
+                    call_.rows_bytes != 0 ? kRunsToBegin : kElementsToBegin
+                );
+                const uint32_t enough = least_of * ((call_.buckets + 3) / 4);
+                if (call_.resident && entries_used_ - store_at_ >= enough && !apply()) {
+                    return false;
+                }
             }
             return apply() && (!call_.resident || finish());
+        }
+
+        uint32_t store_end() const {
+            return store_at_ + (call_.resident ? call_.store / 2 : call_.store);
         }
 
         uint64_t sender_noc(uint32_t b, uint32_t offset) const {
@@ -226,7 +238,7 @@ namespace nn {
             for (uint32_t g = first; g < first + groups; ++g) {
                 mine += g % call_.owners == rank_;
             }
-            if (mine > free_sums() || entries_used_ + mine > call_.store) {
+            if (mine > free_sums() || entries_used_ + mine > store_end()) {
                 return false;
             }
             entry = entries_used_;
@@ -318,6 +330,9 @@ namespace nn {
         }
 
         bool add_sums(RowSumJob* job, uint32_t count) {
+            if (!settle()) {
+                return false;
+            }
             job->count = count;
             invalidate_l1_cache();
             const uint32_t word = (
@@ -381,9 +396,13 @@ namespace nn {
                 return {group, 1};
             }
             const uint32_t sections = call_.parts;
+            if (sections == 1) {
+                return {group * call_.wide, call_.wide};
+            }
             const uint32_t row = group / sections, section = group - row * sections;
-            const uint32_t left = call_.wide - section * 32;
-            return {row * call_.wide + section * 32, left < 32 ? left : 32};
+            const uint32_t tiles = call_.piece / 32;
+            const uint32_t left = call_.wide - section * tiles;
+            return {row * call_.wide + section * tiles, left < tiles ? left : tiles};
         }
 
         uint32_t page_bytes() const {
@@ -392,10 +411,13 @@ namespace nn {
 
         // Elements of a row of a tile-row group.
         uint32_t cols_of(uint32_t g) const {
+            if (call_.parts == 1) {
+                return call_.run;
+            }
             const uint32_t group = call_.first_group + g * call_.owners + rank_;
             const uint32_t section = group % call_.parts;
-            const uint32_t left = call_.run - section * kPageItems;
-            return left < kPageItems ? left : kPageItems;
+            const uint32_t left = call_.run - section * call_.piece;
+            return left < call_.piece ? left : call_.piece;
         }
 
         uint32_t longest_piece() const {
@@ -667,12 +689,15 @@ namespace nn {
             return true;
         }
 
-        // The store is empty again.
+        // The store is empty again; of groups that stay its other half, as pack may
+        // still read the entries of the last piece.
         void forget() {
             for (uint32_t k = 0; k < touched_; ++k) {
                 buckets_[touched_list_[k]] = {};
             }
-            touched_ = entries_used_ = sums_ = taken_sums_ = 0;
+            touched_ = sums_ = taken_sums_ = 0;
+            store_at_ = call_.resident ? call_.store / 2 - store_at_ : 0;
+            entries_used_ = store_at_;
         }
 
         // The groups stay: group g in slot g, read once, written by finish().
@@ -697,11 +722,18 @@ namespace nn {
                     return false;
                 }
             }
+            // the places of sums are given out again
+            if (taken_sums_ != 0 && !settle()) {
+                return false;
+            }
             forget();
             return true;
         }
 
         bool finish() {
+            if (!settle()) {
+                return false;
+            }
             for (uint32_t g = 0; g < call_.buckets; ++g) {
                 if (!(held_[g >> 5] >> (g & 31) & 1)) {
                     continue;
@@ -719,49 +751,64 @@ namespace nn {
             return core_.flushed(km::kFlushWrites, km::kStWriter);
         }
 
-        // Group g's entries applied to its slot alone, as many runs at a time as the
-        // rows buffer holds; `first` and `last` go to the first and the last piece.
+        // Group g's entries applied in pieces: pack adds one while the next is read.
+        // `first` and `last` go to the first and the last, which settle() awaits.
         bool by_pieces(uint32_t g, uint32_t slot, uint32_t first, uint32_t last) {
-            ApplyJob& job = job_of(slot);
-            const uint32_t rows = arena_ + call_.at_rows;
+            const ApplyJob& whole = job_of(slot);
             const uint32_t length = (
                 call_.place == kAtRow ? cols_of(g) : longest_piece()
             );
-            const uint32_t most = (
-                call_.rows_bytes == 0
-                    ? buckets_[g].count
-                    : call_.rows_bytes / (((length << item_) + 127) & ~63u)
+            const uint32_t row = ((length << item_) + 127) & ~63u;
+            // at once where it can be: pack adds a row that one entry reaches in one
+            // pass
+            const bool at_once = (last != 0 && whole.count * row <= call_.rows_bytes);
+            const uint32_t half = (
+                at_once
+                    ? call_.rows_bytes
+                    : least(call_.rows_bytes / 2 & ~63u, kPieceBytes)
             );
-            const uint32_t widen = job.widen, narrow = job.narrow;
-            uint32_t e = job.entry;
-            for (uint32_t left = buckets_[g].count; left != 0;) {
+            const uint32_t most = call_.rows_bytes == 0 ? whole.count : half / row;
+            uint32_t e = whole.entry;
+            for (uint32_t left = whole.count; left != 0; side_ ^= 1) {
                 const uint32_t count = least(left, most);
                 uint32_t used = 0, after = e;
                 if (call_.rows_bytes != 0) {
+                    const uint32_t rows = arena_ + call_.at_rows + side_ * half;
                     after = read_runs(g, e, count, rows, used);
                 }
-                if (!core_.flushed(km::kFlushReads, km::kStWriter)) {
+                if (!core_.flushed(km::kFlushReads, km::kStWriter) || !settle()) {
                     return false;
                 }
-                const bool begins = left == buckets_[g].count, ends = left == count;
+                const bool begins = left == whole.count, ends = left == count;
+                ApplyJob& job = job_of(kMostJobs + side_);
+                job = whole;
                 job.entry = e;
                 job.count = count;
                 job.flags = (begins ? first : 0) | (ends ? last : 0);
-                job.widen = begins ? widen : 0;
-                job.narrow = ends ? narrow : 0;
-                if (!push(slot) || !wait_done(1)) {
+                job.widen = begins ? whole.widen : 0;
+                job.narrow = ends ? whole.narrow : 0;
+                if (!push(kMostJobs + side_)) {
                     return false;
                 }
+                under_way_ = true;
                 e = after;
                 left -= count;
             }
             return true;
         }
 
+        // Pack is done with the last piece.
+        __attribute__((noinline)) bool settle() {
+            const bool wait = under_way_;
+            under_way_ = false;
+            return !wait || wait_done(1);
+        }
+
         // A group whose rows do not fit a half: read, applied and written alone.
         bool long_group(uint32_t g) {
             read_target(g, 0, false);
-            if (!by_pieces(g, 0, kJobFirst, kJobLast)) {
+            side_ = 0;
+            if (!by_pieces(g, 0, kJobFirst, kJobLast) || !settle()) {
                 return false;
             }
             write_group(0);
@@ -777,6 +824,9 @@ namespace nn {
         Bucket* const buckets_;
         uint16_t* const touched_list_;
         uint32_t entries_used_ = 0, touched_ = 0;
+        uint32_t store_at_ = 0;   // where the entries of this round begin
+        uint32_t side_ = 0;       // of the rows buffer and the two jobs, the next
+        bool under_way_ = false;  // pack has a piece
         // sums that have come: which places are taken, and the one of each row
         uint32_t taken_sums_ = 0, sums_ = 0;
 
