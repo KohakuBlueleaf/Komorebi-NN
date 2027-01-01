@@ -124,6 +124,10 @@ These are against the weight as its format holds it. Bits that are left out are 
 with a bf16 weight is 2 % too small on average, at HiFi2 0.3 %. A bfp4 weight has 3 bits, so it is multiplied in one
 phase at HiFi2 too. That changes no bit of a product, and nobody has to ask for it.
 
+At LoFi it is always the second factor, a weight or a convolution's kernel, that keeps 5 bits, whatever the shapes, so the
+error is the same for every layer: 0.025 to 0.028 in convolutions and their gradients. With a block float as the *first*
+factor the second is a bf16 and loses its bits: 0.024 with bfp8 and bfp4 alike.
+
 **What LoFi reaches**: `linear`, `matmul`, convolutions, attention and their gradients, in bf16 and with block floats; and
 the products of a [class of your own](own_classes.md) whose threads name no fidelity, if its kernel has no
 `min_fidelity`. **What it does not**: fp32 products, which the vector unit makes; products inside another operation, as in

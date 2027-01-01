@@ -590,6 +590,8 @@ movers cannot read this way is copied by a move first.
   2nd SrcA's low bits; the 3rd and 4th the same with SrcB's last. A bfp4 b has no low bits: it takes the 1st alone up to
   HiFi2, the 1st and 3rd above it, and the sums are the same to the bit. A column of ones, whose sums have all bits of a,
   takes these two at any fidelity. In a flipped product a bf16 a lies in SrcA: it keeps its phases.
+  Only convolutions at HiFi2 are flipped, by how the weight's copy is laid (`weight_bits`) and never by an estimate. At
+  LoFi b is always in SrcA.
 - The unit is set up for two phases, and `set_phases` (`contract/phases.hpp`) then writes how often its loop goes round
   and, for the 1st and 3rd, how far the phase moves. One set-up in place of one for each fidelity: 2,304 bytes of L1.
 - In one phase unpack decides: 16 cycles for each tile it brings. Each product of a subblock needs a new one of one
