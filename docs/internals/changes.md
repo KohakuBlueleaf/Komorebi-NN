@@ -94,10 +94,13 @@ over: the tinygrad device, the command line tools.
   of them look like any other result. In fp32, and in every other family (sums, norms, softmax,
   element-wise), they are where torch has them.
 - A bf16 average pool is such a product too, and so are the bf16 resizings but the nearest, and the gradients of all.
+- A bf16 average or resizing of images of fewer than 16 channels and more than 1,024 pixels is taken one dimension after
+  the other, and rounded after each.
 - `pixel_shuffle` and `pixel_unshuffle` of bf16 images with whole tiles of channels are one as well: an inf stays, a NaN
   comes out as inf or a large number, -0 and subnormals as 0. Every other value is as it was.
 - In a grouped convolution of fp32, a NaN or an inf in one channel may make NaN in the others of its 32. Finite values
   are as exact as ever.
+- Of several NaN under a window as large as the image the first one's place is given, not the last one's.
 - bf16 subnormals come out of a max pool and of a nearest resizing as 0. NaN, inf and -0 stay, but where the places are asked for -0 is 0.
 
 `torch.fft.ihfft2` and `ihfftn` over one dimension leave their `out=` as it was, here as on the CPU: torch 2.15 gives

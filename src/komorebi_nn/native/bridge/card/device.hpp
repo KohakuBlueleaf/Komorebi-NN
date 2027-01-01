@@ -178,11 +178,23 @@ namespace knn {
             const Operand&,
             const Operand&
         ) override;
+        bool pools(
+            DType dtype,
+            const Dims& in,
+            const Dims& kernel,
+            const Window& window,
+            const Dims& out
+        ) override;
         void max_pool(
             const Operand&, const Dims&, const Window&, const Operand&, const Operand&
         ) override;
         bool weighs(DType dtype, const Weighing& how) override;
-        void weigh(const Operand& x, const Weighing& how, const Operand& out) override;
+        void weigh(
+            const Operand& x,
+            const Weighing& how,
+            const Operand& out,
+            const Operand& places
+        ) override;
         void scatter(
             ScatterOp, const Tensor&, const Operand&, const Operand&, int
         ) override;
@@ -342,6 +354,8 @@ namespace knn {
             bool together = false
         );
         nn::plan::Card estimated() const;
+        std::function<void()> asking() const;
+        std::unique_lock<std::mutex> planning();
         uint32_t keep(const std::vector<uint32_t>& words, int card);
         // Frees the tables of dropped plans: before a call is planned.
         void free_tables(int card);

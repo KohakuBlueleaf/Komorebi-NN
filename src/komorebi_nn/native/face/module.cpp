@@ -491,6 +491,13 @@ namespace knn::face {
                         }
                     }
                 };
+                spec.aside = [](const std::function<void()>& wait) {
+                    std::optional<py::gil_scoped_release> without;
+                    if (PyGILState_Check()) {
+                        without.emplace();
+                    }
+                    wait();
+                };
                 auto queue = std::make_shared<Queue>(std::move(spec));
                 open_bridge(
                     std::make_unique<CardDevice>(queue, send, std::move(kernels)),

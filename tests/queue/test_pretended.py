@@ -423,6 +423,60 @@ NORMS_ALONE = """
 """
 
 
+INTERRUPTED = """
+    import signal, threading, time
+    import torch.nn.functional as F
+
+    image = torch.zeros(1, 128, 2048, 2048, device="tt", dtype=torch.bfloat16) + 1
+    small = torch.zeros(64, 64, device="tt", dtype=torch.bfloat16) + 1
+    small @ small
+    torch.tt.synchronize()
+    asked, going = [], True
+
+    def interrupt(*_):
+        asked.append(time.perf_counter())
+        raise KeyboardInterrupt
+
+    def products():  # of other threads, which wait for the same plans
+        size = 64
+        while going:
+            size = size % 2048 + 32
+            wide = torch.zeros(64, size, device="tt", dtype=torch.bfloat16)
+            small @ wide
+            time.sleep(0.001)
+
+    other = threading.Thread(target=products)
+    other.start()
+    signal.signal(signal.SIGALRM, interrupt)
+    for turn in range(3):
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        try:
+            F.pixel_shuffle(image, 2)  # a table of 16 million places
+        except KeyboardInterrupt:
+            took = time.perf_counter() - asked[-1]
+            assert took < 0.1, f"the interrupt was heard after {took:.2f} s"
+        else:
+            raise AssertionError("planned within 0.2 s: nothing to interrupt")
+    going = False
+    other.join(20)
+    assert not other.is_alive(), "the other thread waits for ever"
+    # what was broken off is planned anew, and right
+    torch.tt.synchronize()
+    calls.clear()
+    F.max_pool2d(image[:, :64, :224, :224], 3, 2, 1)
+    torch.tt.synchronize()
+    given = len(calls)
+    assert given > 0
+    F.pixel_shuffle(image[..., :64, :64], 2)
+    torch.tt.synchronize()
+    assert len(calls) > given
+"""
+
+
+def test_an_interrupt_ends_a_long_plan():
+    planned(INTERRUPTED)
+
+
 def test_a_norm_alone_is_one_kept_call():
     planned(NORMS_ALONE)
 

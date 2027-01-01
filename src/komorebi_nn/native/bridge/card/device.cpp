@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -265,7 +266,8 @@ namespace knn {
                 between,
                 spec.columns,
                 spec.panels,
-                spec.core_arena
+                spec.core_arena,
+                asking()
             };
             Views see(cards(), c, given, apart);
             plan(see, at, planned[c]);
@@ -995,7 +997,7 @@ namespace knn {
     }
 
     bool CardDevice::forget_plans() {
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         bool any = false;
         for (int c = 0; c < cards(); ++c) {
             any = products_[c].clear() || any;
@@ -1031,7 +1033,7 @@ namespace knn {
             }
         }
         give_held(operands, out);
-        const std::lock_guard lock(products_lock_);  // until the calls hold the tables
+        const auto lock = planning();  // until the calls hold the tables
         for (int c = 0; c < cards(); ++c) {
             free_tables(c);
         }
@@ -1059,8 +1061,38 @@ namespace knn {
     plan::Card CardDevice::estimated() const {
         const CardSpec& spec = queue_->spec(0);
         return {
-            workers(0), queue_->banks(), {}, spec.columns, spec.panels, spec.core_arena
+            workers(0),
+            queue_->banks(),
+            {},
+            spec.columns,
+            spec.panels,
+            spec.core_arena,
+            asking()
         };
+    }
+
+    // For one plan: lets an interrupt end it once it has gone on for so long, and
+    // again after as long.
+    std::function<void()> CardDevice::asking() const {
+        using Clock = std::chrono::steady_clock;
+        return [queue = queue_.get(), since = Clock::now()]() mutable {
+            if (Clock::now() - since > std::chrono::milliseconds(50)) {
+                queue->look();
+                since = Clock::now();
+            }
+        };
+    }
+
+    // What is planned and kept is one thread's at a time. Its look() may need what a
+    // thread that waits here holds, so that one waits without it.
+    std::unique_lock<std::mutex> CardDevice::planning() {
+        std::unique_lock lock(products_lock_, std::try_to_lock);
+        if (!lock) {
+            queue_->aside([&] {
+                lock.lock();
+            });
+        }
+        return lock;
     }
 
     bool CardDevice::scales_sooner(
@@ -1098,7 +1130,7 @@ namespace knn {
         ) {
             key.push_back(more);
         }
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const auto found = ends_.find(key);
         if (found != ends_.end()) {
             return found->second;
@@ -1128,7 +1160,7 @@ namespace knn {
         const std::vector<int64_t> key{
             m, k, n, int64_t(a.dtype()), int64_t(out), int64_t(phases())
         };
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const auto found = totals_.find(key);
         if (found != totals_.end()) {
             return found->second;
@@ -1983,6 +2015,48 @@ namespace knn {
         );
     }
 
+    namespace {
+        // The table of a max pooling with places, over the last dims of images.
+        struct Pooling {
+            std::vector<int64_t> in, out, kernel;
+            plan::Window how;
+
+            plan::Windows::Key key() const {
+                plan::Windows::Key all{-1, int64_t(kernel.size())};
+                for (
+                    const auto& part :
+                    {in, out, kernel, how.stride, how.before, how.dilation}
+                ) {
+                    all.insert(all.end(), part.begin(), part.end());
+                }
+                return all;
+            }
+
+            plan::WindowTable make(const plan::Card& card) const {
+                const auto axes = plan::pool_axes(in, out, kernel, how);
+                return plan::WindowMaker(axes, nn::kMoves, &how, card).make();
+            }
+        };
+    }  // namespace
+
+    bool CardDevice::pools(
+        DType dtype,
+        const Dims& in,
+        const Dims& kernel,
+        const Window& window,
+        const Dims& out
+    ) {
+        if (dtype != DType::bf16) {
+            return true;  // the kernel of dense rows takes any
+        }
+        const Pooling pool{list(in), list(out), list(kernel), window_of(window)};
+        const auto lock = planning();
+        const plan::WindowTable& table = windows_[0].of(pool.key(), [&] {
+            return pool.make(estimated());
+        });
+        return plan::holds(table, queue_->spec(0).core_arena);
+    }
+
     void CardDevice::max_pool(
         const Operand& x,
         const Dims& kernel,
@@ -1990,57 +2064,37 @@ namespace knn {
         const Operand& out,
         const Operand& indices
     ) {
-        const bool located(indices.base);
-        const Dims& sizes = x.local(0);
-        // few channels lie in dense rows, which the older kernel reads
-        const bool tiled = x.base.layout == Layout::tile || sizes[1] >= 16;
-        if (x.base.dtype == DType::bf16 && tiled) {
-            const plan::Window how = window_of(window);
+        if (x.base.dtype == DType::bf16) {
             const auto spatial = [](const Dims& all) {
                 return std::vector<int64_t>(all.begin() + 2, all.end());
             };
-            const std::vector<int64_t> in = spatial(sizes);
-            const std::vector<int64_t> to = spatial(out.local(0));
-            plan::Windows::Key key{-1, located, kernel.size()};
-            for (
-                const auto& part :
-                {in, to, list(kernel), how.stride, how.before, how.dilation}
-            ) {
-                key.insert(key.end(), part.begin(), part.end());
-            }
-            const auto make = [&] {
-                const plan::WindowAxes axes = (
-                    plan::pool_axes(in, to, list(kernel), how)
-                );
-                return (
-                    plan::WindowMaker(axes, nn::kMoves, located ? &how : nullptr).make()
-                );
-            };
-            if (windowed("max_pool", x, out, indices, key, make)) {
-                return;
-            }
-        }
-        const CallKey key = (
-            CallKey::of(kernel, window.stride, window.pad_low, window.dilation, x, out)
-                .add(located)
-        );
-        std::vector<Tensor> operands{x.base, out.base};
-        CallKey whole = key;
-        if (located) {
-            whole.add(indices);
-            operands.push_back(indices.base);
-        }
-        run("max_pool", operands, whole, [&](Views& see, auto&... at) {
-            const plan::View places = located ? see(indices) : plan::View{};
-            plan::plan_pool(
-                see(x),
+            const Pooling pool{
+                spatial(x.local(0)),
+                spatial(out.local(0)),
                 list(kernel),
-                window_of(window),
-                see(out),
-                located ? &places : nullptr,
-                at...
-            );
-        });
+                window_of(window)
+            };
+            const bool done = windowed("max_pool", x, out, indices, pool.key(), [&] {
+                return pool.make(estimated());
+            });
+            if (!done) {
+                throw std::runtime_error(
+                    "max_pool: not one of those that pools() says"
+                );
+            }
+            return;
+        }
+        run("max_pool",
+            {x.base, out.base, indices.base},
+            CallKey::of(
+                kernel, window.stride, window.pad_low, window.dilation, x, out, indices
+            ),
+            [&](Views& see, auto&... at) {
+                const plan::View places = see(indices);
+                plan::plan_pool(
+                    see(x), list(kernel), window_of(window), see(out), places, at...
+                );
+            });
     }
 
     // Runs the window of `key`, whose table `make` makes; false: no core holds what it
@@ -2059,7 +2113,7 @@ namespace knn {
             operands.push_back(places.base);
         }
         give_held(operands, out.base);
-        const std::lock_guard lock(products_lock_);  // until the call holds the table
+        const auto lock = planning();  // until the call holds the table
         for (int c = 0; c < cards(); ++c) {
             free_tables(c);
             if (!plan::holds(windows_[c].of(key, make), queue_->spec(c).core_arena)) {
@@ -2087,7 +2141,7 @@ namespace knn {
     }
 
     namespace {
-        plan::WindowTable table_of(const Weighing& how) {
+        plan::WindowTable table_of(const Weighing& how, const plan::Card& card) {
             plan::WindowAxes axes;
             const size_t missing = 3 - how.axes.size();
             const bool as_they_are = how.axes[0].weight.empty();
@@ -2098,7 +2152,14 @@ namespace knn {
                 };
             }
             const auto way = as_they_are ? nn::kMoves : nn::kWeighs;
-            return plan::WindowMaker(axes, way, nullptr).make();
+            if (!how.located()) {
+                return plan::WindowMaker(axes, way, nullptr, card).make();
+            }
+            plan::Window pool;
+            pool.stride = {1};
+            pool.before = {0};
+            pool.dilation = {how.step};
+            return plan::WindowMaker(axes, way, &pool, card, &how.first).make();
         }
     }  // namespace
 
@@ -2106,22 +2167,24 @@ namespace knn {
         if (dtype != DType::bf16) {
             return false;
         }
-        const std::lock_guard lock(products_lock_);
+        const auto lock = planning();
         const plan::WindowTable& table = windows_[0].of({how.id}, [&] {
-            return table_of(how);
+            return table_of(how, estimated());
         });
         return plan::holds(table, queue_->spec(0).core_arena);
     }
 
-    void CardDevice::weigh(const Operand& x, const Weighing& how, const Operand& out) {
+    void CardDevice::weigh(
+        const Operand& x, const Weighing& how, const Operand& out, const Operand& places
+    ) {
         const bool done = windowed(
             "weigh",
             x,
             out,
-            {},
+            places,
             {how.id},
             [&] {
-                return table_of(how);
+                return table_of(how, estimated());
             },
             how.each
         );
