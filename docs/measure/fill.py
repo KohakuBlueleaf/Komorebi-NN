@@ -217,20 +217,20 @@ def fill_models(readme, page, folder):
     return {key: times for key, (times, _) in runs.items()}
 
 
-def read_operators(folder):
+def read_operators(folder, long=False):
     """{name: {layout: microseconds, the median of the runs}} of ours and {name: the
     least}; {name: [(us, way, error)]} of TT-NN's ways, the fastest first."""
     from operators import most, read, read_ttnn  # noqa: PLC0415
 
     times, least, ttnn = {}, {}, {}
-    for name, layout, us, _, bound, _ in read(folder, "tt"):
+    for name, layout, us, _, bound, _ in read(folder, "tt", long):
         times.setdefault(name, {}).setdefault(layout, []).append(float(us))
         least[name] = float(bound)
     times = {
         name: {layout: statistics.median(runs) for layout, runs in layouts.items()}
         for name, layouts in times.items()
     }
-    others, errors = read_ttnn(folder)
+    others, errors = read_ttnn(folder, long)
     for name, ways in others.items():
         for way, runs in ways.items():
             called, traced = (
@@ -291,9 +291,39 @@ def fill_operators(readme, page, kernels, folder):
         if name in errors:
             cell = {"Error: Komorebi-NN": f"{errors[name]:.1e}"}
             page.put("| Operator | TT-NN's fastest", (name,), cell)
+    fill_long(page, folder / "ops", times, ttnn)
     fill_loose(page, times, ttnn, errors)
     fill_sizes(page, times, ttnn)
     fill_orders(kernels, times, ttnn)
+
+
+def fill_long(page, folder, times, ttnn):
+    """The table of the operators that take longer once the card has lowered its
+    clock."""
+    from operators import CASES, clocks  # noqa: PLC0415
+
+    after, _, theirs = read_operators(folder, long=True)
+    ours_at, theirs_at = clocks(folder, "tt"), clocks(folder, "ttnn")
+    lines = []
+    for name in CASES:
+        if name not in after or name not in theirs:
+            continue
+        layouts = after[name]
+        best = min(layouts, key=layouts.get)
+        fresh = min(us for k, us in times[name].items() if k != "in a chain")
+        dram, fast = in_dram(theirs[name]), theirs[name][0]
+        before = in_dram(ttnn[name])[0], ttnn[name][0][0]
+        pairs = (layouts[best], fresh), (dram[0], before[0]), (fast[0], before[1])
+        if all(us / was < 1.05 for us, was in pairs):
+            continue
+        cells = [said(layouts[best]), f"{ours_at[name, best]:.0f}"]
+        for us, way, _ in (dram, fast):
+            cells += [said(us), f"{theirs_at[name, way.removesuffix(', traced')]:.0f}"]
+        share = layouts[best] / dram[0]
+        cells.append("even" if abs(share - 1) < 0.03 else f"{share:.2f}")
+        lines.append(f"| {name} | {' | '.join(cells)} |")
+    if lines:
+        replace_rows(page, "| Operator, after 3 s |", lines)
 
 
 def fill_loose(page, times, ttnn, errors):

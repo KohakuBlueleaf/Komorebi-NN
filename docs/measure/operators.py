@@ -16,8 +16,9 @@ each call takes what the one before made, as in a model.
 over the lines of docs/internals/kernels.md. ttnn runs in the environment of a tt-metal
 build, every way of ttnn_ways.py: called, and as a trace of 32 calls that runs without
 Python. Ways that --check finds too far off do not count; --best, after a --check, runs
-again the fastest only. --rest 10 leaves the card idle before each: one that is warm
-lowers its clock in long products.
+again the fastest only. After a quarter of a second of heavy work the card lowers its
+clock, for some two seconds: --after 3 keeps it busy with the same calls for so long
+before the timing; --rest 10 leaves it idle instead.
 
 Writes OUT/<device>-<dtype><tag>.txt, a line for each: operator, layout, time, first
 call, the least a P150A could take, in us, and its clock in MHz; for ttnn operator, way,
@@ -232,8 +233,16 @@ def bound(name, inputs, answer):
     return max(ALL[name][2] / TILE_PRODUCTS, moved / DRAM) * 1e6
 
 
-def timed(call, inputs, wait, chain=False):
-    """(the first call, a call in a row: microseconds; the answer)."""
+def timed(call, inputs, wait, chain=False, after=0.0):
+    """(the first call, a call in a row: microseconds; the answer; the clock in MHz
+    while it ran). The timing begins once the calls have run for `after` s."""
+
+    def loop():
+        answer = inputs[0]
+        for _ in range(CALLS):
+            answer = call(answer if chain else inputs[0], *inputs[1:])
+        return answer
+
     wait()
     with torch.no_grad():
         began = time.perf_counter()
@@ -242,16 +251,22 @@ def timed(call, inputs, wait, chain=False):
         first = time.perf_counter() - began
         for _ in range(3):
             call(*inputs)
+        wait()
+        until = time.perf_counter() + after
+        while time.perf_counter() < until:
+            answer = loop()
+            wait()
         times = []
         for _ in range(LOOPS):
             wait()
             began = time.perf_counter()
-            answer = inputs[0]
-            for _ in range(CALLS):
-                answer = call(answer if chain else inputs[0], *inputs[1:])
+            answer = loop()
             wait()
             times.append((time.perf_counter() - began) / CALLS)
-    return first * 1e6, statistics.median(times) * 1e6, answer
+        answer = loop()
+        mhz = clock()
+        wait()
+    return first * 1e6, statistics.median(times) * 1e6, answer, mhz
 
 
 def measure(args):
@@ -266,16 +281,16 @@ def measure(args):
         layouts = ["as made"]
         if name.startswith(("conv2d", "group norm")):
             layouts.append("channels_last")
-        if chained(name):
+        if chained(name) and not args.after:
             layouts.append("in a chain")
         for layout in layouts:
             there = [x.to(device) for x in inputs]
-            if len(layouts) == 3 and layout != "as made":
+            if "channels_last" in layouts and layout != "as made":
                 there[0] = inputs[0].to(device, memory_format=torch.channels_last)
             chain = layout == "in a chain"
             time.sleep(args.rest)
-            first, us, answer = timed(ALL[name][1], there, wait, chain)
-            mhz = clock() if device == "tt" else 0
+            first, us, answer, mhz = timed(ALL[name][1], there, wait, chain, args.after)
+            mhz = mhz if device == "tt" else 0
             if not chain:
                 answers[name, layout] = answer.cpu()
             least = bound(name, inputs, answer)
@@ -293,8 +308,8 @@ def chosen(args):
 def keep(args, lines, answers):
     """Writes the lines and the answers of a run."""
     args.out.mkdir(parents=True, exist_ok=True)
-    rested = "-rested" if args.rest else ""
-    stem = f"{args.device}-{args.dtype}{rested}{args.tag}"
+    long = "-long" if args.after else "-rested" if args.rest else ""
+    stem = f"{args.device}-{args.dtype}{long}{args.tag}"
     (args.out / f"{stem}.txt").write_text("\n".join(lines) + "\n")
     torch.save(answers, args.out / f"{stem}.pt")
 
@@ -308,12 +323,17 @@ def measure_ttnn(args):
     def wanted(name, way):
         if args.set != "operators" and "L1" in way:  # those tables are of DRAM alone
             return False
-        return known is None or way in known.get(name, ())
+        return args.way in way and (known is None or way in known.get(name, ()))
 
     cases = ((name, given(name, torch.bfloat16)) for name in chosen(args))
     lines, answers = [], {}
     for name, way, *times, calls, proven, mhz, answer in run(
-        cases, wanted, chained, clock, args.rest
+        cases,
+        wanted,
+        (lambda name: chained(name) and not args.after),
+        clock,
+        args.rest,
+        args.after,
     ):
         if times[1] is None:
             print(f"failed\t{name}\t{way}\t{answer}", flush=True)
@@ -326,12 +346,14 @@ def measure_ttnn(args):
     keep(args, lines, answers)
 
 
-def read(folder, side):
-    """The words of each line of `side`'s runs; of an operator that was run with --rest
-    those runs alone."""
+def read(folder, side, long=False):
+    """The words of each line of `side`'s runs: those with --after if `long`, else the
+    others, and of an operator that was run with --rest those alone."""
     lines, rested = [], set()
     for file in sorted(folder.glob(f"{side}-bfloat16*.txt")):
         rest = "-rested" in file.stem
+        if ("-long" in file.stem) != long:
+            continue
         for line in file.read_text().splitlines():
             words = line.split("\t")
             lines.append((rest, words))
@@ -340,11 +362,21 @@ def read(folder, side):
     return [words for rest, words in lines if rest or words[0] not in rested]
 
 
-def read_ttnn(folder):
+def clocks(folder, side):
+    """{(name, layout or way): MHz} of the runs with --after, the median."""
+    found = {}
+    for file in folder.glob(f"{side}-bfloat16-long*.txt"):
+        for line in file.read_text().splitlines():
+            name, way, *_, mhz = line.split("\t")
+            found.setdefault((name, way), []).append(int(mhz))
+    return {key: statistics.median(each) for key, each in found.items()}
+
+
+def read_ttnn(folder, long=False):
     """{name: {way: [(us called, in a trace, in a chain), one a run]}} of what was
     proven, and {(name, way): error}."""
     times, errors = {}, {}
-    for name, way, *each, _, proven, _ in read(folder, "ttnn"):
+    for name, way, *each, _, proven, _ in read(folder, "ttnn", long):
         if proven == "proven":
             row = [None if us == "-" else float(us) for us in each]
             times.setdefault(name, {}).setdefault(way, []).append(row)
@@ -399,8 +431,10 @@ def main():
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--set", default="operators", choices=SETS)
     parser.add_argument("--only", default="", help='parts of names: "gelu|sum"')
+    parser.add_argument("--way", default="", help="ttnn: a part of the ways' names")
     parser.add_argument("--best", action="store_true", help="ttnn: the fastest again")
     parser.add_argument("--rest", type=float, default=0.0, help="idle before each, s")
+    parser.add_argument("--after", type=float, default=0.0, help="busy before it, s")
     parser.add_argument("--tag", default="", help="added to the files' names")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check", action="store_true")

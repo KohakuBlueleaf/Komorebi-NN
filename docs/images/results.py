@@ -159,7 +159,7 @@ def models(theme):
         ),
         (three[0], three[2]),
         (300, 50, "ms"),
-        "The median of 10 steps, each waited for. The same script on both sides.",
+        "The median of 40 or 100 steps, each waited for; the V100's of 10. The same script.",
         [("card / V100", 1)],
         220,
     )
@@ -180,7 +180,7 @@ def models(theme):
         ),
         three,
         (300, 50, "ms"),
-        "The median of 20 steps, each waited for; on two cards, of three such runs."
+        "The median of 100 steps, each waited for, and of three such runs; the V100's of 20."
         " Under torch.autocast.",
         [("one card / V100", 2)],
         220,

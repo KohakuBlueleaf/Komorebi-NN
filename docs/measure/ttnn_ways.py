@@ -426,9 +426,14 @@ def ways_of(device, name, inputs):
     return WAYS[word](device, *inputs, **more)
 
 
-def loops(play, sync, calls):
+def loops(play, sync, calls, after=0.0):
     """Microseconds a call of `play`, which makes `calls` of them: the median of ten
-    loops, each waited for, or of as many as a second takes, three at least."""
+    loops, each waited for, or of as many as a second takes, three at least. They begin
+    once `play` has run for `after` s."""
+    until = time.perf_counter() + after
+    while time.perf_counter() < until:
+        play()
+        sync()
     times = []
     while len(times) < 3 or (len(times) < 10 and sum(times) < 1):
         began = time.perf_counter()
@@ -480,7 +485,7 @@ class Row:
         ttnn.release_trace(self.device, self.trace)
 
 
-def run(cases, wanted, chained, clock, rest=0.0):
+def run(cases, wanted, chained, clock, rest=0.0, after=0.0):
     """(case, way, microseconds a call: called from Python, in a trace of `calls`
     calls, in a trace where each takes the result before; how many calls; whether the
     trace's result came back; the clock in MHz; the answer) of each way; of one that
@@ -500,14 +505,16 @@ def run(cases, wanted, chained, clock, rest=0.0):
                     yield (
                         name,
                         way,
-                        *timed(device, sync, name, call, back, clock, chained(name)),
+                        *timed(
+                            device, sync, name, call, back, clock, chained(name), after
+                        ),
                     )
                 call = None  # its operands take room
     finally:
         ttnn.close_device(device)
 
 
-def timed(device, sync, name, call, back, clock, chain):
+def timed(device, sync, name, call, back, clock, chain, after=0.0):
     """The rest of a line of run()."""
     row = None
     try:
@@ -524,11 +531,13 @@ def timed(device, sync, name, call, back, clock, chain):
             for _ in range(calls):
                 call()
 
-        times = [loops(called, sync, calls)]
+        times = [loops(called, sync, calls, after)]
         row = Row(device, call, calls, False)
         row.play()
-        times.append(loops(row.play, sync, calls))
+        times.append(loops(row.play, sync, calls, after))
+        row.play()
         mhz = clock()
+        sync()
         whole, answer = row.proven(back)
         row.release()
         row = None
@@ -536,7 +545,7 @@ def timed(device, sync, name, call, back, clock, chain):
         if chain and call().memory_config() == DRAM:
             row = Row(device, call, calls, True)
             row.play()
-            times[-1] = loops(row.play, sync, calls)
+            times[-1] = loops(row.play, sync, calls, after)
         return *times, calls, whole, mhz, answer
     except (RuntimeError, ValueError, TypeError) as problem:
         lines = [line for line in str(problem).splitlines() if line.strip()]
