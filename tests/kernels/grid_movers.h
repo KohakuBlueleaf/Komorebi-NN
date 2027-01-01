@@ -97,6 +97,7 @@ inline void send(bool read, const grid::Transfer& what) {
     }
     ++noc.open;
     (read ? noc.reads : noc.writes).push_back(what);
+    ++card->moves;
 }
 
 inline void noc_async_read_one_packet(uint64_t from, uint32_t to, uint32_t bytes) {

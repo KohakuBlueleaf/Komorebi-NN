@@ -218,24 +218,41 @@ namespace grid {
     }
 }  // namespace grid
 
+// Holds the core's lock until ready(), which the three CPUs' moves decide.
+template <class Ready>
+std::unique_lock<std::mutex> locked_when(Ready ready, const char* why) {
+    std::unique_lock held(mine->lock);
+    wait_still(
+        ready,
+        1,
+        [&](uint32_t) {
+            mine->moved.wait_for(held, std::chrono::microseconds(500));
+        },
+        why
+    );
+    return held;
+}
+
 // ---- sources: unpack to math ----
 
 inline void put(grid::Unpacked what) {
-    std::unique_lock held(mine->lock);
-    mine->moved.wait(held, [] {
-        return mine->sources.size() < 2;
-    });
+    const auto held = locked_when(
+        [] {
+            return mine->sources.size() < 2;
+        },
+        "sends what math does not take"
+    );
     mine->sources.push_back(std::move(what));
     mine->moved.notify_all();
 }
 
 inline grid::Unpacked got() {
-    std::unique_lock held(mine->lock);
-    if (!mine->moved.wait_for(held, std::chrono::seconds(20), [] {
-        return !mine->sources.empty();
-    })) {
-        fail("takes what unpack does not send");
-    }
+    const auto held = locked_when(
+        [] {
+            return !mine->sources.empty();
+        },
+        "takes what unpack does not send"
+    );
     grid::Unpacked what = std::move(mine->sources.front());
     mine->sources.pop_front();
     mine->moved.notify_all();
@@ -339,12 +356,12 @@ inline void copy_tile(uint32_t buffer, uint32_t i, uint32_t to) {
 
 inline void tile_regs_acquire_math_clear() {
     MATH(({
-        std::unique_lock held(mine->lock);
-        if (!mine->moved.wait_for(held, std::chrono::seconds(20), [] {
-            return mine->full < 2;
-        })) {
-            fail("waits for a half of Dst");
-        }
+        const auto held = locked_when(
+            [] {
+                return mine->full < 2;
+            },
+            "waits for a half of Dst"
+        );
         std::memset(grid::dst(), 0, sizeof(grid::dst()));
     }));
 }
@@ -352,12 +369,12 @@ inline void tile_regs_acquire_math_clear() {
 // Dst keeps what it held two halves ago.
 inline void tile_regs_acquire() {
     MATH(({
-        std::unique_lock held(mine->lock);
-        if (!mine->moved.wait_for(held, std::chrono::seconds(20), [] {
-            return mine->full < 2;
-        })) {
-            fail("waits for a half of Dst");
-        }
+        const auto held = locked_when(
+            [] {
+                return mine->full < 2;
+            },
+            "waits for a half of Dst"
+        );
     }));
 }
 
@@ -372,12 +389,12 @@ inline void tile_regs_commit() {
 
 inline void tile_regs_wait() {
     PACK(({
-        std::unique_lock held(mine->lock);
-        if (!mine->moved.wait_for(held, std::chrono::seconds(20), [] {
-            return mine->full != 0;
-        })) {
-            fail("waits for math's half of Dst");
-        }
+        locked_when(
+            [] {
+                return mine->full != 0;
+            },
+            "waits for math's half of Dst"
+        );
     }));
 }
 
