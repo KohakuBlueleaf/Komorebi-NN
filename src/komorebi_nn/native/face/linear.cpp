@@ -231,7 +231,12 @@ namespace knn::face {
                     transpose ? A.mT() : A, B, upper != transpose, true, unit
                 )
             );
-            give(M, A.expand(M.sizes()));
+            // M is A, of the batch of both
+            auto full = at::infer_size(
+                A.sizes().slice(0, A.dim() - 2), B.sizes().slice(0, B.dim() - 2)
+            );
+            full.insert(full.end(), A.sizes().end() - 2, A.sizes().end());
+            give(M, A.expand(full));
             return {X, M};
         }
 
