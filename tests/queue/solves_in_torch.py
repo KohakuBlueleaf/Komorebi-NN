@@ -179,14 +179,16 @@ def times():
             ("lower", a + torch.eye(64).to("tt"), False, False),
         ):
             how = {"upper": upper, "unitriangular": unit}
-            for round in range(2):
+            for _ in range(2):
                 komorebi_nn.synchronize()
                 start = time.perf_counter()
                 for _ in range(20):
                     torch.linalg.solve_triangular(one, b, **how)
                 komorebi_nn.synchronize()
                 took = (time.perf_counter() - start) / 20
-            print(f"{list(batch)} 64 x {width}, {told}: {took * 1e6:.0f} us", flush=True)
+            print(
+                f"{list(batch)} 64 x {width}, {told}: {took * 1e6:.0f} us", flush=True
+            )
 
 
 def main():
@@ -204,7 +206,9 @@ def main():
             wrong.append(f"case {i}: {said}")
     print("\n".join(wrong), flush=True)
     fallen = dict(komorebi_nn.fallback_counts())
-    print(f"ran {args.cases} cases, wrong {len(wrong)}, on the CPU {fallen}", flush=True)
+    print(
+        f"ran {args.cases} cases, wrong {len(wrong)}, on the CPU {fallen}", flush=True
+    )
     if not args.no_times:
         times()
     komorebi_nn.close()

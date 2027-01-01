@@ -114,9 +114,7 @@ namespace knn::face {
                         pybind11::module_::import("komorebi_nn.device")
                             .attr("memory_stats")()
                     );
-                    return {
-                        told["free"].cast<size_t>(), told["total"].cast<size_t>()
-                    };
+                    return {told["free"].cast<size_t>(), told["total"].cast<size_t>()};
                 }
                 const Memory held = memory();
                 return {held.total - held.allocated, held.total};

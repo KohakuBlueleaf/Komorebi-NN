@@ -182,9 +182,7 @@ namespace knn::host {
         void sort(const Operand&, int, bool, const Tensor&, const Tensor&) override;
         Tensor nonzero(const Operand&) override;
         void nms(const Operand&, double, const Tensor&) override;
-        void solve(
-            const Operand&, const Operand&, bool, bool, const Tensor&
-        ) override;
+        void solve(const Operand&, const Operand&, bool, bool, const Tensor&) override;
         void recode(const Tensor&, const Tensor&) override;
 
     private:

@@ -347,9 +347,7 @@ namespace knn::face::outs {
                     to, &at::meta::threshold_backward_outf
                 );
                 add<at::_ops::topk_values>(to, &at::meta::topk_outf);
-                add<at::_ops::triangular_solve_X>(
-                    to, &at::meta::triangular_solve_outf
-                );
+                add<at::_ops::triangular_solve_X>(to, &at::meta::triangular_solve_outf);
                 add<at::_ops::tril_out>(to, &at::meta::tril_outf);
                 add<at::_ops::triu_out>(to, &at::meta::triu_outf);
                 add<at::_ops::trunc_out>(to, &at::meta::trunc_outf);

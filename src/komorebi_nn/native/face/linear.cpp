@@ -151,15 +151,21 @@ namespace knn::face {
         T solved(const T& A, const T& B, bool upper, bool unit) {
             const int64_t n = B.size(-2);
             if (n <= kSolveRows) {
-                return make(bridge().solve(input(A), input(B), upper, unit), B.scalar_type());
+                return (
+                    make(
+                        bridge().solve(input(A), input(B), upper, unit), B.scalar_type()
+                    )
+                );
             }
             // Halves, of whole blocks: the second one's rows less the first one's part.
-            const int64_t top = (n + 2 * kSolveRows - 1) / (2 * kSolveRows) * kSolveRows;
+            const int64_t top = (
+                (n + 2 * kSolveRows - 1) / (2 * kSolveRows) * kSolveRows
+            );
             const int64_t rest = n - top;
             const auto block = [&](int64_t row, int64_t column) {
                 return (
                     A.narrow(-2, row, row ? rest : top)
-                        .narrow(-1, column, column ? rest : top)
+                    .narrow(-1, column, column ? rest : top)
                 );
             };
             const T above = B.narrow(-2, 0, top), below = B.narrow(-2, top, rest);
@@ -173,9 +179,7 @@ namespace knn::face {
             return at::cat({first, solved(block(top, top), left, upper, unit)}, -2);
         }
 
-        T solve_triangular(
-            const T& A, const T& B, bool upper, bool left, bool unit
-        ) {
+        T solve_triangular(const T& A, const T& B, bool upper, bool left, bool unit) {
             at::native::checkInputsSolver(A, B, left, "linalg.solve_triangular");
             TORCH_CHECK(
                 A.scalar_type() == B.scalar_type(),
@@ -192,15 +196,19 @@ namespace knn::face {
             }
             if (A.scalar_type() == at::kBFloat16 || A.scalar_type() == at::kHalf) {
                 // which torch's CPU refuses: as fp32, and only X is rounded
-                return solve_triangular(
-                           A.to(at::kFloat), B.to(at::kFloat), upper, left, unit
-                )
-                    .to(A.scalar_type());
+                return (
+                    solve_triangular(
+                        A.to(at::kFloat), B.to(at::kFloat), upper, left, unit
+                    )
+                    .to(A.scalar_type())
+                );
             }
             if (!left) {  // X A = B is A^T X^T = B^T
-                return solve_triangular(A.mT(), B.mT(), !upper, true, unit)
-                    .mT()
-                    .contiguous();
+                return (
+                    solve_triangular(A.mT(), B.mT(), !upper, true, unit)
+                                   .mT()
+                    .contiguous()
+                );
             }
             const auto batch = (
                 at::infer_size(
@@ -232,8 +240,10 @@ namespace knn::face {
                 )
             );
             // M is A, of the batch of both
-            auto full = at::infer_size(
-                A.sizes().slice(0, A.dim() - 2), B.sizes().slice(0, B.dim() - 2)
+            auto full = (
+                at::infer_size(
+                    A.sizes().slice(0, A.dim() - 2), B.sizes().slice(0, B.dim() - 2)
+                )
             );
             full.insert(full.end(), A.sizes().end() - 2, A.sizes().end());
             give(M, A.expand(full));

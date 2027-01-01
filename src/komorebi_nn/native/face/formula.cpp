@@ -94,22 +94,22 @@ namespace knn::face {
 
         const std::map<std::string, Row>& rows() {
             static const std::map<std::string, Row> all{
-                {"row_sum",
-                 [](const T& x) {
-                     return at::sum(x, {-1}, true, at::kFloat);
-                 }},
-                {"row_mean",
-                 [](const T& x) {
-                     return at::mean(x, {-1}, true, at::kFloat);
-                 }},
-                {"row_max",
-                 [](const T& x) {
-                     return at::amax(x, {-1}, true);
-                 }},
-                {"row_min",
-                 [](const T& x) {
-                     return at::amin(x, {-1}, true);
-                 }},
+                {
+                    "row_sum",
+                    [](const T& x) { return at::sum(x, {-1}, true, at::kFloat); }
+                },
+                {
+                    "row_mean",
+                    [](const T& x) { return at::mean(x, {-1}, true, at::kFloat); }
+                },
+                {
+                    "row_max",
+                    [](const T& x) { return at::amax(x, {-1}, true); }
+                },
+                {
+                    "row_min",
+                    [](const T& x) { return at::amin(x, {-1}, true); }
+                },
             };
             return all;
         }
@@ -606,8 +606,9 @@ namespace knn::face {
                                 .call(tensors, called->numbers, which)
                         );
                     }
-                    return Tensors{operator_of<One, rows>(name, "")
-                                       .call(tensors, called->numbers, which)};
+                    return Tensors{operator_of<One, rows>(name, "").call(
+                        tensors, called->numbers, which
+                    )};
                 };
                 return steps.rows ? call(std::true_type{}) : call(std::false_type{});
             }
@@ -634,22 +635,25 @@ namespace knn::face {
                 std::vector<T> made;
                 if (!called.formula) {
                     const int64_t which = called.traced->grad;
-                    const auto& call = (
-                        listed().at(which)->rows
-                            ? operator_of<Gradients, true>(
-                                  "komorebi_nn::formula_rows_gradients", ""
-                              )
-                            : operator_of<Gradients>(
-                                  "komorebi_nn::formula_gradients", ""
-                              )
-                    );
-                    made = call.call(
-                        given,
-                        called.numbers,
-                        which,
-                        static_cast<int64_t>(results),
-                        std::vector<int64_t>(wanted.begin(), wanted.end()),
-                        std::vector<int64_t>(places.begin(), places.end())
+                    const auto& call =
+                        (
+                            listed().at(which)->rows
+                                ? operator_of<Gradients, true>(
+                                    "komorebi_nn::formula_rows_gradients", ""
+                                )
+                                : operator_of<Gradients>(
+                                    "komorebi_nn::formula_gradients", ""
+                                )
+                        );
+                    made = (
+                        call.call(
+                            given,
+                            called.numbers,
+                            which,
+                            static_cast<int64_t>(results),
+                            std::vector<int64_t>(wanted.begin(), wanted.end()),
+                            std::vector<int64_t>(places.begin(), places.end())
+                        )
                     );
                 } else {
                     Formula& grad = *called.formula->grad();
@@ -1015,8 +1019,10 @@ namespace knn::face {
             m.def((name + given + ") -> Tensor").c_str(), tags);
             m.def((name + ".several" + given + ") -> Tensor[]").c_str(), tags);
             m.def(
-                (name + "_gradients" + given +
-                 ", int results, int[] wanted, int[] places) -> Tensor[]")
+                (
+                    name + "_gradients" + given +
+                    ", int results, int[] wanted, int[] places) -> Tensor[]"
+                )
                     .c_str(),
                 tags
             );
