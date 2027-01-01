@@ -35,8 +35,10 @@ namespace knn::face {
             Draw draw{};
         };
 
-        // What runs where the device's kernel does not take a call. Scores and weights
-        // are fp32; when they do not fit in memory, the queries are taken in slices.
+        // What runs where the device's kernel does not take a call. Scores are fp32,
+        // and so are weights, but those that a product of bf16 takes: with one fp32
+        // operand it is the vector unit's, some 60 times slower. When they do not fit
+        // in memory, the queries are taken in slices.
         class Composed {
         public:
             Composed(
@@ -56,7 +58,11 @@ namespace knn::face {
                 scale_(scale),
                 dropout_(dropout),
                 heads_(q.size(1)),
-                rows_(q.size(2)) {
+                rows_(q.size(2)),
+                halves_(
+                    q.scalar_type() == at::kBFloat16 &&
+                    k.scalar_type() == at::kBFloat16 && v.scalar_type() == at::kBFloat16
+                ) {
                 // Query heads that share a key head are more queries of that head.
                 if (heads_ != k.size(1)) {
                     if (mask_.defined() && (mask_.size(1) > 1 || mask_.size(2) > 1)) {
@@ -71,7 +77,7 @@ namespace knn::face {
             T forward() {
                 std::vector<T> parts;
                 in_slices(0, q_.size(2), [&](int64_t first, int64_t n) {
-                    T p = weights(first, n);
+                    T p = weights(first, n, halves_ ? at::kBFloat16 : at::kFloat);
                     if (dropout_.share > 0) {
                         drop(p, {p}, first);
                     }
@@ -84,9 +90,18 @@ namespace knn::face {
             std::array<T, 4> backward(const T& grad_in, bool learns) {
                 const T grad = heads_ == k_.size(1) ? grad_in : joined(grad_in);
                 std::vector<T> dq, ds;
-                T dk, dv;
+                T dk, dv, keys = k_;
+                if (halves_) {
+                    // A row of dscores sums to 0, but not once it is rounded: what is
+                    // left must not meet what all keys share.
+                    const T sum = k_.sum({2}, true, at::kFloat);
+                    const double each = 1.0 / static_cast<double>(k_.size(2));
+                    Map m(k_.sizes());
+                    keys = m.result(at::kBFloat16, m.f(k_) - m.f(sum) * each);
+                }
                 in_slices(0, q_.size(2), [&](int64_t first, int64_t n) {
-                    const T g = grad.narrow(2, first, n), p = weights(first, n);
+                    const T g = grad.narrow(2, first, n),
+                            p = weights(first, n, at::kFloat);
                     // With t = g v': dscores = p (t - sum(p t)).
                     const T t = product(g, v_.mT(), at::kFloat);
                     T kept = p;  // the weights the values met
@@ -98,9 +113,12 @@ namespace knn::face {
                     Map m(t);
                     m.to(t, m.f(p) * (m.f(t) - m.f(mean)) * scale_);
                     m.run();
-                    const T to_q = product(t, k_, q_.scalar_type());
-                    T to_k = product(t.mT(), q_.narrow(2, first, n), at::kFloat);
-                    T to_v = product(kept.mT(), g, at::kFloat);
+                    const bool half = halves_ && g.scalar_type() == at::kBFloat16;
+                    const T by = half ? t.to(at::kBFloat16) : t;
+                    const T of = half ? kept.to(at::kBFloat16) : kept;
+                    const T to_q = product(by, keys, q_.scalar_type());
+                    T to_k = product(by.mT(), q_.narrow(2, first, n), at::kFloat);
+                    T to_v = product(of.mT(), g, at::kFloat);
                     to_k = dk.defined() ? dk + to_k : to_k;
                     to_v = dv.defined() ? dv + to_v : to_v;
                     // All memory is had: a slice counts whole or not at all.
@@ -191,17 +209,19 @@ namespace knn::face {
                 in_slices(first + half, count - half, f);
             }
 
-            // softmax(q k' scale + mask) of `n` queries; 0 for one that sees no key.
-            T weights(int64_t first, int64_t n) const {
+            // softmax(q k' scale + mask) of `n` queries, as `dtype`; 0 for one that
+            // sees no key.
+            T weights(int64_t first, int64_t n, at::ScalarType dtype) const {
                 const T q = q_.narrow(2, first, n);
-                Map s(q.sizes());
-                const T scores = (
-                    product(s.result(at::kFloat, s.f(q) * scale_), k_.mT(), at::kFloat)
-                );
+                const auto scaled = [&] {
+                    Map s(q.sizes());
+                    return s.result(at::kFloat, s.f(q) * scale_);
+                };
+                const T scores = product(halves_ ? q : scaled(), k_.mT(), at::kFloat);
                 const bool masked = causal_ || mask_.defined();
-                if (masked) {
+                if (masked || halves_) {
                     Map m(scores);
-                    Value x = m.f(scores);
+                    Value x = halves_ ? m.f(scores) * scale_ : m.f(scores);
                     if (mask_.defined()) {
                         const T part = (
                             mask_.size(2) > 1 ? mask_.narrow(2, first, n) : mask_
@@ -224,11 +244,9 @@ namespace knn::face {
                     m.to(scores, x);
                     m.run();
                 }
-                const T p = (
-                    make(
-                        bridge().softmax(input(scores), 3, false, DType::fp32), at::kFloat
-                    )
-                );
+                const T p = (make(
+                    bridge().softmax(input(scores), 3, false, held_as(dtype)), dtype
+                ));
                 if (masked) {
                     Map m(p);
                     const Value x = m.f(p);
@@ -243,6 +261,7 @@ namespace knn::face {
             double scale_;
             Dropout dropout_;
             int64_t heads_, rows_;
+            bool halves_;  // q, k and v are bf16
         };
 
         // ---- attention ----

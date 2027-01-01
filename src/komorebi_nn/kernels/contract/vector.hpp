@@ -80,12 +80,17 @@ namespace nn {
     // channels' end lies anything, and here 0 times infinity is not 0.
     inline void mask_columns(uint32_t rest) {
         _llk_math_eltwise_sfpu_start_(0);
-        const sfpi::vInt column = sfpi::vConstTileId & 15;
-        for (uint32_t i = 0; i < 48; ++i) {
-            const uint32_t at = i < 16 ? kVectorsA + i : kVectorsB + i - 16;
-            const int first = (at >> 3 & 1) * 16 + (at & 1);
-            v_if(column >= static_cast<int>(rest) - first) {
-                sfpi::dst_reg[at] = 0.0f;
+        const sfpi::vInt past = (sfpi::vConstTileId & 15) - static_cast<int>(rest);
+#pragma GCC unroll 4
+        for (uint32_t i = 0; i < 4; ++i) {  // the faces' sides, even and odd columns
+            const uint32_t side = i >> 1, odd = i & 1;
+            v_if(past + static_cast<int>(side * 16 + odd) >= 0) {
+#pragma GCC unroll 12
+                for (uint32_t r = 0; r < 12; ++r) {  // four of a, eight of b
+                    const uint32_t from = r < 4 ? kVectorsA : kVectorsB - 16;
+                    sfpi::dst_reg
+                        [from + (r >> 2) * 16 + side * 8 + (r & 3) * 2 + odd] = (0.0f);
+                }
             }
             v_endif;
         }

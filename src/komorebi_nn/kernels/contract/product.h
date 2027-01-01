@@ -75,6 +75,7 @@ namespace nn {
         uint32_t runs;    // products one after the other, spread over the cells
         uint32_t matrix;  // tile rows of one matrix of a and out
         uint32_t rest;    // elements of the last channel tile; 0: all 32
+        uint32_t ends_at;  // and of the last run's, where it has fewer; 0: as `rest`
         uint32_t each;    // of every so many channels, where they are several matrices'
         // Of a gathered b: column j of the sums is channel j / fan of the storage at
         // tap j % fan, and in the result column j / fan of the tap's matrix. Else 0.

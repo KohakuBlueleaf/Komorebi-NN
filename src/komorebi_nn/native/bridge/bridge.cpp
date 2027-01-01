@@ -3340,10 +3340,7 @@ namespace knn {
             x.dtype() == DType::bf16 && w.dtype() == DType::bf16 &&
             (!bias || bias.dtype() == DType::bf16)
         );
-        // What lies beside the last channels in their tile may be a NaN, and fp32's
-        // times 0 is one: only the matrix unit makes 0 of it.
-        const bool joins = device_->joins_groups() && (halves || xs[1] % 32 == 0);
-        const Joined joined = joins && !phased
+        const Joined joined = device_->joins_groups() && !phased
             ? Joined::of(groups, ws[1], ws[0] / groups)
             : Joined{};
         std::vector<Way> ways{{{s0, kSame, kSame, s0}, s0, share(xs[0])}};

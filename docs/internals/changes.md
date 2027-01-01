@@ -64,7 +64,9 @@ over: the tinygrad device, the command line tools.
 - Comparisons and clamps with an integer beyond 32 bits are right, as in `x.clamp(max=torch.iinfo(x.dtype).max)`.
 - `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)` computes attention as matmul and softmax in fp32; any other backend
   is the device's attention kernel. A call the kernel does not take (on the cards: a mask of a row a query beside
-  causal, fp32) is made of matmul and softmax, and takes the queries in slices when the scores do not fit in memory.
+  causal, heads wider than 640, fp32) is made of matmul and softmax, and takes the queries in slices when the scores do
+  not fit in memory. Of bf16 it rounds the weights to bf16 before they meet the values, so its error is near the
+  kernel's, 8e-3 of the result at HiFi2, and not 2e-3 as with weights in fp32, which took 13 times as long.
 - `safetensors` loads onto `device="tt"`.
 - `Adam`, `AdamW` and `SGD` write a parameter and its state in one call without `fused=True`; `foreach` gives the same.
   After its first step a convolution's weight lies on the card as its gradient does, which no script sees.

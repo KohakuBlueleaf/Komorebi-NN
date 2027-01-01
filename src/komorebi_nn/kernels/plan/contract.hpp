@@ -2963,6 +2963,9 @@ namespace nn::plan {
         p.flipped = p.b.turned;
         p.taps = taps;
         p.rest = each % 32;
+        // Joined groups: the last run's channels may end inside its tile, and fp32's
+        // vector unit would meet what lies behind them.
+        p.ends_at = x.sizes[1] % each % 32;
         p.channels = up(each, 32);
         p.columns = up(wide, 32);
         p.runs = groups;

@@ -638,8 +638,8 @@ and the result lies dense. Matrices with a b each stay as they are.
   (`Bridge::Joined`): 32 groups of a depthwise one. The kept copy of the weight has zeros between them, so the image is
   read where it lies; a group for itself needs its channels copied to a tile of their own. Where the tiles of zeros are
   many, the groups stay apart. In fp32 an inf or a NaN times those zeros is NaN in the other groups of its 32 channels;
-  the matrix unit makes 0 of them. So fp32 groups are joined only where the channels fill their tiles: what lies beside
-  the last ones may be a NaN.
+  the matrix unit makes 0 of them. What lies beside the last channels in their tile may be a NaN too: where they end
+  inside it (`Product::ends_at`, the last run alone), the vector unit makes those columns 0 before it multiplies.
 
   | Depthwise 3 x 3, bf16, one P150A, us a call | Each group for itself | 32 groups as one |
   |---|---|---|
@@ -1233,8 +1233,18 @@ another, by the card's clock, queries and keys of one length:
 | 4 x 256 | 79 | 635 | 7,547 | 4,777 |
 | 4 x 512 | 144 | 1,504 | 15,500 | 10,225 |
 
-Heads of more than 640 do not fit a core and are composed of matmul and softmax, which is far slower: one head 1,024
-wide over 1,024 rows takes 2,314 us, over 16,384 half a second.
+Heads of more than 640 do not fit a core and are composed of matmul and softmax (`Composed`, `face/attention.cpp`). The
+scores are fp32, but what a product of bf16 takes, the weights and the gradient's D, is made bf16 first: with one fp32
+operand a product is the vector unit's. A row of D sums to 0 only until it is rounded, so dq = D (k - the keys' mean), and
+what is left of the sum does not meet what all keys share. One head over 4,096 queries and keys, one P150A, us a call in
+a row, the gradients, and the rms errors at 1,024 rows of the output and of dq, dk, dv:
+
+| Wide | forward | gradients | errors |
+|---|---:|---:|---|
+| 640, the kernel | 1,038 | 5,604 | 6.2e-3, 8.3e-3, 8.5e-3, 6.1e-3 |
+| 672 | 1,719 | 4,280 | 7.7e-3, 1.0e-2, 1.0e-2, 7.8e-3 |
+| 1,024 | 1,763 | 4,553 | 7.8e-3, 1.0e-2, 1.0e-2, 7.8e-3 |
+| 1,536 | 1,856 | 4,957 | - |
 
 **Its gradients.** The three, for g, are one command (`nn::AttentionBackward`, `attention/backward.h`), or two for
 long keys (`nn::LongBackward`, `attention/long.h`). The planner estimates both and takes the cheaper.

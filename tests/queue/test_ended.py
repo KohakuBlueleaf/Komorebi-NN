@@ -10,7 +10,7 @@ GIVEN = """
     import pretended
     import torch.nn.functional as F
     from komorebi_nn import kernel
-    HALF, PRODUCT = torch.bfloat16, 126  # a product's words
+    HALF, PRODUCT = torch.bfloat16, 127  # a product's words
     def of(*shape, dtype=HALF):
         return torch.zeros(*shape, device="tt", dtype=dtype) + 0
     x, bias = of(2, 1024, 1024), of(2048)
