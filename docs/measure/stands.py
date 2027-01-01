@@ -18,7 +18,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 MHZ = 1350
-LOG, ROOM = 0x4E4E4C47, 1100  # watch.hpp's kLogMark; records of a CPU
+LOG, ROOM = 0x4E4E4C47, 1100  # watch.hpp's kLogMark; most records of a CPU
 TOKEN, ROOMS, A, B, IDLE = 4, 5, 8, 9, 3  # its slots
 BEFORE, TAKEN, PART, LEAVING = 11, 12, 13, 14
 ARRIVAL, PLACE, TURN, DRAM = 2, 3, 4, 5  # its Whys: three times another core
@@ -42,7 +42,7 @@ def collect(weights):
     import cores  # noqa: PLC0415
 
     import komorebi_nn  # noqa: PLC0415
-    from komorebi_nn import session  # noqa: PLC0415
+    from komorebi_nn import prebuild, session  # noqa: PLC0415
 
     session.kernels_for = lambda cards: cores.Watched
     torch.manual_seed(0)
@@ -62,8 +62,14 @@ def collect(weights):
     card = opened.run.island(0).backend.card
     notes = cores.Notes(opened)
     notes()
-    # L1 that no kernel uses: below the runtime's tensors, above the kernels' buffers
-    base = int(card.module.lowest_l1(card.device)) - 5 * 16 * ROOM - 512 & ~63
+    # L1 that no kernel uses: below the runtime's tensors, above the kernels' buffers,
+    # which end `left` bytes under it. A log over them would hang the card.
+    _, left = prebuild.done([f"0 {opened.log.path}"])
+    room = min(ROOM, ((left or 0) - 576) // (5 * 16))
+    if room < 100:
+        komorebi_nn.close()
+        raise SystemExit(f"no room for a log: the kernels leave {left} B of L1")
+    base = int(card.module.lowest_l1(card.device)) - 5 * 16 * room - 512 & ~63
     tiles = [(x_, y_) for y_ in range(notes.rows) for x_ in range(notes.columns)]
 
     def words(cpu):
@@ -71,7 +77,7 @@ def collect(weights):
 
     for tile in tiles:
         for cpu in range(5):
-            row = [LOG, base + 16 * ROOM * cpu, 0, ROOM]
+            row = [LOG, base + 16 * room * cpu, 0, room]
             card.module.write_l1(card.device, *tile, words(cpu), row)
     komorebi_nn._C.time(True)
     held = [block(x, encoder_hidden_states=text) for _ in range(3)]
@@ -83,7 +89,7 @@ def collect(weights):
     for core, tile in enumerate(tiles):
         for cpu in range(5):
             n = counts[core, cpu] = notes.read(*tile, words(cpu), 4)[2]
-            at = base + 16 * ROOM * cpu
+            at = base + 16 * room * cpu
             if n:
                 got = notes.read(*tile, at, 4 * int(n))
                 records[core, cpu, :n] = got.reshape(-1, 4)
@@ -91,6 +97,7 @@ def collect(weights):
     return {
         "records": records,
         "counts": counts,
+        "room": room,
         "names": np.array([str(row[0]) for row in given]),
         "cores": np.array([row[5] for row in given]),
     }
@@ -258,9 +265,16 @@ def main():
         log = collect(args.weights)
         folder.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(folder / "stands.npz", **log)
-    if log["counts"].max() >= ROOM:
-        print(f"{int((log['counts'] >= ROOM).sum())} CPUs' logs are full at their end")
-    state, where, calls, step = told(log)
+    room = int(log.get("room", ROOM))
+    if log["counts"].max() >= room:
+        print(f"{int((log['counts'] >= room).sum())} CPUs' logs are full at their end")
+    try:
+        state, where, calls, step = told(log)
+    except KeyError:  # a call whose end no core noted
+        raise SystemExit(
+            f"{room} records a CPU end before the middle block does: the kernels leave "
+            "too little L1 for more"
+        ) from None
     lines = table(state, calls, step)
     (folder / "stands.txt").write_text("\n".join(lines) + "\n")
     print(*lines, sep="\n")
