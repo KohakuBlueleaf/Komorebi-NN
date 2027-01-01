@@ -51,11 +51,14 @@ s, and the picture was there 32 s after the prompt: one run on one Blackhole P15
 memory. [Two more lines](#what-runs-with-the-device-changed) make a step about half as long.
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/use-tall-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/images/use-tall-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/use-dark.svg">
-  <img src="docs/images/use-light.svg" width="100%" alt="Three columns. Your program: pipe.to with cuda struck out and tt written in its place, and under it the libraries diffusers, transformers, Trainer, accelerate, PEFT, timm and torchvision. An arrow leads to the card, the tile grid of a P150A with its 120 cores, its DRAM banks and four X280 processors. From it three arrows: a picture, by MOSS-Image; your own kernel, km.silu(h) * g; a trained model, its right answers rising over five epochs to 62.8 percent.">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/whole-tall-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/whole-tall-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/whole-dark.svg">
+  <img src="docs/images/whole-light.svg" width="100%" alt="Three columns. You write: pipe.to('tt'); loss.backward() and optimizer.step(); two lines of a formula with km.row_mean; torch.compile(model); komorebi_nn.mesh([0, 1]). The card runs it by itself: the tile grid of a P150A, and in the colour of each piece what its cores do: in an attention, keys go from core to core; in a product, tiles are cast along a row and down a column; in a mean, parts go up to one core; commands go from the host to the X280s and on to the cores; two link cores join a second card. Under it one training step of 66 milliseconds: Python gives the forward pass in 2.8, the cores run it in 22. What comes out: a picture by MOSS-Image, four small pictures by a network trained on a card, and five times. SDXL's U-Net 181 milliseconds, a V100 299; a training step 66, a V100 61; a product 673 microseconds, TT-NN 777; an attention 62, TT-NN 202; a convolution 90, TT-NN 70.">
 </picture>
+
+*What you write, in the colour of what it makes the cores do, and what comes out. The ways of the tiles are drawn
+schematically; the step and the times are measured.*
 
 Models, autograd, optimizers and `torch.autocast` run on `tt` as they do on `cuda`. The kernels are written in
 [Komorebi](https://github.com/KohakuBlueleaf/Komorebi), built once and loaded once: after that a call of any shape is a
@@ -346,12 +349,12 @@ Now one line of `examples/diffusion.py` in detail, the linear layer that makes t
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-closer-dark.svg">
-  <img src="docs/images/call-closer-light.svg" width="100%" alt="Above, a line of Python on the host: torch finds the device of x, the planner cuts the work for the cores, the queue finds which calls it must wait for, and the list in the card is written; 7 microseconds in all, 0.9 for the plan and 2.8 for writing. Dashed lines open the writing into the card below: the tile grid of a P150A, where the host's lines land in the memory of X280 1, its thread gives the command to X280 0 at once, in its turn, and that one sends it to all 120 cores, where each core waits for the calls it needs. One core's memory is opened: code, 807 KB of buffers for this product, and every kernel, there since the start.">
+  <img src="docs/images/call-closer-light.svg" width="100%" alt="Above, a line of Python on the host: torch finds the device of x, the planner cuts the work for the cores, the queue finds which calls it must wait for, and the list in the card is written; 7 microseconds in all, 0.9 for the plan and 3.0 for writing. Dashed lines open the writing into the card below: the tile grid of a P150A, where the host's lines land in the memory of X280 1, its thread gives the command to X280 0 at once, in its turn, and that one sends it to all 120 cores, where each core waits for the calls it needs. One core's memory is opened: code, 418 KB of buffers for this product, and every kernel, there since the start.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-words-dark.svg">
-  <img src="docs/images/call-words-light.svg" width="100%" alt="The command as 106 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory. The 20 words that differ for 160 images are marked, with their values beside those for 128.">
+  <img src="docs/images/call-words-light.svg" width="100%" alt="The command as 126 words, a row for each part, such as where x lies, how the cores are cut, a core's block and the addresses in its memory. The 6 words that differ for 160 images are marked, with their values beside those for 128: the images, twice; the result's address and its step; the tile rows, 1,024 and 1,280; the blocks a core makes, 22 and 27. The cut, 12 by 10 cores, is the same.">
 </picture>
 
 <picture>
@@ -359,13 +362,13 @@ Now one line of `examples/diffusion.py` in detail, the linear layer that makes t
   <img src="docs/images/call-scale-light.svg" width="100%" alt="On one scale of time, from under a microsecond to milliseconds: looking a plan up, an empty call, a call on the host, the product on the card with 128 and with 160 images, and, once, the first call with a new shape.">
 </picture>
 
-*One call, from the line to the cores: a line of Python becomes 106 words, and the card does the rest. Another batch
-changes 20 of the words and no code. The words are the planner's own, the times those of one recorded training step.*
+*One call, from the line to the cores: a line of Python becomes 126 words, and the card does the rest. Another batch
+changes 6 of the words and no code. The words are the planner's own, the times those of one recorded training step.*
 
 **On the host, a call becomes words.** Torch sees that `x` is on `tt` and hands the call to the device. There a planner
 decides how the cores share the work: which of them work on the same rows, how many tiles each takes at a time, where in
 its memory each buffer begins. (A tile is 32 x 32 numbers, the unit the matrix hardware works on.) For this layer the
-decision is 106 words, 424 bytes. They say everything about the shape; the kernel's code says nothing about it. None of
+decision is 126 words, 504 bytes. They say everything about the shape; the kernel's code says nothing about it. None of
 them is a constant of the code.
 
 **On the card, a thread takes over.** The words go into a list in the memory of an X280, together with the numbers of
@@ -383,10 +386,9 @@ changes, and why the batch of 160 pictures at the end of the example runs on the
 **A new shape is not quite free.** The planner tries the ways to cut the card and estimates each one's time; for this
 layer that takes the host 16 ms, once. From then on the plan is looked up in under a microsecond, and a call with 160
 images takes 218 µs, beside 175 with 128. All layers together: the example's model needs 91 ms for its first forward
-pass with 160 images and 27 ms for the second. The cards compile nothing for it. Twenty of the 106 words change from 128
-images to 160, and the most interesting are those that say how the cores are cut: from four groups to three. What those
-groups do is the kernel's business. (The words and the cut shown on this page are those of the build of 2026-12-25.
-Today's planner takes one group of 12 x 10 cores for this layer, and 6 of 126 words change.)
+pass with 160 images and 27 ms for the second. The cards compile nothing for it. Six of the 126 words change from 128
+images to 160: how many images there are, where the result goes, how many rows it has, and how many blocks each core
+makes of it. The cut of the cores stays. For another layer it would not, and that is the kernel's business.
 
 ## One form for products
 
@@ -401,13 +403,16 @@ that is the whole difference:
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-grid-dark.svg">
-  <img src="docs/images/product-grid-light.svg" width="100%" alt="The tile grid of a P150A, its 120 cores cut into four cells of 3 by 10 for one product. Chunks of a are cast along the rows of a cell, chunks of b down its columns, each read from DRAM by one core.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/cuts-dark.svg">
+  <img src="docs/images/cuts-light.svg" width="100%" alt="Above, a core's memory of 1.5 MB to scale: the program with every kernel, there since the start, and the part in which each command lays out its own buffers. Below, the 120 cores cut for five calls. 1,024 cubed: 88 cores, 11 by 8, 31 microseconds, 21 percent of the matrix units' speed. 4,096 cubed: all 120, 673 microseconds, 62 percent. 32 by 4,096 times 4,096 by 4,096: 60 cores in two halves that all have the one row of a, each with its own columns of b, 97 microseconds, 3 percent. 128 by 896 by 128: 32 cores in two halves, 10 microseconds, 1 percent. A 3 by 3 convolution of 320 channels: 110 cores, 90 microseconds, 25 percent. In the two cuts with halves each half sums its part of k, and the parts are added.">
 </picture>
+
+*Five calls of one kernel, as the planner cuts them for one card. Under each: the cores, the tiles a core makes at a time
+and the steps of k it takes, the time, and the share of what the matrix units of all 120 cores could do.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/product-core-dark.svg">
-  <img src="docs/images/product-core-light.svg" width="100%" alt="One core: a mover that brings a, a mover that brings b and carries the result away, and the matrix unit between them, with the core's memory and the lines of the kernel that do each.">
+  <img src="docs/images/product-core-light.svg" width="100%" alt="One core at work on the linear layer: mover A reads chunks of x and casts them to 5 cores, mover B reads the weight and casts it to 12, both write finished blocks, and the matrix unit multiplies 2 by 8 tiles by 8 by 5. Its memory for this product, 418 KB to scale: three blocks of results, the bias, eight chunks of x, the weight's one. Below, the lines of the kernel that do it.">
 </picture>
 
 <picture>
@@ -423,29 +428,30 @@ part of the product is so under `torch.compile`; eager makes two calls.*
   <img src="docs/images/product-speed-light.svg" width="100%" alt="Bars for products and convolutions of several sizes: what part of the matrix units' own speed each reaches when called from torch.">
 </picture>
 
-*One kernel for matrix products and for convolutions of any dimension. Cores in a row share what they read of `a`, cores
-in a column what they read of `b`. The places under a convolution's window are laid end to end in row `i`. The cut, the
-banks and the memory are those of the call in the last section.*
+*One kernel for matrix products and for convolutions of any dimension. The places under a convolution's window are laid
+end to end in row `i`. The core and its memory are those of the call in the last section.*
 
-**A row of cores shares rows, a column shares columns.** A core that makes rows 0 to 24 of the result needs rows 0 to 24
-of `a`, and so do its neighbours to the left and right; the cores above and below it need the same columns of `b`. So a
-page is read from DRAM once, by one core, and cast to the others over the network on the chip. They take turns at
-reading: the next chunk is another core's.
+**Cores share what they read.** Two cores that make the same rows of the result need the same rows of `a`; two that make
+the same columns need the same columns of `b`. The planner puts the first one under the other and the second side by
+side. So a page is read from DRAM once for a whole group, by one core, and cast to the others over the network on the
+chip: `a` down a column of cores, `b` along a row.
 
-**Why cells.** Twelve cores in a row would leave each only two of this result's 24 tile columns. The planner compares
-the ways to cut the grid by an estimate of their time, and for this layer it takes four cells of 3 x 10: every cell
-makes a quarter of the images, and a core works on blocks of 9 x 8 tiles. The weight is then read four times, once for
-each cell, and the cells begin at different banks, so that their reads spread over the DRAM. With 160 images three cells
-of 4 x 10 come out ahead. Nobody tunes a layer by hand.
+**Each shape has its own cut.** The planner weighs the ways to cut the grid by an estimate of their time. A large square
+product takes all 120 cores, a smaller one 88. One row of tiles against a wide weight leaves no rows to share out: all
+cores have that row, and each reads its own columns of the weight. In such a product `k` is shared out too: one half of
+the cores sums the first part, the other half the second, and the two sums are added. Most of its time is the reading of
+the weight, 34 MB, so the matrix units have little to do. Nobody tunes a layer by hand, and no cut needs a program of
+its own: it is a few words of the command, and the kernel is in the core already.
 
-**Five processors work at once in a core.** One mover brings `a`, the other brings `b` and carries the result away. The
-other three drive the matrix and vector units: unpack hands the tiles over, math multiplies, pack takes the sums out. The
-chunk that has come is multiplied while up to two more are on their way. The registers, Dst, have two halves, which math
-and pack exchange. So pack can run a short formula, such as silu, on finished sums while math makes the next ones, and a
-product with a silu takes 171 µs, where a product and a silu as two calls take 290. The sums stay in the core's
-memory in float32 until the last chunk is in; only then are they rounded to bfloat16. Four
-chunks of two channel tiles make a block of 9 x 8 tiles, and three blocks the core's part. For a convolution there is one
-thing more: `a` is put together by a table, made by the planner, of the input's rows that lie under the window.
+**Five processors work at once in a core.** One mover brings `a`, the other `b`, and both can carry finished blocks
+away. The other three drive the matrix and vector units: unpack hands the tiles over, math multiplies, pack takes the
+sums out. The chunk that has come is multiplied while the next ones are on their way. The registers, Dst, have two
+halves, which math and pack exchange. So pack can run a short formula, such as silu, on finished sums while math makes
+the next ones, and a product with a silu takes 171 µs, where a product and a silu as two calls take 290. Where `k` is
+long, the sums stay in the core's memory in float32 until the last chunk is in; only then are they rounded to bfloat16.
+In the layer above one chunk has all eight tiles of `k`, and a block is finished with it: 2 x 5 tiles, 22 such blocks a
+core. For a convolution there is one thing more: `a` is put together by a table, made by the planner, of the input's
+rows that lie under the window.
 
 **How fast is that?** The matrix units of 120 cores can do 1.7 x 10¹⁴ multiplications a second at the precision used
 here: 2,048 a cycle and core at 1,350 MHz, halved by the two passes of a bfloat16 product. Called from torch, a large
@@ -558,6 +564,19 @@ the AdamW update of a parameter and its two averages is one call, and a new form
 what is left when nothing is computed: `cat`, indexing, a copy in another order. Most changes of shape are not even
 that. A view changes sizes and strides, and every kernel can read through them, so `permute` and `chunk` cost no call at
 all.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/lies-dark.svg">
+  <img src="docs/images/lies-light.svg" width="100%" alt="Two storages and the lines of Python that look at them, each with the commands it makes. A projection's output of 1 x 1,024 x 512, its tiles coloured by head, two columns of tiles each: F.linear 1 command, view into heads 0, transpose 0, attention 1, transpose and reshape back 0, the next linear 1. A convolution's image of 320 channels and 64 x 64 pixels, kept as a matrix whose rows are the pixels: conv2d 1, group_norm 1, flatten and transpose into 4,096 tokens 0, attention 1.">
+</picture>
+
+*Commands of each line, counted on a card. A line with 0 only looks at the tiles in another way.*
+
+**A result lies as the next call reads it.** A projection's output is a matrix of tiles, and its heads are columns of
+those tiles. Attention reads them where they are and leaves its result in the same order, so joining the heads again is
+a view too. A convolution leaves its image with a row for each pixel, and a norm keeps it so: for an attention over the
+pixels nothing has to be turned. What belongs to a part of a row, such as a mean over the width of a head, is made in
+another order, heads first, which attention reads as well.
 
 **Reductions** and **norms** differ in who holds what. A sum over a whole tensor has more cores than results, so each
 core adds up a part and a few cores add up the parts. A norm over the last dimension keeps each row on one core, which

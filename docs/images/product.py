@@ -1,6 +1,6 @@
 """docs/images/product-{light,dark}.svg: one kernel for matrix products and
-convolutions: their common form, the card cut for one of them, a core at work, the
-times. python docs/images/product.py"""
+convolutions: their common form, a core at work, the times.
+python docs/images/product.py"""
 
 import math
 
@@ -8,11 +8,7 @@ import measured
 from card import (
     BOX_X,
     RIGHT,
-    Frag,
-    card_tiles,
     code_rows,
-    core_at,
-    dram_name,
     lines,
     panel_frame,
     write_panels,
@@ -130,167 +126,6 @@ def panel_form(s, y):
     return height
 
 
-def cells_on(s, frag, plan, named):
-    """The cores in the plan's cells, their first makers full; each cell in a frame."""
-    c = s.c
-    across, down = plan["cell"]
-    hot = {core_at(k): OUT for k in range(120)}
-    hot[(8, 3)] = OUT
-    soft = {
-        core_at(k) for k in range(120) if (k % 12) // across % 2 == 1
-    }  # neighbours told apart
-    card_tiles(s, frag, hot, soft=soft, compact=not named)
-    pad = 2 if named else 1.5
-    for cell in range(plan["cells"]):
-        first = 12 * 0 + cell * across
-        columns = [core_at(first + k)[0] for k in range(across)]
-        pieces = [[k for k in columns if k <= 6], [k for k in columns if k >= 11]]
-        for piece in filter(None, pieces):
-            a, b = frag.box(piece[0], 2), frag.box(piece[-1], 1 + down)
-            s.rect(
-                a[0] - pad,
-                a[1] - pad,
-                b[0] + b[2] - a[0] + 2 * pad,
-                b[1] + b[3] - a[1] + 2 * pad,
-                "none",
-                c[OUT][0],
-                rx=4,
-                sw=1.8,
-                layer=2,
-            )
-
-
-def panel_grid(s, y):
-    """The card cut for 128 images, with one chunk on its way; the cut for 160."""
-    c, (plan, other) = s.c, measured.PLANS
-    big = Frag(
-        s, LEFT + 20, y + 80, list(range(17)), list(range(12)), pitch=28, tile=25
-    )
-    height = big.bottom + 78 - y
-    panel_frame(
-        s,
-        y,
-        height,
-        "the planner cuts the cores into cells; a row and a column share what they"
-        " read",
-        "",
-        OUT,
-    )
-    s.text(LEFT, y + 48, "128 images: 4 cells of 3 x 10 cores", 12, None, True)
-    s.text(LEFT + 238, y + 48, "each makes 256 of the 1,024 tile rows", 12, c["mute"])
-
-    # the first chunk: a pair of banks to the makers, then cast
-    def middle(index):
-        x, top, w, h = big.box(*core_at(index))
-        return x + w / 2, top + h / 2
-
-    tile = big.tile
-    across, down = plan["cell"]
-    for cell, column in (
-        (0, 0),
-        (2, 9),
-    ):  # a: a row's first core reads, its row gets it
-        pair = {f"D{plan['banks'][cell][0] + k}" for k in range(2)}
-        for row in (3, 10):
-            assert dram_name(column, row) in pair  # the cell's first chunk is there
-            index = 12 * (row - 2) + cell * across
-            bank, (x, cy) = big.box(column, row), middle(index)
-            s.line(bank[0] + tile - 9, cy + 8, x - 5, cy + 8, "y", 2.2)
-            to = middle(index + across - 1)[0] + tile / 2 - 2
-            s.line(x + 3, cy, to, cy, A, 2.8)
-    for column in (4, 10):  # b: a column's first core reads, its ten get it
-        x, top = middle(column)
-        to = middle(column + 12 * (down - 1))[1] + tile / 2 - 2
-        s.line(x, top + 4, x, to, B, 2.8)
-    x, cy = middle(12 * 4 + 5)  # the result, back to every bank
-    s.line(x + tile / 2 + 1, cy, big.box(9, 6)[0] - 2, cy, OUT, 2.4)
-    cells_on(s, big, plan, True)
-    banks = " · ".join(f"D{first[0]} D{first[0] + 1}" for first in plan["banks"])
-    s.text(LEFT, big.bottom + 24, "first banks of the cells:", 12, None, True)
-    s.text(LEFT + 158, big.bottom + 24, banks, 12, c["y"][0], True)
-    s.text(
-        LEFT,
-        big.bottom + 42,
-        "then each goes on to the next pair, so that two cells do not ask one bank at"
-        " once.",
-        12,
-        c["mute"],
-    )
-    s.text(
-        LEFT,
-        big.bottom + 60,
-        "Page p lies in bank p % 8, and a row has 8 channel tiles: k says the bank.",
-        12,
-        c["mute"],
-    )
-    # the same kernel, another shape
-    x = big.right + 26
-    s.text(x, y + 48, "160 images: 3 cells of 4 x 10", 12, None, True)
-    small = Frag(
-        s,
-        x,
-        y + 80,
-        list(range(17)),
-        list(range(12)),
-        pitch=(END - x + 2) / 17,
-        tile=(END - x + 2) / 17 - 2,
-        heads=False,
-    )
-    plain(s, small, other)
-    ty = small.bottom + 26
-    facts = [
-        ("", "128", "160"),
-        ("tile rows", f"{plan['rows']:,}", f"{other['rows']:,}"),
-        ("rows a core", "25 or 26", "42 or 43"),
-        ("columns a core", str(plan["block"][1]), str(other["block"][1])),
-        ("a block", "9 x 8 tiles", "11 x 6 tiles"),
-        ("blocks", str(plan["down"]), str(other["down"])),
-    ]
-    for k, (name, first, second) in enumerate(facts):
-        ry = ty + 19 * k
-        bold = k == 0
-        s.text(x, ry, name, 12, c["mute"])
-        s.text(x + 186, ry, first, 12, None, bold, anchor="end")
-        s.text(END, ry, second, 12, c[OUT][0], bold, anchor="end")
-    return height
-
-
-def plain(s, frag, plan):
-    """The card in small, with a plan's cells and no labels."""
-    c, (across, down) = s.c, plan["cell"]
-    for row in range(12):
-        for column in range(17):
-            x, y, w, h = frag.box(column, row)
-            if column in (0, 9):
-                s.rect(x, y, w, h, c["dram"], rx=2)
-            elif 2 <= row and (column <= 6 or column >= 11):
-                offset = column - 1 if column <= 6 else column - 5
-                cell = offset // across
-                fill = c[OUT][1 if cell % 2 == 0 else 2]
-                s.rect(x, y, w, h, fill, c[OUT][0], rx=2, sw=0.8)
-            elif column == 8 and row in (3, 5, 7, 9):
-                hue = OUT if row == 3 else "w"
-                s.rect(x, y, w, h, c[hue][2], c[hue][0], rx=2, sw=1.2)
-            else:
-                s.rect(x, y, w, h, "none", c["line"], rx=2, dash="2 2")
-    for cell in range(plan["cells"]):
-        columns = [core_at(cell * across + k)[0] for k in range(across)]
-        for piece in ([k for k in columns if k <= 6], [k for k in columns if k >= 11]):
-            if piece:
-                a, b = frag.box(piece[0], 2), frag.box(piece[-1], 1 + down)
-                s.rect(
-                    a[0] - 1,
-                    a[1] - 1,
-                    b[0] + b[2] - a[0] + 2,
-                    b[1] + b[3] - a[1] + 2,
-                    "none",
-                    c[OUT][0],
-                    rx=3,
-                    sw=1.6,
-                    layer=2,
-                )
-
-
 def panel_core(s, y):
     """A core's three processors, its memory, and the lines that do it."""
     c, plan = s.c, measured.PLANS[0]
@@ -309,16 +144,15 @@ def panel_core(s, y):
     scale = (END - LEFT) / whole
     top = y + 166
     hues = {
-        "sums": (OUT, "sums, fp32", "72 tiles"),
-        "out": (OUT, "result, bf16", "72 tiles"),
+        "out": (OUT, "results", "3 blocks"),
         "bias": ("g", "", ""),
-        "stage a": (A, "a, to cast", "2 chunks"),
-        "stage b": (B, "b, to cast", "2 chunks"),
-        "a": (A, "a, arrived", "3 chunks"),
-        "b": (B, "b, arrived", "3 chunks"),
+        "a": (A, "x's chunks", "8, each 2 x 8 tiles"),
+        "b": (B, "the weight's", "1, of 8 x 5"),
     }
     place = {}
     for (name, at), (_, after) in zip(spots, spots[1:], strict=False):
+        if after == at:
+            continue  # this product needs none
         hue, title, size = hues[name]
         x, w = LEFT + at * scale, (after - at) * scale
         place[name] = (x, w)
@@ -338,26 +172,26 @@ def panel_core(s, y):
         (
             LEFT,
             246,
-            OUT,
-            "matrix unit",
-            "9 x 2 tiles by 2 x 8, onto the sums",
-            "matmul_block, 4 of the sums at a time",
+            A,
+            "mover A",
+            "reads x's chunk, casts it",
+            "to 5 cores; writes 3 of 8 blocks",
         ),
         (
             LEFT + 262,
             246,
-            A,
-            "mover A",
-            "reads x's chunk in its turn, casts it",
-            "along the row, 3 cores",
+            OUT,
+            "matrix unit",
+            "2 x 8 tiles by 8 x 5",
+            "4 tiles of the result at a time",
         ),
         (
             LEFT + 524,
             246,
             B,
             "mover B",
-            "reads the weight's, casts it; writes",
-            "down the column, 10 cores",
+            "reads the weight's, casts it",
+            "to 12 cores; writes 5 of 8 blocks",
         ),
     ]
     for x, w, hue, name, does, how in boxes:
@@ -370,47 +204,18 @@ def panel_core(s, y):
         x, w = place[name]
         return x + w * part
 
-    s.line(mid("sums", 0.3), y + 101, mid("sums", 0.3), top - 2, OUT, tail=True)
-    s.poly(
-        [
-            (LEFT + 210, y + 101),
-            (LEFT + 210, y + 132),
-            (mid("out"), y + 132),
-            (mid("out"), top - 2),
-        ],
-        OUT,
-    )
-    s.line(mid("stage a"), y + 101, mid("stage a"), top - 2, A)
-    s.poly(
-        [
-            (LEFT + 560, y + 101),
-            (LEFT + 560, y + 124),
-            (mid("stage b"), y + 124),
-            (mid("stage b"), top - 2),
-        ],
-        B,
-    )
-    s.curve(
-        mid("stage a", 0.6),
-        top - 2,
-        mid("stage b", 0.7),
-        top - 30,
-        mid("a", 0.4),
-        top - 2,
-        A,
-        dash="5 3",
-    )
-    s.curve(
-        mid("stage b", 0.7),
-        top - 2,
-        mid("a", 0.8),
-        top - 48,
-        mid("b", 0.5),
-        top - 2,
-        B,
-        dash="5 3",
-    )
-    s.text(END, y + 116, "a cast lands in all of them", 12, c["mute"], anchor="end")
+    def down(x, name, part, level, hue):
+        """From a box to a place in the memory."""
+        to = mid(name, part)
+        s.poly([(x, y + 101), (x, y + level), (to, y + level), (to, top - 2)], hue)
+
+    down(LEFT + 200, "a", 0.3, 118, A)
+    down(LEFT + 300, "out", 0.5, 138, OUT)
+    down(LEFT + 690, "b", 0.5, 118, B)
+    for name, part, x in (("a", 0.6, LEFT + 440), ("b", 0.2, LEFT + 480)):
+        hue = A if name == "a" else B
+        to = mid(name, part)
+        s.poly([(to, top - 1), (to, y + 138), (x, y + 138), (x, y + 103)], hue)
     # the lines
     rows = [
         *lines(
@@ -435,7 +240,7 @@ def panel_core(s, y):
                 "    if (!multiply(chunk, at, summed…",
                 True,
                 "sum",
-                "one chunk onto the sums in L1",
+                "a chunk's products, in Dst",
                 "multiply.hpp",
             ),
         ),
@@ -519,18 +324,6 @@ def panel_plot(s, y):
 
 FIGURES = {
     "product-form": (panel_form, "A matrix product and convolutions in one form", ()),
-    "product-grid": (
-        panel_grid,
-        "The planner cuts the cores of a card into cells",
-        [
-            ("y", "read from DRAM"),
-            ("l", "a's chunk, cast along its row"),
-            ("e", "b's, down its column"),
-            ("a", "the result, written"),
-            ("group", "a cell's cores"),
-            ("dram", "DRAM bank"),
-        ],
-    ),
     "product-core": (panel_core, "Two movers and a matrix unit in one core", ()),
     "product-speed": (
         panel_plot,

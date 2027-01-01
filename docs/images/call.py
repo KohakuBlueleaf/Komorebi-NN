@@ -29,7 +29,7 @@ FIRST, AGAIN = measured.PLANNING_US
 GIVEN, KERNEL = measured.CALL_US
 *NEW, OTHER = measured.NEW_SHAPE_US
 WHOLE = measured.NEW_SHAPE_MODEL_MS
-LINES = 11  # of the list, for a command of 106 words
+LINES = measured.WAITS[1][1]  # of the list, for this command
 
 
 def panel_way(s, y):
@@ -118,7 +118,7 @@ def panel_words(s, y):
         )
         return one + unit, two + unit
 
-    kept = [dict(p["memory"]) for p in (small, large)]
+    lies = [dict(p["memory"]) for p in (small, large)]
     rows = [
         ("x", "where its tiles lie in DRAM", 0, 18, "images", ("128", "160")),
         (
@@ -131,48 +131,30 @@ def panel_words(s, y):
         ),
         ("result", "the same", 36, 18, "address, step", ("2,156,544", "2,680,832")),
         ("bias", "the same", 54, 18, None, None),
-        (
-            "the whole",
-            "rows, columns, channels",
-            72,
-            9,
-            "tile rows",
-            both("rows"),
-        ),
+        ("what it does", "a gate, precision, a sum", 72, 11, None, None),
+        ("the whole", "rows, columns, channels", 83, 9, "tile rows", both("rows")),
         (
             "the cut",
-            "who works with whom",
-            81,
+            "who has the same rows",
+            92,
             3,
-            "cells of cores",
-            tuple(
-                f"{p['cells']} of {p['cell'][0]} x {p['cell'][1]}"
-                for p in (small, large)
-            ),
+            "cores in all",
+            both("cell"),
         ),
-        (
-            "a core's block",
-            "tiles at a time, how many",
-            84,
-            4,
-            "tiles, down",
-            tuple(
-                f"{p['block'][0]} x {p['block'][1]}, {p['down']}"
-                for p in (small, large)
-            ),
-        ),
-        ("copies", "a table, for convolutions", 88, 2, None, None),
-        ("buffers", "chunks held, who reads", 90, 2, "chunks held of x", ("3", "4")),
+        ("a core's block", "tiles at a time, how many", 95, 5, "blocks", both("down")),
+        ("copies", "a table, for convolutions", 100, 5, None, None),
+        ("buffers", "chunks held, who reads", 105, 6, "of x", ("8", "8")),
         (
             "L1 addresses",
             "where each buffer begins",
-            92,
-            14,
-            "the result's",
-            tuple(f"{k['out']:,}" for k in kept),
+            111,
+            15,
+            "x's",
+            tuple(f"{k['a']:,}" for k in lies),
         ),
     ]
-    height = 74 + 20 * len(rows) + 30 - 20
+    assert sum(row[3] for row in rows) == measured.WORDS
+    height = 70 + 20 * len(rows)
     count = len(measured.WORDS_THAT_DIFFER)
     panel_frame(
         s,
@@ -197,7 +179,9 @@ def panel_words(s, y):
         if field:
             s.text(name, ry + 14, field, 12, c["mute"])
             s.text(one, ry + 14, values[0], 12, anchor="end")
-            s.text(two, ry + 14, values[1], 12, c["a"][0], True, anchor="end")
+            new = values[0] != values[1]
+            hue = c["a"][0] if new else c["mute"]
+            s.text(two, ry + 14, values[1], 12, hue, new, anchor="end")
     return height
 
 
@@ -226,7 +210,7 @@ def memory(s, x, y, w):
     parts = [
         (whole - room, "g", "code"),
         (buffers - arena, "w", ""),
-        (used, "a", f"this product's buffers, {used / 1000:.0f} KB"),
+        (used, "a", f"buffers {used / 1000:.0f} KB"),
         (whole - (whole - room) - (buffers - arena) - used, None, "free"),
     ]
     scale, at = w / whole, x
@@ -418,7 +402,7 @@ FIGURES = {
     "call-way": (panel_way, "How a line of Python becomes one command", ()),
     "call-words": (
         panel_words,
-        "The command: 106 words, of which 20 differ for another batch",
+        f"The command: {measured.WORDS} words, and which differ for another batch",
         (),
     ),
     "call-card": (

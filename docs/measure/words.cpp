@@ -82,26 +82,19 @@ int main() {
         std::memcpy(&p, command->block.data(), sizeof(Product));
         std::printf(
             "    {'rows': %u, 'columns': %u, 'cells': %u, 'cell': (%u, %u), "
-            "'block': (%u, %u, %u), 'down': %u, 'slots': (%u, %u),\n",
-            p.rows, p.columns, p.cells, p.cell_x, p.cell_y,
+            "'rect': (%u, %u), 'block': (%u, %u, %u), 'down': %u, "
+            "'slots': (%u, %u),\n",
+            p.rows, p.columns, p.cells, p.cell_x, p.cell_y, p.rect_x, p.rect_y,
             p.block_m, p.block_n, p.block_c, p.down, p.slots_a, p.slots_b
         );
         const uint32_t each = p.block_t * p.block_c * 2048;
         std::printf(
             "     'memory': [('sums', %u), ('out', %u), ('bias', %u), ('stage a', %u), "
-            "('stage b', %u), ('a', %u), ('b', %u), ('end', %u)],\n     'banks': [",
+            "('stage b', %u), ('a', %u), ('b', %u), ('end', %u)],\n",
             p.at_sum, p.at_out, p.at_bias, p.stage_a, p.stage_b, p.at_a, p.at_b,
             p.at_b + p.slots_b * p.block_n * each
         );
-        for (uint32_t cell = 0; cell < p.cells; ++cell) {  // a chunk's first bank
-            const Seat here(p, cell * p.cell_x);
-            std::printf("(");
-            for (uint32_t at = 0; at < p.groups; ++at) {
-                std::printf("%u, ", Chunk(p, here, at).channels.first % 8);
-            }
-            std::printf("), ");
-        }
-        std::printf("]},\n");
+        std::printf("},\n");
     }
     std::vector<double> first, again;
     for (int i = 0; i < 100; ++i) {

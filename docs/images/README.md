@@ -10,8 +10,10 @@ The scripts need `pip install fonttools` and two fonts, both under the SIL Open 
 They are looked for in the system's font folders and in those of `FIGURE_FONTS`. Letters are drawn as outlines, so a
 reader needs neither.
 
-[usability.py](usability.py) draws what the README opens with, [mark.py](mark.py) the mark. `<name>-tall-*.svg` is a
+[whole.py](whole.py) draws what the README opens with, [usability.py](usability.py) a formula as a kernel and the call
+closer up, [mark.py](mark.py) the mark. `<name>-tall-*.svg` is a
 figure's form for narrow screens.
 
 [flow.py](flow.py) draws the whole way of a call, [goes_on.py](goes_on.py) a core between two kernels,
-[units.py](units.py) the processors inside one, [graphs.py](graphs.py) a block in eager and compiled.
+[units.py](units.py) the processors inside one, [graphs.py](graphs.py) a block in eager and compiled, [cuts.py](cuts.py) how
+products are cut for the cores, [lies.py](lies.py) a storage and the views of it.
