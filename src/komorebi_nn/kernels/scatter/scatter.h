@@ -16,8 +16,59 @@ namespace nn {
     enum ScatterPlace : uint8_t {
         kAtElement,  // one element of dense rows
         kAtColumn,   // one element in tiles, along the last dim
+        kAtPlace,    // one element, along a dim with others after it (PlaceSteps)
         kAtRun,      // `run` elements side by side in dense rows
         kAtRow       // a row of a matrix in tiles
+    };
+
+    inline bool is_element(uint8_t place) {
+        return place <= kAtPlace;
+    }
+
+    // kAtPlace: where an update lies among the target's elements as they are stored. A
+    // line's updates come `after` by `after`, the elements behind the dim at one step.
+    struct PlaceSteps {
+        uint32_t after, across;  // across: the target's last size
+        uint32_t line;           // elements from a line to the next,
+        uint32_t step;  // from x to x + 1, or by_rows: from a tile row to the next
+        uint8_t tiles, by_rows;
+        uint8_t pad[2];
+
+        // The place of entry i of line l where x is 0.
+        uint32_t first(uint32_t l, uint32_t i, uint32_t wide, uint32_t height) const {
+            const uint32_t n = i / after, q = i - n * after;
+            if (tiles == 0) {
+                return l * line + q;
+            }
+            const uint32_t rows = q / across, c = q - rows * across;
+            const uint32_t matrix = rows / height, r = rows - matrix * height;
+            const uint32_t page = (
+                (matrix * ((height + 31) / 32) + (r >> 5)) * wide + (c >> 5)
+            );
+            return (
+                l * line + page * kPageItems +
+                ((r & 16) << 5 | (r & 15) << 4 | (c & 16) << 4 | (c & 15))
+            );
+        }
+
+        // How far x is from 0.
+        uint32_t along(uint32_t x) const {
+            return (
+                by_rows == 0
+                    ? x * step
+                    : (x >> 5) * step + ((x & 16) << 5 | (x & 15) << 4)
+            );
+        }
+
+        // The updates from entry i on whose places follow one another.
+        uint32_t run(uint32_t i) const {
+            const uint32_t q = i % after;
+            if (tiles == 0) {
+                return after - q;
+            }
+            const uint32_t c = q % across, face = 16 - c % 16;
+            return face < across - c ? face : across - c;
+        }
     };
 
     // The block. Update u = l per + i of line l is at place x = index[u] (or [i]) of
@@ -58,6 +109,7 @@ namespace nn {
         uint8_t hot;       // senders sum so many rows (sections of one), those that
                            // most of a block's units reach
         uint8_t resident;  // an owner's groups stay in its slots until the end
+        PlaceSteps steps;
     };
 
     // An update, or the piece of one that lies in a group, or the sum of a sender's

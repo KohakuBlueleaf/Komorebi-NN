@@ -191,13 +191,15 @@ namespace nn {
     }
 
     // The elements of a unit that lie in `part`, 16 at a time; where the last ones were
-    // stored. down: along the source's columns; windowed: the source comes in parts.
-    template <typename Item, bool down, bool shared, bool windowed>
+    // stored. windowed: the source comes in parts.
+    template <typename Item, LookupWay way, bool shared, bool windowed>
     __attribute__((noinline)) uint32_t
     pick_unit(const Lookup& p, LookupUnit& unit, uint32_t strip, uint32_t part) {
         constexpr uint32_t shift = sizeof(Item) == 2 ? 1 : 2;
-        const uint32_t low = windowed ? part * p.part_tiles * 32 : 0;
-        const uint32_t size = windowed ? p.part_tiles * 32 : p.length;
+        constexpr bool deep = way == kPickDeep, down = way == kPickDown || deep;
+        constexpr uint32_t each = deep ? 1 : 32;  // of the dim, in a tile
+        const uint32_t low = windowed ? part * p.part_tiles * each : 0;
+        const uint32_t size = windowed ? p.part_tiles * each : p.length;
         // the step past what 16 elements, and 32, of the dim take side by side
         const uint32_t by16 = (
             down
@@ -219,6 +221,14 @@ namespace nn {
                 here = __riscv_vmsltu_vx_u32m4_b8(c, size, vl);
             } else {  // one outside is told: a load goes nowhere else meanwhile
                 c = __riscv_vminu_vx_u32m4(c, size - 1, vl);
+            }
+            if constexpr (deep) {
+                const auto o = __riscv_vsll_vx_u32m4(c, kPageShift, vl);
+                return (
+                    __riscv_vsll_vx_u32m4(
+                        __riscv_vadd_vv_u32m4(o, lanes, vl), shift, vl
+                    )
+                );
             }
             const auto half = __riscv_vsrl_vx_u32m4(c, 4, vl);
             if constexpr (down) {
@@ -259,13 +269,14 @@ namespace nn {
         };
         const uint32_t halves = 2 / p.halves;  // of a page, that this unit makes
         const uint32_t band = p.band, line = 16 << shift;  // bytes of a face's row
-        const uint32_t across = down ? 0 : line;           // to the source's next row
+        const uint32_t across = down && !deep ? 0 : line;  // to the source's next row
         const uint32_t stride = shared ? 0 : unit.stride, more = shared ? 0 : unit.more;
         const uint32_t rows = unit.rows, columns = unit.columns, pages = unit.pages;
         uint32_t to = unit.data;
         for (uint32_t page = 0; page < pages; ++page) {
             const uint32_t begin = down ? 32 * page : part * band;
-            const uint32_t last = begin + (down ? 32 : band), end = least(last, rows);
+            const uint32_t last = begin + (down ? 32 : band);
+            const uint32_t end = deep ? begin + rows : least(last, rows);
             const uint32_t data = unit.data + (page * kPageItems << shift);
             for (uint32_t h = 0; h < halves; ++h) {
                 const uint32_t column = (down ? 0 : 32 * page) + 16 * h;
@@ -274,13 +285,17 @@ namespace nn {
                 }
                 vl = least(columns - column, 16);
                 uint32_t at = unit.index + 4 * column + begin * stride;
-                uint32_t start = unit.start + begin * more;
+                uint32_t start = (
+                    unit.start + (deep ? page * unit.more_page : begin * more)
+                );
                 auto o = places(at + 4 * (start % 16));
                 for (uint32_t r = begin; r < end;) {  // the rows that lie in one face
                     const uint32_t face = r / 16 % 2 * 512, row = r % 16;
                     const uint32_t stop = least(end, r - row + 16);
                     uint32_t from = strip + (h * 256 << shift);
-                    if (!down) {
+                    if constexpr (deep) {
+                        from += (face + 16 * row) << shift;
+                    } else if constexpr (!down) {
                         from = (
                             strip +
                             (band == 32 ? (face + 16 * row) << shift : r % band * line)
@@ -323,14 +338,17 @@ namespace nn {
         if (p.way == kPickAcross) {
             return (
                 p.shared
-                    ? pick_unit<Item, false, true, false>(p, unit, strip, part)
-                    : pick_unit<Item, false, false, false>(p, unit, strip, part)
+                    ? pick_unit<Item, kPickAcross, true, false>(p, unit, strip, part)
+                    : pick_unit<Item, kPickAcross, false, false>(p, unit, strip, part)
             );
+        }
+        if (p.way == kPickDeep) {
+            return pick_unit<Item, kPickDeep, false, true>(p, unit, strip, part);
         }
         return (
             p.parts == 1
-                ? pick_unit<Item, true, false, false>(p, unit, strip, part)
-                : pick_unit<Item, true, false, true>(p, unit, strip, part)
+                ? pick_unit<Item, kPickDown, false, false>(p, unit, strip, part)
+                : pick_unit<Item, kPickDown, false, true>(p, unit, strip, part)
         );
     }
 #endif

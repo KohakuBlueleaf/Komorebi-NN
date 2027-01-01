@@ -120,8 +120,7 @@ namespace nn {
             const uint32_t made = call.block * call.pieces;
             keys_ = (
                 arena + call.at_read +
-                call.window * 4096 *
-                    (call.place == kAtElement || call.place == kAtColumn ? 2 : 1)
+                call.window * 4096 * (is_element(call.place) ? 2 : 1)
             );
             values_ = keys_ + made * 4;
             whose_ = values_ + made * 4;
@@ -168,7 +167,7 @@ namespace nn {
             if (!collect(first, n)) {
                 return false;
             }
-            const bool element = call_.place == kAtElement || call_.place == kAtColumn;
+            const bool element = is_element(call_.place);
             const uint32_t span = count_ == 0 ? 0 : high_ - low_ + 1;
             // a put's last and a product's inf and 0 keep the index's order: not summed
             if (
@@ -187,7 +186,7 @@ namespace nn {
                 counts_[o] = 0;
                 hot_of_[o] = 0;
             }
-            const bool element = call_.place == kAtElement || call_.place == kAtColumn;
+            const bool element = is_element(call_.place);
             return (
                 element && call_.parts == 1
                     ? collect_elements(first, n)
@@ -215,6 +214,13 @@ namespace nn {
                 Stretch stretch{index, source, call_.constant ? 0 : 1u << item, run};
                 if (call_.place == kAtElement) {
                     stretch.base = l * call_.size;
+                } else if (call_.place == kAtPlace) {
+                    const PlaceSteps& steps = call_.steps;
+                    stretch.base = steps.first(l, i, call_.wide, call_.height);
+                    // one element after the dim: all entries of the line at one place
+                    stretch.row = steps.after != 1;
+                    stretch.count = (steps.after == 1 ? run : least(run, steps.run(i)));
+                    run = stretch.count;
                 } else {
                     const uint32_t matrix = l / call_.height;
                     const uint32_t row = l - matrix * call_.height;
@@ -222,13 +228,11 @@ namespace nn {
                     stretch.row = (row & 16) << 5 | (row & 15) << 4;
                 }
                 if (call_.place == kAtElement) {
-                    item == 2       ? take_elements<2, false>(stretch)
-                        : item == 1 ? take_elements<1, false>(stretch)
-                                    : take_elements<0, false>(stretch);
+                    take_stretch<kAtElement>(item, stretch);
+                } else if (call_.place == kAtPlace) {
+                    take_stretch<kAtPlace>(item, stretch);
                 } else {
-                    item == 2       ? take_elements<2, true>(stretch)
-                        : item == 1 ? take_elements<1, true>(stretch)
-                                    : take_elements<0, true>(stretch);
+                    take_stretch<kAtColumn>(item, stretch);
                 }
                 u += run;
                 i += run;
@@ -244,16 +248,26 @@ namespace nn {
         // Updates side by side in the index and the source.
         struct Stretch {
             uint32_t index, source, step, count;  // L1 addresses; the source's step
-            uint32_t base = 0, row = 0;  // the place of x = 0; of a column, its row's
+            // the place of x = 0; of a column, its row's; kAtPlace: the next one's step
+            uint32_t base = 0, row = 0;
         };
 
-        template <uint32_t item, bool column>
+        template <uint8_t place>
+        void take_stretch(uint32_t item, const Stretch& stretch) {
+            item == 2       ? take_elements<2, place>(stretch)
+                : item == 1 ? take_elements<1, place>(stretch)
+                            : take_elements<0, place>(stretch);
+        }
+
+        template <uint32_t item, uint8_t kind>
         __attribute__((noinline)) void take_elements(const Stretch& stretch) {
             const uint32_t* index = (
                 reinterpret_cast<const uint32_t*>(uintptr_t(stretch.index))
             );
             uint32_t source = stretch.source;
-            const uint32_t step = stretch.step, base = stretch.base, row = stretch.row;
+            const uint32_t step = stretch.step, row = stretch.row;
+            uint32_t base = stretch.base;
+            const PlaceSteps steps = call_.steps;
             const uint32_t size = call_.size, first = call_.first_group;
             const uint32_t groups = call_.groups, owners = call_.owners;
             const uint32_t magic = magic_;
@@ -262,19 +276,24 @@ namespace nn {
             uint8_t* whose = reinterpret_cast<uint8_t*>(uintptr_t(whose_));
             uint32_t count = count_, low = low_, high = high_;
             const auto one = [&](uint32_t x) __attribute__((always_inline)) {
-                const uint32_t at = source;
+                const uint32_t at = source, here = base;
                 source += step;
+                base += kind == kAtPlace ? row : 0;
                 if (x >= size) {
                     outside(x);
                     return;
                 }
                 uint32_t page, place;
-                if (column) {
-                    page = base + (x >> 5);
+                if (kind == kAtColumn) {
+                    page = here + (x >> 5);
                     place = row + ((x & 16) << 4) + (x & 15);
+                } else if (kind == kAtPlace) {
+                    const uint32_t spot = here + steps.along(x);
+                    page = spot >> kPageShift;
+                    place = spot & (kPageItems - 1);
                 } else {
-                    page = (base + x) >> kPageShift;
-                    place = (base + x) & (kPageItems - 1);
+                    page = (here + x) >> kPageShift;
+                    place = (here + x) & (kPageItems - 1);
                 }
                 const uint32_t g = page - first;
                 if (g >= groups) {

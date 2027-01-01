@@ -10,11 +10,11 @@
 
 namespace nn {
 
-    constexpr uint32_t kImagePages = 48;    // the most a target may have
-    constexpr uint32_t kImageItems = 2048;  // updates of one list
+    constexpr uint32_t kImagePages = 48;     // the most a target may have
+    constexpr uint32_t kImageItems = 2048;   // updates of one list
     constexpr uint32_t kImageStage = 32768;  // bytes of source rows of one list
-    constexpr uint32_t kImageJobs = 512;    // the arena: the two jobs
-    constexpr uint32_t kImageLists = 1024;  // their lists, then their stages
+    constexpr uint32_t kImageJobs = 512;     // the arena: the two jobs
+    constexpr uint32_t kImageLists = 1024;   // their lists, then their stages
 
     // The block, as Scatter's names say; `updates` = lines per. The image is
     // sums' `at_own`: page p of the target at 4096 p, fp32 where the target keeps it.
@@ -27,6 +27,7 @@ namespace nn {
         uint32_t window;  // pages of the index, and of a source of single elements
         uint32_t at_window;
         uint8_t type, place, shared, constant;
+        PlaceSteps steps;
         Sums sums;
     };
 

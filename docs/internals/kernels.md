@@ -259,7 +259,7 @@ the number of requests is what such a move costs. The lookup (`lookup/`, `plan/l
 whole tiles, or pieces of them that lie side by side, once, and picks out of L1; of a source that
 lies in rows it reads a row at once.
 
-A unit is a piece of a line of the target's pages, and a core makes whole units. Four ways:
+A unit is a piece of a line of the target's pages, and a core makes whole units. Five ways:
 
 - `kRowsByTile`, whole rows (an embedding, `index_select` of rows). Mover A puts every row of the
   unit into the list of the source tile it is asked of, 16 bits a row, and reads each tile
@@ -270,15 +270,23 @@ A unit is a piece of a line of the target's pages, and a core makes whole units.
   picks 16 elements at a time with an indexed vector load.
 - `kPickDown`, elements along the dim before it. The strip is a tile column or half of one; one
   that does not fit L1 comes in parts, and the unit's index is gone through once a part.
+- `kPickDeep`, elements along a dim before the last two (the classes of an image's loss). An
+  element keeps its row and column, so the strip is the tiles at one place of every matrix along
+  the dim, and the index names the tile.
 - `kRowsOfRows`, whole rows of a source that lies in rows. A unit is up to a whole tile row of the
   target. Mover A reads its 32 rows, each in one request or one a page, for up to four units
   ahead; the index it reads up to 1,024 at once. Pack makes tiles of them, 128 bytes a load:
   0.5 us a page of bf16, 0.9 of float32, where lists of copies took 0.8 and 1.1.
 
 A strip that the core's next unit needs too stays. An index outside the dim is told as the walk
-tells it. The tables are bf16 or float32; an integer table, a source in tiles that begins inside
-one and an index of uneven strides go by the walk. Where the lookup can read rows out of rows, it
-always does.
+tells it. The tables are bf16 or float32; an integer table goes by the walk. Where the lookup can
+read rows out of rows, it always does.
+
+A call need not be in the form the kernel takes (`GatherPlan`). An index with stride 0 over a dim
+is one list for all of it: `grid_sample` expands its places over the channels. A source or a
+target that is not whole tiles in order, and an index that is not in rows, is laid anew first. One
+list of columns for all rows of a matrix is a list of rows of the matrix turned. Each is done where
+the moves and the lookup are estimated to take less than the walk.
 
 The planner compares times (`LookupPlanner`). With R rows asked of a table of T tiles in a
 column, a unit reads T (1 - (1 - 1/T)^R) of them, by chance, and the walk R pieces, so rows go by
@@ -1707,9 +1715,14 @@ twice much of it falls into the wait for DRAM.
 
 `plan_scatter` (`plan/scatter.hpp`) writes updates to the places an index names: put, add,
 multiply, larger, smaller. The index and the source become dense rows where they are not.
-The target stays where it lies when an update's elements are side by side there: rows of a
-dense target, elements along its last dim, and in tiles whole rows or columns of a row. Any
-other target is moved to rows of its own and back.
+The target stays where it lies, whatever the dim: an element's place is computed from the
+index's entry (`PlaceSteps`), and whole matrices of tiles by one index are runs of pages. As in
+a gather, an index with stride 0 over a dim is one for all of it.
+
+Two cases turn the target and back, where the moves are estimated to take less than they save.
+One list of columns for all rows of a matrix becomes a list of rows. Updates as many as the
+target's elements are turned to run along the last dim, for a block of them then lies in few
+pages and its sender can sum it.
 
 The data go from where the index lies to the core that owns their place in the target. The target is cut into groups
 that are read and written together, a page, or for a matrix in tiles a section of a tile row, and a group belongs to
@@ -1754,8 +1767,23 @@ Microseconds a call in a row, bf16 in tiles, in groups of 32 tiles whose owner r
 | into 1,024 x 1,024 | | | | 1,403, 614 | |
 | into 256 x 4,096 | | | 2,438, 965 | | |
 
-`tests/queue/scatters_in_torch.py` compares torch's scatters, index writes and the gradient
-of the cross entropy with the CPU's, and prints what they cost.
+An owner reads and writes a page by the lines its entries are in where they are fewer than 8, else
+whole (4 and 14 were slower for the classes of an image). Where the updates are at least 4 an element, or 1 for a target of at most 8 pages, no
+update crosses: each core adds into its own image of the target and the images are summed, for
+20 us and 12 a page.
+
+Microseconds a call in a row by the dim, fp32, before the target stayed in place and now:
+
+| call | along the first dim | a middle one | the last |
+|---|---|---|---|
+| gather, all of 64 along the dim, 2^22 elements | 30,570, 670 | 372, 369 | 187, 188 |
+| gather, 8 along it, 2^19 elements | 4,244, 135 | 1,789, 119 | 1,449, 111 |
+| gather, one of 150 classes at 2^19 places | | 5,833, 1,290 | 1,591, 1,595 |
+| put, one of 150 classes at 2^19 places | | 28,943, 2,050 | 3,209, 3,210 |
+| add, all of 64 along the dim, 2^22 elements | 3,574, 3,447 | 3,124, 3,140 | 2,819, 2,823 |
+| add, 8 along it, 2^19 elements | 1,604, 930 | 1,210, 951 | 957, 957 |
+`tests/queue/scatters_in_torch.py` compares torch's gathers, scatters, index writes and the
+gradient of the cross entropy with the CPU's, and prints what they cost.
 
 ## A sort
 

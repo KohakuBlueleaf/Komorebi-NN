@@ -59,10 +59,16 @@ namespace nn::plan {
             const double page = (
                 std::min(p_.look.high, 32u) * std::min(p_.look.wide, 32u)
             );
+            // a page's picks out of tiles far apart in one bank: a row of it each
+            const bool far = (
+                p_.look.way == kPickDeep &&
+                double(p_.look.from_wide) / card_.banks * kPageItems * item_bytes() >=
+                    32768
+            );
             return (
                 kWalkStart +
                 std::max(
-                    page * pages * request(64) / card_.banks,
+                    page * pages * (far ? 7e-8 : request(64)) / card_.banks,
                     std::ceil(pages / cores) * page * kWalkElement
                 )
             );
@@ -102,9 +108,12 @@ namespace nn::plan {
                     }
                 } else {
                     for (const uint32_t halves : {1, 2}) {
+                        if (halves == 2 && all.way == kPickDeep) {
+                            break;
+                        }
                         for (uint32_t parts = 1; parts <= 16; parts *= 2) {
                             p.halves = halves;
-                            p.lines = halves == 1 ? columns_ : (p.wide + 15) / 16;
+                            p.lines = halves == 1 ? all.lines : (p.wide + 15) / 16;
                             p.parts = parts;
                             p.part_tiles = (p.tiles + parts - 1) / parts;
                             p.parts = (p.tiles + p.part_tiles - 1) / p.part_tiles;
@@ -143,11 +152,11 @@ namespace nn::plan {
             return 1 << p_.look.item;
         }
 
-        // The outer dims as one, its step; false: they are not even.
-        static bool as_one(const View& view, size_t dims, int64_t& step) {
+        // Dims `first` to `end` as one, its step; false: they are not even.
+        static bool as_one(const View& view, size_t first, size_t end, int64_t& step) {
             int64_t count = 1;
             step = 0;
-            for (size_t i = dims; i-- > 0;) {
+            for (size_t i = end; i-- > first;) {
                 const int64_t size = view.sizes[i];
                 if (size == 1) {
                     continue;
@@ -166,12 +175,15 @@ namespace nn::plan {
             const size_t rank = to.sizes.size();
             const Store &source = from.store, &out = to.store;
             if (
-                rank < 2 || dim + 2 < rank || !out.tiles || source.type != out.type ||
+                rank < 2 || !out.tiles || source.type != out.type ||
                 (out.type != kBf16 && out.type != kFp32) || index.store.tiles ||
                 !in_order(to) || to.sizes[rank - 1] != out.width() ||
                 to.sizes[rank - 2] != out.height()
             ) {
                 return false;
+            }
+            if (dim + 2 < rank) {
+                return shape_deep(from, dim, index, to);
             }
             const int64_t length = from.sizes[dim];
             const int64_t high = from.sizes[rank - 2], wide = from.sizes[rank - 1];
@@ -198,9 +210,9 @@ namespace nn::plan {
             }
             int64_t matrix = 0, index_matrix = 0;
             if (
-                !as_one(from, rank - 2, matrix) ||
-                !as_one(by, rank - 2, index_matrix) || matrix % (width * height) != 0 ||
-                matrix < 0 || index_matrix < 0
+                !as_one(from, 0, rank - 2, matrix) ||
+                !as_one(by, 0, rank - 2, index_matrix) ||
+                matrix % (width * height) != 0 || matrix < 0 || index_matrix < 0
             ) {
                 return false;
             }
@@ -253,11 +265,67 @@ namespace nn::plan {
             rows_ = (p.high + 31) / 32;
             columns_ = made.wide;
             p.lines = across(p) ? rows_ : columns_;
+            p.pages = across(p) ? columns_ : rows_;
             p_.matrices = made.pages / made.matrix;
             // the numbers the kernel counts in 32 bits, the lists' rows in 16
             return (
                 length <= INT32_MAX / 32 && index.store.count() < int64_t(1) << 30 &&
                 source.count() <= UINT32_MAX && from.offset >= 0 && index.offset >= 0 &&
+                made.pages < int64_t(1) << 24
+            );
+        }
+
+        // The same along a dim before the last two: whole storages that differ in it.
+        bool shape_deep(
+            const View& from, size_t dim, const View& index, const View& to
+        ) {
+            const size_t rank = to.sizes.size();
+            View by = index;
+            int64_t mid = 0, matrix = 0, before = 1;
+            for (size_t i = 0; i < rank; ++i) {
+                by.strides[i] = index.sizes[i] == 1 ? 0 : index.strides[i];
+                before *= i < dim ? to.sizes[i] : 1;
+                if (by.strides[i] < 0 || (i != dim && from.sizes[i] != to.sizes[i])) {
+                    return false;
+                }
+            }
+            by.sizes = to.sizes;
+            if (
+                !whole_tiles(from) || !as_one(by, 0, dim, matrix) ||
+                !as_one(by, dim + 1, rank - 2, mid) ||
+                (to.sizes[rank - 1] != 1 && by.strides[rank - 1] != 1)
+            ) {
+                return false;
+            }
+            const Side in = side_of(from.store), made = side_of(to.store);
+            Lookup& p = p_.look;
+            p = {};
+            p.way = kPickDeep;
+            p.from = from.store.address;
+            p.to = to.store.address;
+            p.index = index.store.address;
+            p.length = p.tiles = from.sizes[dim];
+            p.pages = to.sizes[dim];
+            p.lines = made.pages / before / p.pages;
+            p.from_wide = p.to_wide = p.lines;
+            p.from_matrix = in.pages / before;
+            p.to_matrix = made.pages / before;
+            p.index_first = index.offset;
+            p.index_row = by.strides[rank - 2];
+            p.index_deep = by.strides[dim];
+            p.index_mid = mid;
+            p.index_matrix = matrix;
+            p.high = to.store.height();
+            p.wide = to.store.width();
+            p.item = item_shift(to.store.type);
+            p.halves = 1;
+            p.band = 32;
+            rows_ = p.pages;
+            columns_ = p.lines;
+            p_.matrices = before;
+            return (
+                index.store.count() < int64_t(1) << 30 && index.offset >= 0 &&
+                from.store.count() <= UINT32_MAX && in.pages < int64_t(1) << 24 &&
                 made.pages < int64_t(1) << 24
             );
         }
@@ -314,7 +382,7 @@ namespace nn::plan {
             const uint32_t cores = std::min<uint64_t>(card_.cores, units);
             const uint32_t each = (units + cores - 1) / cores;  // of the fullest core
             p.slots = std::min(each, p.way == kRowsOfRows ? kLookupSlots : 2);
-            if (across(p) || p.way == kPickDown) {
+            if (p.way != kRowsByTile) {
                 p.strips = 2;
             }
             if (p.way == kRowsOfRows) {  // a strip a unit
@@ -361,7 +429,7 @@ namespace nn::plan {
                 );
             } else {
                 const uint32_t pieces = (
-                    p.way == kPickDown ? p.halves : (p.band < 16 ? 64 : 32) / p.band
+                    p.way == kPickAcross ? (p.band < 16 ? 64 : 32) / p.band : p.halves
                 );
                 if (p.way == kPickAcross) {
                     bytes = p.band == 32 ? page : page / pieces;
@@ -374,7 +442,7 @@ namespace nn::plan {
                 }
                 busy = (
                     pages * kPage / p.halves * (p.shared ? 0.55 : 1) *
-                    (p.way == kPickDown ? p.parts : 1)
+                    (p.way == kPickAcross ? 1 : p.parts) * (p.wide <= 16 ? 0.5 : 1)
                 );
                 run = 4 * columns;
                 if (!p.shared && p.index_row == columns) {
@@ -453,6 +521,204 @@ namespace nn::plan {
     };
 
     // to[.., i, ..] = from[.., index[.., i, ..], ..] along `dim`, as plan_gather.
+    class GatherPlan {
+    public:
+        GatherPlan(
+            const View& from,
+            size_t dim,
+            const View& index,
+            const View& to,
+            const Card& card
+        ) :
+            from_(from), to_(to), index_(index), dim_(dim), card_(card) {
+            for (size_t i = 0; i < index.sizes.size(); ++i) {
+                if (i != dim && index.strides[i] == 0) {
+                    index_.sizes[i] = 1;  // held over the dim: one for all of it
+                }
+            }
+        }
+
+        // The quickest: looked up as it lies, with the source or the index laid right
+        // before, as rows of matrices that are turned, or walked.
+        void plan(std::vector<Command>& commands) {
+            const auto time = [](const auto& found) {
+                return found ? found->second : INFINITY;
+            };
+            LookupPlanner as_is(from_, dim_, index_, to_, card_);
+            const auto found = as_is.plan();
+            const double walk = (
+                found && from_.store.tiles
+                    ? as_is.walk()
+                    : found
+                        ? INFINITY
+                        : walked()
+            );
+            const double least = std::min(time(found), walk);
+            // of few elements no move before pays
+            const double laid = least < 3e-5 ? INFINITY : time_laid();
+            const double turned = least < 3e-5 ? INFINITY : time_turned();
+            if (turned < std::min(least, laid)) {
+                make_turned(commands);
+            } else if (laid < least) {
+                GatherPlan other = *this;
+                other.lay(true, commands);
+                other.look(commands);
+                if (!whole_tiles(to_)) {
+                    plan_move(to_.sizes, other.to_, to_, card_, commands);
+                }
+            } else if (time(found) < walk) {
+                look(as_is, found->first, commands);
+            } else {
+                plan_gather(from_, dim_, index_, to_, card_, commands);
+            }
+        }
+
+    private:
+        // As the lookup's kernel does it, which takes it so.
+        void look(std::vector<Command>& commands) const {
+            LookupPlanner planner(from_, dim_, index_, to_, card_);
+            const auto found = planner.plan();
+            if (!found) {
+                throw std::logic_error("gather: laid anew, and no lookup");
+            }
+            look(planner, found->first, commands);
+        }
+
+        void look(
+            const LookupPlanner& planner,
+            const Lookup& found,
+            std::vector<Command>& commands
+        ) const {
+            Command command;
+            command.kernel = Kernel::lookup;
+            command.cores = planner.cores(found);
+            command.reads = {from_.store.address, index_.store.address};
+            command.writes = {to_.store.address};
+            command.indexed = true;
+            command.block = bytes_of(found);
+            commands.push_back(std::move(command));
+        }
+
+        // Of the walk where no lookup fits: a request an element, or for 32 of a row.
+        double walked() const {
+            const size_t rank = to_.sizes.size();
+            const bool rows = (
+                rank > 1 && dim_ + 1 != rank && index_.sizes[rank - 1] == 1 &&
+                from_.strides[rank - 1] == 1
+            );
+            const double asked = double(to_.store.count()) / (rows ? 32 : 1);
+            const double cores = std::min<double>(card_.cores, asked / 32);
+            constexpr double kElement = 8e-7;  // a core's, of a place by its own index
+            return (
+                1e-5 +
+                std::max(
+                    asked * LookupPlanner::request(64) / card_.banks,
+                    rows ? 0 : asked / std::max(cores, 1.0) * kElement
+                )
+            );
+        }
+
+        // A storage of the view's sizes and its move there. real: with an address.
+        View anew(
+            View& view, bool tiles, bool real, std::vector<Command>& commands
+        ) const {
+            Store store{0, view.store.type, tiles, view.sizes};
+            store.address = real ? scratch_of(store, card_) : 0;
+            const View made = View::whole(store);
+            if (real) {
+                plan_move(view.sizes, view, made, card_, commands);
+            }
+            return made;
+        }
+
+        // The source and the output in tiles and the index in rows, each where it is
+        // not (the output's move is the caller's); the seconds.
+        double lay(bool real, std::vector<Command>& commands) {
+            double seconds = 0;
+            if (!whole_tiles(from_)) {
+                from_ = anew(from_, true, real, commands);
+                seconds += laying(from_.store, card_);
+            }
+            if (dense_from(index_) < 0) {
+                index_ = anew(index_, false, real, commands);
+                seconds += laying(index_.store, card_);
+            }
+            if (!whole_tiles(to_)) {
+                Store made{0, to_.store.type, true, to_.sizes};
+                made.address = real ? scratch_of(made, card_) : 0;
+                to_ = View::whole(made);
+                seconds += laying(made, card_);
+            }
+            return seconds;
+        }
+
+        double time_laid() const {
+            if (to_.sizes.size() < 2) {
+                return INFINITY;
+            }
+            GatherPlan other = *this;
+            std::vector<Command> none;
+            const double before = other.lay(false, none);
+            const auto found = (
+                LookupPlanner(other.from_, dim_, other.index_, other.to_, card_).plan()
+            );
+            return before != 0 && found ? before + found->second : INFINITY;
+        }
+
+        // The last dim's index is one for all rows: the same of whole rows, turned.
+        bool turns() const {
+            const size_t rank = to_.sizes.size();
+            return (
+                rank >= 2 && dim_ + 1 == rank && index_.sizes[rank - 2] == 1 &&
+                to_.sizes[rank - 2] >= 16
+            );
+        }
+
+        // The three of it: the source in rows, the index, the output to turn back.
+        GatherPlan turned(bool real, std::vector<Command>& commands) const {
+            View from = across(from_), to = across(to_);
+            Store made{0, to.store.type, true, to.sizes};
+            made.address = real ? scratch_of(made, card_) : 0;
+            return (
+                GatherPlan(
+                    anew(from, false, real, commands),
+                    dim_ - 1,
+                    across(index_),
+                    View::whole(made),
+                    card_
+                )
+            );
+        }
+
+        double time_turned() const {
+            if (!turns()) {
+                return INFINITY;
+            }
+            std::vector<Command> none;
+            const GatherPlan other = turned(false, none);
+            const auto found = (
+                LookupPlanner(other.from_, other.dim_, other.index_, other.to_, card_)
+                    .plan()
+            );
+            return (
+                found
+                    ? found->second + laying(other.from_.store, card_) +
+                        laying(other.to_.store, card_)
+                    : INFINITY
+            );
+        }
+
+        void make_turned(std::vector<Command>& commands) const {
+            const GatherPlan other = turned(true, commands);
+            other.look(commands);
+            plan_move(to_.sizes, across(other.to_), to_, card_, commands);
+        }
+
+        View from_, to_, index_;
+        size_t dim_;
+        const Card& card_;
+    };
+
     inline void plan_lookup(
         const View& from,
         size_t dim,
@@ -461,20 +727,7 @@ namespace nn::plan {
         const Card& card,
         std::vector<Command>& commands
     ) {
-        LookupPlanner planner(from, dim, index, to, card);
-        const auto found = planner.plan();
-        if (!found || (from.store.tiles && found->second >= planner.walk())) {
-            plan_gather(from, dim, index, to, card, commands);
-            return;
-        }
-        Command command;
-        command.kernel = Kernel::lookup;
-        command.cores = planner.cores(found->first);
-        command.reads = {from.store.address, index.store.address};
-        command.writes = {to.store.address};
-        command.indexed = true;
-        command.block = bytes_of(found->first);
-        commands.push_back(std::move(command));
+        GatherPlan(from, dim, index, to, card).plan(commands);
     }
 
 }  // namespace nn::plan

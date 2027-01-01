@@ -273,7 +273,7 @@ namespace nn {
 
         // Elements of the sum an entry of a key names.
         uint32_t sum_length(uint32_t key) const {
-            if (call_.place == kAtElement || call_.place == kAtColumn) {
+            if (is_element(call_.place)) {
                 return kPageItems;
             }
             return (
@@ -426,7 +426,7 @@ namespace nn {
 
         // The rows buffer a group needs at most.
         uint32_t rows_needed(uint32_t g) const {
-            if (call_.place == kAtElement || call_.place == kAtColumn) {
+            if (is_element(call_.place)) {
                 return 0;
             }
             const uint32_t length = (

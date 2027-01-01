@@ -121,6 +121,36 @@ namespace nn::plan {
         return view.offset == 0 && step == view.store.count();
     }
 
+    // The first element of a view that is dense rows in order; -1: it is not.
+    inline int64_t dense_from(const View& view) {
+        int64_t step = 1;
+        for (size_t i = view.sizes.size(); i-- > 0;) {
+            if (view.sizes[i] != 1 && view.strides[i] != step) {
+                return -1;
+            }
+            step *= view.sizes[i];
+        }
+        return view.store.tiles ? -1 : view.offset;
+    }
+
+    // Whether `view` is the whole of a storage in tiles, its matrices the view's.
+    inline bool whole_tiles(const View& view) {
+        const size_t rank = view.sizes.size();
+        return (
+            view.store.tiles && rank >= 2 && in_order(view) &&
+            view.sizes[rank - 1] == view.store.width() &&
+            view.sizes[rank - 2] == view.store.height()
+        );
+    }
+
+    // The view with its last two dims exchanged.
+    inline View across(View view) {
+        const size_t rank = view.sizes.size();
+        std::swap(view.sizes[rank - 1], view.sizes[rank - 2]);
+        std::swap(view.strides[rank - 1], view.strides[rank - 2]);
+        return view;
+    }
+
     // A card. `scratch` gives a storage's bank address, for values between two commands
     // of a plan; the caller frees it after the last command that names it.
     struct Card {

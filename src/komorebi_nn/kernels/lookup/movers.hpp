@@ -109,7 +109,7 @@ namespace nn {
         ) {
             const bool across = p_.way == kPickAcross || p_.way == kRowsOfRows;
             const uint32_t begin = at.c * p_.chunk, line = at.r / p_.halves;
-            const uint32_t all = ((across ? p_.wide : p_.high) + 31) / 32;
+            const uint32_t all = p_.pages;
             chunk.pages = all - begin < p_.chunk ? all - begin : p_.chunk;
             chunk.step = across ? 1 : p_.to_wide;
             chunk.page = (
@@ -117,15 +117,19 @@ namespace nn {
                 (across ? line * p_.to_wide + begin : begin * p_.to_wide + line)
             );
             chunk.half = at.r % p_.halves;
+            chunk.index = arena_ + p_.at_index + slot * p_.index_bytes;
+            chunk.data = (arena_ + p_.at_out + slot * p_.chunk * page_);
+            chunk.is_outside = 0;
+            if (p_.way == kPickDeep) {
+                lay_deep(chunk, at);
+                return;
+            }
             const uint32_t row = 32 * (across ? line : begin);
             const uint32_t column = across ? 32 * begin : 32 * line + 16 * chunk.half;
             const uint32_t rows = across ? 32 : 32 * chunk.pages;
             const uint32_t columns = across ? 32 * chunk.pages : 32 / p_.halves;
             chunk.rows = p_.high - row < rows ? p_.high - row : rows;
             chunk.columns = p_.wide - column < columns ? p_.wide - column : columns;
-            chunk.index = arena_ + p_.at_index + slot * p_.index_bytes;
-            chunk.data = (arena_ + p_.at_out + slot * p_.chunk * page_);
-            chunk.is_outside = 0;
             if (p_.way == kRowsOfRows) {
                 return;
             }
@@ -148,6 +152,33 @@ namespace nn {
             chunk.more = p_.index_row % 16;
             for (uint32_t r = 0; r < lines; ++r, item += p_.index_row) {
                 read_run(item, chunk.columns, chunk.index + r * chunk.stride);
+            }
+        }
+
+        // The same of a unit that is a tile's place at several steps of the dim.
+        __attribute__((noinline)) void lay_deep(LookupUnit& chunk, const Place& at) {
+            const uint32_t wide = (p_.wide + 31) / 32, high = (p_.high + 31) / 32;
+            const uint32_t rows = at.r / wide, matrix = rows / high;
+            const uint32_t column = 32 * (at.r - rows * wide);
+            const uint32_t row = 32 * (rows - matrix * high);
+            chunk.rows = p_.high - row < 32 ? p_.high - row : 32;
+            chunk.columns = p_.wide - column < 32 ? p_.wide - column : 32;
+            chunk.stride = (4 * chunk.columns + 63) / 64 * 64 + 64;
+            chunk.more = p_.index_row % 16;
+            chunk.more_page = p_.index_deep % 16;
+            uint32_t item = (
+                p_.index_first + at.m * p_.index_matrix + matrix * p_.index_mid +
+                at.c * p_.chunk * p_.index_deep + row * p_.index_row + column
+            );
+            chunk.start = item % 16;
+            uint32_t to = chunk.index;
+            for (uint32_t i = 0; i < chunk.pages; ++i, item += p_.index_deep) {
+                for (uint32_t r = 0; r < chunk.rows; ++r) {
+                    read_run(
+                        item + r * p_.index_row, chunk.columns, to + r * chunk.stride
+                    );
+                }
+                to += 32 * chunk.stride;
             }
         }
 
@@ -311,7 +342,8 @@ namespace nn {
         __attribute__((noinline)) void read_part(
             const Place& at, uint32_t part, uint32_t to
         ) {
-            const uint32_t first = p_.way == kPickDown ? part * p_.part_tiles : 0;
+            const bool along = p_.way == kPickDown || p_.way == kPickDeep;
+            const uint32_t first = along ? part * p_.part_tiles : 0;
             const uint32_t left = p_.tiles - first;
             const uint32_t count = left < p_.part_tiles ? left : p_.part_tiles;
             // a tile's piece of a part: the whole of it, or one or two runs of it
@@ -329,7 +361,7 @@ namespace nn {
                 bytes = p_.band * 32 / runs << p_.item;
                 apart = face;
             }
-            const uint32_t step = p_.way == kPickDown ? p_.from_wide : 1;
+            const uint32_t step = along ? p_.from_wide : 1;
             uint32_t page = source_page(at, first);
             for (uint32_t i = 0; i < count; ++i, page += step) {
                 for (uint32_t k = 0; k < runs; ++k, to += bytes) {
