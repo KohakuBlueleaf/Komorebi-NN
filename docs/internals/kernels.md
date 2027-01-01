@@ -732,17 +732,17 @@ in the DRAM.
 
 | Images, side, channels, kernel, stride | Weight | In float32 | All three | Forward |
 |---|---:|---:|---:|---:|
-| 1, 16, 320, 3, 1 | 30 | 34 | 61 | 26 |
-| 1, 64, 320, 3, 1 | 113 | 117 | 215 | 91 |
-| 1, 256, 320, 3, 1 | 990 | 988 | 2,142 | 1,082 |
-| 1, 8, 1280, 3, 1 | 105 | 197 | 211 | 99 |
-| 1, 32, 1280, 3, 1 | 239 | 291 | 444 | 201 |
-| 16, 16, 64, 3, 1 | 29 | 29 | 67 | 27 |
-| 16, 64, 64, 3, 1 | 133 | 133 | 259 | 85 |
-| 1, 64, 320, 3, 2 | 68 | 72 | 156 | 47 |
-| 16, 64, 64, 3, 2 | 75 | 76 | 210 | 53 |
-| 1, 64, 320, 1, 1 | 35 | 35 | 75 | 26 |
-| 1, 8, 1280, 1, 1 | 29 | 32 | 59 | 25 |
+| 1, 16, 320, 3, 1 | 27 | 32 | 57 | 25 |
+| 1, 64, 320, 3, 1 | 108 | 112 | 207 | 86 |
+| 1, 256, 320, 3, 1 | 993 | 997 | 1,969 | 883 |
+| 1, 8, 1280, 3, 1 | 102 | 194 | 202 | 102 |
+| 1, 32, 1280, 3, 1 | 236 | 276 | 446 | 209 |
+| 16, 16, 64, 3, 1 | 28 | 28 | 62 | 27 |
+| 16, 64, 64, 3, 1 | 135 | 135 | 247 | 85 |
+| 1, 64, 320, 3, 2 | 63 | 66 | 156 | 47 |
+| 16, 64, 64, 3, 2 | 76 | 76 | 207 | 54 |
+| 1, 64, 320, 1, 1 | 30 | 32 | 65 | 23 |
+| 1, 8, 1280, 1, 1 | 29 | 29 | 57 | 19 |
 
 ### A product that adds a tensor
 
@@ -904,22 +904,35 @@ gets one more column, of ones (`Product::totals`), and nothing reads G a second 
   columns, whose products the vector unit makes.
 
 Microseconds among many in a row, one P150A, bf16, HiFi2 (`python docs/measure/linear_gradients.py`): the weight's
-gradient; the bias' with it, and as a reduction of its own; all three gradients, both ways; the forward.
+gradient; the bias' with it; all three gradients; the forward. As a reduction of its own the bias' gradient made the
+second 1.0 to 1.7 times as long and all three 1.0 to 1.3 times, when it was measured, in 2026.
 
-| Rows, inputs to outputs | Weight | And bias | By a reduction | All three | By a reduction | Forward |
-|---|---:|---:|---:|---:|---:|---:|
-| 32, 320 to 320 | 18 | 19 | 21 | 23 | 27 | 13 |
-| 256, 320 to 320 | 18 | 19 | 20 | 26 | 32 | 15 |
-| 1,024, 320 to 320 | 20 | 22 | 30 | 38 | 46 | 18 |
-| 16,384, 320 to 320 | 78 | 85 | 111 | 148 | 173 | 65 |
-| 32, 1,280 to 1,280 | 23 | 27 | 27 | 49 | 49 | 24 |
-| 256, 1,280 to 1,280 | 25 | 28 | 32 | 58 | 60 | 30 |
-| 2,048, 1,280 to 1,280 | 80 | 79 | 96 | 143 | 160 | 65 |
-| 16,384, 1,280 to 1,280 | 347 | 372 | 486 | 625 | 732 | 269 |
-| 64 x 256, 256 to 256 | 76 | 78 | 119 | 138 | 178 | 63 |
-| 64 x 256, 256 to 768 | 120 | 125 | 193 | 245 | 305 | 103 |
-| 64 x 256, 256 to 1,024 | 145 | 155 | 257 | 297 | 388 | 117 |
-| 64 x 256, 1,024 to 256 | 142 | 143 | 186 | 266 | 303 | 130 |
+| Rows, inputs to outputs | Weight | And bias | All three | Forward |
+|---|---:|---:|---:|---:|
+| 32, 320 to 320 | 16 | 17 | 20 | 9 |
+| 64, 320 to 320 | 16 | 17 | 20 | 10 |
+| 128, 320 to 320 | 16 | 17 | 21 | 10 |
+| 256, 320 to 320 | 16 | 17 | 23 | 10 |
+| 512, 320 to 320 | 16 | 17 | 26 | 13 |
+| 1,024, 320 to 320 | 17 | 19 | 34 | 14 |
+| 2,048, 320 to 320 | 22 | 25 | 42 | 19 |
+| 4,096, 320 to 320 | 29 | 32 | 51 | 21 |
+| 8,192, 320 to 320 | 49 | 52 | 87 | 35 |
+| 16,384, 320 to 320 | 72 | 75 | 137 | 61 |
+| 32, 1,280 to 1,280 | 18 | 19 | 39 | 19 |
+| 64, 1,280 to 1,280 | 18 | 20 | 39 | 20 |
+| 128, 1,280 to 1,280 | 20 | 21 | 44 | 21 |
+| 256, 1,280 to 1,280 | 23 | 24 | 49 | 25 |
+| 512, 1,280 to 1,280 | 30 | 32 | 65 | 34 |
+| 1,024, 1,280 to 1,280 | 45 | 49 | 87 | 39 |
+| 2,048, 1,280 to 1,280 | 75 | 76 | 132 | 55 |
+| 4,096, 1,280 to 1,280 | 113 | 112 | 197 | 80 |
+| 8,192, 1,280 to 1,280 | 181 | 194 | 329 | 143 |
+| 16,384, 1,280 to 1,280 | 300 | 327 | 579 | 262 |
+| 64 x 256, 256 to 256 | 76 | 75 | 127 | 53 |
+| 64 x 256, 256 to 768 | 121 | 124 | 224 | 101 |
+| 64 x 256, 256 to 1,024 | 136 | 156 | 277 | 117 |
+| 64 x 256, 1,024 to 256 | 154 | 122 | 238 | 124 |
 
 ### Which operand loses a bit at HiFi2
 
@@ -1126,22 +1139,22 @@ as a model's calls wait for one another:
 
 | Heads x queries x keys | waited for, us | in a row, us | each after the one before, us |
 |---|---:|---:|---:|
-| 10 x 1 x 128 | 22.7 | 11.4 | 11.5 |
-| 10 x 1 x 1024 | 33.4 | 17.8 | 22.0 |
-| 10 x 1 x 4096 | 53.8 | 32.9 | 41.6 |
-| 10 x 128 x 128 | 25.7 | 12.8 | 14.1 |
-| 10 x 256 x 256 | 34.7 | 19.0 | 22.7 |
-| 20 x 256 x 256 | 40.2 | 23.2 | 28.2 |
-| 10 x 512 x 512 | 51.5 | 31.7 | 38.7 |
-| 10 x 1024 x 77 | 36.1 | 17.5 | 24.2 |
-| 10 x 4096 x 77 | 65.8 | 41.9 | 52.9 |
-| 20 x 4096 x 77 | 102.6 | 72.2 | 92.6 |
-| 10 x 1024 x 1024 | 91.8 | 70.4 | 80.2 |
-| 10 x 4096 x 4096 | 660.8 | 630.2 | 654.3 |
-| 8 x 512 x 512, causal | 47.0 | 29.4 | 35.9 |
-| 12 x 1024 x 1024, causal | 82.9 | 62.6 | 72.1 |
-| 96 x 1024 x 1024, causal | 402.2 | 336.0 | 394.3 |
-| 16 x 2048 x 2048, causal | 218.8 | 190.0 | 211.9 |
+| 10 x 1 x 128 | 23.1 | 12.1 | 12.1 |
+| 10 x 1 x 1024 | 33.7 | 19.6 | 20.4 |
+| 10 x 1 x 4096 | 55.7 | 28.2 | 42.5 |
+| 10 x 128 x 128 | 25.5 | 13.2 | 13.3 |
+| 10 x 256 x 256 | 34.7 | 20.2 | 21.5 |
+| 20 x 256 x 256 | 37.3 | 24.3 | 26.0 |
+| 10 x 512 x 512 | 49.5 | 31.3 | 35.9 |
+| 10 x 1024 x 77 | 33.1 | 18.6 | 20.3 |
+| 10 x 4096 x 77 | 62.5 | 45.0 | 51.0 |
+| 20 x 4096 x 77 | 105.5 | 74.6 | 91.1 |
+| 10 x 1024 x 1024 | 84.5 | 68.9 | 73.0 |
+| 10 x 4096 x 4096 | 585.0 | 558.7 | 571.9 |
+| 8 x 512 x 512, causal | 45.4 | 33.2 | 33.2 |
+| 12 x 1024 x 1024, causal | 82.6 | 72.9 | 72.9 |
+| 96 x 1024 x 1024, causal | 348.7 | 326.1 | 339.1 |
+| 16 x 2048 x 2048, causal | 209.2 | 190.3 | 194.8 |
 
 The rms error over the rms of the float64 result, normal inputs, is 5e-3 to 6e-3.
 
@@ -1188,10 +1201,10 @@ In two, whatever the number of keys, because a core holds sums of its own rows a
 
 | Batch x heads x queries x keys x width | commands | gradients, us | composed, us |
 |---|---:|---:|---:|
-| 128 x 4 x 256 x 256 x 64 | 1 | 552 | 2,136 |
-| 2 x 20 x 1024 x 1024 x 64 | 2 | 782 | 2,416 |
-| 2 x 10 x 4096 x 77 x 64 | 1 | 226 | 590 |
-| 2 x 10 x 4096 x 4096 x 64 | 2 | 4,957 | 17,726 |
+| 128 x 4 x 256 x 256 x 64 | 1 | 551 | 2,063 |
+| 2 x 20 x 1024 x 1024 x 64 | 2 | 782 | 2,383 |
+| 2 x 10 x 4096 x 77 x 64 | 1 | 240 | 567 |
+| 2 x 10 x 4096 x 4096 x 64 | 2 | 5,014 | 17,396 |
 
 The rms error over the rms of the float64 result, normal inputs, is 8.7e-3 for dq and dk and 6.4e-3 for dv at HiFi2, at
 256 to 16,384 keys. Where all tokens are much alike, dq's is 2.7e-2 in one command and 1.0e-2 in two.
@@ -1737,23 +1750,26 @@ result lies in tiles, and the pack CPU lays the places out as dense rows. A line
 lines are quicker the way above, and the plan compares the two times. NaNs of different bits come in the order
 of their bits.
 
+The times of the next two tables are `python docs/measure/operators.py --set orders`'s, both of a call in a row: ours
+called from Python, TT-NN's with its tensors in DRAM called from Python or as a trace of 32 calls, whichever is less.
+
 | One P150A, us of a topk 50 of bf16 rows, ours / TT-NN's | x 320 | x 1,280 |
 |---|---:|---:|
-| 32 rows | 22 / 125 | 59 / 334 |
-| 512 rows | 22 / 131 | 59 / 344 |
-| 2,048 rows | 23 / 144 | 61 / 338 |
-| 16,384 rows | 80 / 395 | 268 / 1,666 |
+| 32 rows | 23 / 79 | 62 / 334 |
+| 512 rows | 23 / 81 | 62 / 333 |
+| 2,048 rows | 24 / 82 | 63 / 337 |
+| 16,384 rows | 82 / 394 | 283 / 1,660 |
 
 What a sampler asks for, on the lines of a vocabulary's logits (`cumsum` over dense rows):
 
 | One P150A, us of a call in a row, ours / TT-NN's | 1 x 32,000 | 1 x 151,936 | 8 x 32,000 | 8 x 151,936 |
 |---|---:|---:|---:|---:|
-| topk 50, bf16 | 86 / 167 | 115 / 701 | 120 / 184 | 212 / 721 |
-| topk 50, fp32 | 105 / 9,212 | 131 / 43,568 | 130 / 9,235 | 209 / 43,598 |
-| sort, descending, bf16 | 319 / 3,163 | 748 / 64,098 | 783 / 3,161 | 2,146 / 64,103 |
-| sort, descending, fp32 | 388 / 7,701 | 890 / 71,910 | 926 / 7,698 | 2,844 / 71,937 |
-| cumsum, bf16 | 35 / 416 | 74 / 1,956 | 87 / 415 | 261 / 1,957 |
-| cumsum, fp32 | 30 / 30,490 | 62 / 144,603 | 72 / 30,951 | 214 / 146,975 |
+| topk 50, bf16 | 87 / 161 | 109 / 697 | 109 / 178 | 194 / 715 |
+| topk 50, fp32 | 96 / 9,192 | 118 / 43,567 | 117 / 9,192 | 193 / 43,559 |
+| sort, descending, bf16 | 306 / 3,154 | 735 / 64,094 | 778 / 3,156 | 2,142 / 64,100 |
+| sort, descending, fp32 | 376 / 7,707 | 878 / 71,894 | 922 / 7,704 | 2,848 / 71,854 |
+| cumsum, bf16 | 35 / 411 | 72 / 1,935 | 85 / 411 | 260 / 1,938 |
+| cumsum, fp32 | 29 / 30,459 | 62 / 144,454 | 69 / 30,933 | 214 / 146,857 |
 
 `tests/queue/sorts_in_torch.py` compares sorts and topks with the CPU's and prints what they
 cost.

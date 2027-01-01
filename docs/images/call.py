@@ -359,8 +359,7 @@ def panel_card(s, y):
         s.text(END, ry + 4, takes, 12, c[hue][0], True, anchor="end")
     rows = lines(
         THREAD,
-        ("!(queue->waiting & bit(number)) || entry->after…", False),
-        ("!others_done(queue, entry)", False),
+        ("const int ready = (entry->after & held) == 0u…", False),
         None,
         ("const int status = kmx_submit(&entry->command…", True),
     )
@@ -431,7 +430,7 @@ def panel_scale(s, y):
             sum(NEW) / 2,
             "e",
             "the first call with 160, once",
-            f"{NEW[0] / 1000:.0f} to {NEW[1] / 1000:.0f} ms",
+            f"{sum(NEW) / 2000:.1f} ms",
             0,
         ),
     ]
@@ -439,8 +438,10 @@ def panel_scale(s, y):
         x, ty = at(us), y + (92 if low else 52)
         s.line(x, ty + 6, x, axis - 6, c[hue][0], 1.4, head=False)
         s.add(f'<circle cx="{x:.1f}" cy="{axis}" r="5.5" fill="{c[hue][0]}"/>', 2)
-        s.text(x + 5, ty - 2, name, 12)
-        s.text(x + 5, ty + 14, value, 12, c[hue][0], True)
+        last = us > 5000  # no room behind it
+        side = {"anchor": "end"} if last else {}
+        s.text(x - 5 if last else x + 5, ty - 2, name, 12, **side)
+        s.text(x - 5 if last else x + 5, ty + 14, value, 12, c[hue][0], True, **side)
     s.text(
         LEFT,
         y + 176,

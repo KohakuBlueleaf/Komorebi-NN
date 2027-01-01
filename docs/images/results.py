@@ -86,7 +86,10 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
     over: (a column's title, the series the first one is divided by). Returns its end.
     """
     c, high, (most, step, unit) = s.c, 11, scale_to
-    tall = [13 * sum(v is not None for v in row[2]) + 7 for row in rows]
+    tall = [
+        max(13 * sum(v is not None for v in row[2]) + 7, 33 if row[1] else 0)
+        for row in rows
+    ]
     height = 62 + sum(tall) + 24 + 26
     panel_frame(s, y, height, title, note, CARD)
     marks = [("the least it could take", "bound")] if any(r[3] for r in rows) else []
@@ -120,7 +123,7 @@ def bars(s, y, title, note, rows, series, scale_to, foot, over, x0=250):
         for at, (_, other) in zip(columns, over, strict=True):
             if values[other]:
                 share = values[0] / values[other]
-                s.text(at, middle, ratio(share), 11.5, None, share < 1, anchor="end")
+                s.text(at, middle, ratio(share), 11.5, None, share < 0.97, anchor="end")
         ry += room
     s.text(INSIDE, y + height - 10, foot, 11, c["mute"])
     return y + height
@@ -147,6 +150,7 @@ def models(theme):
         taken(
             [
                 ("SDXL U-Net, a step with guidance", "SDXL U-Net, a step"),
+                ("SDXL U-Net, its blocks compiled", "its blocks compiled"),
                 ("SDXL VAE, decoding", "SDXL VAE, decoding"),
                 ("ViT-B/16, 32 images", "ViT-B/16"),
                 ("ViT-B/16, one image", "ViT-B/16"),
@@ -231,18 +235,18 @@ def operators(theme):
             "Matrix products and convolutions",
             ("matmul 128", "matmul 32", "matmul 1024", "conv2d"),
             (600, 100, "µs"),
-            "The mark: the matrix units at HiFi3, or DRAM at 495.6 GB/s if longer.",
+            "The mark: the matrix units at HiFi2, or DRAM at 495.6 GB/s if longer.",
         ),
         (
             "Large products and attention",
-            ("matmul 4096", "attention"),
+            ("matmul 2048", "matmul 4096", "attention"),
             (2000, 400, "µs"),
             "A causal attention computes only the key tiles that a query may see.",
         ),
         (
             "Norms, functions, sums",
             ("layer norm", "group norm", "softmax", "gelu", "add", "sum"),
-            (600, 100, "µs"),
+            (250, 50, "µs"),
             "TT-NN's fastest keeps its tensors in the cores' L1; the others read DRAM.",
         ),
         (

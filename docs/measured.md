@@ -9,18 +9,24 @@ The [README](../README.md#results) shows the main numbers. This page has all of 
 
 Unless a section says otherwise:
 
-- **The card** is one Blackhole P150A, 120 cores, in bfloat16. Its clock, read once a second, was 1,350 MHz in
-  nearly every reading while it worked, 1,218 at the lowest, and 1,281 to 1,350 during the SDXL pictures.
+- **The card** is one Blackhole P150A, 120 cores, in bfloat16, a product at HiFi2. Its clock was 1,350 MHz in
+  nearly every reading while it worked. In the SDXL steps and pictures it fell, to 1,131 at the lowest.
 - **The V100** has 32 GB. It is measured in float16, its fastest format that gives right answers. It has no bfloat16 of
-  its own and emulates it: a training step of the diffusion transformer takes 227 ms (7.4 M parameters) and 665 ms (32.6 M)
+  its own and emulates it: a training step of the diffusion transformer takes 227 ms (7.4 M parameters) and 665 ms
+  (32.6 M)
   that way, against 61 and 178 in float16.
 - **Both run the same script.** A time is a median after a warm-up, by the host's clock, and the device has finished its
-  work before the clock is read.
-- **Versions**: Komorebi 5dc3084b5 (e05760a0a for the older tables), tt-metal v0.81.1, PyTorch 2.15.0 for the card and
+  work before the clock is read. On the card's side Python runs under `uclampset -m 1024`, which asks Linux for a CPU's
+  full clock; TT-NN too.
+- **Versions**: Komorebi 2cb7779ed, tt-metal v0.81.1, PyTorch 2.15.0 for the card and
   2.14.1 with CUDA 12.6 for the V100, Linux 7.0.0-56, Tenstorrent's driver 2.13.0, NVIDIA's driver 580.196.
-- **The day** is 2026-12-25, the build commit 0b483c1. Older, of builds earlier that day: the operators but attention,
-  layer norm and group norm; the SDXL picture; the first three rows of [where a step's time goes](#where-a-steps-time-goes).
-  The machine has 96 CPUs and other work on it: its load was 50 to 125 while these tables were made.
+- **The day** is 2027-01-01, the build commit b65ac39; the V100's columns are of 2026-12-25. The machine has 96 CPUs and
+  other work on it: its load was 1 to 44 while the card was timed.
+- **Since the tables of 2026-12-25** a product takes two phases and not three: HiFi2 is the default now, as TT-NN's
+  times
+  here have it. Part of what products, convolutions and attention gained is that, and it costs them accuracy: a
+  product's
+  error is 4.4e-3 where it was 1.7e-3, the same as TT-NN's. `numerics(fidelity="HiFi3")` brings the third back.
 
 A number in bold is the fastest of its row. "Not measured yet" stands where a number is missing.
 
@@ -28,6 +34,7 @@ A number in bold is the fastest of its row. "Not measured yet" stands where a nu
 
 ```
 python docs/measure/models.py --device tt unet vae vit1 vit32 --steps 10
+python docs/measure/models.py --device tt --compile unet --steps 10
 python docs/measure/models.py --device tt dit dit-large classifier resnet language
 python docs/measure/models.py --device cuda --dtype float16 ...
 python docs/measure/models.py --device tt --cards 2 dit dit-large classifier language
@@ -38,131 +45,228 @@ Milliseconds a step.
 
 | Program | Batch | One card | Two cards | V100, fp16 | Card / V100 | TT-NN | tt-xla |
 |---|---|---:|---:|---:|---:|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | **279.3** | not measured yet | 298.9 | 0.93 | not measured yet | not measured yet |
-| SDXL VAE, decoding | 1 latent | **199.6** | not measured yet | 262.3 | 0.76 | not measured yet | not measured yet |
-| ViT-B/16, 32 images | 32 images | 35.1 | not measured yet | **24.6** | 1.43 | not measured yet | not measured yet |
-| ViT-B/16, one image | 1 image | **5.4** | not measured yet | 8.5 | 0.64 | not measured yet | not measured yet |
-| Diffusion transformer, 7.4 M | 128 images | 92.4 | **60.4** | 60.8 | 1.52 | not measured yet | not measured yet |
-| Diffusion transformer, 32.6 M | 128 images | 263.6 | **175.2** | 178.3 | 1.48 | not measured yet | not measured yet |
-| Vision transformer, 4.8 M | 256 images | 67.8 | 43.5 | **26.0** | 2.61 | not measured yet | not measured yet |
-| Language model, 4.8 M | 64 x 256 characters | 55.0 | 36.4 | **26.1** | 2.11 | not measured yet | not measured yet |
-| ResNet-18, 11.2 M | 128 images | 183.9 | not measured yet | **18.9** | 9.73 | not measured yet | not measured yet |
+| SDXL U-Net, a step with guidance | 2 latents | **172.0** | not measured yet | 298.9 | 0.58 | not measured yet | not measured yet |
+| SDXL U-Net, its blocks compiled | 2 latents | **143.3** | not measured yet | not measured yet | - | not measured yet | not measured yet |
+| SDXL VAE, decoding | 1 latent | **187.5** | not measured yet | 262.3 | 0.71 | not measured yet | not measured yet |
+| ViT-B/16, 32 images | 32 images | **18.6** | not measured yet | 24.6 | 0.76 | not measured yet | not measured yet |
+| ViT-B/16, one image | 1 image | **2.4** | not measured yet | 8.5 | 0.28 | not measured yet | not measured yet |
+| Diffusion transformer, 7.4 M | 128 images | 66.0 | **40.7** | 60.8 | 1.09 | not measured yet | not measured yet |
+| Diffusion transformer, 32.6 M | 128 images | 184.4 | **109.8** | 178.3 | 1.03 | not measured yet | not measured yet |
+| Vision transformer, 4.8 M | 256 images | 25.7 | **17.9** | 26.0 | 0.99 | not measured yet | not measured yet |
+| Language model, 4.8 M | 64 x 256 characters | 27.7 | **18.5** | 26.1 | 1.06 | not measured yet | not measured yet |
+| ResNet-18, 11.2 M | 128 images | 19.5 | not measured yet | **18.9** | 1.03 | not measured yet | not measured yet |
 
-- The SDXL model is Kohaku-XL Zeta at 1024 x 1024. A step with guidance runs two latents at once. The U-Net's and the VAE's
+- The SDXL model is Kohaku-XL Zeta at 1024 x 1024. A step with guidance runs two latents at once. The U-Net's and the
+  VAE's
   inputs are random numbers here; the pictures below are real ones.
+- **Its blocks compiled** is `unet.compile_repeated_blocks()` of diffusers; the first step, 1.7 s, holds the tracing.
+  The V100
+  has not run it so: 143 ms against its 299 compares a compiled step with one that is not.
 - ViT-B/16 is `transformers`' model at 224 x 224, with weights drawn at random.
-- The trainings are those of [examples](../examples) on random data: forward, backward, the clipping of the gradients and
-  AdamW, under `torch.autocast`. In float16 the V100 also runs the loss scaler, as a script has to. ResNet-18 is the usual
+- The trainings are those of [examples](../examples) on random data: forward, backward, the clipping of the gradients
+  and
+  AdamW, under `torch.autocast`. In float16 the V100 also runs the loss scaler, as a script has to. ResNet-18 is the
+  usual
   one for images of 32 x 32, with batch norm.
 - **Two cards** are measured as one is, and each time is the median of three runs: of the diffusion transformer of 7.4 M
-  from 58.6 to 60.6, of 32.6 M from 172.4 to 177.1, of the vision transformer from 43.4 to 43.5, of the language model
-  from 36.4 to 37.0.
+  from 40.6 to 41.2, of 32.6 M from 109.2 to 109.8, of the vision transformer from 17.8 to 17.9, of the language model
+  from 18.4 to 18.5.
 - **Does float16 learn as well?** The 7.4 M diffusion transformer trained 600 steps on a V100, the batches of
   `docs/measure/losses.py` in both formats: the loss
   on held-out images, 0.1661, is the same within 0.0001, and no step was skipped.
 
-A whole picture: the prompt, 28 steps with guidance 5, the decoding and the way to the host. The second picture of a run.
-"Pixels apart" is the mean distance of a pixel from the V100's picture in float32, of 255, from the same noise.
+A whole picture: the prompt, 28 steps with guidance 5, the decoding and the way to the host. The second picture of a
+run.
+"Pixels apart" is the mean distance of a pixel from the V100's picture in float32, of 255, from the same noise. In
+bf16 the V100's is 3.0 apart, and the card's was 3.1 when a product took three passes; with two it is further off.
 
 ```
 python docs/measure/picture.py --device tt --out card.png --against float32.png
+KOMOREBI_NN_FIDELITY=HiFi3 python docs/measure/picture.py ...
 ```
 
 | Device | Picture, s | A step, ms | Decoding, ms | Pixels apart |
 |---|---:|---:|---:|---:|
-| one card, bf16 | 8.23 | 284.7 | 220 | 3.14 |
+| one card, bf16 | 5.21 | 180.8 | 234 | 4.69 |
 | V100, fp16 | 9.08 | 300.4 | 622 | 0.83 |
+| one card, bf16, HiFi3 | 5.94 | 207.7 | 245 | 3.46 |
 
 ## Operators
 
 ```
 python docs/measure/operators.py --device tt --out times
+python docs/measure/operators.py --device ttnn --out times
 python docs/measure/operators.py --device cuda --dtype float16 --out times
 python docs/measure/operators.py --check --out times
 ```
 
 Microseconds a call: 32 calls and one synchronize, over 32, the median of ten such loops; then the median of
-three runs. Called from Python, so Python's
-own time is in it. Komorebi-NN reads its operands from DRAM and writes the result there.
+at least three runs. Ours is called from Python, so Python's own time is in it, reads its operands from DRAM and writes
+the
+result there. The 32 calls need nothing of one another; [by size](#by-size) has what a chain of them takes.
 
-- **The least** is what this card could do at best: the products at the matrix units' speed (120 cores, 48 cycles for a
-  product of two tiles at HiFi3), or the operands and the result at 495.6 GB/s, the fastest DRAM read measured in Komorebi;
+- **The least** is what this card could do at best: the products at the matrix units' speed (120 cores, 32 cycles for a
+  product of two tiles at HiFi2), or the operands and the result at 495.6 GB/s, the fastest DRAM read measured in
+  Komorebi;
   whichever is longer. **Share** is the least over our time.
-- **TT-NN**, Tenstorrent's library, was measured on the same machine on the same day, by the ways its documentation gives:
-  "in DRAM" is its fastest with all tensors in DRAM, as ours are; "fastest" may keep them in the cores' L1, split over the
-  cores as one shape needs it, and may replay a recorded trace.
+- **TT-NN**, Tenstorrent's library, was measured on the same card in the same job, the two in turns, both at HiFi2, by
+  the ways its documentation gives (`docs/measure/ttnn_ways.py`): "in DRAM" is its fastest with all tensors in DRAM, as
+  ours are; "fastest" may keep them in the cores' L1, split over the cores as one shape needs it. Either may be called
+  from
+  Python or be a recorded trace of 32 calls, which runs without Python; its result was erased before and was there
+  after.
+  Before 2027 the trace held one call, whose start added some 7 µs to each. Each time is
+  the median of three runs or more.
+- **A long product of TT-NN's heats the card**: at 4096 cubed its clock fell to some 960 to 1,160 MHz when the ways ran
+  one
+  after another, and TT-NN's time rose from 777 to as much as 1,046 µs. The table has both sides with the card idle for
+  6 s before each
+  (`--rest 6`): TT-NN at 1,300 to 1,318 MHz, ours at 1,343 to 1,350; ours takes as long either way.
+- A difference under 3 % is no difference here: runs differ by as much.
 - Images are given to a convolution as a convolution before it leaves them, and to the V100 in its faster layout.
-- **What costs us most today**: an embedding, a permute and a softmax are far above the least.
+- **What costs us most today**: an embedding takes 7.6 times the least, a product of 32 rows 1.4 times.
 
 | Operator | Komorebi-NN | The least | Share | TT-NN, in DRAM | TT-NN, fastest | V100, fp16 |
 |---|---:|---:|---:|---:|---:|---:|
-| matmul 128 x 896 x 128 | 19.7 | 1.0 | 5 % | 18.7 | **17.7** | 24.5 |
-| matmul 32 x 4096 x 4096 | 96.1 | 68.8 | 72 % | **84.2** | **84.2** | 88.2 |
-| matmul 1024 x 1024 x 1024 | 43.3 | 12.7 | 29 % | 42.8 | **31.0** | 42.1 |
-| matmul 2048 x 2048 x 2048 | **145.0** | 77.7 | 54 % | not measured yet | not measured yet | 246.1 |
-| matmul 4096 x 4096 x 4096 | 882.9 | 621.4 | 70 % | **830.1** | **830.1** | 1,747 |
-| conv2d 3x3, 320 ch, 64 x 64 | 168.7 | 34.1 | 20 % | 99.3 | **79.8** | 202.9 |
-| conv2d 3x3, 512 ch, 64 x 64 | 229.6 | 87.4 | 38 % | 152.7 | **131.7** | 283.1 |
-| conv2d 3x3, 1280 ch, 32 x 32 | 253.4 | 136.5 | 54 % | 199.8 | **180.0** | 605.8 |
-| conv2d 3x3, 320 ch, 128 x 128 | 326.0 | 136.5 | 42 % | 282.5 | **249.5** | 544.1 |
-| attention 1 x 8 x 1024 x 64 | 118.2 | 9.7 | 8 % | 202.9 | 202.9 | **114.0** |
-| attention 1 x 8 x 4096 x 64 | **1,047** | 155.3 | 15 % | 2,230 | 2,230 | 1,374 |
-| attention 1 x 8 x 1024 x 64, causal | **99.5** | 8.5 | 9 % | 170.8 | 170.8 | 101.8 |
-| layer norm 4 x 1024 x 1280 | 89.1 | 42.3 | 47 % | 100.5 | 39.3 | **37.8** |
-| group norm 1 x 320 x 128 x 128 | 294.8 | 42.3 | 14 % | 1,393 | 230.6 | **182.6** |
-| softmax 8 x 1024 x 1024 | 598.7 | 67.7 | 11 % | 168.1 | 141.2 | **51.2** |
-| gelu 2 x 1024 x 5120 | 197.5 | 84.6 | 43 % | 184.7 | 183.1 | **46.1** |
-| add 2 x 1024 x 5120 | 149.3 | 126.9 | 85 % | 150.6 | **11.4** | 65.0 |
-| sum 8 x 1024 x 1024 over dim 1 | 110.7 | 33.9 | 31 % | 73.3 | 51.2 | **29.0** |
-| concat two 1 x 320 x 128 x 128, dim 1 | 120.6 | 84.6 | 70 % | 114.5 | **40.5** | 45.9 |
-| permute 2 x 320 x 128 x 128 to 0231 | 2,238 | 84.6 | 4 % | 848.1 | **149.9** | 194.2 |
-| transpose 4096 x 4096 | 478.4 | 135.4 | 28 % | **178.6** | **178.6** | 319.2 |
-| embedding 8 x 512 of 32000 x 1024 | 980.6 | 33.9 | 3 % | 53.9 | 50.3 | **24.0** |
-| gather 1024 of 8 x 32000, dim 1 | 116.7 | - | - | 348.2 | 188.1 | **14.0** |
-| sort 8 x 32000 | 748.8 | - | - | 3,163 | 2,837 | **109.6** |
-| topk 50 of 8 x 32000 | 335.9 | - | - | 184.0 | 179.1 | **104.9** |
+| matmul 128 x 896 x 128 | **10.4** | 1.0 | 10 % | 12.4 | 12.4 | 24.5 |
+| matmul 32 x 4096 x 4096 | 97.4 | 68.8 | 71 % | **82.1** | **82.1** | 88.2 |
+| matmul 1024 x 1024 x 1024 | 31.0 | 12.7 | 41 % | 30.1 | **18.9** | 42.1 |
+| matmul 2048 x 2048 x 2048 | **111.8** | 77.7 | 69 % | 112.1 | 112.1 | 246.1 |
+| matmul 4096 x 4096 x 4096 | **673.0** | 414.3 | 62 % | 777.4 | 777.4 | 1,747 |
+| conv2d 3x3, 320 ch, 64 x 64 | 90.4 | 34.1 | 38 % | 88.0 | **70.1** | 202.9 |
+| conv2d 3x3, 512 ch, 64 x 64 | 172.7 | 87.4 | 51 % | 147.2 | **122.8** | 283.1 |
+| conv2d 3x3, 1280 ch, 32 x 32 | 199.7 | 136.5 | 68 % | 191.4 | **173.0** | 605.8 |
+| conv2d 3x3, 320 ch, 128 x 128 | 241.7 | 136.5 | 56 % | 276.3 | **214.4** | 544.1 |
+| attention 1 x 8 x 1024 x 64 | **62.5** | 9.7 | 16 % | 202.4 | 202.4 | 114.0 |
+| attention 1 x 8 x 4096 x 64 | **457.3** | 155.3 | 34 % | 2,230 | 2,230 | 1,374 |
+| attention 1 x 8 x 1024 x 64, causal | **65.8** | 8.5 | 13 % | 166.9 | 166.9 | 101.8 |
+| layer norm 4 x 1024 x 1280 | 65.8 | 42.3 | 64 % | 98.2 | **29.6** | 37.8 |
+| group norm 1 x 320 x 128 x 128 | **70.8** | 42.3 | 60 % | 1,385 | 203.3 | 182.6 |
+| softmax 8 x 1024 x 1024 | 90.4 | 67.7 | 75 % | 163.6 | 136.4 | **51.2** |
+| gelu 2 x 1024 x 5120 | 110.2 | 84.6 | 77 % | 175.8 | 175.4 | **46.1** |
+| add 2 x 1024 x 5120 | 146.3 | 126.9 | 87 % | 142.0 | **6.0** | 65.0 |
+| sum 8 x 1024 x 1024 over dim 1 | 48.3 | 33.9 | 70 % | 61.0 | 39.7 | **29.0** |
+| concat two 1 x 320 x 128 x 128, dim 1 | 97.9 | 84.6 | 86 % | 110.7 | **33.5** | 45.9 |
+| permute 2 x 320 x 128 x 128 to 0231 | 171.4 | 84.6 | 49 % | 838.0 | **145.0** | 194.2 |
+| transpose 4096 x 4096 | 171.0 | 135.4 | 79 % | 173.8 | **52.5** | 319.2 |
+| embedding 8 x 512 of 32000 x 1024 | 256.1 | 33.9 | 13 % | 42.5 | 38.8 | **24.0** |
+| gather 1024 of 8 x 32000, dim 1 | 55.6 | - | - | 340.8 | 179.6 | **14.0** |
+| sort 8 x 32000 | 778.3 | - | - | 3,156 | 2,830 | **109.6** |
+| topk 50 of 8 x 32000 | 108.5 | - | - | 177.7 | 173.6 | **104.9** |
 
 How far each answer is from float64 (the rms of the difference over the rms of the answer; bfloat16's own rounding is
 1.7e-03), and the setting TT-NN's fastest time needs:
 
 | Operator | TT-NN's fastest setting | Error: Komorebi-NN | TT-NN | V100, fp16 |
 |---|---|---:|---:|---:|
-| matmul 128 x 896 x 128 | program config, L1, HiFi2 fp32, traced | 1.7e-03 | 4.4e-03 | 3.0e-04 |
-| matmul 32 x 4096 x 4096 | automatic, DRAM, HiFi2 fp32 | 1.7e-03 | 4.4e-03 | 2.5e-04 |
-| matmul 1024 x 1024 x 1024 | program config, L1, HiFi2 fp32, traced | 1.7e-03 | 4.4e-03 | 2.1e-04 |
-| matmul 2048 x 2048 x 2048 | not measured yet | 1.7e-03 | - | 2.1e-04 |
-| matmul 4096 x 4096 x 4096 | minimal_matmul, DRAM, HiFi2 fp32 | 1.7e-03 | 4.4e-03 | 2.1e-04 |
-| conv2d 3x3, 320 ch, 64 x 64 | block sharded, L1 as its output, HiFi2, traced | 1.7e-03 | 6.4e-03 | 2.7e-04 |
-| conv2d 3x3, 512 ch, 64 x 64 | block sharded, L1 as its output, HiFi2 fp32, traced | 1.7e-03 | 3.3e-03 | 2.7e-04 |
-| conv2d 3x3, 1280 ch, 32 x 32 | block sharded, L1 as its output, HiFi2 fp32, traced | 1.7e-03 | 3.3e-03 | 2.7e-04 |
-| conv2d 3x3, 320 ch, 128 x 128 | block sharded, DRAM to L1, HiFi2, traced | 1.7e-03 | 6.8e-03 | 2.7e-04 |
-| attention 1 x 8 x 1024 x 64 | chunks 128 x 256, exact exp, HiFi2 fp32, traced | 2.4e-03 | 1.1e-02 | 2.8e-04 |
-| attention 1 x 8 x 4096 x 64 | chunks 128 x 256, exact exp, HiFi2 fp32, traced | 2.4e-03 | 1.1e-02 | 2.8e-04 |
-| attention 1 x 8 x 1024 x 64, causal | chunks 64 x 64, exact exp, HiFi2 fp32, traced | 2.1e-03 | 9.9e-03 | 2.5e-04 |
+| matmul 128 x 896 x 128 | program config, DRAM, HiFi2 fp32, traced | 4.4e-03 | 4.4e-03 | 3.0e-04 |
+| matmul 32 x 4096 x 4096 | automatic, DRAM, HiFi2 fp32, traced | 4.4e-03 | 4.4e-03 | 2.5e-04 |
+| matmul 1024 x 1024 x 1024 | program config, L1, HiFi2 fp32, traced | 4.4e-03 | 4.4e-03 | 2.1e-04 |
+| matmul 2048 x 2048 x 2048 | program config, DRAM, HiFi2 fp32, traced | 4.4e-03 | 4.4e-03 | 2.1e-04 |
+| matmul 4096 x 4096 x 4096 | minimal_matmul, DRAM, HiFi2 fp32 | 4.4e-03 | 4.4e-03 | 2.1e-04 |
+| conv2d 3x3, 320 ch, 64 x 64 | block sharded, L1 as its output, HiFi2, traced | 3.2e-03 | 6.4e-03 | 2.7e-04 |
+| conv2d 3x3, 512 ch, 64 x 64 | block sharded, L1 as its output, HiFi2, traced | 3.3e-03 | 7.3e-03 | 2.7e-04 |
+| conv2d 3x3, 1280 ch, 32 x 32 | block sharded, L1 as its output, HiFi2 fp32, traced | 3.3e-03 | 3.3e-03 | 2.7e-04 |
+| conv2d 3x3, 320 ch, 128 x 128 | block sharded, L1 as its output, HiFi2, traced | 3.4e-03 | 6.8e-03 | 2.7e-04 |
+| attention 1 x 8 x 1024 x 64 | chunks 128 x 256, exact exp, HiFi2 fp32 | 6.3e-03 | 1.1e-02 | 2.8e-04 |
+| attention 1 x 8 x 4096 x 64 | chunks 128 x 256, exact exp, HiFi2 fp32 | 6.3e-03 | 1.1e-02 | 2.8e-04 |
+| attention 1 x 8 x 1024 x 64, causal | chunks 64 x 64, exact exp, HiFi2 fp32, traced | 5.3e-03 | 9.9e-03 | 2.5e-04 |
 | layer norm 4 x 1024 x 1280 | L1 blocks, HiFi2, traced | 1.7e-03 | 5.8e-03 | 2.1e-04 |
 | group norm 1 x 320 x 128 x 128 | L1 blocks, HiFi2 fp32 | 1.7e-03 | 9.8e-03 | 2.1e-04 |
-| softmax 8 x 1024 x 1024 | L1, HiFi2 fp32 | 1.7e-03 | 3.9e-03 | 2.1e-04 |
+| softmax 8 x 1024 x 1024 | L1, HiFi2 fp32, traced | 1.7e-03 | 3.9e-03 | 2.1e-04 |
 | gelu 2 x 1024 x 5120 | L1, exact, traced | 1.7e-03 | 1.7e-03 | 2.1e-04 |
 | add 2 x 1024 x 5120 | L1 blocks, traced | 1.8e-03 | 1.8e-03 | 2.3e-04 |
 | sum 8 x 1024 x 1024 over dim 1 | L1, HiFi2 fp32, traced | 1.6e-03 | 1.6e-03 | 2.1e-04 |
 | concat two 1 x 320 x 128 x 128, dim 1 | L1, tiles, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
-| permute 2 x 320 x 128 x 128 to 0231 | L1, rows | 0.0e+00 | 0.0e+00 | 0.0e+00 |
-| transpose 4096 x 4096 | DRAM, tiles | 0.0e+00 | 0.0e+00 | 0.0e+00 |
+| permute 2 x 320 x 128 x 128 to 0231 | L1, rows, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
+| transpose 4096 x 4096 | L1, tiles, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
 | embedding 8 x 512 of 32000 x 1024 | L1, rows, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
 | gather 1024 of 8 x 32000, dim 1 | L1, tiles, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
 | sort 8 x 32000 | L1, tiles, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
 | topk 50 of 8 x 32000 | L1, tiles, traced | 0.0e+00 | 0.0e+00 | 0.0e+00 |
 
-The layout of an image. "As made" is torch's own order, channels first. The first convolution of a network meets it once;
+A way of TT-NN's whose answer is further off than 1e-2, or 1.5e-2 for an attention, does not count above. These would be
+faster than ours, with the sums held in bf16 or the function approximated:
+
+| Operator | Komorebi-NN | Error | TT-NN | Error | Its setting |
+|---|---:|---:|---:|---:|---|
+| matmul 2048 x 2048 x 2048 | 111.8 | 4.4e-03 | 110.4 | 1.1e-02 | program config, DRAM, HiFi2, traced |
+| attention 1 x 8 x 1024 x 64 | 62.5 | 6.3e-03 | 44.8 | 2.4e-02 | chunks 128 x 256, approximate exp, HiFi2, traced |
+| attention 1 x 8 x 4096 x 64 | 457.3 | 6.3e-03 | 390.1 | 2.4e-02 | chunks 128 x 256, exact exp, HiFi2, traced |
+| attention 1 x 8 x 1024 x 64, causal | 65.8 | 5.3e-03 | 58.5 | 2.2e-02 | chunks 128 x 128, approximate exp, HiFi2, traced |
+| softmax 8 x 1024 x 1024 | 90.4 | 1.7e-03 | 72.2 | 1.4e-02 | L1, HiFi2, traced |
+| gelu 2 x 1024 x 5120 | 110.2 | 1.7e-03 | 26.1 | 1.7e-02 | L1 blocks, approximate, traced |
+
+### By size
+
+How the two compare changes with the size, so here are a few operators from 32 rows to 16,384, 1,280 wide.
+"In a chain", each call takes what the one before made, as calls in a model do: then ours cannot begin before the last
+one has ended. TT-NN's commands run one after another either way. The ratio is ours, in a chain where there is one, over
+TT-NN's with its tensors in DRAM: under 1 we are faster, and up to 3 % apart is called even.
+
+```
+python docs/measure/operators.py --device tt --set sizes --out times
+python docs/measure/operators.py --device ttnn --set sizes --out times
+```
+
+| Operator | Rows | Komorebi-NN | In a chain | TT-NN, in DRAM | Ratio |
+|---|---:|---:|---:|---:|---:|
+| linear | 32 | 18.7 | 18.7 | 11.4 | 1.64 |
+| linear | 256 | 24.3 | 24.2 | 22.0 | 1.10 |
+| linear | 1,024 | 39.1 | 39.1 | 38.6 | even |
+| linear | 4,096 | 78.2 | 78.6 | 112.7 | 0.70 |
+| linear | 16,384 | 251.8 | 251.9 | 374.4 | 0.67 |
+| gelu | 32 | 4.2 | 5.0 | 5.9 | 0.85 |
+| gelu | 256 | 5.8 | 9.1 | 8.5 | 1.07 |
+| gelu | 1,024 | 15.1 | 20.2 | 26.1 | 0.78 |
+| gelu | 4,096 | 58.1 | 61.5 | 89.5 | 0.69 |
+| gelu | 16,384 | 218.7 | 241.8 | 347.2 | 0.70 |
+| add | 32 | 4.9 | 4.9 | 6.0 | 0.82 |
+| add | 256 | 5.8 | 9.0 | 6.6 | 1.36 |
+| add | 1,024 | 19.4 | 24.6 | 23.9 | 1.03 |
+| add | 4,096 | 77.8 | 93.7 | 72.4 | 1.29 |
+| add | 16,384 | 307.6 | 340.6 | 281.3 | 1.21 |
+| sum | 32 | 6.4 | - | 11.0 | 0.58 |
+| sum | 256 | 7.8 | - | 12.2 | 0.64 |
+| sum | 1,024 | 7.8 | - | 15.3 | 0.51 |
+| sum | 4,096 | 32.5 | - | 40.0 | 0.81 |
+| sum | 16,384 | 113.4 | - | 126.7 | 0.90 |
+| layer norm | 32 | 10.4 | 10.4 | 16.4 | 0.63 |
+| layer norm | 256 | 12.5 | 12.5 | 16.6 | 0.75 |
+| layer norm | 1,024 | 20.9 | 20.9 | 26.9 | 0.78 |
+| layer norm | 4,096 | 65.8 | 65.8 | 98.3 | 0.67 |
+| layer norm | 16,384 | 217.9 | 217.1 | 240.0 | 0.90 |
+| softmax | 32 | 11.8 | 11.8 | 59.4 | 0.20 |
+| softmax | 256 | 13.2 | 13.2 | 59.7 | 0.22 |
+| softmax | 1,024 | 26.8 | 26.8 | 64.4 | 0.42 |
+| softmax | 4,096 | 74.1 | 74.8 | 139.3 | 0.54 |
+| softmax | 16,384 | 220.3 | 222.1 | 322.6 | 0.69 |
+| concat two | 32 | 4.9 | - | 3.8 | 1.29 |
+| concat two | 256 | 7.0 | - | 8.6 | 0.81 |
+| concat two | 1,024 | 24.9 | - | 28.7 | 0.87 |
+| concat two | 4,096 | 97.5 | - | 107.3 | 0.91 |
+| concat two | 16,384 | 381.5 | - | 421.8 | 0.90 |
+| transpose | 32 | 5.7 | - | 3.3 | 1.71 |
+| transpose | 256 | 8.6 | - | 5.9 | 1.47 |
+| transpose | 1,024 | 18.7 | - | 14.6 | 1.28 |
+| transpose | 4,096 | 65.8 | - | 56.9 | 1.16 |
+| transpose | 16,384 | 223.8 | - | 217.4 | even |
+| attention | 32 | 9.8 | 9.8 | 6.1 | 1.61 |
+| attention | 256 | 24.2 | 27.4 | 38.8 | 0.71 |
+| attention | 1,024 | 95.5 | 108.5 | 385.0 | 0.28 |
+| attention | 4,096 | 1,099 | 1,125 | 4,442 | 0.25 |
+
+The layout of an image. "As made" is torch's own order, channels first. The first convolution of a network meets it
+once;
 what comes out of a convolution is already laid out for the next one.
 
 | Operator | Komorebi-NN, as made | channels_last | V100, fp16, as made | channels_last |
 |---|---:|---:|---:|---:|
-| conv2d 3x3, 320 ch, 64 x 64 | 592.8 | 168.7 | 218.5 | 202.9 |
-| conv2d 3x3, 512 ch, 64 x 64 | 906.1 | 229.6 | 312.1 | 283.1 |
-| conv2d 3x3, 1280 ch, 32 x 32 | 589.8 | 253.4 | 605.8 | 661.4 |
-| conv2d 3x3, 320 ch, 128 x 128 | 1,651 | 326.0 | 586.1 | 544.1 |
-| group norm 1 x 320 x 128 x 128 | 1,138 | 294.8 | 182.6 | 290.1 |
+| conv2d 3x3, 320 ch, 64 x 64 | 119.0 | 90.4 | 218.5 | 202.9 |
+| conv2d 3x3, 512 ch, 64 x 64 | 226.9 | 172.7 | 312.1 | 283.1 |
+| conv2d 3x3, 1280 ch, 32 x 32 | 227.1 | 199.7 | 605.8 | 661.4 |
+| conv2d 3x3, 320 ch, 128 x 128 | 331.2 | 241.7 | 586.1 | 544.1 |
+| group norm 1 x 320 x 128 x 128 | 164.6 | 70.8 | 182.6 | 290.1 |
 
 ## Where a step's time goes
 
@@ -171,16 +275,18 @@ python docs/measure/timeline.py prepare FOLDER
 python docs/measure/where.py FOLDER unet vae vit32 dit
 ```
 
-The card's own clock at the begin and the end of every command, in one step on one card, in milliseconds. While commands
-run beside each other, each gets an equal share of the time, so a row adds up to its step. "Nothing runs": no command is on
+The card's own clock at the end of every command and where it began, which is when the last of its cores was free, in
+one step on one card, in milliseconds. While commands
+run beside each other, each gets an equal share of the time, so a row adds up to its step. "Nothing runs": no command
+is on
 the cores.
 
 | Program | Step | Commands | product | map | attention | normalize | reduce | move | scatter | nothing runs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| SDXL U-Net | 271.8 | 1879 | 121.3 | 68.3 | 51.4 | 11.2 | 6.4 | 2.3 | 0 | 11.0 |
-| SDXL VAE | 197.9 | 243 | 103.8 | 59.6 | 9.7 | 0 | 17.6 | 6.7 | 0 | 0.4 |
-| ViT-B/16, 32 images | 35.2 | 202 | 20.3 | 7.6 | 3.0 | 1.9 | 0 | 1.9 | 0 | 0.5 |
-| diffusion, training | 92.7 | 1412 | 10.8 | 44.4 | 5.0 | 3.2 | 12.4 | 14.6 | 0.0 | 2.3 |
+| SDXL U-Net | 163.4 | 1681 | 75.5 | 46.7 | 28.9 | 11.9 | 0 | 0.3 | 0 | 0.1 |
+| SDXL VAE | 183.8 | 122 | 101.8 | 30.0 | 24.9 | 23.8 | 0 | 3.4 | 0 | 0 |
+| ViT-B/16, 32 images | 18.6 | 153 | 8.3 | 5.4 | 2.1 | 1.7 | 0 | 1.1 | 0 | 0 |
+| diffusion, training | 65.2 | 892 | 14.7 | 33.7 | 3.0 | 3.1 | 7.9 | 2.5 | 0.1 | 0.0 |
 
 The ten calls that take most, by operator and shapes. A call can be several commands.
 
@@ -188,61 +294,61 @@ SDXL U-Net, a step with guidance:
 
 | ms | Commands | Family | Call |
 |---:|---:|---|---|
-| 28.9 | 60 | product | linear 2 x 1024 x 1280, 10240 x 1280, 10240 |
-| 23.2 | 60 | attention | attention 2 x 20 x 1024 x 64, 2 x 20 x 1024 x 64, 2 x 20 x 1024 x 64 |
-| 22.7 | 10 | attention | attention 2 x 10 x 4096 x 64, 2 x 10 x 4096 x 64, 2 x 10 x 4096 x 64 |
-| 19.4 | 240 | product | linear 2 x 1024 x 1280, 1280 x 1280 |
-| 17.9 | 60 | map | gelu 2 x 1024 x 5120 |
-| 13.5 | 60 | product | linear 2 x 1024 x 5120, 1280 x 5120, 1280 |
-| 11.4 | 60 | map | mul 2 x 1024 x 5120, 2 x 1024 x 5120 |
-| 10.5 | 132 | product | linear 2 x 1024 x 1280, 1280 x 1280, 1280 |
-| 9.2 | 180 | map | add 2 x 1024 x 1280, 2 x 1024 x 1280 |
-| 8.8 | 180 | normalize | layer_norm 2 x 1024 x 1280, 1280, 1280 |
+| 15.9 | 60 | product | linear 2 x 1024 x 1280, 10240 x 1280, 10240 |
+| 14.3 | 10 | attention | scaled_dot_product_fused_attention 2 x 10 x 4096 x 64, 2 x 10 x 4096 x 64, 2 x 10 x 4096 x 64 |
+| 13.0 | 240 | product | linear 2 x 1024 x 1280, 1280 x 1280 |
+| 10.8 | 60 | attention | scaled_dot_product_fused_attention 2 x 20 x 1024 x 64, 2 x 20 x 1024 x 64, 2 x 20 x 1024 x 64 |
+| 10.6 | 60 | map | mul 2 x 1024 x 5120, 2 x 1024 x 5120 |
+| 9.1 | 60 | product | linear 2 x 1024 x 5120, 1280 x 5120, 1280 |
+| 8.5 | 180 | map | add 2 x 1024 x 1280, 2 x 1024 x 1280 |
+| 8.1 | 60 | map | gelu 2 x 1024 x 5120 |
+| 7.4 | 132 | product | linear 2 x 1024 x 1280, 1280 x 1280, 1280 |
+| 6.4 | 180 | normalize | layer_norm 2 x 1024 x 1280, 1280, 1280 |
 
 SDXL VAE, decoding:
 
 | ms | Commands | Family | Call |
 |---:|---:|---|---|
-| 20.0 | 5 | product | conv 1 x 128 x 1024 x 1024, 128 x 128 x 3 x 3, 128 |
-| 18.1 | 30 | map | group_norm 1 x 128 x 1024 x 1024, 128, 128 |
-| 15.6 | 7 | product | conv 1 x 512 x 256 x 256, 512 x 512 x 3 x 3, 512 |
-| 15.4 | 5 | product | conv 1 x 256 x 512 x 512, 256 x 256 x 3 x 3, 256 |
-| 13.7 | 1 | product | conv 1 x 256 x 1024 x 1024, 256 x 256 x 3 x 3, 256 |
-| 10.9 | 1 | product | conv 1 x 256 x 1024 x 1024, 128 x 256 x 3 x 3, 128 |
-| 9.7 | 1 | attention | attention 1 x 1 x 16384 x 512, 1 x 1 x 16384 x 512, 1 x 1 x 16384 x 512 |
-| 9.0 | 6 | map | silu 1 x 128 x 1024 x 1024 |
-| 8.9 | 1 | product | conv 1 x 512 x 512 x 512, 512 x 512 x 3 x 3, 512 |
-| 8.2 | 25 | map | group_norm 1 x 256 x 512 x 512, 256, 256 |
+| 24.9 | 1 | attention | scaled_dot_product_fused_attention 1 x 1 x 16384 x 512, 1 x 1 x 16384 x 512, 1 x 1 x 16384 x 512 |
+| 22.9 | 5 | product | convolution 1 x 128 x 1024 x 1024, 128 x 128 x 3 x 3, 128 |
+| 15.9 | 7 | product | convolution 1 x 512 x 256 x 256, 512 x 512 x 3 x 3, 512 |
+| 14.9 | 5 | product | convolution 1 x 256 x 512 x 512, 256 x 256 x 3 x 3, 256 |
+| 12.3 | 1 | product | convolution 1 x 256 x 1024 x 1024, 256 x 256 x 3 x 3, 256 |
+| 11.5 | 6 | normalize | group_norm 1 x 128 x 1024 x 1024, 128, 128 |
+| 9.1 | 1 | product | convolution 1 x 256 x 1024 x 1024, 128 x 256 x 3 x 3, 128 |
+| 8.6 | 1 | product | convolution 1 x 512 x 512 x 512, 512 x 512 x 3 x 3, 512 |
+| 7.8 | 6 | map | silu 1 x 128 x 1024 x 1024 |
+| 6.2 | 3 | map | add 1 x 128 x 1024 x 1024, 1 x 128 x 1024 x 1024 |
 
 ViT-B/16, 32 images:
 
 | ms | Commands | Family | Call |
 |---:|---:|---|---|
-| 7.3 | 3 | product | conv 32 x 3 x 224 x 224, 768 x 3 x 16 x 16, 768 |
-| 5.9 | 48 | product | linear 32 x 197 x 768, 768 x 768, 768 |
-| 5.0 | 12 | map | gelu 32 x 197 x 3072 |
-| 4.5 | 12 | product | linear 32 x 197 x 768, 3072 x 768, 3072 |
-| 3.6 | 12 | product | linear 32 x 197 x 3072, 768 x 3072, 768 |
-| 3.0 | 12 | attention | attention 32 x 12 x 197 x 64, 32 x 12 x 197 x 64, 32 x 12 x 197 x 64 |
-| 2.6 | 75 | normalize | layer_norm 32 x 197 x 768, 768, 768 |
-| 2.4 | 24 | map | add 32 x 197 x 768, 32 x 197 x 768 |
-| 0.2 | 2 | move | cat |
+| 3.6 | 48 | product | linear 32 x 197 x 768, 768 x 768, 768 |
+| 3.0 | 12 | map | gelu 32 x 197 x 3072 |
+| 2.3 | 24 | map | add 32 x 197 x 768, 32 x 197 x 768 |
+| 2.3 | 12 | product | linear 32 x 197 x 3072, 768 x 3072, 768 |
+| 2.3 | 12 | product | linear 32 x 197 x 768, 3072 x 768, 3072 |
+| 2.1 | 12 | attention | scaled_dot_product_fused_attention 32 x 12 x 197 x 64, 32 x 12 x 197 x 64, 32 x 12 x 197 x 64 |
+| 1.7 | 25 | normalize | layer_norm 32 x 197 x 768, 768, 768 |
+| 1.1 | 3 | move | convolution 32 x 3 x 224 x 224, 768 x 3 x 16 x 16, 768 |
+| 0.1 | 2 | move | cat  |
 | 0.1 | 1 | map | add 32 x 197 x 768, 1 x 197 x 768 |
 
 Diffusion transformer, 7.4 M parameters, a training step of 128 images:
 
 | ms | Commands | Family | Call |
 |---:|---:|---|---|
-| 7.0 | 36 | move | linear_backward 128 x 256 x 256, 128 x 256 x 768, 768 x 256 |
-| 6.7 | 6 | map | gelu_backward 128 x 256 x 1024, 128 x 256 x 1024 |
-| 6.2 | 77 | reduce | sum 128 x 256 x 256 |
-| 5.1 | 38 | map | mul 128 x 256 x 256, 128 x 1 x 256 |
-| 4.8 | 30 | reduce | linear_backward 128 x 256 x 256, 128 x 256 x 1024, 1024 x 256 |
+| 7.7 | 39 | reduce | sum 128 x 256 x 256 |
+| 4.4 | 38 | map | mul 128 x 256 x 256, 128 x 1 x 256 |
 | 4.3 | 24 | map | add 128 x 256 x 256, 128 x 256 x 256 |
-| 3.6 | 30 | product | linear_backward 128 x 256 x 1024, 128 x 256 x 256, 256 x 1024 |
-| 3.5 | 39 | map | to_copy 128 x 256 x 256 |
-| 3.2 | 6 | map | gelu 128 x 256 x 1024 |
-| 3.2 | 25 | map | mul 128 x 256 x 256, 128 x 256 x 256 |
+| 3.8 | 18 | product | linear_backward 128 x 256 x 256, 128 x 256 x 768, 768 x 256 |
+| 3.7 | 30 | map | to_copy 256 |
+| 3.5 | 6 | map | gelu_backward 128 x 256 x 1024, 128 x 256 x 1024 |
+| 3.2 | 12 | product | linear_backward 128 x 256 x 256, 128 x 256 x 1024, 1024 x 256 |
+| 2.9 | 6 | attention | scaled_dot_product_fused_attention_overrideable_backward 128 x 4 x 256 x 64, 128 x 4 x 256 x 64, 128 x 4 x 256 x 64, 128 x 4 x 256 x 64, 128 x 4 x 256 x 64, 128 x 4 x 256 x 1, 0, 0, 0, 0 |
+| 2.9 | 39 | map | to_copy 128 x 256 x 256 |
+| 2.7 | 12 | product | linear_backward 128 x 256 x 1024, 128 x 256 x 256, 256 x 1024 |
 
 ## Batch size
 
@@ -254,20 +360,20 @@ Milliseconds a training step.
 
 | Program | Batch | One card | V100, fp16 | Card / V100 |
 |---|---:|---:|---:|---:|
-| Diffusion transformer, 7.4 M | 16 | 31.5 | 21.4 | 1.47 |
-| Diffusion transformer, 7.4 M | 32 | 38.0 | 22.2 | 1.71 |
-| Diffusion transformer, 7.4 M | 64 | 55.7 | 34.6 | 1.61 |
-| Diffusion transformer, 7.4 M | 128 | 92.4 | 59.6 | 1.55 |
-| Diffusion transformer, 7.4 M | 256 | 164.8 | 107.0 | 1.54 |
-| Diffusion transformer, 7.4 M | 512 | 309.2 | 205.4 | 1.51 |
-| Diffusion transformer, 7.4 M | 1024 | 597.3 | 400.6 | 1.49 |
-| Vision transformer, 4.8 M | 16 | 19.7 | 18.6 | 1.06 |
-| Vision transformer, 4.8 M | 32 | 22.1 | 17.9 | 1.23 |
-| Vision transformer, 4.8 M | 64 | 28.7 | 20.4 | 1.41 |
-| Vision transformer, 4.8 M | 128 | 41.9 | 20.1 | 2.08 |
-| Vision transformer, 4.8 M | 256 | 67.8 | 25.4 | 2.67 |
-| Vision transformer, 4.8 M | 512 | 119.1 | 44.5 | 2.68 |
-| Vision transformer, 4.8 M | 1024 | 224.2 | 80.3 | 2.79 |
+| Diffusion transformer, 7.4 M | 16 | 13.1 | 21.4 | 0.61 |
+| Diffusion transformer, 7.4 M | 32 | 21.8 | 22.2 | 0.98 |
+| Diffusion transformer, 7.4 M | 64 | 37.0 | 34.6 | 1.07 |
+| Diffusion transformer, 7.4 M | 128 | 66.0 | 59.6 | 1.11 |
+| Diffusion transformer, 7.4 M | 256 | 124.0 | 107.0 | 1.16 |
+| Diffusion transformer, 7.4 M | 512 | 239.0 | 205.4 | 1.16 |
+| Diffusion transformer, 7.4 M | 1024 | 467.9 | 400.6 | 1.17 |
+| Vision transformer, 4.8 M | 16 | 7.6 | 18.6 | 0.41 |
+| Vision transformer, 4.8 M | 32 | 7.6 | 17.9 | 0.42 |
+| Vision transformer, 4.8 M | 64 | 9.0 | 20.4 | 0.44 |
+| Vision transformer, 4.8 M | 128 | 14.9 | 20.1 | 0.74 |
+| Vision transformer, 4.8 M | 256 | 25.7 | 25.4 | 1.01 |
+| Vision transformer, 4.8 M | 512 | 48.2 | 44.5 | 1.08 |
+| Vision transformer, 4.8 M | 1024 | 92.2 | 80.3 | 1.15 |
 
 ## Memory
 
@@ -275,12 +381,13 @@ The most memory held by tensors during the steps of [Models](#models), from `max
 
 | Program | Batch | One card, MiB | V100, fp16, MiB |
 |---|---|---:|---:|
-| SDXL U-Net, a step with guidance | 2 latents | 5,864 | 5,221 |
-| SDXL VAE, decoding | 1 latent | 1,823 | 2,607 |
-| ViT-B/16, 32 images | 32 images | 312 | 293 |
-| ViT-B/16, one image | 1 image | 193 | 177 |
-| Diffusion transformer, 7.4 M | 128 images | 2,616 | 2,624 |
-| Diffusion transformer, 32.6 M | 128 images | 7,757 | 7,758 |
+| SDXL U-Net, a step with guidance | 2 latents | 5,882 | 5,221 |
+| SDXL U-Net, its blocks compiled | 2 latents | 5,847 | not measured yet |
+| SDXL VAE, decoding | 1 latent | 1,902 | 2,607 |
+| ViT-B/16, 32 images | 32 images | 302 | 293 |
+| ViT-B/16, one image | 1 image | 171 | 177 |
+| Diffusion transformer, 7.4 M | 128 images | 2,610 | 2,624 |
+| Diffusion transformer, 32.6 M | 128 images | 7,750 | 7,758 |
 | Vision transformer, 4.8 M | 256 images | 999 | 1,084 |
-| Language model, 4.8 M | 64 x 256 characters | 1,002 | 1,084 |
-| ResNet-18, 11.2 M | 128 images | 653 | 470 |
+| Language model, 4.8 M | 64 x 256 characters | 1,023 | 1,084 |
+| ResNet-18, 11.2 M | 128 images | 530 | 470 |

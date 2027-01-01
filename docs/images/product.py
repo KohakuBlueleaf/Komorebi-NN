@@ -431,7 +431,7 @@ def panel_core(s, y):
         *lines(
             KERNEL + "stream.hpp",
             (
-                "noc_async_write_multicast_loopback_src(",
+                "broadcast(from, run.noc + to, bytes, run.others);",
                 True,
                 "cast",
                 "by the mover that read it",
@@ -440,10 +440,10 @@ def panel_core(s, y):
         ),
         *lines(
             KERNEL + "multiply.hpp",
-            ("for (uint32_t i = 0; i < chunks; ++i, ++at) {", False),
+            ("for (uint32_t at = number * chunks; …", False),
             None,
             (
-                "    if (!multiply(chunk, at, summed)) {",
+                "    if (!multiply(chunk, at, summed…",
                 True,
                 "sum",
                 "one chunk onto the sums in L1",
@@ -541,7 +541,7 @@ def panel_plot(s, y):
     s.text(
         LEFT,
         y + height - 10,
-        "The bound: 2,048 multiplications a cycle and core, three passes for a bf16 "
+        "The bound: 2,048 multiplications a cycle and core, two passes for a bf16 "
         "product, 120 cores at 1,350 MHz.",
         12,
         c["mute"],

@@ -96,11 +96,11 @@ BLOCKS = [
         [
             ("@km.handler", None, "", "K"),
             ("def product(self):", "l", "one, for every shape", "K"),
-            ('    """One nn::Product, the command\'s block."""', None, "", "K"),
+            ('    """One nn::Product, the command\'s block…', None, "", "K"),
             None,
-            ("for (uint32_t i = 0; i < chunks; ++i, ++at) {", None, "", "M"),
+            ("for (uint32_t at = number * chunks; …", None, "", "M"),
             (
-                "    if (!multiply(chunk, at, summed)) {",
+                "    if (!multiply(chunk, at, summed…",
                 "a",
                 "onto the sums in L1",
                 "M",
@@ -280,7 +280,7 @@ def step(s, x, y, w):
         s.line(end, cores - 5, end, cores + 45, "k", 1.6, head=False)
         s.line(b, python + 28, end, cores - 5, "k", 1.2, "3 3", head=False)
         if name in ("forward", "backward"):
-            at = (x0 + (start + ran) / 2 * scale, cores + 55)
+            at = (x0 + (start + ran) / 2 * scale - 24 * i, cores + 55)
             s.text(*at, f"{name} {ran - start:.0f}", 12, c["mute"], anchor="middle")
     s.text(
         x0,

@@ -180,7 +180,7 @@ def panel_sum(s, y):
         lines(
             "src/komorebi_nn/native/bridge/card/memory.cpp",
             ("listed(small, packed, true);", False, "small ones", "side by side first"),
-            ("add_up(packed, sum);", True, "one sum", "for all of them, however many"),
+            ("add_up(from, to);", True, "one sum", "for all of them, however many"),
             ("listed(results, sum, false);", False, "and back", "to where each lies"),
         ),
         limit=END,

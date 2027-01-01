@@ -140,7 +140,7 @@ def panel_spent(s, y):
     c, spent = s.c, [row for row in measured.SPENT if row[1] >= 0.5]
     each, top = 31, y + 66
     height = 66 + each * len(measured.ONE_CALL) + 28
-    said = "nearly half of the step is maps; the card is quicker at products"
+    said = "half of the step is maps; the card is quicker at products"
     panel_frame(s, y, height, said, "docs/measure/where.py, operators.py", X280)
     s.text(LEFT, top - 14, f"where the {measured.STEP_MS:.0f} ms go", 12, None, True)
     s.text(LEFT + 330, top - 14, "calls", 12, c["mute"], anchor="end")
@@ -334,9 +334,9 @@ def panel_waits(s, y):
         lines(
             "src/komorebi_nn/native/queue/thread/queue.c",
             (
-                "!(queue->waiting & bit(number)) || entry->after != 0u ||",
+                "const int ready = (entry->after & held) == 0u…",
                 True,
-                "not yet",
+                "may it",
             ),
             None,
             (

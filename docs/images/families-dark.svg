@@ -77,7 +77,7 @@
 <rect x="145.0" y="401.0" width="19.0" height="19.0" rx="3" fill="#0c2d6b" stroke="#4493f8" stroke-width="1"/>
 <rect x="166.0" y="401.0" width="19.0" height="19.0" rx="3" fill="#0c2d6b" stroke="#4493f8" stroke-width="1"/>
 <text x="206.0" y="341.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#4493f8" text-anchor="start" xml:space="preserve">maps</text>
-<text x="399.0" y="341.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">121 µs</text>
+<text x="399.0" y="341.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">126 µs</text>
 <text x="206.0" y="360.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">x + y</text>
 <text x="206.0" y="380.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">A core reads its pages of x</text>
 <text x="206.0" y="397.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">and y and writes the same</text>
@@ -116,7 +116,7 @@
 <rect x="536.0" y="401.0" width="19.0" height="19.0" rx="3" fill="#0b2f33" stroke="#39c5cf" stroke-width="1"/>
 <rect x="557.0" y="401.0" width="19.0" height="19.0" rx="3" fill="#0b2f33" stroke="#39c5cf" stroke-width="1"/>
 <text x="597.0" y="341.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#39c5cf" text-anchor="start" xml:space="preserve">reductions</text>
-<text x="790.0" y="341.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">120 µs</text>
+<text x="790.0" y="341.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">53 µs</text>
 <text x="597.0" y="360.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">x.sum((0, 1))</text>
 <text x="597.0" y="380.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">120 cores sum a part each,</text>
 <text x="597.0" y="397.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">8 cores add up the parts,</text>
@@ -153,7 +153,7 @@
 <rect x="145.0" y="521.0" width="19.0" height="19.0" rx="3" fill="#0f2d1a" stroke="#3fb950" stroke-width="1"/>
 <rect x="166.0" y="521.0" width="19.0" height="19.0" rx="3" fill="#0f2d1a" stroke="#3fb950" stroke-width="1"/>
 <text x="206.0" y="461.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#3fb950" text-anchor="start" xml:space="preserve">norms</text>
-<text x="399.0" y="461.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">107 µs</text>
+<text x="399.0" y="461.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">86 µs</text>
 <text x="206.0" y="480.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">F.layer_norm(x, (256,))</text>
 <text x="206.0" y="500.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">A core holds whole rows and</text>
 <text x="206.0" y="517.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">makes mean, spread and result</text>
@@ -188,7 +188,7 @@
 <rect x="536.0" y="521.0" width="19.0" height="19.0" rx="3" fill="#3a2d0a" stroke="#d29922" stroke-width="1"/>
 <rect x="557.0" y="521.0" width="19.0" height="19.0" rx="3" fill="#3a2d0a" stroke="#d29922" stroke-width="1"/>
 <text x="597.0" y="461.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#d29922" text-anchor="start" xml:space="preserve">moves</text>
-<text x="790.0" y="461.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">288 µs</text>
+<text x="790.0" y="461.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">95 µs</text>
 <text x="597.0" y="480.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">y.copy_(x.mT)</text>
 <text x="597.0" y="500.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">A core makes whole pages and</text>
 <text x="597.0" y="517.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">fetches each piece of them</text>
@@ -223,7 +223,7 @@
 <rect x="145.0" y="641.0" width="19.0" height="19.0" rx="3" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
 <rect x="166.0" y="641.0" width="19.0" height="19.0" rx="3" fill="#161b22" stroke="#6e7681" stroke-width="1"/>
 <text x="206.0" y="581.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#6e7681" text-anchor="start" xml:space="preserve">scatters</text>
-<text x="399.0" y="581.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">842 µs</text>
+<text x="399.0" y="581.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">1.41 ms</text>
 <text x="206.0" y="600.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">rows.index_add_(0, at, x)</text>
 <text x="206.0" y="620.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">86 cores own 3 pages of rows</text>
 <text x="206.0" y="637.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">each. All read the index and</text>
@@ -262,7 +262,7 @@
 <rect x="536.0" y="641.0" width="19.0" height="19.0" rx="3" fill="#21262d" stroke="#cdd5dd" stroke-width="1"/>
 <rect x="557.0" y="641.0" width="19.0" height="19.0" rx="3" fill="#21262d" stroke="#cdd5dd" stroke-width="1"/>
 <text x="597.0" y="581.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#cdd5dd" text-anchor="start" xml:space="preserve">sorts</text>
-<text x="790.0" y="581.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">3.44 ms</text>
+<text x="790.0" y="581.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">3.39 ms</text>
 <text x="597.0" y="600.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" fill="#e6edf3" text-anchor="start" xml:space="preserve">line.sort()</text>
 <text x="597.0" y="620.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">114 cores sort 9,216 values</text>
 <text x="597.0" y="637.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">each, then 7 rounds merge</text>

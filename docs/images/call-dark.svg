@@ -29,14 +29,14 @@
 <text x="637.9" y="112.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="start" xml:space="preserve">in the card, the call is given</text>
 <text x="637.9" y="129.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#9198a1" text-anchor="start" xml:space="preserve">11 lines of 64 B</text>
 <text x="30.0" y="160.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="start" xml:space="preserve">one call on the host</text>
-<text x="800.0" y="160.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">20 µs</text>
-<rect x="30.0" y="168.0" width="630.1" height="24.0" rx="2" fill="#5f6973" stroke="#cdd5dd" stroke-width="1"/>
-<text x="40.0" y="184.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">Python, torch and the queue's order: 16.7</text>
-<rect x="661.6" y="168.0" width="32.6" height="24.0" rx="2" fill="#6b3a14" stroke="#f0883e" stroke-width="1"/>
-<text x="678.6" y="208.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="middle" xml:space="preserve">plan 0.9</text>
-<rect x="695.7" y="168.0" width="102.8" height="24.0" rx="2" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
-<text x="747.8" y="208.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#4493f8" text-anchor="middle" xml:space="preserve">write 2.8</text>
-<text x="30.0" y="228.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">A shape seen for the first time is planned in 4.5 ms; from then on its plan is looked up.</text>
+<text x="800.0" y="160.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#e6edf3" text-anchor="end" xml:space="preserve">7 µs</text>
+<rect x="30.0" y="168.0" width="342.7" height="24.0" rx="2" fill="#5f6973" stroke="#cdd5dd" stroke-width="1"/>
+<text x="202.1" y="208.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#cdd5dd" text-anchor="middle" xml:space="preserve">Python, torch and the queue's order 2.9</text>
+<rect x="374.2" y="168.0" width="103.5" height="24.0" rx="2" fill="#6b3a14" stroke="#f0883e" stroke-width="1"/>
+<text x="426.7" y="208.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="middle" xml:space="preserve">plan 0.9</text>
+<rect x="479.2" y="168.0" width="319.3" height="24.0" rx="2" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
+<text x="639.6" y="208.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#4493f8" text-anchor="middle" xml:space="preserve">write 2.8</text>
+<text x="30.0" y="228.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">A shape seen for the first time is planned in 16.1 ms; from then on its plan is looked up.</text>
 <text x="30.0" y="274.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#f0883e" text-anchor="start" xml:space="preserve">the command: 106 words, of which 20 differ for another batch</text>
 <text x="800.0" y="274.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="end" xml:space="preserve">kernels/contract/product.h</text>
 <text x="310.0" y="300.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">each square a word of 4 bytes</text>
@@ -441,16 +441,15 @@
 <text x="800.0" y="658.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="end" xml:space="preserve">1.45 µs</text>
 <rect x="446.0" y="669.0" width="12.0" height="12.0" rx="2" fill="#6b3a14" stroke="#f0883e" stroke-width="1"/>
 <text x="470.0" y="679.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">the product runs</text>
-<text x="800.0" y="679.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="end" xml:space="preserve">248 µs</text>
+<text x="800.0" y="679.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="end" xml:space="preserve">176 µs</text>
 <rect x="446.0" y="690.0" width="12.0" height="12.0" rx="2" fill="#1d4b99" stroke="#4493f8" stroke-width="1"/>
 <text x="470.0" y="700.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">its end lets the next calls go</text>
 <text x="800.0" y="700.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#4493f8" text-anchor="end" xml:space="preserve">1.46 µs</text>
-<text x="454.0" y="728.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">!(queue-&gt;waiting &amp; bit(number)) || entry-&gt;after…</text>
-<text x="454.0" y="747.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">!others_done(queue, entry)</text>
-<text x="454.0" y="766.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">...</text>
-<rect x="444.0" y="771.0" width="369.0" height="19.0" rx="0" fill="#0c2d6b" stroke="none" stroke-width="1"/>
-<rect x="444.0" y="771.0" width="3.0" height="19.0" rx="0" fill="#4493f8" stroke="none" stroke-width="1"/>
-<text x="454.0" y="785.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">const int status = kmx_submit(&amp;entry-&gt;command…</text>
+<text x="454.0" y="728.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">const int ready = (entry-&gt;after &amp; held) == 0u…</text>
+<text x="454.0" y="747.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">...</text>
+<rect x="444.0" y="752.0" width="369.0" height="19.0" rx="0" fill="#0c2d6b" stroke="none" stroke-width="1"/>
+<rect x="444.0" y="752.0" width="3.0" height="19.0" rx="0" fill="#4493f8" stroke="none" stroke-width="1"/>
+<text x="454.0" y="766.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">const int status = kmx_submit(&amp;entry-&gt;command…</text>
 <text x="444.0" y="812.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="start" xml:space="preserve">core 71's memory, 1.5 MB</text>
 <rect x="444.0" y="822.0" width="37.9" height="26.0" rx="2" fill="#21262d" stroke="#6e7681" stroke-width="1"/>
 <text x="463.5" y="839.5" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="11.5" fill="#e6edf3" text-anchor="middle" xml:space="preserve">code</text>
@@ -500,14 +499,14 @@
 <text x="129.4" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="start" xml:space="preserve">0.9 µs</text>
 <text x="217.5" y="1097.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">an empty call</text>
 <text x="217.5" y="1113.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#4493f8" text-anchor="start" xml:space="preserve">4.2 µs</text>
-<text x="308.5" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">one call on the host</text>
-<text x="308.5" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#cdd5dd" text-anchor="start" xml:space="preserve">20 µs</text>
-<text x="452.3" y="1097.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">the product, 128 images</text>
-<text x="452.3" y="1113.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="start" xml:space="preserve">248 µs; 160: 307 µs</text>
-<text x="632.2" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">the first call with 160, once</text>
-<text x="632.2" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#ff6b81" text-anchor="start" xml:space="preserve">5 to 7 ms</text>
-<text x="30.0" y="1183.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">The cards compile nothing for a new shape; the host searches for its cut, 4.5 ms of that first call.</text>
-<text x="30.0" y="1201.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">The whole model forward with 160 images: 47 ms the first time, 32 ms the second.</text>
+<text x="243.9" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">one call on the host</text>
+<text x="243.9" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#cdd5dd" text-anchor="start" xml:space="preserve">7 µs</text>
+<text x="432.6" y="1097.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">the product, 128 images</text>
+<text x="432.6" y="1113.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0883e" text-anchor="start" xml:space="preserve">176 µs; 160: 218 µs</text>
+<text x="687.4" y="1057.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="end" xml:space="preserve">the first call with 160, once</text>
+<text x="687.4" y="1073.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#ff6b81" text-anchor="end" xml:space="preserve">17.7 ms</text>
+<text x="30.0" y="1183.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">The cards compile nothing for a new shape; the host searches for its cut, 16.1 ms of that first call.</text>
+<text x="30.0" y="1201.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#9198a1" text-anchor="start" xml:space="preserve">The whole model forward with 160 images: 91 ms the first time, 27 ms the second.</text>
 <rect x="20.0" y="1227.0" width="22.0" height="16.0" rx="3" fill="#6b3a14" stroke="#f0883e" stroke-width="1"/>
 <text x="50.0" y="1240.0" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="12" fill="#e6edf3" text-anchor="start" xml:space="preserve">the command's cores</text>
 <rect x="195.7" y="1227.0" width="22.0" height="16.0" rx="3" fill="#2d3540" stroke="none" stroke-width="1"/>
@@ -560,10 +559,10 @@
 <circle cx="124.4" cy="1135" r="5.5" fill="#f0883e"/>
 <line x1="212.5" y1="1105.0" x2="212.5" y2="1129.0" stroke="#4493f8" stroke-width="1.4"/>
 <circle cx="212.5" cy="1135" r="5.5" fill="#4493f8"/>
-<line x1="303.5" y1="1065.0" x2="303.5" y2="1129.0" stroke="#cdd5dd" stroke-width="1.4"/>
-<circle cx="303.5" cy="1135" r="5.5" fill="#cdd5dd"/>
-<line x1="447.3" y1="1105.0" x2="447.3" y2="1129.0" stroke="#f0883e" stroke-width="1.4"/>
-<circle cx="447.3" cy="1135" r="5.5" fill="#f0883e"/>
-<line x1="627.2" y1="1065.0" x2="627.2" y2="1129.0" stroke="#ff6b81" stroke-width="1.4"/>
-<circle cx="627.2" cy="1135" r="5.5" fill="#ff6b81"/>
+<line x1="238.9" y1="1065.0" x2="238.9" y2="1129.0" stroke="#cdd5dd" stroke-width="1.4"/>
+<circle cx="238.9" cy="1135" r="5.5" fill="#cdd5dd"/>
+<line x1="427.6" y1="1105.0" x2="427.6" y2="1129.0" stroke="#f0883e" stroke-width="1.4"/>
+<circle cx="427.6" cy="1135" r="5.5" fill="#f0883e"/>
+<line x1="692.4" y1="1065.0" x2="692.4" y2="1129.0" stroke="#ff6b81" stroke-width="1.4"/>
+<circle cx="692.4" cy="1135" r="5.5" fill="#ff6b81"/>
 </svg>

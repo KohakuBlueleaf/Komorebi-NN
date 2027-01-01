@@ -84,7 +84,7 @@ def panel_errors(s, y):
         s,
         y,
         height,
-        "one call against float64: bf16's own rounding, and little more",
+        "one call against float64: as near as TT-NN's or nearer",
         "docs/measure/operators.py",
         CARD,
     )

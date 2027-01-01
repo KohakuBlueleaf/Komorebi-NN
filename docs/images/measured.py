@@ -4,62 +4,63 @@
 # filled begins
 # One card, two, a V100 in fp16: ms a step.
 MODELS_MS = {
-    "SDXL U-Net, a step with guidance": (279.3, None, 298.9),
-    "SDXL VAE, decoding": (199.6, None, 262.3),
-    "ViT-B/16, 32 images": (35.1, None, 24.6),
-    "ViT-B/16, one image": (5.4, None, 8.5),
-    "Diffusion transformer, 7.4 M": (92.4, 60.4, 60.8),
-    "Diffusion transformer, 32.6 M": (263.6, 175.2, 178.3),
-    "Vision transformer, 4.8 M": (67.8, 43.5, 26.0),
-    "Language model, 4.8 M": (55.0, 36.4, 26.1),
-    "ResNet-18, 11.2 M": (183.9, None, 18.9),
+    "SDXL U-Net, a step with guidance": (172.0, None, 298.9),
+    "SDXL U-Net, its blocks compiled": (143.3, None, None),
+    "SDXL VAE, decoding": (187.5, None, 262.3),
+    "ViT-B/16, 32 images": (18.6, None, 24.6),
+    "ViT-B/16, one image": (2.4, None, 8.5),
+    "Diffusion transformer, 7.4 M": (66.0, 40.7, 60.8),
+    "Diffusion transformer, 32.6 M": (184.4, 109.8, 178.3),
+    "Vision transformer, 4.8 M": (25.7, 17.9, 26.0),
+    "Language model, 4.8 M": (27.7, 18.5, 26.1),
+    "ResNet-18, 11.2 M": (19.5, None, 18.9),
 }
 # Ours, TT-NN's fastest, a V100 in fp16: us a call.
 OPERATORS_US = {
-    "matmul 128 x 896 x 128": (19.7, 17.7, 24.5),
-    "matmul 32 x 4096 x 4096": (96.1, 84.2, 88.2),
-    "matmul 1024 x 1024 x 1024": (43.3, 31.0, 42.1),
-    "matmul 2048 x 2048 x 2048": (145.0, None, 246.1),
-    "matmul 4096 x 4096 x 4096": (882.9, 830.1, 1747.0),
-    "conv2d 3x3, 320 ch, 64 x 64": (168.7, 79.8, 202.9),
-    "conv2d 3x3, 512 ch, 64 x 64": (229.6, 131.7, 283.1),
-    "conv2d 3x3, 1280 ch, 32 x 32": (253.4, 180.0, 605.8),
-    "conv2d 3x3, 320 ch, 128 x 128": (326.0, 249.5, 544.1),
-    "attention 1 x 8 x 1024 x 64": (118.2, 202.9, 114.0),
-    "attention 1 x 8 x 4096 x 64": (1047.0, 2230.0, 1374.0),
-    "attention 1 x 8 x 1024 x 64, causal": (99.5, 170.8, 101.8),
-    "layer norm 4 x 1024 x 1280": (89.1, 39.3, 37.8),
-    "group norm 1 x 320 x 128 x 128": (294.8, 230.6, 182.6),
-    "softmax 8 x 1024 x 1024": (598.7, 141.2, 51.2),
-    "gelu 2 x 1024 x 5120": (197.5, 183.1, 46.1),
-    "add 2 x 1024 x 5120": (149.3, 11.4, 65.0),
-    "sum 8 x 1024 x 1024 over dim 1": (110.7, 51.2, 29.0),
-    "concat two 1 x 320 x 128 x 128, dim 1": (120.6, 40.5, 45.9),
-    "permute 2 x 320 x 128 x 128 to 0231": (2238.0, 149.9, 194.2),
-    "transpose 4096 x 4096": (478.4, 178.6, 319.2),
-    "embedding 8 x 512 of 32000 x 1024": (980.6, 50.3, 24.0),
-    "gather 1024 of 8 x 32000, dim 1": (116.7, 188.1, 14.0),
-    "sort 8 x 32000": (748.8, 2837.0, 109.6),
-    "topk 50 of 8 x 32000": (335.9, 179.1, 104.9),
+    "matmul 128 x 896 x 128": (10.4, 12.4, 24.5),
+    "matmul 32 x 4096 x 4096": (97.4, 82.1, 88.2),
+    "matmul 1024 x 1024 x 1024": (31.0, 18.9, 42.1),
+    "matmul 2048 x 2048 x 2048": (111.8, 112.1, 246.1),
+    "matmul 4096 x 4096 x 4096": (673.0, 777.4, 1747.0),
+    "conv2d 3x3, 320 ch, 64 x 64": (90.4, 70.1, 202.9),
+    "conv2d 3x3, 512 ch, 64 x 64": (172.7, 122.8, 283.1),
+    "conv2d 3x3, 1280 ch, 32 x 32": (199.7, 173.0, 605.8),
+    "conv2d 3x3, 320 ch, 128 x 128": (241.7, 214.4, 544.1),
+    "attention 1 x 8 x 1024 x 64": (62.5, 202.4, 114.0),
+    "attention 1 x 8 x 4096 x 64": (457.3, 2230.0, 1374.0),
+    "attention 1 x 8 x 1024 x 64, causal": (65.8, 166.9, 101.8),
+    "layer norm 4 x 1024 x 1280": (65.8, 29.6, 37.8),
+    "group norm 1 x 320 x 128 x 128": (70.8, 203.3, 182.6),
+    "softmax 8 x 1024 x 1024": (90.4, 136.4, 51.2),
+    "gelu 2 x 1024 x 5120": (110.2, 175.4, 46.1),
+    "add 2 x 1024 x 5120": (146.3, 6.0, 65.0),
+    "sum 8 x 1024 x 1024 over dim 1": (48.3, 39.7, 29.0),
+    "concat two 1 x 320 x 128 x 128, dim 1": (97.9, 33.5, 45.9),
+    "permute 2 x 320 x 128 x 128 to 0231": (171.4, 145.0, 194.2),
+    "transpose 4096 x 4096": (171.0, 52.5, 319.2),
+    "embedding 8 x 512 of 32000 x 1024": (256.1, 38.8, 24.0),
+    "gather 1024 of 8 x 32000, dim 1": (55.6, 179.6, 14.0),
+    "sort 8 x 32000": (778.3, 2830.0, 109.6),
+    "topk 50 of 8 x 32000": (108.5, 173.6, 104.9),
 }
 # A step's ms on one card and on two: (images, each the work on the images,
 # the norm of the gradients with AdamW and the average, the exchanges, the
 # wait for Python, the rest); then 4 images on two cards.
 SHARED_OUT = [
-    (128, (85.9, 4.4, 0.0, 0.1, 1.3), (50.6, 4.9, 0.8, 2.6, 2.0)),
-    (512, (302.6, 4.5, 0.0, 0.0, 2.1), (158.9, 4.6, 1.0, 1.4, 2.5)),
+    (128, (64.2, 1.0, 0.0, 0.0, 0.0), (37.0, 1.1, 0.7, 0.0, 2.4)),
+    (512, (236.3, 1.1, 0.0, 0.0, 0.2), (123.8, 1.2, 0.7, 0.1, 3.2)),
 ]
-FOUR_IMAGES = (14.4, 5.2, 0.8, 24.3, 4.9)
+FOUR_IMAGES = (9.6, 1.9, 0.0, 6.3, 1.1)
 # (program, images or texts, ms on one card, on two); runs with 32 images on
 # two cards: how many, the least, the most.
 GAIN = [
-    ("diffusion.py", "512 images", 309.2, 169.0),
-    ("classifier.py", "256 images", 67.8, 43.5),
-    ("diffusion.py", "128 images", 92.4, 60.4),
-    ("language.py", "64 texts", 55.0, 36.4),
-    ("diffusion.py", "32 images", 38.0, 40.2),
+    ("diffusion.py", "512 images", 239.0, 129.5),
+    ("diffusion.py", "128 images", 66.0, 40.7),
+    ("language.py", "64 texts", 27.7, 18.5),
+    ("classifier.py", "256 images", 25.7, 17.9),
+    ("diffusion.py", "32 images", 21.8, 20.3),
 ]
-SMALL_SPREAD = (3, 30, 45)
+SMALL_SPREAD = (3, 20, 21)
 # filled ends
 
 # The command for `self.qkv(x)` in examples/diffusion.py as the planner gives it for 128
@@ -178,15 +179,15 @@ PLANS = [
         ],
     },
 ]
-PLANNING_US = (4451, 0.9)
+PLANNING_US = (16123, 0.9)
 # The same call in the recorded step (timeline.py), medians of 36, us: from the call
 # before it to this one on the host; its kernel, 128 images.
-CALL_US = (20.3, 248)
+CALL_US = (6.6, 176)
 # docs/measure/shapes.py, 160 images after 128. The layer, us: its first call, waited
 # for, in two runs, and such a call among many. The whole model forward, ms: the first
 # time, the second.
-NEW_SHAPE_US = (4750, 6620, 307)
-NEW_SHAPE_MODEL_MS = (46.7, 32.5)
+NEW_SHAPE_US = (17620, 17710, 218)
+NEW_SHAPE_MODEL_MS = (90.6, 26.6)
 # One call that does nothing, on one core (docs/internals/queue.md), us: a line of the
 # list, the thread from an event to its next submit, the submit, the launch, the end.
 QUEUE_US = {"line": 0.25, "next": 0.74, "submit": 0.52, "launch": 1.45, "end": 1.46}
@@ -202,323 +203,66 @@ CORE_MEMORY = (1572864, 1400864, 853856, 819200)
 # when it is full. CLOSER: 31 calls in a row, (operator, family, given, begun, ended),
 # in us.
 # timeline begins
-STEP_MS = 92.5
+STEP_MS = 65.5
 STEP = (
-    "vvvmmmmmmmmmmmammmmmmmammmmmmmammmmmmmmmmmmmmmammmmmmvvmmmvm"
-    "mmmmmmmmpavrmmmmmpmmmrmmmravvrmmmmmmmmrrmnmravvrmmmvrmvmrmmm"
-    "mpavrmmvmmpmmmrmmmravvrmmmvvrvvmrmmmravvrmmvvrrmmmmmmvvmmmmm"
+    "vpmmmmmmmmpmmmmmmmmmmmmmmmmmmmmmpmmmpmmmmmmmmpmpmmmmmmmmpmmm"
+    "vvmrnmppmpprrmmpampprnmmppmpprmmmpampprrmmppmpprrmmmampprnmm"
+    "ppmpprrnmpammprmmmmpmmprrrmpammprrmmmpmmprrrmpaamprrnmvvrmmm"
 )
-STAGES = [
-    ("forward", 0.0, 8.1, 0.5, 28.2),
-    ("backward", 8.1, 58.5, 25.0, 86.0),
-    ("clip", 58.5, 87.1, 86.0, 90.9),
-    ("update", 87.1, 92.5, 90.8, 92.5),
-]
-STEP_CALLS = 1412
-LIST_LINES = 2048
-LIST_CALLS = 307
-WAITED_FOR_PYTHON_MS = 0.05
+STAGES = [('forward', 0.0, 2.8, 0.2, 21.9), ('backward', 2.8, 32.7, 21.9, 64.3), ('clip', 32.7, 37.8, 64.3, 64.7), ('update', 37.8, 52.9, 64.7, 65.5)]
+STEP_CALLS = 892
+LIST_LINES = 2036
+LIST_CALLS = 311
+WAITED_FOR_PYTHON_MS = 0.02
 CLOSER = [
-    ("linear", "p", 0, 2965, 3221),
-    ("mul", "m", 37, 3227, 3334),
-    ("add", "m", 62, 3343, 3551),
-    ("silu", "m", 96, 133, 241),
-    ("_to_copy", "m", 120, 156, 249),
-    ("_to_copy", "m", 135, 170, 256),
-    ("_to_copy", "m", 148, 245, 263),
-    ("linear", "p", 169, 3558, 3640),
-    ("native_layer_norm", "n", 242, 3559, 3754),
-    ("add", "m", 285, 3646, 3782),
-    ("mul", "m", 321, 3784, 3990),
-    ("add", "m", 349, 3996, 4200),
-    ("_to_copy", "m", 380, 516, 889),
-    ("_to_copy", "m", 396, 517, 900),
-    ("_to_copy", "m", 410, 4207, 4333),
-    ("linear", "p", 433, 4339, 4584),
-    ("_scaled_dot_product_fused_attention_overrideable", "a", 499, 4589, 4977),
-    ("_to_copy", "m", 559, 898, 1010),
-    ("_to_copy", "m", 575, 1006, 1124),
-    ("linear", "p", 599, 4986, 5103),
-    ("mul", "m", 637, 5109, 5220),
-    ("add", "m", 664, 5229, 5434),
-    ("native_layer_norm", "n", 701, 5441, 5629),
-    ("add", "m", 741, 3763, 3793),
-    ("mul", "m", 773, 5635, 5840),
-    ("add", "m", 811, 5846, 6049),
-    ("_to_copy", "m", 846, 2082, 2413),
-    ("_to_copy", "m", 862, 2083, 2419),
-    ("_to_copy", "m", 876, 6056, 6183),
-    ("linear", "p", 901, 6189, 6507),
-    ("gelu", "m", 931, 6513, 7061),
+    ("_to_copy", "m", 0, 2531, 2912),
+    ("_to_copy", "m", 7, 2913, 2917),
+    ("linear", "p", 14, 2917, 3155),
+    ("mul", "m", 22, 3155, 3263),
+    ("add", "m", 28, 3458, 3472),
+    ("silu", "m", 40, 3263, 3454),
+    ("_to_copy", "m", 48, 3263, 3393),
+    ("_to_copy", "m", 54, 3472, 3475),
+    ("_to_copy", "m", 58, 3263, 3458),
+    ("linear", "p", 65, 3475, 3588),
+    ("native_layer_norm", "n", 103, 3632, 3652),
+    ("add", "m", 114, 3588, 3632),
+    ("mul", "m", 121, 3652, 3829),
+    ("add", "m", 126, 3982, 4006),
+    ("_to_copy", "m", 140, 3829, 3982),
+    ("_to_copy", "m", 145, 4006, 4011),
+    ("_to_copy", "m", 150, 4011, 4130),
+    ("linear", "p", 158, 4130, 4306),
+    ("_scaled_dot_product_fused_attention_overrideable", "a", 190, 4555, 4576),
+    ("_to_copy", "m", 226, 4306, 4555),
+    ("_to_copy", "m", 232, 4576, 4580),
+    ("linear", "p", 239, 4580, 4681),
+    ("mul", "m", 246, 4681, 4784),
+    ("add", "m", 253, 4784, 4990),
+    ("native_layer_norm", "n", 269, 4990, 5170),
+    ("add", "m", 280, 5170, 5173),
+    ("mul", "m", 286, 5173, 5348),
+    ("add", "m", 292, 5498, 5523),
+    ("_to_copy", "m", 304, 5348, 5498),
+    ("_to_copy", "m", 309, 5523, 5526),
+    ("_to_copy", "m", 314, 5526, 5645),
 ]
 WAITS = [
-    (74, 3, 1, []),
-    (75, 3, 120, []),
-    (76, 3, 120, [3, 4]),
-    (77, 11, 120, [1, 2, 3]),
-    (78, 9, 120, [1, 5, 6]),
-    (79, 3, 1, []),
-    (80, 3, 64, []),
-    (81, 11, 120, [1, 2, 3, 5, 8]),
-    (82, 6, 120, [1, 6, 9, 13]),
-    (83, 4, 120, [1, 19]),
+    (74, 8, 120, [1, 2]),
+    (75, 8, 120, [1, 4]),
+    (76, 4, 1, []),
+    (77, 4, 120, []),
+    (78, 4, 120, [3, 4]),
+    (79, 12, 120, [1, 2, 3]),
+    (80, 12, 120, [1, 5, 6]),
+    (81, 4, 1, []),
+    (82, 4, 64, []),
+    (83, 12, 96, [1, 2, 3, 5, 8]),
 ]
-AHEAD = [
-    0,
-    1,
-    2,
-    9,
-    23,
-    42,
-    64,
-    84,
-    105,
-    122,
-    144,
-    153,
-    180,
-    218,
-    248,
-    287,
-    316,
-    315,
-    313,
-    304,
-    301,
-    305,
-    308,
-    306,
-    305,
-    300,
-    301,
-    300,
-    300,
-    299,
-    295,
-    293,
-    292,
-    291,
-    290,
-    295,
-    290,
-    288,
-    296,
-    293,
-    289,
-    289,
-    287,
-    294,
-    291,
-    288,
-    290,
-    292,
-    292,
-    289,
-    285,
-    287,
-    292,
-    295,
-    296,
-    293,
-    290,
-    288,
-    290,
-    292,
-    291,
-    287,
-    292,
-    288,
-    295,
-    295,
-    295,
-    293,
-    290,
-    286,
-    290,
-    292,
-    289,
-    287,
-    290,
-    286,
-    294,
-    297,
-    300,
-    306,
-    310,
-    314,
-    326,
-    333,
-    336,
-    345,
-    349,
-    359,
-    378,
-    378,
-    379,
-    384,
-    390,
-    395,
-    406,
-    411,
-    411,
-    408,
-    402,
-    394,
-    393,
-    392,
-    391,
-    386,
-    382,
-    378,
-    378,
-    378,
-    374,
-    369,
-    361,
-    351,
-    324,
-    311,
-    251,
-    197,
-    173,
-    142,
-    64,
-    29,
-    0,
-]
-TAKEN_MB = [
-    126,
-    129,
-    147,
-    368,
-    724,
-    1013,
-    1401,
-    1622,
-    1945,
-    2334,
-    2639,
-    2656,
-    2603,
-    2420,
-    2202,
-    2068,
-    1866,
-    1800,
-    1800,
-    1800,
-    1800,
-    1800,
-    1850,
-    1850,
-    1784,
-    1734,
-    1667,
-    1734,
-    1582,
-    1616,
-    1566,
-    1582,
-    1549,
-    1549,
-    1549,
-    1532,
-    1398,
-    1398,
-    1448,
-    1465,
-    1382,
-    1382,
-    1281,
-    1164,
-    1180,
-    1147,
-    1164,
-    996,
-    996,
-    997,
-    997,
-    930,
-    812,
-    779,
-    779,
-    762,
-    778,
-    745,
-    762,
-    594,
-    594,
-    595,
-    595,
-    662,
-    377,
-    377,
-    377,
-    360,
-    343,
-    309,
-    360,
-    193,
-    193,
-    193,
-    193,
-    158,
-    158,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    161,
-    158,
-    158,
-    158,
-    158,
-    158,
-    158,
-    158,
-    127,
-    127,
-]
-SPENT = [
-    ("map", 43.4, 816),
-    ("move", 15.3, 229),
-    ("reduce", 12.5, 225),
-    ("product", 10.4, 103),
-    ("attention", 5.1, 12),
-    ("normalize", 3.3, 26),
-    ("scatter", 0.0, 1),
-]
-NOTHING_RAN_MS = 2.0
+AHEAD = [0, 6, 44, 93, 138, 191, 219, 260, 300, 302, 302, 304, 302, 303, 301, 302, 302, 305, 305, 306, 304, 306, 305, 304, 303, 305, 304, 305, 306, 307, 306, 305, 306, 307, 305, 306, 308, 307, 305, 308, 308, 308, 313, 310, 313, 311, 313, 314, 314, 312, 310, 310, 313, 315, 313, 312, 312, 313, 312, 313, 312, 309, 310, 314, 317, 319, 321, 323, 336, 339, 337, 339, 338, 336, 334, 334, 334, 334, 332, 331, 329, 328, 328, 328, 327, 324, 323, 322, 323, 323, 324, 326, 339, 342, 344, 346, 348, 348, 344, 338, 337, 334, 330, 324, 307, 302, 299, 297, 293, 289, 284, 277, 276, 273, 269, 263, 248, 244, 225, 112, 0]
+TAKEN_MB = [127, 165, 692, 1386, 2030, 2691, 2602, 2335, 1966, 1899, 1933, 1799, 1799, 1799, 1799, 1850, 1666, 1632, 1581, 1615, 1548, 1498, 1397, 1397, 1397, 1431, 1465, 1264, 1230, 1180, 1179, 1146, 1129, 995, 996, 995, 1063, 1046, 929, 778, 761, 694, 593, 594, 527, 527, 461, 528, 410, 376, 410, 342, 292, 292, 192, 192, 158, 158, 158, 158, 157, 158, 158, 158, 158, 158, 158, 158, 158, 158, 158, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 157, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127]
+SPENT = [('map', 34.0, 638), ('product', 14.7, 103), ('reduce', 7.5, 44), ('normalize', 3.5, 26), ('attention', 3.0, 12), ('move', 2.5, 67), ('scatter', 0.1, 2)]
+NOTHING_RAN_MS = 0.0
 # timeline ends
 
 # A training step of examples/diffusion.py, 7.4 M parameters, 128 images, ms: the cards
@@ -552,7 +296,7 @@ CARDS = [
     ("SDXL U-Net step", "1024 x 1024, guidance")
     + model("SDXL U-Net, a step with guidance"),
     ("SDXL VAE", "decodes 1024 x 1024", *model("SDXL VAE, decoding")),
-    ("SDXL picture", "28 steps", "8.2 s", "V100 9.1 s", True),
+    ("SDXL picture", "28 steps", "5.2 s", "V100 9.1 s", True),
     ("attention", "8 heads, 4096 x 4096")
     + operator("attention 1 x 8 x 4096 x 64", "V100", 1000),
     ("matrix product", "4096 cubed", *operator("matmul 4096 x 4096 x 4096", "TT-NN")),
@@ -579,7 +323,7 @@ FAMILIES = {
 # Products and convolutions in bf16 on one card, called from torch, the image as a
 # convolution leaves it (docs/measure/operators.py): (size, what, multiplications, us).
 # MATRIX_UNITS: multiplications a microsecond that 120 cores' matrix units do at 1,350
-# MHz with three passes for each: 2,048 a cycle and pass.
+# MHz with two passes for each: 2,048 a cycle and pass.
 PRODUCT_TIMES = [
     ("1024 x 1024 x 1024", "", 1024**3, OPERATORS_US["matmul 1024 x 1024 x 1024"][0]),
     ("4096 x 4096 x 4096", "", 4096**3, OPERATORS_US["matmul 4096 x 4096 x 4096"][0]),
@@ -602,7 +346,7 @@ PRODUCT_TIMES = [
         OPERATORS_US["conv2d 3x3, 1280 ch, 32 x 32"][0],
     ),
 ]
-MATRIX_UNITS = 2048 / 3 * 120 * 1350
+MATRIX_UNITS = 2048 / 2 * 120 * 1350
 # examples/classifier.py, both in bfloat16: right answers in % after each epoch.
 RIGHT_CARD = [41.9, 51.3, 57.6, 61.4, 62.8]
 RIGHT_V100 = [41.0, 52.3, 58.1, 61.3, 62.9]
@@ -631,7 +375,7 @@ ERRORS_SHOWN = (
 BF16_ROUNDING = 1.7e-3
 # Mean distance of a pixel from the V100's picture in float32, of 255
 # (docs/measure/picture.py): the card's in bf16, the V100's in bf16, in fp16.
-PIXELS_APART = (3.1, 3.0, 0.8)
+PIXELS_APART = (4.7, 3.0, 0.8)
 # The plans of docs/measure/plans.cpp for examples/diffusion.py, 128 images. Rows and
 # keys are tiles of a head; a strip is two cores, one under the other. SPOTS: where a
 # core of the gradient keeps what, bytes from the arena's start.
@@ -644,15 +388,15 @@ SPOTS = [
 # docs/measure/attention.py on one card, bf16: (batch x heads x queries x keys x width,
 # forward in one kernel, composed, the gradients in one kernel or two, composed), us.
 ATTENTION_US = [
-    ("128 x 4 x 256 x 256 x 64", 308, 1569, 551, 2133),
-    ("2 x 20 x 1024 x 1024 x 64", 248, 1759, 794, 2428),
-    ("2 x 10 x 4096 x 77 x 64", 122, 403, 230, 595),
-    ("2 x 10 x 4096 x 4096 x 64", 1254, 14096, 4992, 17774),
+    ("128 x 4 x 256 x 256 x 64", 247, 1509, 551, 2063),
+    ("2 x 20 x 1024 x 1024 x 64", 189, 1675, 782, 2383),
+    ("2 x 10 x 4096 x 77 x 64", 90, 392, 240, 567),
+    ("2 x 10 x 4096 x 4096 x 64", 1243, 13468, 5014, 17396),
 ]
 # docs/measure/families.py on one card, and an exchange (docs/internals/bridge.md), us.
 FAMILY_US = {
-    "map": 121, "reduce": 120, "normalize": 107, "move": 288, "scatter": 842,
-    "sort": 3435, "exchange": 73.7,
+    "map": 126, "reduce": 53, "normalize": 86, "move": 95, "scatter": 1413,
+    "sort": 3391, "exchange": 73.7,
 }  # fmt: skip
 # A step of 7.4 M parameters and 128 images on two cards, docs/measure/exchanges.py:
 # (stage, operator, what crosses, exchanges, MB in all).
