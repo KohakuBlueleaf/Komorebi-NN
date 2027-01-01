@@ -478,7 +478,8 @@ namespace knn::host {
         const Attention& how,
         const Operand& dq,
         const Operand& dk,
-        const Operand& dv
+        const Operand& dv,
+        const Operand& dscores
     ) {
         count("attention_backward");
         tell(Call::attention_backward);
@@ -488,6 +489,9 @@ namespace knn::host {
             const int64_t wide = v_in.shape[3], sk = s.ks[2], d = s.d;
             std::vector<double> gq(s.q.size(), 0), gk(s.k.size(), 0), gv(v.size(), 0);
             std::vector<double> p(sk), gs(sk);
+            std::vector<double> ds(
+                dscores ? s.qs[0] * s.qs[1] * s.qs[2] * sk : sk
+            );  // all rows' or one's
             multiplied(c, 2 * s.qs[0] * s.qs[1] * s.qs[2] * sk * (d + wide));
             each<1>(
                 {s.qs[0], s.qs[1], s.qs[2]}, {Dims{0, 0, 0}}, [&](int64_t row, auto) {
@@ -509,11 +513,12 @@ namespace knn::host {
                         gs[j] = p[j] > 0 ? gs[j] * kept[j] / p[j] : 0;
                         mean += p[j] * gs[j];
                     }
+                    double* const pds = ds.data() + (dscores ? row * sk : 0);
                     for (int64_t j = 0; j < sk; ++j) {
-                        const double ds = p[j] * (gs[j] - mean) * how.scale;
+                        pds[j] = p[j] * (gs[j] - mean) * how.scale;
                         for (int64_t e = 0; e < d; ++e) {
-                            gq[row * d + e] += ds * s.k[(keys + j) * d + e];
-                            gk[(keys + j) * d + e] += ds * s.q[row * d + e];
+                            gq[row * d + e] += pds[j] * s.k[(keys + j) * d + e];
+                            gk[(keys + j) * d + e] += pds[j] * s.q[row * d + e];
                         }
                     }
                 }
@@ -521,6 +526,9 @@ namespace knn::host {
             store(dq, c, gq);
             store(dk, c, gk);
             store(dv, c, gv);
+            if (dscores) {
+                store(dscores, c, ds);
+            }
         }
     }
 

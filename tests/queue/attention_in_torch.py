@@ -24,7 +24,7 @@ SHAPES = [
     (1, 1, 1500, 1500, 64, 64),  # keys of several commands' gradients
     (2, 8, 70, 70, 64, 64, 2),
 ]
-MASKS = ["causal", "padding", "bool", "float", "low", "infinite"]
+MASKS = ["causal", "padding", "bool", "float", "low", "infinite", "own", "learned"]
 # The most rms of the difference over that of the result, bf16 against fp32. The matrix
 # unit cuts a factor's low bits: in one phase (LoFi) most of them, in two (HiFi2) enough
 # to leave a gradient that nearly cancels about 1.7e-2 off. LoFi's bound is what its cut
@@ -53,6 +53,10 @@ def mask_of(kind, shape, dice):
     if kind == "infinite":
         hidden = torch.rand(batch, heads, rows, keys, generator=dice) < 0.3
         return torch.zeros(hidden.shape).masked_fill(hidden, -torch.inf)
+    if kind == "own":  # a value for every score
+        return torch.randn(batch, heads, rows, keys, generator=dice).bfloat16()
+    if kind == "learned":  # its gradient is asked for: a sum over the batch
+        return torch.randn(1, heads, rows, keys, generator=dice)
     return torch.ones(rows, keys, dtype=torch.bool)
 
 
@@ -69,18 +73,23 @@ def less_largest(mask):
     """The mask with each row's largest value at 0: fp32 scores keep their digits."""
     if mask.dtype == torch.bool:
         return mask
+    mask = mask.float()
     most = mask.amax(-1, keepdim=True).clamp(min=torch.finfo(torch.float32).min)
     return mask - most
 
 
-def run(qkv, grad, mask, causal, dropout, seed):
-    """The output and the gradients of q, k and v."""
+def run(qkv, grad, mask, causal, dropout, seed, learns=False):
+    """The output and the gradients of q, k and v, and of the mask where it learns."""
     qkv = [x.detach().requires_grad_() for x in qkv]
+    asked = qkv
+    if learns:
+        mask = mask.detach().requires_grad_()
+        asked = [*qkv, mask]
     torch.manual_seed(seed)
     out = torch.ops.aten._scaled_dot_product_fused_attention_overrideable(
         *qkv, mask, dropout, causal
     )[0]
-    return [out.detach(), *torch.autograd.grad(out, qkv, grad)]
+    return [out.detach(), *torch.autograd.grad(out, asked, grad)]
 
 
 def kept_weights(shape, share, seed):
@@ -101,10 +110,14 @@ def kept_weights(shape, share, seed):
     return torch.cat(kept, -1)
 
 
-def reference(qkv, grad, mask, kept, share):
+def reference(qkv, grad, mask, kept, share, learns):
     """The output and the gradients in float64, over the weights `kept`; `mask` hides
     keys or is added."""
     q, k, v = (x.double().requires_grad_() for x in qkv)
+    asked = [q, k, v]
+    if learns:
+        mask = mask.double().requires_grad_()
+        asked.append(mask)
     heads = q.shape[1] // k.shape[1]
     scores = q @ k.repeat_interleave(heads, 1).mT / q.shape[-1] ** 0.5
     if mask.dtype == torch.bool:
@@ -115,7 +128,7 @@ def reference(qkv, grad, mask, kept, share):
     seen = (scores > -torch.inf).any(-1, keepdim=True)
     weights = scores.masked_fill(~seen, 0).softmax(-1) * seen
     out = weights * kept / (1 - share) @ v.repeat_interleave(heads, 1)
-    return [out.detach(), *torch.autograd.grad(out, (q, k, v), grad.double())]
+    return [out.detach(), *torch.autograd.grad(out, asked, grad.double())]
 
 
 def drops_alike(mask):
@@ -220,10 +233,10 @@ def main():
             v = torch.eye(keys).bfloat16().expand(batch, shared, keys, keys)
             grad = torch.randn(batch, heads, rows, keys, generator=dice).bfloat16()
         q, k, v, grad = (x.contiguous().to("tt") for x in (q, k, v, grad))
-        mask = mask_of(kind, shape, dice)
+        mask, learns = mask_of(kind, shape, dice), kind == "learned"
         if share == 0:
             both = less_largest(with_causal(mask).cpu()).to("tt")
-            want = run((q, k, v), grad, both, True, share, count)
+            want = run((q, k, v), grad, both, True, share, count, learns)
         else:
             host = [x.cpu() for x in (q, k, v)]
             want = reference(
@@ -232,11 +245,13 @@ def main():
                 less_largest(with_causal(mask).cpu()),
                 kept_weights(shape, share, count),
                 share,
+                learns,
             )
         if kind == "causal":
-            made = run((q, k, v), grad, None, True, share, count)
+            made = run((q, k, v), grad, None, True, share, count, learns)
         else:
-            made = run((q, k, v), grad, with_causal(mask), False, share, count)
+            hides = with_causal(mask)
+            made = run((q, k, v), grad, hides, False, share, count, learns)
         want = [x.cpu().float() for x in want]
         far = [
             float((a.cpu().float() - b).norm() / b.norm().clamp(min=1))  # 0: one key

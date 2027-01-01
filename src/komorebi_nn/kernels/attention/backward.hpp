@@ -68,8 +68,13 @@ namespace nn {
                 ok = ok && wait(ready_.b) && (!words() || wait(ready_.words));
                 take_masks(turn);
                 if (ok && rows_.count != 0 && seen(rows_.count - 1) != 0) {
-                    ok = weigh() && settled() && center();
+                    // once the D before is written, its token the ring's only one
+                    ok = !p_.learns || has_room(compute_, results_);
+                    ok = ok && weigh() && settled() && center();
                     if (ok) {
+                        if (p_.learns) {
+                            cb_push_back(results_, 1);
+                        }
                         add_rows();
                         add_keys(!turns.begins || clears, p_.keys);
                     }

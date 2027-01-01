@@ -99,7 +99,8 @@ namespace nn {
             rest_keys_(rest_keys),
             rest_rows_(rest_rows),
             arena_(arena),
-            ready_(ready) {
+            ready_(ready),
+            rises_(p.weights.per != 0) {
             core.produce(ready);
             more_ = p.weights.masked && meets_.next();
         }
@@ -123,7 +124,7 @@ namespace nn {
                 at_ = 0;
                 rows_ = p_.weights.mask_rows(meets_.rows.count);
             }
-            const uint32_t pages = rows_ * meets_.keys.count;
+            const uint32_t pages = rows_ * (meets_.keys.count + rises_);
             if (at_ < pages) {
                 if (!has_room(kTagGather)) {
                     return true;
@@ -153,15 +154,19 @@ namespace nn {
 
         void read_tile(uint32_t at) {
             const HeadLines& keys = meets_.keys;
-            const uint32_t row = at / keys.count, key = at - row * keys.count;
+            const uint32_t masks = rows_ * keys.count;
+            const bool rises = at >= masks;  // the last rows_ tiles: a tile a row
+            const HeadPages& from = rises ? p_.weights.rise : mask_;
+            const uint32_t row = rises ? at - masks : at / keys.count;
+            const uint32_t key = rises ? 0 : keys.at(at - row * keys.count);
             const uint32_t page = (
-                batch_page(mask_, meets_.run) +
-                static_cast<int32_t>(meets_.rows.at(row)) * mask_.row +
-                static_cast<int32_t>(keys.at(key)) * mask_.column
+                batch_page(from, meets_.run) +
+                static_cast<int32_t>(meets_.rows.at(row)) * from.row +
+                static_cast<int32_t>(key) * from.column
             );
-            const uint32_t bytes = tile_bytes(mask_.type);
+            const uint32_t bytes = tile_bytes(from.type);
             noc_async_read_one_packet(
-                page_noc(mask_.address, page, bytes, 0), tile(at), bytes
+                page_noc(from.address, page, bytes, 0), tile(at), bytes
             );
         }
 
@@ -172,12 +177,14 @@ namespace nn {
             for (uint32_t row = 0; row < rows_; ++row) {
                 const bool last = mask_.row != 0 && meets_.rows.at(row) + 1 == p_.rows;
                 const uint32_t rows = last ? rest_rows_ : 0;
-                for (uint32_t key = 0; key < keys.count; ++key) {
+                for (uint32_t key = 0; key < keys.count + rises_; ++key) {
                     const uint32_t past = key + 1 == keys.count ? rest : 0;
                     if (past != 0 || rows != 0) {
-                        finish_mask(
-                            tile(row * keys.count + key), mask_.type, past, rows
+                        const bool rises = key == keys.count;  // behind all the mask's
+                        const uint32_t at = (
+                            rises ? rows_ * keys.count + row : row * keys.count + key
                         );
+                        finish_mask(tile(at), mask_.type, past, rows);
                     }
                 }
             }
@@ -187,6 +194,7 @@ namespace nn {
         const HeadPages& mask_;
         Meets meets_;
         const uint32_t rest_keys_, rest_rows_, arena_, ready_;
+        const uint32_t rises_;  // tiles a row behind the mask's, `rise`'s: 1 or 0
         uint32_t rows_ = 0, given_ = 0, at_ = 0;
         bool more_ = false, reading_ = false;
     };

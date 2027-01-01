@@ -268,6 +268,42 @@ namespace nn::vec {
         });
     }
 
+    // A vector of a mask's at `at`: plus what lies `rise` past it, times L4, and at
+    // least L5.
+    template <uint32_t at>
+    [[gnu::always_inline]] inline void lay_eight(uint32_t rise) {
+        TTI_SFPLOAD(L0, 0, kStay, at);
+        TT_SFPLOAD(L1, 0, kStay, rise + at);
+        TTI_SFPMAD(L0, kOne, L1, L0, 0);
+        TTI_SFPMUL(L0, L4, kZero, L0, 0);
+        TTI_SFPMOV(0, L5, L1, 0);
+        TTI_SFPSWAP(0, L1, L0, 9);  // L0 the larger
+        TTI_SFPNOP;
+        TTI_SFPSTORE(L0, 0, kStay, at);
+    }
+
+    // Tiles 0 .. count - 1, a mask's, as the scores take them: each plus tile `rise`,
+    // times `per`, and at least -1e30. Of tile `rise` what flag_of() reads is left 0,
+    // as a row's first state has it.
+    inline void lay_mask(uint32_t count, uint32_t rise, uint32_t per) {
+        load_bits(L4, per);
+        TTI_SFPLOADI(L5, sfpi::SFPLOADI_MOD0_FLOATB, 0xF149);
+#pragma GCC unroll 1
+        for (uint32_t tile = 0; tile < count; ++tile) {
+            math::set_dst_write_addr<
+                DstTileShape::Tile32x32,
+                UnpackDestination::SrcRegs>(tile);
+            each_band([past = (rise - tile) * 64] {
+                lay_eight<0>(past);
+                lay_eight<2>(past);
+                lay_eight<16>(past);
+                lay_eight<18>(past);
+            });
+        }
+        TTI_SFPLOADI(L0, sfpi::SFPLOADI_MOD0_FLOATB, 0);
+        TT_SFPSTORE(L0, 0, kStay, (rise - count + 1) * 64 + 18);
+    }
+
     // The rows' v from the lanes' maxima m: 639 - m scale for the first keys; later
     // only where a power would be too large, else v stays.
     template <bool first>

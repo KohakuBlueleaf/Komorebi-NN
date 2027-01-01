@@ -20,6 +20,7 @@ namespace nn {
         uint8_t fidelity;
         uint8_t block_rows, block_keys;  // pairs of a block, at most
         uint8_t grid_x, strip;
+        uint8_t learns;  // D goes to PairPages' scores: a mask's gradient is asked for
         uint16_t strips;
         // Slots of what stays with a core for a turn, and of what is cast to it.
         uint8_t slots_held, slots_cast, stages, lanes;
@@ -35,6 +36,7 @@ namespace nn {
     // q; k's and v's those over `share`.
     struct PairPages {
         HeadPages g, q, k, v, out;
+        HeadPages scores;  // D's tiles, [rows][keys] of each head of q
         // Dense fp32, a value a row: element lse_first + head lse_step + row.
         uint32_t lse, lse_first, lse_step;
     };

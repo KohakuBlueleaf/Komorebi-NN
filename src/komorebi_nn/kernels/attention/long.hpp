@@ -56,7 +56,8 @@ namespace nn {
                     take_range(blocks.run - first_run(p_, here_));
                 }
                 if (
-                    rows_.count != 0 && keys_.count != 0 && seen(rows_.count - 1) != 0
+                    rows_.count != 0 && keys_.count != 0 &&
+                    (seen(rows_.count - 1) != 0 || p_.learns)
                 ) {
                     ok = add_block();
                 }
@@ -106,8 +107,15 @@ namespace nn {
             if (p_.by_keys) {
                 turn_rows();
             }
+            // once the D before is written
+            if (p_.learns && !has_room(compute_, ready_.made)) {
+                return false;
+            }
             if (!weigh() || !settled()) {
                 return false;
+            }
+            if (p_.learns) {
+                cb_push_back(ready_.made, 1);
             }
             if (p_.by_keys) {
                 add_keys(true, keys_.count);

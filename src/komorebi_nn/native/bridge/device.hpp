@@ -510,7 +510,9 @@ namespace knn {
         // Heads split from a projection [B, S, H D] are views of it; out, a new tensor,
         // lies in memory as q does where takes(attention, 4, out) allows it, so that
         // joining the heads again is a view too, else row-major. In the backward dq, dk
-        // and dv lie as q, k and v do (positions 7, 8 and 9).
+        // and dv lie as q, k and v do (positions 7, 8 and 9); dscores (null: not
+        // asked), tiles [B, H, Sq, Sk] of q's dtype, is the gradient of the scores over
+        // `scale`: times 1 / scale that of a mask, broadcast.
         virtual void attention(
             const Operand& q,
             const Operand& k,
@@ -529,7 +531,8 @@ namespace knn {
             const Attention& how,
             const Operand& dq,
             const Operand& dk,
-            const Operand& dv
+            const Operand& dv,
+            const Operand& dscores
         ) = 0;
         // The largest element under each window of x [N, C, ..]; padding never wins.
         // indices: i32, its row-major position in x's spatial dims (the first of

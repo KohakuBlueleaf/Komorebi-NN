@@ -55,6 +55,23 @@ inline void noc_async_write_set_trid(uint32_t id) {
     write_id = id;
 }
 
+constexpr uint32_t NOC_MAX_BURST_SIZE = 16384;
+
+// The registers that only a product's movers write.
+constexpr uint32_t read_cmd_buf = 1, NOC_TARG_ADDR_COORDINATE = 0, NOC_AT_LEN_BE = 0;
+constexpr uint32_t NOC_RET_ADDR_LO = 0, NOC_TARG_ADDR_LO = 0, NOC_CMD_CTRL = 0;
+constexpr uint32_t NOC_CTRL_SEND_REQ = 1;
+constexpr uint32_t NOC_ADDR_COORD_SHIFT = 32, NOC_COORDINATE_MASK = 0xFFFF;
+inline uint32_t noc_reads_num_issued[2];
+
+inline void NOC_CMD_BUF_WRITE_REG(uint32_t, uint32_t, uint32_t, uint32_t) {
+    fail("writes a register of the NoC");
+}
+
+inline bool noc_cmd_buf_ready(uint32_t, uint32_t) {
+    return true;
+}
+
 inline uint32_t noc_available_transactions(uint32_t, uint32_t id) {
     return 255 - my_noc().reading[id] - my_noc().writing[id];
 }
@@ -102,6 +119,68 @@ inline void noc_async_write_one_packet_with_trid(
     uint32_t from, uint64_t to, uint32_t bytes, uint32_t id
 ) {
     send(false, {from, to, bytes, id});
+}
+
+// ---- a broadcast to a rectangle of a grid twelve cores across ----
+
+constexpr uint32_t kGridX = 12, write_cmd_buf = 0, noc_mode = 0;
+constexpr uint32_t NOC_MULTICAST_WRITE_VC = 4;
+constexpr uint64_t kCast = 1ull << 61;
+
+// Of address 0 on a core (Movement::core_noc): which core it is.
+inline uint32_t core_at(uint64_t noc) {
+    return me + static_cast<int64_t>(noc) / int64_t(grid::kL1Bytes);
+}
+
+inline uint32_t NOC_UNICAST_ADDR_X(uint64_t noc) {
+    return core_at(noc) % kGridX;
+}
+
+inline uint32_t NOC_UNICAST_ADDR_Y(uint64_t noc) {
+    return core_at(noc) / kGridX;
+}
+
+inline uint64_t get_noc_multicast_addr(
+    uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t address
+) {
+    if (noc_index == 1) {  // it runs from the far corner
+        std::swap(x0, x1);
+        std::swap(y0, y1);
+    }
+    if (x0 > x1 || y0 > y1) {
+        fail("broadcasts from the wrong corner");
+    }
+    const uint64_t first = y0 * kGridX + x0, last = y1 * kGridX + x1;
+    return kCast | last << 40 | first << 32 | address;
+}
+
+template <uint32_t>
+void ncrisc_noc_fast_write_any_len(
+    uint32_t,
+    uint32_t,
+    uint32_t from,
+    uint64_t to,
+    uint32_t bytes,
+    uint32_t,
+    bool,
+    bool,
+    uint32_t others,
+    bool
+) {
+    const uint32_t first = to >> 32 & 255, last = to >> 40 & 255;
+    for (uint32_t core = first; core <= last; ++core) {
+        const uint32_t x = core % kGridX;
+        if (core != me && x >= first % kGridX && x <= last % kGridX) {
+            const uint64_t there = (
+                uint32_t(to) - base + grid::kL1 + uint64_t(core) * grid::kL1Bytes
+            );
+            send(false, {from, there, bytes, write_id});
+            --others;
+        }
+    }
+    if (others != 0) {
+        fail("broadcasts to other cores than it counts");
+    }
 }
 
 inline void noc_semaphore_inc(uint64_t at, uint32_t by) {
@@ -167,7 +246,9 @@ namespace km {
             if (core >= mine->cores) {
                 fail("writes to a core that is not there");
             }
-            return address - base + grid::kL1 + uint64_t(core) * grid::kL1Bytes;
+            return (
+                uint64_t(address) - base + grid::kL1 + uint64_t(core) * grid::kL1Bytes
+            );
         }
 
         volatile uint32_t* control(uint32_t offset) const {

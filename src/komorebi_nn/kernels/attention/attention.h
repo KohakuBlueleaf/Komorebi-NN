@@ -56,6 +56,12 @@ namespace nn {
         uint32_t below;
         uint32_t times;  // fp32: of the weights kept
 
+        // Or the mask as the call has it, where `per` is not 0: compute adds to a row
+        // what `rise` says, its largest value's negative (tiles like the mask's, one a
+        // tile row, whose columns are alike), and takes it times per, 1 / scale.
+        uint32_t per;  // fp32
+        HeadPages rise;
+
         uint32_t head_number(uint32_t run) const {
             return run / heads * batch_step + run % heads * head_step;
         }
@@ -269,8 +275,10 @@ namespace nn {
 
     template <typename Shape>
     inline uint32_t mask_bytes(const Shape& p) {
-        const uint32_t tiles = p.weights.mask_rows(p.block_rows) * p.block_keys;
         const Weights& w = p.weights;
+        // behind the mask's tiles those of `rise`
+        const uint32_t across = p.block_keys + (w.per != 0);
+        const uint32_t tiles = w.mask_rows(p.block_rows) * across;
         return (
             w.masked || w.lengths
                 ? kMaskSlots * tiles * tile_bytes(w.lengths ? kFp32 : w.mask.type)

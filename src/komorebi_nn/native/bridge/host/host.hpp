@@ -161,6 +161,7 @@ namespace knn::host {
             const Attention&,
             const Operand&,
             const Operand&,
+            const Operand&,
             const Operand&
         ) override;
         void max_pool(

@@ -80,10 +80,10 @@ namespace knn::face {
                 return apart(parts.size() == 1 ? parts[0] : at::cat(parts, 2));
             }
 
-            // The gradients of q, k and v.
-            std::array<T, 3> backward(const T& grad_in) {
+            // The gradients of q, k and v, and with `learns` that of the scores.
+            std::array<T, 4> backward(const T& grad_in, bool learns) {
                 const T grad = heads_ == k_.size(1) ? grad_in : joined(grad_in);
-                std::vector<T> dq;
+                std::vector<T> dq, ds;
                 T dk, dv;
                 in_slices(0, q_.size(2), [&](int64_t first, int64_t n) {
                     const T g = grad.narrow(2, first, n), p = weights(first, n);
@@ -105,13 +105,17 @@ namespace knn::face {
                     to_v = dv.defined() ? dv + to_v : to_v;
                     // All memory is had: a slice counts whole or not at all.
                     dq.push_back(to_q);
+                    if (learns) {
+                        ds.push_back(t);
+                    }
                     dk = to_k;
                     dv = to_v;
                 });
                 return {
                     apart(dq.size() == 1 ? dq[0] : at::cat(dq, 2)),
                     dk.to(k_.scalar_type()),
-                    dv.to(v_.scalar_type())
+                    dv.to(v_.scalar_type()),
+                    learns ? apart(ds.size() == 1 ? ds[0] : at::cat(ds, 2)) : T()
                 };
             }
 
@@ -264,7 +268,7 @@ namespace knn::face {
                 k.sym_size(1) == v.sym_size(1) && k.sym_size(1) != 0 &&
                 q.sym_size(1) % k.sym_size(1) == 0 && q.sym_numel() != 0 &&
                 k.sym_numel() != 0 && v.sym_numel() != 0 &&
-                !(given(mask) && (mask->requires_grad() || mask->dim() > 4))
+                !(given(mask) && mask->dim() > 4)
             );
             return (
                 static_cast<int64_t>(
@@ -285,6 +289,33 @@ namespace knn::face {
             return call;
         }
 
+        // The gradient of a mask, of `scores` [B, H, Sq, Sk] and as large as the mask:
+        // that of the scores over `scale` times 1 / scale, summed over what the mask
+        // was broadcast over.
+        T mask_gradient(const T& mask, const T& scores, double scale) {
+            const T like = wide(mask);
+            uint32_t over = 0;
+            for (int i = 0; i < 4; ++i) {
+                over |= uint32_t(like.size(i) != scores.size(i)) << i;
+            }
+            T sums = scores;
+            if (over != 0) {
+                sums = (
+                    make(
+                        bridge().reduce(
+                            ReduceOp::sum, input(scores), over, true, DType::fp32
+                        ),
+                        at::kFloat
+                    )
+                );
+            }
+            Map m(sums);
+            return (
+                m.result(mask.scalar_type(), m.f(sums) * (1 / scale))
+                .reshape(mask.sizes())
+            );
+        }
+
         using Attention9 = std::tuple<T, T, T, T, c10::SymInt, c10::SymInt, T, T, T>;
 
         // The numbers of a call's dropout as its gradient is given them.
@@ -295,10 +326,11 @@ namespace knn::face {
             return told(seed.data_ptr<int64_t>(), offset.data_ptr<int64_t>());
         }
 
-        // A mask alike for all queries of a head, whose rows the kernels read.
-        bool reads_rows(const OptTensor& mask, const T& k) {
+        // A mask alike for all queries of a head, whose rows the kernels read; not one
+        // whose gradient is asked for.
+        bool reads_rows(const OptTensor& mask, const T& k, bool learns) {
             return (
-                given(mask) && mask->dim() >= 2 && mask->size(-2) == 1 &&
+                given(mask) && !learns && mask->dim() >= 2 && mask->size(-2) == 1 &&
                 mask->size(-1) == k.size(2) && k.size(2) > 1
             );
         }
@@ -352,11 +384,12 @@ namespace knn::face {
                 );
                 tell(call.draw, seed.data_ptr<int64_t>(), offset.data_ptr<int64_t>());
             }
+            const bool learns = given(mask) && mask->requires_grad();
             const bool trains = (
                 sums_kept() || q.requires_grad() || k.requires_grad() ||
-                v.requires_grad()
+                v.requires_grad() || learns
             );
-            const bool lengths = reads_rows(mask, k);
+            const bool lengths = reads_rows(mask, k, learns);
             const bool backward = (
                 trains && kernel(&Bridge::attends_backward, q, k, v, call, lengths)
             );
@@ -383,7 +416,7 @@ namespace knn::face {
             const T& k,
             const T& v,
             const T& mask,
-            std::array<bool, 4>,
+            std::array<bool, 4> asks,
             const T& out,
             const T& lse,
             const T&,
@@ -402,14 +435,18 @@ namespace knn::face {
             const OptTensor given_mask = (
                 mask.defined() && mask.numel() > 0 ? OptTensor(mask) : OptTensor()
             );
-            if (!kernel(
-                &Bridge::attends_backward, q, k, v, call, reads_rows(given_mask, k)
-            )) {
+            const bool learns = asks[3] && given_mask.has_value();
+            const bool lengths = reads_rows(given_mask, k, learns);
+            if (!kernel(&Bridge::attends_backward, q, k, v, call, lengths)) {
                 const Dropout dropout{share, call.draw};
-                const auto g = (
-                    Composed(q, k, v, mask, causal, call.scale, dropout).backward(grad)
-                );
-                return {g[0], g[1], g[2], T()};
+                Composed composed(q, k, v, mask, causal, call.scale, dropout);
+                const auto g = composed.backward(grad, learns);
+                return {
+                    g[0],
+                    g[1],
+                    g[2],
+                    learns ? mask_gradient(mask, g[3], call.scale) : T()
+                };
             }
             Tensor sums;
             if (lse.numel() == 0) {
@@ -423,14 +460,16 @@ namespace knn::face {
                     input(v),
                     input(out),
                     sums ? Input(sums) : input(lse),
-                    call
+                    call,
+                    learns
                 )
             );
             return {
                 make(g[0], q.scalar_type()),
                 make(g[1], k.scalar_type()),
                 make(g[2], v.scalar_type()),
-                T()
+                learns ? mask_gradient(mask, make(g[3], q.scalar_type()), call.scale)
+                       : T()
             };
         }
 

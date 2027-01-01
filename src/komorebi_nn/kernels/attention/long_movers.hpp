@@ -162,7 +162,7 @@ namespace nn {
     };
 
     // Writes each turn's results: dq and the rows' states, or dk and dv, which compute
-    // has made [column][key].
+    // has made [column][key]; and where it is asked for each block's D before.
     template <typename Core>
     class LongResults {
     public:
@@ -173,7 +173,7 @@ namespace nn {
             uint32_t arena,
             uint32_t made
         ) :
-            p_(p), arena_(arena), made_(made), turns_(p, here) {
+            p_(p), arena_(arena), made_(made), blocks_(p, here) {
             core.consume(made);
             next();
         }
@@ -193,6 +193,14 @@ namespace nn {
                 if (unread(made_) == 0) {
                     return false;
                 }
+                if (scores_) {
+                    written_ = (
+                        !write_scores(
+                            p_, arena_, blocks_.run, blocks_.rows, blocks_.keys, at_
+                        )
+                    );
+                    return true;
+                }
                 p_.by_keys ? write_keys() : write_rows();
                 written_ = true;
                 return true;
@@ -202,7 +210,11 @@ namespace nn {
             }
             cb_pop_front(made_, 1);
             written_ = false;
-            next();
+            if (scores_ && blocks_.ends) {
+                scores_ = false;  // the turn's own are next
+            } else {
+                next();
+            }
             return true;
         }
 
@@ -213,43 +225,52 @@ namespace nn {
 #endif
 
     private:
-        // The next turn in which this core has a row.
+        // The next block of pairs of this core of which something is written.
         void next() {
             do {
-                more_ = turns_.next();
-            } while (more_ && turns_.count == 0);
+                more_ = blocks_.next();
+            } while (
+                more_ &&
+                (
+                    blocks_.rows.count == 0 || blocks_.keys.count == 0 ||
+                    !(p_.learns || blocks_.ends)
+                )
+            );
+            scores_ = p_.learns;
+            at_ = 0;
         }
 
         void write_rows() {
-            const HeadLines rows = turns_.lines();
+            const HeadLines& rows = blocks_.rows;
             uint32_t from = arena_ + p_.at_out;
             for (uint32_t i = 0; i < rows.count; ++i) {
                 for (uint32_t j = 0; j < p_.head; ++j, from += kBf16Tile) {
-                    write_head_tile(p_.grads[0], turns_.run, rows.at(i), j, from);
+                    write_head_tile(p_.grads[0], blocks_.run, rows.at(i), j, from);
                 }
             }
             for (uint32_t i = 0; i < rows.count; ++i, from += kSumBytes) {
-                write_head_tile(p_.states, turns_.run, rows.at(i), 0, from);
+                write_head_tile(p_.states, blocks_.run, rows.at(i), 0, from);
             }
         }
 
         void write_keys() {
-            const HeadLines keys = turns_.lines();
+            const HeadLines& keys = blocks_.keys;
+            const uint32_t head = blocks_.run / p_.share;
             uint32_t from = arena_ + p_.at_out;
             for (uint32_t j = 0; j < key_tiles(p_); ++j) {
                 const bool value = j >= p_.head;
                 const uint32_t column = value ? j - p_.head : j;
                 for (uint32_t i = 0; i < keys.count; ++i, from += kBf16Tile) {
-                    write_head_tile(
-                        p_.grads[value], turns_.run, keys.at(i), column, from
-                    );
+                    write_head_tile(p_.grads[value], head, keys.at(i), column, from);
                 }
             }
         }
 
         const LongBackward& p_;
         const uint32_t arena_, made_;
-        Turns turns_;
+        LongBlocks blocks_;
+        uint32_t at_ = 0;      // tiles of D on their way
+        bool scores_ = false;  // D is next
         bool more_ = false, written_ = false;
     };
 

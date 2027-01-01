@@ -30,6 +30,31 @@ namespace nn {
         );
     }
 
+    // Writes some more of D's tiles of a block of pairs, from the `at`-th on; false:
+    // all are on their way.
+    template <typename Shape>
+    inline bool write_scores(
+        const Shape& p,
+        uint32_t arena,
+        uint32_t run,
+        const HeadLines& rows,
+        const HeadLines& keys,
+        uint32_t& at
+    ) {
+        const uint32_t all = rows.count * keys.count;
+        for (uint32_t i = 0; i < 8 && at < all; ++i, ++at) {
+            const uint32_t row = at / keys.count, key = at - row * keys.count;
+            write_head_tile(
+                p.scores,
+                run,
+                rows.at(row),
+                keys.at(key),
+                arena + p.at_d + at * kBf16Tile
+            );
+        }
+        return at < all;
+    }
+
     // Reads some tile rows of a head of up to four operands, [row][column] of one
     // behind those of another; the bf16 ones come first.
     class HeadRows {
