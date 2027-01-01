@@ -58,7 +58,7 @@ from komorebi.dsl.threads.regular.reader import tensors_of
 from komorebi.program import several
 from komorebi.program.addon.code import RoomError
 
-from komorebi_nn import _C, own_sizes
+from komorebi_nn import _C, own_refusals, own_sizes
 from komorebi_nn.formula import Formula
 from komorebi_nn.plain import FIDELITIES, current_numerics
 
@@ -383,7 +383,10 @@ class Kernel:
     def build(self, *inputs):
         """Builds the class for inputs of these kinds, each a tensor or (shape, dtype),
         before it is called with such: seconds that a first call then does not take.
-        Under `kmr prebuild`, before the script's first tensor on tt, off the card."""
+        Under `kmr prebuild`, before the script's first tensor on tt, off the card.
+
+        What cannot be built is said before anything is opened. With
+        KOMOREBI_NN_DEVICE=host that is all it does."""
         tensors = [
             (
                 t
@@ -395,12 +398,35 @@ class Kernel:
         if len(tensors) != len(self.names):
             raise TypeError(f"{self!r} takes {len(self.names)} tensors")
         device = importlib.import_module("komorebi_nn.device")  # not the function
+        if device._open is None and device._pretended is None:
+            self._look(tensors)
         if mock.active():
             self._cards = device.pretended()
         elif not _C.cards():
             device.open_default()
-        self.planned(*tensors)
+        if mock.active() or device._open is not None:
+            self.planned(*tensors)
         return self
+
+    def _look(self, tensors):
+        """Refuses what cannot be built for `tensors`, with nothing open."""
+        given = {n: v(*tensors) if callable(v) else v for n, v in self.given.items()}
+        constants = {n: v for n, v in given.items() if n not in self.form.sizes}
+        sides = self._sides(tensors, [each(*tensors) for each in self.shapes.values()])
+        self._check(sides)
+        named = {
+            n: (tuple(shape), DTYPES[dtype]) for n, (shape, dtype) in sides.items()
+        }
+        own_refusals.look(self.form, named, constants, self._phases())
+
+    def _sides(self, tensors, shapes):
+        """{name: (shape, dtype)} of the inputs, then the results, as the queue has
+        them."""
+        dtype = self.dtype or tensors[0].dtype
+        sides = {
+            n: (t.shape, t.dtype) for n, t in zip(self.names, tensors, strict=True)
+        }
+        return sides | {n: (s, dtype) for n, s in zip(self.shapes, shapes, strict=True)}
 
     def planned(self, *tensors):
         """The class made for tensors of these shapes, for each card: .made[0].report()
@@ -457,11 +483,7 @@ class Kernel:
         sizes = {n: v for n, v in given.items() if n in self.form.sizes}
         constants = {n: v for n, v in given.items() if n not in sizes}
         dtype = self.dtype or tensors[0].dtype
-        sides = {
-            n: (t.shape, t.dtype) for n, t in zip(self.names, tensors, strict=True)
-        }
-        # behind the inputs, as the queue has them
-        sides |= {n: (s, dtype) for n, s in zip(self.shapes, shapes, strict=True)}
+        sides = self._sides(tensors, shapes)
 
         def key():
             kinds = tuple(dtype for _, dtype in sides.values())
