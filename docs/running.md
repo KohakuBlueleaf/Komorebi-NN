@@ -107,6 +107,46 @@ summed, compared, returned or kept in fp32 has the full function. `komorebi_nn.n
 call makes all of them the full ones, and so does `torch.compile(model, backend="tt", options={"join": False})` for
 these casts, at the price of every joined call.
 
+## Products in one phase
+
+The matrix unit multiplies two tiles in phases, each of which takes a part of the factors' bits. At HiFi2, the default,
+it takes two: 7 bits of the first factor and all 8 of a bf16 weight. `komorebi_nn.numerics(fidelity="LoFi")` around a
+call, or `KOMOREBI_NN_FIDELITY=LoFi`, asks for the first phase alone, which leaves the weight 5. The error of a product,
+as the norm of what differs from float64 over the norm of the result, for normal values:
+
+| Weight | LoFi | HiFi2 | HiFi4 |
+|---|---:|---:|---:|
+| bf16 | 0.026 | 0.0044 | 0.0017 |
+| [bfp8](block_floats.md) | 0.019 | 0.0044 | 0.0017 |
+| bfp4 | 0.0044 | 0.0044 | 0.0017 |
+
+These are against the weight as its format holds it. Bits that are left out are cut off, not rounded: at LoFi a product
+with a bf16 weight is 2 % too small on average, at HiFi2 0.3 %. A bfp4 weight has 3 bits, so it is multiplied in one
+phase at HiFi2 too. That changes no bit of a product, and nobody has to ask for it.
+
+**What LoFi reaches**: `linear`, `matmul`, convolutions, attention and their gradients, in bf16 and with block floats; and
+the products of a [class of your own](own_classes.md) whose threads name no fidelity, if its kernel has no
+`min_fidelity`. **What it does not**: fp32 products, which the vector unit makes; products inside another operation, as in
+an average pool; a kernel or a tile function of yours that names its `fidelity=`.
+
+**What it gains** depends on what a product waits for. Of 46 linear products, bf16 and bfp8, 42 took as long as at HiFi2
+or less, up to 21 % less; four took 3 to 17 % longer, for the plan is chosen by an estimate that is not exact. On average
+it is 3 % less. Large models gain most: they run at the card's limit of power, and a phase less is energy saved.
+
+**What it costs a model**: one forward of a diffusion transformer of 42 blocks with its trained weights, at three times of
+its schedule, against the CPU in fp32, and the time of a step of two images of 4,396 tokens on one P150A:
+
+| | Off by | A step |
+|---|---|---:|
+| the CPU in bf16 | 0.022, 0.018, 0.025 | |
+| bfp8, HiFi2 | 0.027, 0.026, 0.034 | 839 ms |
+| bfp8, LoFi for attention alone | 0.054, 0.049, 0.097 | |
+| bfp8, LoFi | 0.068, 0.058, 0.097 | 720 ms |
+| bfp4, HiFi2 | 0.18, 0.21, 0.35 | 662 ms |
+
+Look at your own model's output before you keep it. `komorebi_nn.numerics_for(module, fidelity="LoFi")` sets it for a
+part of a model.
+
 ## The host's clock
 
 The calls of a training step are given by two threads in turns, yours and the one autograd runs `backward()` in. Each is

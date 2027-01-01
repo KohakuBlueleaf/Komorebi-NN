@@ -57,10 +57,13 @@ namespace nn::plan {
     // What the parts of a product take, in a core's clock cycles: fitted to the
     // measured times of some 11,000 plans of 870 products.
     struct Costs {
-        double phases[4] = {32, 48, 64, 3600};  // a tile product, by Fidelity
-        double chunk = 1170;                    // the start of a chunk
+        double phase = 16;     // of a tile product in the matrix unit
+        double unpacked = 16;  // a tile of a subblock's operands, as it multiplies
+        double vector = 3600;  // a tile product in the vector unit
+        double chunk = 1170;   // the start of a chunk
         double change = 170;  // the units set for subblocks of another shape
         double step = 70;     // the least of a subblock's products with one of k
+        double single = 56;   // the same in one phase
         double sum = 43;      // a tile of sums loaded and packed, a chunk
         double packed = 107;  // a tile packed as the result at once
         double turn = 90;     // a tile of a transposed in L1
@@ -368,15 +371,27 @@ namespace nn::plan {
         return at.pack + at.some / wide + costs.picks * source;
     }
 
+    // The cycles of a subblock's products with one of k: each takes a new tile of one
+    // operand, a line of them one of the other, for which a single phase waits.
+    inline double step_of(
+        const Product& p, const Costs& costs, double high, double wide
+    ) {
+        const double tiles = high * wide;
+        if (p.fidelity == kVector) {
+            return tiles * costs.vector;
+        }
+        const uint32_t phases = phases_of(p).count;
+        const double least = phases == 1 ? costs.single : costs.step;
+        const double read = (tiles + std::min(high, wide)) * costs.unpacked;
+        return std::max({tiles * phases * costs.phase, read, tiles == 0 ? 0 : least});
+    }
+
     // The cycles of a core's compute.
     inline double compute_of(const Product& p, const Costs& costs) {
         const double sums = sums_of(p), k = inner_of(p), shares = p.split_x * p.split_y;
         // One of k with a block, by its subblocks, some of them smaller at the edges.
         const auto step = [&](uint32_t high, uint32_t wide) {
-            const double tiles = double(high) * wide;
-            return (
-                tiles == 0 ? 0 : std::max(tiles * costs.phases[p.fidelity], costs.step)
-            );
+            return step_of(p, costs, high, wide);
         };
         const uint32_t down = p.block_m / p.sub_m, high = p.block_m % p.sub_m;
         const uint32_t across = p.block_n / p.sub_n, wide = p.block_n % p.sub_n;
@@ -1315,7 +1330,7 @@ namespace nn::plan {
         const double end = costs.sum + costs.finish / shares;
         floor.chunks = chunks;
         floor.compute = (
-            sums * (double(c) * p.taps + p.joined) * costs.phases[p.fidelity] +
+            sums * (double(c) * p.taps + p.joined) * step_of(p, costs, 1, 4) / 4 +
             p.turns * chunks * costs.chunk +
             (
                 p.selects

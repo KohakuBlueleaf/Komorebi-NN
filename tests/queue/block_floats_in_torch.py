@@ -16,9 +16,11 @@ from komorebi_nn.device import counters
 
 BITS = {"bfp8": 7, "bfp4": 3}
 TYPES = (torch.bfloat16, torch.float32, torch.float16, torch.float64)
-# The error of a product by HiFi2 over its norm, against the exact one by the weight as
-# its format holds it, so of every format the same: 0.0044 for normal values.
-MOST = 0.008
+# The error of a product over its norm, against the exact one by the weight as its
+# format holds it. For normal values float64 has 0.0041 with x cut to 7 bits, of every
+# format, and with the weight cut to 5 as well, as LoFi does, 0.0264 of bf16, 0.0210 of
+# bfp8 and still 0.0041 of bfp4. A bf16 result's rounding is 0.0017.
+MOST = {"LoFi": 0.04, "HiFi2": 0.008, "HiFi3": 0.004, "HiFi4": 0.004}
 
 
 def rounded(x, bits):
@@ -89,6 +91,8 @@ def off(got, right):
 def products(rng, sizes, split):
     """(what, its error or a failure, the most it may be) of every form of product."""
 
+    asked = knn.current_numerics().fidelity
+
     def copied():
         return counters().get("recode", 0)
 
@@ -114,7 +118,7 @@ def products(rng, sizes, split):
         )
         told = f"{m}x{k} by {n} {str(dtype)[6:]} {name}"
         y = xd @ wd.T
-        most = MOST
+        most = MOST["HiFi2" if name == "bfp4" and asked == "LoFi" else asked]
         F.linear(at, wt)  # one that lies over the cards may be joined, once
         before = copied()
         got = F.linear(at, wt)
@@ -185,9 +189,10 @@ def others(rng):
         "convolution": (conv(pixels.to("tt")), expected),
         "softmax": (on.softmax(1), held.softmax(1)),
     }
+    most = max(0.012, MOST[knn.current_numerics().fidelity])
     for name, (got, exact) in tried.items():
         error = off(got, exact.double())
-        if not error < 0.012:
+        if not error < most:
             return f"{name}: {error:.4f}"
     if knn.storage_format(on) != "bfp8" or knn.storage_format(conv.weight) != "bfp8":
         return "a use that only reads stored it in full"

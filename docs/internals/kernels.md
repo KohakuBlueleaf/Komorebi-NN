@@ -586,8 +586,16 @@ movers cannot read this way is copied by a move first.
   of 256 to 128 channels at 1024 x 1024 from 21 ms to 9; the estimate counts the banks.
 - bf16 is multiplied by the matrix unit at HiFi2, or as `numerics(fidelity=)` says; fp32 by the
   vector unit.
-- Products asked for LoFi run at HiFi2. One phase was tried and was hardly quicker, at three to six times
-  the error: with four fp32 tiles in Dst, unpack brings a new tile for every product.
+- The unit's phases (`phases_of`): the 1st takes 5 bits of the factor in SrcA, which is b, and 7 of that in SrcB; the
+  2nd SrcA's low bits; the 3rd and 4th the same with SrcB's last. A bfp4 b has no low bits: it takes the 1st alone up to
+  HiFi2, the 1st and 3rd above it, and the sums are the same to the bit. A column of ones, whose sums have all bits of a,
+  takes these two at any fidelity. In a flipped product a bf16 a lies in SrcA: it keeps its phases.
+- The unit is set up for two phases, and `set_phases` (`contract/phases.hpp`) then writes how often its loop goes round
+  and, for the 1st and 3rd, how far the phase moves. One set-up in place of one for each fidelity: 2,304 bytes of L1.
+- In one phase unpack decides: 16 cycles for each tile it brings. Each product of a subblock needs a new one of one
+  operand, each line one of the other, so a 2 x 2 subblock takes 24 cycles a product, one of 1 x 4 takes 20, and two phases
+  take 32 in any. The least for a subblock is 56 cycles, 70 in two phases (`plan::step_of`). Fitted to the times of
+  138 plans at the clock measured beside them, where the estimate is then off by 7 % (rms), on average by nothing.
 - A product waits until its cores are free (`KM_FLAG_EXCLUSIVE`): they write to one another.
 - A convolution's weight is multiplied as tiles, a tap after the other. The bridge keeps that copy
   with the weight until the weight is written. The input's gradient takes the same tiles, each turned, for

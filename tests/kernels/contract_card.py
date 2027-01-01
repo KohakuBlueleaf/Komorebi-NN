@@ -171,6 +171,11 @@ def added(case, sizes, stored_as):
     return base, values.reshape(sizes)
 
 
+def fidelity(phases):
+    """The kernels' number (nn::Fidelity) of 1 to 4 phases."""
+    return 4 if phases == 1 else phases - 2
+
+
 def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
     """A matmul of random rank, sizes, views and dtypes."""
     size = lambda: int(rng.choice([1, 32, 64, *rng.integers(1, most, 6)]))
@@ -265,8 +270,8 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         case.want = ENDS[tail](case.want)
         case.scale = case.scale + 3 * (tail == 5)
     said["tail"] = tail
-    phases = int(rng.choice(3)) if phases is None else phases
-    said["phases"] = phases + 2
+    phases = int(rng.integers(1, 5)) if phases is None else phases
+    said["phases"] = phases
     # The sums of a's rows beside a plain product of one matrix.
     total_words = []
     alone = not (words or more_words or gate_kind or tail or out_batch or right)
@@ -285,7 +290,7 @@ def draw_matmul(memory, rng, most=100, dtype=None, phases=None):
         tail,
         int(bool(gate_kind)),
         int(bool(total_words)),
-        phases,
+        fidelity(phases),
     )
     case.estimate = memory.estimate()
     return case
@@ -401,8 +406,8 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         view = [batch, outputs, *out_size], [steps[0], 1, *steps[1:-1]], 0
         more_words = base.words(*view)
     window = [batch, outputs, *out_size, *stride, *before, *dilation]
-    phases = int(rng.choice(3)) if phases is None else phases
-    said["phases"] = phases + 2
+    phases = int(rng.integers(1, 5)) if phases is None else phases
+    said["phases"] = phases
     want, scale = [], []
     for g in range(groups):
         some = x[:, g * each : (g + 1) * each], w[g * wide : (g + 1) * wide]
@@ -428,7 +433,7 @@ def draw_conv(memory, rng, dims=None, dtype=None, most=None, phases=None):
         memory.words(window),
         int(bool(words)),
         int(bool(more_words)),
-        phases,
+        fidelity(phases),
     )
     case.estimate = memory.estimate()
     return case
@@ -481,8 +486,8 @@ def draw_conv_weight_grad(memory, rng, dims=None, dtype=None, most=None, phases=
     if by_taps:
         steps = strides_of([*kernel, outputs, each])
         out_words = out.words(shape, [*steps[-2:], *steps[:-2]], 0)
-    phases = int(rng.choice(3)) if phases is None else phases
-    said["phases"] = phases + 2
+    phases = int(rng.integers(1, 5)) if phases is None else phases
+    said["phases"] = phases
     want, scale = np.zeros(shape), np.zeros(shape)
     how = stride, before, dilation, out_size
     for g in range(groups):
@@ -497,7 +502,7 @@ def draw_conv_weight_grad(memory, rng, dims=None, dtype=None, most=None, phases=
         "nn_plan_conv_weight_grad",
         [*g_words, *x_words, *out_words],
         memory.words([*stride, *before, *dilation]),
-        phases,
+        fidelity(phases),
     )
     case.estimate = memory.estimate()
     return case

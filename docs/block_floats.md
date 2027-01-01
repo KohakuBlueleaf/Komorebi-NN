@@ -18,7 +18,8 @@ knn.storage_format(layer.weight)                    # "bfp4"
 
 **When to use it.** When the weights do not fit, or take the room that something else needs. bfp8 halves the
 weights' memory and doubles a matrix product's error. It is not chosen for speed: some products are faster by it, some
-are slower. bfloat16 stays the default.
+are slower. bfp4 is mostly faster, for the matrix unit takes [one phase](running.md#products-in-one-phase) for it and not
+two, but its error is another order. bfloat16 stays the default.
 
 | | bytes of a tile of 32 x 32 | of bf16's | bits of an element | error of a product |
 |---|---:|---:|---|---:|
@@ -66,5 +67,10 @@ in turns in one run. Under this load the card lowers its clock by its power, so 
 | 3,072 to 3,072 | 0.78 ms | 0.73 ms |
 
 The products are timed alone, at 1,350 MHz.
+
+A later version's step, compiled, with bfp8 weights: 839 ms at 1,045 MHz; with bfp4: 662 ms at 1,196 MHz, and 756 ms at
+1,124 MHz when they were still multiplied in two phases. Of 23 products with bfp4 weights, timed alone, one phase made
+19 faster or left them as they were, by up to 27 %, and four slower, by 5 to 8 %; on average they take 8 % less. What bfp4
+costs that model's output is [told here](running.md#products-in-one-phase).
 
 `python tests/queue/block_floats_in_torch.py --cards 2` compares all of this with its definition on the cards.

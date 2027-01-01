@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_threads import SHORT, VECTOR
+from test_threads import PHASES, SHORT, VECTOR
 
 from komorebi_nn.kernels.kernels import Kernels
 
@@ -47,6 +47,7 @@ def build(folder, changed=None, made=None):
     shutil.copy(HERE / "grid_vector.h", kernels / "attention" / "vector.hpp")
     (kernels / "attention" / "matrix.hpp").write_text("")  # grid_compute.h has it
     (kernels / "contract" / "vector.hpp").write_text(VECTOR)
+    (kernels / "contract" / "phases.hpp").write_text(PHASES)
     (kernels / "map" / "short.hpp").write_text(SHORT)
     wanted = range(5)
     if changed:

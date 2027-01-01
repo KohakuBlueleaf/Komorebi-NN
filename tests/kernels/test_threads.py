@@ -20,6 +20,12 @@ namespace nn {
     inline void fold_sums(uint32_t) {}
 }
 """
+PHASES = """#pragma once
+#include "product.h"
+namespace nn {
+    inline void set_phases(const Phases&) {}
+}
+"""
 SHORT = """#pragma once
 #include <stdint.h>
 namespace nn {
@@ -51,6 +57,7 @@ def build(folder, *changed):
     kernels = folder / "kernels"
     shutil.copytree(KERNELS, kernels)
     (kernels / "contract" / "vector.hpp").write_text(VECTOR)
+    (kernels / "contract" / "phases.hpp").write_text(PHASES)
     (kernels / "map" / "short.hpp").write_text(SHORT)
     watch = kernels / "common" / "watch.hpp"
     text, silent = watch.read_text(), "#define NN_EVENT(which, number)\n"
