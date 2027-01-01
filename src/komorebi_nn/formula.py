@@ -74,9 +74,9 @@ class Traced:
     def line(self, node):
         """The number of the step that gives `node`; the same one for equal nodes."""
         kind, attrs = node.kind, node.attrs
-        if kind == "row":
+        if kind == "row_stat":
             return self.put(f"row_{attrs['op']}", [self.line(node.args[0])])
-        if kind == "col" and node.args[0].kind == "row":
+        if kind == "col" and node.args[0].kind == "row_stat":
             return self.line(node.args[0])  # it is there for every element as it is
         if kind not in STEPS:
             raise TypeError(
