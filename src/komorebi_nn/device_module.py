@@ -7,7 +7,14 @@ from dataclasses import dataclass
 import torch
 
 from komorebi_nn import _C
-from komorebi_nn.device import in_bad_fork, memory_stats, synchronize  # noqa: F401
+from komorebi_nn.device import (  # noqa: F401
+    card_name,
+    chips_in_use,
+    counters,
+    in_bad_fork,
+    memory_stats,
+    synchronize,
+)
 
 
 def is_available():
@@ -104,8 +111,8 @@ def mesh_size():
 
 
 def device_name(device=None):
-    """What runs the calls, e.g. "host"."""
-    return _C.kind()
+    """What runs the calls: "host", or the card, as "Tenstorrent Blackhole P150A"."""
+    return card_name()
 
 
 get_device_name = device_name
@@ -126,7 +133,7 @@ max_memory_reserved = max_memory_allocated
 
 
 def mem_get_info(device=None):
-    """(free, total) bytes over all cards."""
+    """(free, total) bytes over all cards; before they are open, as memory_stats()."""
     stats = memory_stats()
     return stats["free"], stats["total"]
 
@@ -142,21 +149,21 @@ class DeviceProperties:
 
 def get_device_properties(device=None):
     """The name, the memory and the number of the cards in use."""
-    total = memory_stats()["total"]  # opens the cards when none is
-    return DeviceProperties(device_name(), total, _C.cards())
+    return DeviceProperties(device_name(), memory_stats()["total"], len(chips_in_use()))
 
 
 def memory_summary(device=None, abbreviated=False):
     """The memory of the cards in use, as text."""
     stats = memory_stats(per_chip=True)
-    lines = [f"{device_name()}, {_C.cards()} card(s); MiB on the fullest card"]
+    lines = [f"{device_name()}, {len(chips_in_use())} card(s); MiB on the fullest card"]
     lines += [f"{name:>10} {held / 2**20:12,.1f}" for name, held in stats.items()]
     return "\n".join(lines)
 
 
 def reset_peak_memory_stats(device=None):
     """Counts the peak from what is held now."""
-    _C.reset_peak()
+    if _C.cards():
+        _C.reset_peak()
 
 
 def empty_cache():
@@ -166,7 +173,7 @@ def empty_cache():
 def mesh_stats(device=None):
     """Exchanges between cards since they were opened: their number, their bytes, and
     the reads a kept copy served instead."""
-    counts = _C.counters()
+    counts = counters()
     return {k: counts[k] for k in ("exchanges", "exchanged_bytes", "copies_used")}
 
 

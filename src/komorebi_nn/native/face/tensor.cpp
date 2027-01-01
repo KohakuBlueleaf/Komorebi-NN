@@ -101,10 +101,22 @@ namespace knn::face {
             }
 
             void resetPeakStats(c10::DeviceIndex) override {
-                bridge().device().reset_peak();
+                if (const auto open = bridge_if_open()) {
+                    open->device().reset_peak();
+                }
             }
 
             std::pair<size_t, size_t> getMemoryInfo(c10::DeviceIndex) override {
+                if (!bridge_if_open()) {  // it is told without opening one
+                    pybind11::gil_scoped_acquire gil;
+                    const pybind11::dict told = (
+                        pybind11::module_::import("komorebi_nn.device")
+                            .attr("memory_stats")()
+                    );
+                    return {
+                        told["free"].cast<size_t>(), told["total"].cast<size_t>()
+                    };
+                }
                 const Memory held = memory();
                 return {held.total - held.allocated, held.total};
             }

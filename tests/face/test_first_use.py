@@ -1,6 +1,7 @@
 """What a script written for another device meets first on tt: torch.autocast as it
 stands, a tensor that is too large, a process that is forked, a card in use."""
 
+import os
 import subprocess
 import sys
 import threading
@@ -136,4 +137,64 @@ def test_a_forked_child_ends_and_may_be_the_first(parent):
     """A child leaves its parent's cards as they are, and opens them where none has."""
     command = [sys.executable, "-W", "ignore", "-c", FORKED, parent]
     ran = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr[-2000:]
+
+
+ASKED = """
+import sys
+import torch
+import komorebi_nn as knn
+from komorebi_nn import session
+
+def opened(*_, **__):
+    raise AssertionError("a card was opened")
+
+def told():
+    tt, acc = torch.tt, torch.accelerator
+    for ask in (
+        tt.is_available, tt.is_initialized, tt.device_count, tt.current_device,
+        tt.memory_allocated, tt.max_memory_allocated, tt.memory_summary,
+        tt.reset_peak_memory_stats, tt.mesh_stats, tt.empty_cache, tt.synchronize,
+        tt.get_device_properties, knn.memory_stats, knn.counters,
+        acc.memory_allocated, acc.get_memory_info, acc.reset_peak_memory_stats,
+    ):
+        ask()
+    assert knn.cards() == 0
+    return tt.get_device_name(0), *tt.mem_get_info()
+
+session.Cards = opened
+"""
+OF_THE_HOST = """
+assert told() == ("host", 32 << 30, 32 << 30)
+torch.ones(3, device="tt")
+assert torch.tt.get_device_name() == "host"
+"""
+OF_A_CARD = """
+from komorebi.session import process
+from pathlib import Path
+entry = Path(sys.argv[1]) / "class" / "tenstorrent" / "tenstorrent!0"
+entry.mkdir(parents=True)
+(entry / "tt_card_type").write_text("p150a\\n")
+process.SYS = sys.argv[1]
+process.card_entries = lambda: [0]
+process.driver_number = lambda card: card
+for holder in (None, 4321):
+    process.chip_holder = lambda card: holder
+    name, free, total = told()
+    assert name == "Tenstorrent Blackhole P150A"
+    assert 30 << 30 < total < 32 << 30 and free == (0 if holder else total)
+"""
+
+
+@pytest.mark.parametrize("device", ["host", "cards"])
+def test_what_is_told_without_opening_a_card(device, tmp_path):
+    """Its name, its memory and what was counted, also while another process has it."""
+    script = ASKED + {"host": OF_THE_HOST, "cards": OF_A_CARD}[device]
+    ran = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script, str(tmp_path)],
+        env={**os.environ, "KOMOREBI_NN_DEVICE": device},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     assert ran.returncode == 0, ran.stderr[-2000:]

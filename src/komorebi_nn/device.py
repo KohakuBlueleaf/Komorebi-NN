@@ -4,6 +4,7 @@ import atexit
 import math
 import os
 import threading
+from pathlib import Path
 
 import torch
 
@@ -16,6 +17,12 @@ SPLIT_FROM = 4 << 20
 HOST_CLOCK = 768
 #: Bytes of each pretended card of the host implementation.
 HOST_MEMORY = 32 << 30
+#: A card's memory by the beginning of the driver's card type, and what an opening keeps
+#: of it for the programs, rounded up: what is told of a card that is not open.
+CARD_MEMORY = {"p100": 28 << 30, "p150": 32 << 30}
+KEPT_MEMORY = 1200 << 20
+#: What counters() tells of any device.
+COUNTS = "calls", "uploads", "downloads", "exchanges", "exchanged_bytes", "copies_used"
 
 _lock = threading.RLock()
 _open = None  # the session.Cards under the open device
@@ -206,9 +213,69 @@ def synchronize(device=None):
     _C.synchronize()
 
 
+def chips_in_use():
+    """The open cards, or those that the first use would open."""
+    return default_chips() if _open is None else list(_open.session.cards)
+
+
+def _card_type(chip):
+    """The driver's card type, as "p150a"; None for Komorebi's mock."""
+    from komorebi.device import mock  # noqa: PLC0415
+    from komorebi.session import process  # noqa: PLC0415
+
+    if mock.active():
+        return None
+    _refuse_missing([chip])
+    entry = f"tenstorrent!{process.driver_number(chip)}"
+    file = process.CARD_FILES["type"]
+    return (
+        (Path(process.SYS) / "class" / "tenstorrent" / entry / file).read_text().strip()
+    )
+
+
+def card_name():
+    """What runs the calls: "host", or the card, as "Tenstorrent Blackhole P150A". Of
+    the driver's files: it opens no card."""
+    if not _on_cards() or (_C.cards() and _open is None):
+        return _C.kind() if _C.cards() else "host"
+    from komorebi.session import process  # noqa: PLC0415
+
+    first = chips_in_use()[0]
+    kind, arch = _card_type(first), process.card_arch(first)
+    return " ".join(
+        ["Tenstorrent", arch.capitalize(), *([kind.upper()] if kind else [])]
+    )
+
+
+def _unopened():
+    """(allocated, peak, free, total) of one card before any is open: about what an
+    opening would find, nothing free of a card that another process holds. None for a
+    card of which that is not known."""
+    most = _setting("KOMOREBI_NN_MEMORY", 0)
+    if not _on_cards():
+        return 0, 0, most or HOST_MEMORY, most or HOST_MEMORY
+    from komorebi.session import process  # noqa: PLC0415
+
+    each, holders = [], []
+    for chip in default_chips():
+        each.append(CARD_MEMORY.get((_card_type(chip) or "p150")[:4]))
+        holders.append(process.chip_holder(chip))
+    if None in each:
+        return None
+    total = min(each) - KEPT_MEMORY
+    total = min(total, most or total)
+    return 0, 0, 0 if any(holders) else total, total
+
+
 def memory_stats(device=None, per_chip=False):
     """{allocated, peak, free, total} bytes: of the fullest card with `per_chip`, else
-    that times the number of cards."""
+    that times the number of cards. Before the cards are open it opens none: `total` is
+    then about what their type has, and nothing is free of a card in use."""
+    cards = _C.cards()
+    if not cards and (told := _unopened()):
+        stats = dict(zip(("allocated", "peak", "free", "total"), told, strict=True))
+        each = 1 if per_chip else len(default_chips())
+        return {k: v * each for k, v in stats.items()}
     allocated, peak, total = _C.memory()
     stats = {
         "allocated": allocated,
@@ -241,6 +308,8 @@ def poison(value=math.nan, only=None):
 def counters():
     """Counts since the cards were opened: calls, uploads, downloads, exchanges between
     cards and their bytes, and the device's own (calls by name)."""
+    if not _C.cards():
+        return dict.fromkeys(COUNTS, 0)
     return {**_C.device_counts(), **_C.counters()}
 
 

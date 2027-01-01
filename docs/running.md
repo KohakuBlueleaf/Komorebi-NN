@@ -76,6 +76,10 @@ cannot use it, and is told so as with CUDA: "Cannot re-initialize tt in forked s
 tensors and move them to tt in the main process. A process started by `spawn`, or forked before the first use of tt,
 opens cards of its own, which no other may hold.
 
+What is asked before the first use opens no card: `torch.tt.get_device_name()`, `mem_get_info()`, `memory_allocated()`
+and their like answer from the driver's files, also while another process trains. The total is then about 1 % from what
+an opening finds, and of a card that another process holds nothing is free.
+
 ## The first step of a compiled model
 
 `torch.compile` traces the whole model at its first call, and for a large one that is most of the wait: of 20 s for
