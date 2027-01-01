@@ -85,6 +85,9 @@ of 40 steps, over which the card lowers its clock (the first few take a tenth le
 
 What lies between the blocks runs in eager then, and nothing is joined over a block's end.
 
+The tracing leaves objects behind that Python's garbage collector takes away later, in one of the first fifty steps or so:
+with the blocks compiled that step took 0.4 to 0.5 s. `gc.collect()` after the first step has it over at once.
+
 ## An RMS norm written out
 
 Many models write their RMS norm in single steps, transformers' `LlamaRMSNorm` among them. In eager each step is a call
