@@ -563,11 +563,13 @@ and the result lies dense. Matrices with a b each stay as they are.
   Every cut of the cores has a floor, what no blocks of it are shorter than; the cuts are tried
   by it, so the best comes first and most are never opened. Inside a cut of the cores every cut into
   blocks meets one bound after another, each closer and dearer (`least_of`): of some 8,000 for a
-  product about 240 are laid out in L1. A bound only leaves out what cannot win. A new shape is planned once,
-  in 3 ms on average for 887 products (half of them under 1.6) and 17 ms for a convolution, which is weighed in
-  up to three forms. Of a gathered operand's tile rows only those near an image's edge and one period of lines are
-  gone through; the others are as those, some source rows on (`Copies::repeats_a_line`, plan/source.hpp). For shapes a fit has not seen, the cut taken is about 4 % slower than the best of a dozen
-  measured, half of them under 1.2 %.
+  product about 240 are laid out in L1. A bound only leaves out what cannot win, so a closer one changes no plan: the
+  last of them is the estimate itself with any places for chunks (`estimate`, `least`), and sizes of a chunk of which not
+  even one line by one column fits are not tried at all. A new shape is planned once, and where its views begin is no part
+  of the shape. A gathered bf16 operand is weighed in up to three forms: first the one where compute selects the rows,
+  which is soon done and tells how short the other has to be. A convolution takes some 2 to 30 ms.
+  ([A new shape](#a-new-shape-of-a-large-image) says what a large image takes.) For shapes a fit has not seen, the cut
+  taken is about 4 % slower than the best of a dozen measured, half of them under 1.2 %.
 - The estimate's prices (`Costs`) are fitted to the cards' own times of some 11,000 plans of 870 products, from 64 to
   8,192 rows, columns and channels. What they say of a product: a chunk begins with 1,170 cycles; where a block's side is
   odd, the subblocks have two shapes or four, and the units are set anew for each in every chunk, 170 cycles a time; cores
@@ -697,6 +699,25 @@ of large images wait for the DRAM: a 3 x 3 convolution meets three lines of the 
 9 to 15 tile rows is a part of one line, and so the lines above and below are read for it alone. The image is
 read 3.1 to 3.5 times, and the weights once for every group of cores that share them.
 
+### A new shape of a large image
+
+The tile rows of an image's result are mostly alike: those of one line are as those some lines before, and those of an image
+as the image's before, with source rows that lie some tiles on. `Copies` (`plan/source.hpp`) finds from the sizes alone for
+which tile rows that is so (`find_lines`, `find_images`) and goes through the others only: one period of lines and what is
+near an edge, 48 tile rows of 675,840 for ten images of 1,408 x 1,536. What the planner asks is then told of these:
+
+- How many source rows the chunks of a block read on average (`read`), for all heights of a block at once: a source row
+  that was met last g tile rows before is read anew by the min(g, height) blocks that begin in between (`count_reads`).
+- The most of them that one chunk holds (`need`, `picks`), which the layout asks for: over the places of a block that differ.
+- The table. Blocks that are alike have one part. Where a table is over 1 MB and that makes it less than half as long,
+  each part is there once behind an index (`Product::indexed`): 8 bytes a block, the part's first page and how many tiles
+  its source rows lie on. The mover reads the entry to where the part will lie, then the part, and adds the tiles to each
+  row it reads (`Gather::read_row`). Compute reads only runs and patterns, which are the same. 675 MB became under 3.
+
+An image whose lines do not fill whole tiles has a period of up to 32 lines, and with a dimension more one for each place in it:
+4 x 2,048 x 2,048 to a transposed convolution's 2,047 a line are 9,216 tile rows of 64 taps and as many different parts, and
+take about a second.
+
 ### Rows of an image that compute selects
 
 A tile of a convolution's a is 32 rows, each of some tile of the image. Where the taps' rows lie apart, at a stride
@@ -705,7 +726,7 @@ above all, a mover makes it by up to 32 copies in L1 for each half of a line, an
 the image as it lies and P_s zeros and ones, a one where a row of T is a row of X_s.
 
 - The movers bring whole tiles only, to each core for itself: no chunk of a is cast, and each core has the
-  words of the table and the patterns P of its blocks (`Copies::table_of_picks`). The patterns are bfp4 tiles of 576
+  words of the table and the patterns P of its blocks (`Copies::parts_of_picks`). The patterns are bfp4 tiles of 576
   bytes; at a stride of 2 a few of them serve all tiles of a block.
 - P goes in SrcB, whose phases take the fewer bits, and X in SrcA, so at HiFi2 every value of the image arrives as it is.
   The error against float64 is that of the other way.
@@ -747,7 +768,7 @@ is and compute turns them. The tiles of X are b, and here b is the operand the m
 - A core has some tiles of the outputs, some columns and a share of the pixels, and adds its sums up with the
   cores that have the other shares. The rows of X that two taps meet are mostly the same ones, and so
   are those of two chunks one below the other. So each mover that makes chunks walks down pixels of its own, side
-  by side, and keeps the rows that its next chunk needs too (`walked`, `Copies::table_of_walks`): the
+  by side, and keeps the rows that its next chunk needs too (`walked`, `Copies::parts_of_walks`): the
   image is read about once for each band of columns.
 - A run of rows may go on from one source tile row into the next. In a walk the next one need not lie behind it, for it
   takes the place of a row that is done with; the table then cuts the run.

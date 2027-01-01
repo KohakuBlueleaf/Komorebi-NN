@@ -95,12 +95,14 @@ namespace nn {
 
         // The table of copies: table_pages pages for each block row of each band; of a
         // gathered b for every table_each chunks of each share, in their channels'
-        // order.
+        // order. With `indexed` these stand behind an index that says of each where its
+        // pages begin and how many tiles to add to its source rows: parts that are alike
+        // but for these are there once.
         uint32_t table;
         uint16_t table_pages, table_each;
         uint16_t raw_rows;   // the most source tile rows held
         uint8_t raw_wide;    // and their most channel tiles
-        uint8_t keeps_rows;  // for a group's next taps
+        uint8_t keeps_rows : 4, indexed : 4;  // keeps them for a group's next taps
         // A chunk of what is gathered is read as whole tiles of the source, and compute
         // makes its tiles by the table's patterns: 1: each core for itself; 2: of a,
         // the cores of a row in turns, each for all of them.
@@ -641,7 +643,7 @@ namespace nn {
     }
 
     // Where the part of the table is by which compute selects a chunk of block row
-    // `row_block` from the tiles at `from` (its words: Copies::table_of_picks()).
+    // `row_block` from the tiles at `from` (its words: Copies::parts_of_picks()).
     inline uint32_t part_at(
         const Product& p, uint32_t arena, uint32_t from, uint32_t row_block
     ) {

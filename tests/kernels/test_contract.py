@@ -9,6 +9,7 @@ import time
 import numpy as np
 from card import CORES, card_base
 from contract_card import (
+    PRODUCT,
     Memory,
     draw_conv,
     draw_conv_weight_grad,
@@ -78,6 +79,28 @@ def main(words=None):
 
 def test_products_on_the_host():
     assert not main(["--cases", "200"])
+
+
+def test_folded_tables():
+    """A large image's table says each part that differs once, behind an index."""
+    rng = np.random.default_rng(5)
+    memory, folded = Memory(1024), {"conv": 0, "grad": 0}
+    memory.lib.nn_whole_table(0)
+    try:
+        for i in range(48):
+            dims, grad = int(rng.integers(1, 3)), i % 2 == 1
+            draw = draw_conv_weight_grad if grad else draw_conv
+            case = draw(memory, rng, dims=dims, dtype="bf16", most=[0, 6000, 110][dims])
+            memory.run_on_host(case.commands)
+            assert errors(case)[0] <= 2.0**-20, case.said
+            memory.next = 0
+            folded["grad" if grad else "conv"] += any(
+                kernel == PRODUCT and memory.lib.nn_indexed(block)
+                for kernel, _, block, _ in case.commands
+            )
+    finally:
+        memory.lib.nn_whole_table(1 << 20)
+    assert min(folded.values()) >= 5, folded
 
 
 def test_one_row_of_tiles_by_a_long_weight():
