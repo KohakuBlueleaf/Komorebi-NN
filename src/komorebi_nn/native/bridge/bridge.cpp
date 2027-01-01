@@ -8,6 +8,7 @@
 #include <numeric>
 #include <string_view>
 
+#include "bridge/card/pages.hpp"
 #include "bridge/hints.hpp"
 #include "bridge/numerics.hpp"
 #include "bridge/placing.hpp"
@@ -2805,6 +2806,38 @@ namespace knn {
         );
     }
 
+    bool Bridge::folds(const Input& a, int64_t n, DType dtype) const {
+        Dims shape = a.shape();
+        const int rank = shape.size();
+        if (rank < 3 || shape.count() == 0 || n == 0) {
+            return false;
+        }
+        shape[rank - 1] = n;
+        return (
+            lies(a, cards_).at == kSame && layout_on_cards(dtype, shape) == Layout::row
+        );
+    }
+
+    Input Bridge::rows_of(const Input& in) {
+        const Dims &sizes = in.shape(), &steps = in.view.strides;
+        const int last = sizes.size() - 1;
+        const int64_t n = sizes[last];
+        int64_t rows = 1, each = n;
+        bool even = true;
+        for (int i = last; i-- > 0;) {
+            if (sizes[i] != 1) {
+                each = rows == 1 ? steps[i] : each;
+                even = even && steps[i] == each * rows;
+                rows *= sizes[i];
+            }
+        }
+        if (even) {
+            return {in.base, {{rows, n}, {each, steps[last]}, in.view.offset}};
+        }
+        const Tensor made = fresh(in.dtype(), {rows, n}, kSame);
+        return write(WriteOp::put, made, {sizes, sizes.strides(), 0}, in);
+    }
+
     Input Bridge::matmul(
         const Input& a_in,
         const Input& b_in,
@@ -2857,6 +2890,37 @@ namespace knn {
             if (!half || !row_each || empty) {
                 return gated_by_map();
             }
+        }
+        if (
+            b_in.shape().size() == 2 && alike && (!scale_in || once) &&
+            a_in.shape().back() == b_in.shape()[0] &&
+            folds(a_in, b_in.shape()[1], dtype)
+        ) {
+            // Short matrices by one b are one of all their rows: the planner is given
+            // that, and the result is made so and seen as it was asked for.
+            Dims shape = a_in.shape();
+            shape[rank - 1] = b_in.shape()[1];
+            addable(plus, shape);
+            Input row = scale_in;
+            if (scale_in) {
+                const View& all = scale_in.view;
+                row.view = {{all.sizes.back()}, {all.strides.back()}, all.offset};
+                row = with_rank(row, 2);
+            }
+            const Input made = matmul(
+                rows_of(a_in),
+                b_in,
+                bias,
+                dtype,
+                open,
+                plus ? rows_of(plus) : plus,
+                nullptr,
+                row
+            );
+            return {
+                made.view == View::whole(made.base.shape) ? made.base : move(made),
+                {shape, shape.strides(), 0}
+            };
         }
         if (b_in.shape().size() == 2 && alike && rows_apart(a_in)) {
             // One matrix for all rows: taken as they lie, and the result lies so too.

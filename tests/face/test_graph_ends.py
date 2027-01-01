@@ -118,19 +118,15 @@ WINDOWS = {  # of 16 x 16 tokens, as a transformer of windows puts them back
 
 
 @pytest.mark.parametrize("through", WINDOWS)
-@pytest.mark.parametrize("rows, one", [((16,), True), ((4, 4), False)], ids=str)
-def test_a_sum_where_the_product_lies_in_tiles(graph_of, rows, one, through):
-    """Matrices of 4 rows lie dense, and a product is made in tiles: a sum in it would
-    bring what is added there first."""
-
+@pytest.mark.parametrize("rows", [(16,), (4, 4)], ids=str)
+def test_a_sum_behind_a_product_of_windows(graph_of, rows, through):
     def call(x, h, w, b):
         return x + WINDOWS[through](F.linear(h, w, b))
 
     h, (w, b) = on(40 * 16, *rows, 64), weights(m=64)
     x = on(*WINDOWS[through](h).shape, seed=6)
     nodes = graph_of(call, x, h, w, b)
-    adds = sum(n.target is torch.ops.aten.add.Tensor for n in nodes)
-    assert adds == (0 if one else 1)
+    assert not any(n.target is torch.ops.aten.add.Tensor for n in nodes)
 
 
 GATED = {

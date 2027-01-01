@@ -1138,6 +1138,41 @@ namespace knn {
         }
     }
 
+    namespace {
+
+        // The rows [.., m, k] of a view as one matrix, by a copy where they do not lie so.
+        plan::View rows_together(
+            const plan::View& view,
+            const plan::Card& at,
+            std::vector<plan::Command>& commands
+        ) {
+            const size_t last = view.sizes.size() - 1;
+            int64_t rows = 1, step = view.sizes[last];  // of a copy
+            bool even = true;
+            int64_t each = step;  // the stride of what is joined, the innermost first
+            std::vector<int64_t> strides(last + 1, 1);
+            for (size_t i = last; i-- > 0;) {
+                strides[i] = step;
+                step *= view.sizes[i];
+                if (view.sizes[i] != 1) {
+                    each = rows == 1 ? view.strides[i] : each;
+                    even = even && view.strides[i] == each * rows;
+                    rows *= view.sizes[i];
+                }
+            }
+            const std::vector<int64_t> sizes{rows, view.sizes[last]};
+            if (even) {
+                return {view.store, sizes, {each, view.strides[last]}, view.offset};
+            }
+            plan::Store store{0, view.store.type, true, sizes};
+            store.address = plan::scratch_of(store, at);
+            const plan::View to{store, view.sizes, strides, 0};
+            plan::plan_move(view.sizes, view, to, at, commands);
+            return plan::View::whole(store);
+        }
+
+    }  // namespace
+
     void CardDevice::matmul_now(
         const Operand& a,
         const Operand& b,
@@ -1149,8 +1184,8 @@ namespace knn {
     ) {
         const Operand totals(end.totals, cards());
         const Operand &two = formed.gate, &two_bias = formed.gate_bias;
-        // Dense rows lie as they do whatever matrices they are parted in: by one matrix
-        // b they are one, or each short one would take tiles of its own.
+        // What the bridge folds where a card has all rows, each card's part of them: by
+        // one b a dense result's rows are one matrix.
         const bool together = (
             b.shape.size() == 2 && out.layout == Layout::row && out.shape.size() > 2 &&
             (!end.scale || end.scale.shape.count() == end.scale.shape.back())
@@ -1170,8 +1205,8 @@ namespace knn {
             ) {
                 plan::View from = in[0], more = in[3];
                 if (together) {
-                    from = plan::rows_together(from, at, commands);
-                    more = plus.base ? plan::rows_together(more, at, commands) : more;
+                    from = rows_together(from, at, commands);
+                    more = plus.base ? rows_together(more, at, commands) : more;
                 }
                 const plan::View* row = bias.base ? &in[2] : nullptr;
                 const plan::View* sum = plus.base ? &more : nullptr;
