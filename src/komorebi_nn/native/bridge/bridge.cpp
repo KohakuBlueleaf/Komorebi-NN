@@ -4031,6 +4031,16 @@ namespace knn {
         return device_->nonzero(operand(in, kSame, Call::nonzero, 0));
     }
 
+    Tensor Bridge::nms(const Input& boxes, double threshold) {
+        ++counters_.calls;
+        usable(boxes);
+        const Tensor flags = fresh(DType::i32, {boxes.shape()[1]}, kSame);
+        if (flags.count() != 0) {
+            device_->nms(operand(boxes, kSame, Call::nms, 0), threshold, flags);
+        }
+        return flags;
+    }
+
     // ---- random ----
 
     uint64_t Bridge::random_count(const Dims& shape, bool shares) {

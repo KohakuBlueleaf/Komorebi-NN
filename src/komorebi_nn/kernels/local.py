@@ -33,8 +33,8 @@ class Local(
     """`copy` any strided view, `blocks` and `uneven_blocks` pages made of others, `map`
     steps on elements, `reduce` and `reduce_tiles` sums, `normalize` rows, `softmax`
     over them, `scatter` updates by an index, `sort` and `topk_tiles` orders, `scan` and
-    `scan_tiles` running sums, `nonzero` places, `recode` block floats, `pool`
-    windows' largest."""
+    `scan_tiles` running sums, `nonzero` places, `nms` which boxes stay, `recode` block
+    floats, `pool` windows' largest."""
 
     # laid out by each command, a family's own way: */arena.hpp
     arena: km.L1[km.u32, 1, arena_bytes(1) // 4] = km.own(push=None, raw=True)
@@ -1083,25 +1083,33 @@ class Local(
 
     @km.handler(overlay=True)
     def nonzero(self):
-        """One nn::Nonzero, the command's block."""
+        """One nn::Nonzero or nn::Nms, the command's block."""
         rank = self.rank
         size = self.size
         km.cxx(
             """
             #include "../../common/leave.hpp"
+            #include "../../nms/read.hpp"
             #include "../../nonzero/read.hpp"
             const km::Block block = movement.block(command);
             if (!nn::enter(movement, command, left_a)) {
                 return false;
             }
             const uint32_t at = get_write_ptr(arena);
-            return nn::read_nonzero(movement, block, at, work, freed, rank, size) &&
-                nn::leave(movement, left_a, left_b);
+            const bool made = (
+                block.bytes == sizeof(nn::Nms)
+                    ? nn::read_nms(
+                          movement, block, at, work, freed, drained, rank, size
+                      )
+                    : nn::read_nonzero(movement, block, at, work, freed, rank, size)
+            );
+            return made && nn::leave(movement, left_a, left_b);
             """,
             takes=[
                 self.arena,
                 self.work,
                 self.freed,
+                self.drained,
                 rank,
                 size,
                 self.left_a,
@@ -1111,10 +1119,19 @@ class Local(
         )
         km.cxx(
             """
+            #include "../../nms/compute.hpp"
             #include "../../nonzero/compute.hpp"
-            nn::find_nonzero(compute, work, done);
+            uint32_t arena = 0;
+            if (!nn::take(compute, work, arena)) {
+                return;
+            }
+            if (arena & nn::kNmsBlock) {
+                nn::suppress(compute, arena - nn::kNmsBlock, work, done, drained);
+            } else {
+                nn::find_nonzero(compute, arena, work, done);
+            }
             """,
-            takes=[self.work, self.done],
+            takes=[self.work, self.done, self.drained],
         )
         km.cxx(
             """

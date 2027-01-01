@@ -186,6 +186,7 @@ namespace knn {
         void scan(ScanOp, const Operand&, int, const Tensor&, const Tensor&) override;
         void sort(const Operand&, int, bool, const Tensor&, const Tensor&) override;
         Tensor nonzero(const Operand&) override;
+        void nms(const Operand&, double, const Tensor&) override;
         void recode(const Tensor&, const Tensor&) override;
 
     private:

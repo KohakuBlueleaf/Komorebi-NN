@@ -20,6 +20,7 @@ size, a rank, a stride or a dtype: they are words of a command's descriptor.
 | `attention/` | softmax(q k^T) v of many heads |
 | `exchange/` | pages of a tensor on any card into this one's |
 | `reduce/` | sums, means, products, extremes with their places, variances of a program's values |
+| `nonzero/`, `nms/` | the places of what is not 0; which of many boxes stay |
 | `local.py` | the class `Local`: the arena, the common tokens, the handlers of moves, maps and reductions |
 | `kernels.py` | the class `Kernels`, which adds the others: the program the device loads |
 
@@ -1890,6 +1891,26 @@ the host waits for. It makes the result, dense rows of 32-bit places, and a seco
 gives each core a range of its pages: the core adds up the counts until it meets its first
 place, reads only the source's pages that hold its own, lists the elements found in vectors
 and writes their places along each dimension. `scans_in_torch.py` compares this too.
+
+## Which boxes stay
+
+`plan_nms` (`plan/nms.hpp`) answers torchvision's `nms` for up to 32,768 boxes that are sorted already, in two commands
+of `nonzero`'s handler. First each core takes pages of boxes and writes for every box a bit for each earlier one: whether
+the two overlap too much. Then one core goes through the bits in order; a box stays when none of the earlier ones that
+stay has a bit, and its flag is written. The face sorts before and lets `nonzero` list the flags after; of more boxes it
+takes those that stay and the next ones, again.
+
+The answer is the CPU's, ties included. torchvision compares inter / all, rounded to fp32, with the threshold t. That is
+over t where the quotient is over the middle between a, the least fp32 over t, and the fp32 before it. Pack computes
+inter - a all in one rounding, which is exact where the two are that near, and compares it with -(half a step) all: no
+division, and no case by itself.
+
+| boxes | stay | us on a P150A | the overlaps | the walk | a CPU, us |
+|---|---|---|---|---|---|
+| 600 | 508 | 421 | 130 | 52 | 1,670 |
+| 4,500 | 2,650 | 2,042 | 683 | 929 | 90,900 |
+| 9,000 | 4,370 | 6,100 | 2,430 | 3,144 | 233,000 |
+| 25,000 | 9,177 | 40,300 | 17,975 | 21,487 | 1,280,000 |
 
 ## Block floats
 

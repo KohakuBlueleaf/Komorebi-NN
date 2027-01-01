@@ -26,7 +26,7 @@ namespace nn::plan {
         attention_backward,
         sort,
         scan,
-        nonzero,
+        nonzero,  // and nms, by the block
         pool,
         normalize_backward,
         normalize_groups,

@@ -20,6 +20,7 @@
 #include "kernels/plan/lookup.hpp"
 #include "kernels/plan/map.hpp"
 #include "kernels/plan/move.hpp"
+#include "kernels/plan/nms.hpp"
 #include "kernels/plan/nonzero.hpp"
 #include "kernels/plan/norm.hpp"
 #include "kernels/plan/pool.hpp"
@@ -708,6 +709,7 @@ namespace knn {
             case Call::sort:
             case Call::scan:
             case Call::nonzero:
+            case Call::nms:
             case Call::max_pool:
             case Call::weigh:
             case Call::map:
@@ -2121,6 +2123,13 @@ namespace knn {
             find({in.base, counts, out});
         }
         return out;
+    }
+
+    void CardDevice::nms(const Operand& boxes, double threshold, const Tensor& flags) {
+        const CallKey key = CallKey::of(threshold, boxes, flags);
+        run("nms", {boxes.base, flags}, key, [&](Views& see, auto&... at) {
+            plan::plan_nms(see(boxes), threshold, see.maybe(flags)->store, at...);
+        });
     }
 
     void CardDevice::recode(const Tensor& in, const Tensor& out) {

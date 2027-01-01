@@ -108,5 +108,9 @@ on complex64. `KOMOREBI_NN_CPU_FALLBACK=1` runs a missing operator on the CPU an
 host device it counts what a card would lack. Sparse, quantized and nested tensors and the float8 dtypes are not held,
 also not with the fallback.
 
+Of torchvision's own operators `nms`, `roi_align` and its gradient are there, and the box functions written in torch;
+`roi_pool`, `ps_roi_align`, `ps_roi_pool` and `deform_conv2d` raise. They are registered by name: torchvision need not
+be installed, and is never imported.
+
 `nonzero`, and what is made of it (`masked_select`, `x[mask]`, one-argument `where`), waits for the card: the number of
 results is a value.
