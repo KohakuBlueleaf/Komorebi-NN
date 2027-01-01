@@ -25,6 +25,7 @@ _format_data = torch._tensor_str._tensor_str
 _reduce_ex_internal = torch.Tensor._reduce_ex_internal
 _module_apply = torch.nn.Module._apply
 _compile = torch._TorchCompileInductorWrapper.__call__
+_autocast = torch.amp.autocast_mode.autocast.__init__
 
 
 def setting(name):
@@ -55,6 +56,16 @@ def _compile_graph(self, graph, inputs):
     if any(isinstance(t, torch.Tensor) and t.device.type == "tt" for t in held):
         return backend(graph, inputs)
     return _compile(self, graph, inputs)
+
+
+@functools.wraps(_autocast)
+def _autocast_on_tt(self, device_type, dtype=None, enabled=True, cache_enabled=None):
+    """torch.autocast, in which float16 on tt, torch's default for a device it does not
+    know, is bf16: a tensor of float16 is held so too."""
+    if device_type == "tt":
+        dtype = torch.get_autocast_dtype("tt") if dtype is None else dtype
+        dtype = torch.bfloat16 if dtype == torch.float16 else dtype
+    _autocast(self, device_type, dtype, enabled, cache_enabled)
 
 
 def _apply(self, fn, recurse=True):
@@ -209,6 +220,8 @@ def install():
     torch.Tensor._reduce_ex_internal = _reduce_tensor
     torch.nn.Module._apply = _apply
     torch._TorchCompileInductorWrapper.__call__ = _compile_graph
+    torch.amp.autocast_mode.autocast.__init__ = _autocast_on_tt
+    torch.set_autocast_dtype("tt", torch.bfloat16)  # of this thread
     register_module_parameter_registration_hook(_keep_everywhere)
     adam._multi_tensor_adam = _fused_on_tt(adam._multi_tensor_adam, adam._fused_adam)
     sgd._multi_tensor_sgd = _fused_on_tt(sgd._multi_tensor_sgd, sgd._fused_sgd)
