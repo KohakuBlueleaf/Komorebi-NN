@@ -297,7 +297,10 @@ namespace knn::face {
         // `t`, stays on its card.
         void place_constant(const at::Tensor& t, const Input& value) {
             TtStorage& st = storage_of(t);
-            if (!st.constant || element_type(t.scalar_type()) != st.dtype) {
+            if (
+                !st.constant || t.numel() == 0 ||
+                element_type(t.scalar_type()) != st.dtype
+            ) {
                 return;
             }
             const auto count = (

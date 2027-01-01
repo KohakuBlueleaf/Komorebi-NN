@@ -323,6 +323,13 @@ def test_nothing_is_added(close):
     close(out, x)
 
 
+def test_nothing_is_written_into_a_constant():
+    for kept in (torch.zeros(6), torch.zeros(4, 5), torch.zeros(0)):
+        for shape in ((0, 0), (0, 2, 2), (3, 0)):
+            out = kept.to("tt").zero_()[:0].view(-1)[:0].view(shape)
+            assert torch.tril(torch.zeros(shape, device="tt"), out=out) is out
+
+
 def test_a_joined_result_is_sized(close):
     a, b = torch.randn(2, 3), torch.randn(4, 3)
     right = torch.cat([a, b])
