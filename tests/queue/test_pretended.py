@@ -242,6 +242,31 @@ def test_more_random_numbers_than_a_draw_has():
         """)
 
 
+def test_more_elements_than_a_card_counts():
+    """Past 2^31 elements to one result a reduction goes dim by dim. What cannot be
+    counted says so: none of these may end the process or plan for ever."""
+    planned("""
+        x = torch.ones(1 << 16, 1 << 16, device="tt", dtype=torch.bfloat16)
+        for made in (x.sum(), x.mean(), x.amax(), x.norm(), (x > 0).any()):
+            assert made.shape == ()
+        assert x[None].sum((1, 2), keepdim=True).shape == (1, 1, 1)
+        half = x[: 1 << 15].clone()
+        few = torch.ones(8, device="tt")
+        for refused in (
+            x.argmax,
+            x.view(-1).sum,
+            lambda: half.sort(1),
+            lambda: few.repeat(1 << 28),
+        ):
+            try:
+                refused()
+            except RuntimeError as e:
+                assert "2^31" in str(e), e
+            else:
+                raise AssertionError("it was made")
+        """)
+
+
 # A load of a program gives up where a buffer still holds a token of a map before it, so
 # a command that takes them goes before each. Loads come of a class of the user's own
 # alone, also in a compiled graph; a formula and a map with rare functions have none.
