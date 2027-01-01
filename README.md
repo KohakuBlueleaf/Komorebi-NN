@@ -54,7 +54,7 @@ pip install --no-build-isolation ./Komorebi-NN
 The last line compiles the torch side, about half a minute. For a card you also need what [Komorebi asks of a
 clone](https://github.com/KohakuBlueleaf/Komorebi/blob/main/docs/install.md): a tt-metal tree at the pinned version,
 built with its X280 runtime, `clang++-20`, and `export TT_METAL_HOME=/path/to/tt-metal`. It is built and tested with
-PyTorch 2.15.
+PyTorch 2.15; with 2.16 it builds and its host tests run.
 
 **A tensor.** `import torch` finds the installed device; the first use of `tt` opens the card.
 
