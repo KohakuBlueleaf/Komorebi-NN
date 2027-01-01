@@ -76,14 +76,17 @@ def test_what_stays_two_commands():
 
 
 def test_a_product_that_cannot_end_does_not_wait():
-    planned(GIVEN + """
+    planned(
+        GIVEN
+        + """
     v = [of(2048, 1024) for _ in range(3)]
     tensor = of(2, 1024, 2048)
     for of_sum in (torch.erf, lambda y: y * tensor):
         given(lambda x, w: [of_sum(F.linear(x, u)) for u in v])
         products = [len(block) == PRODUCT for block in pretended.BLOCKS]
         assert products == [True] * 3 + [False] * 3, products
-""")
+"""
+    )
 
 
 def test_each_of_two_inputs_ends_apart():
@@ -92,20 +95,25 @@ def test_each_of_two_inputs_ends_apart():
 
 
 def test_eager_and_joined_apart_stay_two():
-    planned(GIVEN + """
+    planned(
+        GIVEN
+        + """
     torch.tt.synchronize()
     before = len(calls)
     F.silu(F.linear(x, w))
     torch.tt.synchronize()
     assert len(calls) == before + 2
-""")
+"""
+    )
 
 
 # A layer's result is held until the next product reads it, whose planning locks what
 # the held one's needs too. It must be given before.
 @pytest.mark.parametrize("last", ["x + F.linear(h, v.t()[:, :1024])", "wide(h)"])
 def test_a_held_product_that_the_next_call_reads(last):
-    planned(GIVEN + f"""
+    planned(
+        GIVEN
+        + f"""
     v = of(2048, 1024)
     def wide(h):
         return F.interpolate(h.view(2, 1, 1024, 1024), scale_factor=2, mode="bilinear")
@@ -114,11 +122,14 @@ def test_a_held_product_that_the_next_call_reads(last):
         return {last}
     steps, count = given(call)
     assert steps[0] > 0, steps
-""")
+"""
+    )
 
 
 def test_a_product_that_the_backward_reads_stays():
-    planned(GIVEN + """
+    planned(
+        GIVEN
+        + """
     w = w.requires_grad_()
     run = torch.compile(lambda x, w: F.silu(F.linear(x, w)), backend="tt")
     for _ in range(3):
@@ -127,4 +138,5 @@ def test_a_product_that_the_backward_reads_stays():
         run(x, w).float().sum().backward()
         torch.tt.synchronize()
     assert not any(PRODUCT < len(b) < PRODUCT + 100 for b in pretended.BLOCKS)
-""")
+"""
+    )

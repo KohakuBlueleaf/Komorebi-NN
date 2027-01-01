@@ -52,7 +52,9 @@ known-first-party = ["komorebi_nn"]
 known-third-party = ["komorebi"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D1"]
+# zip over the streams of a thread is Komorebi's: it has no `strict`
+"tests/*" = ["D1", "B905", "E731"]
+"examples/*" = ["B905"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

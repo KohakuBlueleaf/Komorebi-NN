@@ -69,7 +69,8 @@ def main(words=None):
         top, rms = np.max(both, axis=0)
         with np.errstate(divide="ignore"):
             print(
-                f"{kind}: {len(both)} cases, largest 2^{np.log2(top):.2f}, rms 2^{np.log2(rms):.2f}"
+                f"{kind}: {len(both)} cases, largest 2^{np.log2(top):.2f}, "
+                f"rms 2^{np.log2(rms):.2f}"
             )
     print(f"{bad} of {len(cases)} wrong")
     return bool(bad)

@@ -91,9 +91,7 @@ LEFT_NORMS = {
     "a bias is there": lambda x, w, s: F.layer_norm(x, (64,), w, w) + s,
     "a scale behind a weight": lambda x, w, s: F.rms_norm(x, (64,), w, 1e-6) * s,
     "a row for each row": lambda x, w, s: F.rms_norm(x, (64,), w, 1e-6) + x,
-    "a number for each row": lambda x, w, s: (
-        F.rms_norm(x, (64,), w, 1e-6) + x[..., :1]
-    ),
+    "a number for each row": lambda x, w, s: F.rms_norm(x, (64,), w, 1e-6) + x[..., :1],
 }
 
 

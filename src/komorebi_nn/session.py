@@ -71,8 +71,8 @@ KERNELS = [
     "recode",
 ]
 MESH_KERNEL_BYTES = 100 << 10  # of a core's L1: the runtime's kernels on several cards
-# The arena is one stretch of every bank whatever its page. Komorebi's own transfers keep
-# room for two of the largest page in each core's L1, so it is a small one.
+# The arena is one stretch of every bank whatever its page. Komorebi's own transfers
+# keep room for two of the largest page in each core's L1, so it is a small one.
 ARENA_PAGE = 16 << 10
 # what a core moves at once to or from the host: a tensor's largest page is as fast
 TRANSFER_CHUNK = 4 << 10
@@ -475,7 +475,8 @@ class Cards:
         if channel is None or channel.size < STAGING_LEAST:
             raise km.KomorebiError(
                 f"card {self.session.cards[i]}: no host channel: the queue needs one "
-                f"of {STAGING_LEAST >> 20} MiB or more (the driver maps 1 GiB a card at the open)"
+                f"of {STAGING_LEAST >> 20} MiB or more (the driver maps 1 GiB a card "
+                "at the open)"
             )
         return channel
 

@@ -297,8 +297,9 @@ def test_torch_is_asked_for_every_structured_operator():
 
 
 def test_arguments_are_checked():
-    x, whole = torch.randn(3, 4, device="tt"), torch.ones(
-        3, 4, dtype=torch.int32, device="tt"
+    x, whole = (
+        torch.randn(3, 4, device="tt"),
+        torch.ones(3, 4, dtype=torch.int32, device="tt"),
     )
     column = x[:, :1].clone()
     for call in (

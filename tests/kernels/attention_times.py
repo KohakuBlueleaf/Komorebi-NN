@@ -1,7 +1,7 @@
 """The gradients of attentions of the shapes models run, at every strip height the
-planner may take, beside its own choice: the card's microseconds a call, each waiting for the one before,
-at HiFi2, and what the choice loses to the best. Cards through the queue:
-NN_ON_CARD="kq ... --".
+planner may take, beside its own choice: the card's microseconds a call, each waiting
+for the one before, at HiFi2, and what the choice loses to the best. Cards through the
+queue: NN_ON_CARD="kq ... --".
 
     python attention_times.py [--cases NAME..] [--jobs N] [--out FILE]
 """

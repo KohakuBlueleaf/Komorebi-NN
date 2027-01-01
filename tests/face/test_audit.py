@@ -210,8 +210,9 @@ def test_a_sample_is_right_and_sees_a_wrong_tile():
     d = "tt"
     x, w = torch.randn(4, 512, 256, dtype=BF16), torch.randn(320, 256, dtype=BF16)
     b, dy = torch.randn(320, dtype=BF16), torch.randn(4, 512, 320, dtype=BF16)
-    im, k = torch.randn(2, 64, 32, 32, dtype=BF16), torch.randn(
-        96, 64, 3, 3, dtype=BF16
+    im, k = (
+        torch.randn(2, 64, 32, 32, dtype=BF16),
+        torch.randn(96, 64, 3, 3, dtype=BF16),
     )
     dim, bk = torch.randn(2, 96, 32, 32, dtype=BF16), torch.randn(96, dtype=BF16)
     q = torch.randn(2, 8, 512, 32, dtype=BF16)

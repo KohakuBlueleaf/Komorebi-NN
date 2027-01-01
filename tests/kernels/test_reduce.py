@@ -140,9 +140,11 @@ def results(op, x, axes, correction, second, dtype):
             place = flat.argmax(-1) if most else flat.argmin(-1)
             shape = [1 if d in axes else m for d, m in enumerate(x.shape)]
             if not op.startswith("arg"):
-                yield (flat.max(-1) if most else flat.min(-1)).reshape(
-                    shape
-                ), kind, None
+                yield (
+                    (flat.max(-1) if most else flat.min(-1)).reshape(shape),
+                    kind,
+                    None,
+                )
             if op.startswith("arg") or second:
                 yield place.reshape(shape), "i32", None
 

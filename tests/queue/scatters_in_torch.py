@@ -15,7 +15,7 @@ TYPES = (torch.float32, torch.bfloat16, torch.int32)
 
 
 def off(got, right, scale=None):
-    """The largest error over the largest magnitude; infinity where one is not finite."""
+    """The largest error over the largest magnitude; infinity where not finite."""
     got, right = got.cpu().double(), right.double()
     if not torch.equal(got.isfinite(), right.isfinite()):
         return float("inf")

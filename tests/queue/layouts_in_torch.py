@@ -1,8 +1,8 @@
 """Normalisations by how their input lies in memory, with their gradients, against
 float64 on the CPU: images from a convolution, from the host, turned, cut, of 3 and of 5
-dims; rows in order, with two dims exchanged, cut, of matrices a few rows high, heads. The
-gradient lies as the input, or in order. Ends with 1 when something is off. Without a
-card: KOMOREBI_NN_DEVICE=host."""
+dims; rows in order, with two dims exchanged, cut, of matrices a few rows high, heads.
+The gradient lies as the input, or in order. Ends with 1 when something is off. Without
+a card: KOMOREBI_NN_DEVICE=host."""
 
 import argparse
 import itertools

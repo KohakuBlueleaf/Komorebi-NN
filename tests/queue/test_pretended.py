@@ -394,9 +394,10 @@ def test_a_norm_alone_is_one_kept_call():
     planned(NORMS_ALONE)
 
 
-# Heads as a projection leaves them, side by side, whose rows do not fill their last tile:
-# a norm reads them there, and the attention what a map made of it, with no copy. With a
-# gradient the norm's statistic is laid as torch sees it: two moves, of rows and the rest.
+# Heads as a projection leaves them, side by side, whose rows do not fill their last
+# tile: a norm reads them there, and the attention what a map made of it, with no copy.
+# With a gradient the norm's statistic is laid as torch sees it: two moves, of rows and
+# the rest.
 HEADS = """
     import torch.nn.functional as F
     from pretended import GIVEN
@@ -427,8 +428,8 @@ HEADS = """
 """
 
 
-# Halves of a row turned: one map where they are whole tiles, heads side by side and apart,
-# its batches whole rows; in parts of tiles they are exchanged first.
+# Halves of a row turned: one map where they are whole tiles, heads side by side and
+# apart, its batches whole rows; in parts of tiles they are exchanged first.
 HALVES = """
     import komorebi as km
     import pretended
@@ -462,7 +463,9 @@ HALVES = """
             assert batch[0] % rows[0] == 0, batch
     # so many operands that a batch has no room for the row: maps apart, not copies
     x, c, *more = (of(300, 512) for _ in range(7))
-    call = torch.compile(lambda x, c, a, b, d, e, f: a + b + d + e + f + turned(x, c, c))
+    call = torch.compile(
+        lambda x, c, a, b, d, e, f: a + b + d + e + f + turned(x, c, c)
+    )
     call(x, c, *more)
     kinds, *_ = given(lambda: call(x, c, *more))
     assert set(kinds) == {MAP} and len(kinds) > 1, kinds
@@ -471,8 +474,9 @@ HALVES = """
 """
 
 
-# What a compiled graph makes of plain torch: a rotary embedding of heads side by side is
-# one map, a norm with a weight and a shift one command, a gate no more than products.
+# What a compiled graph makes of plain torch: a rotary embedding of heads side by side
+# is one map, a norm with a weight and a shift one command, a gate no more than
+# products.
 ENDS = """
     import torch.nn.functional as F
     from pretended import GIVEN

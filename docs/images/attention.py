@@ -364,7 +364,8 @@ def panel_backward(s, y):
     s.text(
         LEFT,
         top + 76,
-        "With fewer heads than cores a head's rows are shared out, and those cores add up"
+        "With fewer heads than cores a head's rows are shared out, and those cores "
+        "add up"
         " dk and dv. Long keys take two commands.",
         12,
         c["mute"],

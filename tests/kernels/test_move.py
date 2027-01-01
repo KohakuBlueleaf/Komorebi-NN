@@ -128,7 +128,8 @@ def main(words=None):
     )
     print(f"ran {dict(ran)}, commands {dict(ways)}, wrong {dict(wrong)}")
     print(
-        f"blocks' reads, bytes, writes, bytes, runs, turns, tagged, adds: {memory.asked}"
+        "blocks' reads, bytes, writes, bytes, runs, turns, tagged, adds: "
+        f"{memory.asked}"
     )
     far = taken_too_far()
     print(f"past 2^31 elements, wrong {far}")

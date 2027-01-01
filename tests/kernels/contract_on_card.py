@@ -18,7 +18,7 @@ PAGES = 26  # nn::plan::Kernel::move_pages, which the device tells `map` of by a
 
 
 def submit(run, sizes, block, call, repeat, failed):
-    """Runs one command `repeat` times; its best microseconds, None once a call failed."""
+    """Runs one command `repeat` times: its best microseconds, None once one failed."""
     kernel, cores, size, alone, room = (int(value) for value in sizes)
     best = None
     for _ in range(repeat):

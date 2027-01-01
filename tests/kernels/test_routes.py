@@ -19,9 +19,9 @@ def test_strips_never_meet():
     for height, number in strips():
         for lanes in (1, 2):
             core = lib.nn_strips_meet(height, number, lanes, 0)
-            assert (
-                not core
-            ), f"{number} strips of {height}, {lanes} lanes: core {core - 1}"
+            assert not core, (
+                f"{number} strips of {height}, {lanes} lanes: core {core - 1}"
+            )
 
 
 def test_casters_at_the_far_end_would_meet():

@@ -125,8 +125,8 @@ def case_of(rng, memory, most=60000):
 
 
 def pieces_of(rng, memory, dtype):
-    """A concat of large pieces, each beginning anywhere in a page: of matrices laid flat,
-    or along the rows or the columns of matrices."""
+    """A concat of large pieces, each beginning anywhere in a page: of matrices laid
+    flat, or along the rows or the columns of matrices."""
     sides = [1, 5, 31, 32, 40, 46, 64, 96, 100]
     flat, count = rng.random() < 0.5, int(rng.integers(2, 5))
     dim = 0 if flat else int(rng.integers(1, 3))
@@ -205,8 +205,9 @@ def whole_pages(rng, memory, dtype):
     unit = [1] * (rank - 2) + ([32, 32] if tiles else [1, 1024])
     counts = [int(rng.integers(1, 6)) for _ in range(rank)]
     shape = [n * u for n, u in zip(counts, unit, strict=True)]
-    dim, kind = int(rng.integers(rank)), str(
-        rng.choice(["cat", "cut", "again", "turn", "pad"])
+    dim, kind = (
+        int(rng.integers(rank)),
+        str(rng.choice(["cat", "cut", "again", "turn", "pad"])),
     )
     if kind == "cat":
         parts, words = [], []

@@ -1,4 +1,4 @@
-"""sort, argsort and topk from torch on the cards against the CPU, and what they cost."""
+"""sort, argsort and topk from torch on the cards against the CPU, and their cost."""
 
 import argparse
 import sys

@@ -368,6 +368,7 @@ class Kernel:
         return f"kernel({named}: {', '.join(self.names)} -> {made})"
 
     def __call__(self, *tensors):
+        """The kernel on these tensors, of the shapes it was made for."""
         if len(tensors) != len(self.names):
             raise TypeError(f"{self!r} takes {len(self.names)} tensors")
         if torch.is_grad_enabled() and any(t.requires_grad for t in tensors):

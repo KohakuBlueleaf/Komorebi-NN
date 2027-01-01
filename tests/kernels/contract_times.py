@@ -1,5 +1,5 @@
-"""Times and errors of products of named shapes on a card, beside the planner's estimate:
-python contract_times.py [--shapes NAME ..] [--phases 1 2 3 4]."""
+"""Times and errors of products of named shapes on a card, beside the planner's
+estimate: python contract_times.py [--shapes NAME ..] [--phases 1 2 3 4]."""
 
 import argparse
 
@@ -92,7 +92,8 @@ def main():
     times, failed, said = memory.run_on_card(calls, "times", args.repeat)
     print(said["times"])
     print(
-        "| shape | HiFi | us | estimate (compute, DRAM, movers) | rms | largest | bias |"
+        "| shape | HiFi | us | estimate (compute, DRAM, movers) | rms | largest "
+        "| bias |"
     )
     for call, plan, us, row in zip(range(len(rows)), calls, times, rows, strict=True):
         name, shape, phases, left, right, out, e = row
